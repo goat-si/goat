@@ -36,6 +36,9 @@ pub fn map_forge_error(err: ForgeHostError) -> CommandError {
             details: None,
         },
         ForgeHostError::Unavailable(msg) => command_error(Reason::NotAvailable, msg),
+        ForgeHostError::RateLimited { .. } => {
+            command_error(Reason::NotAvailable, "forge rate limit reached".to_owned())
+        }
         ForgeHostError::Busy(msg) => CommandError {
             code: AgentSurfaceErrorCode::ResourceExhausted,
             reason: "busy".to_owned(),

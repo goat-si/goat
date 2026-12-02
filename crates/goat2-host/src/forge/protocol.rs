@@ -37,6 +37,40 @@ pub struct PullRequestCheck {
     pub placeholder: Option<bool>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestActivity {
+    pub comments: Vec<PullRequestRemark>,
+    pub comments_truncated: bool,
+    pub review_threads_truncated: bool,
+    pub viewer: String,
+    pub check_runs: Vec<PullRequestCheckRun>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestCheckRun {
+    pub id: String,
+    pub name: String,
+    pub author: Option<String>,
+    pub status: String,
+    pub conclusion: Option<String>,
+    pub started_at: Option<String>,
+    pub completed_at: Option<String>,
+    pub url: Option<String>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestRemark {
+    pub id: String,
+    pub kind: String,
+    pub author: Option<PullRequestActor>,
+    pub body: String,
+    pub created_at: String,
+    pub edited_at: Option<String>,
+    pub url: Option<String>,
+    pub path: Option<String>,
+    pub review_state: Option<String>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MergeCapabilities {
     pub merge: bool,
@@ -147,6 +181,74 @@ fn array(value: &Value, check: impl Fn(&Value) -> bool) -> bool {
     value
         .as_array()
         .is_some_and(|items| items.iter().all(check))
+}
+
+pub(super) fn validate_activity(value: Value) -> Result<PullRequestActivity, ForgeError> {
+    fn check_run(value: &Value) -> bool {
+        object(
+            value,
+            &[
+                "id",
+                "name",
+                "author",
+                "status",
+                "conclusion",
+                "startedAt",
+                "completedAt",
+                "url",
+            ],
+        ) && ["id", "name", "status"]
+            .iter()
+            .all(|k| value.get(*k).is_some_and(trimmed))
+            && ["author", "conclusion", "startedAt", "completedAt", "url"]
+                .iter()
+                .all(|k| nullable(value.get(*k)))
+    }
+    fn remark(value: &Value) -> bool {
+        object(
+            value,
+            &[
+                "id",
+                "kind",
+                "author",
+                "body",
+                "createdAt",
+                "editedAt",
+                "url",
+                "path",
+                "reviewState",
+            ],
+        ) && value.get("id").is_some_and(trimmed)
+            && value
+                .get("kind")
+                .and_then(Value::as_str)
+                .is_some_and(|s| ["issue-comment", "review-comment", "review"].contains(&s))
+            && value.get("author").is_some_and(|v| v.is_null() || actor(v))
+            && value.get("body").is_some_and(Value::is_string)
+            && value.get("createdAt").is_some_and(trimmed)
+            && ["editedAt", "url", "path", "reviewState"]
+                .iter()
+                .all(|k| nullable(value.get(*k)))
+    }
+    if !object(
+        &value,
+        &[
+            "comments",
+            "commentsTruncated",
+            "reviewThreadsTruncated",
+            "viewer",
+            "checkRuns",
+        ],
+    ) || !value.get("comments").is_some_and(|v| array(v, remark))
+        || !["commentsTruncated", "reviewThreadsTruncated"]
+            .iter()
+            .all(|k| value.get(*k).is_some_and(Value::is_boolean))
+        || !value.get("viewer").is_some_and(trimmed)
+        || !value.get("checkRuns").is_some_and(|v| array(v, check_run))
+    {
+        return Err(ForgeError::Transport);
+    }
+    serde_json::from_value(value).map_err(|_| ForgeError::Transport)
 }
 
 pub(super) fn validate_detail(
@@ -364,6 +466,22 @@ impl From<PullRequestRef> for goat2_contracts::PullRequestRef {
 #[cfg(test)]
 mod public_conversion_tests {
     use super::*;
+    #[test]
+    fn activity_author_bot_type_survives_wire_validation() {
+        let activity = validate_activity(serde_json::json!({
+            "comments": [{"id":"IC_fixture", "kind":"issue-comment",
+                "author":{"login":"automation", "name":null, "avatarUrl":null, "isBot":true},
+                "body":"automated review", "createdAt":"2026-01-01T00:00:00Z",
+                "editedAt":null, "url":null, "path":null, "reviewState":null}],
+            "commentsTruncated":false, "reviewThreadsTruncated":false,
+            "viewer":"agent", "checkRuns":[]
+        }))
+        .unwrap();
+        assert_eq!(
+            activity.comments[0].author.as_ref().unwrap().is_bot,
+            Some(true)
+        );
+    }
     #[test]
     fn public_dtos_preserve_private_json_fields() {
         let detail: Value = serde_json::from_str(include_str!(

@@ -2,7 +2,7 @@ import type { PullRequestSummary } from "@goat2/contracts-rs";
 
 import {
   ForgeError, hasOnlyKeys, isObject, type CredentialSnapshot, type ForgeProviderRequest,
-  type ForgeProviderStatus, type ForgeRequestContext, type PullRequestDetail, type PullRequestKey, type Pause,
+  type ForgeProviderStatus, type ForgeRequestContext, type PullRequestActivity, type PullRequestDetail, type PullRequestKey, type Pause,
 } from "./protocol.ts";
 import type { FakeOptions } from "./fake.ts";
 
@@ -55,6 +55,22 @@ export function isDetail(value: unknown): value is PullRequestDetail {
     optional(value, "reviewers", (items) => Array.isArray(items) && items.every(isActor)) &&
     optional(value, "checks", (items) => Array.isArray(items) && items.every(isCheck)) &&
     optional(value, "mergeCapabilities", isMerge);
+}
+
+export function isActivity(value: unknown): value is PullRequestActivity {
+  const comment = (entry: unknown): boolean => isObject(entry) &&
+    hasOnlyKeys(entry, ["id", "kind", "author", "body", "createdAt", "editedAt", "url", "path", "reviewState"]) &&
+    trimmed(entry.id) && typeof entry.kind === "string" &&
+    ["issue-comment", "review-comment", "review"].includes(entry.kind) &&
+    (entry.author === null || isActor(entry.author)) && string(entry.body) && trimmed(entry.createdAt) &&
+    nullableString(entry.editedAt) && nullableString(entry.url) && nullableString(entry.path) && nullableString(entry.reviewState);
+  const checkRun = (entry: unknown): boolean => isObject(entry) &&
+    hasOnlyKeys(entry, ["id", "name", "author", "status", "conclusion", "startedAt", "completedAt", "url"]) &&
+    trimmed(entry.id) && trimmed(entry.name) && nullableString(entry.author) && trimmed(entry.status) &&
+    nullableString(entry.conclusion) && nullableString(entry.startedAt) && nullableString(entry.completedAt) && nullableString(entry.url);
+  return isObject(value) && hasOnlyKeys(value, ["comments", "commentsTruncated", "reviewThreadsTruncated", "viewer", "checkRuns"]) &&
+    Array.isArray(value.comments) && value.comments.every(comment) && boolean(value.commentsTruncated) &&
+    boolean(value.reviewThreadsTruncated) && trimmed(value.viewer) && Array.isArray(value.checkRuns) && value.checkRuns.every(checkRun);
 }
 
 export function isProviderStatus(value: unknown): value is ForgeProviderStatus {

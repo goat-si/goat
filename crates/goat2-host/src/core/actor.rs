@@ -478,6 +478,7 @@ pub enum Msg {
     /// A host-internal wake (a lost child result found at restart): queued like a child's
     /// report, also while the session's terminal UI holds the thread, so it is never lost.
     Wake(NewInput, Reply<InputAck>),
+    CancelWatchWakes(Vec<String>, Reply<()>),
     OpenTui((u16, u16), Reply<TerminalInfo>),
     /// A terminal of this host may have finished, or the hold's fallback re-check is due: queued
     /// work waiting for the session's terminal UI tries again.
@@ -606,6 +607,7 @@ impl std::fmt::Debug for Msg {
             Msg::ReleaseForkHead { .. } => "release_fork_head",
             Msg::Input(..) => "input",
             Msg::Wake(..) => "wake",
+            Msg::CancelWatchWakes(..) => "cancel_watch_wakes",
             Msg::OpenTui(..) => "open_tui",
             Msg::TuiReleased => "tui_released",
             Msg::SwitchProvider { .. } => "switch_provider",
@@ -1711,8 +1713,47 @@ impl Actor {
                 let _ = reply.send(result);
             }
             Msg::Wake(input, reply) => {
-                let result = self.accept(input).await;
+                let automatic = input.client_request_id.starts_with("pr-watch:");
+                // Concurrent sweeps can both find the same persisted pending wake. The actor
+                // serializes this check with admission, so replay never appends it twice.
+                let prior = if automatic {
+                    let store = self.host.store().clone();
+                    let thread = self.id.clone();
+                    let request = input.client_request_id.clone();
+                    tokio::task::spawn_blocking(move || {
+                        store.read_after(&thread, 0).map(|lines| {
+                            lines.into_iter().find_map(|line| match line.event {
+                                LogEvent::InputAccepted(accepted)
+                                    if accepted.client_request_id == request =>
+                                {
+                                    Some(InputAck {
+                                        input_id: accepted.input_id,
+                                        run_id: None,
+                                    })
+                                }
+                                _ => None,
+                            })
+                        })
+                    })
+                    .await
+                    .map_err(|_| Refusal::new(Reason::Internal, "failed to check watch wake"))
+                    .and_then(|result| {
+                        result.map_err(|_| {
+                            Refusal::new(Reason::Internal, "failed to read watch wake")
+                        })
+                    })
+                } else {
+                    Ok(None)
+                };
+                let result = match prior {
+                    Ok(Some(ack)) => Ok(ack),
+                    Ok(None) => self.accept_with(input, Vec::new(), automatic).await,
+                    Err(error) => Err(error),
+                };
                 let _ = reply.send(result);
+            }
+            Msg::CancelWatchWakes(ids, reply) => {
+                let _ = reply.send(self.cancel_watch_wakes(Some(&ids)));
             }
             Msg::TuiReleased => {
                 self.tui_wait_armed = false;
@@ -1750,6 +1791,12 @@ impl Actor {
             }
             Msg::Stop { hold, reply } => {
                 let stopped = self.stop(hold).await;
+                if let Err(error) = super::pr_watch::end_thread(&self.host, &self.id).await {
+                    tracing::warn!(thread = %self.id, %error, "could not stop pull request watches");
+                }
+                if let Err(error) = self.cancel_watch_wakes(None) {
+                    tracing::warn!(thread = %self.id, error = %error.message, "could not cancel pull request wakes");
+                }
                 if let Some(reply) = reply {
                     let _ = reply.send(Ok(stopped));
                 }
@@ -1782,6 +1829,21 @@ impl Actor {
             }
             Msg::Organize(op, reply) => {
                 let result = self.organize(op).await;
+                if result
+                    .as_ref()
+                    .is_ok_and(|card| !super::pr_watch::eligible(Some(card)))
+                {
+                    match super::pr_watch::end_thread(&self.host, &self.id).await {
+                        Ok(ids) => {
+                            if let Err(error) = self.cancel_watch_wakes(Some(&ids)) {
+                                tracing::warn!(thread = %self.id, error = %error.message, "could not cancel pull request wakes");
+                            }
+                        }
+                        Err(error) => {
+                            tracing::warn!(thread = %self.id, %error, "could not stop pull request watches")
+                        }
+                    }
+                }
                 let _ = reply.send(result);
                 self.apply_deferred_bot_switch().await;
                 self.maybe_start();
@@ -1880,6 +1942,18 @@ impl Actor {
                 let settled = self.host.inner.store.card(&self.id).is_some_and(|c| {
                     c.settled_override == Some(goat2_contracts::SettledOverride::Settled)
                 });
+                if settled {
+                    match super::pr_watch::end_thread(&self.host, &self.id).await {
+                        Ok(ids) => {
+                            if let Err(error) = self.cancel_watch_wakes(Some(&ids)) {
+                                tracing::warn!(thread = %self.id, error = %error.message, "could not cancel pull request wakes");
+                            }
+                        }
+                        Err(error) => {
+                            tracing::warn!(thread = %self.id, %error, "could not stop pull request watches")
+                        }
+                    }
+                }
                 if settled && matches!(self.phase, Phase::Idle) && self.session.is_some() {
                     self.stop_session("settled").await;
                 }
@@ -2132,6 +2206,27 @@ impl Actor {
         automatic: bool,
         title_candidate: bool,
     ) -> Result<(), Refusal> {
+        // No await while holding this lock. Contention leaves the persisted wake pending for a
+        // later sweep; successful admission and unwatch are serialized around the log append.
+        let _watch_guard = if automatic && accepted.client_request_id.starts_with("pr-watch:") {
+            let guard =
+                self.host.inner.pr_watch_lock.try_lock().map_err(|_| {
+                    Refusal::new(Reason::NotAvailable, "pull request watch is busy")
+                })?;
+            if !super::pr_watch::pending_wake(&self.host, &self.id, &accepted.client_request_id)
+                .map_err(|_| {
+                    Refusal::new(Reason::Internal, "could not read pull request watches")
+                })?
+            {
+                return Err(Refusal::new(
+                    Reason::NotAllowed,
+                    "pull request watch has ended",
+                ));
+            }
+            Some(guard)
+        } else {
+            None
+        };
         let title_request = title_candidate.then(|| {
             (
                 RequestId::new(format!("title_{}", uuid::Uuid::new_v4().simple())),
@@ -2143,30 +2238,51 @@ impl Actor {
             .map(|_| self.host.inner.title_running.lock().expect("title jobs"))
             .filter(|running| !running.contains(&self.id));
         let title_started: std::cell::RefCell<Option<String>> = Default::default();
-        let appended = self.write_on_card(|card| {
-            let mut events = pre.to_vec();
-            if let Some(change) = crate::thread_actions::on_input_accepted(
-                card,
-                automatic,
-                crate::thread_actions::now_ms(),
-            ) {
-                events.push(LogEvent::ThreadChanged(Box::new(change)));
-            }
-            events.push(LogEvent::InputAccepted(accepted.clone()));
-            *title_started.borrow_mut() = None;
-            if let (Some(_), Some((request_id, now))) = (&title_jobs, &title_request)
-                && let Some(change) = crate::thread_actions::title::initial_title_request(
+        let refused_watch = std::cell::Cell::new(false);
+        let appended = self
+            .write_on_card(|card| {
+                // This check and the input append share the card's write lock. A sweep's earlier
+                // snapshot cannot protect against an archive or settle racing with this wake.
+                if automatic
+                    && accepted.client_request_id.starts_with("pr-watch:")
+                    && !super::pr_watch::eligible(Some(card))
+                {
+                    refused_watch.set(true);
+                    return Vec::new();
+                }
+                let mut events = pre.to_vec();
+                if let Some(change) = crate::thread_actions::on_input_accepted(
                     card,
-                    &accepted.text,
-                    request_id,
-                    now,
-                )
-            {
-                *title_started.borrow_mut() = Some(card.title.clone());
-                events.push(LogEvent::ThreadChanged(Box::new(change)));
-            }
-            events
-        })?;
+                    automatic,
+                    crate::thread_actions::now_ms(),
+                ) {
+                    events.push(LogEvent::ThreadChanged(Box::new(change)));
+                }
+                events.push(LogEvent::InputAccepted(accepted.clone()));
+                *title_started.borrow_mut() = None;
+                if let (Some(_), Some((request_id, now))) = (&title_jobs, &title_request)
+                    && let Some(change) = crate::thread_actions::title::initial_title_request(
+                        card,
+                        &accepted.text,
+                        request_id,
+                        now,
+                    )
+                {
+                    *title_started.borrow_mut() = Some(card.title.clone());
+                    events.push(LogEvent::ThreadChanged(Box::new(change)));
+                }
+                events
+            })
+            .map_err(|error| {
+                if refused_watch.get() {
+                    Refusal::new(
+                        Reason::NotAllowed,
+                        "pull request watch target is archived or done",
+                    )
+                } else {
+                    error
+                }
+            })?;
         if let (Some(mut running), Some((request_id, _)), Some(start_title)) =
             (title_jobs.take(), title_request, title_started.into_inner())
         {
@@ -2229,7 +2345,8 @@ impl Actor {
         }
         // A person's input or a parent's `thread.send` releases a Stop hold (v1: the next send
         // releases it); child results and answers do not.
-        let releases_hold = (input.from.is_human() || matches!(input.from, InputSource::System))
+        let releases_hold = !automatic
+            && (input.from.is_human() || matches!(input.from, InputSource::System))
             && !input.client_request_id.starts_with(CONTINUATION_PREFIX)
             && input.kind != Some(InputKind::MergeBack);
         let input_id = InputId::new(new_id("in"));
@@ -2743,6 +2860,42 @@ impl Actor {
         if !events.is_empty() {
             self.append(events);
         }
+    }
+
+    fn cancel_watch_wakes(&self, wake_ids: Option<&[String]>) -> Result<(), Refusal> {
+        if wake_ids.is_some_and(|ids| ids.is_empty()) {
+            return Ok(());
+        }
+        let lines = self
+            .host
+            .store()
+            .read_after(&self.id, 0)
+            .map_err(|_| Refusal::new(Reason::Internal, "could not read pull request wakes"))?;
+        let pending = self.pending();
+        let events: Vec<_> = lines
+            .into_iter()
+            .filter_map(|line| match line.event {
+                LogEvent::InputAccepted(input)
+                    if input.client_request_id.starts_with("pr-watch:")
+                        && wake_ids.is_none_or(|ids| ids.contains(&input.client_request_id))
+                        && pending.iter().any(|q| q.input_id == input.input_id) =>
+                {
+                    Some(LogEvent::InputChanged(InputChanged {
+                        input_id: input.input_id,
+                        text: None,
+                        mode: None,
+                        cancelled: Some(true),
+                        position: None,
+                        starts_run: None,
+                    }))
+                }
+                _ => None,
+            })
+            .collect();
+        if !events.is_empty() {
+            self.write_durable(events)?;
+        }
+        Ok(())
     }
 
     /// `SessionRequestOpened`: a request the engine raised outside any GOAT turn, filed with no

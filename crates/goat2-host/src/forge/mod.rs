@@ -28,7 +28,7 @@ pub mod host;
 pub mod protocol;
 pub mod ws;
 
-use protocol::{ForgeProviderStatus, PullRequestDetail};
+use protocol::{ForgeProviderStatus, PullRequestActivity, PullRequestDetail};
 
 use crate::secrets::SecretValue;
 use credentials::{CredentialId, CredentialIdentity, CredentialSnapshot, CredentialSource};
@@ -68,6 +68,12 @@ pub trait ForgeBackend: Send + Sync + 'static {
         &self,
         _request: &PullRequestRef,
     ) -> Result<Vec<ForgeProviderStatus>, ForgeBackendError> {
+        Err(Box::new(ForgeError::Unavailable))
+    }
+    async fn read_activity(
+        &self,
+        _request: &PullRequestRef,
+    ) -> Result<PullRequestActivity, ForgeBackendError> {
         Err(Box::new(ForgeError::Unavailable))
     }
 }
@@ -137,6 +143,7 @@ impl DispatchFence {
 pub enum ForgeRead {
     Summary(PullRequestSummary),
     Detail(PullRequestDetail),
+    Activity(PullRequestActivity),
     Providers(Vec<ForgeProviderStatus>),
 }
 
@@ -151,6 +158,7 @@ pub struct ExecutionContext {
 pub enum ForgeOperation {
     PullRequestSummary,
     PullRequestDetail,
+    PullRequestActivity,
     ProviderStatus,
 }
 
@@ -716,6 +724,10 @@ impl ForgeService {
                             .read_detail(&key.request)
                             .await
                             .map(ForgeRead::Detail),
+                        ForgeOperation::PullRequestActivity => backend
+                            .read_activity(&key.request)
+                            .await
+                            .map(ForgeRead::Activity),
                         ForgeOperation::ProviderStatus => backend
                             .read_providers(&key.request)
                             .await
@@ -760,6 +772,7 @@ impl ForgeService {
                         (&context.operation, &result),
                         (ForgeOperation::PullRequestSummary, ForgeRead::Summary(_))
                             | (ForgeOperation::PullRequestDetail, ForgeRead::Detail(_))
+                            | (ForgeOperation::PullRequestActivity, ForgeRead::Activity(_))
                             | (ForgeOperation::ProviderStatus, ForgeRead::Providers(_))
                     ) {
                         return Err(ForgeError::Transport);

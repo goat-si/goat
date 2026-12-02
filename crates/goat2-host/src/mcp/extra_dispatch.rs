@@ -1314,6 +1314,12 @@ fn forge_error_to_surface(err: ForgeHostError) -> SurfaceResult {
         ForgeHostError::Unavailable(msg) => {
             SurfaceResult::err(ErrorCode::Unavailable, "forge_unavailable", msg, true)
         }
+        ForgeHostError::RateLimited { .. } => SurfaceResult::err(
+            ErrorCode::ResourceExhausted,
+            "forge_rate_limited",
+            "forge rate limit reached",
+            true,
+        ),
         ForgeHostError::Busy(msg) => {
             SurfaceResult::err(ErrorCode::ResourceExhausted, "forge_busy", msg, true)
         }
@@ -1732,6 +1738,22 @@ async fn handle_pr_list(host: &Host, caller: &Caller, args: Value) -> SurfaceRes
                 continue;
             }
             let url = summary.url.clone();
+            let pr = goat2_contracts::PullRequestRef {
+                host: summary.host.clone(),
+                repository: summary.repository.clone(),
+                number: summary.number,
+            };
+            let watching = match crate::core::pr_watch::watching(host, &tid, &pr).await {
+                Ok(watching) => watching,
+                Err(err) => {
+                    return SurfaceResult::err(
+                        ErrorCode::Internal,
+                        "storage_failed",
+                        err.to_string(),
+                        true,
+                    );
+                }
+            };
             rows.push((
                 tid.to_string(),
                 url.clone(),
@@ -1743,7 +1765,7 @@ async fn handle_pr_list(host: &Host, caller: &Caller, args: Value) -> SurfaceRes
                     "number": summary.number,
                     "state": &summary.state,
                     "title": &summary.title,
-                    "watching": false,
+                    "watching": watching,
                     "pullRequest": &summary,
                 }),
             ));
@@ -1777,21 +1799,179 @@ async fn handle_pr_watch(host: &Host, caller: &Caller, args: Value) -> SurfaceRe
         Ok(v) => v,
         Err(err) => return invalid_params(err.to_string()),
     };
-    if let Err(err) = resolve_thread_target(host, caller, args.thread_id.as_ref()) {
-        return (*err).into();
+    let card = match resolve_thread_target(host, caller, args.thread_id.as_ref()) {
+        Ok(card) => card,
+        Err(err) => return (*err).into(),
+    };
+    if !crate::core::pr_watch::eligible(Some(&card)) {
+        return SurfaceResult::err(
+            ErrorCode::FailedPrecondition,
+            "precondition_failed",
+            format!(
+                "Thread {} is settled or archived and cannot watch pull requests.",
+                card.id
+            ),
+            false,
+        );
     }
-    if let Some(ref raw_url) = args.url
-        && let Err(msg) = parse_pr_url(raw_url)
+    // GOAT 1 PullRequestWatchService.ts:51: children leave watching to their parent.
+    if card.parent.is_some()
+        || host
+            .store()
+            .card(&caller.thread_id)
+            .is_some_and(|caller_card| caller_card.parent.is_some())
     {
-        return invalid_params(msg);
+        return SurfaceResult::err(
+            ErrorCode::FailedPrecondition,
+            "precondition_failed",
+            "This thread is a subagent, so it cannot watch pull requests. Its parent thread owns the pull request: finish your task and report back instead.",
+            false,
+        );
     }
-    // Honest refusal: GOAT 2 does not yet run a background PR watcher that wakes the thread on
-    // check/review/conflict changes. Reporting `watching: true` would cause agents to stall.
-    SurfaceResult::err(
-        ErrorCode::Unavailable,
-        "not_supported",
-        "pull_request.watch is not supported yet because no live host PR wake watcher is wired. Use pull_request.read or pull_request.checks to inspect status.",
-        false,
+    let linked = match lookup_linked_pr(host, &card.id).await {
+        Ok(linked) => linked,
+        Err(err) => {
+            return SurfaceResult::err(
+                ErrorCode::Internal,
+                "storage_failed",
+                err.to_string(),
+                true,
+            );
+        }
+    };
+    let (cwd, summary) = match args.url {
+        Some(raw) => match parse_pr_url(&raw) {
+            Ok(parsed) => host
+                .forge()
+                .linked_thread_prs(&card.id)
+                .into_iter()
+                .find(|entry| {
+                    entry.summary.host.eq_ignore_ascii_case(&parsed.host)
+                        && entry
+                            .summary
+                            .repository
+                            .eq_ignore_ascii_case(&parsed.repository)
+                        && entry.summary.number == parsed.number
+                })
+                .map(|entry| (entry.cwd, entry.summary))
+                .or_else(|| {
+                    linked.filter(|(_, summary)| {
+                        summary.host.eq_ignore_ascii_case(&parsed.host)
+                            && summary.repository.eq_ignore_ascii_case(&parsed.repository)
+                            && summary.number == parsed.number
+                    })
+                })
+                .unwrap_or_else(|| {
+                    (
+                        PathBuf::from(&card.engine.cwd),
+                        fallback_pr_summary(&parsed),
+                    )
+                }),
+            Err(msg) => return invalid_params(msg),
+        },
+        None => match linked {
+            Some(linked) => linked,
+            None => {
+                return SurfaceResult::err(
+                    ErrorCode::NotFound,
+                    "pull_request_not_found",
+                    "No pull request is linked to this thread; pass url.",
+                    false,
+                );
+            }
+        },
+    };
+    let pr = goat2_contracts::PullRequestRef {
+        host: summary.host.clone(),
+        repository: summary.repository.clone(),
+        number: summary.number,
+    };
+    let identity = pr_identity_key(&summary);
+    let known_in_memory = host
+        .forge()
+        .linked_thread_prs(&card.id)
+        .iter()
+        .any(|entry| pr_identity_key(&entry.summary) == identity);
+    let data_dir = host.options().data_dir.clone();
+    let tid = card.id.clone();
+    let known_persisted = match tokio::task::spawn_blocking(move || {
+        let _guard = file_lock().lock().unwrap_or_else(|e| e.into_inner());
+        Ok::<_, std::io::Error>(load_pr_links(&data_dir)?.get(tid.as_str()).is_some_and(
+            |entries| {
+                entries
+                    .iter()
+                    .any(|entry| pr_identity_key(&entry.summary) == identity)
+            },
+        ))
+    })
+    .await
+    .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())))
+    {
+        Ok(known) => known,
+        Err(err) => {
+            return SurfaceResult::err(
+                ErrorCode::Internal,
+                "storage_failed",
+                err.to_string(),
+                true,
+            );
+        }
+    };
+    if !known_in_memory
+        && !known_persisted
+        && let Err(res) = enforce_extra_write_approval(host, caller, "pull_request.link").await
+    {
+        return res;
+    }
+    let fenced = match host.fence(caller).await {
+        Ok(guard) => guard,
+        Err(e) => return *e,
+    };
+    if !known_in_memory && !known_persisted {
+        let persisted = PersistedPrLink {
+            thread_id: card.id.clone(),
+            cwd: cwd.clone(),
+            summary: summary.clone(),
+            linked_at: crate::util::now_rfc3339(),
+        };
+        let data_dir = host.options().data_dir.clone();
+        if let Err(err) = tokio::task::spawn_blocking(move || save_pr_link(&data_dir, persisted))
+            .await
+            .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())))
+        {
+            return SurfaceResult::err(
+                ErrorCode::Internal,
+                "storage_failed",
+                err.to_string(),
+                true,
+            );
+        }
+        host.forge()
+            .link_thread_pr(card.id.clone(), cwd.clone(), summary.clone());
+    }
+    drop(fenced);
+    let was_watching = match crate::core::pr_watch::register(
+        host,
+        caller,
+        card.id.clone(),
+        cwd,
+        pr,
+        summary.url.clone(),
+    )
+    .await
+    {
+        Ok(value) => value,
+        Err(err) => {
+            return SurfaceResult::err(
+                ErrorCode::Unavailable,
+                "pull_request_watch_failed",
+                err,
+                true,
+            );
+        }
+    };
+    SurfaceResult::ok(
+        json!({ "threadId": card.id, "host": summary.host, "repository": summary.repository, "number": summary.number, "url": summary.url, "watching": true, "wasWatching": was_watching, "wakesOn": ["checks", "reviews", "comments", "merged", "closed", "conflicts"] }),
     )
 }
 
@@ -1800,20 +1980,33 @@ async fn handle_pr_unwatch(host: &Host, caller: &Caller, args: Value) -> Surface
         Ok(v) => v,
         Err(err) => return invalid_params(err.to_string()),
     };
-    if let Err(err) = resolve_thread_target(host, caller, args.thread_id.as_ref()) {
-        return (*err).into();
+    let card = match resolve_thread_target(host, caller, args.thread_id.as_ref()) {
+        Ok(card) => card,
+        Err(err) => return (*err).into(),
+    };
+    let pr = if let Some(raw) = args.url {
+        match parse_pr_url(&raw) {
+            Ok(p) => Some(goat2_contracts::PullRequestRef {
+                host: p.host,
+                repository: p.repository,
+                number: p.number,
+            }),
+            Err(msg) => return invalid_params(msg),
+        }
+    } else {
+        None
+    };
+    if let Err(e) = host.fence(caller).await {
+        return *e;
     }
-    if let Some(ref raw_url) = args.url
-        && let Err(msg) = parse_pr_url(raw_url)
-    {
-        return invalid_params(msg);
+    match crate::core::pr_watch::unregister(host, caller, &card.id, pr.as_ref()).await {
+        Ok(was_watching) => SurfaceResult::ok(
+            json!({ "threadId": card.id, "pullRequest": pr, "watching": false, "wasWatching": was_watching }),
+        ),
+        Err(err) => {
+            SurfaceResult::err(ErrorCode::Internal, "storage_failed", err.to_string(), true)
+        }
     }
-    SurfaceResult::err(
-        ErrorCode::Unavailable,
-        "not_supported",
-        "pull_request.unwatch is not supported yet because no live host PR wake watcher is wired.",
-        false,
-    )
 }
 
 #[derive(Clone, Copy)]
@@ -1909,6 +2102,18 @@ async fn handle_pr_detail(
         );
     };
 
+    let activity = if matches!(mode, PrDetailMode::Activity) {
+        match host
+            .forge()
+            .pull_request_activity(cwd.clone(), pr_ref.clone())
+            .await
+        {
+            Ok(activity) => Some(activity),
+            Err(err) => return forge_error_to_surface(err),
+        }
+    } else {
+        None
+    };
     match host
         .forge()
         .pull_request_get(cwd, pr_ref, true, false)
@@ -1933,6 +2138,7 @@ async fn handle_pr_detail(
                 }))
             }
             PrDetailMode::Activity => {
+                let activity = activity.expect("activity mode reads activity");
                 let reviewers = detail
                     .as_ref()
                     .and_then(|d| d.reviewers.clone())
@@ -1945,7 +2151,12 @@ async fn handle_pr_detail(
                     "updatedAt": summary.updated_at,
                     "syncedAt": summary.synced_at,
                     "reviewers": reviewers,
-                    "activity": reviewers,
+                    "activity": activity.comments,
+                    "commentsTruncated": activity.comments_truncated,
+                    "reviewThreadsTruncated": activity.review_threads_truncated,
+                    "viewer": activity.viewer,
+                    "checkRuns": activity.check_runs,
+                    "checks": detail.as_ref().and_then(|d| d.checks.clone()).unwrap_or_default(),
                 }))
             }
         },
@@ -4581,13 +4792,37 @@ mod tests {
         cua_desk: Option<Arc<HostDesk>>,
         app_engine: Option<Arc<dyn crate::screen::app_port::AppEngine>>,
     ) -> (Host, FakeEngine, tempfile::TempDir) {
-        let dir = tempfile::tempdir().unwrap();
+        make_host_with_forge(cua_desk, app_engine, None).await
+    }
+
+    async fn make_host_with_forge(
+        cua_desk: Option<Arc<HostDesk>>,
+        app_engine: Option<Arc<dyn crate::screen::app_port::AppEngine>>,
+        forge: Option<crate::forge::host::ForgeHostConfig>,
+    ) -> (Host, FakeEngine, tempfile::TempDir) {
+        make_host_with_forge_in(cua_desk, app_engine, forge, None).await
+    }
+
+    async fn make_host_with_forge_in(
+        cua_desk: Option<Arc<HostDesk>>,
+        app_engine: Option<Arc<dyn crate::screen::app_port::AppEngine>>,
+        forge: Option<crate::forge::host::ForgeHostConfig>,
+        scratch: Option<&Path>,
+    ) -> (Host, FakeEngine, tempfile::TempDir) {
+        let dir = match scratch {
+            Some(path) => tempfile::Builder::new()
+                .prefix("host-")
+                .tempdir_in(path)
+                .unwrap(),
+            None => tempfile::tempdir().unwrap(),
+        };
         let path = dir.path().to_path_buf();
         let opts = HostOptions {
             memory_sample: Duration::from_secs(3600),
             grant_wait: Duration::ZERO,
             cua_desk,
             app_engine,
+            forge,
             ..HostOptions::new(
                 path.clone(),
                 1,
@@ -5142,7 +5377,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pull_request_link_list_fencing_and_honest_watch_refusal() {
+    async fn pull_request_link_list_fencing_and_unavailable_forge() {
         let (host, codex, dir) = make_host().await;
         let cwd = dir.path().display().to_string();
         let (tid, caller) = start_thread(&host, &codex, "pr-thread", &cwd).await;
@@ -5265,18 +5500,19 @@ mod tests {
         let loaded_legacy = load_pr_links(&host.options().data_dir).unwrap();
         assert_eq!(loaded_legacy.get(tid.as_str()).unwrap().len(), 1);
 
-        // Watch / unwatch honestly return Unavailable/not_supported instead of pretending to watch.
-        for path in ["pull_request.watch", "pull_request.unwatch"] {
-            let res = handle_host(&host, &caller, path, json!({})).await.unwrap();
-            assert!(
-                matches!(
-                    res,
-                    SurfaceResult::Error { ref error }
-                        if error.code == ErrorCode::Unavailable && error.reason == "not_supported"
-                ),
-                "{path} must return Unavailable/not_supported, got {res:?}"
-            );
-        }
+        // A missing forge cannot establish a baseline; unwatch is idempotent.
+        let res = handle_host(&host, &caller, "pull_request.watch", json!({}))
+            .await
+            .unwrap();
+        assert!(
+            matches!(res, SurfaceResult::Error { ref error } if error.code == ErrorCode::Unavailable)
+        );
+        let res = handle_host(&host, &caller, "pull_request.unwatch", json!({}))
+            .await
+            .unwrap();
+        assert!(
+            matches!(res, SurfaceResult::Ok { ref value, .. } if value["watching"] == false && value["wasWatching"] == false)
+        );
 
         // Corrupt pr-links.json must return storage_failed rather than silently overwriting.
         std::fs::write(host.options().data_dir.join(PR_LINKS_FILE), "{corrupt").unwrap();
@@ -5287,6 +5523,909 @@ mod tests {
             corrupt_list,
             SurfaceResult::Error { ref error } if error.reason == "storage_failed"
         ));
+    }
+
+    #[derive(Clone)]
+    struct WatchBackend {
+        detail: Arc<Mutex<crate::forge::protocol::PullRequestDetail>>,
+        activity: Arc<Mutex<crate::forge::protocol::PullRequestActivity>>,
+    }
+    #[async_trait::async_trait]
+    impl crate::forge::ForgeBackend for WatchBackend {
+        async fn read_pull_request(
+            &self,
+            _: &crate::forge::PullRequestRef,
+        ) -> Result<PullRequestSummary, crate::forge::ForgeBackendError> {
+            Ok(self.detail.lock().unwrap().summary.clone())
+        }
+        async fn read_detail(
+            &self,
+            _: &crate::forge::PullRequestRef,
+        ) -> Result<crate::forge::protocol::PullRequestDetail, crate::forge::ForgeBackendError>
+        {
+            Ok(self.detail.lock().unwrap().clone())
+        }
+        async fn read_activity(
+            &self,
+            _: &crate::forge::PullRequestRef,
+        ) -> Result<crate::forge::protocol::PullRequestActivity, crate::forge::ForgeBackendError>
+        {
+            Ok(self.activity.lock().unwrap().clone())
+        }
+    }
+
+    #[derive(Clone)]
+    struct ControlledWatchBackend {
+        inner: WatchBackend,
+        mode: Arc<std::sync::atomic::AtomicU8>,
+        started: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+    }
+    #[async_trait::async_trait]
+    impl crate::forge::ForgeBackend for ControlledWatchBackend {
+        async fn read_pull_request(
+            &self,
+            pr: &crate::forge::PullRequestRef,
+        ) -> Result<PullRequestSummary, crate::forge::ForgeBackendError> {
+            self.inner.read_pull_request(pr).await
+        }
+        async fn read_detail(
+            &self,
+            pr: &crate::forge::PullRequestRef,
+        ) -> Result<crate::forge::protocol::PullRequestDetail, crate::forge::ForgeBackendError>
+        {
+            match self.mode.load(std::sync::atomic::Ordering::SeqCst) {
+                1 => return Err(Box::new(crate::forge::ForgeError::Transport)),
+                2 => {
+                    return Err(Box::new(crate::forge::ForgeError::RateLimited {
+                        retry_at: None,
+                    }));
+                }
+                3 => {
+                    self.started.notify_one();
+                    self.release.notified().await;
+                }
+                _ => {}
+            }
+            self.inner.read_detail(pr).await
+        }
+        async fn read_activity(
+            &self,
+            pr: &crate::forge::PullRequestRef,
+        ) -> Result<crate::forge::protocol::PullRequestActivity, crate::forge::ForgeBackendError>
+        {
+            self.inner.read_activity(pr).await
+        }
+    }
+
+    fn controlled_watch_backend() -> ControlledWatchBackend {
+        let parsed = parse_pr_url("https://github.com/acme/repo/pull/7").unwrap();
+        ControlledWatchBackend {
+            inner: WatchBackend {
+                detail: Arc::new(Mutex::new(crate::forge::protocol::PullRequestDetail {
+                    summary: fallback_pr_summary(&parsed),
+                    body: None,
+                    head_sha: Some("abc".into()),
+                    reviewers: None,
+                    checks: Some(vec![]),
+                    merge_capabilities: None,
+                })),
+                activity: Arc::new(Mutex::new(crate::forge::protocol::PullRequestActivity {
+                    comments: vec![],
+                    comments_truncated: false,
+                    review_threads_truncated: false,
+                    viewer: "agent".into(),
+                    check_runs: vec![],
+                })),
+            },
+            mode: Arc::new(std::sync::atomic::AtomicU8::new(0)),
+            started: Arc::new(tokio::sync::Notify::new()),
+            release: Arc::new(tokio::sync::Notify::new()),
+        }
+    }
+
+    #[tokio::test]
+    async fn pull_request_watch_rate_limit_and_eight_failures() {
+        use std::sync::atomic::Ordering;
+        let backend = controlled_watch_backend();
+        let forge = crate::forge::host::ForgeHostConfig {
+            service: Some(crate::forge::ForgeService::new(Arc::new(backend.clone()))),
+            ..Default::default()
+        };
+        let (host, codex, dir) = make_host_with_forge(None, None, Some(forge)).await;
+        let (tid, caller) = start_thread(
+            &host,
+            &codex,
+            "watch-failures",
+            &dir.path().display().to_string(),
+        )
+        .await;
+        let url = "https://github.com/acme/repo/pull/7";
+        assert!(
+            handle_host(&host, &caller, "pull_request.watch", json!({"url":url}))
+                .await
+                .unwrap()
+                .is_ok()
+        );
+        let path = host.options().data_dir.join("pr-watches.json");
+        backend.mode.store(2, Ordering::SeqCst);
+        let _ = crate::core::pr_watch::sweep(&host).await;
+        let mut watches: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(watches[0]["failures"], 0);
+        assert!(
+            watches[0]["retry_at_ms"].as_i64().unwrap() > chrono::Utc::now().timestamp_millis()
+        );
+        backend.mode.store(1, Ordering::SeqCst);
+        for failure in 1..=8 {
+            watches[0]["retry_at_ms"] = json!(0);
+            std::fs::write(&path, serde_json::to_vec(&watches).unwrap()).unwrap();
+            let _ = crate::core::pr_watch::sweep(&host).await;
+            watches = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            if failure < 8 {
+                assert_eq!(watches[0]["failures"], failure);
+            }
+        }
+        assert_eq!(watches.as_array().unwrap().len(), 0);
+        let wakes: Vec<_> = host
+            .store()
+            .read_after(&tid, 0)
+            .unwrap()
+            .into_iter()
+            .filter_map(|line| match line.event {
+                LogEvent::InputAccepted(input)
+                    if input.client_request_id.starts_with("pr-watch:") =>
+                {
+                    Some(input.text)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(wakes.len(), 1);
+        assert!(wakes[0].contains("failed to read it from the host 8 times in a row"));
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn pull_request_watch_reports_no_checks_once_per_head() {
+        let backend = controlled_watch_backend();
+        let forge = crate::forge::host::ForgeHostConfig {
+            service: Some(crate::forge::ForgeService::new(Arc::new(backend.clone()))),
+            ..Default::default()
+        };
+        let (host, codex, dir) = make_host_with_forge(None, None, Some(forge)).await;
+        let (tid, caller) = start_thread(
+            &host,
+            &codex,
+            "watch-no-checks",
+            &dir.path().display().to_string(),
+        )
+        .await;
+        assert!(
+            handle_host(
+                &host,
+                &caller,
+                "pull_request.watch",
+                json!({"url":"https://github.com/acme/repo/pull/7"})
+            )
+            .await
+            .unwrap()
+            .is_ok()
+        );
+        let path = host.options().data_dir.join("pr-watches.json");
+        let expire = || {
+            let mut watches: Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            watches[0]["checks_waiting_since_ms"] =
+                json!(chrono::Utc::now().timestamp_millis() - 16 * 60_000);
+            std::fs::write(&path, serde_json::to_vec(&watches).unwrap()).unwrap();
+        };
+        let wakes = || {
+            host.store()
+                .read_after(&tid, 0)
+                .unwrap()
+                .into_iter()
+                .filter_map(|line| match line.event {
+                    LogEvent::InputAccepted(input)
+                        if input.client_request_id.starts_with("pr-watch:") =>
+                    {
+                        Some(input.text)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        expire();
+        crate::core::pr_watch::sweep(&host).await.unwrap();
+        assert_eq!(wakes().len(), 1);
+        assert!(wakes()[0].contains("No checks have reported on abc after 16 minutes"));
+        crate::core::pr_watch::sweep(&host).await.unwrap();
+        assert_eq!(wakes().len(), 1);
+        backend.inner.detail.lock().unwrap().head_sha = Some("def".into());
+        crate::core::pr_watch::sweep(&host).await.unwrap();
+        assert_eq!(wakes().len(), 1);
+        expire();
+        crate::core::pr_watch::sweep(&host).await.unwrap();
+        assert_eq!(wakes().len(), 2);
+        assert!(wakes()[1].contains("No checks have reported on def"));
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn pull_request_watch_done_between_read_and_delivery_drops_wake() {
+        use std::sync::atomic::Ordering;
+        let backend = controlled_watch_backend();
+        let forge = crate::forge::host::ForgeHostConfig {
+            service: Some(crate::forge::ForgeService::new(Arc::new(backend.clone()))),
+            ..Default::default()
+        };
+        let (host, codex, dir) = make_host_with_forge(None, None, Some(forge)).await;
+        let (tid, caller) = start_thread(
+            &host,
+            &codex,
+            "watch-hanging",
+            &dir.path().display().to_string(),
+        )
+        .await;
+        assert!(
+            handle_host(
+                &host,
+                &caller,
+                "pull_request.watch",
+                json!({"url":"https://github.com/acme/repo/pull/7"})
+            )
+            .await
+            .unwrap()
+            .is_ok()
+        );
+        backend.mode.store(3, Ordering::SeqCst);
+        let task_host = host.clone();
+        let sweep = tokio::spawn(async move { crate::core::pr_watch::sweep(&task_host).await });
+        tokio::time::timeout(Duration::from_secs(10), backend.started.notified())
+            .await
+            .unwrap();
+        host.append(
+            &tid,
+            vec![LogEvent::ThreadChanged(Box::new(
+                goat2_contracts::ThreadChanged {
+                    settled_override: Some(Some(goat2_contracts::SettledOverride::Settled)),
+                    settled_at: Some(Some(crate::util::now_rfc3339())),
+                    ..Default::default()
+                },
+            ))],
+        )
+        .unwrap();
+        backend.inner.detail.lock().unwrap().summary.state = PullRequestState::Merged;
+        backend.release.notify_one();
+        tokio::time::timeout(Duration::from_secs(10), sweep)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(!host.store().read_after(&tid, 0).unwrap().iter().any(|line| matches!(&line.event, LogEvent::InputAccepted(input) if input.client_request_id.starts_with("pr-watch:"))));
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn pull_request_list_answers_during_hanging_watch_read() {
+        use std::sync::atomic::Ordering;
+        let backend = controlled_watch_backend();
+        let forge = crate::forge::host::ForgeHostConfig {
+            service: Some(crate::forge::ForgeService::new(Arc::new(backend.clone()))),
+            ..Default::default()
+        };
+        let (host, codex, dir) = make_host_with_forge(None, None, Some(forge)).await;
+        let (_tid, caller) = start_thread(
+            &host,
+            &codex,
+            "watch-list-hanging",
+            &dir.path().display().to_string(),
+        )
+        .await;
+        assert!(
+            handle_host(
+                &host,
+                &caller,
+                "pull_request.watch",
+                json!({"url":"https://github.com/acme/repo/pull/7"})
+            )
+            .await
+            .unwrap()
+            .is_ok()
+        );
+        backend.mode.store(3, Ordering::SeqCst);
+        let task_host = host.clone();
+        let sweep = tokio::spawn(async move { crate::core::pr_watch::sweep(&task_host).await });
+        tokio::time::timeout(Duration::from_secs(10), backend.started.notified())
+            .await
+            .unwrap();
+        let list = tokio::time::timeout(
+            Duration::from_secs(5),
+            handle_host(&host, &caller, "pull_request.list", json!({})),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(list.is_ok());
+        backend.release.notify_one();
+        tokio::time::timeout(Duration::from_secs(10), sweep)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn pull_request_unwatch_cancels_queued_and_rejects_inflight_wake() {
+        use crate::core::actor::{Msg, NewInput};
+        use goat2_contracts::InputSource;
+        let backend = controlled_watch_backend();
+        let forge = crate::forge::host::ForgeHostConfig {
+            service: Some(crate::forge::ForgeService::new(Arc::new(backend))),
+            ..Default::default()
+        };
+        let (host, codex, dir) = make_host_with_forge(None, None, Some(forge)).await;
+        let (tid, caller) = start_thread(
+            &host,
+            &codex,
+            "watch-cancel",
+            &dir.path().display().to_string(),
+        )
+        .await;
+        let url = "https://github.com/acme/repo/pull/7";
+        assert!(
+            handle_host(&host, &caller, "pull_request.watch", json!({"url":url}))
+                .await
+                .unwrap()
+                .is_ok()
+        );
+        let path = host.options().data_dir.join("pr-watches.json");
+        let mut watches: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        watches[0]["pending"] = json!({"id":"pr-watch:queued", "text":"update", "cursor":watches[0]["cursor"], "ended":false});
+        std::fs::write(&path, serde_json::to_vec(&watches).unwrap()).unwrap();
+        let input = || NewInput {
+            caller_run: None,
+            from: InputSource::System,
+            created_by: None,
+            sender_thread_id: None,
+            creation_source: None,
+            text: "update".into(),
+            attachments: vec![],
+            mode: Some(InputMode::Followup),
+            client_request_id: "pr-watch:queued".into(),
+            kind: None,
+            source: None,
+            request_hash: None,
+            target_boundary: None,
+        };
+        let ack = crate::core::commands::ask(&host, &tid, |tx| Msg::Wake(input(), tx))
+            .await
+            .unwrap();
+        watches[0]["delivered_wakes"] = json!(["pr-watch:queued"]);
+        watches[0]["pending"]["id"] = json!("pr-watch:inflight");
+        std::fs::write(&path, serde_json::to_vec(&watches).unwrap()).unwrap();
+        assert!(
+            handle_host(&host, &caller, "pull_request.unwatch", json!({"url":url}))
+                .await
+                .unwrap()
+                .is_ok()
+        );
+        let mut inflight = input();
+        inflight.client_request_id = "pr-watch:inflight".into();
+        assert!(
+            crate::core::commands::ask(&host, &tid, |tx| Msg::Wake(inflight, tx))
+                .await
+                .is_err()
+        );
+        let lines = host.store().read_after(&tid, 0).unwrap();
+        assert!(lines.iter().any(|line| matches!(&line.event, LogEvent::InputChanged(change) if change.input_id == ack.input_id && change.cancelled == Some(true))));
+        assert_eq!(lines.iter().filter(|line| matches!(&line.event, LogEvent::InputAccepted(accepted) if accepted.client_request_id == "pr-watch:queued")).count(), 1);
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn pull_request_stop_cancels_a_final_wake_after_watch_ended() {
+        use crate::core::actor::{Msg, NewInput};
+        use goat2_contracts::InputSource;
+        let backend = controlled_watch_backend();
+        let forge = crate::forge::host::ForgeHostConfig {
+            service: Some(crate::forge::ForgeService::new(Arc::new(backend))),
+            ..Default::default()
+        };
+        let (host, codex, dir) = make_host_with_forge(None, None, Some(forge)).await;
+        let (tid, caller) = start_thread(
+            &host,
+            &codex,
+            "watch-stop-final",
+            &dir.path().display().to_string(),
+        )
+        .await;
+        assert!(
+            handle_host(
+                &host,
+                &caller,
+                "pull_request.watch",
+                json!({"url":"https://github.com/acme/repo/pull/7"})
+            )
+            .await
+            .unwrap()
+            .is_ok()
+        );
+        let path = host.options().data_dir.join("pr-watches.json");
+        let mut watches: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        watches[0]["pending"] = json!({"id":"pr-watch:final", "text":"final update", "cursor":watches[0]["cursor"], "ended":true});
+        std::fs::write(&path, serde_json::to_vec(&watches).unwrap()).unwrap();
+        let input = NewInput {
+            caller_run: None,
+            from: InputSource::System,
+            created_by: None,
+            sender_thread_id: None,
+            creation_source: None,
+            text: "final update".into(),
+            attachments: vec![],
+            mode: Some(InputMode::Followup),
+            client_request_id: "pr-watch:final".into(),
+            kind: None,
+            source: None,
+            request_hash: None,
+            target_boundary: None,
+        };
+        let ack = crate::core::commands::ask(&host, &tid, |tx| Msg::Wake(input, tx))
+            .await
+            .unwrap();
+        std::fs::write(&path, "[]").unwrap();
+        crate::core::commands::ask(&host, &tid, |tx| Msg::Stop {
+            hold: true,
+            reply: Some(tx),
+        })
+        .await
+        .unwrap();
+        assert!(host.store().read_after(&tid, 0).unwrap().iter().any(|line| matches!(&line.event, LogEvent::InputChanged(change) if change.input_id == ack.input_id && change.cancelled == Some(true))));
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn pull_request_watch_skips_archived_and_refuses_done_admission() {
+        use crate::core::actor::{Msg, NewInput};
+        use goat2_contracts::{InputSource, SettledOverride, ThreadChanged};
+        let parsed = parse_pr_url("https://github.com/acme/repo/pull/7").unwrap();
+        let backend = WatchBackend {
+            detail: Arc::new(Mutex::new(crate::forge::protocol::PullRequestDetail {
+                summary: fallback_pr_summary(&parsed),
+                body: None,
+                head_sha: Some("abc".into()),
+                reviewers: None,
+                checks: Some(vec![]),
+                merge_capabilities: None,
+            })),
+            activity: Arc::new(Mutex::new(crate::forge::protocol::PullRequestActivity {
+                comments: vec![],
+                comments_truncated: false,
+                review_threads_truncated: false,
+                viewer: "agent".into(),
+                check_runs: vec![],
+            })),
+        };
+        let forge = crate::forge::host::ForgeHostConfig {
+            service: Some(crate::forge::ForgeService::new(Arc::new(backend))),
+            ..Default::default()
+        };
+        let (host, codex, dir) = make_host_with_forge(None, None, Some(forge)).await;
+        let (tid, caller) = start_thread(
+            &host,
+            &codex,
+            "watch-archive",
+            &dir.path().display().to_string(),
+        )
+        .await;
+        let url = "https://github.com/acme/repo/pull/7";
+        assert!(
+            handle_host(&host, &caller, "pull_request.watch", json!({"url": url}))
+                .await
+                .unwrap()
+                .is_ok()
+        );
+        let pr = goat2_contracts::PullRequestRef {
+            host: parsed.host,
+            repository: parsed.repository,
+            number: parsed.number,
+        };
+        host.append(
+            &tid,
+            vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
+                archived_at: Some(Some(crate::util::now_rfc3339())),
+                ..Default::default()
+            }))],
+        )
+        .unwrap();
+        crate::core::pr_watch::sweep(&host).await.unwrap();
+        assert!(
+            !crate::core::pr_watch::watching(&host, &tid, &pr)
+                .await
+                .unwrap()
+        );
+        let refused = handle_host(&host, &caller, "pull_request.watch", json!({"url":url}))
+            .await
+            .unwrap();
+        assert!(
+            matches!(refused, SurfaceResult::Error { ref error } if error.message == format!("Thread {tid} is settled or archived and cannot watch pull requests."))
+        );
+
+        // A sweep may have selected a watch just before the card became Done.
+        host.append(
+            &tid,
+            vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
+                archived_at: Some(None),
+                settled_override: Some(Some(SettledOverride::Settled)),
+                settled_at: Some(Some(crate::util::now_rfc3339())),
+                ..Default::default()
+            }))],
+        )
+        .unwrap();
+        let refused = handle_host(&host, &caller, "pull_request.watch", json!({"url":url}))
+            .await
+            .unwrap();
+        assert!(
+            matches!(refused, SurfaceResult::Error { ref error } if error.message == format!("Thread {tid} is settled or archived and cannot watch pull requests."))
+        );
+        let input = NewInput {
+            caller_run: None,
+            from: InputSource::System,
+            created_by: None,
+            sender_thread_id: None,
+            creation_source: None,
+            text: "watch update".into(),
+            attachments: vec![],
+            mode: Some(InputMode::Followup),
+            client_request_id: "pr-watch:race".into(),
+            kind: None,
+            source: None,
+            request_hash: None,
+            target_boundary: None,
+        };
+        assert!(
+            crate::core::commands::ask(&host, &tid, |tx| Msg::Wake(input, tx))
+                .await
+                .is_err()
+        );
+        let card = host.store().card(&tid).unwrap();
+        assert_eq!(card.settled_override, Some(SettledOverride::Settled));
+        assert!(!host.store().read_after(&tid, 0).unwrap().iter().any(|line| matches!(&line.event, LogEvent::InputAccepted(input) if input.client_request_id == "pr-watch:race")));
+        host.append(
+            &tid,
+            vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
+                settled_override: Some(None),
+                settled_at: Some(None),
+                ..Default::default()
+            }))],
+        )
+        .unwrap();
+        assert!(
+            handle_host(&host, &caller, "pull_request.watch", json!({"url": url}))
+                .await
+                .unwrap()
+                .is_ok()
+        );
+        crate::core::commands::ask(&host, &tid, |tx| Msg::Stop {
+            hold: true,
+            reply: Some(tx),
+        })
+        .await
+        .unwrap();
+        assert!(
+            !crate::core::pr_watch::watching(&host, &tid, &pr)
+                .await
+                .unwrap()
+        );
+        host.shutdown().await;
+    }
+    #[tokio::test]
+    async fn pull_request_watch_wakes_once_and_unwatch_stops_polling() {
+        use crate::forge::protocol::{
+            PullRequestActivity, PullRequestCheck, PullRequestDetail, PullRequestRemark,
+        };
+        let parsed = parse_pr_url("https://github.com/acme/repo/pull/7").unwrap();
+        let backend = WatchBackend {
+            detail: Arc::new(Mutex::new(PullRequestDetail {
+                summary: fallback_pr_summary(&parsed),
+                body: None,
+                head_sha: Some("abc".into()),
+                reviewers: None,
+                checks: Some(vec![PullRequestCheck {
+                    name: "build".into(),
+                    status: "pending".into(),
+                    description: None,
+                    url: None,
+                    required: Some(true),
+                    placeholder: None,
+                }]),
+                merge_capabilities: None,
+            })),
+            activity: Arc::new(Mutex::new(PullRequestActivity {
+                comments: vec![],
+                comments_truncated: false,
+                review_threads_truncated: false,
+                viewer: "agent".into(),
+                check_runs: vec![],
+            })),
+        };
+        let forge = crate::forge::host::ForgeHostConfig {
+            service: Some(crate::forge::ForgeService::new(Arc::new(backend.clone()))),
+            ..Default::default()
+        };
+        let (host, codex, dir) = make_host_with_forge(None, None, Some(forge)).await;
+        let cwd = dir.path().display().to_string();
+        let (tid, caller) = start_thread(&host, &codex, "watch-thread", &cwd).await;
+        let url = "https://github.com/acme/repo/pull/7";
+        let watch = handle_host(&host, &caller, "pull_request.watch", json!({"url":url}))
+            .await
+            .unwrap();
+        assert!(
+            matches!(watch, SurfaceResult::Ok { ref value, .. } if value["watching"] == true && value["wasWatching"] == false)
+        );
+        let mut original = fallback_pr_summary(&parsed);
+        original.title = "Preserved title".into();
+        let second =
+            fallback_pr_summary(&parse_pr_url("https://github.com/acme/repo/pull/8").unwrap());
+        for summary in [original, second] {
+            host.forge()
+                .link_thread_pr(tid.clone(), PathBuf::from(&cwd), summary.clone());
+            save_pr_link(
+                &host.options().data_dir,
+                PersistedPrLink {
+                    thread_id: tid.clone(),
+                    cwd: PathBuf::from(&cwd),
+                    summary,
+                    linked_at: crate::util::now_rfc3339(),
+                },
+            )
+            .unwrap();
+        }
+        let repeat = handle_host(&host, &caller, "pull_request.watch", json!({"url":url}))
+            .await
+            .unwrap();
+        assert!(
+            matches!(repeat, SurfaceResult::Ok { ref value, .. } if value["wasWatching"] == true)
+        );
+        let links = host.forge().linked_thread_prs(&tid);
+        assert_eq!(
+            links
+                .iter()
+                .find(|entry| entry.summary.number.get() == 7)
+                .unwrap()
+                .summary
+                .title,
+            "Preserved title"
+        );
+        let invalid = handle_host(
+            &host,
+            &caller,
+            "pull_request.watch",
+            json!({"url":"not a url"}),
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(invalid, SurfaceResult::Error { ref error } if error.code == ErrorCode::InvalidRequest)
+        );
+        crate::core::pr_watch::sweep(&host).await.unwrap();
+        let wakes = || {
+            host.store().read_after(&tid, 0).unwrap().iter().filter(|line| matches!(&line.event, LogEvent::InputAccepted(input) if input.client_request_id.starts_with("pr-watch:"))).count()
+        };
+        assert_eq!(wakes(), 0);
+        backend.detail.lock().unwrap().checks.as_mut().unwrap()[0].status = "success".into();
+        backend
+            .activity
+            .lock()
+            .unwrap()
+            .comments
+            .push(PullRequestRemark {
+                id: "review:1".into(),
+                kind: "review".into(),
+                author: Some(goat2_contracts::PullRequestActor {
+                    login: "reviewer".into(),
+                    name: None,
+                    avatar_url: None,
+                    is_bot: None,
+                }),
+                body: "approved".into(),
+                created_at: "2099-01-01T00:00:00Z".into(),
+                edited_at: None,
+                url: None,
+                path: None,
+                review_state: Some("APPROVED".into()),
+            });
+        crate::core::pr_watch::sweep(&host).await.unwrap();
+        assert_eq!(wakes(), 1);
+        crate::core::pr_watch::sweep(&host).await.unwrap();
+        assert_eq!(wakes(), 1);
+        let removed = handle_host(&host, &caller, "pull_request.unwatch", json!({"url":url}))
+            .await
+            .unwrap();
+        assert!(
+            matches!(removed, SurfaceResult::Ok { ref value, .. } if value["wasWatching"] == true)
+        );
+        backend.activity.lock().unwrap().comments[0].edited_at =
+            Some("2099-01-02T00:00:00Z".into());
+        crate::core::pr_watch::sweep(&host).await.unwrap();
+        assert_eq!(wakes(), 1);
+
+        // A new watch and its cursor survive closing and reopening the host.
+        let again = handle_host(&host, &caller, "pull_request.watch", json!({"url":url}))
+            .await
+            .unwrap();
+        assert!(again.is_ok(), "{again:?}");
+        host.shutdown().await;
+        drop(host);
+        let forge = crate::forge::host::ForgeHostConfig {
+            service: Some(crate::forge::ForgeService::new(Arc::new(backend.clone()))),
+            ..Default::default()
+        };
+        let opts = HostOptions {
+            forge: Some(forge),
+            memory_sample: Duration::from_secs(3600),
+            ..HostOptions::new(dir.path().to_owned(), 2, "ui-token".into(), cwd.clone())
+        };
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let restarted = Host::open(
+            opts,
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        restarted.start(&[]).await.unwrap();
+        let pr = goat2_contracts::PullRequestRef {
+            host: parsed.host,
+            repository: parsed.repository,
+            number: parsed.number,
+        };
+        assert!(
+            crate::core::pr_watch::watching(&restarted, &tid, &pr)
+                .await
+                .unwrap()
+        );
+        crate::core::pr_watch::sweep(&restarted).await.unwrap();
+        let count = restarted.store().read_after(&tid, 0).unwrap().iter().filter(|line| matches!(&line.event, LogEvent::InputAccepted(input) if input.client_request_id.starts_with("pr-watch:"))).count();
+        assert_eq!(count, 1, "restart must not repeat an unchanged wake");
+        backend.detail.lock().unwrap().summary.state = PullRequestState::Merged;
+        crate::core::pr_watch::sweep(&restarted).await.unwrap();
+        assert!(
+            !crate::core::pr_watch::watching(&restarted, &tid, &pr)
+                .await
+                .unwrap()
+        );
+        let count = restarted.store().read_after(&tid, 0).unwrap().iter().filter(|line| matches!(&line.event, LogEvent::InputAccepted(input) if input.client_request_id.starts_with("pr-watch:"))).count();
+        assert_eq!(count, 2, "merge produces one final wake");
+        restarted.shutdown().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "read-only live GitHub proof; requires gh authentication and helper dependencies"]
+    async fn pull_request_watch_live_public_cycle() {
+        use crate::forge::credentials::{
+            CredentialError, CredentialMetadata, CredentialSnapshot, CredentialSource,
+        };
+        use crate::forge::helper::{HelperBackend, HelperConfig};
+        struct Source(CredentialSnapshot);
+        #[async_trait::async_trait]
+        impl CredentialSource for Source {
+            async fn snapshot(&self) -> Result<CredentialSnapshot, CredentialError> {
+                Ok(self.0.clone())
+            }
+        }
+        let output = std::process::Command::new("gh")
+            .args(["auth", "token", "--hostname", "github.com"])
+            .output()
+            .expect("gh must be available");
+        assert!(output.status.success(), "gh authentication unavailable");
+        let token = String::from_utf8(output.stdout)
+            .map_err(|_| "gh returned invalid UTF-8")
+            .unwrap();
+        let viewer = std::process::Command::new("gh")
+            .args(["api", "--hostname", "github.com", "user", "--jq", ".login"])
+            .output()
+            .expect("gh must be available");
+        assert!(viewer.status.success(), "gh viewer unavailable");
+        let viewer = String::from_utf8(viewer.stdout)
+            .map_err(|_| "gh returned invalid UTF-8")
+            .unwrap();
+        let snapshot = CredentialSnapshot::external(
+            CredentialMetadata {
+                provider: "github".into(),
+                origin: "https://github.com".into(),
+                account: Some(viewer.trim().to_owned()),
+                secret_kind: None,
+            },
+            crate::secrets::SecretValue::new(token.trim().to_owned()),
+        )
+        .unwrap();
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let helper = Arc::new(HelperBackend::new(HelperConfig {
+            program: "/usr/bin/node".into(),
+            args: vec![
+                "--experimental-strip-types".into(),
+                "--import".into(),
+                root.join("apps/forge-helper/test/support/v1Hooks.ts")
+                    .into_os_string(),
+                root.join("apps/forge-helper/src/main.ts").into_os_string(),
+            ],
+            initialize: json!({"protocol":1,"driver":"v1"}),
+            timeout: Duration::from_secs(60),
+            initialization_timeout: Some(Duration::from_secs(60)),
+            run_as_node: false,
+        }));
+        let forge = crate::forge::host::ForgeHostConfig {
+            helper: Some(helper),
+            credential_source: Some(Arc::new(Source(snapshot))),
+            ..Default::default()
+        };
+        let scratch = PathBuf::from(std::env::var_os("HOME").unwrap())
+            .join(".cache/goat2/scratch/l4/prwatch");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let (host, codex, dir) =
+            make_host_with_forge_in(None, None, Some(forge), Some(&scratch)).await;
+        let (tid, caller) = start_thread(
+            &host,
+            &codex,
+            "live-watch",
+            &dir.path().display().to_string(),
+        )
+        .await;
+        let url = "https://github.com/cli/cli/pull/14196";
+        let watch = handle_host(&host, &caller, "pull_request.watch", json!({"url":url}))
+            .await
+            .unwrap();
+        assert!(watch.is_ok(), "watch failed: {watch:?}");
+        crate::core::pr_watch::sweep(&host).await.unwrap();
+        let parsed = parse_pr_url(url).unwrap();
+        let pr = goat2_contracts::PullRequestRef {
+            host: parsed.host,
+            repository: parsed.repository,
+            number: parsed.number,
+        };
+        let (_, detail) = host
+            .forge()
+            .pull_request_get(dir.path().to_owned(), pr.clone(), true, true)
+            .await
+            .unwrap();
+        let activity = host
+            .forge()
+            .pull_request_activity(dir.path().to_owned(), pr)
+            .await
+            .unwrap();
+        assert!(!activity.comments_truncated && !activity.review_threads_truncated);
+        for kind in ["review", "issue-comment", "review-comment"] {
+            assert!(
+                activity.comments.iter().any(|remark| remark.kind == kind),
+                "missing {kind}"
+            );
+        }
+        assert!(!detail.as_ref().unwrap().checks.as_ref().unwrap().is_empty());
+        assert!(
+            !activity.check_runs.is_empty(),
+            "live PR must expose check runs"
+        );
+        assert!(
+            activity
+                .check_runs
+                .iter()
+                .all(|run| !run.id.is_empty() && !run.status.is_empty())
+        );
+        assert!(
+            activity
+                .check_runs
+                .iter()
+                .any(|run| run.started_at.is_some() || run.completed_at.is_some())
+        );
+        assert!(activity.check_runs.iter().any(|run| run.author.is_some()));
+        let evidence = json!({"url":url, "threadId":tid, "cycle":"completed", "detail":detail, "activity":activity});
+        std::fs::write(
+            scratch.join("public-pr-watch-cycle.json"),
+            serde_json::to_vec_pretty(&evidence).unwrap(),
+        )
+        .unwrap();
+        host.shutdown().await;
     }
 
     #[tokio::test]

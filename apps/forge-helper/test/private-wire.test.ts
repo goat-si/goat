@@ -35,7 +35,7 @@ import { inspect } from "node:util";
 import type { PullRequestSummary } from "@goat2/contracts-rs";
 import { FakeForgeDriver } from "../src/fake.ts";
 import { ForgeError, rememberGitLabCliToken, type ForgeDriver, type ForgeProviderStatus, type ForgeRequestContext, type PullRequestDetail } from "../src/protocol.ts";
-import { isDetail, isProviderStatus, parseCredential, parseProviderRequest, parsePullRequestRequest } from "../src/validation.ts";
+import { isActivity, isDetail, isProviderStatus, parseCredential, parseProviderRequest, parsePullRequestRequest } from "../src/validation.ts";
 
 const cleanSummary: PullRequestSummary = { ...summary, title: "safe title" };
 const detail: PullRequestDetail = {
@@ -51,6 +51,29 @@ const status: ForgeProviderStatus = {
 };
 const fixed = (code: string, message: string) => ({ code, message });
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+test("activity carries stable remarks and rejects malformed or secret-bearing replies", async () => {
+  const activity = {
+    viewer: "agent", commentsTruncated: false, reviewThreadsTruncated: false,
+    checkRuns: [{ id: "run:1", name: "build", author: "actions", status: "completed", conclusion: "success",
+      startedAt: "2026-01-01T00:00:00Z", completedAt: "2026-01-01T00:01:00Z", url: null }],
+    comments: [{ id: "review:1", kind: "review" as const, author: { login: "reviewer", name: null, avatarUrl: null },
+      body: "looks good", createdAt: "2026-01-01T00:00:00Z", editedAt: null, url: null, path: null, reviewState: "APPROVED" }],
+  };
+  assert.equal(isActivity(activity), true);
+  assert.equal(isActivity({ ...activity, comments: [{ ...activity.comments[0], id: "" }] }), false);
+  assert.equal(isActivity({ ...activity, commentsTruncated: undefined }), false);
+  assert.equal(isActivity({ ...activity, checkRuns: [{ ...activity.checkRuns[0], id: "" }] }), false);
+  let result = activity;
+  const h = makeHarness({ getPullRequest: async () => cleanSummary, getPullRequestActivity: async () => result });
+  h.send(1, "initialize", { protocol: 1, driver: "real" }); await tick();
+  h.send(2, "pr.activity", { ...key, credential }); await tick();
+  assert.deepEqual(h.responses.find((frame) => frame.id === 2), { id: 2, result: activity });
+  result = { ...activity, comments: [{ ...activity.comments[0]!, body: credential.value }] };
+  h.send(3, "pr.activity", { ...key, credential }); await tick();
+  assert.deepEqual(h.responses.find((frame) => frame.id === 3), { id: 3, error: fixed("transport", "Forge request failed") });
+  await h.server.close();
+});
 
 function makeHarness(driver: ForgeDriver, name = "real") {
   const responses: Array<Record<string, unknown>> = [];

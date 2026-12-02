@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { readFileSync } from "node:fs";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as Effect from "effect/Effect";
@@ -7,11 +8,14 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as ManagedRuntime from "effect/ManagedRuntime";
 import * as Scope from "effect/Scope";
+import * as Schema from "effect/Schema";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { SourceControlHost } from "../../v1/packages/source-control-core/src/server/SourceControlHost.ts";
 import * as SourceControlRateLimit from "../../v1/packages/source-control-core/src/server/SourceControlRateLimit.ts";
 import { coreResponse } from "../../v1/packages/source-control-github/src/server/gitHubPullRequestTestFixtures.ts";
-import { makeGitHubAdapter } from "../../src/drivers/github.ts";
+import { PullRequestActivity as ActivityQuery } from "../../v1/packages/source-control-github/src/server/pullRequestReads.graphql.ts";
+import { toPullRequestActivityPage } from "../../v1/packages/source-control-github/src/server/gitHubPullRequestJson.ts";
+import { completeReviewThreadTails, makeGitHubAdapter, parseCheckRunPage } from "../../src/drivers/github.ts";
 import { createServer } from "../../src/server.ts";
 import { HostRequestContext, makeHost } from "../../src/host/index.ts";
 import type { CredentialSnapshot } from "../../src/protocol.ts";
@@ -19,6 +23,52 @@ import type { ProviderRuntime } from "../../src/drivers/runtime.ts";
 
 const key = { cwd: "/synthetic", host: "github.com", repository: "acme/web", number: 7 };
 const signal = () => new AbortController().signal;
+test("GitHub activity payload preserves a Bot author without a bot suffix", () => {
+  // GitHub's active activity endpoint is GraphQL: __typename carries the same actor type
+  // that its REST payload exposes as user.type.
+  const response = { repository: { pullRequest: {
+    comments: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{
+      id: "IC_fixture", body: "automated review", createdAt: "2026-01-01T00:00:00Z",
+      lastEditedAt: null, url: "https://github.com/acme/web/pull/7#issuecomment-1",
+      isMinimized: false, author: { __typename: "Bot", login: "automation", avatarUrl: "https://avatars.githubusercontent.com/u/1" },
+    }] },
+    reviews: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+  } } };
+  const decoded = Schema.decodeUnknownSync(ActivityQuery.result)(response);
+  const remark = toPullRequestActivityPage(decoded)!.remarks[0]!;
+  assert.equal(remark.author?.login, "automation");
+  assert.equal(remark.author?.isBot, true);
+  assert.equal(JSON.parse(JSON.stringify(remark)).author.isBot, true);
+});
+test("check-run pages retain stable IDs, actors, timestamps and conclusions", () => {
+  const row = { node_id: "CR_123", name: "build", app: { slug: "actions" }, status: "completed", conclusion: "success",
+    started_at: "2026-01-01T00:00:00Z", completed_at: "2026-01-01T00:01:00Z", html_url: "https://example.test/run/1" };
+  assert.deepEqual(parseCheckRunPage(JSON.stringify({ check_runs: [row] })), [{ id: "CR_123", name: "build", author: "actions",
+    status: "completed", conclusion: "success", startedAt: row.started_at, completedAt: row.completed_at, url: row.html_url }]);
+  for (const invalid of ["invalid JSON", "{}", JSON.stringify({ check_runs: [{ ...row, node_id: "" }] }), JSON.stringify({ check_runs: [{ ...row, started_at: 3 }] })]) {
+    assert.throws(() => parseCheckRunPage(invalid), { code: "transport" });
+  }
+});
+test("activity tails preserve truncation and reject repeated or incomplete pages", async () => {
+  const comment = (id: string) => ({ id, author: null, body: id, createdAt: "2026-01-01T00:00:00Z", url: null });
+  const initial = { comments: [], commentsTruncated: true, reviewThreadsTruncated: false, commentCount: 2,
+    commits: [], reviewThreads: [{ id: "thread", path: "src/a", line: null, side: "right", isResolved: false,
+      isOutdated: false, comments: [comment("first")], commentCount: 2, nextCommentsCursor: "page-1" }] } as const;
+  const seen: string[] = [];
+  const completed = await completeReviewThreadTails(initial, async (thread, cursor) => {
+    seen.push(`${thread}:${cursor}`);
+    return { comments: [comment("second")], nextCursor: null };
+  });
+  assert.deepEqual(seen, ["thread:page-1"]);
+  assert.equal(completed.commentsTruncated, true);
+  assert.deepEqual(completed.comments.map((c) => [c.id, c.kind, c.path]), [["second", "review-comment", "src/a"]]);
+  const proved = await completeReviewThreadTails(initial, async () => ({ comments: [comment("second")], nextCursor: null }), true);
+  assert.equal(proved.commentsTruncated, false);
+  await assert.rejects(completeReviewThreadTails(initial, async () => ({ comments: [], nextCursor: "page-1" })), { code: "payload_too_large" });
+  await assert.rejects(completeReviewThreadTails(initial, async () => ({ comments: [], nextCursor: null })), { code: "transport" });
+  const truncated = { ...initial, reviewThreadsTruncated: true };
+  assert.equal(await completeReviewThreadTails(truncated, async () => { throw Error("must not read"); }), truncated);
+});
 const credential = (value: string, account = "account"): CredentialSnapshot => ({ provider: "github", origin: "https://github.com", account, sourceFingerprint: "stable-fingerprint", value });
 const node = (title = "Pull request 7") => ({
   number: 7, title, url: "https://github.com/acme/web/pull/7", state: "OPEN", isDraft: false,
@@ -77,6 +127,32 @@ const response = (request: Incoming, title = "Pull request 7", extra: Record<str
   if (request.query.includes("PullRequestCore")) return { body: coreResponse({ title, state: "CLOSED", headRefOid: "", ...extra }) };
   throw new Error(`Unexpected request: ${request.query.slice(0, 60)}`);
 };
+
+test("recorded GitHub bot comments and review pass through the activity driver", async () => {
+  // Public storytold/deckcraft#2582 GraphQL responses, captured 2026-12-03. Only the
+  // authenticated viewer login in the review-thread response was replaced for privacy.
+  const activity = JSON.parse(readFileSync(new URL("../fixtures/pr-watch/github-activity.json", import.meta.url), "utf8"));
+  const threads = JSON.parse(readFileSync(new URL("../fixtures/pr-watch/github-review-threads.json", import.meta.url), "utf8"));
+  const normalized = JSON.parse(readFileSync(new URL("../fixtures/pr-watch/github-normalized.json", import.meta.url), "utf8"));
+  const sha = "a".repeat(40);
+  const realKey = { cwd: "/synthetic", host: "github.com", repository: "storytold/deckcraft", number: 2582 };
+  const h = harness((request) => {
+    if (request.url === "https://api.github.com/user") return { body: { id: 123, login: "fixture-viewer" } };
+    if (request.url.includes("/check-runs?")) return { body: { check_runs: [] } };
+    if (request.query.includes("PullRequestActivity")) return { body: activity };
+    if (request.query.includes("ReviewThreads")) return { body: threads };
+    if (request.query.includes("PullRequestCore")) return { body: coreResponse({ number: 2582, url: "https://github.com/storytold/deckcraft/pull/2582", state: "CLOSED", headRefOid: sha }) };
+    throw new Error(`unexpected GitHub request: ${request.url} ${request.query.slice(0, 100)}`);
+  });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const result = await adapter.getPullRequestActivity!(realKey, credential("fixture"), signal());
+    for (const kind of ["issue-comment", "review-comment", "review"]) {
+      assert.ok(result.comments.some((comment) => comment.kind === kind && comment.author?.isBot === true), kind);
+    }
+    assert.deepEqual(result, normalized);
+  } finally { await h.runtime.dispose(); }
+});
 
 test("real driver normalizes summary and detail, including nullable author and head SHA", async () => {
   const h = harness((request) => response(request));
