@@ -2345,17 +2345,36 @@ async fn wedged_antigravity_prompt_stops_fast_and_respawned_session_succeeds() {
     fresh.session.shutdown().await;
 }
 
-/// Responsive Antigravity `session/cancel` settles cleanly without killing the session, and the
-/// same session handles a follow-up turn.
+/// Post-interrupt restart & resume: even when Antigravity responds cleanly to `session/cancel`,
+/// `restart_after_interrupt()` immediately tears down the `agy` process (`is_exited() == true`,
+/// `Exited` emitted) so no wedged runtime state can leak, and the next turn resumes cleanly via
+/// `session/resume` on a fresh process.
 #[tokio::test]
-async fn responsive_antigravity_cancel_keeps_session_reusable() {
-    let mut run = start(
-        &[("GOAT_ACP_HANG_PROMPT_FOREVER", "1")],
-        RuntimeMode::FullAccess,
-    )
-    .await;
-    let started = run
-        .handle
+async fn antigravity_post_interrupt_restarts_process_and_resumes_next_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().join("w");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let log = dir.path().join("log.jsonl");
+    let eng = AcpEngineFactory::new(Arc::new(Antigravity::default())).with_mcp_bridge(
+        goat2_engine_acp::McpBridgeCommand::new(TEST_BRIDGE, Vec::<String>::new()),
+    );
+    let mut handle = eng
+        .start(spec(
+            &cwd,
+            &log,
+            RuntimeMode::FullAccess,
+            &low(),
+            &[
+                ("GOAT_ACP_ANTIGRAVITY", "1"),
+                ("GOAT_ACP_HANG_PROMPT_FOREVER", "1"),
+            ],
+            None,
+        ))
+        .await
+        .expect("start initial session");
+    let session_id = handle.engine_ref.id.clone();
+
+    let started = handle
         .session
         .start_turn(
             input("cancel me"),
@@ -2372,7 +2391,7 @@ async fn responsive_antigravity_cancel_keeps_session_reusable() {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             if matches!(
-                run.handle.events.recv().await.expect("event"),
+                handle.events.recv().await.expect("event"),
                 EngineEvent::TextDelta { .. }
             ) {
                 break;
@@ -2382,40 +2401,82 @@ async fn responsive_antigravity_cancel_keeps_session_reusable() {
     .await
     .expect("child proved prompt started");
 
-    run.handle.session.interrupt(&turn_id).await.unwrap();
-    let outcome = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            match run.handle.events.recv().await.expect("event") {
-                EngineEvent::TurnFinished { outcome, .. } => break outcome,
-                EngineEvent::Exited { reason } => {
-                    panic!("responsive soft-cancel must not kill the session: {reason}")
+    handle.session.interrupt(&turn_id).await.unwrap();
+    assert!(
+        handle.session.is_exited(),
+        "post-interrupt restart must mark Antigravity session exited"
+    );
+
+    let mut saw_interrupted = false;
+    let mut saw_exited = false;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !(saw_interrupted && saw_exited) {
+            match handle.events.recv().await.expect("event") {
+                EngineEvent::TurnFinished { outcome, .. } => {
+                    assert_eq!(outcome, TurnOutcome::Interrupted);
+                    saw_interrupted = true;
+                }
+                EngineEvent::Exited { .. } => {
+                    saw_exited = true;
                 }
                 _ => {}
             }
         }
     })
     .await
-    .expect("interrupted promptly");
-    assert_eq!(outcome, TurnOutcome::Interrupted);
+    .expect("TurnFinished(Interrupted) and Exited emitted");
 
-    // Same session stays alive and accepts a follow-up turn.
-    let next_turn = run
-        .handle
+    // Next turn respawns a fresh process and resumes the same session via `session/resume`.
+    let resume_log = dir.path().join("resume_log.jsonl");
+    let mut resume_spec = spec(
+        &cwd,
+        &resume_log,
+        RuntimeMode::FullAccess,
+        &low(),
+        &[("GOAT_ACP_ANTIGRAVITY", "1")],
+        None,
+    );
+    resume_spec.resume = Some(goat2_contracts::EngineRef {
+        driver: goat2_contracts::EngineDriver::Antigravity,
+        id: session_id.clone(),
+    });
+    let mut resumed = eng.start(resume_spec).await.expect("resumed start");
+    assert_eq!(resumed.engine_ref.id, session_id);
+    let TurnStartResult::Accepted { .. } = resumed
         .session
         .start_turn(
-            input("follow-up"),
+            input("follow-up after restart"),
             &TurnSettings {
                 run_id: None,
                 model_selection: low(),
                 runtime_mode: RuntimeMode::FullAccess,
             },
         )
-        .await;
-    assert!(
-        matches!(next_turn, TurnStartResult::Accepted { .. }),
-        "{next_turn:?}"
-    );
-    run.handle.session.shutdown().await;
+        .await
+    else {
+        panic!("expected resumed turn accepted");
+    };
+    let mut events = Vec::new();
+    let outcome = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let ev = resumed.events.recv().await.expect("event");
+            if let EngineEvent::TurnFinished { outcome, .. } = &ev {
+                let out = outcome.clone();
+                events.push(ev);
+                break out;
+            }
+            events.push(ev);
+        }
+    })
+    .await
+    .expect("resumed turn finished");
+    assert_eq!(outcome, TurnOutcome::Done);
+    assert!(!answer_text(&events).is_empty());
+    let log_entries = read_log(&resume_log);
+    assert_eq!(logged(&log_entries, "session/resume").len(), 1);
+    assert_eq!(logged(&log_entries, "session/load").len(), 0);
+    assert_eq!(logged(&log_entries, "session/new").len(), 0);
+    resumed.session.shutdown().await;
 }
 
 /// Antigravity session open recovers automatically from a transient startup/stale-process failure
@@ -2561,5 +2622,516 @@ async fn antigravity_session_load_replay_never_leaks_into_live_turn() {
             "replay leaked into live turn event: {debug}"
         );
     }
+    handle.session.shutdown().await;
+}
+
+fn antigravity_with_profile(profile_dir: &Path) -> Antigravity {
+    use goat2_engine_acp::agents::antigravity::{AntigravityInstallation, AntigravityLaunch};
+    use goat2_engine_acp::agents::antigravity_auth::AntigravityProfile;
+    Antigravity {
+        launch: Some(AntigravityLaunch {
+            installation: AntigravityInstallation {
+                executable_path: env!("CARGO_BIN_EXE_goat2-acp-mock-agent").into(),
+                harness_path: None,
+                version: Some("1.5.20".into()),
+                managed: false,
+            },
+            profile: AntigravityProfile::new(profile_dir, "true".into()),
+            runtime_temp_directory: None,
+            base_env: Some(std::collections::HashMap::new()),
+        }),
+        ..Default::default()
+    }
+}
+
+fn write_transcript_lines(profile_dir: &Path, session_id: &str, steps: &[Value]) {
+    let logs = profile_dir.join(format!(
+        "antigravity-acp/brain/{session_id}/.system_generated/logs"
+    ));
+    std::fs::create_dir_all(&logs).unwrap();
+    let body = steps
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(logs.join("transcript.jsonl"), body).unwrap();
+}
+
+/// Fast `DONE` transcript settlement: when `session/prompt` stays open after assistant output and
+/// `transcript.jsonl` records a terminal `PLANNER_RESPONSE` (`status: "DONE"`, `tool_calls: []`),
+/// GOAT settles promptly as `TurnOutcome::Done`, emits `EngineEvent::TokenUsage` BEFORE
+/// `TurnFinished`, marks `is_exited() == true`, and recycles the session cleanly.
+#[tokio::test]
+async fn transcript_fast_done_settles_open_prompt_and_emits_token_usage() {
+    const SESSION_ID: &str = "4bd56ad6-8454-440f-8cd8-e7a90e0bc654";
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().join("w");
+    let profile_dir = dir.path().join("profile");
+    std::fs::create_dir_all(&cwd).unwrap();
+    std::fs::create_dir_all(&profile_dir).unwrap();
+    let log = dir.path().join("log.jsonl");
+    let script = write_script(
+        dir.path(),
+        &[
+            json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Transcript done answer."}}}),
+            json!({"hang": true}),
+        ],
+    );
+    let factory = AcpEngineFactory::new(Arc::new(antigravity_with_profile(&profile_dir)))
+        .with_mcp_bridge(goat2_engine_acp::McpBridgeCommand::new(
+            TEST_BRIDGE,
+            Vec::<String>::new(),
+        ))
+        .with_idle_turn_settlement(Some(goat2_engine_acp::IdleTurnSettlement {
+            after_schedule: Duration::from_secs(60),
+            after_silence: Duration::from_secs(60),
+        }))
+        .with_transcript_settlement(Some(goat2_engine_acp::TranscriptSettlementPolicy {
+            settle_delay: Duration::from_millis(25),
+            poll_interval: Duration::from_millis(40),
+            ceiling: Duration::from_millis(400),
+        }));
+    let mut handle = factory
+        .start(spec(
+            &cwd,
+            &log,
+            RuntimeMode::FullAccess,
+            &low(),
+            &[
+                ("GOAT_ACP_ANTIGRAVITY", "1"),
+                ("GOAT_ACP_SESSION_ID", SESSION_ID),
+                ("GOAT_ACP_SCRIPT", script.to_str().unwrap()),
+            ],
+            None,
+        ))
+        .await
+        .expect("start");
+    assert_eq!(handle.engine_ref.id, SESSION_ID);
+
+    let TurnStartResult::Accepted { turn_id } = handle
+        .session
+        .start_turn(
+            input("finish via transcript"),
+            &TurnSettings {
+                run_id: None,
+                model_selection: low(),
+                runtime_mode: RuntimeMode::FullAccess,
+            },
+        )
+        .await
+    else {
+        panic!("expected accepted turn");
+    };
+
+    // Wait for assistant text (child proved prompt started) before writing terminal transcript.
+    let mut events = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let ev = handle.events.recv().await.expect("event");
+            let got_text = matches!(&ev, EngineEvent::TextDelta { .. });
+            events.push(ev);
+            if got_text {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("assistant text arrived");
+
+    // Write terminal PLANNER_RESPONSE slightly after initial output (covers fallback poll too).
+    write_transcript_lines(
+        &profile_dir,
+        SESSION_ID,
+        &[
+            json!({"step_index": 0, "type": "USER_INPUT", "status": "DONE", "content": "finish via transcript"}),
+            json!({"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE",
+                "input_tokens": 180, "cache_read_tokens": 60, "output_tokens": 45,
+                "reasoning_output_tokens": 12, "content": "Transcript done answer.", "tool_calls": []}),
+        ],
+    );
+
+    let outcome = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let ev = handle.events.recv().await.expect("event");
+            if let EngineEvent::TurnFinished { outcome, .. } = &ev {
+                let out = outcome.clone();
+                events.push(ev);
+                break out;
+            }
+            events.push(ev);
+        }
+    })
+    .await
+    .expect("fast DONE settled turn");
+    assert_eq!(outcome, TurnOutcome::Done);
+    assert_eq!(answer_text(&events), "Transcript done answer.");
+    assert!(
+        handle.session.is_exited(),
+        "fast DONE settlement must recycle the wedged session"
+    );
+
+    // TokenUsage must be emitted exactly once and strictly BEFORE TurnFinished.
+    let usage_positions: Vec<_> = events
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, ev)| match ev {
+            EngineEvent::TokenUsage {
+                turn_id: tid,
+                usage,
+            } => Some((idx, tid.clone(), usage.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(usage_positions.len(), 1, "events: {events:?}");
+    let (usage_idx, usage_turn_id, usage) = &usage_positions[0];
+    let finished_idx = events
+        .iter()
+        .position(|ev| matches!(ev, EngineEvent::TurnFinished { .. }))
+        .unwrap();
+    assert!(
+        usage_idx < &finished_idx,
+        "TokenUsage must precede TurnFinished"
+    );
+    assert_eq!(usage_turn_id.as_deref(), Some(turn_id.as_str()));
+    assert_eq!(usage.used_tokens, 225);
+    assert_eq!(usage.input_tokens, Some(180));
+    assert_eq!(usage.cached_input_tokens, Some(60));
+    assert_eq!(usage.output_tokens, Some(45));
+    assert_eq!(usage.reasoning_output_tokens, Some(12));
+
+    // Process exits cleanly after TurnFinished.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if matches!(
+                handle.events.recv().await.expect("event"),
+                EngineEvent::Exited { .. }
+            ) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("Exited event after fast DONE recycle");
+}
+
+/// Zero false early termination: while a foreground tool call is `in_progress` (even when a prior
+/// turn's `DONE` or an in-flight tool-call step exists in `transcript.jsonl`), fast-`DONE` NEVER
+/// settles early; it settles ONLY once the tool completes and a new terminal `PLANNER_RESPONSE`
+/// (`status: "DONE"`, `tool_calls: []`) arrives after the turn's baseline.
+#[tokio::test]
+async fn transcript_fast_done_blocks_while_tool_in_progress_and_settles_after_completion() {
+    const SESSION_ID: &str = "5bd56ad6-8454-440f-8cd8-e7a90e0bc654";
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().join("w");
+    let profile_dir = dir.path().join("profile");
+    std::fs::create_dir_all(&cwd).unwrap();
+    std::fs::create_dir_all(&profile_dir).unwrap();
+    let log = dir.path().join("log.jsonl");
+    let release_tool = dir.path().join("release_tool");
+
+    // Pre-seed a completed prior turn in transcript.jsonl BEFORE start_turn (baseline gating).
+    let mut steps = vec![
+        json!({"step_index": 0, "type": "USER_INPUT", "status": "DONE", "content": "prior turn"}),
+        json!({"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE",
+            "input_tokens": 50, "cache_read_tokens": 0, "output_tokens": 10,
+            "content": "Prior done.", "tool_calls": []}),
+    ];
+    write_transcript_lines(&profile_dir, SESSION_ID, &steps);
+
+    let script = write_script(
+        dir.path(),
+        &[
+            json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Running tool..."}}}),
+            json!({"update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "tool-fg-1",
+                "title": "Run cargo test",
+                "kind": "execute",
+                "status": "in_progress",
+                "rawInput": {"command": "cargo test"}
+            }}),
+            json!({"waitFor": release_tool.to_str().unwrap()}),
+            json!({"update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "tool-fg-1",
+                "status": "completed"
+            }}),
+            json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": " All green."}}}),
+            json!({"hang": true}),
+        ],
+    );
+    let factory = AcpEngineFactory::new(Arc::new(antigravity_with_profile(&profile_dir)))
+        .with_mcp_bridge(goat2_engine_acp::McpBridgeCommand::new(
+            TEST_BRIDGE,
+            Vec::<String>::new(),
+        ))
+        .with_idle_turn_settlement(Some(goat2_engine_acp::IdleTurnSettlement {
+            after_schedule: Duration::from_secs(60),
+            after_silence: Duration::from_secs(60),
+        }))
+        .with_transcript_settlement(Some(goat2_engine_acp::TranscriptSettlementPolicy {
+            settle_delay: Duration::from_millis(25),
+            poll_interval: Duration::from_millis(30),
+            ceiling: Duration::from_millis(500),
+        }));
+    let mut handle = factory
+        .start(spec(
+            &cwd,
+            &log,
+            RuntimeMode::FullAccess,
+            &low(),
+            &[
+                ("GOAT_ACP_ANTIGRAVITY", "1"),
+                ("GOAT_ACP_SESSION_ID", SESSION_ID),
+                ("GOAT_ACP_SCRIPT", script.to_str().unwrap()),
+            ],
+            None,
+        ))
+        .await
+        .expect("start");
+
+    let TurnStartResult::Accepted { .. } = handle
+        .session
+        .start_turn(
+            input("run checks"),
+            &TurnSettings {
+                run_id: None,
+                model_selection: low(),
+                runtime_mode: RuntimeMode::FullAccess,
+            },
+        )
+        .await
+    else {
+        panic!("expected accepted turn");
+    };
+
+    // Wait for tool_call ItemStarted (proves child started and foreground tool is in_progress).
+    let mut events = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let ev = handle.events.recv().await.expect("event");
+            let saw_tool = matches!(
+                &ev,
+                EngineEvent::ItemStarted { item, .. }
+                    if matches!(item.body, TurnItemBody::CommandExecution { .. })
+            );
+            events.push(ev);
+            if saw_tool {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("foreground tool started");
+
+    // Append current turn's planner step WITH non-empty tool_calls while tool is in_progress.
+    steps.push(
+        json!({"step_index": 2, "type": "USER_INPUT", "status": "DONE", "content": "run checks"}),
+    );
+    steps.push(
+        json!({"step_index": 3, "type": "PLANNER_RESPONSE", "status": "DONE",
+        "input_tokens": 100, "cache_read_tokens": 20, "output_tokens": 25,
+        "content": "Running tool...", "tool_calls": [{"name": "run_command"}]}),
+    );
+    write_transcript_lines(&profile_dir, SESSION_ID, &steps);
+
+    // Wait past settle_delay + multiple poll intervals: turn MUST NOT settle while tool runs.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(120), handle.events.recv())
+            .await
+            .is_err(),
+        "turn must never settle while a foreground tool is in_progress"
+    );
+
+    // Complete the tool and stream final text, but keep transcript at GENERIC tool output first.
+    steps.push(
+        json!({"step_index": 4, "type": "GENERIC", "status": "DONE", "content": "test result: ok"}),
+    );
+    write_transcript_lines(&profile_dir, SESSION_ID, &steps);
+    std::fs::write(&release_tool, b"go").unwrap();
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let ev = handle.events.recv().await.expect("event");
+            let got_final_chunk = matches!(
+                &ev,
+                EngineEvent::TextDelta { text, .. } if text.contains("All green.")
+            );
+            events.push(ev);
+            if got_final_chunk {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("final text chunk arrived");
+
+    // Still at GENERIC step (no terminal PLANNER_RESPONSE yet): must NOT settle early.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(80), handle.events.recv())
+            .await
+            .is_err(),
+        "turn must not settle before terminal PLANNER_RESPONSE without tool_calls"
+    );
+
+    // Now append terminal PLANNER_RESPONSE (status: DONE, tool_calls: []).
+    steps.push(
+        json!({"step_index": 5, "type": "PLANNER_RESPONSE", "status": "DONE",
+        "input_tokens": 300, "cache_read_tokens": 100, "output_tokens": 50,
+        "content": "All green.", "tool_calls": []}),
+    );
+    write_transcript_lines(&profile_dir, SESSION_ID, &steps);
+
+    let outcome = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let ev = handle.events.recv().await.expect("event");
+            if let EngineEvent::TurnFinished { outcome, .. } = &ev {
+                let out = outcome.clone();
+                events.push(ev);
+                break out;
+            }
+            events.push(ev);
+        }
+    })
+    .await
+    .expect("settled once tool completed and DONE arrived");
+    assert_eq!(outcome, TurnOutcome::Done);
+    assert!(answer_text(&events).contains("All green."));
+    let usage = events
+        .iter()
+        .find_map(|ev| match ev {
+            EngineEvent::TokenUsage { usage, .. } => Some(usage),
+            _ => None,
+        })
+        .expect("TokenUsage emitted");
+    // Cumulative includes prior (50+10) + step 3 (100+25) + step 5 (300+50) = 535.
+    assert_eq!(usage.used_tokens, 350);
+    assert_eq!(usage.total_processed_tokens, Some(535));
+    assert_eq!(usage.input_tokens, Some(450));
+    assert_eq!(usage.cached_input_tokens, Some(120));
+    assert_eq!(usage.output_tokens, Some(85));
+    handle.session.shutdown().await;
+}
+
+/// Normal `finalize` emits `EngineEvent::TokenUsage` once (deduplicated) when transcript usage is
+/// present and keeps the session alive without recycling.
+#[tokio::test]
+async fn normal_finalize_emits_transcript_token_usage_once_and_keeps_session_alive() {
+    const SESSION_ID: &str = "6bd56ad6-8454-440f-8cd8-e7a90e0bc654";
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().join("w");
+    let profile_dir = dir.path().join("profile");
+    std::fs::create_dir_all(&cwd).unwrap();
+    std::fs::create_dir_all(&profile_dir).unwrap();
+    let log = dir.path().join("log.jsonl");
+    let release_prompt = dir.path().join("release_prompt");
+    let script = write_script(
+        dir.path(),
+        &[
+            json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Normal reply."}}}),
+            json!({"waitFor": release_prompt.to_str().unwrap()}),
+        ],
+    );
+    let factory = AcpEngineFactory::new(Arc::new(antigravity_with_profile(&profile_dir)))
+        .with_mcp_bridge(goat2_engine_acp::McpBridgeCommand::new(
+            TEST_BRIDGE,
+            Vec::<String>::new(),
+        ))
+        .with_transcript_settlement(Some(goat2_engine_acp::TranscriptSettlementPolicy {
+            settle_delay: Duration::from_secs(30),
+            poll_interval: Duration::from_secs(30),
+            ceiling: Duration::from_secs(60),
+        }));
+    let mut handle = factory
+        .start(spec(
+            &cwd,
+            &log,
+            RuntimeMode::FullAccess,
+            &low(),
+            &[
+                ("GOAT_ACP_ANTIGRAVITY", "1"),
+                ("GOAT_ACP_SESSION_ID", SESSION_ID),
+                ("GOAT_ACP_SCRIPT", script.to_str().unwrap()),
+            ],
+            None,
+        ))
+        .await
+        .expect("start");
+
+    let TurnStartResult::Accepted { turn_id } = handle
+        .session
+        .start_turn(
+            input("normal turn"),
+            &TurnSettings {
+                run_id: None,
+                model_selection: low(),
+                runtime_mode: RuntimeMode::FullAccess,
+            },
+        )
+        .await
+    else {
+        panic!("expected accepted turn");
+    };
+
+    let mut events = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let ev = handle.events.recv().await.expect("event");
+            let got_text = matches!(&ev, EngineEvent::TextDelta { .. });
+            events.push(ev);
+            if got_text {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("assistant text arrived");
+
+    write_transcript_lines(
+        &profile_dir,
+        SESSION_ID,
+        &[
+            json!({"step_index": 0, "type": "USER_INPUT", "status": "DONE", "content": "normal turn"}),
+            json!({"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE",
+                "input_tokens": 120, "cache_read_tokens": 40, "output_tokens": 30,
+                "content": "Normal reply.", "tool_calls": []}),
+        ],
+    );
+    std::fs::write(&release_prompt, b"go").unwrap();
+
+    let outcome = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let ev = handle.events.recv().await.expect("event");
+            if let EngineEvent::TurnFinished { outcome, .. } = &ev {
+                let out = outcome.clone();
+                events.push(ev);
+                break out;
+            }
+            events.push(ev);
+        }
+    })
+    .await
+    .expect("normal turn finished");
+    assert_eq!(outcome, TurnOutcome::Done);
+    assert!(
+        !handle.session.is_exited(),
+        "normal prompt completion must keep session alive"
+    );
+    let usage_events: Vec<_> = events
+        .iter()
+        .filter_map(|ev| match ev {
+            EngineEvent::TokenUsage {
+                turn_id: tid,
+                usage,
+            } => Some((tid.clone(), usage.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(usage_events.len(), 1, "events: {events:?}");
+    assert_eq!(usage_events[0].0.as_deref(), Some(turn_id.as_str()));
+    assert_eq!(usage_events[0].1.used_tokens, 150);
+    assert_eq!(usage_events[0].1.input_tokens, Some(120));
+    assert_eq!(usage_events[0].1.cached_input_tokens, Some(40));
+    assert_eq!(usage_events[0].1.output_tokens, Some(30));
     handle.session.shutdown().await;
 }

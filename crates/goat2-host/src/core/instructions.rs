@@ -266,6 +266,52 @@ pub fn orchestration_with_options(listed: impl Fn(&str) -> bool, native_subagent
     out
 }
 
+/// Concise operational guidance for GOAT-managed worktrees and disk headroom, emitted when the
+/// session has GOAT tools and lists `worktree.status` or `worktree.handoff`.
+pub const WORKTREE_AND_DISK: &str = "## Worktree and disk
+
+- Check `worktree.status` before heavy git or build operations to inspect the active branch, dirty state, and disk headroom.
+- Use `worktree.handoff` (for this thread) or `thread.launch` with `workspaceStrategy:{type:\"worktree\"}` (for a separate thread) instead of ad-hoc `git worktree add` or manual clones.
+- Keep build caches and scratch directories bounded; stop and report if disk headroom is critically low.";
+
+/// Renders the `## Worktree and disk` guidance section gated strictly on the paths `listed`
+/// serves (`None` when neither `worktree.status` nor `worktree.handoff` is listed).
+pub fn worktree_and_disk(listed: impl Fn(&str) -> bool) -> Option<String> {
+    let has_status = listed("worktree.status");
+    let has_handoff = listed("worktree.handoff");
+    if !has_status && !has_handoff {
+        return None;
+    }
+    let has_launch = listed("thread.launch");
+    let mut out = String::from("## Worktree and disk\n");
+    if has_status {
+        push_rule(
+            &mut out,
+            "- Check `worktree.status` before heavy git or build operations to inspect the active branch, dirty state, and disk headroom.",
+        );
+    }
+    match (has_handoff, has_launch) {
+        (true, true) => push_rule(
+            &mut out,
+            "- Use `worktree.handoff` (for this thread) or `thread.launch` with `workspaceStrategy:{type:\"worktree\"}` (for a separate thread) instead of ad-hoc `git worktree add` or manual clones.",
+        ),
+        (true, false) => push_rule(
+            &mut out,
+            "- Use `worktree.handoff` for this thread instead of ad-hoc `git worktree add` or manual clones.",
+        ),
+        (false, true) => push_rule(
+            &mut out,
+            "- Use `thread.launch` with `workspaceStrategy:{type:\"worktree\"}` for extra checkouts instead of ad-hoc `git worktree add` or manual clones.",
+        ),
+        (false, false) => {}
+    }
+    push_rule(
+        &mut out,
+        "- Keep build caches and scratch directories bounded; stop and report if disk headroom is critically low.",
+    );
+    Some(out)
+}
+
 /// What a minimal session appends to its engine's instructions: the development discipline always,
 /// the orchestration section only when the session has GOAT's tools (v1 `goatInstructionsText`).
 pub fn session_text(has_goat_tools: bool, listed: impl Fn(&str) -> bool) -> String {
@@ -414,8 +460,9 @@ pub fn runtime_info_text(
 /// Composes the full `append_system_prompt` for a GOAT 2 session:
 /// 1. `DEVELOPMENT` (always)
 /// 2. `orchestration_with_options` (when `has_goat_tools`)
-/// 3. `<browser>` core guidance (only when `has_goat_tools && browser && listed("screen.run")`)
-/// 4. `<runtime_info>` + active `<computer_use>` / `<screen_code>` sections (gated strictly on
+/// 3. `## Worktree and disk` (when `has_goat_tools` and `worktree.status` or `worktree.handoff` is listed)
+/// 4. `<browser>` core guidance (only when `has_goat_tools && browser && listed("screen.run")`)
+/// 5. `<runtime_info>` + active `<computer_use>` / `<screen_code>` sections (gated strictly on
 ///    live session capabilities and `listed("screen.run")`).
 pub fn compose_session_instructions(
     ctx: &SessionInstructionsContext,
@@ -426,6 +473,9 @@ pub fn compose_session_instructions(
         sections.push(orchestration_with_options(&listed, ctx.native_subagents));
         if ctx.code_mode_listed && listed("code.run") {
             sections.push(CODE_MODE_SKILL_CORE.to_owned());
+        }
+        if let Some(worktree_section) = worktree_and_disk(&listed) {
+            sections.push(worktree_section);
         }
         if ctx.browser && listed("screen.run") {
             sections.push(browser_skill_core(&listed));
@@ -700,6 +750,9 @@ mod tests {
         };
         assert!(runtime_info_text(&ctx, |_| true).len() < 4000);
         assert!(browser_skill_core(|_| true).len() < 4000);
+        assert!(WORKTREE_AND_DISK.len() < 4000);
+        assert!(worktree_and_disk(|_| true).unwrap().len() < 4000);
+        assert!(worktree_and_disk(crate::mcp::listed).unwrap().len() < 4000);
     }
 
     #[test]
@@ -766,18 +819,14 @@ mod tests {
             "decision.request",
             "docs.search",
             "docs.read",
+            "worktree.handoff",
         ] {
             assert!(
                 real.contains(expected),
                 "real surface should include `{expected}`: {real}"
             );
         }
-        for unlisted in [
-            "memory.recall",
-            "pull_request",
-            "worktree.handoff",
-            "html.preview",
-        ] {
+        for unlisted in ["memory.recall", "pull_request", "html.preview"] {
             assert!(
                 !real.contains(unlisted),
                 "real surface must not include unlisted `{unlisted}`: {real}"
@@ -968,10 +1017,12 @@ mod tests {
         assert!(minimal.contains("environment.settings_update"));
         assert!(minimal.contains("docs.search"));
         assert!(minimal.contains("docs.read"));
+        assert!(minimal.contains("## Worktree and disk"));
+        assert!(minimal.contains("worktree.status"));
+        assert!(minimal.contains("worktree.handoff"));
         // Never claims unlisted tools or unimplemented worktree isolation options.
         assert!(!minimal.contains("memory.recall"));
         assert!(!minimal.contains("pull_request"));
-        assert!(!minimal.contains("worktree.handoff"));
         assert!(!minimal.contains("isolation:\"worktree\""));
         assert!(!minimal.contains("html.preview"));
         // MCP-3b serves decision.request, so its lane rule is listed.
@@ -1017,6 +1068,7 @@ mod tests {
         assert!(text_no_mcp.contains("## GOAT development discipline"));
         assert!(text_no_mcp.contains("<runtime_info>"));
         assert!(!text_no_mcp.contains("## GOAT orchestration"));
+        assert!(!text_no_mcp.contains("## Worktree and disk"));
         assert!(!text_no_mcp.contains("<browser>"));
         assert!(!text_no_mcp.contains("<screen_code>"));
         assert!(!text_no_mcp.contains("<code_mode>"));
@@ -1033,6 +1085,50 @@ mod tests {
         );
         let without_code_mode = compose_session_instructions(&with_code_mode, |p| p != "code.run");
         assert!(!without_code_mode.contains("<code_mode>"));
+    }
+
+    #[test]
+    fn worktree_and_disk_section_gates_paths_and_fits_budget() {
+        assert!(WORKTREE_AND_DISK.starts_with("## Worktree and disk"));
+        assert!(WORKTREE_AND_DISK.len() < 4000);
+        assert!(worktree_and_disk(|_| false).is_none());
+
+        let only_status = |p: &str| p == "worktree.status";
+        let status_section = worktree_and_disk(only_status).expect("status listed");
+        assert!(status_section.len() < 4000);
+        assert!(status_section.contains("`worktree.status`"));
+        assert!(!status_section.contains("worktree.handoff"));
+        assert!(!status_section.contains("thread.launch"));
+        assert_rule_lines_name_only_listed_paths(&status_section, only_status);
+
+        let only_handoff = |p: &str| p == "worktree.handoff";
+        let handoff_section = worktree_and_disk(only_handoff).expect("handoff listed");
+        assert!(handoff_section.len() < 4000);
+        assert!(handoff_section.contains("`worktree.handoff`"));
+        assert!(!handoff_section.contains("worktree.status"));
+        assert!(!handoff_section.contains("thread.launch"));
+        assert_rule_lines_name_only_listed_paths(&handoff_section, only_handoff);
+
+        let all_live =
+            worktree_and_disk(crate::mcp::listed).expect("live surface lists worktree ops");
+        assert!(all_live.len() < 4000);
+        assert!(all_live.contains("`worktree.status`"));
+        assert!(all_live.contains("`worktree.handoff`"));
+        assert!(all_live.contains("`thread.launch`"));
+        assert!(all_live.contains("critically low"));
+        assert_rule_lines_name_only_listed_paths(&all_live, crate::mcp::listed);
+
+        let ctx = SessionInstructionsContext {
+            has_goat_tools: true,
+            harness: "Codex".into(),
+            ..Default::default()
+        };
+        let without_worktree_ops = compose_session_instructions(&ctx, |p| {
+            !matches!(p, "worktree.status" | "worktree.handoff")
+        });
+        assert!(!without_worktree_ops.contains("## Worktree and disk"));
+        let with_worktree_ops = compose_session_instructions(&ctx, crate::mcp::listed);
+        assert!(with_worktree_ops.contains("## Worktree and disk"));
     }
 
     #[test]

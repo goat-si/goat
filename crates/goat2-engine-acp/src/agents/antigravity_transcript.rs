@@ -17,10 +17,31 @@
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde_json::Value;
 
+pub use crate::flavor::TranscriptSettlementPolicy;
 use crate::items::parse_rfc3339_ms;
+
+/// Idle quiet window after terminal assistant output before polling the session transcript for
+/// `PLANNER_RESPONSE` with `status == "DONE"` and empty `tool_calls`.
+pub const FAST_DONE_SETTLE_DELAY: Duration = Duration::from_secs(3);
+/// Fallback poll interval while waiting for the session transcript to flush terminal `DONE`.
+pub const FAST_DONE_POLL_INTERVAL: Duration = Duration::from_secs(10);
+/// Maximum polling ceiling after assistant output goes quiet before falling back to normal
+/// idle/silence settlement.
+pub const FAST_DONE_CEILING: Duration = Duration::from_secs(30);
+
+/// Default Antigravity transcript fast-`DONE` settlement policy (`3s` settle, `10s` poll, `30s`
+/// ceiling).
+pub fn default_settlement_policy() -> TranscriptSettlementPolicy {
+    TranscriptSettlementPolicy {
+        settle_delay: FAST_DONE_SETTLE_DELAY,
+        poll_interval: FAST_DONE_POLL_INTERVAL,
+        ceiling: FAST_DONE_CEILING,
+    }
+}
 
 /// The most of one transcript the reader reads.
 pub const MAX_READ_BYTES: u64 = 8 * 1024 * 1024;
@@ -297,6 +318,271 @@ impl SubagentTranscript {
     }
 }
 
+/// True when `value` is a hyphenated UUID accepted as an Antigravity session or subagent id.
+pub fn is_valid_session_id(value: &str) -> bool {
+    is_uuid(value)
+}
+
+/// Baseline position in a session's `transcript.jsonl` recorded when a turn or steered prompt
+/// starts, so prior turns' `DONE` steps can never falsely settle the new turn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TranscriptBaseline {
+    /// Number of valid JSON object steps observed when the baseline was captured.
+    pub step_count: usize,
+    /// File length in bytes when the baseline was captured.
+    pub file_len: u64,
+    /// Highest numeric `step_index` observed when the baseline was captured, if present.
+    pub last_step_index: Option<u64>,
+}
+
+/// Outcome of inspecting a session's `transcript.jsonl` relative to a [TranscriptBaseline].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TranscriptTurnState {
+    /// True when at least one new step appeared after the baseline and the latest step in the
+    /// transcript is a `PLANNER_RESPONSE` with `status == "DONE"` and empty `tool_calls`.
+    pub turn_done: bool,
+    /// True when at least one `PLANNER_RESPONSE` step after the baseline carried non-zero token
+    /// counts.
+    pub has_turn_usage: bool,
+    /// Cumulative and last-step token usage aggregated from `PLANNER_RESPONSE` steps in the
+    /// transcript (`None` when total usage is zero).
+    pub usage: Option<goat2_contracts::ThreadTokenUsageSnapshot>,
+    /// Current transcript position (for advancing a baseline on steer or next turn).
+    pub latest_baseline: TranscriptBaseline,
+}
+
+fn clamp_wire_u64(value: u64) -> u64 {
+    value.min(goat2_contracts::limits::MAX_SAFE_WIRE_INTEGER)
+}
+
+fn safe_token_u64(value: Option<&Value>) -> Option<u64> {
+    let value = value?;
+    if let Some(n) = value.as_u64() {
+        return Some(clamp_wire_u64(n));
+    }
+    if let Some(n) = value.as_i64() {
+        return u64::try_from(n).ok().map(clamp_wire_u64);
+    }
+    let f = value.as_f64()?;
+    if !f.is_finite() || f < 0.0 {
+        return None;
+    }
+    Some(clamp_wire_u64(f.round() as u64))
+}
+
+fn read_bounded_transcript(path: &Path) -> std::io::Result<(Vec<u8>, u64, bool)> {
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    let mut cut = false;
+    if len > MAX_READ_BYTES {
+        file.seek(SeekFrom::Start(len - MAX_READ_BYTES))?;
+        cut = true;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_READ_BYTES).read_to_end(&mut bytes)?;
+    if cut {
+        let start = bytes
+            .iter()
+            .position(|b| *b == b'\n')
+            .map_or(bytes.len(), |p| p + 1);
+        bytes.drain(..start);
+    }
+    Ok((bytes, len, cut))
+}
+
+/// Capture the current baseline of `session_id`'s `transcript.jsonl` inside `profile`.
+/// Returns [TranscriptBaseline::default] if the file does not exist yet or cannot be read.
+pub fn read_session_baseline(profile: &Path, session_id: &str) -> TranscriptBaseline {
+    let Some(path) = transcript_path(profile, session_id) else {
+        return TranscriptBaseline::default();
+    };
+    read_session_turn(&path, TranscriptBaseline::default())
+        .map(|state| state.latest_baseline)
+        .unwrap_or_default()
+}
+
+/// Inspect `session_id`'s `transcript.jsonl` inside `profile` (reusing UUID + profile
+/// canonicalization symlink-safety checks) relative to `baseline`.
+pub fn inspect_session_turn(
+    profile: &Path,
+    session_id: &str,
+    baseline: TranscriptBaseline,
+) -> Option<TranscriptTurnState> {
+    let path = transcript_path(profile, session_id)?;
+    read_session_turn(&path, baseline).ok()
+}
+
+/// Read and inspect the session transcript at `path` relative to `baseline`.
+pub fn read_session_turn(
+    path: &Path,
+    baseline: TranscriptBaseline,
+) -> std::io::Result<TranscriptTurnState> {
+    let (bytes, file_len, truncated) = read_bounded_transcript(path)?;
+    Ok(parse_session_turn_with_meta(
+        &bytes, file_len, truncated, baseline,
+    ))
+}
+
+/// Parse session transcript lines relative to `baseline`, detecting terminal `PLANNER_RESPONSE`
+/// (`status == "DONE"`, empty `tool_calls`) and aggregating cumulative + last-step token usage.
+pub fn parse_session_turn(bytes: &[u8], baseline: TranscriptBaseline) -> TranscriptTurnState {
+    parse_session_turn_with_meta(bytes, bytes.len() as u64, false, baseline)
+}
+
+fn parse_session_turn_with_meta(
+    bytes: &[u8],
+    file_len: u64,
+    truncated: bool,
+    baseline: TranscriptBaseline,
+) -> TranscriptTurnState {
+    let text = String::from_utf8_lossy(bytes);
+    let mut step_count: usize = 0;
+    let mut max_step_index: Option<u64> = None;
+
+    let mut total_input: u64 = 0;
+    let mut total_cached: u64 = 0;
+    let mut total_output: u64 = 0;
+    let mut total_reasoning: u64 = 0;
+    let mut total_processed: u64 = 0;
+    let mut saw_input = false;
+    let mut saw_cached = false;
+    let mut saw_output = false;
+    let mut saw_reasoning = false;
+
+    let mut last_input: Option<u64> = None;
+    let mut last_cached: Option<u64> = None;
+    let mut last_output: Option<u64> = None;
+    let mut last_reasoning: Option<u64> = None;
+    let mut last_used: Option<u64> = None;
+
+    let mut saw_new_step = false;
+    let mut turn_done = false;
+    let mut has_turn_usage = false;
+    let mut saw_user_input_in_tail = false;
+    let file_grew = file_len > baseline.file_len;
+
+    for line in text.lines() {
+        let Ok(Value::Object(step)) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let current_ordinal = step_count;
+        step_count += 1;
+
+        let step_idx = step.get("step_index").and_then(Value::as_u64);
+        if let Some(idx) = step_idx {
+            max_step_index = Some(max_step_index.map_or(idx, |m| m.max(idx)));
+        }
+
+        let step_type = step.get("type").and_then(Value::as_str);
+        if step_type == Some("USER_INPUT") {
+            saw_user_input_in_tail = true;
+        }
+
+        let is_after_baseline =
+            if let (Some(idx), Some(base_idx)) = (step_idx, baseline.last_step_index) {
+                idx > base_idx
+            } else if !truncated {
+                current_ordinal >= baseline.step_count
+            } else if file_grew {
+                saw_user_input_in_tail
+            } else {
+                false
+            };
+
+        if step_type == Some("PLANNER_RESPONSE") {
+            let input = safe_token_u64(step.get("input_tokens"));
+            let cached = safe_token_u64(step.get("cache_read_tokens"));
+            let output = safe_token_u64(step.get("output_tokens"));
+            let reasoning = safe_token_u64(step.get("reasoning_output_tokens"));
+            if input.is_some() || cached.is_some() || output.is_some() || reasoning.is_some() {
+                let in_val = input.unwrap_or(0);
+                let cache_val = cached.unwrap_or(0);
+                let out_val = output.unwrap_or(0);
+                let base_used = in_val.max(cache_val).saturating_add(out_val);
+                let step_used = clamp_wire_u64(if base_used > 0 {
+                    base_used
+                } else {
+                    reasoning.unwrap_or(0)
+                });
+                if let Some(v) = input {
+                    saw_input = true;
+                    total_input = clamp_wire_u64(total_input.saturating_add(v));
+                }
+                if let Some(v) = cached {
+                    saw_cached = true;
+                    total_cached = clamp_wire_u64(total_cached.saturating_add(v));
+                }
+                if let Some(v) = output {
+                    saw_output = true;
+                    total_output = clamp_wire_u64(total_output.saturating_add(v));
+                }
+                if let Some(v) = reasoning {
+                    saw_reasoning = true;
+                    total_reasoning = clamp_wire_u64(total_reasoning.saturating_add(v));
+                }
+                total_processed = clamp_wire_u64(total_processed.saturating_add(step_used));
+                last_input = input;
+                last_cached = cached;
+                last_output = output;
+                last_reasoning = reasoning;
+                last_used = Some(step_used);
+                if is_after_baseline && step_used > 0 {
+                    has_turn_usage = true;
+                }
+            }
+        }
+
+        if is_after_baseline {
+            saw_new_step = true;
+            if step_type == Some("PLANNER_RESPONSE") {
+                let status_done = step.get("status").and_then(Value::as_str) == Some("DONE");
+                let has_tool_calls = match step.get("tool_calls") {
+                    None | Some(Value::Null) => false,
+                    Some(Value::Array(calls)) => !calls.is_empty(),
+                    Some(_) => true,
+                };
+                turn_done = status_done && !has_tool_calls;
+            } else {
+                turn_done = false;
+            }
+        }
+    }
+
+    let used_tokens = last_used
+        .filter(|v| *v > 0)
+        .or_else(|| (total_processed > 0).then_some(total_processed));
+    let usage = used_tokens.map(|used_tokens| goat2_contracts::ThreadTokenUsageSnapshot {
+        used_tokens,
+        total_processed_tokens: Some(total_processed),
+        max_tokens: None,
+        input_tokens: saw_input.then_some(total_input),
+        cached_input_tokens: saw_cached.then_some(total_cached),
+        output_tokens: saw_output.then_some(total_output),
+        reasoning_output_tokens: saw_reasoning.then_some(total_reasoning),
+        last_used_tokens: last_used,
+        last_input_tokens: last_input,
+        last_cached_input_tokens: last_cached,
+        last_output_tokens: last_output,
+        last_reasoning_output_tokens: last_reasoning,
+        tool_uses: None,
+        duration_ms: None,
+        auto_compact_threshold: None,
+        compacts_automatically: None,
+        cost: None,
+    });
+
+    TranscriptTurnState {
+        turn_done: saw_new_step && turn_done,
+        has_turn_usage,
+        usage,
+        latest_baseline: TranscriptBaseline {
+            step_count,
+            file_len,
+            last_step_index: max_step_index,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -524,5 +810,190 @@ mod tests {
                 .as_deref()
                 .is_none_or(|t| t.encode_utf16().count() <= MAX_TEXT_CHARS)
         }));
+    }
+
+    #[test]
+    fn default_settlement_policy_matches_spec_durations() {
+        let policy = default_settlement_policy();
+        assert_eq!(policy.settle_delay, Duration::from_secs(3));
+        assert_eq!(policy.poll_interval, Duration::from_secs(10));
+        assert_eq!(policy.ceiling, Duration::from_secs(30));
+    }
+
+    #[test]
+    fn session_turn_done_requires_new_terminal_planner_response_without_tool_calls() {
+        // Turn 1 completes cleanly with terminal PLANNER_RESPONSE (status: DONE, tool_calls: []).
+        let turn1 = run();
+        let state1 = parse_session_turn(&lines(&turn1), TranscriptBaseline::default());
+        assert!(state1.turn_done);
+        assert!(state1.has_turn_usage);
+        assert_eq!(state1.latest_baseline.step_count, 5);
+        assert_eq!(state1.latest_baseline.last_step_index, Some(4));
+
+        // Turn 2 starts from Turn 1's baseline: prior DONE must NEVER falsely settle Turn 2.
+        let before_turn2 = parse_session_turn(&lines(&turn1), state1.latest_baseline);
+        assert!(!before_turn2.turn_done);
+        assert!(!before_turn2.has_turn_usage);
+
+        // Turn 2 appends USER_INPUT + PLANNER_RESPONSE with non-empty tool_calls: NOT done.
+        let mut turn2 = turn1.clone();
+        turn2.push(
+            json!({"step_index":5, "type":"USER_INPUT", "status":"DONE", "content":"Run tests"}),
+        );
+        turn2.push(
+            json!({"step_index":6, "type":"PLANNER_RESPONSE", "status":"DONE",
+            "input_tokens":200, "cache_read_tokens":80, "output_tokens":40,
+            "content":"Running tests.", "tool_calls":[{"name":"run_command"}]}),
+        );
+        let in_flight_tool = parse_session_turn(&lines(&turn2), state1.latest_baseline);
+        assert!(
+            !in_flight_tool.turn_done,
+            "non-empty tool_calls must never settle early"
+        );
+        assert!(in_flight_tool.has_turn_usage);
+
+        // Tool output arrives (GENERIC): still NOT done.
+        turn2.push(json!({"step_index":7, "type":"GENERIC", "status":"DONE", "content":"ok"}));
+        assert!(!parse_session_turn(&lines(&turn2), state1.latest_baseline).turn_done);
+
+        // Planner still streaming (status != DONE): still NOT done.
+        let mut streaming = turn2.clone();
+        streaming.push(
+            json!({"step_index":8, "type":"PLANNER_RESPONSE", "status":"RUNNING",
+            "content":"Almost done", "tool_calls":[]}),
+        );
+        assert!(!parse_session_turn(&lines(&streaming), state1.latest_baseline).turn_done);
+
+        // Planner status ERROR: NOT done.
+        let mut errored = turn2.clone();
+        errored.push(
+            json!({"step_index":8, "type":"PLANNER_RESPONSE", "status":"ERROR",
+            "content":"Failed", "tool_calls":[]}),
+        );
+        assert!(!parse_session_turn(&lines(&errored), state1.latest_baseline).turn_done);
+
+        // Malformed non-array tool_calls fails closed: NOT done.
+        let mut malformed_tools = turn2.clone();
+        malformed_tools.push(
+            json!({"step_index":8, "type":"PLANNER_RESPONSE", "status":"DONE",
+            "content":"Weird", "tool_calls":"run_command"}),
+        );
+        assert!(!parse_session_turn(&lines(&malformed_tools), state1.latest_baseline).turn_done);
+
+        // Terminal PLANNER_RESPONSE with status: DONE and tool_calls: [] -> settled!
+        turn2.push(
+            json!({"step_index":8, "type":"PLANNER_RESPONSE", "status":"DONE",
+            "input_tokens":300, "cache_read_tokens":150, "output_tokens":50,
+            "reasoning_output_tokens":20, "content":"All tests pass.", "tool_calls":[]}),
+        );
+        let settled = parse_session_turn(&lines(&turn2), state1.latest_baseline);
+        assert!(settled.turn_done);
+        assert!(settled.has_turn_usage);
+
+        // A subsequent SYSTEM_MESSAGE or USER_INPUT invalidates DONE until a new planner turn finishes.
+        let mut with_followup = turn2.clone();
+        with_followup.push(json!({"step_index":9, "type":"SYSTEM_MESSAGE", "status":"DONE", "content":"subagent done"}));
+        assert!(!parse_session_turn(&lines(&with_followup), state1.latest_baseline).turn_done);
+
+        // Step-count baseline also works when steps omit `step_index`.
+        let no_index = vec![
+            json!({"type":"USER_INPUT", "status":"DONE", "content":"hi"}),
+            json!({"type":"PLANNER_RESPONSE", "status":"DONE", "content":"done", "tool_calls":[]}),
+        ];
+        let base = parse_session_turn(&lines(&no_index), TranscriptBaseline::default());
+        assert!(base.turn_done);
+        assert!(!parse_session_turn(&lines(&no_index), base.latest_baseline).turn_done);
+    }
+
+    #[test]
+    fn session_turn_aggregates_cumulative_and_last_step_token_usage() {
+        let steps = vec![
+            json!({"step_index":0, "type":"USER_INPUT", "status":"DONE", "content":"go"}),
+            json!({"step_index":1, "type":"PLANNER_RESPONSE", "status":"DONE",
+                "input_tokens":100, "cache_read_tokens":20, "output_tokens":30,
+                "reasoning_output_tokens":10, "tool_calls":[{"name":"read_file"}]}),
+            json!({"step_index":2, "type":"GENERIC", "status":"DONE", "content":"file contents"}),
+            json!({"step_index":3, "type":"PLANNER_RESPONSE", "status":"DONE",
+                "input_tokens":250, "cache_read_tokens":120, "output_tokens":50,
+                "reasoning_output_tokens":15, "content":"Summary.", "tool_calls":[]}),
+        ];
+        let state = parse_session_turn(&lines(&steps), TranscriptBaseline::default());
+        assert!(state.turn_done);
+        assert!(state.has_turn_usage);
+        let usage = state.usage.expect("usage snapshot");
+        assert_eq!(usage.used_tokens, 300);
+        assert_eq!(usage.total_processed_tokens, Some(430));
+        assert_eq!(usage.input_tokens, Some(350));
+        assert_eq!(usage.cached_input_tokens, Some(140));
+        assert_eq!(usage.output_tokens, Some(80));
+        assert_eq!(usage.reasoning_output_tokens, Some(25));
+        assert_eq!(usage.last_used_tokens, Some(300));
+        assert_eq!(usage.last_input_tokens, Some(250));
+        assert_eq!(usage.last_cached_input_tokens, Some(120));
+        assert_eq!(usage.last_output_tokens, Some(50));
+        assert_eq!(usage.last_reasoning_output_tokens, Some(15));
+        // Valid wire serialization under contract safe_u64 limits.
+        let encoded = serde_json::to_value(&usage).expect("serializes cleanly");
+        let decoded: goat2_contracts::ThreadTokenUsageSnapshot =
+            serde_json::from_value(encoded).expect("round-trips cleanly");
+        assert_eq!(decoded, usage);
+
+        // Zero-token transcript yields no usage snapshot.
+        let zero = parse_session_turn(
+            &lines(&[
+                json!({"type":"PLANNER_RESPONSE", "status":"DONE", "content":"ok", "tool_calls":[]}),
+            ]),
+            TranscriptBaseline::default(),
+        );
+        assert!(zero.turn_done);
+        assert!(!zero.has_turn_usage);
+        assert_eq!(zero.usage, None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn inspect_session_turn_refuses_symlink_escape_and_non_uuid() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        let logs = profile.join(format!(
+            "antigravity-acp/brain/{CHILD}/.system_generated/logs"
+        ));
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::write(logs.join("transcript.jsonl"), lines(&run())).unwrap();
+
+        let ok = inspect_session_turn(&profile, CHILD, TranscriptBaseline::default())
+            .expect("valid uuid inside profile");
+        assert!(ok.turn_done);
+        assert!(ok.usage.is_some());
+
+        for bad in [
+            "../escape",
+            "not-a-uuid",
+            "",
+            &format!("{CHILD}/../{CHILD}"),
+        ] {
+            assert_eq!(
+                inspect_session_turn(&profile, bad, TranscriptBaseline::default()),
+                None,
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            inspect_session_turn(Path::new(""), CHILD, TranscriptBaseline::default()),
+            None
+        );
+
+        let escaped = "3bd56ad6-8454-440f-8cd8-e7a90e0bc654";
+        let outside = dir.path().join("outside.jsonl");
+        std::fs::write(&outside, lines(&run())).unwrap();
+        let link_dir = profile.join(format!(
+            "antigravity-acp/brain/{escaped}/.system_generated/logs"
+        ));
+        std::fs::create_dir_all(&link_dir).unwrap();
+        std::os::unix::fs::symlink(&outside, link_dir.join("transcript.jsonl")).unwrap();
+        assert_eq!(
+            inspect_session_turn(&profile, escaped, TranscriptBaseline::default()),
+            None
+        );
     }
 }

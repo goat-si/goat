@@ -517,6 +517,20 @@ pub struct IdleTurnSettlement {
     pub after_silence: std::time::Duration,
 }
 
+/// Fast `DONE` settlement policy backed by the agent's on-disk session transcript (e.g.
+/// Antigravity's `transcript.jsonl`), used when `session/prompt` stays open after the agent has
+/// already persisted a terminal `PLANNER_RESPONSE` (`status == "DONE"`, empty `tool_calls`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TranscriptSettlementPolicy {
+    /// Quiet window after assistant output before polling the transcript for terminal `DONE`.
+    pub settle_delay: std::time::Duration,
+    /// Fallback poll interval when the transcript has not yet recorded terminal `DONE`.
+    pub poll_interval: std::time::Duration,
+    /// Maximum polling window from when output went quiet before falling back to normal
+    /// idle/silence settlement.
+    pub ceiling: std::time::Duration,
+}
+
 /// One ACP agent's handling. Every method has v1's shared-runtime default.
 pub trait AcpFlavor: Send + Sync + 'static {
     /// v1 driver kind: `grok`, `fx`, `antigravity` or `acpRegistry`.
@@ -900,6 +914,30 @@ pub trait AcpFlavor: Send + Sync + 'static {
     /// Post-output idle turn-settlement policy for ACP agents whose `session/prompt` RPC can stay
     /// open indefinitely after the assistant finishes outputting its final reply. Default `None`.
     fn idle_turn_settlement(&self) -> Option<IdleTurnSettlement> {
+        None
+    }
+    /// Fast `DONE` settlement policy backed by the agent's on-disk session transcript. Default
+    /// `None`.
+    fn transcript_settlement(&self) -> Option<TranscriptSettlementPolicy> {
+        None
+    }
+    /// Snapshot the session transcript baseline before a prompt runs. Returns `None` when this
+    /// session has no inspectable transcript (e.g. no profile configured or non-UUID session id);
+    /// returns `Some(TranscriptBaseline::default())` when a transcript path is valid even before
+    /// the file is created on the first turn.
+    fn session_transcript_baseline(
+        &self,
+        _session_id: &str,
+    ) -> Option<crate::agents::antigravity_transcript::TranscriptBaseline> {
+        None
+    }
+    /// Inspect the session's on-disk transcript relative to `baseline` for terminal `DONE` and
+    /// token usage. Always called off the async runtime (`spawn_blocking`).
+    fn inspect_session_transcript(
+        &self,
+        _session_id: &str,
+        _baseline: crate::agents::antigravity_transcript::TranscriptBaseline,
+    ) -> Option<crate::agents::antigravity_transcript::TranscriptTurnState> {
         None
     }
     /// True when a non-failed root tool call is a harness-native schedule tool (such as

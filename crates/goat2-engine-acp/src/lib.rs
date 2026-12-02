@@ -37,6 +37,6 @@ pub use engine::{
 pub use flavor::{
     AcpFlavor, AgentEnv, AuthPolicy, ClientCaps, FlavorEvent, IdleTurnSettlement, LaunchCommand,
     ModelWrite, NativeElicitationForm, PromptError, PromptOutcomeCheck, ResumeMethod, StdoutLine,
-    SubagentSessionEvent, SubagentUpdate,
+    SubagentSessionEvent, SubagentUpdate, TranscriptSettlementPolicy,
 };
 pub use mcp::McpBridgeCommand;

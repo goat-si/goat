@@ -37,7 +37,7 @@ use crate::{
         AcpFlavor, AuthFailure, AuthPolicy, ClientCaps, ClientRead, ConfigWrite, ExtRequest,
         FlavorEvent, IdleTurnSettlement, LaunchCommand, ModeContext, ModeWrite, ModelWrite,
         NativeElicitationForm, ObservedAccount, PromptAttachment, ResumeMethod, StderrLine,
-        StdoutLine, SubagentUpdate, runtime_set_mode,
+        StdoutLine, SubagentUpdate, TranscriptSettlementPolicy, runtime_set_mode,
     },
     items::ToolState,
     policy::{Disposition, RuntimePolicy},
@@ -656,6 +656,11 @@ impl AcpFlavor for Antigravity {
     fn steers_with_prompt(&self, init: &InitializeInfo) -> bool {
         parse_version(init.agent_version.as_deref()).is_some_and(|v| v >= PROMPT_STEERING_RELEASE)
     }
+    /// Tear down the `agy` process immediately after an interrupt so wedged in-flight turns cannot
+    /// poison subsequent prompts; the next turn resumes cleanly via `session/resume`.
+    fn restart_after_interrupt(&self) -> bool {
+        true
+    }
     /// Tight cancel grace for Antigravity: allow responsive `agy` soft-cancel within 1.5 s,
     /// then abort the local prompt and hard-teardown the wedged process group immediately.
     fn cancel_grace(&self) -> Option<std::time::Duration> {
@@ -723,6 +728,34 @@ impl AcpFlavor for Antigravity {
             after_schedule: IDLE_SETTLE_AFTER_SCHEDULE,
             after_silence: IDLE_SETTLE_AFTER_SILENCE,
         })
+    }
+    fn transcript_settlement(&self) -> Option<TranscriptSettlementPolicy> {
+        Some(super::antigravity_transcript::default_settlement_policy())
+    }
+    fn session_transcript_baseline(
+        &self,
+        session_id: &str,
+    ) -> Option<super::antigravity_transcript::TranscriptBaseline> {
+        let profile = self.profile_key();
+        if profile.as_os_str().is_empty()
+            || !super::antigravity_transcript::is_valid_session_id(session_id)
+        {
+            return None;
+        }
+        Some(super::antigravity_transcript::read_session_baseline(
+            &profile, session_id,
+        ))
+    }
+    fn inspect_session_transcript(
+        &self,
+        session_id: &str,
+        baseline: super::antigravity_transcript::TranscriptBaseline,
+    ) -> Option<super::antigravity_transcript::TranscriptTurnState> {
+        super::antigravity_transcript::inspect_session_turn(
+            &self.profile_key(),
+            session_id,
+            baseline,
+        )
     }
     fn is_turn_holding_schedule_tool(&self, tool: &ToolState) -> bool {
         antigravity_protocol::is_native_schedule_tool(tool)
@@ -1119,6 +1152,19 @@ mod tests {
             Some(IdleTurnSettlement {
                 after_schedule: Duration::from_secs(2 * 60),
                 after_silence: Duration::from_secs(15 * 60),
+            })
+        );
+        assert!(Antigravity::default().restart_after_interrupt());
+        assert_eq!(
+            Antigravity::default().resume_method(),
+            Some(ResumeMethod::Resume)
+        );
+        assert_eq!(
+            Antigravity::default().transcript_settlement(),
+            Some(TranscriptSettlementPolicy {
+                settle_delay: Duration::from_secs(3),
+                poll_interval: Duration::from_secs(10),
+                ceiling: Duration::from_secs(30),
             })
         );
     }

@@ -357,7 +357,12 @@ pub fn handle_request(agent: &Arc<Agent>, id: &Value, method: &str, params: &Val
                     agent.error(id, -32000, "Authentication required");
                     return true;
                 }
-                agent.respond(id, json!({"sessionId": "mock-session-1", "configOptions": antigravity_config_options()}));
+                let session_id =
+                    env("GOAT_ACP_SESSION_ID").unwrap_or_else(|| "mock-session-1".to_owned());
+                agent.respond(
+                    id,
+                    json!({"sessionId": session_id, "configOptions": antigravity_config_options()}),
+                );
             }
             "session/resume" | "session/load" => {
                 if flag("GOAT_ACP_ANTIGRAVITY_STALE_RESUME") {

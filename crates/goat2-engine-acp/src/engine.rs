@@ -40,8 +40,8 @@ use async_trait::async_trait;
 use futures::future::BoxFuture;
 use goat2_contracts::{
     ChatAttachment, ChatAttachmentType, EngineRef, ItemId, ModelSelection, ProviderCapabilities,
-    ProviderRequestKind, RequestId, RequestKind, RequestOutcome, ThreadId, TurnItem, TurnItemBody,
-    TurnItemStatus,
+    ProviderRequestKind, RequestId, RequestKind, RequestOutcome, ThreadId,
+    ThreadTokenUsageSnapshot, TurnItem, TurnItemBody, TurnItemStatus,
 };
 use goat2_engine_api::{
     EngineError, EngineEvent, EngineFactory, EngineHandle, EngineInput, EngineSession,
@@ -57,6 +57,7 @@ use crate::flavor::{
     AcpFlavor, AgentEnv, AuthFailure, AuthPolicy, ConfigWrite, ExtAnswer, ExtRequest, FlavorEvent,
     IdleTurnSettlement, ModeContext, ModeWrite, ModelWrite, NativeElicitationForm,
     PromptAttachment, PromptContext, PromptError, ResumeMethod, StderrLine, StdoutLine,
+    TranscriptSettlementPolicy,
 };
 use crate::items::{TurnProjector, now_ms, rfc3339_ms, unfinished_stop_message, user_message_text};
 use crate::mcp::McpBridgeCommand;
@@ -159,6 +160,8 @@ pub struct AcpEngineFactory {
     deferred_finalize: Duration,
     /// Optional test override for [AcpFlavor::idle_turn_settlement] (`None` uses the flavor's).
     idle_turn_settlement: Option<Option<IdleTurnSettlement>>,
+    /// Optional test override for [AcpFlavor::transcript_settlement] (`None` uses the flavor's).
+    transcript_settlement: Option<Option<TranscriptSettlementPolicy>>,
     /// How long a probe waits for the model catalog and the command list (v1 probe.ts:500-516;
     /// [crate::probe::MODEL_ADVERTISEMENT_GRACE], [crate::probe::COMMAND_ADVERTISEMENT_GRACE]).
     pub(crate) advertisement_graces: (Duration, Duration),
@@ -182,6 +185,7 @@ impl AcpEngineFactory {
             probe_config: Arc::default(),
             deferred_finalize: DEFERRED_FINALIZE_DEBOUNCE,
             idle_turn_settlement: None,
+            transcript_settlement: None,
             advertisement_graces: (
                 crate::probe::MODEL_ADVERTISEMENT_GRACE,
                 crate::probe::COMMAND_ADVERTISEMENT_GRACE,
@@ -213,6 +217,15 @@ impl AcpEngineFactory {
     /// Override [AcpFlavor::idle_turn_settlement] (tests).
     pub fn with_idle_turn_settlement(mut self, policy: Option<IdleTurnSettlement>) -> Self {
         self.idle_turn_settlement = Some(policy);
+        self
+    }
+
+    /// Override [AcpFlavor::transcript_settlement] (tests).
+    pub fn with_transcript_settlement(
+        mut self,
+        policy: Option<TranscriptSettlementPolicy>,
+    ) -> Self {
+        self.transcript_settlement = Some(policy);
         self
     }
 
@@ -400,6 +413,20 @@ struct ActiveTurn {
     idle_generation: u64,
     /// Active idle settlement timer task (aborted when superseded or when the turn ends).
     idle_timer: Option<tokio::task::AbortHandle>,
+    /// Baseline snapshot of the session transcript when this prompt started (`None` when the
+    /// session has no inspectable transcript).
+    transcript_baseline: Option<crate::agents::antigravity_transcript::TranscriptBaseline>,
+    /// True once substantive output arrived for the current prompt, enabling fast-`DONE` polling
+    /// once streaming goes quiet.
+    transcript_settle_armed: bool,
+    /// Bumped whenever the fast-`DONE` transcript watcher is armed or cancelled.
+    transcript_generation: u64,
+    /// Active fast-`DONE` transcript polling task (aborted when superseded or when the turn ends).
+    transcript_timer: Option<tokio::task::AbortHandle>,
+    /// Deduplication guard so `EngineEvent::TokenUsage` is emitted at most once per turn.
+    token_usage_emitted: bool,
+    /// Token usage pre-fetched from the session transcript off the async runtime before `finalize`.
+    pending_token_usage: Option<ThreadTokenUsageSnapshot>,
     /// Local task waiting on `session/prompt`; aborted immediately on hard cancel/finalize.
     prompt_abort: Option<tokio::task::AbortHandle>,
 }
@@ -407,6 +434,9 @@ struct ActiveTurn {
 impl Drop for ActiveTurn {
     fn drop(&mut self) {
         if let Some(timer) = self.idle_timer.take() {
+            timer.abort();
+        }
+        if let Some(timer) = self.transcript_timer.take() {
             timer.abort();
         }
     }
@@ -571,6 +601,7 @@ struct Shared {
     execute_grants: Mutex<ExecuteGrants>,
     deferred_finalize: Duration,
     idle_turn_settlement: Option<IdleTurnSettlement>,
+    transcript_settlement: Option<TranscriptSettlementPolicy>,
     cwd: String,
     /// The agent program the session launched (v1 Grok runs `grok inspect` with it).
     program: PathBuf,
@@ -722,6 +753,34 @@ fn idle_settlement_plan(
     })
 }
 
+/// Returns the fast-`DONE` transcript settlement policy when the active turn is completely clear
+/// of in-flight foreground tools, pending client requests, blocking subagents, deferred background
+/// work, tracked background command tasks, open reasoning, and unfinished markdown.
+fn can_fast_settle_from_transcript(
+    policy: Option<TranscriptSettlementPolicy>,
+    state: &State,
+    turn: &ActiveTurn,
+) -> Option<TranscriptSettlementPolicy> {
+    let policy = policy?;
+    let _ = turn.transcript_baseline?;
+    if !turn.transcript_settle_armed
+        || turn.interrupted
+        || turn.prompt_settled.is_some()
+        || !state.pending.is_empty()
+        || state.subagents.blocks_turn(&turn.turn_id)
+        || turn.projector.has_deferred_background_work()
+        || !turn.background_command_tasks.is_empty()
+        || turn
+            .projector
+            .has_running_tools_except(&turn.schedule_tool_calls)
+        || turn.projector.has_open_reasoning()
+        || turn.projector.has_unfinished_markdown()
+    {
+        return None;
+    }
+    Some(policy)
+}
+
 impl Shared {
     fn conn(&self) -> Result<&Conn, EngineError> {
         self.conn
@@ -801,6 +860,7 @@ impl Shared {
                 self.rearm_deferred_finalize();
                 if active_update {
                     self.rearm_idle_settlement();
+                    self.rearm_transcript_settlement();
                 }
             }
             "elicitation/complete" | "session/elicitation/complete" => {
@@ -816,6 +876,7 @@ impl Shared {
                     {
                         emit(self, EngineEvent::RequestClosed { key });
                         self.rearm_idle_settlement();
+                        self.rearm_transcript_settlement();
                     }
                 }
             }
@@ -828,6 +889,7 @@ impl Shared {
                 self.rearm_deferred_finalize();
                 if had_events {
                     self.rearm_idle_settlement();
+                    self.rearm_transcript_settlement();
                 }
             }
         }
@@ -1201,8 +1263,11 @@ impl Shared {
                 }
             }
             if let Some(active) = state.turn.as_mut() {
-                if substantive_turn_output && !active.schedule_tool_calls.is_empty() {
-                    active.schedule_settle_ready = true;
+                if substantive_turn_output {
+                    active.transcript_settle_armed = true;
+                    if !active.schedule_tool_calls.is_empty() {
+                        active.schedule_settle_ready = true;
+                    }
                 }
                 if let Some(text) = user_wake_text.as_deref() {
                     for task_id in flavor.finished_background_command_task_ids(text) {
@@ -1242,11 +1307,15 @@ impl Shared {
     fn on_request(self: &Arc<Self>, method: &str, params: Value, responder: ValueResponder) {
         // Any inbound agent-to-client request (MCP, fs/read, terminal, permission, elicitation,
         // extension) proves the agent is actively working or waiting on the client.
-        if self.idle_turn_settlement.is_some()
+        if (self.idle_turn_settlement.is_some() || self.transcript_settlement.is_some())
             && let Some(turn) = self.state.lock().expect("state").turn.as_mut()
         {
             turn.idle_generation += 1;
             if let Some(timer) = turn.idle_timer.take() {
+                timer.abort();
+            }
+            turn.transcript_generation += 1;
+            if let Some(timer) = turn.transcript_timer.take() {
                 timer.abort();
             }
         }
@@ -1271,6 +1340,7 @@ impl Shared {
                     }
                 };
                 shared.rearm_idle_settlement();
+                shared.rearm_transcript_settlement();
             });
             return;
         }
@@ -1370,6 +1440,7 @@ impl Shared {
             },
         }
         self.rearm_idle_settlement();
+        self.rearm_transcript_settlement();
     }
 
     /// v1 `wireAcpRuntimeTerminalHandlers` (adapter.ts:4950-4961).
@@ -2167,6 +2238,11 @@ impl Shared {
             if !plan.delay.is_zero() {
                 tokio::time::sleep(plan.delay).await;
             }
+            if plan.outcome == IdleOutcome::Done {
+                shared
+                    .capture_transcript_usage_before_settle(&task_turn_id, prompt_seq)
+                    .await;
+            }
             shared.finalize_idle(&task_turn_id, prompt_seq, generation, plan.outcome);
         });
         let mut state = self.state.lock().expect("state");
@@ -2241,6 +2317,18 @@ impl Shared {
                 &mut out,
             );
             let turn = state.turn.as_mut().expect("turn");
+            if let Some(abort) = turn.prompt_abort.take() {
+                abort.abort();
+            }
+            if !turn.token_usage_emitted
+                && let Some(usage) = turn.pending_token_usage.take()
+            {
+                turn.token_usage_emitted = true;
+                out.push(EngineEvent::TokenUsage {
+                    turn_id: Some(turn_id.to_owned()),
+                    usage,
+                });
+            }
             let ordinal = turn.projector.next_ordinal();
             let _ = turn.settled_tx.send(true);
             state.ordinal = ordinal;
@@ -2263,6 +2351,225 @@ impl Shared {
         let _ = self.notify("session/cancel", json_or_null(&cancel));
         self.terminate(terminate_reason);
         true
+    }
+
+    /// Arm (or cancel) the transcript fast-`DONE` settlement watchdog when the flavor opts into
+    /// [AcpFlavor::transcript_settlement] and the session has an inspectable transcript.
+    ///
+    /// After assistant output goes quiet for `settle_delay` (`3s`), polls the session transcript
+    /// off the async runtime (and fallback polls every `poll_interval` (`10s`) up to `ceiling`
+    /// (`30s`)). Never settles while any foreground tool, pending request, subagent, deferred
+    /// work, tracked background command task, open reasoning, or unfinished markdown is active.
+    fn rearm_transcript_settlement(self: &Arc<Self>) {
+        if self.transcript_settlement.is_none() {
+            return;
+        }
+        let armed = {
+            let mut guard = self.state.lock().expect("state");
+            let state = &mut *guard;
+            let Some(turn) = state.turn.as_ref() else {
+                return;
+            };
+            let policy = can_fast_settle_from_transcript(self.transcript_settlement, state, turn);
+            let turn = state.turn.as_mut().expect("turn");
+            if let Some(prev) = turn.transcript_timer.take() {
+                prev.abort();
+            }
+            turn.transcript_generation += 1;
+            policy.map(|policy| {
+                (
+                    turn.turn_id.clone(),
+                    turn.prompt_seq,
+                    turn.transcript_generation,
+                    policy,
+                )
+            })
+        };
+        let Some((turn_id, prompt_seq, generation, policy)) = armed else {
+            return;
+        };
+        let shared = Arc::clone(self);
+        let task_turn_id = turn_id.clone();
+        let session_id = self.session_id();
+        let handle = tokio::spawn(async move {
+            let deadline = tokio::time::Instant::now() + policy.ceiling;
+            let first_wait = policy.settle_delay.min(policy.ceiling);
+            if !first_wait.is_zero() {
+                tokio::time::sleep(first_wait).await;
+            }
+            loop {
+                let baseline = {
+                    let state = shared.state.lock().expect("state");
+                    state.turn.as_ref().and_then(|turn| {
+                        (turn.turn_id == task_turn_id
+                            && turn.prompt_seq == prompt_seq
+                            && turn.transcript_generation == generation)
+                            .then(|| {
+                                can_fast_settle_from_transcript(
+                                    shared.transcript_settlement,
+                                    &state,
+                                    turn,
+                                )
+                                .and(turn.transcript_baseline)
+                            })
+                            .flatten()
+                    })
+                };
+                let Some(baseline) = baseline else {
+                    return;
+                };
+                let flavor = Arc::clone(&shared.flavor);
+                let sid = session_id.clone();
+                let inspected = tokio::task::spawn_blocking(move || {
+                    flavor.inspect_session_transcript(&sid, baseline)
+                })
+                .await
+                .ok()
+                .flatten();
+                if let Some(info) = inspected
+                    && info.turn_done
+                {
+                    let usage = info.has_turn_usage.then_some(info.usage).flatten();
+                    shared.finalize_transcript_done(&task_turn_id, prompt_seq, generation, usage);
+                    return;
+                }
+                let now = tokio::time::Instant::now();
+                if now >= deadline {
+                    return;
+                }
+                let remaining = deadline.saturating_duration_since(now);
+                let step = if policy.poll_interval.is_zero() {
+                    remaining
+                } else {
+                    policy.poll_interval.min(remaining)
+                };
+                if step.is_zero() {
+                    return;
+                }
+                tokio::time::sleep(step).await;
+            }
+        });
+        let mut state = self.state.lock().expect("state");
+        if let Some(turn) = state.turn.as_mut()
+            && turn.turn_id == turn_id
+            && turn.prompt_seq == prompt_seq
+            && turn.transcript_generation == generation
+        {
+            turn.transcript_timer = Some(handle.abort_handle());
+        } else {
+            handle.abort();
+        }
+    }
+
+    /// Atomically verify that the transcript watchdog generation is still current and all
+    /// in-flight safety guards still hold, then emit `TokenUsage` (if available) + all turn
+    /// completion events BEFORE cancelling/recycling the still-open ACP session.
+    fn finalize_transcript_done(
+        self: &Arc<Self>,
+        turn_id: &str,
+        prompt_seq: u64,
+        generation: u64,
+        usage: Option<ThreadTokenUsageSnapshot>,
+    ) -> bool {
+        let mut out = Vec::new();
+        {
+            let mut guard = self.state.lock().expect("state");
+            let state = &mut *guard;
+            let ready = state.turn.as_ref().is_some_and(|turn| {
+                turn.turn_id == turn_id
+                    && turn.prompt_seq == prompt_seq
+                    && turn.transcript_generation == generation
+                    && can_fast_settle_from_transcript(self.transcript_settlement, state, turn)
+                        .is_some()
+            });
+            if !ready {
+                return false;
+            }
+            // Mark closing before emitting TurnFinished so the host recycles this wedged process
+            // cleanly on the next turn without racing EngineEvent::Exited.
+            self.closing.store(true, Ordering::SeqCst);
+            let turn = state.turn.as_mut().expect("turn");
+            state.subagents.release_held_tools(&mut turn.projector);
+            turn.projector.finish(TurnItemStatus::Completed, &mut out);
+            state
+                .subagents
+                .turn_settled(self.flavor.as_ref(), turn_id, true, false, &mut out);
+            let turn = state.turn.as_mut().expect("turn");
+            if let Some(abort) = turn.prompt_abort.take() {
+                abort.abort();
+            }
+            if !turn.token_usage_emitted
+                && let Some(usage) = usage.or_else(|| turn.pending_token_usage.take())
+            {
+                turn.token_usage_emitted = true;
+                out.push(EngineEvent::TokenUsage {
+                    turn_id: Some(turn_id.to_owned()),
+                    usage,
+                });
+            }
+            let ordinal = turn.projector.next_ordinal();
+            let _ = turn.settled_tx.send(true);
+            state.ordinal = ordinal;
+            state.turn = None;
+            self.cancel_pending(state, &mut out);
+            out.push(EngineEvent::TurnFinished {
+                turn_id: turn_id.to_owned(),
+                outcome: TurnOutcome::Done,
+            });
+        }
+        // Emit all turn events (items, TokenUsage, TurnFinished) before cancelling/killing the
+        // child so EngineEvent::Exited can never overtake turn completion.
+        for event in out {
+            emit(self, event);
+        }
+        let mut cancel = CancelNotification::new(self.session_id());
+        if let Some(meta) = meta_of(self.flavor.cancel_meta()) {
+            cancel = cancel.meta(meta);
+        }
+        let _ = self.notify("session/cancel", json_or_null(&cancel));
+        self.terminate("recycled ACP session after transcript DONE settlement".into());
+        true
+    }
+
+    /// Read session transcript token usage off the async runtime before normal turn settlement so
+    /// `finalize` / `finalize_idle` can emit `EngineEvent::TokenUsage` once without blocking the
+    /// Tokio worker.
+    async fn capture_transcript_usage_before_settle(&self, turn_id: &str, prompt_seq: u64) {
+        let baseline = {
+            let state = self.state.lock().expect("state");
+            state.turn.as_ref().and_then(|turn| {
+                (turn.turn_id == turn_id
+                    && turn.prompt_seq == prompt_seq
+                    && !turn.token_usage_emitted
+                    && turn.pending_token_usage.is_none())
+                .then_some(turn.transcript_baseline)
+                .flatten()
+            })
+        };
+        let Some(baseline) = baseline else {
+            return;
+        };
+        let flavor = Arc::clone(&self.flavor);
+        let session_id = self.session_id();
+        let usage = tokio::task::spawn_blocking(move || {
+            flavor
+                .inspect_session_transcript(&session_id, baseline)
+                .filter(|info| info.has_turn_usage)
+                .and_then(|info| info.usage)
+        })
+        .await
+        .ok()
+        .flatten();
+        if let Some(usage) = usage {
+            let mut state = self.state.lock().expect("state");
+            if let Some(turn) = state.turn.as_mut()
+                && turn.turn_id == turn_id
+                && turn.prompt_seq == prompt_seq
+                && !turn.token_usage_emitted
+            {
+                turn.pending_token_usage = Some(usage);
+            }
+        }
     }
 
     /// End the turn with its prompt's answer. Returns whether it ended the turn.
@@ -2325,6 +2632,15 @@ impl Shared {
             let turn = state.turn.as_mut().expect("turn");
             if let Some(abort) = turn.prompt_abort.take() {
                 abort.abort();
+            }
+            if !turn.token_usage_emitted
+                && let Some(usage) = turn.pending_token_usage.take()
+            {
+                turn.token_usage_emitted = true;
+                out.push(EngineEvent::TokenUsage {
+                    turn_id: Some(turn_id.to_owned()),
+                    usage,
+                });
             }
             let ordinal = turn.projector.next_ordinal();
             let _ = turn.settled_tx.send(true);
@@ -2506,6 +2822,9 @@ impl Shared {
                             }
                         }
                         None => {
+                            shared
+                                .capture_transcript_usage_before_settle(&task_turn_id, prompt_seq)
+                                .await;
                             shared.settle(&task_turn_id, prompt_seq, Ok(response));
                         }
                     }
@@ -3214,6 +3533,16 @@ impl EngineSession for AcpSession {
             Ok(prompt) => prompt,
             Err(reason) => return TurnStartResult::Declined { reason },
         };
+        let transcript_baseline = if shared.transcript_settlement.is_some() {
+            let flavor = Arc::clone(&shared.flavor);
+            let session_id = shared.session_id();
+            tokio::task::spawn_blocking(move || flavor.session_transcript_baseline(&session_id))
+                .await
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
         let (turn_id, prompt_seq) = {
             let mut state = shared.state.lock().expect("state");
             if state.turn.is_some() {
@@ -3258,6 +3587,12 @@ impl EngineSession for AcpSession {
                 processed_task_kills: HashSet::new(),
                 idle_generation: 0,
                 idle_timer: None,
+                transcript_baseline,
+                transcript_settle_armed: false,
+                transcript_generation: 0,
+                transcript_timer: None,
+                token_usage_emitted: false,
+                pending_token_usage: None,
                 prompt_abort: None,
             });
             shared.any_turn_started.store(true, Ordering::SeqCst);
@@ -3269,6 +3604,7 @@ impl EngineSession for AcpSession {
         match shared.send_prompt(turn_id.clone(), prompt_seq, blocks) {
             Ok(()) => {
                 shared.rearm_idle_settlement();
+                shared.rearm_transcript_settlement();
                 TurnStartResult::Accepted { turn_id }
             }
             Err(reason) => {
@@ -3292,6 +3628,16 @@ impl EngineSession for AcpSession {
             Ok((blocks, _)) => blocks,
             Err(reason) => return SteerResult::Declined { reason },
         };
+        let transcript_baseline = if shared.transcript_settlement.is_some() {
+            let flavor = Arc::clone(&shared.flavor);
+            let session_id = shared.session_id();
+            tokio::task::spawn_blocking(move || flavor.session_transcript_baseline(&session_id))
+                .await
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
         let prompt_seq = {
             let mut state = shared.state.lock().expect("state");
             state.prompt_counter += 1;
@@ -3312,6 +3658,12 @@ impl EngineSession for AcpSession {
                     if let Some(timer) = turn.idle_timer.take() {
                         timer.abort();
                     }
+                    turn.transcript_baseline = transcript_baseline;
+                    turn.transcript_settle_armed = false;
+                    turn.transcript_generation += 1;
+                    if let Some(timer) = turn.transcript_timer.take() {
+                        timer.abort();
+                    }
                     next
                 }
                 Some(_) => {
@@ -3329,6 +3681,7 @@ impl EngineSession for AcpSession {
         match shared.send_prompt(turn_id.to_owned(), prompt_seq, blocks) {
             Ok(()) => {
                 shared.rearm_idle_settlement();
+                shared.rearm_transcript_settlement();
                 SteerResult::Accepted
             }
             Err(reason) => SteerResult::Unknown { reason },
@@ -3396,6 +3749,10 @@ impl EngineSession for AcpSession {
                 turn.interrupted = true;
                 turn.idle_generation += 1;
                 if let Some(timer) = turn.idle_timer.take() {
+                    timer.abort();
+                }
+                turn.transcript_generation += 1;
+                if let Some(timer) = turn.transcript_timer.take() {
                     timer.abort();
                 }
                 let rx = turn.settled_tx.subscribe();
@@ -3529,6 +3886,7 @@ impl EngineSession for AcpSession {
                         responder,
                     );
                     self.shared.rearm_idle_settlement();
+                    self.shared.rearm_transcript_settlement();
                     return Ok(());
                 }
                 let option =
@@ -3610,6 +3968,7 @@ impl EngineSession for AcpSession {
             }
         }
         self.shared.rearm_idle_settlement();
+        self.shared.rearm_transcript_settlement();
         Ok(())
     }
 
@@ -4470,6 +4829,12 @@ impl AcpEngineFactory {
                 .then(|| {
                     self.idle_turn_settlement
                         .unwrap_or_else(|| flavor.idle_turn_settlement())
+                })
+                .flatten(),
+            transcript_settlement: (!self.probe && !self.text_generation)
+                .then(|| {
+                    self.transcript_settlement
+                        .unwrap_or_else(|| flavor.transcript_settlement())
                 })
                 .flatten(),
             cwd: spec.engine.cwd.clone(),
@@ -5450,6 +5815,12 @@ mod protocol_v2_tests {
             processed_task_kills: HashSet::new(),
             idle_generation: 0,
             idle_timer: None,
+            transcript_baseline: None,
+            transcript_settle_armed: false,
+            transcript_generation: 0,
+            transcript_timer: None,
+            token_usage_emitted: false,
+            pending_token_usage: None,
             prompt_abort: None,
         }
     }

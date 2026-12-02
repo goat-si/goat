@@ -115,6 +115,15 @@ mod tests {
     fn antigravity_metadata_and_steering() {
         let a = Antigravity::default();
         assert_eq!(a.resume_method(), Some(ResumeMethod::Resume));
+        assert!(a.restart_after_interrupt());
+        assert_eq!(
+            a.transcript_settlement(),
+            Some(crate::flavor::TranscriptSettlementPolicy {
+                settle_delay: std::time::Duration::from_secs(3),
+                poll_interval: std::time::Duration::from_secs(10),
+                ceiling: std::time::Duration::from_secs(30),
+            })
+        );
         let i = InitializeInfo {
             agent_version: Some("1.4.5".into()),
             ..Default::default()

@@ -36,6 +36,7 @@ pub(crate) mod environment;
 pub(crate) mod extra_dispatch;
 pub(crate) mod host_status;
 mod outbound;
+pub mod part5_ops;
 pub mod remote_dispatch;
 pub mod schedule;
 pub(crate) mod workspace_path;
@@ -1015,6 +1016,9 @@ async fn dispatch(
             )
             .await
         }
+        _ if part5_ops::is_part5_path(path) => {
+            part5_ops::dispatch(service, caller, path, args, e).await
+        }
         _ => {
             if control_extended::handles(path) {
                 control_extended::dispatch(service, caller, path, args, e)
@@ -1366,6 +1370,12 @@ impl Service {
             "machine.color_set" => {
                 serde_json::from_value::<goat2_contracts::MachineColorSetInput>(args.clone())
                     .map(|_| ())
+            }
+            _ if part5_ops::is_part5_path(path) => {
+                if let Err(message) = part5_ops::validate(path, &args) {
+                    return invalid(e, message);
+                }
+                Ok(())
             }
             _ => control_extended::validate(path, &args)
                 .or_else(|| extra_dispatch::validate(path, &args))

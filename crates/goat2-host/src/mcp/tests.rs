@@ -1045,6 +1045,19 @@ impl McpHost for Fake {
         self.routes.lock().unwrap().push(leaked);
         Some(SurfaceResult::ok(json!({})))
     }
+    async fn dispatch_part5(&self, _: &api::Caller, path: &str, _: Value) -> Option<SurfaceResult> {
+        let leaked: &'static str = match path {
+            "worktree.status" => "worktree.status",
+            "worktree.handoff" => "worktree.handoff",
+            "project.clone" => "project.clone",
+            "project.delete" => "project.delete",
+            "thread.diff" => "thread.diff",
+            "queue.promote_to_steer" => "queue.promote_to_steer",
+            _ => return None,
+        };
+        self.routes.lock().unwrap().push(leaked);
+        Some(SurfaceResult::ok(json!({})))
+    }
 }
 
 #[tokio::test]
@@ -1947,6 +1960,22 @@ fn registry_examples_decode() {
                 "channel.status" => {
                     serde_json::from_value::<control_extended::ChannelStatusArgs>(a).map(|_| ())
                 }
+                "worktree.status" => {
+                    serde_json::from_value::<part5_ops::WorktreeStatusArgs>(a).map(|_| ())
+                }
+                "worktree.handoff" => {
+                    serde_json::from_value::<part5_ops::WorktreeHandoffArgs>(a).map(|_| ())
+                }
+                "project.clone" => {
+                    serde_json::from_value::<part5_ops::ProjectCloneArgs>(a).map(|_| ())
+                }
+                "project.delete" => {
+                    serde_json::from_value::<part5_ops::ProjectDeleteArgs>(a).map(|_| ())
+                }
+                "thread.diff" => serde_json::from_value::<part5_ops::ThreadDiffArgs>(a).map(|_| ()),
+                "queue.promote_to_steer" => {
+                    serde_json::from_value::<part5_ops::QueuePromoteToSteerArgs>(a).map(|_| ())
+                }
                 // These meta tools use JSON values directly instead of dedicated serde types.
                 "surface.describe" | "surface.call" => {
                     let validator = jsonschema::validator_for(&e["inputSchema"]).unwrap();
@@ -2328,6 +2357,12 @@ fn registry_schema_fields_match_structs() {
             "secret.list" => fields::<control_extended::SecretListArgs>(e),
             "channel.list" => fields::<control_extended::ChannelListArgs>(e),
             "channel.status" => fields::<control_extended::ChannelStatusArgs>(e),
+            "worktree.status" => fields::<part5_ops::WorktreeStatusArgs>(e),
+            "worktree.handoff" => fields::<part5_ops::WorktreeHandoffArgs>(e),
+            "project.clone" => fields::<part5_ops::ProjectCloneArgs>(e),
+            "project.delete" => fields::<part5_ops::ProjectDeleteArgs>(e),
+            "thread.diff" => fields::<part5_ops::ThreadDiffArgs>(e),
+            "queue.promote_to_steer" => fields::<part5_ops::QueuePromoteToSteerArgs>(e),
             // Generated from the contract struct itself; examples omit optional fields.
             "screen.run" => assert_eq!(
                 e["inputSchema"],
@@ -2567,7 +2602,15 @@ async fn every_canonical_example_reaches_a_handler() {
                     assert_eq!(result["value"]["handoff"]["state"], "cancelled");
                     assert_eq!(&recorded[before..], &[path]);
                 }
-                "appearance.theme_read" | "appearance.theme_set" | "machine.color_set" => {
+                "appearance.theme_read"
+                | "appearance.theme_set"
+                | "machine.color_set"
+                | "worktree.status"
+                | "worktree.handoff"
+                | "project.clone"
+                | "project.delete"
+                | "thread.diff"
+                | "queue.promote_to_steer" => {
                     assert_eq!(result["status"], "ok", "{path}: {result}");
                     assert_eq!(&recorded[before..], &[path]);
                 }

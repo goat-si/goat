@@ -2348,6 +2348,17 @@ pub trait McpHost: Send + Sync + 'static {
         let _ = (caller, path, args);
         None
     }
+    /// Dispatch Part 5 modular MCP paths (`worktree.status`, `worktree.handoff`,
+    /// `project.clone`, `project.delete`, `thread.diff`, `queue.promote_to_steer`).
+    async fn dispatch_part5(
+        &self,
+        caller: &Caller,
+        path: &str,
+        args: serde_json::Value,
+    ) -> Option<SurfaceResult> {
+        let _ = (caller, path, args);
+        None
+    }
     /// `appearance.theme_read` (`goat_appearance_theme_read`): read active appearance theme & policy.
     async fn appearance_theme_read(
         &self,

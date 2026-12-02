@@ -1,0 +1,530 @@
+[
+  {
+    "path": "worktree.status",
+    "name": "goat_worktree_status",
+    "summary": "Inspect a thread's worktree binding, git state, and disk headroom",
+    "description": "Read a thread's workspace root, bound worktree path, branch, HEAD commit, uncommitted dirty count, ahead/behind counts, and filesystem disk headroom. Omit threadId for the calling thread.",
+    "guide": "Call worktree.status before heavy git or build operations to verify the active checkout, dirty state, and available disk space. Use worktree.handoff to create and bind a managed worktree for this thread.",
+    "effect": "read",
+    "requires": "either",
+    "hostRoutable": false,
+    "annotations": {
+      "title": "Read thread worktree and disk status",
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "type": "string"
+        },
+        "workspaceRoot": {
+          "type": "string"
+        },
+        "worktreePath": {
+          "type": ["string", "null"]
+        },
+        "bound": {
+          "type": "boolean"
+        },
+        "managed": {
+          "type": "boolean"
+        },
+        "isRepo": {
+          "type": "boolean"
+        },
+        "branch": {
+          "type": ["string", "null"]
+        },
+        "headSha": {
+          "type": ["string", "null"]
+        },
+        "dirtyCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "aheadCount": {
+          "type": ["integer", "null"],
+          "minimum": 0
+        },
+        "behindCount": {
+          "type": ["integer", "null"],
+          "minimum": 0
+        },
+        "disk": {
+          "type": ["object", "null"],
+          "properties": {
+            "availableBytes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "totalBytes": {
+              "type": ["integer", "null"],
+              "minimum": 0
+            },
+            "path": {
+              "type": "string"
+            }
+          },
+          "required": ["availableBytes", "totalBytes", "path"]
+        }
+      },
+      "required": [
+        "threadId",
+        "workspaceRoot",
+        "worktreePath",
+        "bound",
+        "managed",
+        "isRepo",
+        "branch",
+        "headSha",
+        "dirtyCount",
+        "aheadCount",
+        "behindCount",
+        "disk"
+      ]
+    },
+    "examples": [
+      {
+        "title": "Inspect current thread worktree and disk headroom",
+        "args": {}
+      }
+    ]
+  },
+  {
+    "path": "worktree.handoff",
+    "name": "goat_worktree_handoff",
+    "summary": "Create and bind a GOAT-managed worktree for a thread",
+    "description": "Create a GOAT-managed git worktree for the calling thread or an owned child thread and bind the thread workspace to it. Requires full-access runtime mode and a unique clientRequestId.",
+    "guide": "Use worktree.handoff to isolate an unbound thread onto a managed worktree instead of running ad-hoc git worktree add. Refuses if the thread is already bound or its workspace is not a git repository. Reconcile with worktree.status.",
+    "effect": "write",
+    "capability": "worktree.create",
+    "requires": "either",
+    "hostRoutable": false,
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "worktree.status",
+    "annotations": {
+      "title": "Create and bind a managed worktree",
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "branch": {
+          "type": "string",
+          "minLength": 1
+        },
+        "baseRef": {
+          "type": "string",
+          "minLength": 1
+        },
+        "startFromOrigin": {
+          "type": "boolean"
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["clientRequestId"],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "type": "string"
+        },
+        "workspaceRoot": {
+          "type": "string"
+        },
+        "worktreePath": {
+          "type": "string"
+        },
+        "branch": {
+          "type": ["string", "null"]
+        },
+        "baseRef": {
+          "type": ["string", "null"]
+        },
+        "managed": {
+          "type": "boolean"
+        },
+        "bound": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "threadId",
+        "workspaceRoot",
+        "worktreePath",
+        "branch",
+        "baseRef",
+        "managed",
+        "bound"
+      ]
+    },
+    "examples": [
+      {
+        "title": "Create and bind a managed worktree for this thread",
+        "args": {
+          "branch": "feat/worktree-handoff",
+          "startFromOrigin": false,
+          "clientRequestId": "handoff-example-1"
+        }
+      }
+    ]
+  },
+  {
+    "path": "project.clone",
+    "name": "goat_project_clone",
+    "summary": "Clone a git repository and register it as a project",
+    "description": "Clone a validated git repository URL or owner/repo shorthand into a local target folder and register it as a GOAT project. Rejects unsafe schemes, git option injection, and path traversal.",
+    "guide": "Accepts https://, http://, ssh://, git@host:owner/repo, or owner/repo shorthand (expanded to GitHub HTTPS). targetDir, when supplied, must be an absolute path without '..' components. Reconcile with project.list.",
+    "effect": "write",
+    "capability": "workspace.write",
+    "requires": "either",
+    "hostRoutable": false,
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "project.list",
+    "annotations": {
+      "title": "Clone and register a project",
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "repository": {
+          "type": "string",
+          "minLength": 1
+        },
+        "targetDir": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["repository", "clientRequestId"],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": "object"
+        },
+        "workspaceRoot": {
+          "type": "string"
+        },
+        "remoteUrl": {
+          "type": "string"
+        }
+      },
+      "required": ["project", "workspaceRoot", "remoteUrl"]
+    },
+    "examples": [
+      {
+        "title": "Clone a repository and register it as a project",
+        "args": {
+          "repository": "https://github.com/example-org/example-repo.git",
+          "targetDir": "/example/projects/example-repo",
+          "title": "Example Repo",
+          "clientRequestId": "clone-example-1"
+        }
+      }
+    ]
+  },
+  {
+    "path": "project.delete",
+    "name": "goat_project_delete",
+    "summary": "Deregister a project without deleting files on disk",
+    "description": "Soft-delete a registered GOAT project while preserving its files on disk. Requires confirm:true, full-access runtime mode, and no active or running threads belonging to the project.",
+    "guide": "Pass projectId, confirm:true, and a unique clientRequestId. Refuses if any thread in the project is active, queued, running, or waiting for input. Files on disk are never deleted. Reconcile with project.list.",
+    "effect": "destructive",
+    "capability": "workspace.write",
+    "requires": "either",
+    "hostRoutable": false,
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "project.list",
+    "annotations": {
+      "title": "Deregister a project",
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "confirm": {
+          "type": "boolean"
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["projectId", "confirm", "clientRequestId"],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "deleted": {
+          "type": "boolean"
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "deletedAt": {
+          "type": ["string", "null"]
+        },
+        "workspaceRoot": {
+          "type": "string"
+        },
+        "filesPreservedOnDisk": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "deleted",
+        "projectId",
+        "deletedAt",
+        "workspaceRoot",
+        "filesPreservedOnDisk"
+      ]
+    },
+    "examples": [
+      {
+        "title": "Deregister an idle project",
+        "args": {
+          "projectId": "proj-1",
+          "confirm": true,
+          "clientRequestId": "delete-example-1"
+        }
+      }
+    ]
+  },
+  {
+    "path": "thread.diff",
+    "name": "goat_thread_diff",
+    "summary": "Read structured file stats and bounded patch diff for a thread",
+    "description": "Read changed file statistics and an optional byte-bounded unified patch for a thread's working tree or checkpoint turn range. Omit threadId for the calling thread.",
+    "guide": "Omit fromCheckpoint to inspect working-tree changes against HEAD (including untracked files). Supply fromCheckpoint (and optional toCheckpoint) to compare saved turn checkpoints. maxPatchBytes defaults to 65536 (max 262144).",
+    "effect": "read",
+    "requires": "either",
+    "hostRoutable": false,
+    "annotations": {
+      "title": "Read thread diff",
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "fromCheckpoint": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "toCheckpoint": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "includePatch": {
+          "type": "boolean",
+          "default": true
+        },
+        "maxPatchBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 262144
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "type": "string"
+        },
+        "workspaceRoot": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["working_tree", "checkpoint_range"]
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              },
+              "additions": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "deletions": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": ["path", "status", "additions", "deletions"]
+          }
+        },
+        "totalAdditions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "totalDeletions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "patch": {
+          "type": ["string", "null"]
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "threadId",
+        "workspaceRoot",
+        "mode",
+        "files",
+        "totalAdditions",
+        "totalDeletions",
+        "patch",
+        "truncated"
+      ]
+    },
+    "examples": [
+      {
+        "title": "Inspect working tree diff for the current thread",
+        "args": {
+          "includePatch": true,
+          "maxPatchBytes": 65536
+        }
+      }
+    ]
+  },
+  {
+    "path": "queue.promote_to_steer",
+    "name": "goat_queue_promote_to_steer",
+    "summary": "Promote a pending queued input to steer the active run",
+    "description": "Promote a pending queued follow-up input on this thread or an owned child thread to steer into the currently running turn. Requires queuedRunId and a unique clientRequestId.",
+    "guide": "Use queue.list to find pending queuedRunId values, then call queue.promote_to_steer to deliver one immediately as a steer into the active turn. Reconcile with queue.list.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Promotes a pending queued input on the caller's own or child thread to steer its active run without external side effects.",
+    "requires": "thread",
+    "hostRoutable": false,
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "queue.list",
+    "annotations": {
+      "title": "Promote queued input to steer",
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "queuedRunId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["queuedRunId", "clientRequestId"],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "promoted": {
+          "type": "boolean"
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "queuedRunId": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string"
+        },
+        "remainingQueued": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "promoted",
+        "threadId",
+        "queuedRunId",
+        "mode",
+        "remainingQueued"
+      ]
+    },
+    "examples": [
+      {
+        "title": "Promote a queued follow-up input to steer",
+        "args": {
+          "queuedRunId": "inp_1",
+          "clientRequestId": "promote-example-1"
+        }
+      }
+    ]
+  }
+]
