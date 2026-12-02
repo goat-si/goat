@@ -1829,7 +1829,7 @@ impl CheckpointService {
         cwd: &str,
         turn: u32,
     ) -> Result<RestoredCheckpoint, RestoreCheckpointError> {
-        self.restore_checkpoint_checked(thread, cwd, turn, || Ok(()))
+        self.restore_checkpoint_checked(thread, cwd, None, turn, || Ok(()))
             .await
     }
 
@@ -1839,6 +1839,7 @@ impl CheckpointService {
         &self,
         thread: &ThreadId,
         cwd: &str,
+        worktree: Option<&str>,
         turn: u32,
         check_idle: impl Fn() -> Result<(), RestoreCheckpointError>,
     ) -> Result<RestoredCheckpoint, RestoreCheckpointError> {
@@ -1848,7 +1849,7 @@ impl CheckpointService {
                 "No checkpoint found for turn {turn}."
             ))
         };
-        self.restore_ref(thread, cwd, &target_ref, missing, check_idle)
+        self.restore_ref(thread, cwd, worktree, &target_ref, missing, check_idle)
             .await
     }
 
@@ -1860,7 +1861,8 @@ impl CheckpointService {
         thread: &ThreadId,
         cwd: &str,
     ) -> Result<RestoredCheckpoint, RestoreCheckpointError> {
-        self.undo_restore_checked(thread, cwd, || Ok(())).await
+        self.undo_restore_checked(thread, cwd, None, || Ok(()))
+            .await
     }
 
     /// Same as [`Self::undo_restore`], re-checking `check_idle` after acquiring locks.
@@ -1868,6 +1870,7 @@ impl CheckpointService {
         &self,
         thread: &ThreadId,
         cwd: &str,
+        worktree: Option<&str>,
         check_idle: impl Fn() -> Result<(), RestoreCheckpointError>,
     ) -> Result<RestoredCheckpoint, RestoreCheckpointError> {
         let target_ref = undo_ref(thread.as_str());
@@ -1876,7 +1879,7 @@ impl CheckpointService {
                 "No revert undo snapshot is available for this thread.".into(),
             )
         };
-        self.restore_ref(thread, cwd, &target_ref, missing, check_idle)
+        self.restore_ref(thread, cwd, worktree, &target_ref, missing, check_idle)
             .await
     }
 
@@ -1884,10 +1887,22 @@ impl CheckpointService {
         &self,
         thread: &ThreadId,
         cwd: &str,
+        worktree: Option<&str>,
         target_ref: &str,
         missing: impl FnOnce() -> RestoreCheckpointError,
         check_idle: impl Fn() -> Result<(), RestoreCheckpointError>,
     ) -> Result<RestoredCheckpoint, RestoreCheckpointError> {
+        // Interim fail-closed guard (P0 data loss): restore overwrites and deletes files in the
+        // folder, so never run it for a worktree thread unless the folder is that worktree.
+        if let Some(worktree) = worktree.filter(|w| !w.trim().is_empty()) {
+            let canon = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p));
+            if canon(worktree) != canon(cwd) {
+                return Err(RestoreCheckpointError::Unsupported(
+                    "Rolling back files is temporarily unavailable for threads that run in a worktree."
+                        .into(),
+                ));
+            }
+        }
         // Wait for any pending end-of-turn seal before taking locks (lock order: thread, folder).
         self.wait_for_pending_seal(thread).await;
         let cwd = PathBuf::from(cwd);
