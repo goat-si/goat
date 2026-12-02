@@ -80,6 +80,15 @@ const fixture = vi.hoisted<{
   back: () => {},
   canGoBack: true,
 }));
+vi.mock("../../i18n/I18nProvider", async () => {
+  const { GTRuntime } = await import("generaltranslation/runtime");
+  const english = new GTRuntime({ sourceLocale: "en" });
+  return {
+    useGT: () => (source: string, variables?: Record<string, string | number>) =>
+      english.formatMessage(source, { locales: "en", variables }),
+  };
+});
+
 vi.mock("../../state/threads", async () => {
   const { Atom } = await import("effect/reactivity");
   fixture.raw = Atom.make<Snapshot>({

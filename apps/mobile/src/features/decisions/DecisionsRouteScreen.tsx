@@ -1,8 +1,8 @@
+import { useGT } from "../../i18n/I18nProvider";
 import {
   readDecisionRequestTarget,
   targetedHandoffItem,
   targetedHandoffRead,
-  unlistedApprovalsNotice,
   type DecisionRequestTarget,
 } from "@goat/client-runtime/state/decision-inbox";
 import { scopeProjectRef } from "@goat/client-runtime/environment";
@@ -40,13 +40,14 @@ export function DecisionsRouteScreen({
 }: {
   readonly route?: StaticScreenProps<Partial<DecisionRequestTarget> | undefined>["route"];
 }) {
+  const gt = useGT();
   const focused = useIsFocused();
   const navigation = useNavigation();
   const session = useDecisionInboxSessionState();
   return (
     <View collapsable={false} className="flex-1 bg-sheet">
       <AppBar
-        title="Decisions"
+        title={gt("Decisions")}
         sidebar={false}
         onBack={() => (navigation.canGoBack() ? navigation.goBack() : navigation.navigate("Home"))}
       />
@@ -66,6 +67,7 @@ function FocusedDecisionsContent(props: {
   readonly isFocused: () => boolean;
   readonly target?: DecisionRequestTarget | undefined;
 }) {
+  const gt = useGT();
   const { target } = props;
   const read = targetedHandoffRead(target);
   const result = useAtomValue(
@@ -136,53 +138,58 @@ function FocusedDecisionsContent(props: {
           keyboardDismissMode="on-drag"
         >
           <Text className="text-sm text-foreground-muted">
-            Pending questions, approvals and decisions from threads.
+            {gt("Pending questions, approvals and decisions from threads.")}
           </Text>
           <Button
-            label="Decision inbox and history"
+            label={gt("Decision inbox and history")}
             tone="secondary"
             onPress={() => navigation.navigate("SettingsDecisionInbox")}
           />
           {state.loadingRefs.length > 0 || loadingHandoff ? (
             <Text className="text-sm text-foreground-muted">
-              {current ? "Checking more decisions…" : "Loading decisions…"}
+              {current ? gt("Checking more decisions…") : gt("Loading decisions…")}
             </Text>
           ) : null}
           {paused ? (
             <Text className="text-sm text-foreground-muted">
-              Checking this decision before you answer.
+              {gt("Checking this decision before you answer.")}
             </Text>
           ) : null}
           {state.errors.length > 0 ? (
             <View className="gap-3">
               <Text accessibilityRole="alert" className="text-sm text-danger-foreground">
-                Some decisions could not be loaded.
+                {gt("Some decisions could not be loaded.")}
               </Text>
               {state.errors.map(({ ref, message }) => (
                 <View key={JSON.stringify([ref.environmentId, ref.threadId])} className="gap-2">
                   <Text className="text-sm text-foreground-muted">{message}</Text>
                   <Button
-                    label="Go to thread"
+                    label={gt("Go to thread")}
                     tone="secondary"
                     onPress={() => selectDetail({ name: "Thread", params: ref })}
                   />
                 </View>
               ))}
-              <Button label="Retry" tone="secondary" onPress={retry} />
+              <Button label={gt("Retry")} tone="secondary" onPress={retry} />
             </View>
           ) : null}
           {state.unlistedApprovals > 0 ? (
             <Text className="text-sm text-foreground-muted">
-              {unlistedApprovalsNotice(state.unlistedApprovals)}
+              {gt(
+                "{count, plural, one {# older approval is in its thread.} other {# older approvals are in their threads.}} Look for threads marked as waiting for you.",
+                { count: state.unlistedApprovals },
+              )}
             </Text>
           ) : null}
           {current === null && !partial && !loadingHandoff ? (
             <EmptyState
-              title="No pending thread requests"
+              title={gt("No pending thread requests")}
               detail={
                 props.target === undefined
-                  ? "Pending questions and approvals from connected environments will appear here."
-                  : "This request is no longer pending or its computer is unavailable."
+                  ? gt(
+                      "Pending questions and approvals from connected environments will appear here.",
+                    )
+                  : gt("This request is no longer pending or its computer is unavailable.")
               }
             />
           ) : null}
@@ -190,30 +197,41 @@ function FocusedDecisionsContent(props: {
             <View key={current.id} className="gap-4">
               <Text className="text-sm text-foreground-muted">
                 {partial
-                  ? `${queue.length} loaded`
-                  : `${queue.length} decision${queue.length === 1 ? "" : "s"} waiting`}
+                  ? gt("{count} loaded so far", { count: queue.length })
+                  : gt("{count, plural, one {# decision waiting} other {# decisions waiting}}", {
+                      count: queue.length,
+                    })}
               </Text>
               <Text className="font-goat-bold text-sm text-foreground">
                 {thread?.title ?? current.routing.threadTitle ?? String(current.ref.threadId)}
               </Text>
               {parentTitle ? (
                 <Text className="text-xs text-foreground-muted">
-                  Asked by an agent in {parentTitle}
+                  {gt("Asked by an agent in {thread}", { thread: parentTitle })}
                 </Text>
               ) : null}
               <Text className="text-xs text-foreground-muted">
                 {connection?.environmentLabel ?? String(current.ref.environmentId)}
-                {position > 0 ? ` · ${position} of ${queue.length}` : " · Checking decision"}
+                {" · "}
+                {position > 0
+                  ? gt("{position} of {total}", { position, total: queue.length })
+                  : gt("Checking decision")}
               </Text>
               {current.routing.routedTo === "parent" ? (
                 <Text className="text-sm text-foreground-muted">
-                  {parentTitle ?? "Its parent agent"} is handling this first. You can still answer.
+                  {parentTitle
+                    ? gt("{agent} is handling this first. You can still answer.", {
+                        agent: parentTitle,
+                      })
+                    : gt("Its parent agent is handling this first. You can still answer.")}
                 </Text>
               ) : null}
               {current.routing.escalation ? (
                 <Text className="text-sm text-foreground-muted">
-                  Handed to you by {current.routing.escalation.by}:{" "}
-                  {current.routing.escalation.reason}
+                  {gt("Handed to you by {agent}: {reason}", {
+                    agent: current.routing.escalation.by,
+                    reason: current.routing.escalation.reason,
+                  })}
                 </Text>
               ) : null}
               {current.kind === "handoff" ? (
@@ -242,7 +260,7 @@ function FocusedDecisionsContent(props: {
               ) : userInput ? (
                 <View className="gap-3 rounded-[20px] border border-border bg-card-alt p-4">
                   <Text className="font-goat-bold text-lg text-foreground">
-                    Fill in the pending answers
+                    {gt("Fill in the pending answers")}
                   </Text>
                   <PendingUserInputBody
                     environmentId={current.ref.environmentId}
@@ -262,7 +280,7 @@ function FocusedDecisionsContent(props: {
                         submitBehavior={
                           question.initialAnswer !== undefined ? "newline" : undefined
                         }
-                        placeholder="Or type a custom answer"
+                        placeholder={gt("Or type a custom answer")}
                         onChangeText={(value) =>
                           onChangeCustomAnswer(userInput.requestId, question.id, value)
                         }
@@ -271,7 +289,7 @@ function FocusedDecisionsContent(props: {
                     )}
                   />
                   <Button
-                    label={responding ? "Waiting for thread update…" : "Submit answers"}
+                    label={responding ? gt("Waiting for thread update…") : gt("Submit answers")}
                     fullWidth
                     tone={answers ? "primary" : "secondary"}
                     disabled={
@@ -285,7 +303,7 @@ function FocusedDecisionsContent(props: {
                   />
                   {!canOperateThread && !paused ? (
                     <Text className="text-xs text-foreground-muted">
-                      This connection cannot submit answers.
+                      {gt("This connection cannot submit answers.")}
                     </Text>
                   ) : null}
                 </View>
@@ -296,15 +314,15 @@ function FocusedDecisionsContent(props: {
                 </Text>
               ) : null}
               <View className="flex-row flex-wrap gap-3">
-                <Button label="Skip" tone="secondary" disabled={responding} onPress={skip} />
+                <Button label={gt("Skip")} tone="secondary" disabled={responding} onPress={skip} />
                 <Button
-                  label="Go to thread"
+                  label={gt("Go to thread")}
                   tone="secondary"
                   onPress={() => selectDetail({ name: "Thread", params: current.ref })}
                 />
               </View>
               <Text className="text-xs text-foreground-muted">
-                To answer with attachments, open the thread.
+                {gt("To answer with attachments, open the thread.")}
               </Text>
             </View>
           ) : null}
