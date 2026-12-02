@@ -9,6 +9,13 @@ const mocks = vi.hoisted(() => ({
   openSettings: vi.fn(),
   summaryAtom: Symbol("summaryAtom"),
   threadShellsAtom: Symbol("threadShellsAtom"),
+  hotShellSnapshotAtom: Symbol("hotShellSnapshotAtom"),
+  cachedMachines: [] as Array<{
+    id: string;
+    lastActivityMs: number;
+    waiting: number;
+    running: number;
+  }>,
   workspace: {
     environments: [] as Array<{
       readonly environmentId: string;
@@ -41,6 +48,7 @@ const mocks = vi.hoisted(() => ({
     readonly projectId: string;
     readonly archivedAt: string | null;
     readonly deletedAt: string | null;
+    readonly updatedAt?: string;
   }>,
   demo: {
     enabled: false,
@@ -200,10 +208,12 @@ vi.mock("../../state/goat2PhoneCapabilities", () => ({
 vi.mock("@effect/atom-react", () => ({
   useAtomValue: (atom: symbol) => {
     if (atom === mocks.threadShellsAtom) return mocks.threads;
+    if (atom === mocks.hotShellSnapshotAtom) return { machines: mocks.cachedMachines };
     return { count: 0, refs: [] };
   },
 }));
 vi.mock("../../state/threads", () => ({
+  hotShellSnapshotAtom: mocks.hotShellSnapshotAtom,
   decisionInbox: { summaryAtom: mocks.summaryAtom },
   environmentThreadShells: { threadShellsAtom: mocks.threadShellsAtom },
 }));
@@ -266,7 +276,8 @@ vi.mock("./WorkspaceMuseDock", () => ({
   museDockBottomClearance: () => 96,
 }));
 
-import { resetFleetUiState, selectFleetMachine } from "../fleet/fleetModel";
+import { getFleetUiState, resetFleetUiState, selectFleetMachine } from "../fleet/fleetModel";
+import { defaultHotShellKvStore } from "../../persistence/hot-shell-store";
 
 const { LibraryTabScreen } = await import("./LibraryTabScreen");
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -288,12 +299,14 @@ function renderLibrary() {
 describe("LibraryTabScreen live production data", () => {
   beforeEach(() => {
     resetFleetUiState();
+    defaultHotShellKvStore.deleteKeySync("goat.library.machine.v1");
     mocks.navigate.mockReset();
     mocks.openSettings.mockReset();
     mocks.workspace.environments = [];
     mocks.presentationById.clear();
     mocks.projects = [];
     mocks.threads = [];
+    mocks.cachedMachines = [];
     mocks.botLibraryMounts = [];
     mocks.botMemoryMounts = [];
     mocks.hostMemoryMounts = [];
@@ -338,6 +351,7 @@ describe("LibraryTabScreen live production data", () => {
         projectId: "proj-goat",
         archivedAt: null,
         deletedAt: null,
+        updatedAt: "2026-12-03T00:00:00Z",
       },
       {
         environmentId: "env-mac",
@@ -425,7 +439,8 @@ describe("LibraryTabScreen live production data", () => {
     const machinePill = host.querySelector(
       '[data-testid="library-machine-pill"]',
     ) as HTMLButtonElement;
-    expect(machinePill.textContent).toContain("All machines");
+    expect(machinePill.textContent).toContain("Mac Studio");
+    expect(machinePill.textContent).not.toContain("All machines");
     act(() => {
       machinePill.click();
     });
@@ -438,6 +453,8 @@ describe("LibraryTabScreen live production data", () => {
     });
     expect(host.textContent).toContain("pen-relay");
     expect(host.textContent).toContain("Linux Box");
+    expect(host.textContent).not.toContain("goat2");
+    expect(getFleetUiState().selectedEnvironmentId).toBeNull();
     // Linux Box supports goatBotLibrary -> MobileBotLibrary mounts with Linux Box environmentId
     expect(host.querySelector('[data-testid="mobile-bot-library"]')?.textContent).toBe("env-linux");
 
@@ -534,7 +551,7 @@ describe("LibraryTabScreen live production data", () => {
       "env-notes",
     );
     expect(host.querySelector('[data-testid="mobile-bot-memory"]')?.textContent).toBe("env-notes");
-    expect(machinePill.getAttribute("aria-selected")).toBe("true");
+    expect(getFleetUiState().selectedEnvironmentId).toBeNull();
     act(() => selectFleetMachine(EnvironmentId.make("env-goat2")));
     expect(machinePill.textContent).toContain("Mac Studio");
     expect(host.querySelector('[data-testid="host-memory-browser"]')?.textContent).toBe(
@@ -562,6 +579,152 @@ describe("LibraryTabScreen live production data", () => {
     });
     expect(mocks.openSettings).toHaveBeenCalledWith(expect.anything(), "SettingsEnvironmentNew");
 
+    unmount();
+  });
+
+  it("chooses the most recently active online machine, remembers a Library choice, and leaves the fleet filter alone", () => {
+    mocks.workspace.environments = [
+      { environmentId: "offline", environmentLabel: "A offline", connectionState: "disconnected" },
+      { environmentId: "older", environmentLabel: "B older", connectionState: "connected" },
+      { environmentId: "newer", environmentLabel: "C newer", connectionState: "connected" },
+    ];
+    mocks.threads = [
+      {
+        environmentId: "offline",
+        id: "1",
+        projectId: "p",
+        archivedAt: null,
+        deletedAt: null,
+        updatedAt: "2026-12-03T00:00:00Z",
+      },
+      {
+        environmentId: "older",
+        id: "2",
+        projectId: "p",
+        archivedAt: null,
+        deletedAt: null,
+        updatedAt: "2026-12-01T00:00:00Z",
+      },
+      {
+        environmentId: "newer",
+        id: "3",
+        projectId: "p",
+        archivedAt: null,
+        deletedAt: null,
+        updatedAt: "2026-12-02T00:00:00Z",
+      },
+    ];
+    for (const id of ["offline", "older", "newer"])
+      mocks.phoneCapabilitiesById.set(id, ["host_memory"]);
+    const first = renderLibrary();
+    const pill = first.host.querySelector(
+      '[data-testid="library-machine-pill"]',
+    ) as HTMLButtonElement;
+    expect(pill.textContent).toContain("C newer");
+    expect(pill.getAttribute("aria-label")).toBe("Library machine, C newer. Double tap to change.");
+    expect(first.host.querySelector('[data-testid="host-memory-browser"]')?.textContent).toBe(
+      "newer",
+    );
+    act(() => pill.click());
+    const sheet = first.host.querySelector('[data-testid="library-machine-sheet"]')!;
+    expect(sheet.textContent).toContain("Choose a machine");
+    expect(sheet.textContent).not.toContain("All machines");
+    const rows = Array.from(sheet.querySelectorAll('[data-testid^="fleet-machine-"]'));
+    expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual([
+      "C newer, Online",
+      "B older, Online",
+      "A offline, Offline",
+    ]);
+    act(() => (rows[1] as HTMLButtonElement).click());
+    expect(getFleetUiState().selectedEnvironmentId).toBeNull();
+    expect(first.host.querySelector('[data-testid="host-memory-browser"]')?.textContent).toBe(
+      "older",
+    );
+    act(() => selectFleetMachine(EnvironmentId.make("newer")));
+    act(() => selectFleetMachine(null));
+    expect(first.host.querySelector('[data-testid="host-memory-browser"]')?.textContent).toBe(
+      "newer",
+    );
+    act(() =>
+      (
+        first.host.querySelector('[data-testid="library-machine-pill"]') as HTMLButtonElement
+      ).click(),
+    );
+    act(() =>
+      (
+        first.host.querySelector('[data-testid="fleet-machine-older"]') as HTMLButtonElement
+      ).click(),
+    );
+    first.unmount();
+    const second = renderLibrary();
+    expect(
+      second.host.querySelector('[data-testid="library-machine-pill"]')?.textContent,
+    ).toContain("B older");
+    act(() => selectFleetMachine(EnvironmentId.make("newer")));
+    expect(
+      second.host.querySelector('[data-testid="library-machine-pill"]')?.textContent,
+    ).toContain("C newer");
+    act(() => selectFleetMachine(null));
+    expect(
+      second.host.querySelector('[data-testid="library-machine-pill"]')?.textContent,
+    ).toContain("C newer");
+    second.unmount();
+  });
+
+  it("shows a noninteractive machine name when only one machine exists", () => {
+    mocks.workspace.environments = [
+      { environmentId: "only", environmentLabel: "Only machine", connectionState: "connected" },
+    ];
+    const { host, unmount } = renderLibrary();
+    const pill = host.querySelector('[data-testid="library-machine-pill"]')!;
+    expect(pill.textContent).toContain("Only machine");
+    expect(pill.tagName).not.toBe("BUTTON");
+    expect(pill.querySelector('[data-symbol="chevron.down"]')).toBeNull();
+    unmount();
+  });
+
+  it("uses cached activity for online machines without live thread shells", () => {
+    mocks.workspace.environments = [
+      { environmentId: "a", environmentLabel: "A", connectionState: "connected" },
+      { environmentId: "b", environmentLabel: "B", connectionState: "connected" },
+    ];
+    mocks.cachedMachines = [
+      { id: "a", lastActivityMs: 10, waiting: 0, running: 0 },
+      { id: "b", lastActivityMs: 20, waiting: 0, running: 0 },
+    ];
+    const { host, unmount } = renderLibrary();
+    expect(host.querySelector('[data-testid="library-machine-pill"]')?.textContent).toBe("B");
+    unmount();
+  });
+
+  it("searches fleets larger than eight and keeps a single-machine shared filter unchanged", () => {
+    mocks.workspace.environments = Array.from({ length: 9 }, (_, i) => ({
+      environmentId: `machine-${i}`,
+      environmentLabel: `Machine ${i}`,
+      connectionState: "connected",
+    }));
+    selectFleetMachine(EnvironmentId.make("machine-0"));
+    const { host, unmount } = renderLibrary();
+    act(() =>
+      (host.querySelector('[data-testid="library-machine-pill"]') as HTMLButtonElement).click(),
+    );
+    const input = host.querySelector('input[aria-label="Search machines"]') as HTMLInputElement;
+    expect(input).not.toBeNull();
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+        input,
+        "Machine 8",
+      );
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(host.querySelector('[data-testid="fleet-machine-machine-0"]')).toBeNull();
+    act(() =>
+      (host.querySelector('[data-testid="fleet-machine-machine-8"]') as HTMLButtonElement).click(),
+    );
+    expect(host.querySelector('[data-testid="library-machine-pill"]')?.textContent).toContain(
+      "Machine 8",
+    );
+    expect(getFleetUiState().selectedEnvironmentId).toBe("machine-0");
     unmount();
   });
 });

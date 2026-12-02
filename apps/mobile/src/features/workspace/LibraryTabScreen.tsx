@@ -1,11 +1,14 @@
 import { useNavigation } from "@react-navigation/native";
-import { useState } from "react";
+import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@goat/contracts";
+import { useEffect, useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
 import { GlassSurface } from "../../components/ui/GlassSurface";
+import { Chip } from "../../components/ui/Chip";
 import { useSafeGT } from "../../i18n/safeGT";
 import { useProjects, useThreadShells } from "../../state/entities";
 import { useEnvironments } from "../../state/environments";
@@ -15,15 +18,11 @@ import {
   useGoat2PhoneCapabilities,
 } from "../../state/goat2PhoneCapabilities";
 import { useWorkspaceState } from "../../state/workspace";
-import {
-  computeFleetCounts,
-  selectFleetMachine,
-  togglePinFleetMachine,
-  useFleetUiState,
-} from "../fleet/fleetModel";
-import { FleetSwitcherSheet } from "../fleet/FleetSwitcherSheet";
-import { MachinePill } from "../fleet/MachinePill";
+import { hotShellSnapshotAtom } from "../../state/threads";
+import { defaultHotShellKvStore } from "../../persistence/hot-shell-store";
+import { useFleetUiState } from "../fleet/fleetModel";
 import { useFleetMachines } from "../fleet/useFleetMachines";
+import { LibraryMachineSheet } from "./LibraryMachineSheet";
 import { MobileBotLibrary } from "../goat-bot/MobileBotLibrary";
 import { MobileBotMemory } from "../goat-bot/MobileBotMemory";
 import type { MobileNoteWording, MobileNoteWordings } from "../goat-bot/mobileNoteWordings";
@@ -37,6 +36,7 @@ import { AccountAvatarButton } from "./AccountMenuPopover";
 import { museDockBottomClearance } from "./WorkspaceMuseDock";
 
 type LibrarySegment = "files" | "memory";
+const LIBRARY_MACHINE_KEY = "goat.library.machine.v1";
 
 interface LibraryRowSpec {
   readonly id: string;
@@ -97,6 +97,7 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
   const { presentationById } = useEnvironments();
   const projects = useProjects();
   const threads = useThreadShells();
+  const hotShell = useAtomValue(hotShellSnapshotAtom);
   const demo = useMobilePreviewDemoState();
   const demoEnabled = demo.enabled && isMobilePreviewDemoAllowed();
 
@@ -105,18 +106,68 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [wordings, setWordings] = useState<MobileNoteWordings>(() => new Map());
+  const [lastMachine, setLastMachine] = useState<string | null>(() => {
+    try {
+      return defaultHotShellKvStore.getStringSync(LIBRARY_MACHINE_KEY);
+    } catch {
+      return null;
+    }
+  });
+  const [override, setOverride] = useState<{
+    shared: EnvironmentId | null;
+    id: EnvironmentId;
+  } | null>(null);
 
   const segment: LibrarySegment = demoEnabled ? demo.librarySegment : localSegment;
   const environments = workspace.environments;
-  const effectiveEnvId = fleetUi.selectedEnvironmentId;
-  const activeEnvironment =
-    effectiveEnvId === null
-      ? (environments[0] ?? null)
-      : (environments.find((env) => env.environmentId === effectiveEnvId) ?? null);
-
   const fleetMachines = useFleetMachines();
-  const fleetCounts = computeFleetCounts(fleetMachines);
-  const onlineCount = fleetCounts.online;
+  const sharedId = fleetUi.selectedEnvironmentId;
+  // A new shared selection takes precedence over an earlier Library-only choice.
+  // oxlint-disable-next-line goat/react-effect-budget -- Clear an override when its shared-filter context changes.
+  useEffect(() => setOverride(null), [sharedId]);
+  const latestActivity = new Map<string, number>();
+  for (const machine of hotShell?.machines ?? []) {
+    latestActivity.set(machine.id, machine.lastActivityMs);
+  }
+  for (const thread of threads) {
+    const timestamp = Date.parse(thread.updatedAt);
+    if (Number.isFinite(timestamp)) {
+      latestActivity.set(
+        thread.environmentId,
+        Math.max(latestActivity.get(thread.environmentId) ?? 0, timestamp),
+      );
+    }
+  }
+  const orderedMachines = [...fleetMachines].sort(
+    (a, b) =>
+      Number(b.status === "online") - Number(a.status === "online") ||
+      (latestActivity.get(b.environmentId) ?? 0) - (latestActivity.get(a.environmentId) ?? 0) ||
+      a.label.localeCompare(b.label) ||
+      String(a.environmentId).localeCompare(String(b.environmentId)),
+  );
+  const candidate = override?.shared === sharedId ? override.id : sharedId;
+  const activeEnvironment =
+    environments.find((env) => env.environmentId === candidate) ??
+    environments.find((env) => env.environmentId === lastMachine) ??
+    environments.find((env) => env.environmentId === orderedMachines[0]?.environmentId) ??
+    null;
+  const effectiveEnvId = activeEnvironment?.environmentId ?? null;
+
+  // Remember the machine actually displayed, including one chosen by the shared filter.
+  // oxlint-disable-next-line goat/react-effect-budget -- Persist the visible machine for the next Library visit.
+  useEffect(() => {
+    if (effectiveEnvId === null || effectiveEnvId === lastMachine) return;
+    setLastMachine(effectiveEnvId);
+    try {
+      defaultHotShellKvStore.setStringSync(LIBRARY_MACHINE_KEY, effectiveEnvId);
+    } catch {
+      // Keep the current selection even if device storage is unavailable.
+    }
+  }, [effectiveEnvId, lastMachine]);
+
+  const chooseMachine = (id: EnvironmentId) => {
+    setOverride({ shared: sharedId, id });
+  };
 
   const activeCapabilities = activeEnvironment
     ? presentationById.get(activeEnvironment.environmentId)?.serverConfig?.environment.capabilities
@@ -313,18 +364,31 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
         <Text numberOfLines={1} className="min-w-0 flex-1 text-[13px] text-foreground-muted">
           {pathLabel}
         </Text>
-        <MachinePill
-          compact
-          testID="library-machine-pill"
-          machineName={
-            effectiveEnvId === null ? null : (activeEnvironment?.environmentLabel ?? null)
-          }
-          onlineCount={onlineCount}
-          totalCount={environments.length}
-          needsYouCount={fleetCounts.needsYou}
-          active={effectiveEnvId !== null}
-          onPress={handleOpenFleetSwitcher}
-        />
+        {environments.length === 1 && activeEnvironment ? (
+          <View testID="library-machine-pill">
+            <Chip label={activeEnvironment.environmentLabel} glass />
+          </View>
+        ) : (
+          <Pressable
+            testID="library-machine-pill"
+            accessibilityRole="button"
+            accessibilityLabel={
+              activeEnvironment
+                ? gt("Library machine, {machine}. Double tap to change.", {
+                    machine: activeEnvironment.environmentLabel,
+                  })
+                : gt("Pair machine")
+            }
+            onPress={handleOpenFleetSwitcher}
+            className="min-h-[44px] justify-center"
+          >
+            <Chip
+              label={activeEnvironment?.environmentLabel ?? gt("Pair machine")}
+              trailingIcon="chevron.down"
+              glass
+            />
+          </Pressable>
+        )}
       </View>
 
       <ScrollView
@@ -511,17 +575,12 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
         )}
       </ScrollView>
 
-      <FleetSwitcherSheet
+      <LibraryMachineSheet
         open={fleetSheetOpen}
-        machines={fleetMachines}
+        machines={orderedMachines}
         selectedEnvironmentId={effectiveEnvId}
-        pinnedIds={fleetUi.pinnedIds}
-        recentIds={fleetUi.recentIds}
         onClose={() => setFleetSheetOpen(false)}
-        allowAllOption
-        onSelectMachine={selectFleetMachine}
-        onTogglePin={togglePinFleetMachine}
-        onPairMachine={() => openSettings(navigation, "SettingsEnvironmentNew")}
+        onSelectMachine={chooseMachine}
       />
     </View>
   );
