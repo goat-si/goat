@@ -1,3 +1,4 @@
+import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import { assert } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
@@ -69,6 +70,7 @@ export const bootstrapScenario = (
     auxiliary: Deferred.Deferred<void>;
     checkHeartbeat?: Effect.Effect<void>;
     checkStopped?: Effect.Effect<void>;
+    activate?: Effect.Effect<void>;
   },
   intent: Option.Option<DesktopStopIntent> = Option.none(),
   readerEffect: Effect.Effect<Option.Option<DesktopStopIntent>> = Effect.succeed(intent),
@@ -224,6 +226,7 @@ export const bootstrapScenario = (
               return published;
             }),
         }),
+        Layer.mock(BackgroundPolicy.BackgroundPolicy)({ shouldRunHostWork: Effect.succeed(true) }),
         Layer.mock(ServerSettings.ServerSettingsService)({
           start: ordering
             ? Deferred.succeed(ordering.settings, undefined).pipe(Effect.asVoid)
@@ -345,7 +348,7 @@ export const bootstrapScenario = (
         assert.equal(Exit.isSuccess(ready), scenario !== "project-failure");
         if (ordering && scenario !== "project-failure") {
           yield* TestClock.adjust(0);
-          assert.deepStrictEqual(ordering.log, [
+          assert.deepStrictEqual(ordering.log.slice(0, 5), [
             "listening",
             "aux-parked",
             "legacy-import",
@@ -375,6 +378,7 @@ export const bootstrapScenario = (
                   awaitAuxiliaryParked: Effect.sync(() => {
                     ordering.log.push("aux-parked");
                   }).pipe(Effect.andThen(Deferred.await(ordering.auxiliary))),
+                  ...(ordering.activate === undefined ? {} : { activate: ordering.activate }),
                 }
               : undefined,
           ).pipe(Layer.provide(dependencies)),

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { resolveLocale } from "./locales.ts";
+import { resolveLocale, resolveLocaleSelection } from "./locales.ts";
 
 const SUPPORTED = ["en", "de", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh"];
 const resolve = (language: string, systemLocales: ReadonlyArray<string>) =>
@@ -31,5 +31,18 @@ describe("resolveLocale", () => {
   it("matches only the locales the calling client ships", () => {
     expect(resolveLocale("ko", ["ko-KR"], ["en", "es"], "en")).toBe("en");
     expect(resolveLocale("system", ["pt-BR", "es"], ["en", "es"], "en")).toBe("es");
+  });
+});
+
+describe("resolveLocaleSelection", () => {
+  it.each([
+    [["pt-BR-u-nu-latn", "en-GB"], "pt-BR", "pt-BR-u-nu-latn"],
+    [["PT_br-u-nu-latn"], "pt-BR", "PT-br-u-nu-latn"],
+    [["zh-TW-u-nu-latn", "en-US"], "en", "en-US"],
+  ] as const)("system languages %j", (systemLocales, catalogLocale, formattingLocale) => {
+    expect(resolveLocaleSelection("system", systemLocales, ["en", "pt-BR", "zh"], "en")).toEqual({
+      catalogLocale,
+      formattingLocale,
+    });
   });
 });

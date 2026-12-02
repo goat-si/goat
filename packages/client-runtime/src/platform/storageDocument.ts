@@ -7,9 +7,12 @@ import {
   ConnectionCredential,
   ConnectionProfile,
   HubProxyConnectionProfile,
+  PenConnectionCredential,
+  PenConnectionProfile,
 } from "../connection/catalog.ts";
 import {
   HubProxyConnectionTarget,
+  PenConnectionTarget,
   type ConnectionTarget,
   PersistedConnectionTarget,
 } from "../connection/model.ts";
@@ -86,8 +89,9 @@ export function putConnectionCredentialInCatalog(
   expectedToken?: string | null,
 ): ConnectionCatalogDocument {
   const current = document.credentials.find((value) => value.connectionId === connectionId);
-  if (expectedToken !== undefined && (current?.credential.token ?? null) !== expectedToken)
-    return document;
+  const currentToken =
+    current?.credential._tag === "BearerConnectionCredential" ? current.credential.token : null;
+  if (expectedToken !== undefined && currentToken !== expectedToken) return document;
   // A reconnect can finish after another window forgot this SSH route.
   if (
     connectionId.startsWith("ssh:") &&
@@ -113,6 +117,7 @@ function connectionIdOf(target: ConnectionTarget): string | null {
     case "BearerConnectionTarget":
     case "SshConnectionTarget":
     case "HubProxyConnectionTarget":
+    case "PenConnectionTarget":
       return target.connectionId;
   }
 }
@@ -193,6 +198,7 @@ export function registerConnectionInCatalog(
       };
     case "BearerConnectionRegistration":
     case "SshConnectionRegistration":
+    case "PenConnectionRegistration":
       return {
         ...next,
         profiles: replaceCatalogValue(
@@ -277,6 +283,11 @@ export function putRemoteDpopTokenInCatalog(
 
 // Keep legacy arrays readable by older clients: an unknown tagged route would make
 // them discard the entire catalog, including unrelated pairing credentials.
+const StoredPenConnectionCredential = Schema.Struct({
+  connectionId: Schema.String,
+  credential: PenConnectionCredential,
+});
+
 const ConnectionCatalogStorageDocument = Schema.Struct({
   ...ConnectionCatalogDocument.fields,
   hubProxyTargets: Schema.optionalKey(
@@ -295,6 +306,30 @@ const ConnectionCatalogStorageDocument = Schema.Struct({
       }),
     ),
   ),
+  penTargets: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        index: Schema.Number,
+        value: PenConnectionTarget,
+      }),
+    ),
+  ),
+  penProfiles: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        index: Schema.Number,
+        value: PenConnectionProfile,
+      }),
+    ),
+  ),
+  penCredentials: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        index: Schema.Number,
+        value: StoredPenConnectionCredential,
+      }),
+    ),
+  ),
 });
 const ConnectionCatalogStorageJson = Schema.fromJsonString(ConnectionCatalogStorageDocument);
 const decodeStorageDocument = Schema.decodeUnknownEffect(ConnectionCatalogStorageJson);
@@ -303,25 +338,63 @@ const encodeStorageDocument = Schema.encodeEffect(ConnectionCatalogStorageJson);
 export const decodeConnectionCatalogStorage = (raw: string) =>
   decodeStorageDocument(raw).pipe(
     Effect.map((stored) => {
-      const { hubProxyTargets, hubProxyProfiles, ...document } = stored;
+      const {
+        hubProxyTargets,
+        hubProxyProfiles,
+        penTargets,
+        penProfiles,
+        penCredentials,
+        ...document
+      } = stored;
       const targets = [...document.targets];
       const profiles = [...document.profiles];
-      for (const entry of hubProxyTargets ?? []) targets.splice(entry.index, 0, entry.value);
-      for (const entry of hubProxyProfiles ?? []) profiles.splice(entry.index, 0, entry.value);
-      return { ...document, targets, profiles } satisfies ConnectionCatalogDocument;
+      const credentials = [...document.credentials];
+      const extraTargets = [...(hubProxyTargets ?? []), ...(penTargets ?? [])].sort(
+        (left, right) => left.index - right.index,
+      );
+      const extraProfiles = [...(hubProxyProfiles ?? []), ...(penProfiles ?? [])].sort(
+        (left, right) => left.index - right.index,
+      );
+      const extraCredentials = [...(penCredentials ?? [])].sort(
+        (left, right) => left.index - right.index,
+      );
+      for (const entry of extraTargets) targets.splice(entry.index, 0, entry.value);
+      for (const entry of extraProfiles) profiles.splice(entry.index, 0, entry.value);
+      for (const entry of extraCredentials) credentials.splice(entry.index, 0, entry.value);
+      return { ...document, targets, profiles, credentials } satisfies ConnectionCatalogDocument;
     }),
   );
 
 export const encodeConnectionCatalogStorage = (document: ConnectionCatalogDocument) =>
   encodeStorageDocument({
     ...document,
-    targets: document.targets.filter((target) => target._tag !== "HubProxyConnectionTarget"),
-    profiles: document.profiles.filter((profile) => profile._tag !== "HubProxyConnectionProfile"),
+    targets: document.targets.filter(
+      (target) =>
+        target._tag !== "HubProxyConnectionTarget" && target._tag !== "PenConnectionTarget",
+    ),
+    profiles: document.profiles.filter(
+      (profile) =>
+        profile._tag !== "HubProxyConnectionProfile" && profile._tag !== "PenConnectionProfile",
+    ),
+    credentials: document.credentials.filter(
+      (entry) => entry.credential._tag !== "PenConnectionCredential",
+    ),
     hubProxyTargets: document.targets.flatMap((value, index) =>
       value._tag === "HubProxyConnectionTarget" ? [{ index, value }] : [],
     ),
     hubProxyProfiles: document.profiles.flatMap((value, index) =>
       value._tag === "HubProxyConnectionProfile" ? [{ index, value }] : [],
+    ),
+    penTargets: document.targets.flatMap((value, index) =>
+      value._tag === "PenConnectionTarget" ? [{ index, value }] : [],
+    ),
+    penProfiles: document.profiles.flatMap((value, index) =>
+      value._tag === "PenConnectionProfile" ? [{ index, value }] : [],
+    ),
+    penCredentials: document.credentials.flatMap((value, index) =>
+      value.credential._tag === "PenConnectionCredential"
+        ? [{ index, value: { connectionId: value.connectionId, credential: value.credential } }]
+        : [],
     ),
   });
 

@@ -35,6 +35,7 @@ export interface Recording {
   readonly session: CDPSession;
   readonly startedAt: string;
   readonly frames: ReturnType<typeof makeRecordingFrames>;
+  screencastParams: Promise<void>;
 }
 
 export interface ServerTab {

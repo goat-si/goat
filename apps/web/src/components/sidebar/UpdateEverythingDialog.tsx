@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { useGT } from "gt-react";
 import type { EnvironmentId, OpenCodexUpdateStatus } from "@goat/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
@@ -27,6 +28,7 @@ import {
   type UpdateTab,
 } from "./updateEverything.logic";
 import type { UpdateEverything } from "./useUpdateEverything";
+import { formatPreStageProgress, type UpdatePreStagingProgress } from "./updatePreStaging";
 
 const TAB_LABELS: Record<UpdateTab, string> = { app: "App & servers", runtimes: "Runtimes" };
 const TAB_NOTES: Record<UpdateTab, string> = {
@@ -53,6 +55,7 @@ interface UpdateEverythingDialogProps {
   readonly checking?: boolean;
   /** Machines whose provider update check failed, as "label: reason". */
   readonly checkFailures?: ReadonlyArray<string>;
+  readonly preStageProgress?: UpdatePreStagingProgress | null;
 }
 
 export function UpdateEverythingDialog({
@@ -62,6 +65,7 @@ export function UpdateEverythingDialog({
   onConfirm,
   checking = false,
   checkFailures = [],
+  preStageProgress = null,
 }: UpdateEverythingDialogProps) {
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
@@ -74,6 +78,7 @@ export function UpdateEverythingDialog({
               onConfirm={onConfirm}
               checking={checking}
               checkFailures={checkFailures}
+              preStageProgress={preStageProgress}
             />
           ) : (
             <LocalOpenCodexDialog
@@ -82,6 +87,7 @@ export function UpdateEverythingDialog({
               onConfirm={onConfirm}
               checking={checking}
               checkFailures={checkFailures}
+              preStageProgress={preStageProgress}
             />
           )
         ) : null}
@@ -100,6 +106,7 @@ function LocalOpenCodexDialog({
   readonly onConfirm: (selection: UpdateDialogSelection) => void;
   readonly checking: boolean;
   readonly checkFailures: ReadonlyArray<string>;
+  readonly preStageProgress: UpdatePreStagingProgress | null;
 }) {
   const result = useAtomValue(hostStatusAtom(environmentId, { local: true }));
   const hosts = Option.getOrNull(AsyncResult.value(result))?.hosts ?? [];
@@ -113,12 +120,14 @@ function DialogWithOpenCodex({
   onConfirm,
   checking,
   checkFailures,
+  preStageProgress,
 }: {
   readonly everything: DialogEverything;
   readonly status: OpenCodexUpdateStatus | null;
   readonly onConfirm: (selection: UpdateDialogSelection) => void;
   readonly checking: boolean;
   readonly checkFailures: ReadonlyArray<string>;
+  readonly preStageProgress: UpdatePreStagingProgress | null;
 }) {
   const runtimes = buildRuntimesTab({
     providerMachines: everything.providerMachines,
@@ -139,6 +148,7 @@ function DialogWithOpenCodex({
       onConfirm={onConfirm}
       checking={checking}
       checkFailures={checkFailures}
+      preStageProgress={preStageProgress}
       runtimesFooter={
         everything.localEnvironmentId === null ? null : (
           <div className="mt-2 flex items-center gap-3 border-t pt-2">
@@ -163,6 +173,7 @@ export function UpdateDialogView({
   runtimesFooter = null,
   checking = false,
   checkFailures = [],
+  preStageProgress = null,
 }: {
   readonly app: UpdateDialogTab;
   readonly runtimes: UpdateDialogTab;
@@ -172,7 +183,10 @@ export function UpdateDialogView({
   /** Machines are still looking for provider updates, so more rows can appear. */
   readonly checking?: boolean;
   readonly checkFailures?: ReadonlyArray<string>;
+  readonly preStageProgress?: UpdatePreStagingProgress | null;
 }) {
+  const gt = useGT();
+  const preStageLabel = formatPreStageProgress(preStageProgress, gt);
   const tabs: Record<UpdateTab, UpdateDialogTab> = { app, runtimes };
   const [tab, setTab] = useState<UpdateTab>(() =>
     selectedRows(app, new Set()).length === 0 && selectedRows(runtimes, new Set()).length > 0
@@ -214,6 +228,9 @@ export function UpdateDialogView({
       {(["app", "runtimes"] as const).map((name) => (
         <TabsPanel key={name} value={name}>
           <div className="px-6 pb-4">
+            {name === "app" && preStageLabel ? (
+              <p className="pb-2 text-muted-foreground text-xs tabular-nums">{preStageLabel}</p>
+            ) : null}
             <UpdateTabRows
               name={name}
               tab={tabs[name]}

@@ -41,6 +41,7 @@ import {
   decodeThreadHistoryCursor,
   encodeThreadHistoryCursor,
   selectHistoryPageFromCursor,
+  THREAD_HISTORY_INLINE_WORK_ITEM_LIMIT,
   THREAD_HISTORY_PAGE_POLICY,
   THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT,
 } from "./threadHistoryPaging.ts";
@@ -1553,11 +1554,12 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             workMode,
           );
         const page = yield* recordPageStatements(read());
+        const pageSize = THREAD_HISTORY_PAGE_POLICY.maxItems;
         assert.deepEqual(
           page.items.map((row) => row.item.ordinal),
-          ordinalsFrom(915, 75),
+          ordinalsFrom(990 - pageSize, pageSize),
         );
-        assert.strictEqual(decodeThreadHistoryCursor(page.nextCursor!).p, 914);
+        assert.strictEqual(decodeThreadHistoryCursor(page.nextCursor!).p, 989 - pageSize);
         // A jump to an entry reads the full index and leaves it cached. With work, it scans
         // inline output only in its page's runs, not in a run after its cursor.
         const scannedRuns: Array<string> = [];
@@ -1637,7 +1639,10 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         WHERE thread_id = ${threadId} AND ordinal BETWEEN 100 AND 109`;
       yield* setOldRunStatus("rolled_back");
       const shiftedPage = yield* historyPage(threadId, olderCursor);
-      assert.strictEqual(decodeThreadHistoryCursor(shiftedPage.nextCursor!).p, 904);
+      assert.strictEqual(
+        decodeThreadHistoryCursor(shiftedPage.nextCursor!).p,
+        989 - THREAD_HISTORY_PAGE_POLICY.maxItems - 10,
+      );
       const shiftedTimeline = yield* committed(
         projectionStore.getTimelinePage(threadId, {
           afterPosition: 900,
@@ -1776,7 +1781,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const workIds = new Set<TurnItemId>();
       let workCursor: string | null = anchor.item.deferredWork!.cursor;
       for (let pages = 0; workCursor !== null; pages += 1) {
-        assert.isBelow(pages, 20);
+        assert.isBelow(pages, Math.ceil(999 / THREAD_HISTORY_PAGE_POLICY.maxItems) + 2);
         const page: OrchestrationV2ThreadHistoryPage = yield* historyPage(
           threadId,
           workCursor,
@@ -1784,7 +1789,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           false,
           "work",
         );
-        assert.isAtMost(page.items.length, 75);
+        assert.isAtMost(page.items.length, THREAD_HISTORY_PAGE_POLICY.maxItems);
         for (const row of page.items) workIds.add(row.sourceItemId);
         workCursor = page.nextCursor;
       }
@@ -1954,7 +1959,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         let cursor: string | null = oldWork!.item.deferredWork!.cursor;
         const loaded = new Set<TurnItemId>();
         for (let pages = 0; cursor !== null; pages += 1) {
-          assert.isBelow(pages, 20);
+          assert.isBelow(pages, Math.ceil(987 / THREAD_HISTORY_PAGE_POLICY.maxItems) + 2);
           const page: OrchestrationV2ThreadHistoryPage = yield* historyPage(
             threadId,
             cursor,
@@ -1973,9 +1978,10 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         payload_json = json_set(payload_json, '$.status', 'completed') WHERE run_id = ${sharedRunId}`;
       yield* sql`UPDATE orchestration_v2_projection_turn_items SET node_id = NULL,
         payload_json = json_set(payload_json, '$.nodeId', NULL) WHERE thread_id = ${threadId}`;
+      const inlineStart = 1001 - THREAD_HISTORY_INLINE_WORK_ITEM_LIMIT;
       yield* sql`UPDATE orchestration_v2_projection_turn_items SET run_id = NULL,
         payload_json = json_set(payload_json, '$.runId', NULL)
-        WHERE thread_id = ${threadId} AND ordinal > 1 AND ordinal < 851`;
+        WHERE thread_id = ${threadId} AND ordinal > 1 AND ordinal < ${inlineStart}`;
       const inlineWindow = yield* projectionStore.getThreadSnapshotWindow(threadId, {
         rowLimit: sqlPageLimit,
         userTurnLimit: 10,
@@ -1984,7 +1990,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       assert.isFalse(inlineWindow.projection.visibleTurnItems.some((row) => row.item.deferredWork));
       yield* sql`UPDATE orchestration_v2_projection_turn_items SET run_id = ${sharedRunId},
         payload_json = json_set(payload_json, '$.runId', ${sharedRunId})
-        WHERE thread_id = ${threadId} AND ordinal = 850`;
+        WHERE thread_id = ${threadId} AND ordinal = ${inlineStart - 1}`;
       const deferredWindow = yield* projectionStore.getThreadSnapshotWindow(threadId, {
         rowLimit: sqlPageLimit,
         userTurnLimit: 10,
@@ -1992,7 +1998,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       });
       assert.isTrue(
         deferredWindow.projection.visibleTurnItems.some(
-          (row) => row.item.deferredWork?.itemCount === 151,
+          (row) => row.item.deferredWork?.itemCount === THREAD_HISTORY_INLINE_WORK_ITEM_LIMIT + 1,
         ),
       );
       yield* sql`UPDATE orchestration_v2_projection_turn_items
@@ -2089,6 +2095,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             return Effect.succeed(statement);
           }),
         );
+      const turnTailStart = 1001 - THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT;
       // The window read must not grow with history below the newest visible rows. VM steps are
       // deterministic; reading the whole history here cost 65% more steps.
       const copyPath = "file:/thread-window-steps?vfs=memdb";
@@ -2105,13 +2112,16 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         const fullSteps = windowSteps();
         assert.isAbove(fullSteps, 0);
         copy.exec(
-          "DELETE FROM orchestration_v2_projection_turn_items WHERE ordinal BETWEEN 2 AND 498",
+          `DELETE FROM orchestration_v2_projection_turn_items WHERE ordinal BETWEEN 2 AND ${turnTailStart - 1}`,
         );
         assert.isAtMost(fullSteps, windowSteps() * 1.1);
       }
       assert.deepEqual(
         runlessWindow.projection.turnItems.map((item) => item.ordinal),
-        Array.from({ length: THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT }, (_, index) => 499 + index),
+        Array.from(
+          { length: THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT },
+          (_, index) => turnTailStart + index,
+        ),
       );
       const runlessPage = buildBoundedThreadProjection({
         projection: runlessWindow.projection,
@@ -2122,9 +2132,16 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       // Limits SQLite reads differently from `tailRows` skip the tail bound and match main.
       const windowOrdinalCount = (rowLimit: number) =>
         projectionStore
-          .getThreadSnapshotWindow(threadId, { rowLimit, userTurnLimit: 10, deferWork: true })
+          .getThreadSnapshotWindow(threadId, {
+            rowLimit,
+            userTurnLimit: THREAD_HISTORY_PAGE_POLICY.maxUserTurns,
+            deferWork: true,
+          })
           .pipe(Effect.map((window) => window.projection.turnItems.length));
-      assert.strictEqual(yield* windowOrdinalCount(502.5), THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT);
+      assert.strictEqual(
+        yield* windowOrdinalCount(THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT + 0.5),
+        THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT,
+      );
       yield* sql`UPDATE orchestration_v2_projection_turn_items
         SET payload_json = json_set(payload_json, '$.inputIntent', 'steer')
         WHERE thread_id = ${threadId} AND ordinal = 991`;
@@ -2143,7 +2160,11 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         userTurnLimit: 10,
         deferWork: true,
       });
-      assert.lengthOf(backgroundWindow.projection.visibleTurnItems, sqlPageLimit);
+      assert.lengthOf(backgroundWindow.projection.visibleTurnItems, 1);
+      assert.strictEqual(
+        backgroundWindow.projection.visibleTurnItems[0]?.item.deferredWork?.itemCount,
+        1000,
+      );
       yield* sql`
         UPDATE orchestration_v2_projection_turn_items
         SET type = 'user_message', payload_json = json_set(payload_json, '$.type', 'user_message')
@@ -2198,16 +2219,16 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           copy.exec(
             `DELETE FROM orchestration_v2_projection_turn_items WHERE ordinal BETWEEN ${from} AND ${to}`,
           );
-        // Nothing below the newest 502 rows is read to find the tail.
+        // Nothing below the newest turn-snapshot tail rows is read to find the tail.
         const fullSteps = liveSteps();
         assert.isAbove(fullSteps, 0);
-        deleteOrdinals(2, 498);
+        deleteOrdinals(2, turnTailStart - 1);
         assert.isAtMost(fullSteps, liveSteps() * 1.1);
-        // The rows themselves are read only from the newest page, not from all 502.
+        // The rows themselves are read only from the newest page, not from the full turn tail.
         const rowStatements = liveStatements.filter(([query]) => query.includes("work_segments"));
         assert.lengthOf(rowStatements, 1);
         const pageSteps = liveSteps(rowStatements);
-        deleteOrdinals(499, 900);
+        deleteOrdinals(turnTailStart, 1000 - sqlPageLimit);
         assert.isAtMost(pageSteps, liveSteps(rowStatements) * 1.1);
         // The tail search reads conversation rows from their own index, not past the work rows.
         const tailSearch = liveStatements.find(([query]) => query.includes("visible_tail"));
@@ -2337,7 +2358,10 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         projection: hiddenSuffixSnapshot.projection,
         snapshotSequence: hiddenSuffixSnapshot.snapshotSequence,
       });
-      assert.lengthOf(hiddenSuffixPage.projection.visibleTurnItems, 75);
+      assert.lengthOf(
+        hiddenSuffixPage.projection.visibleTurnItems,
+        THREAD_HISTORY_PAGE_POLICY.maxItems,
+      );
       assert.strictEqual(hiddenSuffixPage.latestLocalTurnOrdinal, 1_100);
       assert.isTrue(hiddenSuffixPage.hasMoreHistory);
       assert.isFalse(
@@ -2358,7 +2382,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         cursor: hiddenSuffixCursor!,
         snapshotSequence: hiddenSuffixOlderSnapshot.snapshotSequence,
       });
-      assert.lengthOf(hiddenSuffixOlderPage.items, 75);
+      assert.lengthOf(hiddenSuffixOlderPage.items, THREAD_HISTORY_PAGE_POLICY.maxItems);
       assert.isTrue(hiddenSuffixOlderPage.hasMoreHistory);
 
       const cancelledRunId = RunId.make("run:bounded-sql-history:cancelled-suffix");
@@ -2505,7 +2529,10 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           snapshotSequence: cancelledSuffixSnapshot.snapshotSequence,
         });
         assert.strictEqual(cancelledSuffixPage.latestLocalTurnOrdinal, 1_202);
-        assert.lengthOf(cancelledSuffixPage.projection.visibleTurnItems, 75);
+        assert.lengthOf(
+          cancelledSuffixPage.projection.visibleTurnItems,
+          THREAD_HISTORY_PAGE_POLICY.maxItems,
+        );
         assert.isFalse(
           cancelledSuffixPage.projection.visibleTurnItems.some((row) =>
             String(row.sourceItemId).includes(":cancelled:"),

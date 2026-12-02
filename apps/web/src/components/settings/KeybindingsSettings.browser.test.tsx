@@ -17,7 +17,7 @@ vi.mock(import("../../state/session"), async (original) => ({
 }));
 vi.mock(import("../../state/use-atom-command"), async (original) => ({
   ...(await original()),
-  useAtomCommand: (() => vi.fn()) as never,
+  useAtomCommand: vi.fn(() => vi.fn()) as never,
 }));
 vi.mock(import("./SettingsScopeContext"), async (original) => ({
   ...(await original()),
@@ -38,6 +38,7 @@ vi.mock(import("./SettingsScopeContext"), async (original) => ({
   }) as never,
 }));
 
+import * as atomCommands from "../../state/use-atom-command";
 import { Dialog, DialogPopup, DialogTitle } from "../ui/dialog";
 import { KeybindingsSettingsPanel } from "./KeybindingsSettings";
 
@@ -364,3 +365,41 @@ it.each([
     }
   },
 );
+
+it("keeps an unsaved new keybinding open when another row's shortcut is saved", async () => {
+  const mutate = vi.fn(async () => ({ _tag: "Success", value: [] }));
+  await vi.mocked(atomCommands.useAtomCommand).withImplementation(
+    () => mutate as never,
+    async () => {
+      await using screen = await render(<KeybindingsSettingsPanel />);
+
+      await screen.getByRole("button", { name: "Add keybinding" }).click();
+      await userEvent.keyboard("composer.cycleHost");
+      await page.getByRole("option", { name: "Composer: Cycle Host" }).click();
+      await expect
+        .element(screen.getByRole("combobox", { name: "Command", exact: true }))
+        .toHaveTextContent("Composer: Cycle Host");
+
+      await existingPill.click();
+      await userEvent.keyboard("{Control>}{Alt>}j{/Alt}{/Control}");
+      const saves = screen.getByRole("button", { name: "Save" });
+      await vi.waitFor(() => expect(saves.elements()).toHaveLength(2));
+      const rowSave = saves.elements().find((button) => !(button as HTMLButtonElement).disabled);
+      (rowSave as HTMLButtonElement).click();
+      await vi.waitFor(() =>
+        expect(mutate).toHaveBeenLastCalledWith({
+          environmentId: "env",
+          input: expect.objectContaining({ command: "sidebar.toggle" }),
+        }),
+      );
+      await act(async () => {
+        await mutate.mock.results.at(-1)?.value;
+      });
+      await expect.element(screen.getByText("Saving")).not.toBeInTheDocument();
+
+      expect(
+        screen.getByRole("combobox", { name: "Command", exact: true }).elements(),
+      ).toHaveLength(1);
+    },
+  );
+});

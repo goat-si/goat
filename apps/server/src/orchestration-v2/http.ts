@@ -3,12 +3,13 @@ import {
   EnvironmentHttpApi,
   type OrchestrationProjectShell,
 } from "@goat/contracts";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
+import { HttpApiSchemaError } from "effect/http-api/HttpApiError";
 
 import {
   annotateEnvironmentRequest,
@@ -25,19 +26,15 @@ import {
   buildBoundedThreadProjection,
   decodeThreadHistoryCursor,
   InvalidThreadHistoryCursorError,
-  THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
-  THREAD_HISTORY_PAGE_POLICY,
-  OLDER_THREAD_USER_TURN_LIMIT,
+  olderThreadHistoryBasePolicy,
+  threadHistoryInlineWorkItemLimit,
+  threadHistoryPagePolicy,
 } from "./threadHistoryPaging.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
-import {
-  buildActiveShellSnapshot,
-  loadShellUnlessResumable,
-  projectIdentitiesDigest,
-  shellSnapshotForSubscriber,
-} from "./ShellStream.ts";
+import { loadShellUnlessResumable, projectIdentitiesDigest } from "./ShellStream.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as ShellSnapshotLoads from "./ShellSnapshotLoads.ts";
+import { encodeThreadSnapshotBody } from "./threadSnapshotBody.ts";
 import { boundedSnapshotResponseFields } from "./ThreadStream.ts";
 import { projectThreadProjectionForWire } from "./WireProjection.ts";
 
@@ -85,17 +82,8 @@ export const layer = HttpApiBuilder.group(
         readonly omitIdleSubagents: boolean;
         readonly omitOlderSettled: boolean;
       }) {
-        const parts = yield* shellLoads.active(options.omitIdleSubagents);
-        const base = buildActiveShellSnapshot(parts);
-        const { snapshot } = shellSnapshotForSubscriber(
-          base,
-          {
-            ...options,
-            now: yield* DateTime.now,
-          },
-          parts.shellIndex,
-        );
-        const projects = yield* enrichProjectShells(base.projects);
+        const { snapshot } = yield* shellLoads.active(options);
+        const projects = yield* enrichProjectShells(snapshot.projects);
         return { ...snapshot, projects, projectIdentities: projectIdentitiesDigest(projects) };
       },
     );
@@ -133,15 +121,18 @@ export const layer = HttpApiBuilder.group(
           typeof threadManagement.getThreadSnapshotWindow
         >[1]["anchorThreadId"],
         deferWork = false,
+        compactWindow = false,
       ) {
+        const policy = threadHistoryPagePolicy(compactWindow);
+        const olderPolicy = olderThreadHistoryBasePolicy(compactWindow);
         return yield* threadManagement
           .getThreadSnapshotWindow(threadId, {
-            rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
+            rowLimit: policy.maxItems + 2,
             deferWork,
+            inlineWorkItemLimit: threadHistoryInlineWorkItemLimit(compactWindow),
             userTurnLimit:
-              anchorItemId === undefined
-                ? THREAD_HISTORY_PAGE_POLICY.maxUserTurns
-                : OLDER_THREAD_USER_TURN_LIMIT,
+              anchorItemId === undefined ? policy.maxUserTurns : olderPolicy.maxUserTurns,
+            maxTurnItems: policy.maxTurnItems,
             ...(anchorItemId === undefined ? {} : { anchorItemId }),
             ...(anchorThreadId === undefined ? {} : { anchorThreadId }),
           })
@@ -193,14 +184,24 @@ export const layer = HttpApiBuilder.group(
         Effect.fn("environment.orchestration.threadSnapshot")(function* (args) {
           yield* annotateEnvironmentRequest(args.endpoint.name);
           yield* requireEnvironmentScope(AuthOrchestrationReadScope);
-          const snapshot = yield* loadThreadSnapshot(
+          const body = yield* loadThreadSnapshot(
             args.params.threadId,
             "orchestration_thread_snapshot_failed",
-          ).pipe(traceLocalHandlerWork);
-          return {
-            snapshotSequence: snapshot.snapshotSequence,
-            projection: snapshot.projection,
-          };
+          ).pipe(
+            Effect.flatMap((snapshot) =>
+              encodeThreadSnapshotBody({
+                snapshotSequence: snapshot.snapshotSequence,
+                projection: snapshot.projection,
+              }).pipe(
+                // The same defect, and the same empty 500, as a failed response encoding.
+                Effect.catch((cause) =>
+                  Effect.die(new HttpApiSchemaError({ kind: "Body", cause })),
+                ),
+              ),
+            ),
+            traceLocalHandlerWork,
+          );
+          return HttpServerResponse.stream(body, { contentType: "application/json" });
         }),
       )
       .handle(
@@ -233,15 +234,18 @@ export const layer = HttpApiBuilder.group(
         Effect.fn("environment.orchestration.threadBoundedSnapshot")(function* (args) {
           yield* annotateEnvironmentRequest(args.endpoint.name);
           yield* requireEnvironmentScope(AuthOrchestrationReadScope);
+          const compactWindow = args.query.compactWindow === "1";
           const snapshot = yield* loadThreadSnapshotWindow(
             args.params.threadId,
             undefined,
             undefined,
             args.query.deferWork === "1",
+            compactWindow,
           ).pipe(traceLocalHandlerWork);
           const bounded = buildBoundedThreadProjection({
             projection: snapshot.projection,
             snapshotSequence: snapshot.snapshotSequence,
+            policy: threadHistoryPagePolicy(compactWindow),
           });
           return {
             snapshotSequence: snapshot.snapshotSequence,
@@ -279,6 +283,7 @@ export const layer = HttpApiBuilder.group(
                 : args.query.deferWork === "1"
                   ? "deferred"
                   : undefined,
+              args.query.compactWindow === "1",
             )
             .pipe(
               Effect.map((page) =>

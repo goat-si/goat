@@ -6,11 +6,13 @@ import { userEvent } from "vite-plus/test/browser";
 import { act, render } from "../../../test/render";
 import { clearDismissedDownloadFailure } from "../../state/desktopUpdate";
 import { installLocalUpdate, SidebarUpdatePill } from "./SidebarUpdatePill";
+import type { UpdatePreStagingProgress } from "./updatePreStaging";
 
 const mocks = vi.hoisted(() => {
   const listeners = new Set<() => void>();
   return {
     update: null as DesktopUpdateState | null,
+    preStageProgress: null as UpdatePreStagingProgress | null,
     subscribe: (listener: () => void) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -37,6 +39,18 @@ vi.mock("./useUpdateEverything", async (original) => ({
   ...(await original<typeof import("./useUpdateEverything")>()),
   useUpdateEverything: () => ({ hasUpdates: false, summary: "", lines: [], restarts: [] }),
 }));
+vi.mock("./updatePreStaging", async (original) => {
+  const { useSyncExternalStore } = await import("react");
+  return {
+    ...(await original<typeof import("./updatePreStaging")>()),
+    useUpdatePreStaging: (downloadedVersion: string | null) => {
+      const progress = useSyncExternalStore(mocks.subscribe, () => mocks.preStageProgress);
+      return downloadedVersion !== null && progress?.version === downloadedVersion
+        ? progress
+        : null;
+    },
+  };
+});
 
 function nightlyUpdate(releaseNotes: DesktopUpdateState["releaseNotes"]): DesktopUpdateState {
   return {
@@ -67,8 +81,19 @@ const RELEASE_NOTES: DesktopUpdateState["releaseNotes"] = [
   { version: "0.0.50-nightly.2", items: ["Faster sidebar."], totalItems: 1 },
 ];
 
-function setup(update: DesktopUpdateState | null) {
+function setup(
+  update: DesktopUpdateState | null,
+  preStageProgress: UpdatePreStagingProgress | null = null,
+) {
   mocks.update = update;
+  mocks.preStageProgress = preStageProgress;
+}
+
+function publishPreStage(preStageProgress: UpdatePreStagingProgress | null) {
+  return act(() => {
+    mocks.preStageProgress = preStageProgress;
+    mocks.notify();
+  });
 }
 
 function publish(update: DesktopUpdateState | null) {
@@ -169,6 +194,47 @@ describe("SidebarUpdatePill release notes", () => {
 
     await publish(nightlyUpdate(RELEASE_NOTES));
     await vi.waitFor(() => expect(releaseNotes()).not.toBeNull());
+  });
+
+  it("shows pre-staging progress on a downloaded update without blocking restart and hides it when total is 0", async () => {
+    sessionStorage.removeItem("desktop-update-notice");
+    const downloaded: DesktopUpdateState = {
+      ...nightlyUpdate([]),
+      status: "downloaded",
+      downloadedVersion: "0.0.50-nightly.2",
+    };
+    setup(downloaded, {
+      version: "0.0.50-nightly.2",
+      total: 0,
+      prepared: 0,
+      failed: 0,
+      inFlight: 0,
+    });
+    await using _screen = await render(<SidebarUpdatePill />);
+    const notice = () => document.querySelector('aside[aria-label="Update available"]');
+    expect(notice()?.textContent).not.toContain("prepared");
+
+    await publishPreStage({
+      version: "0.0.50-nightly.2",
+      total: 3,
+      prepared: 1,
+      failed: 0,
+      inFlight: 2,
+    });
+    expect(notice()?.textContent).toContain("1/3 hosts prepared");
+    const restartButton = notice()?.querySelector('button:not([aria-label="Close"])');
+    expect(restartButton?.textContent).toContain("Restart to update");
+    expect((restartButton as HTMLButtonElement | null)?.disabled).toBe(false);
+
+    await publishPreStage({
+      version: "0.0.50-nightly.2",
+      total: 3,
+      prepared: 3,
+      failed: 0,
+      inFlight: 0,
+    });
+    expect(notice()?.textContent).toContain("3/3 hosts prepared");
+    sessionStorage.removeItem("desktop-update-notice");
   });
 });
 

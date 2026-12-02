@@ -41,6 +41,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { forEachPullRequestProjectionPage } from "./pullRequestProjectionPages.ts";
 import {
   evaluatePullRequestWatch,
   PULL_REQUEST_WATCH_NO_CHECKS_MS,
@@ -797,15 +798,19 @@ export const make = Effect.gen(function* () {
   const pass = Effect.fnUntraced(function* (changed: string | undefined) {
     const held: Array<HeldWake> = [];
     const holdWake = (item: HeldWake) => Effect.sync(() => void held.push(item));
-    const threads = yield* projections.getThreadsWithPullRequests();
-    const targets = threads.flatMap((thread) =>
-      visibleThreadPullRequests(thread.pullRequests ?? []).flatMap((link) =>
-        link.watch === undefined ||
-        (changed !== undefined && threadPullRequestKeyOf(link) !== changed)
-          ? []
-          : [{ thread, link, watch: link.watch }],
-      ),
-    );
+    const targets: Array<WatchTarget> = [];
+    yield* forEachPullRequestProjectionPage(projections, (threads) => {
+      targets.push(
+        ...threads.flatMap((thread) =>
+          visibleThreadPullRequests(thread.pullRequests ?? []).flatMap((link) =>
+            link.watch === undefined ||
+            (changed !== undefined && threadPullRequestKeyOf(link) !== changed)
+              ? []
+              : [{ thread, link, watch: link.watch }],
+          ),
+        ),
+      );
+    });
     const present = new Set(targets.map(lifeKey));
     if (changed === undefined) {
       yield* Effect.forEach(
@@ -919,7 +924,7 @@ export const make = Effect.gen(function* () {
 
   const readOnChange = (pullRequest: string) =>
     // Watches beyond the event read's budget still advance on the periodic sweep.
-    NodeSqliteClient.backgroundReads(pass(pullRequest)).pipe(
+    pass(pullRequest).pipe(
       Effect.catchCause(logFailure("pull request watch change read failed", { pullRequest })),
       Effect.withSpan("PullRequestWatchReactor.readOnChange"),
     );
@@ -982,6 +987,7 @@ export const make = Effect.gen(function* () {
           ),
         ),
       ),
+      { settleDelay: true },
     );
   });
 

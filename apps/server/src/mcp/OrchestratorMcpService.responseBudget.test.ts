@@ -6,6 +6,7 @@ import {
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   RunId,
   ThreadId,
@@ -314,5 +315,33 @@ it("readThread keeps an activity page within an MCP client's output limit and pa
       maxCharsPerItem: 50_000,
     });
     expect(underHugeTitle.items[0]?.text?.length).toBeGreaterThan(1_000);
+
+    (projection.thread as { title: string }).title = "Parent";
+    const antigravityScope: McpInvocationContext.McpInvocationScope = {
+      ...makeScope(),
+      thread: {
+        ...makeScope().thread!,
+        providerDriver: ProviderDriverKind.make("antigravity"),
+      },
+    };
+    const antigravityPages: Array<string> = [];
+    let antigravityOffset: number | null = 0;
+    while (antigravityOffset !== null) {
+      const pageResult: OrchestratorMcpThreadReadResult = yield* service.readThread(
+        antigravityScope,
+        {
+          threadId: parentThreadId,
+          view: "activity",
+          itemId: rows[0]?.sourceItemId,
+          textOffset: antigravityOffset,
+          maxCharsPerItem: 50_000,
+        },
+      );
+      expect(Buffer.byteLength(JSON.stringify(pageResult), "utf8")).toBeLessThanOrEqual(8_192);
+      antigravityPages.push(pageResult.items[0]?.text ?? "");
+      antigravityOffset = pageResult.items[0]?.nextTextOffset ?? null;
+    }
+    expect(antigravityPages.length).toBeGreaterThan(pages.length);
+    expect(antigravityPages.join("")).toBe(longText);
   }).pipe(Effect.provide(layer), Effect.runPromise);
 });

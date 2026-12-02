@@ -18,6 +18,7 @@ import { OpenCodeSettings } from "../settings.ts";
 import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
 import * as OpenCodeServerOwner from "./OpenCodeServerOwner.ts";
 import {
+  catalogFingerprint,
   checkOpenCodeProviderStatus,
   makeOpenCode2ModelLoader,
   type OpenCode2Model,
@@ -912,3 +913,22 @@ it.effect("lists a catalog whose cold server start outlasts the settle budget", 
     NodeAssert.deepEqual(yield* Fiber.join(fiber), catalog);
   }),
 );
+
+it("changes catalogFingerprint when legacy-deciding fields change", () => {
+  const base: OpenCode2Model = {
+    providerID: "opencode",
+    id: "gpt-6.2-astra",
+    name: "GPT 6.2 Astra",
+    variants: [],
+    family: "gpt-astra",
+  };
+  const initial = catalogFingerprint([base]);
+  for (const change of [
+    { family: "gpt-astra-general" },
+    { released: 1_794_873_600_000 },
+    { deprecated: true },
+    { price: "8/40" },
+  ]) {
+    NodeAssert.notEqual(catalogFingerprint([{ ...base, ...change }]), initial);
+  }
+});

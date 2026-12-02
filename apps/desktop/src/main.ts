@@ -244,7 +244,8 @@ const layerDesktopFoundation = Layer.mergeAll(
   DesktopRendererHistory.layer,
 ).pipe(Layer.provideMerge(ElectronSafeStorage.layer), Layer.provideMerge(layerDesktopEnvironment));
 
-const layerDesktopSsh = Layer.mergeAll(layerDesktopSshEnvironment, DesktopPenMembers.layer).pipe(
+const layerDesktopSsh = layerDesktopSshEnvironment.pipe(
+  Layer.provideMerge(DesktopPenMembers.layer),
   Layer.provideMerge(DesktopSshPasswordPrompts.layer()),
 );
 

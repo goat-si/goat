@@ -204,8 +204,12 @@ describe("V2 preview upgrade", () => {
         [191, "ThreadItemCounts"],
         [192, "WorktreePathKeyIndex"],
         [193, "DeferredSlashCommandIndex"],
-        [194, "ProjectSuperRooms"],
-        [195, "SuperRoomMessageTimes"],
+        [194, "SupersededRunAttemptIndex"],
+        [195, "ThreadHistoryArchiveWatermarks"],
+        [196, "McpThreadPageIndexes"],
+        [197, "ActiveShellIndexIndexes"],
+        [198, "ProjectSuperRooms"],
+        [199, "SuperRoomMessageTimes"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -420,8 +424,12 @@ describe("V2 preview upgrade", () => {
         [191, "ThreadItemCounts"],
         [192, "WorktreePathKeyIndex"],
         [193, "DeferredSlashCommandIndex"],
-        [194, "ProjectSuperRooms"],
-        [195, "SuperRoomMessageTimes"],
+        [194, "SupersededRunAttemptIndex"],
+        [195, "ThreadHistoryArchiveWatermarks"],
+        [196, "McpThreadPageIndexes"],
+        [197, "ActiveShellIndexIndexes"],
+        [198, "ProjectSuperRooms"],
+        [199, "SuperRoomMessageTimes"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

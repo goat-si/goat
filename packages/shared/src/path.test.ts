@@ -75,6 +75,7 @@ describe("path helpers", () => {
     ["report:123", "/workspace", "/workspace/report:123"],
     ["src/file", "C:\\Workspace\\", "C:\\Workspace\\src\\file"],
     ["~/report:123", "/workspace", "~/report:123"],
+    ["note.txt", "/tmp/photos\\", "/tmp/photos\\/note.txt"],
   ])("resolves literal path %s within %s", (path, root, expected) => {
     expect(resolveWorkspaceFilePath(path, root)).toBe(expected);
   });
@@ -116,8 +117,12 @@ describe("resolvePastedPath", () => {
       "/Users/me/'My Folder'",
     ],
     ["Explorer, a drive", "", '"C:\\Users\\me\\My Code"', "C:\\Users\\me\\My Code"],
+    ["Explorer, a drive root", "", '"C:\\"', "C:\\"],
     ["Explorer, a share", "", '"\\\\host\\share\\My Code"', "\\\\host\\share\\My Code"],
     ["an apostrophe in double quotes", "", '"/Users/me/Bob\'s Stuff"', "/Users/me/Bob's Stuff"],
+    ["POSIX escaped quotes", "~/", String.raw`~/"/tmp/say \"hi\""`, '/tmp/say "hi"'],
+    ["POSIX escaped dollar", "", String.raw`"/tmp/\$cash"`, "/tmp/$cash"],
+    ["POSIX literal backslash", "", String.raw`"/tmp/a\q"`, String.raw`/tmp/a\q`],
     ["a shell, home-relative", "", "~/Bob\\'s\\ Stuff", "~/Bob's Stuff"],
     ["surrounding whitespace", "", "  '/Users/me/My Code'\n", "/Users/me/My Code"],
     ["over a selection", "/Users/me/old", "'/Users/me/My Code'", "/Users/me/My Code"],
@@ -175,6 +180,8 @@ describe("workspaceRelativeFilePath", () => {
     ["/repo/project/docs/a/../b.md", "/repo/project", "docs/a/../b.md"],
     ["/repo/a\\b.txt", "/repo", "a\\b.txt"],
     ["/repo/a/b.txt", "/repo", "a/b.txt"],
+    ["/repo//src/app.ts", "/repo", "src/app.ts"],
+    ["C:\\repo\\\\src\\app.ts", "C:\\repo", "src/app.ts"],
     ["/repo/a\\", "/repo", "a\\"],
     ["/repo/..\\notes.md", "/repo", "..\\notes.md"],
     ["/repo/a\\/../../notes.md", "/repo", null],

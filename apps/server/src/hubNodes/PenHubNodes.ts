@@ -1,5 +1,6 @@
 import * as HostProcess from "@goat/shared/HostProcess";
 import { inspectPenExactAlias, type PenAliasUnreadable } from "@goat/ssh/penAlias";
+import { SshPreparationPriority } from "@goat/ssh/preparationAdmission";
 import type { PenMembershipView } from "@goat/ssh/penMembershipWatch";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -131,6 +132,7 @@ const follow = Effect.fn("PenHubNodes.follow")(function* (input: Parameters<type
     Stream.switchMap((view) =>
       Stream.fromEffect(
         pass(view).pipe(
+          Effect.provideService(SshPreparationPriority, "background"),
           // One failed pass must not end reconciliation for the life of the server.
           Effect.catchCause((cause) => Effect.logWarning("pen.hubNodes.pass.failed", cause)),
         ),

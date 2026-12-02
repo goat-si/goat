@@ -165,6 +165,7 @@ vi.mock("@goat/client-runtime/state/runtime", async (importOriginal) => ({
 vi.mock("../state/atom-registry", () => ({ appAtomRegistry: { get: () => ({ _tag: "None" }) } }));
 vi.mock("../state/threads", () => ({ environmentThreadShells: {}, threadEnvironment: {} }));
 vi.mock("../state/entities", () => ({
+  useAssistantMessageText: () => null,
   useLiveThreadLinkLabels: (text: string) => text,
   useContextChipIcons: () => new Map(),
 }));
@@ -208,6 +209,7 @@ vi.mock("react-native-reanimated", () => {
     default: { View: ({ children }: { children?: ReactNode }) => children },
     FadeIn: transition,
     FadeInUp: transition,
+    useAnimatedStyle: (factory: () => unknown) => factory(),
   };
 });
 vi.mock("react-native-safe-area-context", () => ({

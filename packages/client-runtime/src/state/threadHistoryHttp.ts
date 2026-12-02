@@ -22,6 +22,7 @@ export const fetchEnvironmentThreadHistoryPage = Effect.fn(
   readonly view?: "conversation" | "activity" | "work" | undefined;
   readonly signer: Option.Option<ManagedRelay.ManagedRelayDpopSigner["Service"]>;
   readonly remoteAuthorization?: Option.Option<RemoteEnvironmentAuthorization["Service"]>;
+  readonly compactWindow?: boolean;
   readonly timeoutMs?: number;
 }) {
   const endpoint = {
@@ -32,6 +33,7 @@ export const fetchEnvironmentThreadHistoryPage = Effect.fn(
       ...(input.throughEntryId === undefined ? { deferWork: "1" } : {}),
       ...(input.view === undefined ? {} : { view: input.view }),
       ...(input.throughEntryId === undefined ? {} : { throughEntryId: input.throughEntryId }),
+      ...(input.compactWindow === true ? { compactWindow: "1" } : {}),
     },
   };
   return yield* executeAuthenticatedEnvironmentHttpRequest({

@@ -16,6 +16,7 @@ import { makeOmittableShellReaders } from "./orchestration-v2/ThreadFamilyLookup
 import { makeThreadFollowService } from "./channels/channelThreadFollowService.ts";
 import { channelBotWorkRpcHandlers } from "./channels/channelBotWorkRpc.ts";
 import * as Fiber from "effect/Fiber";
+import { subscribeThreadWithOverlays } from "./orchestration-v2/ThreadOverlaySubscription.ts";
 import { AgentWorkspaceTerminalPolicyThreadLookup } from "./AgentWorkspaceTerminalPolicy.ts";
 import * as HubRpcSocket from "./auth/HubRpcSocket.ts";
 import * as SettingsRpc from "./auth/SettingsRpc.ts";
@@ -186,6 +187,7 @@ import * as ProcessDiagnostics from "./diagnostics/ProcessDiagnostics.ts";
 import * as ProcessResourceMonitor from "./diagnostics/ProcessResourceMonitor.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
 import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
+import * as PenPhoneRuntime from "./pen/PenPhoneRuntime.ts";
 import * as RemoteOpenTargets from "./environment/RemoteOpenTargets.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
@@ -222,7 +224,6 @@ import * as GuestShareService from "./guest/GuestShareService.ts";
 import {
   archivedShellStreamItemFromThreadShell,
   bufferShellLiveStream,
-  buildActiveShellSnapshot,
   canResumeShellFrom,
   resumeIdentityRoots,
   coalesceShellApplicationEvents,
@@ -234,7 +235,6 @@ import {
   shellStreamItemFromEnrichmentRefresh,
   shellStreamItemFromThreadShell,
   shellStreamItemsFromInitialSnapshot,
-  shellSnapshotForSubscriber,
   shellStreamItemsFromResumeSnapshot,
   shouldPublishShellApplicationEvent,
   subagentShellState,
@@ -261,6 +261,7 @@ import {
   isThreadReplayRawPayloadSafe,
   THREAD_RESUME_MAX_REPLAY_EVENTS,
   threadReplayEncodedBytes,
+  threadSnapshotWindowOptions,
 } from "./orchestration-v2/ThreadStream.ts";
 import { userFacingDispatchErrorMessage } from "./orchestration-v2/UserFacingErrors.ts";
 import { withLegacyThreadVisits } from "./orchestration-v2/ThreadVisitWire.ts";
@@ -272,7 +273,6 @@ import {
 } from "./orchestration-v2/WireProjection.ts";
 import {
   buildBoundedThreadProjection,
-  THREAD_HISTORY_PAGE_POLICY,
   THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
 } from "./orchestration-v2/threadHistoryPaging.ts";
 import { readWorkflowScript } from "./orchestration-v2/workflowScriptQuery.ts";
@@ -461,19 +461,23 @@ export const enqueuePublicOrchestrationCommand = <A, E>(
     Effect.andThen(Effect.suspend(() => startup.enqueueCommand(work))),
   );
 
-export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subscribeThread")(
+const subscribeThreadDurable = Effect.fn("ws.orchestrationV2.subscribeThreadDurable")(
   function* (input: {
     readonly threadId: ThreadId;
     readonly afterSequence?: number;
     readonly requestCompletionMarker?: boolean;
     readonly acceptBoundedSnapshot?: boolean;
+    readonly acceptCompactWindow?: boolean;
     readonly acceptDeferredWork?: boolean;
     readonly acceptCompactTurnItems?: boolean;
     readonly acceptDedupedBodies?: boolean;
     readonly acceptCompactIds?: boolean;
     readonly acceptTextAppends?: boolean;
     readonly acceptCompactVisits?: boolean;
+    readonly acceptLiveOverlays?: boolean;
+    readonly internalLiveOverlayMode?: boolean;
   }) {
+    const overlayMode = input.internalLiveOverlayMode === true;
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
     const dedupeBodies = input.acceptDedupedBodies === true;
     const withLiveDedupe = withLiveWireTransforms(input);
@@ -528,11 +532,10 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
       const useBoundedSnapshot = shouldUseBoundedThreadSnapshot(input);
       const snapshot = yield* (
         useBoundedSnapshot
-          ? threadManagement.getThreadSnapshotWindow(input.threadId, {
-              rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
-              deferWork: input.acceptDeferredWork === true,
-              userTurnLimit: THREAD_HISTORY_PAGE_POLICY.maxUserTurns,
-            })
+          ? threadManagement.getThreadSnapshotWindow(
+              input.threadId,
+              threadSnapshotWindowOptions(input),
+            )
           : threadManagement.getThreadSnapshot(input.threadId)
       ).pipe(
         Effect.mapError(
@@ -551,6 +554,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
             compactTurnItems: input.acceptCompactTurnItems === true,
             dedupeBodies,
             compactIds: input.acceptCompactIds === true,
+            compactWindow: input.acceptCompactWindow === true,
           })
         : (() => {
             const projection = projectThreadProjectionForWire(snapshot.projection);
@@ -570,7 +574,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
         })
         .pipe(
           Stream.map(threadStreamEventItem),
-          coalesceThreadLiveStream,
+          (stream) => (overlayMode ? stream : coalesceThreadLiveStream(stream)),
           Stream.mapError(
             (cause) =>
               new OrchestrationV2GetThreadProjectionError({
@@ -644,9 +648,10 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
         // Retained creation events may describe deleted threads; replace replay only if a snapshot exists.
         if (shell !== null) return yield* snapshotThenLive();
       }
-      const replay = coalesceLiveUpdatedEvents(
-        yield* loadReplayThrough(input.afterSequence, highWater),
-      );
+      const replayed = yield* loadReplayThrough(input.afterSequence, highWater);
+      const deletion = replayed.findLastIndex((item) => item.event.type === "thread.deleted");
+      const retained = deletion === -1 ? replayed : replayed.slice(deletion);
+      const replay = overlayMode ? retained : coalesceLiveUpdatedEvents(retained);
       if (
         input.acceptCompactVisits !== true &&
         replay.some(({ event }) => event.type === "thread.visit-recorded")
@@ -670,6 +675,13 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
     }
 
     return yield* snapshotThenLive();
+  },
+);
+
+export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subscribeThread")(
+  function* (input: Parameters<typeof subscribeThreadDurable>[0]) {
+    if (input.acceptLiveOverlays !== true) return yield* subscribeThreadDurable(input);
+    return yield* subscribeThreadWithOverlays(input, subscribeThreadDurable);
   },
 );
 
@@ -708,17 +720,15 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
       },
     );
     const loadSnapshot = Effect.fn("ws.orchestrationV2.loadShellSnapshot")(function* () {
-      const omitIdleSubagents = input.omitIdleSubagents === true;
-      const parts = yield* shellLoads.active(omitIdleSubagents);
-      const base = buildActiveShellSnapshot(parts);
-      const options = {
-        omitIdleSubagents,
+      const forSubscriber = yield* shellLoads.active({
+        omitIdleSubagents: input.omitIdleSubagents === true,
         omitOlderSettled: input.omitOlderSettled === true,
-        now: yield* DateTime.now,
-      };
-      const forSubscriber = shellSnapshotForSubscriber(base, options, parts.shellIndex);
-      subagents = subagentShellState([...forSubscriber.subagentThreadIds], base.snapshotSequence);
-      const enriched = yield* enrichProjectShells(base.projects);
+      });
+      subagents = subagentShellState(
+        [...forSubscriber.subagentThreadIds],
+        forSubscriber.snapshot.snapshotSequence,
+      );
+      const enriched = yield* enrichProjectShells(forSubscriber.snapshot.projects);
       return {
         snapshot: {
           ...forSubscriber.snapshot,
@@ -795,7 +805,12 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
     const toShellStream = <E, R>(stream: Stream.Stream<ShellApplicationEvent, E, R>) =>
       stream.pipe(
         Stream.groupedWithin(512, Duration.millis(50)),
-        Stream.mapEffect((events) => projectShellItems(Array.from(events))),
+        Stream.mapEffect((events) =>
+          shellLoads.projectDeltas(
+            coalesceShellApplicationEvents(Array.from(events)),
+            projectShellItems,
+          ),
+        ),
         Stream.flatMap(Stream.fromIterable),
         skipUnchangedThreadShells,
       );
@@ -1447,7 +1462,7 @@ export const layerWsRpc = (
         );
         const environment = yield* serverEnvironment.getDescriptor;
         const auth = yield* serverAuth.getDescriptor();
-        const scratchWorkspaceRoot = yield* managedFolders.scratchRoot;
+        const scratchWorkspaceRoot = Option.getOrUndefined(yield* managedFolders.scratchRoot);
         const lastEventLoopStall = yield* eventLoopMonitor.latestNoticeableStall;
         const checkoutHealth = yield* worktreeCheckoutHealth.current;
         const currentAutomationHold = yield* automationHold.current;
@@ -1469,6 +1484,7 @@ export const layerWsRpc = (
           issues: keybindingsConfig.issues,
           providers,
           ...discovery,
+          ...(yield* PenPhoneRuntime.optionalClientEndpointField),
           observability: {
             logsDirectoryPath: config.logsDir,
             localTracingEnabled: true,
@@ -1511,10 +1527,7 @@ export const layerWsRpc = (
           secretRequestReferences: true,
           usageLimitSecretReferences: true,
           easSecretReferences: true,
-          ...Option.match(scratchWorkspaceRoot, {
-            onNone: () => ({}),
-            onSome: (root) => ({ scratchWorkspaceRoot: root }),
-          }),
+          ...(scratchWorkspaceRoot === undefined ? {} : { scratchWorkspaceRoot }),
           newProjectsRoot: managedFolders.namedProjectsRoot,
           ...(lastEventLoopStall === undefined ? {} : { lastEventLoopStall }),
           serverTime: DateTime.formatIso(yield* DateTime.now),
@@ -2502,7 +2515,7 @@ export const layerWsRpc = (
                 environmentId,
                 sessionId: currentSessionId,
                 reachHosts: currentSession.scopes.includes(AuthOrchestrationOperateScope),
-                ...(input.local === true ? { local: true } : {}),
+                ...(input.local === true ? { local: true } : { interactive: true }),
               }),
             ),
           ),
@@ -3209,6 +3222,7 @@ export const layerWsRpc = (
                   automationHold.changes,
                   Fiber.join(directResult),
                   analytics.telemetryOverrideResolved,
+                  PenPhoneRuntime.optionalClientEndpointChanges,
                 ),
               );
               return input.providerStatusChanges === true

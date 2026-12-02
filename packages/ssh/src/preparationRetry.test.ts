@@ -1,10 +1,13 @@
 import { assert, describe, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
 
 import { SshCommandError } from "./errors.ts";
+import { SshPreparationOverloadError } from "./preparationAdmission.ts";
 import {
   isTransientPreparationFailure,
   makePreparationRetries,
@@ -18,6 +21,9 @@ const timedOut = sshFailure(null, "Checking GOAT runtime on devbox timed out aft
 const denied = sshFailure(255, "alex@devbox.example.com: Permission denied (publickey).");
 
 describe("SSH preparation retry policy", () => {
+  it("retries temporary admission overload", () => {
+    assert.isTrue(isTransientPreparationFailure(new SshPreparationOverloadError()));
+  });
   it("retries timeouts and dropped connections, never authentication or remote script failures", () => {
     assert.isTrue(isTransientPreparationFailure(timedOut));
     assert.isTrue(
@@ -166,6 +172,80 @@ describe("SSH preparation retry policy", () => {
       yield* TestClock.adjust("2 seconds");
       assert.equal(attempts, 1);
       // An interrupted request carries no typed failure to retry.
+      yield* TestClock.adjust("10 minutes");
+      assert.equal(attempts, 1);
+      yield* Scope.close(scope, Exit.void);
+    }),
+  );
+  it.effect("a superseded failure cannot cancel a newer retry", () =>
+    Effect.gen(function* () {
+      const scope = yield* Scope.make();
+      let attempts = 0;
+      const retries = makePreparationRetries({
+        scope,
+        wanted: () => true,
+        attempt: () => Effect.sync(() => attempts++),
+      });
+      yield* retries.failed("devbox", 1, timedOut, uploadTarget);
+      yield* retries.failed("devbox", 1, denied, uploadTarget, () => false);
+      assert.isDefined(retries.refusal("devbox", "devbox"));
+      yield* TestClock.adjust("2 seconds");
+      assert.equal(attempts, 1);
+      yield* Scope.close(scope, Exit.void);
+    }),
+  );
+  it.effect("a superseded disconnect cannot cancel a newer retry", () =>
+    Effect.gen(function* () {
+      const scope = yield* Scope.make();
+      let attempts = 0;
+      const retries = makePreparationRetries({
+        scope,
+        wanted: () => true,
+        attempt: () => Effect.sync(() => attempts++),
+      });
+      yield* retries.failed("devbox", 1, timedOut, uploadTarget);
+      yield* retries.cancel("devbox", () => false);
+      assert.isDefined(retries.refusal("devbox", "devbox"));
+      yield* TestClock.adjust("2 seconds");
+      assert.equal(attempts, 1);
+      yield* Scope.close(scope, Exit.void);
+    }),
+  );
+  it.effect("disconnect during retry replacement prevents the old request scheduling again", () =>
+    Effect.gen(function* () {
+      const scope = yield* Scope.make();
+      const entered = yield* Deferred.make<void>();
+      const interrupting = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      let attempts = 0;
+      let stillWanted = true;
+      const retries = makePreparationRetries({
+        scope,
+        wanted: () => true,
+        attempt: () =>
+          Effect.sync(() => attempts++).pipe(
+            Effect.andThen(Deferred.succeed(entered, undefined)),
+            Effect.andThen(Effect.never),
+            Effect.ensuring(
+              Deferred.succeed(interrupting, undefined).pipe(
+                Effect.andThen(Deferred.await(release)),
+              ),
+            ),
+          ),
+      });
+      yield* retries.failed("devbox", undefined, timedOut, uploadTarget);
+      const clock = yield* Effect.forkChild(TestClock.adjust("2 seconds"));
+      yield* Deferred.await(entered);
+      const replacement = yield* Effect.forkChild(
+        retries.failed("devbox", undefined, timedOut, uploadTarget, () => stillWanted),
+      );
+      yield* Deferred.await(interrupting);
+      stillWanted = false;
+      yield* retries.cancel("devbox");
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(replacement);
+      yield* Fiber.join(clock);
+      assert.isUndefined(retries.refusal("devbox", "devbox"));
       yield* TestClock.adjust("10 minutes");
       assert.equal(attempts, 1);
       yield* Scope.close(scope, Exit.void);

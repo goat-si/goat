@@ -5,14 +5,14 @@ import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { makeRoomStore } from "../../superRoom/RoomStore.ts";
 import { migrationLedgerProblem } from "../migrationPreflight.ts";
-import previewRooms from "./194_ProjectSuperRooms.ts";
-import previewTimes from "./195_SuperRoomMessageTimes.ts";
+import previewRooms from "./198_ProjectSuperRooms.ts";
+import previewTimes from "./199_SuperRoomMessageTimes.ts";
 import { runMigrations } from "../Migrations.ts";
 
 it.effect("keeps historical dispatch and completion times distinct from posting times", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    yield* runMigrations({ toMigrationInclusive: 194 });
+    yield* runMigrations({ toMigrationInclusive: 198 });
     yield* sql`INSERT INTO super_rooms (project,enabled,handoff_limit) VALUES ('demo',1,2)`;
     yield* sql`INSERT INTO super_room_messages (seq,project,request,author,body) VALUES
       (1,'demo','person:p',NULL,'@a @b'), (2,'demo','reply:1:b','b','B'),
@@ -23,7 +23,7 @@ it.effect("keeps historical dispatch and completion times distinct from posting 
        (run_id,thread_id,ordinal,provider,status,requested_at,completed_at,payload_json) VALUES
        ('run-a','a',1,'a','completed','2026-01-02T01:00:01Z','2026-01-02T01:00:09Z','{}'),
        ('run-b','b',1,'b','completed','2026-01-02T01:00:02Z','2026-01-02T01:00:04Z','{}')`;
-    yield* runMigrations({ toMigrationInclusive: 195 });
+    yield* runMigrations({ toMigrationInclusive: 199 });
     const store = yield* makeRoomStore;
     const room = yield* store.read(ProjectId.make("demo"));
     assert.deepEqual(
@@ -81,6 +81,10 @@ it.effect.each([false, true])(
           "ThreadItemCounts",
           "WorktreePathKeyIndex",
           "DeferredSlashCommandIndex",
+          "SupersededRunAttemptIndex",
+          "ThreadHistoryArchiveWatermarks",
+          "McpThreadPageIndexes",
+          "ActiveShellIndexIndexes",
           "ProjectSuperRooms",
           "SuperRoomMessageTimes",
         ],

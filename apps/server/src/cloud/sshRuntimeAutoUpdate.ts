@@ -25,7 +25,9 @@ import { guardChild, type ErrorRoute } from "@goat/shared/errorGuards";
 import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -464,6 +466,11 @@ export const make = Effect.fn("server.ssh_runtime_auto_update.make")(function* (
     NodePath.resolve(config.baseDir) === NodePath.resolve(defaultHome);
   const executableName = platform === "win32" ? "goat.exe" : "goat";
   const inFlight = yield* Ref.make(false);
+  type PreparingState = {
+    readonly targetVersion: string;
+    readonly deferred: Deferred.Deferred<void, ServerSelfUpdateError>;
+  } | null;
+  const preparing = yield* Ref.make<PreparingState>(null);
   const pending = yield* Ref.make<string | undefined>(undefined);
   // The protocol each prepared target speaks, read from its own binary.
   const protocols = new Map<string, { readonly ssh: number; readonly orchestration: number }>();
@@ -517,7 +524,7 @@ export const make = Effect.fn("server.ssh_runtime_auto_update.make")(function* (
     return actual;
   });
 
-  const prepare = Effect.fn("server.ssh_runtime_auto_update.prepare")(function* (
+  const prepareOnce = Effect.fn("server.ssh_runtime_auto_update.prepare")(function* (
     targetVersion: string,
   ) {
     if (shell === undefined)
@@ -593,6 +600,71 @@ export const make = Effect.fn("server.ssh_runtime_auto_update.make")(function* (
     protocols.set(targetVersion, protocol);
     yield* Ref.set(pending, targetVersion);
   });
+
+  // Coalesce concurrent scheduler and client pre-stage requests for the same version so
+  // neither moves the other's in-progress install aside.
+  const prepare = (targetVersion: string): Effect.Effect<void, ServerSelfUpdateError> =>
+    Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        if (yield* Ref.get(inFlight)) {
+          return yield* fail("A server update is already in progress.");
+        }
+        type PrepareDecision =
+          | {
+              readonly _tag: "Start";
+              readonly deferred: Deferred.Deferred<void, ServerSelfUpdateError>;
+            }
+          | {
+              readonly _tag: "Join";
+              readonly deferred: Deferred.Deferred<void, ServerSelfUpdateError>;
+            }
+          | { readonly _tag: "Busy" };
+        const nextDeferred = yield* Deferred.make<void, ServerSelfUpdateError>();
+        const decision = yield* Ref.modify(
+          preparing,
+          (current): readonly [PrepareDecision, PreparingState] => {
+            if (current === null) {
+              return [
+                { _tag: "Start", deferred: nextDeferred },
+                { targetVersion, deferred: nextDeferred },
+              ];
+            }
+            if (current.targetVersion === targetVersion) {
+              return [{ _tag: "Join", deferred: current.deferred }, current];
+            }
+            return [{ _tag: "Busy" }, current];
+          },
+        );
+        if (decision._tag === "Busy") {
+          return yield* fail("A server update is already in progress.");
+        }
+        if (decision._tag === "Join") {
+          return yield* restore(Deferred.await(decision.deferred));
+        }
+        const settled = yield* restore(prepareOnce(targetVersion)).pipe(
+          Effect.result,
+          Effect.onExit((exit) =>
+            Exit.isFailure(exit)
+              ? Ref.set(preparing, null).pipe(
+                  Effect.andThen(
+                    Deferred.fail(
+                      decision.deferred,
+                      fail("Background preparation was interrupted."),
+                    ),
+                  ),
+                )
+              : Effect.void,
+          ),
+        );
+        yield* Ref.set(preparing, null);
+        if (settled._tag === "Success") {
+          yield* Deferred.succeed(decision.deferred, undefined);
+          return;
+        }
+        yield* Deferred.fail(decision.deferred, settled.failure);
+        return yield* settled.failure;
+      }),
+    );
 
   const idle = Effect.gen(function* () {
     const activity = yield* projections

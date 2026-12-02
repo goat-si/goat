@@ -1,6 +1,7 @@
 import { snapshotConfig, settingsUpdated } from "./wsConfig.testkit.ts";
 import { makeWorkspaceProviderFixture } from "./wsProviderFixture.testkit.ts";
 import * as ShellSnapshotLoads from "./orchestration-v2/ShellSnapshotLoads.ts";
+import { activeShellIndexEntryFromShell } from "./orchestration-v2/ProjectionShellThreadRows.ts";
 import { assert, it } from "@effect/vitest";
 import {
   AuthOrchestrationOperateScope,
@@ -83,6 +84,10 @@ import {
   layerConfigSources,
   layerUnusedConfigRpcServices,
 } from "./wsRpcServices.testkit.ts";
+const noSnapshotLoads = ShellSnapshotLoads.ShellSnapshotLoads.of({
+  active: () => Effect.die("unexpected snapshot"),
+  projectDeltas: (events, project) => project(events),
+});
 const CONFIG_TEST_SESSION = {
   sessionId: AuthSessionId.make("config-test"),
   subject: "config-test",
@@ -359,9 +364,7 @@ const resumeSkipsUnknownTypes = (scope: "thread" | "shell") =>
           }).pipe(Effect.flatMap(consume));
     });
     const items = yield* subscription.pipe(
-      Effect.provideService(ShellSnapshotLoads.ShellSnapshotLoads, {
-        active: () => Effect.die("unexpected snapshot"),
-      }),
+      Effect.provideService(ShellSnapshotLoads.ShellSnapshotLoads, noSnapshotLoads),
       Effect.provideService(ThreadManagement.ThreadManagementService, {
         ensureLegacyTranscript: () => Effect.void,
         getReviewLedgerEntries: () => Effect.die("unused review ledger query"),
@@ -540,9 +543,7 @@ it.effect("shell groups read distinct threads once and keep each event's own seq
             Stream.runCollect,
           ),
         ),
-        Effect.provideService(ShellSnapshotLoads.ShellSnapshotLoads, {
-          active: () => Effect.die("unexpected snapshot"),
-        }),
+        Effect.provideService(ShellSnapshotLoads.ShellSnapshotLoads, noSnapshotLoads),
         Effect.provideService(ThreadManagement.ThreadManagementService, {
           listActiveSubagentThreadIds: () => Effect.succeed([]),
           getShellSnapshot: (options?: { readonly threadIds?: ReadonlyArray<string> }) =>
@@ -653,60 +654,56 @@ it.effect("shell snapshots omit idle children and older settled threads only on 
       ...Array.from({ length: 25 }, (_, index) => shell(`recent-${index}`, null, null, 1)),
       shell("old", null, null, 30),
     ];
-    const firstSnapshot = (input: {
-      readonly omitIdleSubagents?: boolean;
-      readonly omitOlderSettled?: boolean;
-    }) =>
+    const threadSvc = {
+      listActiveShellIndex: () => Effect.succeed(threads.map(activeShellIndexEntryFromShell)),
+      readShellSnapshot: (opts?: { readonly threadIds?: ReadonlyArray<ThreadId> }) =>
+        Effect.succeed(
+          Effect.succeed({
+            schemaVersion: 1,
+            snapshotSequence: 0,
+            threads: opts?.threadIds
+              ? threads.filter((t) => opts.threadIds?.includes(t.id))
+              : threads,
+            archivedThreads: [],
+          }),
+        ),
+    } as never;
+    const firstSnapshot = (input: { omitIdleSubagents?: boolean; omitOlderSettled?: boolean }) =>
       subscribeOrchestrationV2Shell(input).pipe(
-        Effect.flatMap((stream) => stream.pipe(Stream.take(1), Stream.runCollect)),
+        Effect.flatMap((s) => s.pipe(Stream.take(1), Stream.runCollect)),
         Effect.map(([item]) => (item?.kind === "snapshot" ? item.snapshot : null)),
         Effect.provide(ShellSnapshotLoads.layer),
-        Effect.provideService(ThreadManagement.ThreadManagementService, {
-          readShellSnapshot: () =>
-            Effect.succeed(
-              Effect.succeed({
-                schemaVersion: 1,
-                snapshotSequence: 0,
-                threads,
-                archivedThreads: [],
-              }),
-            ),
-        } as unknown as ThreadManagement.ThreadManagementService["Service"]),
+        Effect.provideService(ThreadManagement.ThreadManagementService, threadSvc),
         Effect.provideService(ProjectStore.ProjectStoreV2, {
           listShells: () => Effect.succeed([]),
-        } as unknown as ProjectStore.ProjectStoreV2["Service"]),
+        } as never),
         Effect.provideService(ProjectService.ProjectService, {
           getShell: () => Effect.succeedNone,
-        } as unknown as ProjectService.ProjectService["Service"]),
+        } as never),
         Effect.provideServiceEffect(
           ProjectEnrichment.ProjectEnrichmentService,
           PubSub.unbounded().pipe(
-            Effect.map(
-              (changes) =>
-                ({
-                  subscribeChanges: PubSub.subscribe(changes),
-                }) as unknown as ProjectEnrichment.ProjectEnrichmentService["Service"],
-            ),
+            Effect.map((c) => ({ subscribeChanges: PubSub.subscribe(c) }) as never),
           ),
         ),
       );
-    const recent = threads.slice(3, 28).map((thread) => thread.id);
+    const ids = (snap: { readonly threads: ReadonlyArray<{ readonly id: string }> } | null) =>
+      snap?.threads.map((t) => t.id);
+    const recent = threads.slice(3, 28).map((t) => t.id);
     const full = yield* firstSnapshot({});
     assert.deepEqual(
-      full?.threads.map((thread) => thread.id),
-      threads.map((thread) => thread.id),
+      ids(full),
+      threads.map((t) => t.id),
     );
     assert.isUndefined(full?.olderSettled);
-    const withoutChildren = yield* firstSnapshot({ omitIdleSubagents: true });
-    assert.deepEqual(
-      withoutChildren?.threads.map((thread) => thread.id),
-      ["parent", "live", ...recent, "old"],
-    );
+    assert.deepEqual(ids(yield* firstSnapshot({ omitIdleSubagents: true })), [
+      "parent",
+      "live",
+      ...recent,
+      "old",
+    ]);
     const withoutOld = yield* firstSnapshot({ omitIdleSubagents: true, omitOlderSettled: true });
-    assert.deepEqual(
-      withoutOld?.threads.map((thread) => thread.id),
-      ["parent", "live", ...recent],
-    );
+    assert.deepEqual(ids(withoutOld), ["parent", "live", ...recent]);
     assert.deepEqual(withoutOld?.olderSettled?.counts, [
       { projectId: ProjectId.make("project"), count: 1 },
     ]);

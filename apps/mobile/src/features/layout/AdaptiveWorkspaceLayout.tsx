@@ -37,7 +37,7 @@ import {
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import type { ThreadListFilters } from "../../persistence/mobile-preferences";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { useProjects } from "../../state/entities";
+import { environmentProjects } from "../../state/projects";
 import { environmentThreadShells } from "../../state/threads";
 import { withKnownPullRequestSummary } from "../../state/use-thread-pr";
 import { mobilePreferencesAtom } from "../../state/preferences";
@@ -50,7 +50,7 @@ import {
   parseActiveThreadPath,
   useHardwareKeyboardCommand,
 } from "../keyboard/hardwareKeyboardCommands";
-import { AndroidHomeFabLayout } from "../home/AndroidHomeFab";
+import { AndroidSidebarHomeSwitch } from "./AndroidSidebarHomeSwitch";
 import {
   AndroidWorkspaceNavigation,
   ANDROID_WORKSPACE_RAIL_WIDTH,
@@ -68,7 +68,6 @@ import { workspaceConnections } from "../../state/workspace";
 import { buildHomeProjectScopes, resolveHomeProjectFilterScope } from "../home/homeThreadList";
 import { newTaskDestination, newTaskFilteredProject } from "../threads/new-task-project-selection";
 import { usePendingTaskListActions } from "../home/usePendingTaskListActions";
-import { ThreadNavigationSidebar } from "../threads/ThreadNavigationSidebar";
 import { useOpenThreadPullRequests } from "../threads/use-open-thread-pull-requests";
 import { RenderErrorBoundary, RenderFailureView } from "../../components/RenderErrorBoundary";
 import { WORKSPACE_PANE_TIMING } from "./workspace-pane-animation";
@@ -83,8 +82,6 @@ import {
 } from "../../native/v5-workspace-context";
 
 import { useNativeLayoutMetrics } from "../../native/native-layout-metrics";
-import { useMobileGoatBotModeWithOfflineSummary } from "../goat-bot/useMobileGoatBotHomeMode";
-import { MobileBotList } from "../goat-bot/MobileBotList";
 import { AndroidHingeObserver } from "../../native/AndroidHingeObserver";
 import { WindowHingeContext } from "../../native/window-hinge-context";
 import { useAndroidWorkspaceRoot } from "../workspace/AndroidWorkspaceTabsProvider";
@@ -181,9 +178,6 @@ function AdaptiveWorkspaceLayoutContent(
   const baseLayout = useMemo(
     () => deriveLayout({ width: viewportWidth, height, nativeMetrics, nativeWorkspace }),
     [height, viewportWidth, nativeMetrics, nativeWorkspace],
-  );
-  const botHome = useMobileGoatBotModeWithOfflineSummary(
-    baseLayout.usesSplitView && !nativeWorkspace,
   );
   // The overlay sidebar closes when a page opens from it, and stays open on a list or on the
   // page a tab switch opened (`keepOpenFor`, set by that switch).
@@ -475,11 +469,11 @@ function AdaptiveWorkspaceLayoutContent(
   const handleSelectThreadRoute = (params: ReactNavigation.RootParamList["Thread"]) =>
     handleSelectDetail({ name: "Thread", params });
 
-  const projects = useProjects();
   const compactAndroidSettings =
     Platform.OS === "android" && androidSettingsOpen && !layout.usesSplitView;
-  // Reads the open page when pressed, so the layout context doesn't change on every navigation.
+  // Reads projects and open page when pressed, so root layout does not re-render on server updates.
   const handleStartNewTask = () => {
+    const projects = appAtomRegistry.get(environmentProjects.projectsAtom);
     const state = rootStackState(navigation);
     const currentRoute = workspaceRoutesOf(
       state?.routes.slice(0, state.index + 1) ?? [],
@@ -855,28 +849,24 @@ function AdaptiveWorkspaceLayoutContent(
                 onRequestVisibility={revealPrimarySidebar}
                 selectedPullRequestKey={props.selectedPullRequestKey ?? null}
               >
-                {botHome.mode === "bot" ? (
-                  <MobileBotList visible={panes.primarySidebarVisible} />
-                ) : (
-                  <AndroidHomeFabLayout sidebar onStartNewTask={handleStartNewTask}>
-                    <ThreadNavigationSidebar
-                      width={layout.listPaneWidth}
-                      visible={panes.primarySidebarVisible}
-                      onRequestVisibility={revealPrimarySidebar}
-                      selectedThreadKey={selectedThreadKey}
-                      onOpenDecisions={handleOpenDecisions}
-                      onOpenSettings={handleOpenSettings}
-                      onOpenEnvironmentSettings={handleOpenEnvironmentSettings}
-                      onNewThreadInProject={handleNewThreadInProject}
-                      onNewThreadOnBranch={handleNewThreadOnBranch}
-                      onOpenPendingTask={handleOpenPendingTask}
-                      onSelectThread={handleSelectThread}
-                      onOpenThreadPullRequests={handleOpenThreadPullRequests}
-                      onSearchQueryChange={setPrimarySidebarSearchQuery}
-                      searchQuery={primarySidebarSearchQuery}
-                    />
-                  </AndroidHomeFabLayout>
-                )}
+                <AndroidSidebarHomeSwitch
+                  enabled={baseLayout.usesSplitView && !nativeWorkspace}
+                  primarySidebarVisible={panes.primarySidebarVisible}
+                  onStartNewTask={handleStartNewTask}
+                  width={layout.listPaneWidth}
+                  onRequestVisibility={revealPrimarySidebar}
+                  selectedThreadKey={selectedThreadKey}
+                  onOpenDecisions={handleOpenDecisions}
+                  onOpenSettings={handleOpenSettings}
+                  onOpenEnvironmentSettings={handleOpenEnvironmentSettings}
+                  onNewThreadInProject={handleNewThreadInProject}
+                  onNewThreadOnBranch={handleNewThreadOnBranch}
+                  onOpenPendingTask={handleOpenPendingTask}
+                  onSelectThread={handleSelectThread}
+                  onOpenThreadPullRequests={handleOpenThreadPullRequests}
+                  onSearchQueryChange={setPrimarySidebarSearchQuery}
+                  searchQuery={primarySidebarSearchQuery}
+                />
               </AndroidWorkspaceSidebar>
             </RenderErrorBoundary>
           </Animated.View>

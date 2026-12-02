@@ -156,13 +156,18 @@ export function createThreadFamilyAtoms<R, ER, E>(
     }
     return lane;
   };
-  const readinessKeys = new WeakMap<FamilyReadiness, number>();
+  const readinessKeysBySession = new WeakMap<RpcSession, Map<number, number>>();
   let nextReadinessKey = 0;
   const readinessKey = (ready: FamilyReadiness) => {
-    let key = readinessKeys.get(ready);
+    let byGeneration = readinessKeysBySession.get(ready.session);
+    if (byGeneration === undefined) {
+      byGeneration = new Map();
+      readinessKeysBySession.set(ready.session, byGeneration);
+    }
+    let key = byGeneration.get(ready.generation);
     if (key === undefined) {
       key = ++nextReadinessKey;
-      readinessKeys.set(ready, key);
+      byGeneration.set(ready.generation, key);
     }
     return key;
   };
@@ -330,6 +335,57 @@ export function createThreadFamilyAtoms<R, ER, E>(
     }).pipe(Atom.withLabel(`environment-thread-family-rows:${key}`)),
   );
 
+  const mountBatches = new WeakMap<
+    AtomRegistry.AtomRegistry,
+    { depth: number; staged: Map<EnvironmentId, Map<string, MountedRows>> }
+  >();
+
+  const readMountsForUpdate = (
+    registry: AtomRegistry.AtomRegistry,
+    environmentId: EnvironmentId,
+  ): Map<string, MountedRows> => {
+    const active = mountBatches.get(registry);
+    if (active !== undefined) {
+      let staged = active.staged.get(environmentId);
+      if (staged === undefined) {
+        staged = new Map(registry.get(mountsAtom(environmentId)));
+        active.staged.set(environmentId, staged);
+      }
+      return staged;
+    }
+    return new Map(registry.get(mountsAtom(environmentId)));
+  };
+
+  const commitMountsUpdate = (
+    registry: AtomRegistry.AtomRegistry,
+    environmentId: EnvironmentId,
+    next: Map<string, MountedRows>,
+  ) => {
+    if (mountBatches.has(registry)) return;
+    registry.set(mountsAtom(environmentId), next);
+  };
+
+  /** Coalesces multiple mount/release mutations per environment into one `mountsAtom` commit. */
+  const batch = <A>(registry: AtomRegistry.AtomRegistry, run: () => A): A => {
+    let active = mountBatches.get(registry);
+    if (active === undefined) {
+      active = { depth: 0, staged: new Map() };
+      mountBatches.set(registry, active);
+    }
+    active.depth++;
+    try {
+      return run();
+    } finally {
+      active.depth--;
+      if (active.depth === 0) {
+        mountBatches.delete(registry);
+        for (const [environmentId, next] of active.staged) {
+          registry.set(mountsAtom(environmentId), next);
+        }
+      }
+    }
+  };
+
   /**
    * Merges `rows` behind the shell rows until the returned release runs. Reads read under `key`
    * share one entry; each read's `snapshotSequence` decides which removals drop its rows.
@@ -340,23 +396,20 @@ export function createThreadFamilyAtoms<R, ER, E>(
     key: string,
     rows: Atom.Atom<ReadonlyArray<OrchestrationV2ThreadFamily>>,
   ): (() => void) => {
-    const atom = mountsAtom(environmentId);
-    const mounts = registry.get(atom);
-    const entry = mounts.get(key);
-    registry.set(
-      atom,
-      new Map(mounts).set(key, { rows: entry?.rows ?? rows, count: (entry?.count ?? 0) + 1 }),
-    );
+    const next = readMountsForUpdate(registry, environmentId);
+    const entry = next.get(key);
+    next.set(key, { rows: entry?.rows ?? rows, count: (entry?.count ?? 0) + 1 });
+    commitMountsUpdate(registry, environmentId, next);
     let released = false;
     return () => {
       if (released) return;
       released = true;
-      const next = new Map(registry.get(atom));
-      const entry = next.get(key);
-      if (entry !== undefined && entry.count > 1)
-        next.set(key, { ...entry, count: entry.count - 1 });
-      else next.delete(key);
-      registry.set(atom, next);
+      const updated = readMountsForUpdate(registry, environmentId);
+      const current = updated.get(key);
+      if (current !== undefined && current.count > 1)
+        updated.set(key, { ...current, count: current.count - 1 });
+      else updated.delete(key);
+      commitMountsUpdate(registry, environmentId, updated);
     };
   };
 
@@ -432,6 +485,7 @@ export function createThreadFamilyAtoms<R, ER, E>(
       familyAtom(familyKey(environmentId, threadId)),
     mount,
     mountRows,
+    batch,
     refresh,
   };
 }

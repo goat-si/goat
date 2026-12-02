@@ -48,6 +48,7 @@ const ROUTE_ICONS: Record<ConnectionRouteKind, AppSymbolName> = {
   tailnet: "point.3.connected.trianglepath.dotted",
   vpn: { ios: "lock.shield", android: "lock" },
   public: "globe",
+  pen: "bolt.circle",
   ssh: "terminal",
   "hub-proxy": "server.rack",
 };

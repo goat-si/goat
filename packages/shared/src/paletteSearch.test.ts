@@ -305,6 +305,7 @@ describe("scoreThreadSearch beyond Latin text and titles", () => {
     // The project explains its own words; one field explains the rest.
     const lakebed = thread("Weekly notes", {
       projectTitle: "lakebed",
+      environmentLabel: "BeeBox",
       pullRequests: [{ number: 243, title: "perf: faster cold starts" }],
     });
     expect(scoreThreadSearch("lakebed perf", lakebed, NOW)?.explain?.()).toEqual({
@@ -312,6 +313,14 @@ describe("scoreThreadSearch beyond Latin text and titles", () => {
       text: "#243 perf: faster cold starts",
       ranges: [{ start: 5, end: 9 }],
     });
+    for (const query of ["lakebed beebox", "beebox lakebed", "lakebed on beebox"]) {
+      expect(scoreThreadSearch(query, lakebed, NOW)?.explain?.(), query).toEqual({
+        label: "Project",
+        text: "lakebed",
+        ranges: [{ start: 0, end: 7 }],
+      });
+    }
+    expect(scoreThreadSearch("lakebed beebox perf", lakebed, NOW)?.explain?.()?.label).toBe("PR");
   });
 
   it("says which field matched when the title does not", () => {
@@ -694,6 +703,19 @@ describe("findSearchTokenRanges", () => {
       { start: 3, end: 7 },
       { start: 8, end: 14 },
     ]);
+  });
+
+  it("highlights dotted capital I without losing other marks", () => {
+    expect(findSearchTokenRanges("İ, then İstanbul guide", "İstanbul")).toEqual([
+      { start: 8, end: 16 },
+    ]);
+    expect(findSearchTokenRanges("दिल्ली में मौसम मेरा", "में")).toEqual([{ start: 7, end: 10 }]);
+    for (const query of ["ist İst", "İst ist"]) {
+      expect(findSearchTokenRanges("list and İst", query)).toEqual([
+        { start: 1, end: 4 },
+        { start: 9, end: 12 },
+      ]);
+    }
   });
 
   it("highlights a three-letter token only where it starts a word", () => {

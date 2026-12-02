@@ -75,7 +75,7 @@ export function usePullRequestFilesViewed(params: PullRequestParams, pr: PullReq
     }
   }, [query.data, setOverlay]);
   const isViewed = (path: string) =>
-    overlay[path] ??
+    (Object.hasOwn(overlay, path) ? overlay[path] : undefined) ??
     query.data?.files.some((file) => file.path === path && file.state === "viewed") ??
     false;
   const toggle = async (path: string) => {

@@ -1,160 +1,14 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
-import {
-  type OrchestrationV2ThreadShell,
-  type OrchestrationV2ShellThreadStatus,
-  ProjectId,
-  ThreadId,
-} from "@goat/contracts";
 import * as Clock from "effect/Clock";
-import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
-import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
-
 import * as ServerConfig from "../config.ts";
-import * as GitManager from "../git/GitManager.ts";
-import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
-import * as ProjectService from "../project/ProjectService.ts";
-import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { tryWithWorkspaceLease } from "../workspace/workspaceLease.ts";
-import * as WorktreeInventoryService from "./WorktreeInventoryService.ts";
 import { makeSweepRounds } from "./WorktreeSweepRounds.ts";
-
-interface ThreadFixture {
-  readonly id: string;
-  readonly worktreePath: string;
-  readonly status?: OrchestrationV2ShellThreadStatus;
-  readonly activeRunId?: string | null;
-  readonly archived?: boolean;
-  readonly branch?: string;
-}
-
-const shell = (fixture: ThreadFixture) =>
-  ({
-    id: ThreadId.make(fixture.id),
-    projectId: ProjectId.make("project-1"),
-    title: "Thread " + fixture.id,
-    branch: fixture.branch ?? null,
-    worktreePath: fixture.worktreePath,
-    status: fixture.status ?? "completed",
-    activeRunId: fixture.activeRunId ?? null,
-    latestRunId: null,
-    latestUserMessageAt: null,
-    pendingRuntimeRequest: null,
-    pendingBackgroundTasks: [],
-  }) as unknown as OrchestrationV2ThreadShell;
-
-/**
- * A repository cloned from a bare origin, registered as the only project, with
- * GOAT's thread list and pull request lookup under the test's control.
- */
-const fixture = Effect.gen(function* () {
-  const fs = yield* FileSystem.FileSystem;
-  const config = yield* ServerConfig.ServerConfig;
-  const git = yield* GitVcsDriver.GitVcsDriver;
-  const run = (cwd: string, args: ReadonlyArray<string>) =>
-    git.execute({ operation: "worktree-inventory-test", cwd, args });
-  const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "wt-inventory-" }));
-  const origin = root + "/origin.git";
-  const repo = root + "/repo";
-  yield* run(root, ["init", "--bare", "-b", "main", origin]);
-  yield* run(root, ["clone", origin, repo]);
-  yield* run(repo, ["config", "user.email", "wt@example.test"]);
-  yield* run(repo, ["config", "user.name", "Worktree test"]);
-  yield* run(repo, ["commit", "--allow-empty", "-m", "initial"]);
-  yield* run(repo, ["push", "origin", "HEAD:main"]);
-  yield* fs.makeDirectory(config.worktreesDir, { recursive: true });
-  const worktreesDir = yield* fs.realPath(config.worktreesDir);
-  let threads: Array<ThreadFixture> = [];
-  let mergedPullRequests: Array<{ branch: string; headSha: string }> = [];
-  // Runs while removal waits on the pull request lookup, between its checks and the deletion.
-  let duringPullRequestLookup: Effect.Effect<void> = Effect.void;
-  // Runs while a sweep lists the projects, before any worktree is checked.
-  let duringScan: Effect.Effect<void> = Effect.void;
-
-  // GOAT places worktrees at <worktrees folder>/<repository>/<name>.
-  const addWorktree = (branch: string, at = worktreesDir + "/repo/" + branch) =>
-    run(repo, ["worktree", "add", "-b", branch, at]).pipe(Effect.as(at));
-  const commit = (cwd: string) =>
-    run(cwd, ["commit", "--allow-empty", "-m", "work"]).pipe(
-      Effect.andThen(run(cwd, ["rev-parse", "HEAD"])),
-      Effect.map((result) => result.stdout.trim()),
-    );
-
-  const context = yield* Layer.build(WorktreeInventoryService.layer).pipe(
-    Effect.provideService(ThreadManagementService.ThreadManagementService, {
-      getShellSnapshot: (options?: { location?: string }) =>
-        Effect.sync(() => ({
-          threads: threads
-            .filter((thread) => (thread.archived === true) === (options?.location === "archive"))
-            .map(shell),
-          archivedThreads: [],
-        })),
-      getReviewLedgerEntries: () => Effect.die("unused review ledger query"),
-      getThreadShell: (id: string) =>
-        Effect.sync(() => {
-          const thread = threads.find((entry) => entry.id === id);
-          return thread === undefined ? null : shell(thread);
-        }),
-    } as unknown as ThreadManagementService.ThreadManagementService["Service"]),
-    Effect.provideService(ProjectService.ProjectService, {
-      listShells: () =>
-        duringScan.pipe(Effect.as([{ id: ProjectId.make("project-1"), workspaceRoot: repo }])),
-    } as unknown as ProjectService.ProjectService["Service"]),
-    Effect.provideService(GitManager.GitManager, {
-      branchPullRequest: (input: { branch: string }) =>
-        duringPullRequestLookup.pipe(
-          Effect.andThen(
-            Effect.sync(() => {
-              const merged = mergedPullRequests.find((entry) => entry.branch === input.branch);
-              return merged === undefined
-                ? null
-                : { number: 7, state: "merged", headRef: input.branch, headSha: merged.headSha };
-            }),
-          ),
-        ),
-    } as unknown as GitManager.GitManager["Service"]),
-  );
-  const service = Context.get(context, WorktreeInventoryService.WorktreeInventoryService);
-
-  return {
-    service,
-    fs,
-    repo,
-    run,
-    addWorktree,
-    commit,
-    setThreads: (next: Array<ThreadFixture>) => {
-      threads = next;
-    },
-    setMergedPullRequest: (
-      next:
-        | { branch: string; headSha: string }
-        | ReadonlyArray<{ branch: string; headSha: string }>
-        | null,
-    ) => {
-      mergedPullRequests = next === null ? [] : "branch" in next ? [next] : [...next];
-    },
-    setDuringPullRequestLookup: (next: Effect.Effect<void>) => {
-      duringPullRequestLookup = next;
-    },
-    setDuringScan: (next: Effect.Effect<void>) => {
-      duringScan = next;
-    },
-    root,
-  };
-});
-
-const testLayer = GitVcsDriver.layer.pipe(
-  Layer.provideMerge(ServerSettings.layerTest({})),
-  Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "wt-inventory-config-" })),
-  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-);
+import { ThreadId } from "@goat/contracts";
+import { fixture, testLayer } from "./WorktreeInventoryService.testkit.ts";
 
 const refusal = <A, E extends { readonly message: string }, R>(effect: Effect.Effect<A, E, R>) =>
   effect.pipe(
@@ -375,8 +229,9 @@ describe("WorktreeInventoryService", () => {
 
   it.effect(
     "a sweep whose removals outlast its budget returns what it removed and the count remaining",
-    () =>
-      Effect.gen(function* () {
+    () => {
+      const probed = new Set<string>();
+      return Effect.gen(function* () {
         const { service, fs, addWorktree, setThreads } = yield* fixture;
         const paths = [yield* addWorktree("a"), yield* addWorktree("b"), yield* addWorktree("c")];
         setThreads(paths.map((path, i) => ({ id: "t" + i, worktreePath: path })));
@@ -384,6 +239,7 @@ describe("WorktreeInventoryService", () => {
         const first = yield* service.cleanup({ dryRun: false });
         expect(first.removed).toHaveLength(2);
         expect(first.remaining).toBe(1);
+        expect(probed.has(paths[2]!)).toBe(false);
         expect(yield* service.cleanup({ dryRun: true })).toMatchObject({ remaining: 0 });
         const second = yield* service.cleanup({ dryRun: false });
         expect(second.removed).toHaveLength(1);
@@ -393,12 +249,17 @@ describe("WorktreeInventoryService", () => {
         // Each removal takes 40 s of a 60 s budget, as on a host with large checkouts.
         Effect.updateService(GitVcsDriver.GitVcsDriver, (git) => ({
           ...git,
+          execute: (input) => {
+            if (input.args[0] === "status") probed.add(input.cwd);
+            return git.execute(input);
+          },
           removeWorktree: (input) =>
             git.removeWorktree(input).pipe(Effect.tap(() => TestClock.adjust("40 seconds"))),
         })),
         Effect.provide(testLayer),
         Effect.scoped,
-      ),
+      );
+    },
   );
 
   it.effect(
@@ -503,6 +364,20 @@ describe("WorktreeInventoryService", () => {
       expect(result.removed).toHaveLength(1);
       expect(result.remaining).toBe(1);
       expect((yield* fs.exists(first)) && (yield* fs.exists(second))).toBe(false);
+    }).pipe(Effect.provide(testLayer), Effect.scoped),
+  );
+
+  it.effect("keeps a checkout claimed by an unfinished thread after listing", () =>
+    Effect.gen(function* () {
+      const { service, fs, addWorktree, setThreads, setDuringScan } = yield* fixture;
+      const path = yield* addWorktree("newly-claimed");
+      setDuringScan(
+        Effect.sync(() => setThreads([{ id: "new", worktreePath: path, status: "idle" }])),
+      );
+      const result = yield* service.cleanup({ dryRun: false });
+      expect(result.removed).toHaveLength(0);
+      expect(result.kept[0]?.reason).toContain("has not finished a run");
+      expect(yield* fs.exists(path)).toBe(true);
     }).pipe(Effect.provide(testLayer), Effect.scoped),
   );
 

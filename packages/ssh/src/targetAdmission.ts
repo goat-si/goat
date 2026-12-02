@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 
 import { targetConnectionKey } from "./command.ts";
 import { SshLaunchError } from "./errors.ts";
+import { SshPreparationAdmission, type SshPreparationLane } from "./preparationAdmission.ts";
 import { goatCallText } from "@goat/contracts/agentSurface/callText";
 
 export interface RequestTicket {
@@ -57,6 +58,24 @@ export function makeTargetAdmission(
       () => targetLocks.withLock(key, effect),
       () => releaseLockUser(key),
     );
+  // Lease order: host-download < targetLock < upload; "session" is a leaf lane (single SSH
+  // command, never waits on targetLock or upload) so upload holders may acquire it for pairing.
+  // "host-download" admits before targetLock so queued hosts stay unlocked.
+  const withAdmittedTargetLock = <A, E, R>(
+    key: string,
+    effect: Effect.Effect<A, E, R>,
+    lane: SshPreparationLane = "upload",
+  ) =>
+    lane === "host-download"
+      ? Effect.flatMap(SshPreparationAdmission, (admission) =>
+          admission.admit(key, withTargetLock(key, effect), lane),
+        )
+      : withTargetLock(
+          key,
+          Effect.flatMap(SshPreparationAdmission, (admission) =>
+            admission.admit(key, effect, lane),
+          ),
+        );
   const notReady = (target: DesktopSshEnvironmentTarget, key = targetConnectionKey(target)) =>
     new SshLaunchError({
       message:
@@ -85,6 +104,7 @@ export function makeTargetAdmission(
     disconnectSuperseded,
     ensureSuperseded,
     withTargetLock,
+    withAdmittedTargetLock,
     notReady,
     withIdleTargetLock,
   };

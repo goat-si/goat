@@ -1,5 +1,5 @@
 import type { EnvironmentId, OrchestrationV2ThreadFamily, ThreadId } from "@goat/contracts";
-import { Atom, type AsyncResult, type AtomRegistry } from "effect/reactivity";
+import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 
 import { scopeThreadRef, scopedThreadKey } from "../environment/scoped.ts";
 import { enabledEnvironmentIds, type EnvironmentCatalogState } from "./connections.ts";
@@ -41,6 +41,7 @@ export function createRemoteLauncherFamilies(deps: {
     environmentId: EnvironmentId,
     threadId: ThreadId,
   ) => () => void;
+  readonly batch?: <A>(registry: AtomRegistry.AtomRegistry, run: () => A) => A;
 }) {
   const projectionAtom = Atom.make((get): Projection => {
     const generations = new Map<EnvironmentId, number>();
@@ -99,6 +100,8 @@ export function createRemoteLauncherFamilies(deps: {
       entry.unsubscribe();
       entry.release();
     };
+    const runBatch = <A>(run: () => A): A =>
+      deps.batch !== undefined ? deps.batch(registry, run) : run();
     const sync = () => {
       if (stopped) return;
       if (syncing) {
@@ -112,12 +115,18 @@ export function createRemoteLauncherFamilies(deps: {
           // Presence schedules reads; only the remote child's demand keeps or releases a mount.
           const input = registry.get(projectionAtom);
           const wanted = new Set(input.candidates.map((ref) => ref.key));
+          const toDrop: string[] = [];
           for (const [key, entry] of mounted) {
             if (
               !wanted.has(key) ||
               input.generations.get(entry.ref.environmentId) !== entry.generation
             )
-              drop(key);
+              toDrop.push(key);
+          }
+          if (toDrop.length > 0) {
+            runBatch(() => {
+              for (const key of toDrop) drop(key);
+            });
           }
           const busy = new Set<EnvironmentId>();
           for (const entry of mounted.values()) {
@@ -128,24 +137,30 @@ export function createRemoteLauncherFamilies(deps: {
             )
               busy.add(entry.ref.environmentId);
           }
-          for (const ref of input.candidates) {
-            if (busy.has(ref.environmentId) || mounted.has(ref.key) || input.present.has(ref.key))
-              continue;
-            const release = deps.mount(registry, ref.environmentId, ref.threadId);
-            const unsubscribe = registry.subscribe(
-              deps.familyAtom(ref.environmentId, ref.threadId),
-              sync,
-            );
-            mounted.set(ref.key, {
-              ref,
-              generation: input.generations.get(ref.environmentId) ?? 0,
-              release,
-              unsubscribe,
-            });
-            // Landed family rows can satisfy later candidates; always use the newest projection.
-            dirty = true;
-            break;
-          }
+          const satisfied = new Set<string>(input.present);
+          runBatch(() => {
+            for (const ref of input.candidates) {
+              if (busy.has(ref.environmentId) || mounted.has(ref.key) || satisfied.has(ref.key))
+                continue;
+              const release = deps.mount(registry, ref.environmentId, ref.threadId);
+              const familyAtom = deps.familyAtom(ref.environmentId, ref.threadId);
+              const unsubscribe = registry.subscribe(familyAtom, sync);
+              mounted.set(ref.key, {
+                ref,
+                generation: input.generations.get(ref.environmentId) ?? 0,
+                release,
+                unsubscribe,
+              });
+              const result = registry.get(familyAtom);
+              if (threadFamilyRead(result) === "pending") {
+                busy.add(ref.environmentId);
+              } else if (AsyncResult.isSuccess(result)) {
+                for (const thread of result.value.threads) {
+                  satisfied.add(keyOf(ref.environmentId, thread.id));
+                }
+              }
+            }
+          });
         } while (dirty);
       } finally {
         syncing = false;
@@ -156,7 +171,9 @@ export function createRemoteLauncherFamilies(deps: {
     return () => {
       stopped = true;
       unsubscribe();
-      for (const key of mounted.keys()) drop(key);
+      runBatch(() => {
+        for (const key of mounted.keys()) drop(key);
+      });
     };
   };
   return {

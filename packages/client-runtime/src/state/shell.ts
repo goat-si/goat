@@ -454,7 +454,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
     const current = yield* SubscriptionRef.get(state);
     if (
       Option.isSome(current.snapshot) &&
-      snapshot.snapshotSequence < current.snapshot.value.snapshotSequence
+      snapshot.snapshotSequence <= current.snapshot.value.snapshotSequence
     )
       return false;
     const meta = { snapshotSequence: snapshot.snapshotSequence, capturedAt };
@@ -576,7 +576,11 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
   });
 
   const earlyLoad = yield* SynchronizedRef.make<EarlyShellLoad | null>(null);
-  const useEarlyLoad = (prepared: PreparedConnection | null, claim: boolean) =>
+  const useEarlyLoad = (
+    prepared: PreparedConnection | null,
+    claim: boolean,
+    startIfMissing = true,
+  ) =>
     SynchronizedRef.modifyEffect(
       earlyLoad,
       Effect.fnUntraced(function* (current) {
@@ -592,7 +596,8 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
             : ([current, current] as const);
         }
         if (current !== null) yield* Fiber.interrupt(current.fiber);
-        if (prepared === null || !canReadShellEarly(prepared)) return [null, null] as const;
+        if (!startIfMissing || prepared === null || !canReadShellEarly(prepared))
+          return [null, null] as const;
         const descriptor = prepared.descriptor;
         if (descriptor?.capabilities.shellThreadFamilies === undefined)
           return [null, null] as const;
@@ -654,9 +659,12 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
 
         const hadResumeCursor =
           (yield* snapshotWriteLock.withPermit(heldShellCursor(identity, session))) !== undefined;
+        // Never start a fresh HTTP shell read on resubscribe when a live cursor is already held;
+        // only claim an already in-flight early prefetch from prepare.
         const early = yield* useEarlyLoad(
           Option.getOrNull(yield* SubscriptionRef.get(supervisor.prepared)),
           true,
+          !hadResumeCursor,
         );
         let loaded = Option.none<ShellSnapshotLoader.ShellHttpAnswer>();
         if (early !== null && sameShellIdentity(early.identity, identity)) {
@@ -797,36 +805,7 @@ function shellStateChanges(environmentId: EnvironmentId) {
   );
 }
 
-export interface EnvironmentShellSummary {
-  readonly hasSnapshot: boolean;
-  readonly hasSynchronizingShell: boolean;
-  readonly hasCachedShell: boolean;
-  readonly hasLiveShell: boolean;
-  readonly firstError: string | null;
-}
-
-const EMPTY_ENVIRONMENT_SHELL_SUMMARY: EnvironmentShellSummary = Object.freeze({
-  hasSnapshot: false,
-  hasSynchronizingShell: false,
-  hasCachedShell: false,
-  hasLiveShell: false,
-  firstError: null,
-});
-
 const EMPTY_SERVER_CONFIGS: ReadonlyMap<EnvironmentId, ServerConfig> = new Map();
-
-function shellSummariesEqual(
-  left: EnvironmentShellSummary,
-  right: EnvironmentShellSummary,
-): boolean {
-  return (
-    left.hasSnapshot === right.hasSnapshot &&
-    left.hasSynchronizingShell === right.hasSynchronizingShell &&
-    left.hasCachedShell === right.hasCachedShell &&
-    left.hasLiveShell === right.hasLiveShell &&
-    left.firstError === right.firstError
-  );
-}
 
 function mapsEqual<K, V>(left: ReadonlyMap<K, V>, right: ReadonlyMap<K, V>): boolean {
   if (left.size !== right.size) {
@@ -840,46 +819,7 @@ function mapsEqual<K, V>(left: ReadonlyMap<K, V>, right: ReadonlyMap<K, V>): boo
   return true;
 }
 
-export function createEnvironmentShellSummaryAtom(input: {
-  readonly catalogValueAtom: Atom.Atom<EnvironmentCatalogState>;
-  readonly shellStateValueAtom: (environmentId: EnvironmentId) => Atom.Atom<EnvironmentShellState>;
-}) {
-  let previousSummary = EMPTY_ENVIRONMENT_SHELL_SUMMARY;
-  return Atom.make((get) => {
-    let hasSnapshot = false;
-    let hasSynchronizingShell = false;
-    let hasCachedShell = false;
-    let hasLiveShell = false;
-    let firstError: string | null = null;
-
-    for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
-      const state = get(input.shellStateValueAtom(environmentId));
-      hasSynchronizingShell ||= state.status === "synchronizing";
-      hasCachedShell ||= state.status === "cached";
-      hasLiveShell ||= state.status === "live";
-      if (firstError === null) {
-        firstError = Option.getOrNull(state.error);
-      }
-      if (Option.isNone(state.snapshot)) {
-        continue;
-      }
-      hasSnapshot = true;
-    }
-
-    const next: EnvironmentShellSummary = {
-      hasSnapshot,
-      hasSynchronizingShell,
-      hasCachedShell,
-      hasLiveShell,
-      firstError,
-    };
-    if (shellSummariesEqual(previousSummary, next)) {
-      return previousSummary;
-    }
-    previousSummary = next;
-    return previousSummary;
-  }).pipe(Atom.withLabel("environment-shell-summary"));
-}
+export { createEnvironmentShellSummaryAtom, type EnvironmentShellSummary } from "./shellSummary.ts";
 
 export function createEnvironmentServerConfigsAtom(input: {
   readonly catalogValueAtom: Atom.Atom<EnvironmentCatalogState>;

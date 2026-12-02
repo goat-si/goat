@@ -7,15 +7,24 @@ import { appAtomRegistry } from "./atom-registry";
 import { environmentShell } from "./shell";
 import { threadOutboxManager } from "./thread-outbox";
 
+let previousOutboxShellStatuses: ReadonlyMap<EnvironmentId, EnvironmentShellStatus> = new Map();
+
 export const threadOutboxShellStatusesAtom = Atom.make(
   (get): ReadonlyMap<EnvironmentId, EnvironmentShellStatus> => {
     const statuses = new Map<EnvironmentId, EnvironmentShellStatus>();
     for (const queue of Object.values(get(threadOutboxManager.queuedMessagesByThreadKeyAtom))) {
       const environmentId = queue[0]?.environmentId;
       if (environmentId !== undefined && !statuses.has(environmentId)) {
-        statuses.set(environmentId, get(environmentShell.stateValueAtom(environmentId)).status);
+        statuses.set(environmentId, get(environmentShell.statusAtom(environmentId)));
       }
     }
+    if (
+      statuses.size === previousOutboxShellStatuses.size &&
+      [...statuses].every(([envId, status]) => previousOutboxShellStatuses.get(envId) === status)
+    ) {
+      return previousOutboxShellStatuses;
+    }
+    previousOutboxShellStatuses = statuses;
     return statuses;
   },
 ).pipe(Atom.withLabel("mobile:thread-outbox:shell-statuses"));

@@ -1,8 +1,19 @@
+import {
+  DEFAULT_PEN_RELAYS,
+  encodePairQr,
+  toBase64Url,
+} from "@goat/client-runtime/connection/pen-pairing";
 import { buildMobilePairingLink } from "@goat/shared/mobilePairingLink";
 import { resolveRemotePairingTarget } from "@goat/shared/remote";
 import { describe, expect, it } from "vite-plus/test";
 
-import { buildPairingUrl, extractPairingUrlFromQrPayload, parsePairingUrl } from "./pairing";
+import {
+  buildPairingUrl,
+  extractPairingUrlFromQrPayload,
+  isPenPairingLink,
+  parsePairingUrl,
+  parsePenPairingLink,
+} from "./pairing";
 
 describe("buildPairingUrl", () => {
   it("uses HTTP for a schemeless IP address", () => {
@@ -66,5 +77,50 @@ describe("parsePairingUrl", () => {
       host: "https://desktop.tailnet.ts.net",
       code: "pairing-token",
     });
+  });
+});
+
+describe("Pen pairing links", () => {
+  const NODE_ID = "abcdefghijklmnopqrstuvwxya";
+  const SERVER_PUB = Uint8Array.from({ length: 32 }, (_, index) => index + 1);
+  const SECRET = Uint8Array.from({ length: 32 }, (_, index) => 255 - index);
+  const EXPIRES_AT = 1_900_000_000;
+
+  const makeLink = (scheme: "goat" | "goat-dev" | "goat-preview", relays: ReadonlyArray<string>) =>
+    `${scheme}://pair?pen=${toBase64Url(
+      encodePairQr({
+        nodeId: NODE_ID,
+        serverNoisePub: SERVER_PUB,
+        secret: SECRET,
+        expiresAt: EXPIRES_AT,
+        relays,
+      }),
+    )}`;
+
+  it("recognizes and preserves goat://, goat-dev://, and goat-preview:// Pen QR links", () => {
+    for (const scheme of ["goat", "goat-dev", "goat-preview"] as const) {
+      const link = makeLink(scheme, [DEFAULT_PEN_RELAYS[0]]);
+      expect(isPenPairingLink(link)).toBe(true);
+      expect(extractPairingUrlFromQrPayload(link)).toBe(link);
+      const parsed = parsePenPairingLink(link, { nowSeconds: EXPIRES_AT - 10 });
+      expect(parsed.nodeId).toBe(NODE_ID);
+      expect(parsed.serverNoisePub).toEqual(SERVER_PUB);
+      expect(parsed.secret).toEqual(SECRET);
+      expect(parsed.relays).toEqual([DEFAULT_PEN_RELAYS[0]]);
+    }
+    expect(isPenPairingLink("https://remote.example.com/#token=abc")).toBe(false);
+    expect(isPenPairingLink("goat://pair?pairingUrl=https%3A%2F%2Fexample.com")).toBe(false);
+  });
+
+  it("rejects expired Pen QR links and relays outside the compiled allowlist", () => {
+    const expired = makeLink("goat", [DEFAULT_PEN_RELAYS[0]]);
+    expect(() => parsePenPairingLink(expired, { nowSeconds: EXPIRES_AT + 120 })).toThrow(
+      /expired/i,
+    );
+
+    const unknownRelay = makeLink("goat", ["wss://untrusted.example.com"]);
+    expect(() => parsePenPairingLink(unknownRelay, { nowSeconds: EXPIRES_AT - 10 })).toThrow(
+      /not one this app dials/i,
+    );
   });
 });

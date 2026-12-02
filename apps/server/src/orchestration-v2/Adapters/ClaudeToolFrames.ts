@@ -13,6 +13,7 @@ import {
   type ProviderRequestKind,
 } from "@goat/contracts";
 import { FILE_HEADERS_ONLY, formatPatch, structuredPatch } from "diff";
+import { quoteGitPatchPath } from "@goat/shared/gitPatchPath";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import {
@@ -360,7 +361,16 @@ function claudeFileChangeText(output: ClaudeNativeToolOutput): string {
           newHeader: undefined,
           hunks: result.structuredPatch,
         };
-  return patch.hunks.length === 0 ? "" : formatPatch(patch, FILE_HEADERS_ONLY);
+  return patch.hunks.length === 0
+    ? ""
+    : formatPatch(
+        {
+          ...patch,
+          oldFileName: quoteGitPatchPath(patch.oldFileName),
+          newFileName: quoteGitPatchPath(patch.newFileName),
+        },
+        FILE_HEADERS_ONLY,
+      );
 }
 
 function claudeCommandOutputText(output: ClaudeNativeToolOutput): string {

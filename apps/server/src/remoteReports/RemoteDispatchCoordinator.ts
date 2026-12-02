@@ -1,6 +1,7 @@
 import { retryDelayMs } from "../retryJitter.ts";
 import { makeRefusalGrace } from "./remoteRefusalGrace.ts";
 import * as AutomationHold from "../automationHold.ts";
+import { parkDispatchRecovery } from "./parkDispatchRecovery.ts";
 // @effect-diagnostics nodeBuiltinImport:off - generate private read keys and identify the origin machine.
 import * as NodeCrypto from "node:crypto";
 import * as NodeOS from "node:os";
@@ -17,6 +18,7 @@ import {
   type RemoteObservedRun,
 } from "@goat/contracts";
 import * as KeyedLock from "@goat/shared/KeyedLock";
+import { SshPreparationPriority } from "@goat/ssh/preparationAdmission";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
@@ -341,7 +343,6 @@ const make = Effect.gen(function* () {
       }),
     );
   });
-
   type Entry = {
     readonly report: RemoteReport;
     readonly key: string;
@@ -884,14 +885,16 @@ const make = Effect.gen(function* () {
     }
   });
   // Replace a finishing poller as well: resume/cancel must never lose their restart.
-  const start = (id: string, waitForRun = false, interruptSent = false) =>
+  const start = (id: string, waitForRun = false, interruptSent = false, onlyUnowned = false) =>
     Effect.suspend(() => {
+      if (onlyUnowned && owners.has(id)) return Effect.void;
       const owner = ++generations;
       owners.set(id, owner);
       return FiberMap.run(
         drains,
         id,
         drain(id, owner, waitForRun, interruptSent).pipe(
+          Effect.provideService(SshPreparationPriority, "background"),
           // A drain that ends with its row settled, lost or gone gives the row up; a replaced one
           // finds another owner and leaves it.
           Effect.ensuring(
@@ -1137,7 +1140,6 @@ const make = Effect.gen(function* () {
   // Keep recovery synchronous on ordinary starts, without parking acquisition for held copies.
   if ((yield* hold.current) === null) yield* recoverUncertainTasks;
   else yield* hold.awaitRelease.pipe(Effect.andThen(recoverUncertainTasks), Effect.forkScoped);
-
   // Launch uncertainty never triggers a re-launch.
   yield* db(sql`UPDATE remote_dispatches SET state = 'lost',
     last_error = 'Launch outcome unknown; check goat_thread_list with host.',
@@ -1145,14 +1147,13 @@ const make = Effect.gen(function* () {
   yield* db(sql`UPDATE remote_dispatches SET state = 'idle', updated_at = ${yield* now}
     WHERE kind = 'thread' AND reports_supported = 0 AND state = 'running'`);
   const active = yield* rows(sql`SELECT * FROM remote_dispatches WHERE state = 'running'`);
-  // Copied rows are another app's remote work; a person's own dispatches here start at once.
-  const resumeActive = Effect.forEach(
-    active,
-    (r) => start(r.correlation_id, r.launched_run_id === null),
-    { discard: true },
-  );
-  if ((yield* hold.current) === null) yield* resumeActive;
-  else yield* hold.awaitRelease.pipe(Effect.andThen(resumeActive), Effect.forkScoped);
+  yield* parkDispatchRecovery({
+    ids: active.map((r) => r.correlation_id),
+    awaitHold: hold.awaitRelease,
+    locks,
+    load,
+    start,
+  });
   const resolveLostLaunches = resolveLostThreadLaunches({ retryAt: resolveRetryAt, start }).pipe(
     Effect.andThen(
       probeUnreachableThreads({
@@ -1169,6 +1170,7 @@ const make = Effect.gen(function* () {
     Effect.provideService(SqlClient.SqlClient, sql),
     Effect.provideService(SshRemoteDispatch.SshRemoteDispatch, ssh),
     Effect.provideService(ThreadManagementService.ThreadManagementService, threads),
+    Effect.provideService(SshPreparationPriority, "background"),
   );
   // No pass at startup: a row the restart just marked lost is too young to ask about.
   yield* hold.awaitRelease.pipe(
@@ -1227,7 +1229,6 @@ const make = Effect.gen(function* () {
   return service;
 });
 export const layer = Layer.effect(RemoteDispatchCoordinator, make);
-
 /** Each coordinator's own read of what it still holds, for its testkit; off the service shape. */
 const heldProbes = new WeakMap<
   RemoteDispatchCoordinatorShape,

@@ -58,7 +58,6 @@ import { followStreamInEnvironment } from "./runtime.ts";
 import { createOpenCodexSyncAtoms } from "./opencodexSync.ts";
 import { createStorageEnvironmentAtoms } from "./storage.ts";
 import { reuseUnchanged, type ServerConfigProjection } from "./serverConfigProjection.ts";
-
 import {
   serverConfigStateChanges,
   type ServerConfigSubscriptionOptions,
@@ -1068,6 +1067,7 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:usage-summary",
       tag: WS_METHODS.serverGetUsageSummary,
       staleTimeMs: 60_000,
+      idleTtlMs: 30 * 60_000,
       refreshTrigger: ({ environmentId }) => usageScanSettingsAtom(environmentId),
       execute: readUsageSummary,
     }),

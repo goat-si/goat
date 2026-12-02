@@ -24,6 +24,7 @@ vi.mock("./threads", async () => {
     steadyNavigationThreadShellsAtom: Atom.make([]),
     environmentThreadShells: {
       environmentThreadIndexAtom: () => Atom.make(new Map()),
+      quietThreadShellsAtom: Atom.make(new Map()),
       threadRefsAtom: Atom.make([]),
       threadShellAtom: () => noShell,
     },

@@ -195,18 +195,21 @@ function timelineItemWithin(
 
 /**
  * The items, read from the end the caller pages toward, whose result with `envelope` fits
- * THREAD_READ_RESULT_MAX_BYTES; `start` is the first kept index. Never empty for a non-empty page.
+ * `maxBytes` (defaulting to THREAD_READ_RESULT_MAX_BYTES); `start` is the first kept index.
+ * Never empty for a non-empty page.
  */
 export function timelineItemsWithinBudget(
   envelope: object,
   inputs: ReadonlyArray<TimelineItemInput>,
   newestFirst: boolean,
+  maxBytes: number = THREAD_READ_RESULT_MAX_BYTES,
 ): { readonly items: Array<OrchestratorMcpThreadTimelineItem>; readonly start: number } {
-  // An oversized envelope (say, a huge thread title) must not starve items to one char per read.
-  const budget = Math.max(
-    THREAD_READ_RESULT_MAX_BYTES - jsonBytes({ ...envelope, items: [] }),
-    THREAD_READ_RESULT_MAX_BYTES / 2,
-  );
+  const ceiling = Math.min(THREAD_READ_RESULT_MAX_BYTES, Math.max(1_024, maxBytes));
+  const envelopeBytes = jsonBytes({ ...envelope, items: [] });
+  // An oversized envelope (say, a huge thread title) must not starve items to one char per read,
+  // while a tight caller cap still keeps the assembled page within the outer response limit.
+  const floor = ceiling < THREAD_READ_RESULT_MAX_BYTES ? 512 : ceiling / 2;
+  const budget = Math.max(ceiling - envelopeBytes, floor);
   const items: Array<OrchestratorMcpThreadTimelineItem> = [];
   let bytes = 0;
   for (const input of newestFirst ? inputs.toReversed() : inputs) {

@@ -240,6 +240,21 @@ export function usePaginatedBranches(target: VcsRefTarget) {
           totalCount: Math.max(...values.map((value) => value.totalCount)),
         };
   const failed = results.find((result) => result._tag === "Failure");
+  const isPending = results.some((result) => result.waiting);
+  // A new search keeps showing the last refs from the same checkout until its first page arrives.
+  const sourceKey = targetKey === null ? null : JSON.stringify([environmentId, cwd]);
+  const [settled, setSettled] = useState<{
+    readonly sourceKey: string;
+    readonly results: typeof results;
+    readonly data: VcsListRefsResult;
+  } | null>(null);
+  if (data !== null && sourceKey !== null && settled?.results !== results) {
+    setSettled({ sourceKey, results, data });
+  }
+  const shownData =
+    data === null && isPending && failed === undefined && settled?.sourceKey === sourceKey
+      ? settled.data
+      : data;
   const isFetchingNextPage = isPaginatedBranchesNextPagePending(results);
   const error =
     failed?._tag === "Failure"
@@ -271,10 +286,10 @@ export function usePaginatedBranches(target: VcsRefTarget) {
   };
 
   return {
-    data,
-    refs: data?.refs ?? EMPTY_REFS,
+    data: shownData,
+    refs: shownData?.refs ?? EMPTY_REFS,
     error,
-    isPending: results.some((result) => result.waiting),
+    isPending,
     isFetchingNextPage,
     refresh,
     loadNext,
@@ -335,9 +350,34 @@ export function useProjectPathSearch(
     canReadFiles && searchTarget !== null ? projectEnvironment.searchEntries(searchTarget) : null,
   );
   const hasTarget = searchTarget !== null;
+  // A new query keeps showing the last entries from the same folder until its answer arrives.
+  const sourceKey =
+    searchTarget === null
+      ? null
+      : JSON.stringify([
+          searchTarget.environmentId,
+          searchTarget.input.cwd,
+          debouncedTarget.kind ?? null,
+          debouncedTarget.imageOnly === true,
+        ]);
+  const [settled, setSettled] = useState<{
+    readonly sourceKey: string;
+    readonly data: NonNullable<typeof result.data>;
+    readonly target: typeof debouncedTarget;
+  } | null>(null);
+  if (result.data !== null && sourceKey !== null && settled?.data !== result.data) {
+    setSettled({ sourceKey, data: result.data, target: debouncedTarget });
+  }
+  const kept =
+    result.data === null && result.isPending && !result.error && settled?.sourceKey === sourceKey
+      ? settled
+      : null;
+  const shownData = kept?.data ?? result.data;
+  // Kept entries answer the earlier query, so stale picks stay rejectable by their target.
+  const shownTarget = kept?.target ?? debouncedTarget;
 
   return {
-    entries: result.data?.entries ?? EMPTY_PROJECT_ENTRIES,
+    entries: shownData?.entries ?? EMPTY_PROJECT_ENTRIES,
     error:
       !hasTarget || fileAccess.isPending
         ? null
@@ -347,9 +387,9 @@ export function useProjectPathSearch(
     isPending:
       !areProjectPathSearchTargetsEqual(normalizedTarget, debouncedTarget) ||
       (hasTarget && (fileAccess.isPending || result.isPending)),
-    searchedTarget: debouncedTarget,
-    searchedQuery: debouncedTarget.query ?? "",
-    truncated: result.data?.truncated ?? false,
+    searchedTarget: shownTarget,
+    searchedQuery: shownTarget.query ?? "",
+    truncated: shownData?.truncated ?? false,
     refresh: result.refresh,
   };
 }

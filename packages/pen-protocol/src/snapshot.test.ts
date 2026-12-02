@@ -43,21 +43,45 @@ function fixture() {
 }
 
 describe("Pen snapshots", () => {
-  it("parses v1.3 and ignores unknown members, with v1.1 online default", () => {
+  it("parses v1.3 including relays and ignores unknown members, with v1.1 online default and v1.2 omitted relays", () => {
     expect(parsePenSnapshot(JSON.stringify(snapshot()))).toEqual({
       gen: 1,
       mesh: id,
       self: id,
       members: [{ nodeId: id, noisePub: "key", name: "node", online: true }],
       revoked: [{ nodeId: id, name: "old" }],
+      relays: [],
     });
+    const withRelays = {
+      ...snapshot(),
+      relays: [
+        { url: "wss://pen-relay.pos090001.workers.dev", uplink: "up", extra: 9 },
+        { url: "wss://158-180-76-7.sslip.io", uplink: "connecting" },
+        { url: "ws://127.0.0.1:9999", uplink: "replaced" },
+      ],
+    };
+    expect(parsePenSnapshot(JSON.stringify(withRelays))?.relays).toEqual([
+      { url: "wss://pen-relay.pos090001.workers.dev", uplink: "up" },
+      { url: "wss://158-180-76-7.sslip.io", uplink: "connecting" },
+      { url: "ws://127.0.0.1:9999", uplink: "replaced" },
+    ]);
+    const { relays: _relays, ...v12 } = snapshot();
+    const parsedV12 = parsePenSnapshot(JSON.stringify(v12));
+    expect(parsedV12).toEqual({
+      gen: 1,
+      mesh: id,
+      self: id,
+      members: [{ nodeId: id, noisePub: "key", name: "node", online: true }],
+      revoked: [{ nodeId: id, name: "old" }],
+    });
+    expect(parsedV12 && Object.hasOwn(parsedV12, "relays")).toBe(false);
     const old = snapshot();
     const { online: _online, ...member } = old.members[0]!;
     expect(
       parsePenSnapshot(JSON.stringify({ ...old, members: [member] }))?.members[0]?.online,
     ).toBe(false);
   });
-  it("rejects invalid ids, fields, names and oversized collections", () => {
+  it("rejects invalid ids, fields, names, relays and oversized collections", () => {
     for (const bad of [
       { ...snapshot(), self: "bad" },
       { ...snapshot(), gen: 1.5 },
@@ -65,6 +89,17 @@ describe("Pen snapshots", () => {
       { ...snapshot(), revoked: [{ nodeId: id, name: "x".repeat(65) }] },
       { ...snapshot(), members: Array(4097).fill(snapshot().members[0]) },
       { ...snapshot(), revoked: Array(4097).fill(snapshot().revoked[0]) },
+      { ...snapshot(), relays: null },
+      { ...snapshot(), relays: "wss://relay.example" },
+      { ...snapshot(), relays: [null] },
+      { ...snapshot(), relays: [{ url: "", uplink: "up" }] },
+      { ...snapshot(), relays: [{ url: "x".repeat(513), uplink: "up" }] },
+      { ...snapshot(), relays: [{ url: "wss://relay.example", uplink: "down" }] },
+      { ...snapshot(), relays: [{ url: "wss://relay.example" }] },
+      {
+        ...snapshot(),
+        relays: Array.from({ length: 65 }, () => ({ url: "wss://relay.example", uplink: "up" })),
+      },
     ])
       expect(parsePenSnapshot(JSON.stringify(bad))).toBeUndefined();
     expect(parsePenSnapshot("{")).toBeUndefined();

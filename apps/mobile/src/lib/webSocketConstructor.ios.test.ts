@@ -43,7 +43,10 @@ const native = vi.hoisted(() => {
 
 vi.mock("expo", () => ({ requireOptionalNativeModule: () => native.module }));
 
-import { layerWebSocketConstructor } from "./webSocketConstructor.ios";
+import {
+  layerWebSocketConstructor,
+  mobileBaseWebSocketConstructor,
+} from "./webSocketConstructor.ios";
 
 const testEffect = <A, E>(effect: Effect.Effect<A, E, Socket.WebSocketConstructor>) =>
   effect.pipe(Effect.provide(layerWebSocketConstructor));
@@ -170,4 +173,27 @@ describe("iOS URLSession WebSocket constructor", () => {
       }),
     ),
   );
+
+  it("exports mobileBaseWebSocketConstructor and delivers batched onMessages frames in order", () => {
+    native.setup();
+    expect(mobileBaseWebSocketConstructor).toBeTypeOf("function");
+    const socket = mobileBaseWebSocketConstructor!("wss://tailscale.example.test/ws", ["v1"]);
+    const id = native.lastId();
+    const received: Array<unknown> = [];
+    socket.addEventListener("message", (event) => {
+      received.push(event.data);
+    });
+
+    native.emit("onOpen", { id });
+    native.emit("onMessage", { id, data: "single", binary: false });
+    native.emit("onMessages", {
+      id,
+      frames: [
+        { data: "batch-1", binary: false },
+        { data: "batch-2", binary: false },
+      ],
+    });
+
+    expect(received).toEqual(["single", "batch-1", "batch-2"]);
+  });
 });

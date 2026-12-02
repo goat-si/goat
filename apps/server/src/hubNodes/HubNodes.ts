@@ -21,6 +21,7 @@ import {
   hasCloudMachineAliasPrefix,
 } from "@goat/contracts";
 import { GOAT_ENVIRONMENT_PATH } from "@goat/contracts/legacyT3Names";
+import { SshPreparationPriority } from "@goat/ssh/preparationAdmission";
 import * as DateTime from "effect/DateTime";
 import * as Clock from "effect/Clock";
 import * as Layer from "effect/Layer";
@@ -64,6 +65,8 @@ export class HubNodes extends Context.Service<
     readonly snapshot: Effect.Effect<HubNodesSnapshot, HubNodesError>;
     /** Current snapshot when readable, then distinct snapshots after coalesced source changes. */
     readonly changes: Stream.Stream<HubNodesSnapshot, HubNodesError>;
+    /** Emits whenever a subscriber snapshot refresh fails before being swallowed by `changes`. */
+    readonly readFailures?: Stream.Stream<void>;
     readonly get: (nodeId: HubNodeId) => Effect.Effect<Option.Option<HubNode>, HubNodesError>;
     readonly add: <E, R>(
       input: HubNodesAddInput,
@@ -132,6 +135,7 @@ export const make = Effect.gen(function* () {
   const disposableMachines = yield* DisposableMachineStore.DisposableMachineStore;
   const guard = yield* DisposableRouteGuard.DisposableRouteGuard;
   const signals = yield* PubSub.sliding<void>(1);
+  const readFailureSignals = yield* PubSub.sliding<void>(1);
   const lock = yield* Semaphore.make(1);
   // Orders cloud alias invalidation against check results, so a check that finishes after a
   // machine was forgotten cannot write its route state back.
@@ -200,7 +204,9 @@ export const make = Effect.gen(function* () {
   // A failed read emits nothing; the next invalidation retries for the same subscriber.
   const readForSubscriber = snapshot.pipe(
     Effect.tapError((error) =>
-      Effect.logWarning("Could not refresh hub node snapshot.", { reason: error.reason }),
+      Effect.logWarning("Could not refresh hub node snapshot.", { reason: error.reason }).pipe(
+        Effect.andThen(PubSub.publish(readFailureSignals, undefined)),
+      ),
     ),
     Effect.option,
   );
@@ -546,7 +552,11 @@ export const make = Effect.gen(function* () {
                   ...target,
                   hostname: target.hostname ?? target.alias,
                 });
-              }).pipe(Effect.timeout("15 seconds"), Effect.result);
+              }).pipe(
+                Effect.provideService(SshPreparationPriority, "background"),
+                Effect.timeout("15 seconds"),
+                Effect.result,
+              );
               const at = yield* now;
               const previous = states.get(route.routeId);
               const target = route.target;
@@ -801,6 +811,7 @@ export const make = Effect.gen(function* () {
   return HubNodes.of({
     snapshot,
     changes,
+    readFailures: Stream.fromPubSub(readFailureSignals),
     get,
     add,
     remove,

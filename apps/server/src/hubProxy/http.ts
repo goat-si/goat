@@ -20,6 +20,7 @@ import {
 } from "@goat/contracts";
 import * as NodeWS from "@effect/platform-node/NodeWS";
 import { guardErrors } from "@goat/shared/errorGuards";
+import { SOCKET_FRAME_PARTS_QUERY_PARAM } from "@goat/shared/socketFrameParts";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -44,6 +45,7 @@ import {
 } from "../auth/http.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
 import { HTML_CONTENT_SECURITY_POLICY, SVG_CONTENT_SECURITY_POLICY } from "../http.ts";
+import { PEN_ENROLL_PROXIED_HEADER, PEN_ENROLL_SCOPES_HEADER } from "../pen/PenHttp.ts";
 import { type RelaySink, relay, relaySink, webSocketOfTransport } from "./relay.ts";
 import { HubProxyNodes } from "./HubProxyNodes.ts";
 import { makeSnapshotBuffer } from "./snapshotBuffer.ts";
@@ -67,6 +69,8 @@ const ASSET_PATH = /^api\/assets\/[^/]+\/[^/]+$/u;
 /** Signed upload URL a node minted for attachments.createUploadUrl; the token is the capability. */
 const UPLOAD_PATH = /^api\/attachments\/upload\/[^/]+$/u;
 const SHELL_PATH = "api/orchestration/shell";
+const PEN_ENROLL_PATH = "api/pen/clients/enroll";
+const PEN_ENROLL_MAX_BYTES = 4_096;
 
 /** Request headers that describe the call itself; credentials and hop headers are never copied. */
 const FORWARDED_REQUEST_HEADERS = [
@@ -121,6 +125,7 @@ const FORWARDED_WEBSOCKET_QUERY_PARAMS = new Set([
   "clientOsMajorVersion",
   "clientDeviceModel",
   "connectionMethod",
+  SOCKET_FRAME_PARTS_QUERY_PARAM,
 ]);
 
 const upstreamSearch = (url: URL, allowed?: ReadonlySet<string>) => {
@@ -134,7 +139,12 @@ const upstreamSearch = (url: URL, allowed?: ReadonlySet<string>) => {
 
 const encodeSessionState = Schema.encodeEffect(AuthSessionState);
 const encodeWebSocketTicket = Schema.encodeEffect(AuthWebSocketTicketResult);
+const encodeJsonString = Schema.encodeSync(Schema.fromJsonString(Schema.String));
 const decodeSnapshotShell = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
+const PenEnrollResponseDeviceId = Schema.Struct({ deviceId: Schema.String });
+const decodePenEnrollDeviceId = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(PenEnrollResponseDeviceId),
+);
 
 const unavailableResponse = (message: string) =>
   HttpServerResponse.jsonUnsafe({ code: "hub_node_unavailable", message }, { status: 503 });
@@ -311,12 +321,25 @@ const proxyRead = Effect.fn("HubProxyHttp.proxyRead")(function* (
     HttpClient.HttpClient | Scope.Scope
   > =>
     Effect.gen(function* () {
-      const upstream = cached ?? (yield* sessions.open(nodeId, scopes));
-      const response = yield* send(upstreamRequest(request, upstream, pathAndSearch)).pipe(
-        Effect.mapError(
-          () => new HubProxyError({ reason: "unavailable", message: "The node did not answer." }),
-        ),
-      );
+      const fast =
+        cached === undefined && !retried
+          ? yield* sessions.peekForScopes(nodeId, scopes)
+          : Option.none<HubProxyUpstream>();
+      const usedFastPath = Option.isSome(fast);
+      const upstream =
+        cached ?? (Option.isSome(fast) ? fast.value : yield* sessions.open(nodeId, scopes));
+      const fetched = yield* Effect.result(send(upstreamRequest(request, upstream, pathAndSearch)));
+      if (fetched._tag === "Failure") {
+        if (usedFastPath && !retried) {
+          yield* sessions.invalidate(nodeId, upstream.token, false);
+          return yield* attempt(true);
+        }
+        return yield* new HubProxyError({
+          reason: "unavailable",
+          message: "The node did not answer.",
+        });
+      }
+      const response = fetched.success;
       if (response.status === 401) {
         yield* sessions.invalidate(nodeId, upstream.token);
         if (cached !== undefined) return HttpServerResponse.text("Not Found", { status: 404 });
@@ -356,6 +379,96 @@ const proxyRead = Effect.fn("HubProxyHttp.proxyRead")(function* (
         status: response.status,
         headers,
         ...(headers["content-type"] ? { contentType: headers["content-type"] } : {}),
+      });
+    });
+  return yield* attempt(false);
+});
+
+const proxyPenEnroll = Effect.fn("HubProxyHttp.proxyPenEnroll")(function* (
+  request: HttpServerRequest.HttpServerRequest,
+  session: EnvironmentAuth.AuthenticatedSession,
+  nodeId: string,
+  path: string,
+  scopes: ReadonlyArray<AuthEnvironmentScope>,
+) {
+  const declared = Number(request.headers["content-length"]);
+  if (Number.isSafeInteger(declared) && declared > PEN_ENROLL_MAX_BYTES)
+    return HttpServerResponse.empty({ status: 413 });
+  const body = yield* request.stream.pipe(
+    Stream.runFoldEffect(
+      () => new Uint8Array(0),
+      (bytes, chunk) =>
+        bytes.length + chunk.byteLength > PEN_ENROLL_MAX_BYTES
+          ? Effect.fail("too-large" as const)
+          : Effect.succeed(Buffer.concat([bytes, chunk])),
+    ),
+    Effect.option,
+  );
+  if (Option.isNone(body)) return HttpServerResponse.empty({ status: 413 });
+  const sessions = yield* HubProxySessions;
+  const attempt = (
+    retried: boolean,
+  ): Effect.Effect<HttpServerResponse.HttpServerResponse, HubProxyError, HttpClient.HttpClient> =>
+    Effect.gen(function* () {
+      const fast = !retried
+        ? yield* sessions.peekForScopes(nodeId, scopes)
+        : Option.none<HubProxyUpstream>();
+      const usedFastPath = Option.isSome(fast);
+      const upstream = Option.isSome(fast) ? fast.value : yield* sessions.open(nodeId, scopes);
+      const fetched = yield* Effect.result(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const response = yield* send(
+              HttpClientRequest.post(new URL(path, upstream.httpBaseUrl).toString()).pipe(
+                HttpClientRequest.setHeaders({
+                  authorization: `Bearer ${upstream.token}`,
+                  accept: "application/json",
+                  [PEN_ENROLL_SCOPES_HEADER]: upstream.scopes.join(" "),
+                  [PEN_ENROLL_PROXIED_HEADER]: "1",
+                }),
+                HttpClientRequest.bodyUint8Array(body.value, "application/json"),
+              ),
+            );
+            const text = yield* response.text;
+            return { status: response.status, headers: response.headers, text };
+          }),
+        ),
+      );
+      if (fetched._tag === "Failure") {
+        if (usedFastPath && !retried) {
+          yield* sessions.invalidate(nodeId, upstream.token, false);
+          return yield* attempt(true);
+        }
+        return yield* new HubProxyError({
+          reason: "unavailable",
+          message: "The node did not answer.",
+        });
+      }
+      const response = fetched.success;
+      if (response.status === 401) {
+        yield* sessions.invalidate(nodeId, upstream.token);
+        if (!retried) return yield* attempt(true);
+      }
+      if (response.status === 200 && response.text.length <= PEN_ENROLL_MAX_BYTES) {
+        const enrolled = yield* decodePenEnrollDeviceId(response.text).pipe(Effect.option);
+        if (Option.isSome(enrolled) && enrolled.value.deviceId.trim().length > 0) {
+          yield* sessions.trackPenEnrollment({
+            hubSessionId: session.sessionId,
+            nodeId,
+            deviceId: enrolled.value.deviceId,
+            scopes: upstream.scopes,
+          });
+        }
+      }
+      const contentType = response.headers["content-type"] ?? "application/json";
+      const headers: Record<string, string> = {
+        "cache-control": "no-store",
+        ...proxiedDocumentPolicy(contentType),
+      };
+      return HttpServerResponse.text(response.text, {
+        status: response.status,
+        contentType,
+        headers,
       });
     });
   return yield* attempt(false);
@@ -433,7 +546,10 @@ const proxySocket = Effect.fn("HubProxyHttp.proxySocket")(function* (
     Scope.Scope
   > =>
     Effect.gen(function* () {
-      const upstream = yield* sessions.open(nodeId, scopes);
+      const fast = !retried
+        ? yield* sessions.peekForScopes(nodeId, scopes)
+        : Option.none<HubProxyUpstream>();
+      const upstream = Option.isSome(fast) ? fast.value : yield* sessions.open(nodeId, scopes);
       const opened = yield* Effect.result(openUpstreamSocket(upstream, search));
       if (opened._tag === "Success") return { upstream, socket: opened.success };
       yield* sessions.invalidate(nodeId, upstream.token, opened.failure.unauthorized);
@@ -559,12 +675,38 @@ const handler = Effect.gen(function* () {
       );
     return HttpServerResponse.jsonUnsafe(yield* encodeWebSocketTicket(ticket).pipe(Effect.orDie));
   }
+  if (path === PEN_ENROLL_PATH && request.method === "POST") {
+    if (session.principalKind !== "person") {
+      return HttpServerResponse.jsonUnsafe(
+        {
+          code: "forbidden",
+          message: "Only a person session can enroll a phone client through the hub.",
+        },
+        { status: 403, headers: { "cache-control": "no-store" } },
+      );
+    }
+    const limitedScopes = yield* sessions.limit(target.nodeId, scopes);
+    if (!limitedScopes.includes(AuthOrchestrationReadScope)) {
+      return yield* failEnvironmentScopeRequired(AuthOrchestrationReadScope);
+    }
+    return yield* proxyPenEnroll(request, session, target.nodeId, path, limitedScopes).pipe(
+      Effect.catchTags({ HubProxyError: (error) => Effect.succeed(errorResponse(error)) }),
+    );
+  }
   if (request.method !== "GET" && request.method !== "HEAD")
     return HttpServerResponse.text("Not Found", { status: 404 });
   if (!reads) return yield* failEnvironmentScopeRequired(AuthOrchestrationReadScope);
   if (path === "snapshot") {
     const cached = yield* sessions.snapshot(target.nodeId);
     if (Option.isNone(cached)) return HttpServerResponse.text("Not Found", { status: 404 });
+    if (cached.value.validJson === false)
+      return HttpServerResponse.text("Not Found", { status: 404 });
+    if (cached.value.validJson === true) {
+      return HttpServerResponse.text(
+        `{"nodeId":${encodeJsonString(target.nodeId)},"capturedAt":${encodeJsonString(cached.value.capturedAt)},"shell":${cached.value.body}}`,
+        { contentType: "application/json", headers: { "cache-control": "no-store" } },
+      );
+    }
     const shell = yield* decodeSnapshotShell(cached.value.body).pipe(Effect.option);
     if (Option.isNone(shell)) return HttpServerResponse.text("Not Found", { status: 404 });
     return HttpServerResponse.jsonUnsafe(

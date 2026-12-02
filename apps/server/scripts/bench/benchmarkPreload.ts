@@ -1,14 +1,29 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off -- private Node preload and native SQL-ring clock boundary.
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off globalTimers:off -- private Node preload and native SQL-ring clock boundary.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodePerfHooks from "node:perf_hooks";
-import { recentSlowSql } from "@goat/shared/nodeSqliteClient";
-import * as Effect from "effect/Effect";
 import { available, missing } from "./report.ts";
-import { seed } from "./serverSeed.ts";
 
+const histogram = NodePerfHooks.monitorEventLoopDelay({ resolution: 10 });
+histogram.enable();
+const intervalHistogram = NodePerfHooks.monitorEventLoopDelay({ resolution: 10 });
+intervalHistogram.enable();
+const loopSeconds: Array<{ atMs: number; maxMs: number }> = [];
+setInterval(() => {
+  loopSeconds.push({
+    atMs: NodePerfHooks.performance.now(),
+    maxMs: intervalHistogram.max / 1e6,
+  });
+  intervalHistogram.reset();
+}, 1000).unref();
 if (!process.send) throw new Error("Benchmark preload requires its parent's private IPC pipe");
 const initialization = await new Promise<unknown>((resolve) => process.once("message", resolve));
+const [{ recentSlowSql }, Effect, { seed }] = await Promise.all([
+  import("@goat/shared/nodeSqliteClient"),
+  import("effect/Effect"),
+  import("./serverSeed.ts"),
+]);
+
 if (
   typeof initialization !== "object" ||
   initialization === null ||
@@ -30,23 +45,23 @@ if (
   !("root" in manifest) ||
   manifest.root !== root ||
   !("synthetic" in manifest) ||
-  manifest.synthetic !== true ||
+  typeof manifest.synthetic !== "boolean" ||
   process.env.HOME !== NodePath.join(root, "home") ||
   process.env.GOAT_HOME !== NodePath.join(root, "goat")
 )
   throw new Error("Fixture identity mismatch");
 
-const seeded = await Effect.runPromise(
-  seed({
-    dbPath: NodePath.join(root, "goat/userdata/statev2.sqlite"),
-    workspace: NodePath.join(root, "workspace"),
-    threads: manifest.threads,
-  }),
-);
+const seeded = manifest.synthetic
+  ? await Effect.runPromise(
+      seed({
+        dbPath: NodePath.join(root, "goat/userdata/statev2.sqlite"),
+        workspace: NodePath.join(root, "workspace"),
+        threads: manifest.threads,
+      }),
+    )
+  : { source: "copied database" };
 process.send({ type: "seeded", seeded });
 // This measures the target isolate; an external load process cannot measure its loop directly.
-const histogram = NodePerfHooks.monitorEventLoopDelay({ resolution: 10 });
-histogram.enable();
 let beganAtMs = Date.now();
 process.on("message", (message: unknown) => {
   if (message === "begin") {
@@ -68,6 +83,7 @@ process.on("message", (message: unknown) => {
     process.send?.({
       type: "snapshot",
       loop,
+      loopSeconds,
       slowSql: available(recentSlowSql(Date.now()).filter((row) => row.completedAtMs >= beganAtMs)),
       rssBytes: process.memoryUsage().rss,
     });

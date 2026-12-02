@@ -59,3 +59,24 @@ export function threadSyncStatusLabel(
   if (presentation === "ready") return "Syncing messages…";
   return presentation === "loading" ? "Loading messages…" : null;
 }
+
+/**
+ * Surfaces loading immediately when no messages are on screen yet, while keeping
+ * delayed hysteresis for background catch-up on warm cached threads.
+ */
+export function resolveThreadSyncNotice(input: {
+  readonly status: EnvironmentThreadStatus;
+  readonly presentation: ThreadContentPresentation["kind"];
+  readonly retryLabel: string | null;
+  readonly delayedSyncLabel: string | null;
+}): string | null {
+  if (input.retryLabel !== null) return input.retryLabel;
+  if (input.presentation === "loading") return "Loading messages…";
+  if (
+    input.presentation === "ready" &&
+    (input.status === "empty" || input.status === "cached" || input.status === "synchronizing")
+  ) {
+    return input.delayedSyncLabel;
+  }
+  return null;
+}

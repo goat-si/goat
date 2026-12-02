@@ -10,6 +10,7 @@ import * as Queue from "effect/Queue";
 import * as Logger from "effect/Logger";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
+import { makeReaderAdmission } from "@goat/shared/readerAdmission";
 import { TestClock } from "effect/testing";
 import * as PullRequestSyncReactor from "./PullRequestSyncReactor.ts";
 import {
@@ -30,6 +31,40 @@ const stackLayer = (number: number) => ({
 });
 
 describe("PullRequestSyncReactor batching", () => {
+  it.effect("scheduled projection pages use background reader admission", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const gate = yield* makeReaderAdmission({
+          limit: 2,
+          backgroundLimit: 1,
+          timeout: null,
+          backgroundTimeout: null,
+          honorFailFast: false,
+          agingMs: 5000,
+        });
+        const lanes = yield* Ref.make<Array<string>>([]);
+        const fixture = yield* makeHarness({
+          snapshot: makeSnapshot(
+            Array.from({ length: 201 }, (_, i) =>
+              makeThread(`thread-${String(i).padStart(3, "0")}`, {
+                pullRequests: [makeLink(1, { state: "merged", mergedAt: NOW })],
+              }),
+            ),
+          ),
+          onProjectionRead: () =>
+            Effect.gen(function* () {
+              const token = yield* gate.acquire();
+              yield* Ref.update(lanes, (current) => [...current, token.lane]);
+              yield* gate.release(token);
+            }).pipe(Effect.orDie),
+        });
+        yield* Effect.gen(function* () {
+          yield* startAndSweep(fixture);
+          assert.deepEqual(yield* Ref.get(lanes), ["background", "background"]);
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+    ),
+  );
   it.effect("reads hosts that batch all at once and other hosts at the old sweep width", () =>
     Effect.scoped(
       Effect.gen(function* () {

@@ -204,6 +204,7 @@ import * as HubProxyNodes from "./hubProxy/HubProxyNodes.ts";
 import * as HubProxySessions from "./hubProxy/HubProxySessions.ts";
 import * as MaintenanceAudit from "./maintenance/MaintenanceAudit.ts";
 import * as EventLoopMonitor from "./observability/EventLoopMonitor.ts";
+import * as StartupTimingRecord from "./observability/StartupTimingRecord.ts";
 import * as HeapSnapshot from "./observability/HeapSnapshot.ts";
 import * as Observability from "./observability/Observability.ts";
 import * as CloudTaskSource from "./orchestration-v2/CloudTaskSourceService.ts";
@@ -283,11 +284,11 @@ const HTTP_ROUTER_CONFIG = {
 const HTTP_PREEMPTIVE_SHUTDOWN_GRACE_MS = 0;
 const layerResourceAttribution = ResourceAttribution.layer;
 const layerApplicationObservability = EventLoopMonitor.layer.pipe(
+  Layer.provideMerge(StartupTimingRecord.layer),
   Layer.provideMerge(Observability.layer),
   Layer.provideMerge(layerResourceAttribution),
 );
 const layerPtyAdapter = NodePtyAdapter.layer;
-
 export const layerServerSettings = ServerSettings.layer.pipe(
   Layer.provide(ServerSecretStore.layer),
   Layer.provide(ServerEnvironment.layerIdentity),
@@ -306,7 +307,6 @@ const layerResourceTelemetry = ResourceTelemetry.layer.pipe(
 const layerHostPowerMonitor = HostPowerMonitor.layer.pipe(
   Layer.provide(layerDesktopTelemetryReceiver),
 );
-
 // One self-healing instance for the fleet tools and the goal controller: one host monitor and one
 // move lock. It gets the power monitor background policy uses, so suspend and resume reach it.
 const layerFleetHealth = FleetHealth.layer.pipe(Layer.provide(layerHostPowerMonitor));
@@ -846,7 +846,7 @@ const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
       ),
     ),
   ),
-  Layer.provideMerge(layerWorkspace),
+  Layer.provideMerge(Layer.merge(layerWorkspace, RuntimeLayer.layerEventSink)),
   Layer.provideMerge(ProjectEnrichmentService.layer),
   Layer.provideMerge(Layer.mergeAll(NativeAppIconResolver.layer, layerProjectFaviconResolver)),
   Layer.provideMerge(Layer.mergeAll(layerRepositoryIdentityResolver, layerBrowserOriginGrants)),
@@ -907,7 +907,7 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.provide(VoiceRoutes.layer),
       Layer.provide(ServerHttp.layerServerEnvironmentHttpApi),
       Layer.provide(WebhookRoute.layer.pipe(Layer.provide(RelayDeliveryProof.layer))),
-      Layer.provide(AuthHttp.layerAuthenticatedAuth),
+      Layer.provide([AuthHttp.layerAuthenticatedAuth, ServerHttp.layerApiBodyLimit]),
     ),
     ServerHttp.layerRuntimeDrainRoute,
     RuntimeSessionRoute.layer,
@@ -1064,7 +1064,7 @@ const layerMakeServer = Layer.unwrap(
     const ownership = yield* ServerOwnership.acquireServerOwnership(config.serverRuntimeStatePath);
     const activation = yield* Deferred.make<void>();
     const awaitActivation = Deferred.await(activation);
-    const layerActivation = Layer.succeed(ServerActivation.ServerActivation, awaitActivation);
+    const layerActivation = yield* ServerActivation.makeServerActivationLayer(awaitActivation);
     // One hold for the whole server, read where automation starts; see AutomationHold.
     const layerAutomationHold = Layer.succeed(
       AutomationHold.AutomationHold,
@@ -1183,7 +1183,7 @@ const layerMakeServer = Layer.unwrap(
     );
 
     return layerServerApplication.pipe(
-      Layer.provide(VoiceRoutes.layerManagement),
+      Layer.provide([VoiceRoutes.layerManagement, PenServer.layerPhoneRuntime]),
       Layer.provide(CloudLink.layer.pipe(Layer.provideMerge(ConnectReachability.layer))),
       Layer.provideMerge(layerRuntimeServices),
       Layer.provideMerge(McpSessionRegistry.layer.pipe(Layer.provide(layerServerEnvironment))),

@@ -1,4 +1,4 @@
-import type { ModelSelection } from "@goat/contracts";
+import type { ModelSelection, ServerProviderModel } from "@goat/contracts";
 import type * as ProviderAdapter from "@goat/provider-core/server/ProviderAdapter";
 import type * as CodexSchema from "effect-codex-app-server/schema";
 
@@ -8,6 +8,7 @@ export interface CodexTurnStartInput {
   readonly codexInput: ReadonlyArray<CodexSchema.V2TurnStartParams__UserInput>;
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
   readonly modelSelection: ModelSelection;
+  readonly models?: ReadonlyArray<ServerProviderModel>;
   readonly hasGoatMcp?: boolean;
   readonly browserToolsAvailable?: boolean;
   readonly deviceToolsAvailable?: boolean;

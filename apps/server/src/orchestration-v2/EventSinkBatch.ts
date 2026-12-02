@@ -8,6 +8,7 @@ import type { EventSinkV2Error } from "./EventSink.ts";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 import * as ProviderCommitBatch from "./ProviderCommitBatch.ts";
+import { StreamingCheckpointRevision } from "./StreamingCheckpointCoordinator.ts";
 
 interface Publication {
   readonly publish: Array<Effect.Effect<void>>;
@@ -39,10 +40,11 @@ export interface Shape {
 }
 export const make = Effect.fn("EventSinkBatch.make")(function* (
   mapError: (cause: SqlError.SqlError) => EventSinkV2Error,
+  sharedPublicationLane?: Semaphore.Semaphore,
 ) {
   const sql = yield* SqlClient.SqlClient;
   // Serialize commit and publish; reordered publication makes clients drop earlier sequences.
-  const publishLane = yield* Semaphore.make(1);
+  const publishLane = sharedPublicationLane ?? (yield* Semaphore.make(1));
   const commitNow = <A, E, R>(
     transaction: Effect.Effect<A, E, R>,
     publish: (committed: A) => Effect.Effect<void>,
@@ -117,21 +119,25 @@ export const make = Effect.fn("EventSinkBatch.make")(function* (
     }),
   );
   const commitThenPublish: Commit = (transaction, publish) =>
-    Effect.flatMap(CurrentBatch, (batch) =>
-      batch === undefined
-        ? Effect.flatMap(Effect.serviceOption(sql.transactionService), (existing) =>
-            Option.isSome(existing)
-              ? commitNow(transaction, publish)
-              : coordinator.barrier(commitNow(transaction, publish)),
-          )
-        : transaction.pipe(
-            Effect.tap((committed) =>
-              Effect.sync(() => {
-                batch.publish.push(publish(committed));
-              }),
+    Effect.flatMap(StreamingCheckpointRevision, (revision) => {
+      const publishWithRevision = (committed: Parameters<typeof publish>[0]) =>
+        Effect.provideService(publish(committed), StreamingCheckpointRevision, revision);
+      return Effect.flatMap(CurrentBatch, (batch) =>
+        batch === undefined
+          ? Effect.flatMap(Effect.serviceOption(sql.transactionService), (existing) =>
+              Option.isSome(existing)
+                ? commitNow(transaction, publishWithRevision)
+                : coordinator.barrier(commitNow(transaction, publishWithRevision)),
+            )
+          : transaction.pipe(
+              Effect.tap((committed) =>
+                Effect.sync(() => {
+                  batch.publish.push(publishWithRevision(committed));
+                }),
+              ),
             ),
-          ),
-    );
+      );
+    });
   const service: Shape = {
     consumeProviderEvents: coordinator.consume,
     withProviderBatch: (effect) =>

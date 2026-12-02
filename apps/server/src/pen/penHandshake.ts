@@ -7,12 +7,13 @@ import {
   PEN_SERVICE_LINE3_CAP,
   parseServiceHello,
   serviceAnswer,
+  verifyServiceDeliveryIdentity,
   verifyServiceIdentity,
 } from "@goat/pen-protocol/service";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 
-import type { PenPeer } from "../auth/connectionContext.ts";
+import type { PenClientIdentity, PenPairingIdentity, PenPeer } from "../auth/connectionContext.ts";
 
 /** GOAT's service name on Pen (pen-protocol CONTRACT "Services"). */
 export const PEN_SERVICE_NAME = "goat";
@@ -106,4 +107,54 @@ export const proveDelivery = Effect.fn("PenHandshake.proveDelivery")(function* (
   );
   const peer: PenPeer = { meshId: identity.mesh, ...identity.caller };
   return { peer, rest: reader.release() };
+});
+
+export type PhoneDeliveryProof =
+  | { readonly kind: "client"; readonly client: PenClientIdentity; readonly rest: Buffer }
+  | { readonly kind: "pairing"; readonly pairing: PenPairingIdentity; readonly rest: Buffer };
+
+/**
+ * The program side of Pen v1.3 local delivery for phone clients and pairing handshakes.
+ * Accepts ONLY `client` and `pairing` identity forms; refuses `member` forms.
+ */
+export const provePhoneDelivery = Effect.fn("PenHandshake.provePhoneDelivery")(function* (
+  socket: NodeStream.Duplex,
+  pin: PenPin,
+  nonce: () => Uint8Array = () => NodeCrypto.randomBytes(32),
+): Effect.fn.Return<PhoneDeliveryProof, PenHandshakeFailed> {
+  const reader = lineReader(socket);
+  const line1 = yield* reader.read(PEN_SERVICE_LINE1_CAP);
+  const nd = yield* decode(() => parseServiceHello(line1));
+  const ng = nonce();
+  socket.write(serviceAnswer(pin.key, PEN_SERVICE_NAME, nd, ng));
+  const line3 = yield* reader.read(PEN_SERVICE_LINE3_CAP);
+  const identity = yield* decode(() =>
+    verifyServiceDeliveryIdentity(line3, {
+      key: pin.key,
+      name: PEN_SERVICE_NAME,
+      nd,
+      ng,
+      mesh: pin.meshId,
+      self: pin.nodeId,
+    }),
+  );
+  if (identity.kind === "member") return yield* new PenHandshakeFailed();
+  const rest = reader.release();
+  if (identity.kind === "client") {
+    const client: PenClientIdentity = {
+      meshId: identity.mesh,
+      self: identity.self,
+      clientId: identity.client.id,
+      noisePub: identity.client.noisePub,
+    };
+    return { kind: "client", client, rest };
+  }
+  const pairing: PenPairingIdentity = {
+    meshId: identity.mesh,
+    self: identity.self,
+    invite: identity.pairing.invite,
+    noisePub: identity.pairing.noisePub,
+    sas: identity.pairing.sas,
+  };
+  return { kind: "pairing", pairing, rest };
 });

@@ -26,7 +26,7 @@ export type WsRpcProtocolClient =
   RpcClientFactory extends Effect.Effect<infer Client, any, any> ? Client : never;
 
 export const PING_TIMEOUT = "15 seconds";
-const SOCKET_SILENCE_TIMEOUT = "300 seconds";
+export const SOCKET_SILENCE_TIMEOUT = "300 seconds";
 
 export const drainNodeIo = Effect.callback<void>((resume) => {
   const id = setImmediate(() => resume(Effect.void));

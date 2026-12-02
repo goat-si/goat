@@ -32,7 +32,6 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-import { HttpClient } from "effect/http";
 import * as AcpErrors from "effect-acp/errors";
 
 import * as ProviderHost from "@goat/provider-core/server/ProviderHost";
@@ -124,7 +123,6 @@ export type AntigravityDriverEnv =
   | Digest.Digest
   | SecureRandom.SecureRandom
   | FileSystem.FileSystem
-  | HttpClient.HttpClient
   | IdAllocator.IdAllocatorV2
   | McpProviderSessions.McpProviderSessions
   | ModelCatalog.ModelCatalog
@@ -152,7 +150,6 @@ export const AntigravityDriver: ProviderDriver<
     const digest = yield* Digest.Digest;
     const random = yield* SecureRandom.SecureRandom;
     const fileSystem = yield* FileSystem.FileSystem;
-    const httpClient = yield* HttpClient.HttpClient;
     const path = yield* Path.Path;
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const host = yield* ProviderHost.ProviderHost;
@@ -263,7 +260,9 @@ export const AntigravityDriver: ProviderDriver<
       );
     });
     const prepareSpawn = Effect.fn("AntigravityDriver.prepareSpawn")(function* (
-      input: Omit<AntigravityAcpRuntimeInput, "spawn" | "childProcessSpawner">,
+      input: Omit<AntigravityAcpRuntimeInput, "spawn" | "childProcessSpawner"> & {
+        readonly skipUserMcpConfig?: boolean;
+      },
     ): Effect.fn.Return<
       {
         executable: AntigravityInstallation.AntigravityExecutable;
@@ -322,6 +321,9 @@ export const AntigravityDriver: ProviderDriver<
         directory: runtimeTempDirectory,
         profile,
         userHome,
+        ...(input.skipUserMcpConfig === undefined
+          ? {}
+          : { skipUserMcpConfig: input.skipUserMcpConfig }),
       }).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),
@@ -395,11 +397,18 @@ export const AntigravityDriver: ProviderDriver<
       | undefined;
 
     const makeRuntime = Effect.fn("AntigravityDriver.makeRuntime")(function* (
-      input: Omit<AntigravityAcpRuntimeInput, "spawn" | "childProcessSpawner">,
+      input: Omit<AntigravityAcpRuntimeInput, "spawn" | "childProcessSpawner"> & {
+        readonly skipUserMcpConfig?: boolean;
+      },
     ) {
       const { executable, spawn, userHome } = yield* prepareSpawn(input);
+      const { skipUserMcpConfig: _skipUserMcpConfig, ...runtimeInput } = input;
       const runtime = yield* makeAntigravityAcpRuntime({
-        ...input,
+        ...runtimeInput,
+        ownDetachedProcessGroup: runtimeInput.ownDetachedProcessGroup ?? true,
+        ownDescendantProcessGroups: runtimeInput.ownDescendantProcessGroups ?? platform === "linux",
+        processGroupPlatform: runtimeInput.processGroupPlatform ?? platform,
+        processGroupTerminationGrace: runtimeInput.processGroupTerminationGrace ?? "500 millis",
         runtimeVersion: executable.version,
         authMethod: auth.authMethod,
         childProcessSpawner: spawner,
@@ -491,6 +500,7 @@ export const AntigravityDriver: ProviderDriver<
         cwd,
         mcpServers: [],
         sessionEnvironment,
+        skipUserMcpConfig: true,
         ...(input.onAuthorizationUrl ? { onAuthorizationUrl: input.onAuthorizationUrl } : {}),
       });
       return {
@@ -533,6 +543,7 @@ export const AntigravityDriver: ProviderDriver<
         cwd,
         mcpServers: [],
         sessionEnvironment: environment,
+        skipUserMcpConfig: true,
       });
       if (executable.harnessPath !== null) return undefined;
       const failed = (detail: string, cause?: unknown) =>
@@ -727,12 +738,17 @@ export const AntigravityDriver: ProviderDriver<
 
     const usage = yield* makeAntigravityUsageProbe({
       profileDirectory,
-      authMethod: auth.authMethod,
+      auth,
+      tempDirectory: directories.runtimeTemp,
+      environment: currentEnvironment,
+      resolveExecutable: (processEnvironment) =>
+        installation
+          .resolve(settings.binaryPath, processEnvironment)
+          .pipe(Effect.orElseSucceed(() => undefined)),
     }).pipe(
-      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
       Effect.provideService(Path.Path, path),
-      Effect.provideService(Digest.Digest, digest),
-      Effect.provideService(HttpClient.HttpClient, httpClient),
+      Effect.provideService(HostProcess.Platform, platform),
     );
     const provider = yield* makeAntigravityProvider(settings, {
       environment: currentEnvironment,
@@ -821,6 +837,7 @@ export const AntigravityDriver: ProviderDriver<
         makeRuntime({
           cwd,
           mcpServers: [],
+          skipUserMcpConfig: true,
         }),
     });
 

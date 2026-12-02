@@ -15,6 +15,7 @@ import * as Runtime from "../lib/runtime";
 import { appAtomRegistry } from "../state/atom-registry";
 import * as BackgroundActivity from "./background-activity";
 import * as ConnectionPlatform from "./platform";
+export { getMobilePenTransport } from "./pen-transport";
 
 declare const module: { readonly hot?: FoundationHotModule } | undefined;
 
@@ -22,7 +23,7 @@ const layerProvidedConnectionPlatform = ConnectionPlatform.layer.pipe(Layer.prov
 
 const layerSnapshotLoader = Layer.mergeAll(
   PullRequestDiffLoader.layer,
-  BoundedThreadSnapshotLoader.layer,
+  BoundedThreadSnapshotLoader.layerWithOptions({ compactWindow: true }),
   ShellSnapshotLoader.layer,
   ThreadHistoryController.layer,
 );

@@ -3,6 +3,14 @@
 
 type DesktopBuildArch = "arm64" | "x64" | "universal";
 
+const SHARED_NATIVE_UNPACK =
+  "**/node_modules/{@ubjs/node-*/**/*.node,@transcribe-cpp/**/*.{dylib,so,so.*}}";
+export const UNIX_ASAR_UNPACK = {
+  // Each passive asset gets a ZIP entry whose compressed blocks can survive unrelated ASAR edits.
+  mac: ["apps/server/dist/client/assets/*.{otf,ttf,woff,woff2,glb}", SHARED_NATIVE_UNPACK],
+  linux: ["**/node_modules/@trycua/cua-driver-*/**/*.{node,so,dylib,dll}", SHARED_NATIVE_UNPACK],
+};
+
 export const DESKTOP_FILE_EXCLUSIONS = [
   // pnpm has already applied the staged patches to production dependencies before packaging.
   "!patches",

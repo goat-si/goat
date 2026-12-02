@@ -115,6 +115,15 @@ export function useRemoteConnectionStatus() {
   };
 }
 
+/** Non-subscribing reconnect action so thread routes do not subscribe to all environments. */
+export function useReconnectEnvironment() {
+  const controller = useConnectionController();
+  return useCallback(
+    (environmentId: EnvironmentId) => controller.retryEnvironment(environmentId),
+    [controller],
+  );
+}
+
 export function useRemoteConnections() {
   const controller = useConnectionController();
   const navigation = useNavigation();

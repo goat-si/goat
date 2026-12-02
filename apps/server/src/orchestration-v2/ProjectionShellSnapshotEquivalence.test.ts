@@ -16,10 +16,16 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
-import { buildActiveShellSnapshot, shellSnapshotForSubscriber } from "./ShellStream.ts";
+import {
+  buildActiveShellSnapshot,
+  loadSubscriberShellSnapshot,
+  shellSnapshotForSubscriber,
+} from "./ShellStream.ts";
 
 const layerTest = ProjectionStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory));
 const now = DateTime.makeUnsafe("2026-11-03T12:00:00.000Z");
@@ -32,12 +38,16 @@ const runId = (name: string) => RunId.make(`run:shell-equivalence:${name}`);
 
 const createThread = Effect.fn("shellEquivalence.createThread")(function* (input: {
   readonly name: string;
+  readonly project?: ProjectId;
   readonly parent?: string;
   readonly root?: string;
   readonly fork?: string;
   readonly launcher?: string;
+  readonly sideChatOf?: string;
   readonly archived?: boolean;
   readonly settledAt?: DateTime.Utc;
+  readonly pinnedAt?: DateTime.Utc;
+  readonly snoozedUntil?: DateTime.Utc;
   readonly watch?: boolean;
   readonly unwatchedPr?: boolean;
 }) {
@@ -52,7 +62,7 @@ const createThread = Effect.fn("shellEquivalence.createThread")(function* (input
       createdBy: "user",
       creationSource: input.parent === undefined ? "web" : "mcp",
       id: threadId,
-      projectId,
+      projectId: input.project ?? projectId,
       title: input.name,
       providerInstanceId,
       modelSelection,
@@ -61,6 +71,7 @@ const createThread = Effect.fn("shellEquivalence.createThread")(function* (input
       branch: null,
       worktreePath: null,
       activeProviderThreadId: null,
+      ...(input.sideChatOf === undefined ? {} : { sideChatOf: id(input.sideChatOf) }),
       lineage: {
         parentThreadId: input.parent === undefined ? null : id(input.parent),
         relationshipToParent: input.parent === undefined ? null : "subagent",
@@ -118,6 +129,8 @@ const createThread = Effect.fn("shellEquivalence.createThread")(function* (input
       archivedAt: input.archived === true ? now : null,
       settledOverride: input.settledAt === undefined ? null : "settled",
       settledAt: input.settledAt ?? null,
+      ...(input.pinnedAt === undefined ? {} : { pinnedAt: input.pinnedAt }),
+      ...(input.snoozedUntil === undefined ? {} : { snoozedUntil: input.snoozedUntil }),
       lastVisitedAt: null,
       deletedAt: null,
     },
@@ -397,6 +410,290 @@ it.effect.each(cases)(
         assert.isTrue(expected.subagentThreadIds.has(id("unwatched")));
       } else {
         assert.isTrue(visible.has(id("background")));
+      }
+    }).pipe(Effect.provide(layerTest)),
+);
+
+const addWaitingHandoff = Effect.fn("shellEquivalence.addWaitingHandoff")(function* (name: string) {
+  const store = yield* ProjectionStore.ProjectionStoreV2;
+  const threadId = id(name);
+  const handoffId = TurnItemId.make(`item:shell-equivalence:handoff:${name}`);
+  const nodeId = NodeId.make(`node:shell-equivalence:handoff:${name}`);
+  yield* store.apply({
+    id: EventId.make(`event:shell-equivalence:handoff:${name}`),
+    type: "turn-item.updated",
+    threadId,
+    runId: null,
+    nodeId,
+    driver,
+    occurredAt: now,
+    payload: {
+      id: handoffId,
+      threadId,
+      runId: null,
+      nodeId,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      status: "waiting",
+      title: "Needs approval",
+      startedAt: now,
+      completedAt: null,
+      updatedAt: now,
+      type: "human_handoff",
+      handoff: {
+        handoffId,
+        kind: "approval",
+        title: "Approve deploy",
+        reason: "Confirm production rollout",
+        requestedBy: { threadId, providerInstanceId, path: "handoff.create" },
+        target: { environmentId: "test", path: "example.approve" },
+        dedupeKey: name,
+        state: "pending",
+        expiresAt: null,
+        createdAt: now,
+        actor: { type: "agent", threadId },
+      },
+    } as never,
+  } as never);
+});
+
+it.effect(
+  "loadSubscriberShellSnapshot pre-filters via listActiveShellIndex and matches full-read + shellSnapshotForSubscriber",
+  () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(DateTime.toEpochMillis(now));
+      const sql = yield* SqlClient.SqlClient;
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const projectB = ProjectId.make("project:shell-equivalence-b");
+
+      // Active root + recent settled threads (25 newest settled).
+      yield* createThread({ name: "root" });
+      for (let n = 0; n < 25; n++) {
+        yield* createThread({
+          name: `recent-${n}`,
+          project: n % 2 === 0 ? projectId : projectB,
+          settledAt: DateTime.makeUnsafe(Date.UTC(2026, 9, n + 1)),
+        });
+      }
+
+      // Older settled threads across two projects, including side chats, pinned, snoozed, live, and plain.
+      yield* createThread({
+        name: "old-plain-a",
+        project: projectId,
+        settledAt: DateTime.makeUnsafe("2026-01-01T00:00:00.000Z"),
+      });
+      yield* createThread({
+        name: "old-plain-b",
+        project: projectB,
+        settledAt: DateTime.makeUnsafe("2026-01-02T00:00:00.000Z"),
+      });
+      yield* createThread({
+        name: "old-sidechat-a",
+        project: projectId,
+        sideChatOf: "root",
+        settledAt: DateTime.makeUnsafe("2026-01-03T00:00:00.000Z"),
+      });
+      yield* createThread({
+        name: "old-sidechat-b",
+        project: projectB,
+        sideChatOf: "root",
+        settledAt: DateTime.makeUnsafe("2026-01-04T00:00:00.000Z"),
+      });
+      yield* createThread({
+        name: "old-pinned",
+        project: projectId,
+        settledAt: DateTime.makeUnsafe("2026-01-05T00:00:00.000Z"),
+        pinnedAt: now,
+      });
+      yield* createThread({
+        name: "old-snoozed-active",
+        project: projectId,
+        settledAt: DateTime.makeUnsafe("2026-01-06T00:00:00.000Z"),
+        snoozedUntil: DateTime.makeUnsafe("2026-12-01T00:00:00.000Z"),
+      });
+      yield* createThread({
+        name: "old-snoozed-expired",
+        project: projectId,
+        settledAt: DateTime.makeUnsafe("2026-01-07T00:00:00.000Z"),
+        snoozedUntil: DateTime.makeUnsafe("2026-02-01T00:00:00.000Z"),
+      });
+      yield* createThread({
+        name: "old-live",
+        project: projectB,
+        settledAt: DateTime.makeUnsafe("2026-01-08T00:00:00.000Z"),
+      });
+      yield* createRun("old-live", "running");
+
+      // Older settled parent of a live subagent.
+      yield* createThread({
+        name: "old-subagent-ancestor",
+        project: projectId,
+        settledAt: DateTime.makeUnsafe("2026-01-09T00:00:00.000Z"),
+      });
+      yield* createThread({
+        name: "live-subagent-run",
+        parent: "old-subagent-ancestor",
+        root: "old-subagent-ancestor",
+      });
+      yield* createRun("live-subagent-run", "running");
+
+      // Live subagents across every live signal (request, waiting handoff, background work, provider task, PR watch).
+      yield* createThread({ name: "live-subagent-request", parent: "root", root: "root" });
+      yield* addRequest("live-subagent-request");
+      yield* createThread({ name: "live-subagent-handoff", parent: "root", root: "root" });
+      yield* addWaitingHandoff("live-subagent-handoff");
+      yield* createThread({ name: "live-subagent-cmd", parent: "root", root: "root" });
+      yield* createRun("live-subagent-cmd");
+      yield* addRunItem("live-subagent-cmd", "running");
+      yield* createThread({ name: "live-subagent-provider", parent: "root", root: "root" });
+      yield* createRun("live-subagent-provider");
+      yield* addProviderThread("live-subagent-provider", true);
+      yield* createThread({
+        name: "live-subagent-watch",
+        parent: "root",
+        root: "root",
+        watch: true,
+      });
+
+      // Idle subagents (plain, nested parent, and transitive local launcher chain).
+      yield* createThread({ name: "idle-subagent-drop", parent: "root", root: "root" });
+      yield* createThread({ name: "nested-idle-parent", parent: "root", root: "root" });
+      yield* createThread({
+        name: "nested-idle-child",
+        parent: "nested-idle-parent",
+        root: "root",
+      });
+      yield* createThread({
+        name: "old-launcher-root",
+        project: projectId,
+        settledAt: DateTime.makeUnsafe("2026-01-10T00:00:00.000Z"),
+      });
+      yield* createThread({
+        name: "idle-launcher-subagent",
+        parent: "old-launcher-root",
+        root: "old-launcher-root",
+      });
+      yield* createThread({
+        name: "old-launcher-mid",
+        project: projectId,
+        launcher: "idle-launcher-subagent",
+        settledAt: DateTime.makeUnsafe("2026-01-11T00:00:00.000Z"),
+      });
+      yield* createThread({ name: "active-launched", launcher: "old-launcher-mid" });
+
+      // Fork whose source is an omitted idle subagent verifies visibleItemCount preservation.
+      yield* createThread({ name: "idle-fork-source", parent: "root", root: "root" });
+      yield* createRun("idle-fork-source");
+      yield* addRunItem("idle-fork-source");
+      yield* createThread({ name: "forked-target", fork: "idle-fork-source" });
+
+      const full = yield* store.getShellSnapshot({ location: "active" });
+      const fullBase = buildActiveShellSnapshot({
+        projects: [],
+        threads: full,
+        snapshotSequence: full.snapshotSequence,
+      });
+
+      const fullIndex = yield* store.listActiveShellIndex();
+      const fullSubagentParentIds = new Set(
+        fullIndex.flatMap((entry) =>
+          entry.lineage.relationshipToParent === "subagent" && entry.lineage.parentThreadId !== null
+            ? [entry.lineage.parentThreadId]
+            : [],
+        ),
+      );
+
+      for (const omitIdleSubagents of [false, true]) {
+        for (const omitOlderSettled of [false, true]) {
+          let hydratedIds: ReadonlyArray<ThreadId> | undefined;
+          const actual = yield* loadSubscriberShellSnapshot({
+            sql,
+            listShellIndex: store.listActiveShellIndex(),
+            readThreads: (threadIds) => {
+              hydratedIds = threadIds;
+              return store.readShellSnapshot({
+                location: "active",
+                ...(threadIds === undefined ? {} : { threadIds }),
+              });
+            },
+            listProjects: Effect.succeed([]),
+            latestSequence: Effect.succeed(full.snapshotSequence),
+            options: { omitIdleSubagents, omitOlderSettled },
+          });
+          const expected = shellSnapshotForSubscriber(fullBase, {
+            omitIdleSubagents,
+            omitOlderSettled,
+            now,
+          });
+          assert.deepEqual(actual.snapshot, expected.snapshot);
+          assert.deepEqual(actual.subagentThreadIds, expected.subagentThreadIds);
+
+          // shellSnapshotForSubscriber stays idempotent on an already-trimmed snapshot.
+          const reapplied = shellSnapshotForSubscriber(
+            actual.snapshot,
+            { omitIdleSubagents, omitOlderSettled, now },
+            omitIdleSubagents
+              ? {
+                  subagentThreadIds: [...actual.subagentThreadIds].map((tid) => ThreadId.make(tid)),
+                  subagentParentIds: fullSubagentParentIds,
+                }
+              : undefined,
+          );
+          assert.deepEqual(reapplied.snapshot, expected.snapshot);
+          assert.deepEqual(reapplied.subagentThreadIds, expected.subagentThreadIds);
+
+          if (!omitIdleSubagents && !omitOlderSettled) {
+            assert.isUndefined(hydratedIds);
+          } else {
+            assert.isDefined(hydratedIds);
+            assert.isBelow(hydratedIds!.length, full.threads.length);
+            if (omitIdleSubagents) {
+              assert.notInclude(hydratedIds!, id("idle-subagent-drop"));
+              assert.notInclude(hydratedIds!, id("nested-idle-child"));
+              assert.notInclude(hydratedIds!, id("idle-fork-source"));
+            }
+            if (omitOlderSettled) {
+              assert.notInclude(hydratedIds!, id("old-plain-a"));
+              assert.notInclude(hydratedIds!, id("old-plain-b"));
+              assert.notInclude(hydratedIds!, id("old-sidechat-a"));
+              assert.notInclude(hydratedIds!, id("old-sidechat-b"));
+              assert.deepEqual(actual.snapshot.olderSettled?.counts, [
+                { projectId, count: 8 },
+                { projectId: projectB, count: 3 },
+              ]);
+              assert.deepEqual(actual.snapshot.olderSettled?.sideChatCounts, [
+                { projectId, count: 1 },
+                { projectId: projectB, count: 1 },
+              ]);
+            }
+          }
+          if (omitIdleSubagents && omitOlderSettled) {
+            const visible = new Set(actual.snapshot.threads.map((thread) => thread.id));
+            assert.isTrue(visible.has(id("old-pinned")));
+            assert.isTrue(visible.has(id("old-snoozed-active")));
+            assert.isFalse(visible.has(id("old-snoozed-expired")));
+            assert.isTrue(visible.has(id("old-live")));
+            assert.isTrue(visible.has(id("old-subagent-ancestor")));
+            assert.isTrue(visible.has(id("live-subagent-run")));
+            assert.isTrue(visible.has(id("live-subagent-request")));
+            assert.isTrue(visible.has(id("live-subagent-handoff")));
+            assert.isTrue(visible.has(id("live-subagent-cmd")));
+            assert.isTrue(visible.has(id("live-subagent-provider")));
+            assert.isTrue(visible.has(id("live-subagent-watch")));
+            assert.isTrue(visible.has(id("nested-idle-parent")));
+            assert.isTrue(visible.has(id("active-launched")));
+            assert.isTrue(visible.has(id("old-launcher-mid")));
+            assert.isTrue(visible.has(id("idle-launcher-subagent")));
+            assert.isTrue(visible.has(id("old-launcher-root")));
+            assert.equal(
+              actual.snapshot.threads.find((t) => t.id === id("forked-target"))?.visibleItemCount,
+              2,
+            );
+          }
+        }
       }
     }).pipe(Effect.provide(layerTest)),
 );

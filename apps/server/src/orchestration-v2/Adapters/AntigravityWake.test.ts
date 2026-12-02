@@ -309,9 +309,9 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
     }).pipe(Effect.provide(layerSession)),
   );
 
-  it.effect("keeps a silent scheduled wake in its run past the command hold bound", () =>
+  it.effect("completes a turn with a native schedule and continues when the wake fires", () =>
     Effect.gen(function* () {
-      const { usage, offers, send, startTurn, until, throughPromptSettled } =
+      const { usage, offers, send, startTurn, until, throughTerminal } =
         yield* openSessionWithRunningCommand({}, undefined, {
           initialToolCalls: [
             {
@@ -325,13 +325,21 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
           ],
         });
       yield* startTurn(1, false);
-      yield* throughPromptSettled;
+      const firstTerminal = (yield* throughTerminal).at(-1);
+      assert.equal(
+        firstTerminal?.type === "turn.terminal" && firstTerminal.status,
+        "completed",
+        "native schedule must not block queued async turns",
+      );
       yield* TestClock.adjust("61 minutes");
       yield* send({
         sessionUpdate: "tool_call_update",
         toolCallId: "call_schedule",
         status: "completed",
       });
+      assert.lengthOf(offers, 1, "the firing schedule must wake the thread");
+      yield* offers[0]!.dispatchIfCurrent!(Effect.void);
+      yield* startTurn(2, true);
       yield* send({
         sessionUpdate: "agent_message_chunk",
         content: { type: "text", text: "Picked the task back up." },
@@ -342,9 +350,13 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
       assert.include(
         JSON.stringify(run),
         "Picked the task back up.",
-        "the wake reply stays in the run",
+        "the wake reply arrives in the continuation run",
       );
-      assert.lengthOf(offers, 0);
+      const continuationTerminal = run.at(-1);
+      assert.equal(
+        continuationTerminal?.type === "turn.terminal" && continuationTerminal.status,
+        "completed",
+      );
     }).pipe(Effect.provide(layerSession)),
   );
 

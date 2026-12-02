@@ -223,6 +223,7 @@ it.effect(
       const layerProjection = Layer.succeed(
         ProjectionStore.ProjectionStoreV2,
         ProjectionStore.ProjectionStoreV2.of({
+          listMcpThreadPage: () => Effect.die("unused listMcpThreadPage"),
           apply: () => Effect.void,
           setCompletionNotification: () => Effect.die("unused notification setter"),
           recordNotificationCompletions: () => Effect.die("unused notification cursor"),
@@ -238,6 +239,7 @@ it.effect(
           listActiveSubagentThreadIds: () => Effect.die("unused listActiveSubagentThreadIds"),
           countThreads: () => Effect.die("unused countThreads"),
           listLaunchEdges: () => Effect.die("unused listLaunchEdges"),
+          listActiveShellIndex: () => Effect.die("unused listActiveShellIndex"),
           listOlderSettledThreads: () => Effect.die("unused listOlderSettledThreads"),
           readShellSnapshot: () => Effect.die("unused readShellSnapshot"),
           getThreadShell: () => Effect.die("unused getThreadShell"),
@@ -248,6 +250,7 @@ it.effect(
           getSettlementCandidates: () => Effect.die("unused getSettlementCandidates"),
           getThreadsWithPullRequests: () => Effect.die("unused getThreadsWithPullRequests"),
           getThreadWorktreePaths: () => Effect.die("unused getThreadWorktreePaths"),
+          getThreadIdsSharingWorktree: () => Effect.die("unused getThreadIdsSharingWorktree"),
           getThreadProjection: () => Effect.die("control effects must not load transcript"),
           getTurnStartContext: () => Effect.die("unused"),
           getTurnStartHistory: () => Effect.die("unused"),
@@ -579,6 +582,9 @@ const restartWaitFixture = Effect.fn("test.restartWaitFixture")(function* (
   const readEntered = yield* Deferred.make<void>();
   const subscribed = yield* Deferred.make<void>();
   const events = yield* Queue.unbounded<OrchestrationV2StoredEvent>();
+  const interruptInputs: Array<
+    Parameters<ProviderAdapter.ProviderAdapterV2SessionRuntime["interruptTurn"]>[0]
+  > = [];
   let reads = 0;
   const runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime = {
     instanceId: providerInstanceId,
@@ -601,8 +607,11 @@ const restartWaitFixture = Effect.fn("test.restartWaitFixture")(function* (
     resumeThread: () => Effect.die("unused"),
     startTurn: () => Effect.die("unused"),
     steerTurn: () => Effect.die("unused"),
-    interruptTurn: () =>
-      Deferred.succeed(interrupted, undefined).pipe(
+    interruptTurn: (turnInput) =>
+      Effect.sync(() => {
+        interruptInputs.push(turnInput);
+      }).pipe(
+        Effect.andThen(Deferred.succeed(interrupted, undefined)),
         Effect.andThen(options.interrupt ?? Effect.void),
       ),
     respondToRuntimeRequest: () => Effect.die("unused"),
@@ -675,6 +684,7 @@ const restartWaitFixture = Effect.fn("test.restartWaitFixture")(function* (
     events,
     now,
     reads: () => reads,
+    interruptInputs,
     input: {
       threadId,
       providerSessionId: oldSessionId,
@@ -899,4 +909,21 @@ it.effect("restart cannot start replacement work for a survivor with no session"
       assert.equal(error.operation, "restart");
     }).pipe(Effect.provide(f.layer));
   }),
+);
+
+it.effect("interruptAndAwaitTerminal forwards requestRuntimeRestart to session.interruptTurn", () =>
+  Effect.gen(function* () {
+    const f = yield* restartWaitFixture(false);
+    yield* Effect.gen(function* () {
+      const control = yield* ProviderTurnControlService.ProviderTurnControlServiceV2;
+      const fiber = yield* control
+        .interruptAndAwaitTerminal({ ...f.input, requestRuntimeRestart: true })
+        .pipe(Effect.forkScoped);
+      yield* Deferred.await(f.interrupted);
+      yield* f.complete;
+      yield* Fiber.join(fiber);
+    }).pipe(Effect.provide(f.layer));
+    assert.equal(f.interruptInputs.length, 1);
+    assert.equal(f.interruptInputs[0]?.requestRuntimeRestart, true);
+  }).pipe(Effect.scoped),
 );

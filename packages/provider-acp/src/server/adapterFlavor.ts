@@ -122,6 +122,13 @@ export interface AcpResumablePromptFailure {
   readonly resumeWith: string;
 }
 
+export type AcpPromptOutcomeCheck = (
+  result: EffectAcpSchema.PromptResponse,
+  options?: { readonly retired?: boolean; readonly idleReply?: boolean },
+) => Effect.Effect<
+  OrchestrationV2ProviderFailure | AcpResumablePromptFailure | "completed" | undefined
+>;
+
 export interface AcpAdapterV2Flavor {
   readonly preferHttpMcp?: boolean;
   readonly buildPrompt?: (input: {
@@ -135,9 +142,10 @@ export interface AcpAdapterV2Flavor {
   }) => Effect.Effect<ReadonlyArray<EffectAcpSchema.ContentBlock>, EffectAcpErrors.AcpError>;
   readonly promptFailure?: (cause: unknown) => OrchestrationV2ProviderFailure;
   /**
-   * Runs before `session/prompt`. The returned check sees a prompt the agent ended
-   * without an error or cancel, and reports a failure its stop reason hid. A reported
-   * failure restarts the runtime before the next turn, unless it names a prompt to resume with.
+   * Runs before `session/prompt`; the check reports a failure hidden by a clean stop or a
+   * retired (silent) prompt, or `completed` if the agent had finished. A failure restarts the
+   * runtime; a `broken` thread starts a fresh session. A prompt-steer passes its turn's first
+   * check as `turnStart`, so evidence from earlier in the turn still counts.
    */
   readonly watchPromptOutcome?: (
     sessionId: string,
@@ -146,14 +154,8 @@ export interface AcpAdapterV2Flavor {
       readonly runtimeEnvironment: NodeJS.ProcessEnv | undefined;
       readonly sessionLaunch: unknown;
     },
-  ) => Effect.Effect<
-    (
-      result: EffectAcpSchema.PromptResponse,
-      options?: { readonly retired?: boolean },
-    ) => Effect.Effect<
-      OrchestrationV2ProviderFailure | AcpResumablePromptFailure | "completed" | undefined
-    >
-  >;
+    turnStart?: AcpPromptOutcomeCheck,
+  ) => Effect.Effect<AcpPromptOutcomeCheck>;
   readonly requiresSignIn?: (cause: unknown) => boolean;
   /** The flavor's runtime refuses a version the policy rates broken when it starts. */
   readonly checksVersionAtHandshake?: boolean;
@@ -345,6 +347,8 @@ export interface AcpAdapterV2Flavor {
     readonly appendOutput: string;
   }>;
   readonly isPersistentBackgroundTool?: (toolCall: AcpToolCallState) => boolean;
+  /** Detached async tools (daemons, native timers) that must not pause inactivity or block idle settlement. */
+  readonly isDetachedBackgroundTool?: (toolCall: AcpToolCallState) => boolean;
   readonly toolOutlivesPrompt?: (toolCall: AcpToolCallState) => boolean;
   readonly postSettleCommandHold?: {
     readonly timeout: Duration.Input;
@@ -355,6 +359,12 @@ export interface AcpAdapterV2Flavor {
   ) => boolean;
   readonly deferFinalizeForBackgroundWork?: AcpNegotiatedFlag;
   readonly replyEndsWithUsageUpdate?: boolean;
+  /**
+   * When `replyEndsWithUsageUpdate` is true and the agent keeps `session/prompt` open after
+   * finishing a reply, allow the adapter to release `foregroundIdle` and finalize after a quiet
+   * debounce once `watchPromptOutcome(..., { idleReply: true })` proves a terminal reply.
+   */
+  readonly settleHeldPromptOnIdleReply?: AcpNegotiatedFlag;
   readonly hasPendingReply?: (sessionId: string) => Effect.Effect<boolean>;
   /** The model the agent ran the session's latest reply on, when ACP does not report it. */
   readonly executedModel?: (sessionId: string) => Effect.Effect<string | undefined>;
@@ -362,6 +372,12 @@ export interface AcpAdapterV2Flavor {
   readonly assertComplete?: Effect.Effect<void, EffectAcpErrors.AcpError>;
   /** Interrupt the local prompt fiber before `session/cancel` (Grok wedged prompts). */
   readonly interruptPromptOnCancel?: boolean;
+  /**
+   * On restart-requesting Stops (`requestRuntimeRestart: true`), try graceful `session/cancel`
+   * first; if cancel fails, times out, or the turn does not finalize within a short settle grace,
+   * deterministically finalize `"interrupted"`, tear down the wedged runtime, and mark restart.
+   */
+  readonly escalateUnresponsiveStop?: boolean;
   /**
    * The agent's PromptResponse.usage counters read per-turn. The ACP spec
    * leaves usage semantics open, so this stays unset until proven live.

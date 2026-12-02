@@ -1,8 +1,10 @@
+import * as StartupTimingRecord from "./observability/StartupTimingRecord.ts";
 import { AwaitStatusFetch } from "./vcs/awaitStatusFetch.ts";
 import { DesktopTelemetryReceiver } from "./resourceTelemetry/DesktopTelemetryReceiver.ts";
 import { timedShutdownPhase } from "@goat/shared/timedShutdownPhase";
 import {
   CommandId,
+  DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL,
   DEFAULT_MODEL,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   DEFAULT_SERVER_SETTINGS,
@@ -21,6 +23,7 @@ import * as Console from "effect/Console";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -31,6 +34,7 @@ import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 
+import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as ServerConfig from "./config.ts";
 import * as DesktopStopIntentReader from "./desktopStopIntent.ts";
 import * as PersistenceRecoveryOwner from "./persistence/PersistenceRecoveryOwner.ts";
@@ -54,17 +58,18 @@ import * as ThreadLaunch from "./orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "./project/ProjectService.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
+import { VcsAutomaticFetchInterval } from "./vcs/vcsBackgroundPolicy.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as AgentAwarenessRelay from "./relay/AgentAwarenessRelay.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as ServerSettings from "./serverSettings.ts";
-import { forkParked, forkParkedFiber } from "./serverActivation.ts";
+import { forkParked, withoutParentSpan, SignalServerCommandReady } from "./serverActivation.ts";
 import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
 import { getServerOwners } from "./telemetry/Identify.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as AutomationHold from "./automationHold.ts";
-import { formatHeadlessServeOutput, issueHeadlessServeAccessInfo } from "./startupAccess.ts";
+import { headlessServeOutput } from "./startupAccess.ts";
 
 export class ServerRuntimeStartupError extends Schema.TaggedError<ServerRuntimeStartupError>()(
   "ServerRuntimeStartupError",
@@ -315,32 +320,20 @@ export const autoPullProjects = Effect.fn("autoPullProjects")(function* (
     (cwd) =>
       Effect.gen(function* () {
         // Startup checks once, so it waits for the fetch rather than reading the old references.
-        const status = yield* git
-          .statusDetails(cwd)
+        // The remote status is cheap; the working-tree scan runs only for a checkout that is behind.
+        const remote = yield* git
+          .statusDetailsRemote(cwd, { includeAheadOfDefault: false })
           .pipe(Effect.provideService(AwaitStatusFetch, true));
-        if (
-          !status.isRepo ||
-          !status.isDefaultBranch ||
-          !status.hasUpstream ||
-          status.hasWorkingTreeChanges ||
-          status.aheadCount > 0
-        ) {
-          yield* Effect.logDebug("Skipped automatic project pull", {
-            cwd,
-            reason: !status.isRepo
-              ? "not-a-repository"
-              : !status.isDefaultBranch
-                ? "not-on-default-branch"
-                : !status.hasUpstream
-                  ? "no-upstream"
-                  : status.hasWorkingTreeChanges
-                    ? "working-tree-changes"
-                    : "local-commits",
-          });
-          return;
-        }
+        const skip = (reason: string) =>
+          Effect.logDebug("Skipped automatic project pull", { cwd, reason });
+        if (!remote.isRepo) return yield* skip("not-a-repository");
+        if (!remote.isDefaultBranch) return yield* skip("not-on-default-branch");
+        if (!remote.hasUpstream) return yield* skip("no-upstream");
+        if (remote.aheadCount > 0) return yield* skip("local-commits");
+        if (remote.behindCount <= 0) return;
 
-        if (status.behindCount <= 0) return;
+        const local = yield* git.statusDetailsLocal(cwd, { includeDivergence: false });
+        if (local.hasWorkingTreeChanges) return yield* skip("working-tree-changes");
 
         const result = yield* git.pullCurrentBranch(cwd);
         yield* Effect.logDebug("Automatic project pull completed", {
@@ -497,11 +490,7 @@ export const maybeOpenBrowser = Effect.fn("serverRuntimeStartup.maybeOpenBrowser
   );
 });
 
-const runStartupPhase = <A, E, R>(phase: string, effect: Effect.Effect<A, E, R>) =>
-  effect.pipe(
-    // Use span attributes; annotations would follow long-lived forked fibers for the server's lifetime.
-    Effect.withSpan(`server.startup.${phase}`, { attributes: { "startup.phase": phase } }),
-  );
+const runStartupPhase = StartupTimingRecord.runStartupPhase;
 
 interface StartupOptions {
   readonly activate?: Effect.Effect<void>;
@@ -516,7 +505,7 @@ export const startEffectWorkerWithRelay = Effect.fn(
   readonly startRelay: Effect.Effect<void, never, RelayContext>;
   readonly workerFiberRef: Ref.Ref<Fiber.Fiber<void, never> | null>;
 }) {
-  const workerFiber = yield* forkParkedFiber(input.runWorker);
+  const workerFiber = yield* Effect.forkScoped(withoutParentSpan(input.runWorker));
   yield* Ref.set(input.workerFiberRef, workerFiber);
   yield* input.startRelay.pipe(
     Effect.onExit((exit) => {
@@ -590,6 +579,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
   const random = yield* SecureRandom.SecureRandom;
   const launcher = yield* ServiceLauncherClient.ServiceLauncherClient;
 
+  const timing = yield* StartupTimingRecord.StartupTimingRecord;
   const commandGate = yield* makeCommandGate;
   const httpListening = yield* Deferred.make<void>();
   const effectWorkerFiber = yield* Ref.make<Fiber.Fiber<void, never> | null>(null);
@@ -778,18 +768,31 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
     yield* Effect.logInfo("V2 orchestration recovery completed", recovery);
     // Runs after activation: the status check fetches every enabled project's
     // remote, and awaiting it here held command readiness for that long.
-    yield* runStartupPhase(
-      "projects.auto-pull",
-      Effect.gen(function* () {
-        const projects = yield* (yield* ProjectStore.ProjectStoreV2).listShells();
-        const settings = yield* serverSettings.getSettings;
-        yield* autoPullProjects(projects, settings);
-      }),
-    ).pipe(
+    const projectStore = yield* ProjectStore.ProjectStoreV2;
+    const automaticFetchInterval = yield* VcsAutomaticFetchInterval;
+    const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
+    const autoPullEnabledProjects = Effect.gen(function* () {
+      const projects = yield* projectStore.listShells();
+      const settings = yield* serverSettings.getSettings;
+      yield* autoPullProjects(projects, settings);
+    }).pipe(
       Effect.catch((cause) =>
         Effect.logWarning("Failed to load projects for automatic pull", { cause }),
       ),
-      forkParked,
+    );
+    // Status subscriptions only poll roots someone views, so unviewed roots are pulled here.
+    const autoPullOnFetchInterval = Effect.gen(function* () {
+      const interval = yield* automaticFetchInterval;
+      yield* Effect.sleep(
+        Duration.isZero(interval) ? DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL : interval,
+      );
+      if (!Duration.isZero(interval) && (yield* backgroundPolicy.shouldRunHostWork)) {
+        yield* autoPullEnabledProjects;
+      }
+    }).pipe(Effect.forever);
+    yield* runStartupPhase("projects.auto-pull", autoPullEnabledProjects).pipe(
+      Effect.andThen(autoPullOnFetchInterval),
+      (effect) => forkParked(effect, { settleDelay: true }),
     );
 
     const importPendingTranscripts = legacyV1ThreadImporter.importPendingTranscripts.pipe(
@@ -827,11 +830,8 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
         );
         if (serverConfig.startupPresentation === "headless") {
           yield* Effect.logDebug("startup phase: headless access info");
-          const accessInfo = yield* issueHeadlessServeAccessInfo();
-          yield* runStartupPhase(
-            "headless.output",
-            Console.log(formatHeadlessServeOutput(accessInfo)),
-          );
+          const output = yield* headlessServeOutput({ serviceManaged: launcher.managed });
+          yield* runStartupPhase("headless.output", Console.log(output));
         } else {
           yield* Effect.logDebug("startup phase: browser open check");
           const startupBrowserTarget = yield* resolveStartupBrowserTarget;
@@ -841,6 +841,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
           yield* runStartupPhase("browser.open", maybeOpenBrowser(startupBrowserTarget));
         }
       }),
+      { settleDelay: false },
     );
 
     const trialPending = launcher.lastUpdate?.status === "pending";
@@ -874,9 +875,10 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
       }),
     );
 
-    yield* options?.activate ?? Effect.void;
     yield* Effect.logDebug("Accepting commands");
     yield* commandGate.signalCommandReady;
+    yield* yield* SignalServerCommandReady;
+    yield* timing.commandReady;
     yield* releaseDeferredRecovery({
       gate: commandGate,
       recovery: providerRuntimeRecovery,
@@ -908,6 +910,14 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
           ...(updateOutcome === undefined ? {} : { updateOutcome }),
         },
       }),
+    );
+    yield* timing.ready;
+    yield* timing.activationStart.pipe(
+      Effect.andThen(runStartupPhase("activation", options?.activate ?? Effect.void)),
+      Effect.catchCause((cause) =>
+        Effect.logError("server activation failed", { cause: Cause.pretty(cause) }),
+      ),
+      Effect.forkScoped,
     );
     yield* Ref.set(startupPhase, "complete");
     yield* Effect.logDebug("startup phase: complete");
@@ -946,7 +956,10 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
 
   return {
     awaitCommandReady: commandGate.awaitCommandReady,
-    markHttpListening: Deferred.succeed(httpListening, undefined),
+    markHttpListening: timing.listen.pipe(
+      Effect.andThen(Deferred.succeed(httpListening, undefined)),
+      Effect.asVoid,
+    ),
     enqueueCommand: commandGate.enqueueCommand,
   } satisfies ServerRuntimeStartup["Service"];
 });

@@ -242,4 +242,34 @@ describe("antigravityEditPatch", () => {
       /^@@ -1,300 \+1,300 @@/m,
     );
   });
+
+  it("recognizes Antigravity 1.5 edit_file Target and Replacement input fields", () => {
+    const file = ["line 1", "line 2", "const before = true;", "line 4"].join("\n");
+    const expected = `--- ${path}\n+++ ${path}\n@@ -3,1 +3,1 @@\n-const before = true;\n+const before = false;\n`;
+    expect(
+      antigravityEditPatch({
+        path,
+        rawInput: {
+          Path: path,
+          Target: "const before = true;",
+          Replacement: "const before = false;",
+        },
+        readPreEditFile: () => file,
+      }),
+    ).toBe(expected);
+    // Lower-precedence or nullish aliases must not clobber PascalCase fields.
+    expect(
+      antigravityEditPatch({
+        path,
+        rawInput: {
+          Path: path,
+          Target: "const before = true;",
+          target: null,
+          Replacement: "const before = false;",
+          replacement: "stale",
+        },
+        readPreEditFile: () => file,
+      }),
+    ).toBe(expected);
+  });
 });

@@ -26,7 +26,14 @@ import { useAppearancePreferences } from "../settings/appearance/AppearancePrefe
 import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { AppText as Text, AppTextInput, type AppTextInputProps } from "../../components/ui/AppText";
 import { FrostedCutout } from "../../components/ui/FrostedCutout";
-import { buildPairingUrl, extractPairingUrlFromQrPayload, parsePairingUrl } from "./pairing";
+import {
+  buildPairingUrl,
+  extractPairingUrlFromQrPayload,
+  isPenPairingLink,
+  pairViaPenQr,
+  parsePairingUrl,
+  type PairingView,
+} from "./pairing";
 import { useRemoteConnections } from "../../state/use-remote-environment-registry";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { hasCloudPublicConfig } from "../cloud/publicConfig";
@@ -127,6 +134,8 @@ export function ConnectionsNewRouteScreen({
   );
   const [diagnosis, setDiagnosis] = useState<PairingDiagnosis | null>(null);
   const [completionError, setCompletionError] = useState<string | null>(null);
+  const [penPairingCode, setPenPairingCode] = useState<string | null>(null);
+  const [penPairingMessage, setPenPairingMessage] = useState<string | null>(null);
   const requestedCameraPermissionRef = useRef(false);
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
   const screenFocused = useIsFocused();
@@ -179,7 +188,15 @@ export function ConnectionsNewRouteScreen({
     setPairingConnectionError(null);
     setDiagnosis(null);
     setCompletionError(null);
+    setPenPairingCode(null);
+    setPenPairingMessage(null);
     if (routePairingUrl.length === 0) {
+      return;
+    }
+
+    if (isPenPairingLink(routePairingUrl)) {
+      setHostInput(routePairingUrl);
+      setCodeInput("");
       return;
     }
 
@@ -196,6 +213,8 @@ export function ConnectionsNewRouteScreen({
     setPairingConnectionError(null);
     setDiagnosis(null);
     setCompletionError(null);
+    setPenPairingCode(null);
+    setPenPairingMessage(null);
   };
 
   const handleHostChange = (value: string) => {
@@ -242,9 +261,14 @@ export function ConnectionsNewRouteScreen({
 
     try {
       const pairingUrl = extractPairingUrlFromQrPayload(data);
-      const { host, code } = parsePairingUrl(pairingUrl);
-      setHostInput(host);
-      setCodeInput(code);
+      if (isPenPairingLink(pairingUrl)) {
+        setHostInput(pairingUrl);
+        setCodeInput("");
+      } else {
+        const { host, code } = parsePairingUrl(pairingUrl);
+        setHostInput(host);
+        setCodeInput(code);
+      }
       onChangeConnectionPairingUrl(pairingUrl);
       setScanComplete(true);
       setScannerLocked(false);
@@ -270,45 +294,106 @@ export function ConnectionsNewRouteScreen({
     setPairingConnectionError(null);
     setDiagnosis(null);
     setCompletionError(null);
+    setPenPairingCode(null);
+    setPenPairingMessage(null);
     onChangeConnectionPairingUrl(pairingUrl);
     try {
-      const result = await (params.preferRoute === true
-        ? onConnectPress(pairingUrl, params.routeFor, true)
-        : onConnectPress(pairingUrl, params.routeFor));
-      if (!isCurrentAttempt()) return;
-      if (AsyncResult.isFailure(result)) {
-        const error = Cause.squash(result.cause);
-        const message =
-          error instanceof Error ? error.message : "Failed to pair with the environment.";
-        if (
-          error !== null &&
-          typeof error === "object" &&
-          "reason" in error &&
-          error.reason === "unsupported"
-        ) {
-          Dialog.alert("Client not supported", message);
+      let pairedEnvironmentId: EnvironmentId;
+      if (isPenPairingLink(pairingUrl)) {
+        const formatPenFailure = (view: PairingView): string => {
+          switch (view.tag) {
+            case "refused":
+            case "not-paired":
+              return view.reason;
+            case "not-confirmed":
+              return "Pairing was not confirmed on the host in time.";
+            case "discarded":
+              return "Pairing was cancelled.";
+            default:
+              return "Could not complete Pen pairing.";
+          }
+        };
+        const [{ Platform }, { default: Constants }] = await Promise.all([
+          import("react-native"),
+          import("expo-constants"),
+        ]);
+        const penResult = await pairViaPenQr({
+          pairingLink: pairingUrl,
+          device: {
+            name: "GOAT Mobile",
+            platform: Platform?.OS ?? "mobile",
+            appVersion: Constants?.expoConfig?.version ?? "0.0.0",
+          },
+          onCode: (code) => {
+            if (!isCurrentAttempt()) return;
+            setPenPairingCode(code);
+            setPenPairingMessage("Confirm this 6-digit code on your computer.");
+          },
+          onView: (view) => {
+            if (!isCurrentAttempt()) return;
+            if (view.tag === "dialling") setPenPairingMessage("Connecting over Pen...");
+            else if (view.tag === "requesting") setPenPairingMessage("Requesting pairing...");
+            else if (view.tag === "checking") setPenPairingMessage("Checking confirmation...");
+          },
+          register: async (registration) => {
+            const registered = await controller.registerConnection(registration);
+            if (AsyncResult.isFailure(registered)) {
+              throw Cause.squash(registered.cause);
+            }
+          },
+        });
+        if (!isCurrentAttempt()) return;
+        if (penResult.status !== "paired") {
+          setPenPairingCode(null);
+          setPenPairingMessage(null);
+          setPairingConnectionError(formatPenFailure(penResult.view));
+          if (manual) setAdvancedExpanded(true);
+          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
           return;
         }
-        setPairingConnectionError(message);
-        setDiagnosis(
-          diagnosePairingFailure({
-            host: parsePairingUrl(pairingUrl).host,
-            error,
-            networkStatus,
-          }),
-        );
-        if (manual) setAdvancedExpanded(true);
-        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-        return;
+        setPenPairingCode(null);
+        setPenPairingMessage(null);
+        pairedEnvironmentId = penResult.environmentId;
+      } else {
+        const result = await (params.preferRoute === true
+          ? onConnectPress(pairingUrl, params.routeFor, true)
+          : onConnectPress(pairingUrl, params.routeFor));
+        if (!isCurrentAttempt()) return;
+        if (AsyncResult.isFailure(result)) {
+          const error = Cause.squash(result.cause);
+          const message =
+            error instanceof Error ? error.message : "Failed to pair with the environment.";
+          if (
+            error !== null &&
+            typeof error === "object" &&
+            "reason" in error &&
+            error.reason === "unsupported"
+          ) {
+            Dialog.alert("Client not supported", message);
+            return;
+          }
+          setPairingConnectionError(message);
+          setDiagnosis(
+            diagnosePairingFailure({
+              host: parsePairingUrl(pairingUrl).host,
+              error,
+              networkStatus,
+            }),
+          );
+          if (manual) setAdvancedExpanded(true);
+          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+          return;
+        }
+        if (!AsyncResult.isSuccess(result)) return;
+        pairedEnvironmentId = result.value;
       }
-      if (!AsyncResult.isSuccess(result)) return;
       onChangeConnectionPairingUrl("");
 
       // Persist before removing the old hub so other saved servers cannot become the hub.
-      await savedHub.rememberHubEnvironment({ intent, pairedEnvironmentId: result.value });
+      await savedHub.rememberHubEnvironment({ intent, pairedEnvironmentId });
       if (!isCurrentAttempt()) return;
       const completion = await finishHubPairing({
-        pairedEnvironmentId: result.value,
+        pairedEnvironmentId,
         intent,
         replaceEnvironmentId,
         removeEnvironment: controller.removeEnvironment,
@@ -343,6 +428,11 @@ export function ConnectionsNewRouteScreen({
   };
 
   const handleSubmit = async () => {
+    const trimmedHost = hostInput.trim();
+    if (isPenPairingLink(trimmedHost)) {
+      await connectAndClose(trimmedHost, true);
+      return;
+    }
     await connectAndClose(buildPairingUrl(hostInput, codeInput), true);
   };
 
@@ -379,6 +469,7 @@ export function ConnectionsNewRouteScreen({
       <ScrollView
         nestedScrollEnabled
         contentInsetAdjustmentBehavior="automatic"
+        automaticallyAdjustKeyboardInsets
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
         className="flex-1"
@@ -411,6 +502,27 @@ export function ConnectionsNewRouteScreen({
               Using your phone's camera opens this scanner. Scan once more inside the app.
             </Text>
           </View>
+
+          {penPairingCode !== null || penPairingMessage !== null ? (
+            <View
+              collapsable={false}
+              className="items-center gap-2 rounded-[26px] border-continuous bg-grouped-card px-5 py-4"
+            >
+              {penPairingCode !== null ? (
+                <Text
+                  accessibilityLiveRegion="polite"
+                  className="font-goat-mono text-3xl font-goat-semibold tracking-[4px] text-foreground"
+                >
+                  {`${penPairingCode.slice(0, 3)} ${penPairingCode.slice(3)}`}
+                </Text>
+              ) : null}
+              {penPairingMessage !== null ? (
+                <Text className="text-center text-sm leading-normal text-foreground-muted">
+                  {penPairingMessage}
+                </Text>
+              ) : null}
+            </View>
+          ) : null}
 
           {diagnosis ? (
             <PairingDiagnostics

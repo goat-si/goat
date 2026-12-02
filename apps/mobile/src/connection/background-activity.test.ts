@@ -212,4 +212,47 @@ describe("mobile background activity", () => {
       expect(calls).toBe(6);
     }),
   );
+
+  it.effect(
+    "skips disconnected or connecting environments instead of waking them with activity RPCs",
+    () =>
+      Effect.gen(function* () {
+        setup();
+        const connectedId = EnvironmentId.make("env-connected");
+        const connectingId = EnvironmentId.make("env-connecting");
+        const entries = yield* SubscriptionRef.make(
+          new Map([
+            [connectedId, {}],
+            [connectingId, {}],
+          ]),
+        );
+        const runTargets: Array<EnvironmentId> = [];
+        const registry = EnvironmentRegistry.EnvironmentRegistry.of({
+          entries,
+          state: (id: EnvironmentId) =>
+            Effect.succeed({
+              phase: id === connectedId ? "connected" : "connecting",
+            }),
+          run: (id: EnvironmentId) => {
+            runTargets.push(id);
+            return Effect.void;
+          },
+        } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+        const secureStorage = MobileSecureStorage.MobileSecureStorage.of({
+          getItem: () => Effect.succeed("device"),
+          setItem: () => Effect.void,
+          removeItem: () => Effect.void,
+        });
+
+        yield* Layer.build(
+          layerReporter.pipe(
+            Layer.provide(MobileStorage.layer),
+            Layer.provide(Layer.succeed(MobileSecureStorage.MobileSecureStorage, secureStorage)),
+            Layer.provide(Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, registry)),
+          ),
+        );
+        yield* TestClock.adjust("1 second");
+        expect(runTargets).toEqual([connectedId]);
+      }),
+  );
 });

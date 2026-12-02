@@ -1,3 +1,4 @@
+import * as EventSink from "../EventSink.ts";
 import { assert, it } from "@effect/vitest";
 import {
   DEFAULT_SERVER_SETTINGS,
@@ -152,14 +153,21 @@ const sweep = Effect.fn("sweep")(function* (
             records(threadId).pipe(Effect.map((value) => value as never)),
           getThread: (threadId) =>
             Effect.succeed(threads.find((thread) => thread.id === threadId)!),
-          getThreadWorktreePaths: (options) =>
+          getThreadIdsSharingWorktree: (worktreePath, options) =>
             Effect.succeed(
               threads.flatMap((thread) =>
-                thread.worktreePath === null ||
+                thread.worktreePath !== worktreePath ||
                 (thread.archivedAt !== null && options?.includeArchived !== true)
                   ? []
-                  : [{ threadId: thread.id, worktreePath: thread.worktreePath }],
+                  : [thread.id],
               ),
+            ),
+        }),
+        Layer.mock(EventSink.EventSinkV2)({
+          latestSequence: () => Effect.succeed(0),
+          stream: () =>
+            Stream.fromPubSub(events).pipe(
+              Stream.map((event) => ({ sequence: 1, event, commandId: null })),
             ),
         }),
         Layer.mock(Orchestrator.OrchestratorV2)({

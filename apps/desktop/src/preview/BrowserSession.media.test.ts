@@ -42,6 +42,8 @@ const { getMediaAccessStatus, askForMediaAccess } = vi.hoisted(() => ({
 
 vi.mock("electron", () => ({
   app: {
+    userAgentFallback:
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) GOAT/0.0.1 Chrome/140.0.7339.240 Electron/38.4.0 Safari/537.36",
     on: (eventName: string, listener: (...args: unknown[]) => void) => {
       appListeners.set(eventName, listener);
     },
@@ -51,6 +53,7 @@ vi.mock("electron", () => ({
   },
   BrowserWindow: { fromWebContents },
   session: {
+    defaultSession: { setUserAgent: vi.fn() },
     fromPartition,
   },
   systemPreferences: { getMediaAccessStatus, askForMediaAccess },

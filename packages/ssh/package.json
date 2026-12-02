@@ -51,6 +51,10 @@
       "types": "./src/penMembershipWatch.ts",
       "import": "./src/penMembershipWatch.ts"
     },
+    "./preparationAdmission": {
+      "types": "./src/preparationAdmission.ts",
+      "import": "./src/preparationAdmission.ts"
+    },
     "./preflight": {
       "types": "./src/preflight.ts",
       "import": "./src/preflight.ts"

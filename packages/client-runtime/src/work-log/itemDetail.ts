@@ -129,7 +129,18 @@ function parseJson(text: string): unknown {
 // Match strings whole so digits inside them are not mistaken for JSON numbers.
 const JSON_STRING_OR_NUMBER = /"(?:[^"\\]|\\.)*"|(-?\d+(?:\.\d+)?)(?:[eE][+-]?\d+)?/g;
 
-/** Keep raw JSON when numbers are unsafe integers, overflow, or underflow to zero. */
+/** Normalizes a decimal to `<sign><digits>e<exponent>` so `1.50` and `15e-1` compare equal. */
+function decimalKey(number: string): string {
+  const [, sign = "", whole = "", fraction = "", exponent = "0"] =
+    /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(number) ?? [];
+  const digits = (whole + fraction).replace(/^0+/, "");
+  let end = digits.length;
+  while (end > 0 && digits[end - 1] === "0") end--;
+  if (end === 0) return "0";
+  return `${sign}${digits.slice(0, end)}e${Number(exponent) - fraction.length + digits.length - end}`;
+}
+
+/** Keep raw JSON when numbers are unsafe integers or parsing would change their value. */
 function hasLossyJsonNumber(json: string): boolean {
   for (const [token, mantissa] of json.matchAll(JSON_STRING_OR_NUMBER)) {
     if (mantissa === undefined) continue;
@@ -137,7 +148,7 @@ function hasLossyJsonNumber(json: string): boolean {
     if (
       !Number.isFinite(value) ||
       (Number.isInteger(value) && !Number.isSafeInteger(value)) ||
-      (value === 0 && /[1-9]/.test(mantissa))
+      decimalKey(token) !== decimalKey(String(value))
     ) {
       return true;
     }

@@ -4,6 +4,8 @@ import type { EnvironmentAuth } from "./EnvironmentAuth.ts";
 
 import {
   type ConnectionContext,
+  type PenClientIdentity,
+  type PenPairingIdentity,
   type PenPeer,
   registerSourceForTest,
 } from "./connectionContext.ts";
@@ -41,6 +43,44 @@ export const penConnection = (
       kind: "pen",
       peer,
       connectionId: options?.connectionId ?? "pen-connection-1",
+      generation: options?.generation ?? 1,
+      alive: () => open,
+    } satisfies ConnectionContext,
+    close: () => {
+      open = false;
+    },
+  };
+};
+
+export const penClientConnection = (
+  client: PenClientIdentity,
+  options?: { readonly connectionId?: string; readonly generation?: number },
+) => {
+  let open = true;
+  return {
+    context: {
+      kind: "pen-client",
+      client,
+      connectionId: options?.connectionId ?? "pen-client-connection-1",
+      generation: options?.generation ?? 1,
+      alive: () => open,
+    } satisfies ConnectionContext,
+    close: () => {
+      open = false;
+    },
+  };
+};
+
+export const penPairingConnection = (
+  pairing: PenPairingIdentity,
+  options?: { readonly connectionId?: string; readonly generation?: number },
+) => {
+  let open = true;
+  return {
+    context: {
+      kind: "pen-pairing",
+      pairing,
+      connectionId: options?.connectionId ?? "pen-pairing-connection-1",
       generation: options?.generation ?? 1,
       alive: () => open,
     } satisfies ConnectionContext,

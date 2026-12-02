@@ -16,8 +16,10 @@ export function makeCodexMcpStartup(input: {
   ) => Effect.Effect<{ readonly ordinal: number; readonly startedAt: DateTime.Utc }>;
   readonly findActiveTurn: (id: string) => Effect.Effect<ActiveCodexTurnContext | undefined>;
   readonly emitProviderEvent: (event: ProviderAdapterV2Event) => Effect.Effect<void>;
+  readonly shown?: Map<string, Map<string, string>>;
 }) {
   const pending = new Map<string, Map<string, string>>();
+  const shownByThread = input.shown ?? new Map<string, Map<string, string>>();
   const emit = Effect.fn("CodexAdapterV2.emitMcpStartupFailures")(function* (
     context: ActiveCodexTurnContext,
   ) {
@@ -26,7 +28,11 @@ export function makeCodexMcpStartup(input: {
     const failures = pending.get(threadId);
     if (failures === undefined) return;
     pending.delete(threadId);
+    const shown = shownByThread.get(threadId) ?? new Map<string, string>();
+    shownByThread.set(threadId, shown);
     for (const [name, message] of failures) {
+      if (shown.get(name) === message) continue;
+      shown.set(name, message);
       const nativeItemId = `mcp-startup-failed:${context.providerTurnId}:${name}`;
       const { ordinal, startedAt } = yield* input.resolveItemPosition(context, nativeItemId);
       yield* input.emitProviderEvent({
@@ -61,6 +67,9 @@ export function makeCodexMcpStartup(input: {
     if (payload.status !== "failed") {
       failures.delete(payload.name);
       if (failures.size === 0) pending.delete(payload.threadId);
+      if (payload.status === "ready") {
+        shownByThread.get(payload.threadId)?.delete(payload.name);
+      }
       return;
     }
     if (!failures.has(payload.name) && failures.size >= 64) {

@@ -49,6 +49,7 @@ export type SourceControlCliDiscoverySpec = SourceControlDiscoverySpecBase & {
     context: SourceControlProvider.SourceControlProviderContext,
   ) => ReadonlyArray<string>;
   readonly probeTimeoutMs?: number;
+  readonly rejectedVersionMeansMissing?: boolean;
   readonly parseAuth: (input: SourceControlAuthProbeInput) => SourceControlProviderAuth;
   /** `null` when the CLI holds nothing for the remote; `undefined` when its output cannot say. */
   readonly refineUnknownRemote?: (
@@ -195,6 +196,15 @@ function isCliRemoteRefinementSpec(
 const isVcsProcessTimeoutError = Schema.is(VcsProcessTimeoutError);
 const isVcsProcessExitError = Schema.is(VcsProcessExitError);
 
+/** Checked before a probe spawns, so a CLI that is not installed records no failed process span. */
+export const isExecutableOnPath = Effect.fnUntraced(function* (executable: string) {
+  const resolveExecutable = yield* SpawnExecutableResolution;
+  const platform = yield* HostProcess.Platform;
+  const env = yield* HostProcess.Environment;
+  const path = yield* Effect.promise(async () => resolveExecutable(executable, platform, env));
+  return path !== undefined;
+});
+
 function probeCli(input: {
   readonly spec: SourceControlCliDiscoverySpec;
   readonly process: SourceControlHost.SourceControlHost["Service"]["process"];
@@ -290,7 +300,7 @@ export function probeSourceControlProvider(input: {
         ),
       );
   const retryArgs = spec.authRetryArgs;
-  const auth =
+  const auth = () =>
     retryArgs === undefined
       ? runAuth(spec.authArgs)
       : runAuth(spec.authArgs).pipe(
@@ -303,25 +313,42 @@ export function probeSourceControlProvider(input: {
           ),
         );
 
-  // The auth check does not depend on the version output, so both spawn at once.
-  return Effect.all(
-    [
-      probeCli({
-        spec,
-        process: input.process,
-        cwd: input.cwd,
-      }),
-      auth,
-    ],
-    { concurrency: "unbounded" },
-  ).pipe(
-    Effect.map(
-      ([item, auth]) =>
-        ({
-          ...item,
-          auth: item.status === "available" ? auth : unknownAuth(item.installHint),
-        }) satisfies SourceControlProviderDiscoveryItem,
-    ),
+  const missing = (item: DiscoveryProbeResult): SourceControlProviderDiscoveryItem => ({
+    ...item,
+    auth: unknownAuth(item.installHint),
+  });
+  // A CLI that is not installed is never spawned. Version and auth run together because a slow
+  // version command (`az --version` takes seconds) would otherwise hold the whole answer. A `gt`
+  // on PATH may be Graphite, so its auth waits until the version probe says which CLI it is.
+  return isExecutableOnPath(spec.executable).pipe(
+    Effect.flatMap((found): Effect.Effect<SourceControlProviderDiscoveryItem> => {
+      if (!found) {
+        return Effect.succeed(
+          missing({
+            kind: spec.kind,
+            label: spec.label,
+            executable: spec.executable,
+            status: "missing",
+            version: Option.none(),
+            installHint: spec.installHint,
+            detail: Option.none(),
+          }),
+        );
+      }
+      const version = probeCli({ spec, process: input.process, cwd: input.cwd });
+      if (spec.rejectedVersionMeansMissing === true) {
+        return Effect.flatMap(version, (item) =>
+          item.status === "available"
+            ? Effect.map(Effect.suspend(auth), (auth) => ({ ...item, auth }))
+            : Effect.succeed(missing(item)),
+        );
+      }
+      return Effect.all([version, Effect.suspend(auth)], { concurrency: "unbounded" }).pipe(
+        Effect.map(([item, auth]) =>
+          item.status === "available" ? { ...item, auth } : missing(item),
+        ),
+      );
+    }),
   );
 }
 

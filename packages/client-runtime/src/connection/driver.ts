@@ -13,7 +13,10 @@ import * as Redacted from "effect/Redacted";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 
+import { fromBase64Url } from "@goat/pen-protocol/client/bytes";
 import type { ConnectionCatalogEntry, ConnectionRoute } from "./catalog.ts";
+import * as ConnectionCredentialStore from "./credentialStore.ts";
+import { PenTransportRegistry, penOriginForNode } from "./penTransport.ts";
 import type {
   ConnectionAttemptError,
   ConnectionAttemptIdentity,
@@ -79,10 +82,9 @@ export type RouteCheck = "answered" | "silent" | "unchecked";
 export type RoutePreflight = "ready" | "refused" | "unprepared" | "silent" | "unchecked";
 
 const ROUTE_CHECK_TIMEOUT_MS = 2_500;
-// Preferred direct routes share one head start, so a relay connection does not
-// wait the full probe timeout for a LAN the device has already left. A route
-// that misses it connects over relay, then upgrades with a second reconnect.
-const ROUTE_CHECK_HEAD_START_MS = 500;
+// Preferred direct routes share a short 350 ms head start (giving Tailscale direct connects
+// headroom while still letting Pen / HubProxy fallback connect promptly off-LAN).
+const ROUTE_CHECK_HEAD_START_MS = 350;
 
 export class ConnectionDriver extends Context.Service<
   ConnectionDriver,
@@ -128,7 +130,10 @@ export const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")
   const headStart = yield* Effect.forkChild(Effect.sleep(ROUTE_CHECK_HEAD_START_MS));
   const attemptScope = yield* Scope.Scope;
   let transient: ConnectionTransientError | undefined;
+  // Kept when `transient` is set aside below, so a relay refusal never ends retries.
+  let firstTransient: ConnectionTransientError | undefined;
   let blocked: ConnectionBlockedError | undefined;
+  let relayRefused: ConnectionBlockedError | undefined;
   let hubPermission: ConnectionBlockedError | undefined;
   const refusedRouteIds: Array<string> = [];
   // Each route gets its own scope so a half-open session closes before the next try.
@@ -141,8 +146,13 @@ export const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")
     );
     if (result._tag === "Failure") {
       if (result.failure._tag === "ConnectionAttemptSuperseded") return yield* result.failure;
-      if (result.failure._tag === "ConnectionTransientError") transient ??= result.failure;
-      else {
+      if (result.failure._tag === "ConnectionTransientError") {
+        transient ??= result.failure;
+        firstTransient ??= result.failure;
+      } else if (result.failure.hop === "relay" || result.failure.hop === "tunnel") {
+        // A GOAT Connect refusal cannot explain why a direct route failed.
+        relayRefused ??= result.failure;
+      } else {
         blocked ??= result.failure;
         if (
           route.target._tag === "HubProxyConnectionTarget" &&
@@ -173,22 +183,35 @@ export const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")
     // An incompatible server is the same server on every route.
     if (result.failure.reason === "unsupported") return yield* result.failure;
   }
-  const late = yield* Effect.forEach(silent, ({ index }) => Fiber.join(checks[index]!), {
-    concurrency: "unbounded",
-  });
-  const answeredLate = silent.filter((_, position) => late[position] !== "silent");
-  const stillSilent = silent.filter((_, position) => late[position] === "silent");
-  for (const { route } of [...answeredLate, ...stillSilent]) {
+  const stillSilent: typeof silent = [];
+  while (silent.length > 0) {
+    const { candidate, position, check } = yield* Effect.raceAllFirst(
+      silent.map((candidate, position) =>
+        Fiber.join(checks[candidate.index]!).pipe(
+          Effect.map((check) => ({ candidate, position, check })),
+        ),
+      ),
+    );
+    silent.splice(position, 1);
+    if (check === "silent") {
+      stillSilent.push(candidate);
+      continue;
+    }
+    const result = yield* attempt(candidate.route);
+    if (result._tag === "Success") return { ...result.success, refusedRouteIds };
+    if (result.failure.reason === "unsupported") return yield* result.failure;
+  }
+  stillSilent.sort((left, right) => left.index - right.index);
+  for (const { route } of stillSilent) {
     // A route still silent after its whole check can hold the attempt open far
     // longer than the check did. Once another route failed in a way that
     // retries, the retry reaches it sooner than waiting here would.
-    const neverAnswered = stillSilent.some((entry) => entry.route === route);
-    if (transient !== undefined && neverAnswered) break;
+    if (transient !== undefined) break;
     const result = yield* attempt(route);
     if (result._tag === "Success") return { ...result.success, refusedRouteIds };
     if (result.failure.reason === "unsupported") return yield* result.failure;
     // A route that never answered cannot explain why a host that answered refused.
-    if (neverAnswered && blocked !== undefined) transient = undefined;
+    if ((blocked ?? relayRefused) !== undefined) transient = undefined;
   }
   // A direct route that may come back keeps the retry; the hub's refusal says why the hub route can't help.
   if (transient !== undefined && hubPermission !== undefined)
@@ -207,6 +230,8 @@ export const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")
   return yield* (
     transient ??
       blocked ??
+      firstTransient ??
+      relayRefused ??
       new ConnectionTransientError({
         reason: "endpoint-unavailable",
         detail: `${entry.target.label} did not answer on any saved route.`,
@@ -239,6 +264,10 @@ export const make = Effect.gen(function* () {
   const sessions = yield* RpcSession.RpcSessionFactory;
   const httpClient = yield* HttpClient.HttpClient;
   const remote = yield* Effect.serviceOption(RemoteAuthorization.RemoteEnvironmentAuthorization);
+  const penTransport = yield* Effect.serviceOption(PenTransportRegistry);
+  const credentials = yield* Effect.serviceOption(
+    ConnectionCredentialStore.ConnectionCredentialStore,
+  );
   const primaryAuth = yield* ClientCapabilities.PrimaryEnvironmentAuth;
 
   // The descriptor is public, so this sends no credential to whatever
@@ -269,6 +298,42 @@ export const make = Effect.gen(function* () {
 
   const checkRoute = (entry: ConnectionCatalogEntry, route: ConnectionRoute) => {
     if (!isConnectionRouteEnabled(route)) return Effect.succeed<RouteCheck>("silent");
+    if (route.target._tag === "PenConnectionTarget") {
+      if (Option.isNone(penTransport)) return Effect.succeed<RouteCheck>("silent");
+      const profile = Option.getOrNull(route.profile);
+      if (profile?._tag !== "PenConnectionProfile") return Effect.succeed<RouteCheck>("silent");
+      const penTarget = route.target;
+      return Effect.gen(function* () {
+        if (Option.isSome(credentials)) {
+          const saved = yield* credentials.value
+            .get(penTarget.connectionId)
+            .pipe(Effect.orElseSucceed(() => Option.none()));
+          if (Option.isSome(saved) && saved.value._tag === "PenConnectionCredential") {
+            const secretKey = fromBase64Url(saved.value.clientSecretKey);
+            if (secretKey !== null && secretKey.length === 32) {
+              const registered = yield* penTransport.value
+                .registerPeer({
+                  nodeId: profile.nodeId,
+                  serverNoisePub: profile.serverNoisePub,
+                  relays: profile.relays,
+                  clientSecretKey: secretKey,
+                })
+                .pipe(
+                  Effect.as(true),
+                  Effect.catchTags({ PenTransportConfigError: () => Effect.succeed(false) }),
+                );
+              if (!registered) return "silent" as const;
+            }
+          }
+        }
+        const { httpBaseUrl } = penOriginForNode(profile.nodeId);
+        return yield* checkDescriptor(httpBaseUrl, entry.target.environmentId, true);
+      }).pipe(
+        Effect.withSpan("ConnectionDriver.checkRoute", {
+          attributes: { "connection.target.kind": route.target._tag },
+        }),
+      );
+    }
     const httpBaseUrl = routeHttpBaseUrl(route);
     if (httpBaseUrl === null) return Effect.succeed<RouteCheck>("unchecked");
     return checkDescriptor(httpBaseUrl, entry.target.environmentId, routeKeepsItsHost(route)).pipe(
@@ -342,8 +407,11 @@ export const make = Effect.gen(function* () {
           );
           const openProbeSocket = Effect.gen(function* () {
             let fresh = prepared;
-            if (route.target._tag === "HubProxyConnectionTarget") {
-              // The hub serves the node descriptor only to an authenticated caller; prepare checks it.
+            if (
+              route.target._tag === "HubProxyConnectionTarget" ||
+              route.target._tag === "PenConnectionTarget"
+            ) {
+              // Hub proxy and Pen routes verify identity and issue fresh socket auth in prepare.
               fresh = yield* resolver.prepare(routeEntry(entry, route));
               if (
                 fresh.environmentId !== prepared.environmentId ||

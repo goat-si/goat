@@ -43,7 +43,11 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import { hostFailure } from "./hostFailure.ts";
 import * as View from "./threadListView.ts";
 import { mergeHostThreadLists } from "./hostThreadLists.ts";
-import { withHostFanOutDeadline } from "./hostFanOutDeadline.ts";
+import {
+  hostFanOutFlightKey,
+  makeHostFanOutFlights,
+  withHostFanOutDeadline,
+} from "./hostFanOutDeadline.ts";
 import { replicaStatus } from "./launchWatch.ts";
 import * as ThreadReplicaService from "./ThreadReplicaService.ts";
 import * as LaunchWatchService from "./LaunchWatchService.ts";
@@ -208,6 +212,7 @@ const make = Effect.gen(function* () {
   const results = yield* ThreadResultService.ThreadResultService;
   const dispatch = yield* SshRemoteDispatch.SshRemoteDispatch;
   const coordinator = yield* RemoteDispatchCoordinator.RemoteDispatchCoordinator;
+  const flights = makeHostFanOutFlights();
   // Only words an error better, so a layer without report bindings goes without.
   const reports = yield* Effect.serviceOption(RemoteReportService.RemoteReportService);
   // Required: an optional lookup resolved at layer build silently refused every profiled send.
@@ -468,7 +473,10 @@ const make = Effect.gen(function* () {
           hosts,
           (host) =>
             listOnHost(scope, host, filters).pipe(
-              withHostFanOutDeadline(host),
+              withHostFanOutDeadline(host, {
+                flights,
+                key: hostFanOutFlightKey(scope.requestNamespace, "thread.list", host, filters),
+              }),
               Effect.result,
               Effect.map((result) => ({ host, result })),
             ),

@@ -8,6 +8,7 @@ import {
   AuthOrchestrationReadScope,
   AuthTokenExchangeGrantType,
   HUB_PROXY_NODE_SCOPE_CEILING,
+  type AuthSessionId,
   type EnvironmentId,
 } from "@goat/contracts";
 import * as Clock from "effect/Clock";
@@ -32,10 +33,12 @@ import {
 } from "effect/http";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as SessionStore from "../auth/SessionStore.ts";
 import { expectingPen } from "../hubNodes/PenManagedRoutes.ts";
 import { parseLinkTarget } from "../linkedHosts/LinkedHosts.ts";
 import { SshRemoteDispatch } from "../sshRemote/SshRemoteDispatch.ts";
 import { HubProxyNodes, routeKey, type HubProxyNode, type HubProxyRoute } from "./HubProxyNodes.ts";
+import { makePenEnrollmentTracker, type PenEnrollmentUpstream } from "./penEnrollmentTracker.ts";
 import { makeSnapshotBuffer } from "./snapshotBuffer.ts";
 
 export class HubProxyError extends Data.TaggedError("HubProxyError")<{
@@ -64,6 +67,13 @@ export interface HubProxyUpstream {
 export interface HubProxyCachedSnapshot {
   readonly capturedAt: string;
   readonly body: string;
+  /** True when `body` was already validated as JSON at capture time. */
+  readonly validJson?: boolean;
+}
+
+interface StoredSnapshot extends HubProxyCachedSnapshot {
+  readonly capturedAtMs: number;
+  readonly validJson: boolean;
 }
 
 /** Bounded so one large node cannot grow the hub's memory without limit. */
@@ -82,16 +92,19 @@ interface CachedSession {
 }
 
 interface NodeState {
+  readonly nodeId: string;
   generation: number;
   routeKey: string | undefined;
   revoked: Deferred.Deferred<void>;
   readonly sessions: Map<string, CachedSession & HubProxyUpstream>;
   /** By granted scope set, so a read-only refresh never evicts the session uploads rely on. */
   readonly linkedSessions: Map<string, CachedSession & HubProxyUpstream>;
+  /** By requested scope set, so repeated fast-path reads avoid re-reading SecretStore under lock. */
+  readonly linkedSessionsByRequested: Map<string, CachedSession & HubProxyUpstream>;
   enrollmentRejected: boolean;
   readonly lock: Semaphore.Semaphore;
   readonly uploads: Semaphore.Semaphore;
-  snapshot: HubProxyCachedSnapshot | undefined;
+  snapshot: StoredSnapshot | undefined;
   relays: number;
   refresher: Fiber.Fiber<void> | undefined;
 }
@@ -115,6 +128,10 @@ const TokenExchangeResult = Schema.Struct({
   scope: Schema.String,
 });
 const NodeDescriptor = Schema.Struct({ environmentId: Schema.String });
+const SnapshotShellEnvelope = Schema.Struct({ snapshotSequence: Schema.Number });
+const decodeSnapshotEnvelope = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(SnapshotShellEnvelope),
+);
 
 /** Descriptors and token answers are small; a node cannot make the hub buffer more. */
 const SMALL_JSON_MAX_BYTES = 64 * 1024;
@@ -180,6 +197,11 @@ export class HubProxySessions extends Context.Service<
       nodeId: string,
       requiredScope?: AuthEnvironmentScope,
     ) => Effect.Effect<Option.Option<HubProxyUpstream>>;
+    /** Lock-free fast-path lookup for a cached, unexpired session covering the requested scopes. */
+    readonly peekForScopes: (
+      nodeId: string,
+      scopes: ReadonlyArray<AuthEnvironmentScope>,
+    ) => Effect.Effect<Option.Option<HubProxyUpstream>>;
     /** Completes when this generation of the node's access ends: removal, unenrollment, route change. */
     readonly revoked: (nodeId: string, generation: number) => Effect.Effect<void>;
     readonly isCurrent: (nodeId: string, generation: number) => Effect.Effect<boolean>;
@@ -198,6 +220,13 @@ export class HubProxySessions extends Context.Service<
     ) => Effect.Effect<void>;
     /** Counts an open relay; while any is open the hub refreshes its snapshot of the node. */
     readonly trackRelay: (nodeId: string) => Effect.Effect<void, never, Scope.Scope>;
+    /** Tracks a phone Pen enrollment so revoking the hub session revokes it on the node. */
+    readonly trackPenEnrollment: (input: {
+      readonly hubSessionId: AuthSessionId;
+      readonly nodeId: string;
+      readonly deviceId: string;
+      readonly scopes?: ReadonlyArray<AuthEnvironmentScope>;
+    }) => Effect.Effect<void>;
     /** Bounds uploads streaming to one node at a time. */
     readonly uploadSlots: (nodeId: string) => Effect.Effect<Semaphore.Semaphore>;
   }
@@ -208,18 +237,25 @@ export const make = Effect.gen(function* () {
   const ssh = yield* SshRemoteDispatch;
   const secrets = yield* ServerSecretStore.ServerSecretStore;
   const http = yield* HttpClient.HttpClient;
+  const sessionStore = yield* Effect.serviceOption(SessionStore.SessionStore);
   const layerScope = yield* Effect.scope;
   const states = new Map<string, NodeState>();
+  let cleanupTrackedPenEnrollments: (
+    nodeId: string,
+    overrideUpstream?: PenEnrollmentUpstream,
+  ) => Effect.Effect<void> = () => Effect.void;
 
   const stateFor = Effect.fn("HubProxySessions.stateFor")(function* (nodeId: string) {
     const existing = states.get(nodeId);
     if (existing !== undefined) return existing;
     const created: NodeState = {
+      nodeId,
       generation: 0,
       routeKey: undefined,
       revoked: yield* Deferred.make<void>(),
       sessions: new Map(),
       linkedSessions: new Map(),
+      linkedSessionsByRequested: new Map(),
       enrollmentRejected: false,
       lock: yield* Semaphore.make(1),
       uploads: yield* Semaphore.make(UPLOADS_PER_NODE),
@@ -231,13 +267,31 @@ export const make = Effect.gen(function* () {
     return created;
   });
 
-  const revoke = Effect.fn("HubProxySessions.revoke")(function* (state: NodeState) {
+  const firstCachedUpstream = (state: NodeState): PenEnrollmentUpstream | undefined => {
+    if (!state.enrollmentRejected) {
+      for (const session of state.linkedSessions.values()) {
+        return { httpBaseUrl: session.httpBaseUrl, token: session.token };
+      }
+    }
+    for (const session of state.sessions.values()) {
+      return { httpBaseUrl: session.httpBaseUrl, token: session.token };
+    }
+    return undefined;
+  };
+
+  const revoke = Effect.fn("HubProxySessions.revoke")(function* (
+    state: NodeState,
+    outgoingUpstream?: PenEnrollmentUpstream,
+  ) {
+    const fallbackUpstream = outgoingUpstream ?? firstCachedUpstream(state);
     const previous = state.revoked;
     state.generation += 1;
     state.revoked = yield* Deferred.make<void>();
     state.sessions.clear();
     state.linkedSessions.clear();
+    state.linkedSessionsByRequested.clear();
     state.snapshot = undefined;
+    yield* cleanupTrackedPenEnrollments(state.nodeId, fallbackUpstream);
     yield* Deferred.succeed(previous, undefined);
   });
 
@@ -403,10 +457,12 @@ export const make = Effect.gen(function* () {
       token: enrollment.value.token,
       scopes: granted,
     } satisfies HubProxyUpstream;
-    state.linkedSessions.set(scopeKey(granted), {
+    const stored = {
       ...upstream,
       expiresAtMs: expiresAt === null ? Number.POSITIVE_INFINITY : Date.parse(expiresAt),
-    });
+    };
+    state.linkedSessions.set(scopeKey(granted), stored);
+    state.linkedSessionsByRequested.set(scopeKey(scopes), stored);
     return upstream;
   });
 
@@ -466,6 +522,10 @@ export const make = Effect.gen(function* () {
       }
       for (const [key, session] of state.sessions)
         if (session.token === token) state.sessions.delete(key);
+      if (!unauthorized) {
+        for (const [key, session] of state.linkedSessionsByRequested)
+          if (session.token === token) state.linkedSessionsByRequested.delete(key);
+      }
     });
 
   const peek: HubProxySessions["Service"]["peek"] = (
@@ -479,7 +539,36 @@ export const make = Effect.gen(function* () {
       const state = states.get(nodeId);
       if (state === undefined || route === undefined || state.routeKey !== routeKey(route))
         return Option.none();
-      for (const session of [...state.sessions.values(), ...state.linkedSessions.values()]) {
+      if (route.kind === "ssh") {
+        if (ssh.activeProxyEndpoint === undefined) return Option.none();
+        let hasCandidate = false;
+        for (const session of state.sessions.values()) {
+          if (
+            session.generation === state.generation &&
+            session.expiresAtMs > now &&
+            session.scopes.includes(requiredScope)
+          ) {
+            hasCandidate = true;
+            break;
+          }
+        }
+        if (!hasCandidate) return Option.none();
+        const active = yield* ssh.activeProxyEndpoint(route.target).pipe(expectingPen(route.pen));
+        if (active === undefined) return Option.none();
+        for (const session of state.sessions.values()) {
+          if (
+            session.generation === state.generation &&
+            session.expiresAtMs > now &&
+            session.scopes.includes(requiredScope) &&
+            session.httpBaseUrl === active.httpBaseUrl
+          ) {
+            return Option.some(session);
+          }
+        }
+        return Option.none();
+      }
+      if (state.enrollmentRejected) return Option.none();
+      for (const session of state.linkedSessions.values()) {
         if (
           session.generation === state.generation &&
           session.expiresAtMs > now &&
@@ -488,6 +577,40 @@ export const make = Effect.gen(function* () {
           return Option.some(session);
       }
       return Option.none();
+    });
+
+  const peekForScopes: HubProxySessions["Service"]["peekForScopes"] = (nodeId, scopes) =>
+    Effect.gen(function* () {
+      if (scopes.length === 0) return Option.none();
+      const node = yield* nodes.get(nodeId);
+      const route = Option.isSome(node) ? preferredRoute(node.value) : undefined;
+      const state = states.get(nodeId);
+      if (state === undefined || route === undefined || state.routeKey !== routeKey(route))
+        return Option.none();
+      const now = yield* Clock.currentTimeMillis;
+      const key = scopeKey(scopes);
+      if (route.kind === "ssh") {
+        if (ssh.activeProxyEndpoint === undefined) return Option.none();
+        const cached = state.sessions.get(key);
+        if (
+          cached === undefined ||
+          cached.generation !== state.generation ||
+          cached.expiresAtMs - SESSION_REFRESH_MARGIN_MS <= now
+        ) {
+          return Option.none();
+        }
+        const active = yield* ssh.activeProxyEndpoint(route.target).pipe(expectingPen(route.pen));
+        return active !== undefined && active.httpBaseUrl === cached.httpBaseUrl
+          ? Option.some(cached)
+          : Option.none();
+      }
+      if (state.enrollmentRejected) return Option.none();
+      const cached = state.linkedSessionsByRequested.get(key);
+      return cached !== undefined &&
+        cached.generation === state.generation &&
+        cached.expiresAtMs > now
+        ? Option.some(cached)
+        : Option.none();
     });
 
   const revoked: HubProxySessions["Service"]["revoked"] = (nodeId, generation) =>
@@ -607,6 +730,15 @@ export const make = Effect.gen(function* () {
         };
         const encoded = yield* encodeEnrollment(record).pipe(Effect.mapError(unreachable));
         yield* checkAdmission(input.nodeId, state, key, generation);
+        const previousEnrollment = yield* readEnrollment(input.nodeId).pipe(
+          Effect.orElseSucceed(() => Option.none<Enrollment>()),
+        );
+        const previousUpstream = Option.isSome(previousEnrollment)
+          ? {
+              httpBaseUrl: `${previousEnrollment.value.baseUrl.replace(/\/+$/u, "")}/`,
+              token: previousEnrollment.value.token,
+            }
+          : undefined;
         yield* secrets
           .set(enrollmentSecretName(input.nodeId), new TextEncoder().encode(encoded))
           .pipe(
@@ -624,7 +756,7 @@ export const make = Effect.gen(function* () {
           ),
         );
         // Sockets opened under a previous enrollment end with it.
-        yield* revoke(state);
+        yield* revoke(state, previousUpstream);
         state.enrollmentRejected = false;
         return { scopes };
       }).pipe(state.lock.withPermit);
@@ -635,6 +767,12 @@ export const make = Effect.gen(function* () {
       const state = yield* stateFor(nodeId);
       return yield* Effect.gen(function* () {
         const existing = yield* readEnrollment(nodeId);
+        const outgoingUpstream = Option.isSome(existing)
+          ? {
+              httpBaseUrl: `${existing.value.baseUrl.replace(/\/+$/u, "")}/`,
+              token: existing.value.token,
+            }
+          : undefined;
         yield* secrets.remove(enrollmentSecretName(nodeId)).pipe(
           Effect.mapError(
             () =>
@@ -644,7 +782,7 @@ export const make = Effect.gen(function* () {
               }),
           ),
         );
-        yield* revoke(state);
+        yield* revoke(state, outgoingUpstream);
         return Option.isSome(existing);
       }).pipe(state.lock.withPermit);
     });
@@ -659,19 +797,30 @@ export const make = Effect.gen(function* () {
   ) =>
     Effect.gen(function* () {
       if (new TextEncoder().encode(body).byteLength > SNAPSHOT_MAX_BYTES) return;
+      const nowMs = yield* Clock.currentTimeMillis;
       const capturedAt = DateTime.formatIso(yield* DateTime.now);
+      const validJson = yield* decodeSnapshotEnvelope(body).pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      );
       // No asynchronous boundary between checking authority and publishing the copy.
       const state = states.get(nodeId);
-      if (state?.generation === generation) state.snapshot = { capturedAt, body };
+      if (state?.generation === generation)
+        state.snapshot = { capturedAt, body, capturedAtMs: nowMs, validJson };
     });
 
   /** One read of the node's shell, kept as the hub's offline copy. */
   const refreshSnapshot = (nodeId: string) =>
     Effect.gen(function* () {
-      const upstream = yield* open(nodeId, [AuthOrchestrationReadScope]);
+      // Reuse any live in-memory session that already carries orchestration:read instead of
+      // minting a narrower read-only SSH session right on top of a client's bootstrap.
+      const existing = yield* peek(nodeId, AuthOrchestrationReadScope);
+      const upstream = Option.isSome(existing)
+        ? existing.value
+        : yield* open(nodeId, [AuthOrchestrationReadScope]);
       const response = yield* send(
         HttpClientRequest.get(
-          new URL("api/orchestration/shell", upstream.httpBaseUrl).toString(),
+          new URL("api/orchestration/shell?omitIdleSubagents=1", upstream.httpBaseUrl).toString(),
         ).pipe(
           HttpClientRequest.setHeaders({
             authorization: `Bearer ${upstream.token}`,
@@ -694,12 +843,22 @@ export const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const state = yield* stateFor(nodeId);
         state.relays += 1;
-        if (state.relays === 1)
-          state.refresher = yield* refreshSnapshot(nodeId).pipe(
-            Effect.andThen(Effect.sleep(SNAPSHOT_REFRESH_INTERVAL)),
-            Effect.forever,
-            Effect.forkIn(layerScope),
-          );
+        if (state.relays === 1) {
+          const nowMs = yield* Clock.currentTimeMillis;
+          const hasFreshSnapshot =
+            state.snapshot !== undefined &&
+            nowMs - state.snapshot.capturedAtMs < Duration.toMillis(SNAPSHOT_REFRESH_INTERVAL);
+          const loop = hasFreshSnapshot
+            ? Effect.sleep(SNAPSHOT_REFRESH_INTERVAL).pipe(
+                Effect.andThen(refreshSnapshot(nodeId)),
+                Effect.forever,
+              )
+            : refreshSnapshot(nodeId).pipe(
+                Effect.andThen(Effect.sleep(SNAPSHOT_REFRESH_INTERVAL)),
+                Effect.forever,
+              );
+          state.refresher = yield* loop.pipe(Effect.forkIn(layerScope));
+        }
         return state;
       }),
       (state) =>
@@ -717,6 +876,21 @@ export const make = Effect.gen(function* () {
           );
         }),
     ).pipe(Effect.asVoid);
+
+  const penEnrollmentTracker = yield* makePenEnrollmentTracker({
+    secrets,
+    sessionStore,
+    layerScope,
+    upstreamTimeout: UPSTREAM_TIMEOUT,
+    peekForScopes,
+    peek,
+    open,
+    invalidate,
+    sendScoped,
+  });
+  cleanupTrackedPenEnrollments = penEnrollmentTracker.cleanupNode;
+  const trackPenEnrollment: HubProxySessions["Service"]["trackPenEnrollment"] =
+    penEnrollmentTracker.track;
 
   // Removal or a route change ends every session and socket of that node.
   yield* nodes.changes.pipe(
@@ -743,6 +917,7 @@ export const make = Effect.gen(function* () {
     open,
     invalidate,
     peek,
+    peekForScopes,
     limit,
     revoked,
     isCurrent,
@@ -752,6 +927,7 @@ export const make = Effect.gen(function* () {
     snapshot,
     recordSnapshot,
     trackRelay,
+    trackPenEnrollment,
     uploadSlots: (nodeId) => Effect.map(stateFor(nodeId), (state) => state.uploads),
   });
 });

@@ -113,7 +113,9 @@ export function applyGuestStreamEvent(
           ),
         };
       }
-      if (item.kind === "synchronized" || item.sequence <= state.sequence) return state;
+      if (item.kind !== "event" && item.kind !== "text-append" && item.kind !== "unknown-event")
+        return state;
+      if (item.sequence <= state.sequence) return state;
       if (item.kind === "unknown-event") return { ...state, sequence: item.sequence };
       const projection =
         applyOrchestrationV2ProjectionEvent(

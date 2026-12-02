@@ -1,3 +1,7 @@
+import {
+  makeLiveOverlaySchemas,
+  makeUnknownThreadStreamEvent,
+} from "./orchestrationV2LiveOverlay.ts";
 import { OrchestrationV2TaskRole } from "./orchestrationV2TaskRole.ts";
 export { OrchestrationV2TaskRole } from "./orchestrationV2TaskRole.ts";
 import {
@@ -41,7 +45,6 @@ import { OrchestrationMessageContext } from "./composerContext.ts";
 import { withRecordIdTable } from "./orchestrationV2IdTable.ts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import * as SchemaGetter from "effect/SchemaGetter";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import { OrchestrationV2RunTerminationCause } from "./orchestrationV2RunTermination.ts";
 import { RuntimeRequestRespondCommand } from "./orchestrationV2RuntimeRequest.ts";
@@ -69,8 +72,8 @@ import {
   ReviewLedgerEntryInput,
 } from "./reviewLedger.ts";
 export * from "./reviewLedger.ts";
-
 import {
+  GitRefName,
   CheckpointId,
   CheckpointRef,
   CheckpointScopeId,
@@ -426,7 +429,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
-  branch: Schema.NullOr(TrimmedNonEmptyString),
+  branch: Schema.NullOr(GitRefName),
   worktreePath: Schema.NullOr(TrimmedNonEmptyString),
   linkedPullRequest: Schema.optional(Schema.NullOr(ThreadLinkedPullRequest)),
   pullRequests: Schema.optional(Schema.Array(ThreadPullRequestLink)),
@@ -1988,7 +1991,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
-  branch: Schema.NullOr(TrimmedNonEmptyString),
+  branch: Schema.NullOr(GitRefName),
   worktreePath: Schema.NullOr(TrimmedNonEmptyString),
   linkedPullRequest: Schema.optional(Schema.NullOr(ThreadLinkedPullRequest)),
   pullRequests: Schema.optional(Schema.Array(ThreadPullRequestLink)),
@@ -2896,7 +2899,7 @@ export const OrchestrationV2Command = Schema.Union([
     modelSelection: ModelSelection,
     runtimeMode: RuntimeMode,
     interactionMode: ProviderInteractionMode,
-    branch: Schema.NullOr(TrimmedNonEmptyString),
+    branch: Schema.NullOr(GitRefName),
     worktreePath: Schema.NullOr(TrimmedNonEmptyString),
     importedNativeThread: Schema.optional(
       Schema.Struct({
@@ -3035,10 +3038,10 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     title: Schema.optional(TrimmedNonEmptyString),
     regenerateTitle: Schema.optional(Schema.Boolean),
-    branch: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+    branch: Schema.optional(Schema.NullOr(GitRefName)),
     worktreePath: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
     expectedWorktreePath: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
-    expectedBranch: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+    expectedBranch: Schema.optional(Schema.NullOr(GitRefName)),
     /** A message queued in the same commit, so a workspace change cannot settle the thread first. Server-issued. */
     continuation: Schema.optional(Schema.Struct({ messageId: MessageId, text: Schema.String })),
     /** Reject unless no message or run has landed on this thread. */
@@ -3094,7 +3097,7 @@ export const OrchestrationV2Command = Schema.Union([
     snapshotSequence: NonNegativeInt,
     expected: Schema.Struct({
       workspaceRoot: TrimmedNonEmptyString,
-      branch: Schema.NullOr(TrimmedNonEmptyString),
+      branch: Schema.NullOr(GitRefName),
       worktreePath: Schema.NullOr(TrimmedNonEmptyString),
       linkedPullRequest: Schema.NullOr(ThreadLinkedPullRequest),
       branchPullRequest: Schema.NullOr(ThreadLinkedPullRequest),
@@ -3873,41 +3876,22 @@ export function isKnownOrchestrationV2EventType(type: string): boolean {
   return knownDomainEventTypes.has(type);
 }
 
-// Skip unknown event or turn-item types while advancing the resume cursor.
-const OrchestrationV2UnknownThreadStreamEvent = Schema.Struct({
-  kind: Schema.Literal("event"),
-  sequence: NonNegativeInt,
-  event: Schema.Struct({
-    type: Schema.String,
-    payload: Schema.optional(Schema.Unknown),
-  }).check(
-    Schema.makeFilter(
-      (event) =>
-        !knownDomainEventTypes.has(event.type) ||
-        (event.type === "turn-item.updated" && isUnknownTurnItem(event.payload)) ||
-        "A known event type must decode in full.",
-    ),
-  ),
-}).pipe(
-  Schema.decodeTo(
-    Schema.Struct({
-      kind: Schema.Literal("unknown-event"),
-      sequence: NonNegativeInt,
-      eventType: Schema.String,
-    }),
-    {
-      decode: SchemaGetter.transform((item) => ({
-        kind: "unknown-event" as const,
-        sequence: item.sequence,
-        eventType: item.event.type,
-      })),
-      encode: SchemaGetter.forbidden(() => "Servers never send unknown thread events."),
-    },
-  ),
+const OrchestrationV2UnknownThreadStreamEvent = makeUnknownThreadStreamEvent(
+  knownDomainEventTypes,
+  isUnknownTurnItem,
 );
+
+const {
+  revision: OrchestrationV2LiveOverlayRevision,
+  overlay: OrchestrationV2LiveOverlay,
+  markers: liveOverlayMarkers,
+} = makeLiveOverlaySchemas(OrchestrationV2TurnItem, OrchestrationV2ExecutionNode);
+export { OrchestrationV2LiveOverlay, OrchestrationV2LiveOverlayRevision };
+export type OrchestrationV2LiveOverlay = typeof OrchestrationV2LiveOverlay.Type;
 
 export const OrchestrationV2ThreadStreamItem = withRecordIdTable(
   Schema.Union([
+    ...liveOverlayMarkers,
     Schema.Struct({
       kind: Schema.Literal("synchronized"),
     }),
@@ -3925,6 +3909,7 @@ export const OrchestrationV2ThreadStreamItem = withRecordIdTable(
       kind: Schema.Literal("event"),
       sequence: NonNegativeInt,
       event: OrchestrationV2DomainEvent,
+      checkpointRevision: Schema.optionalKey(OrchestrationV2LiveOverlayRevision),
     }),
     /** Live only, for `acceptTextAppends`: `event.payload.text` is what follows `offset`. */
     Schema.Struct({
@@ -3932,6 +3917,7 @@ export const OrchestrationV2ThreadStreamItem = withRecordIdTable(
       sequence: NonNegativeInt,
       offset: NonNegativeInt,
       event: OrchestrationV2DomainEvent,
+      checkpointRevision: Schema.optionalKey(OrchestrationV2LiveOverlayRevision),
     }),
     OrchestrationV2UnknownThreadStreamEvent,
   ]),

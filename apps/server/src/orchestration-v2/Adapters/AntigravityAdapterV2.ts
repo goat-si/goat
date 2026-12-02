@@ -19,6 +19,7 @@ import * as ProviderHost from "@goat/provider-core/server/ProviderHost";
 import type { AntigravityAuth } from "../../provider/AntigravityAuth.ts";
 import type * as AcpSessionRuntime from "@goat/provider-acp/server/AcpSessionRuntime";
 import {
+  ANTIGRAVITY_GOAT_SYSTEM_PROMPT_APPEND,
   antigravityPermissionMode,
   antigravityPermissionDisposition,
   antigravityRuntimeModeForSessionMode,
@@ -42,6 +43,7 @@ import {
   antigravityApprovalOptions,
   antigravitySwarmAddChildSessionId,
   antigravitySwarmAddModel,
+  antigravityToolIsDetachedBackground,
   antigravityToolOutlivesPrompt,
   antigravityCommandOutlivesPrompt,
   antigravityBackgroundToolMessageStatus,
@@ -156,12 +158,20 @@ export function makeAntigravityAcpAdapterFlavor(
   const makeRuntime = Effect.fn("AntigravityAdapterV2.makeRuntime")(
     function* (input: AcpAdapterV2RuntimeInput) {
       const scope = yield* Scope.fork(yield* Effect.scope);
+      const hasGoatMcp = [
+        ...input.mcpServers,
+        ...(input.acpMcpServers ?? []),
+        ...(input.httpMcpServers ?? []),
+      ].some((server) => server.name === "goat");
       const runtime = yield* options
         .withProcess(
           Scope.close(scope, Exit.void),
           options.makeRuntime({
             ...input,
             clientFileReads: true,
+            ...(hasGoatMcp
+              ? { sessionSystemPromptAppend: ANTIGRAVITY_GOAT_SYSTEM_PROMPT_APPEND }
+              : {}),
           }),
         )
         .pipe(Effect.provideService(Scope.Scope, scope));
@@ -261,6 +271,8 @@ export function makeAntigravityAcpAdapterFlavor(
     deferFinalizeForBackgroundWork: true,
     wakeOnDetachedRequest: true,
     replyEndsWithUsageUpdate: true,
+    settleHeldPromptOnIdleReply: antigravitySteersWithPrompt,
+    isDetachedBackgroundTool: antigravityToolIsDetachedBackground,
     toolOutlivesPrompt: antigravityToolOutlivesPrompt,
     backgroundToolMessageStatus: antigravityBackgroundToolMessageStatus,
     // agy sometimes loses the terminal update or wake for a background command, which would
@@ -272,6 +284,8 @@ export function makeAntigravityAcpAdapterFlavor(
     // session/cancel ends the agent's running commands, so only Stop sends it once the prompt
     // has ended. A message sent while a command runs leaves the command alone.
     preserveRuntimeOnSettledInterrupt: true,
+    restartRuntimeAfterInterrupt: true,
+    escalateUnresponsiveStop: true,
     // `agy acp` reads a prompt sent mid-turn as a steer; cancel-and-restart killed its subagents.
     steersWithPrompt: antigravitySteersWithPrompt,
     ...(options.onSessionEvent === undefined ? {} : { onSessionEvent: options.onSessionEvent }),
@@ -296,6 +310,7 @@ export function makeAntigravityAcpAdapterFlavor(
         readAntigravityClientTextFile({
           fileSystem: options.fileSystem,
           path: options.path,
+          cwd,
           allowedRoots: antigravityClientFileRoots(cwd),
           request,
         }),
@@ -323,8 +338,8 @@ export function makeAntigravityAcpAdapterFlavor(
     ...(profileDirectory === undefined
       ? {}
       : {
-          watchPromptOutcome: (sessionId: string) =>
-            watchAntigravityPromptOutcome(profileDirectory, sessionId),
+          watchPromptOutcome: (sessionId, _session, turnStart) =>
+            watchAntigravityPromptOutcome(profileDirectory, sessionId, turnStart),
           subagentsOutlivingPrompt: ({ sessionId, nativeTaskIds }) =>
             readAntigravityChildrenAtWork({
               profileDirectory,

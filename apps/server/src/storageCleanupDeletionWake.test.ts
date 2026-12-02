@@ -8,6 +8,7 @@ import {
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import { makeStorageCleanupWorker } from "./storageCleanupWorker.ts";
 import {
   cleanupFixture,
@@ -38,6 +39,7 @@ it.effect("deletion schedules checkpoint cleanup even when worktree deletion is 
         Stream.concat(Stream.fromEffect(Deferred.succeed(delivered, undefined)).pipe(Stream.drain)),
       ),
     );
+    yield* TestClock.adjust("10 seconds");
     yield* fixture.service.reports.pipe(
       Stream.filter((report) => report !== null),
       Stream.take(1),

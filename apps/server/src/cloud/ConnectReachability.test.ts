@@ -3,6 +3,8 @@ import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";
 
 import { GOAT_CONNECT_TROUBLESHOOTING_SECTIONS } from "@goat/contracts";
+import * as HostProcess from "@goat/shared/HostProcess";
+import { SpawnExecutableResolution, type SpawnExecutableResolver } from "@goat/shared/shell";
 import { describe, expect, it } from "@effect/vitest";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
@@ -11,9 +13,10 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
+import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { ChildProcessSpawner } from "effect/process";
 import { vi } from "vite-plus/test";
 
@@ -116,14 +119,19 @@ const cloudflareErrorPage = (request: HttpClientRequest.HttpClientRequest, code:
     : `<!doctype html><h1><span>Error</span> <span>${code}</span></h1>`;
 
 const reachabilityLayer = (
-  respond: Effect.Effect<ServedResponse>,
+  respond: Effect.Effect<ServedResponse, HttpClientError.HttpClientError>,
   restartConnector: (pid: number, stillDead: Effect.Effect<boolean>) => Effect.Effect<boolean>,
+  options: {
+    readonly connector?: ManagedEndpointRuntime.ConnectorFacts;
+    readonly spawner?: ChildProcessSpawner.ChildProcessSpawner["Service"];
+    readonly resolveExecutable?: SpawnExecutableResolver;
+  } = {},
 ) =>
   ConnectReachability.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
         Layer.mock(ManagedEndpointRuntime.CloudManagedEndpointRuntime)({
-          inspectConnector: Effect.succeed(connected),
+          inspectConnector: Effect.succeed(options.connector ?? connected),
           readinessChanged: Stream.never,
           restartConnector,
         }),
@@ -150,8 +158,10 @@ const reachabilityLayer = (
         ),
         Layer.succeed(
           ChildProcessSpawner.ChildProcessSpawner,
-          ChildProcessSpawner.make(() => Effect.die("no tailscale")),
+          options.spawner ?? ChildProcessSpawner.make(() => Effect.die("no tailscale")),
         ),
+        Layer.succeed(SpawnExecutableResolution, options.resolveExecutable ?? (() => undefined)),
+        Layer.succeed(HostProcess.Platform, "linux"),
       ),
     ),
   );
@@ -378,6 +388,22 @@ describe("ConnectReachability stale connector recovery", () => {
   );
 });
 
+const lookupFailed = (code: string) =>
+  Effect.fail(
+    new HttpClientError.HttpClientError({
+      reason: new HttpClientError.TransportError({
+        request: HttpClientRequest.get("https://env.example.test"),
+        cause: new TypeError("fetch failed", {
+          cause: Object.assign(new Error(`getaddrinfo ${code} env.example.test`), {
+            code,
+            syscall: "getaddrinfo",
+            hostname: "env.example.test",
+          }),
+        }),
+      }),
+    }),
+  );
+
 describe("GOAT Connect troubleshooting links", () => {
   it("each section resolves to a heading or a legacy anchor in the user guide", () => {
     const guide = NodeFS.readFileSync(
@@ -400,4 +426,137 @@ describe("GOAT Connect troubleshooting links", () => {
       expect(anchors, section).toContain(section);
     }
   });
+});
+
+describe("ConnectReachability tailscale and edge probes", () => {
+  const exitNodeStatusJson = JSON.stringify({
+    ExitNodeStatus: { Online: true },
+    Peer: { peer1: { ExitNode: true, DNSName: "exit-box.tail.ts.net." } },
+  });
+  const exitNodeHint =
+    'Tailscale exit node "exit-box" is on. Traffic to Cloudflare goes through it.';
+  const tailscaleOnPath: SpawnExecutableResolver = (command) =>
+    command === "tailscale" ? "/usr/bin/tailscale" : undefined;
+
+  const countingSpawner = () => {
+    const counter = { spawns: 0 };
+    const spawner = ChildProcessSpawner.make(() => {
+      counter.spawns += 1;
+      return Effect.succeed(
+        ChildProcessSpawner.makeHandle({
+          pid: ChildProcessSpawner.ProcessId(1),
+          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+          isRunning: Effect.succeed(false),
+          kill: () => Effect.void,
+          unref: Effect.succeed(Effect.void),
+          stdin: Sink.drain,
+          stdout: Stream.make(new TextEncoder().encode(exitNodeStatusJson)),
+          stderr: Stream.empty,
+          all: Stream.empty,
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+        }),
+      );
+    });
+    return { counter, spawner };
+  };
+
+  const mockEdgeTimeout = () =>
+    vi.spyOn(NodeNet, "connect").mockImplementation(() => {
+      const socket = new NodeNet.Socket();
+      queueMicrotask(() => socket.emit("error", new Error("ETIMEDOUT")));
+      return socket;
+    });
+
+  const runCheck = (layer: ReturnType<typeof reachabilityLayer>) =>
+    ConnectReachability.ConnectReachability.use((reachability) => reachability.check).pipe(
+      Effect.provide(layer),
+    );
+  const noRestart = () => Effect.succeed(false);
+
+  it.effect("does not spawn tailscale when the CLI is not installed", () =>
+    Effect.gen(function* () {
+      using _connect = mockEdgeTimeout();
+      const { counter, spawner } = countingSpawner();
+      const result = yield* runCheck(
+        reachabilityLayer(Effect.succeed({ status: 200, body: "" }), noRestart, {
+          connector: notConnected,
+          spawner,
+        }),
+      );
+      expect(result).toMatchObject({
+        cause: "edge_unreachable",
+        hint: "A VPN, proxy, or firewall may block it.",
+      });
+      expect(counter.spawns).toBe(0);
+    }),
+  );
+
+  it.effect("names the exit node when the edge is unreachable", () =>
+    Effect.gen(function* () {
+      using _connect = mockEdgeTimeout();
+      const { counter, spawner } = countingSpawner();
+      const result = yield* runCheck(
+        reachabilityLayer(Effect.succeed({ status: 200, body: "" }), noRestart, {
+          connector: notConnected,
+          spawner,
+          resolveExecutable: tailscaleOnPath,
+        }),
+      );
+      expect(result).toMatchObject({ cause: "edge_unreachable", hint: exitNodeHint });
+      expect(counter.spawns).toBe(1);
+    }),
+  );
+
+  it.effect("skips the exit node lookup when the edge answers", () =>
+    Effect.gen(function* () {
+      using connectSpy = mockEdgeConnect();
+      const { counter, spawner } = countingSpawner();
+      const result = yield* runCheck(
+        reachabilityLayer(Effect.succeed({ status: 200, body: "" }), noRestart, {
+          connector: notConnected,
+          spawner,
+          resolveExecutable: tailscaleOnPath,
+        }),
+      );
+      expect(result).toMatchObject({ cause: "connector_not_ready" });
+      expect(connectSpy).toHaveBeenCalled();
+      expect(counter.spawns).toBe(0);
+    }),
+  );
+
+  it.effect.each([
+    [502, "", "origin_unreachable"],
+    [530, { cloudflareError: 1033 }, "no_connector"],
+  ] as const)("runs neither probe for HTTP %i", ([status, body, cause]) =>
+    Effect.gen(function* () {
+      using connectSpy = mockEdgeConnect();
+      const { counter, spawner } = countingSpawner();
+      const result = yield* runCheck(
+        reachabilityLayer(Effect.succeed({ status, body }), noRestart, {
+          spawner,
+          resolveExecutable: tailscaleOnPath,
+        }),
+      );
+      expect(result).toMatchObject({ cause });
+      expect(connectSpy).not.toHaveBeenCalled();
+      expect(counter.spawns).toBe(0);
+    }),
+  );
+
+  it.effect("reads only the exit node for a DNS failure", () =>
+    Effect.gen(function* () {
+      using connectSpy = mockEdgeConnect();
+      const { counter, spawner } = countingSpawner();
+      const result = yield* runCheck(
+        reachabilityLayer(lookupFailed("ENOTFOUND"), noRestart, {
+          spawner,
+          resolveExecutable: tailscaleOnPath,
+        }),
+      );
+      expect(result).toMatchObject({ cause: "dns_failed", hint: exitNodeHint });
+      expect(connectSpy).not.toHaveBeenCalled();
+      expect(counter.spawns).toBe(1);
+    }),
+  );
 });

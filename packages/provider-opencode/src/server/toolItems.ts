@@ -1,5 +1,6 @@
 import { HTML_RENDER_TOOL_NAME } from "@goat/shared/htmlRender";
 import type { OrchestrationV2ExecutionNode, OrchestrationV2TurnItem } from "@goat/contracts";
+import { splitsSurrogatePair } from "@goat/shared/assistantCitations";
 import { resolveGoatMcpToolId } from "@goat/shared/goatMcpToolPresentation";
 import { formatReadToolLabel, formatSearchToolLabel } from "@goat/shared/toolActivity";
 import { imageBlockFromDataUrl, MAX_TOOL_OUTPUT_IMAGES } from "@goat/shared/toolOutput";
@@ -8,6 +9,14 @@ import { recordValue } from "./records.ts";
 
 // Search results stay on the timeline wire, so keep their text a preview.
 const SEARCH_PREVIEW_MAX_CHARS = 8_000;
+
+const searchPreview = (output: string) =>
+  output.slice(
+    0,
+    splitsSurrogatePair(output, SEARCH_PREVIEW_MAX_CHARS)
+      ? SEARCH_PREVIEW_MAX_CHARS - 1
+      : SEARCH_PREVIEW_MAX_CHARS,
+  );
 
 export function openCodeToolTitle(part: ToolPart): string | null {
   return part.state.status === "running" || part.state.status === "completed"
@@ -234,9 +243,7 @@ export function openCodeToolTurnItem(
         ...(!output?.trim() || searchRoot === undefined
           ? {}
           : {
-              results: [
-                { fileName: searchRoot, preview: output.slice(0, SEARCH_PREVIEW_MAX_CHARS) },
-              ],
+              results: [{ fileName: searchRoot, preview: searchPreview(output) }],
             }),
       };
     }
@@ -253,7 +260,7 @@ export function openCodeToolTurnItem(
               results: [
                 {
                   ...(url === undefined ? {} : { url }),
-                  snippet: output.slice(0, SEARCH_PREVIEW_MAX_CHARS),
+                  snippet: searchPreview(output),
                 },
               ],
             }),

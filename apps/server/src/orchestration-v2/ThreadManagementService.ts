@@ -1,3 +1,5 @@
+import { makeStopDelegatedTasks } from "./StopDelegatedTasks.ts";
+export { makeStopDelegatedTasks } from "./StopDelegatedTasks.ts";
 import { existingThreadIdsForCommand } from "./existingThreadIdsForCommand.ts";
 export { existingThreadIdsForCommand } from "./existingThreadIdsForCommand.ts";
 import { stampThreadCreate } from "./threadCreateMessage.ts";
@@ -234,9 +236,11 @@ export interface ThreadManagementServiceShape {
     readonly threadId: ThreadId;
   }) => Effect.Effect<OrchestrationV2ThreadProjection, ThreadManagementError>;
   readonly getShellSnapshot: Orchestrator.OrchestratorV2["Service"]["getShellSnapshot"];
+  readonly listMcpThreadPage: Orchestrator.OrchestratorV2["Service"]["listMcpThreadPage"];
   readonly getAgentAwarenessSnapshot: Orchestrator.OrchestratorV2["Service"]["getAgentAwarenessSnapshot"];
   readonly listActiveSubagentThreadIds: Orchestrator.OrchestratorV2["Service"]["listActiveSubagentThreadIds"];
   readonly listLaunchEdges: Orchestrator.OrchestratorV2["Service"]["listLaunchEdges"];
+  readonly listActiveShellIndex: Orchestrator.OrchestratorV2["Service"]["listActiveShellIndex"];
   readonly countThreads: Orchestrator.OrchestratorV2["Service"]["countThreads"];
   readonly listOlderSettledThreads: Orchestrator.OrchestratorV2["Service"]["listOlderSettledThreads"];
   readonly readShellSnapshot: (
@@ -442,62 +446,6 @@ export function latestActiveRun(
   return projection.runs
     .filter(isActiveRun)
     .toSorted((left, right) => right.ordinal - left.ordinal)[0];
-}
-
-/** The `stopDelegatedTasks` walk over the given dispatcher, shared with test harnesses. */
-export function makeStopDelegatedTasks(deps: {
-  readonly dispatch: ThreadManagementServiceShape["dispatch"];
-  readonly getThreadRecords: Orchestrator.OrchestratorV2Shape["getThreadRecords"];
-}): ThreadManagementServiceShape["stopDelegatedTasks"] {
-  const stopDelegatedTasks: ThreadManagementServiceShape["stopDelegatedTasks"] = Effect.fn(
-    "ThreadManagementService.stopDelegatedTasks",
-  )(function* (input) {
-    const { subagents } = yield* deps.getThreadRecords(input.threadId, ["subagents"]);
-    const failures: Array<
-      | Orchestrator.OrchestratorV2Error
-      | ThreadManagementProviderInstanceDisabledError
-      | ThreadManagementWorktreeUnrestorableError
-    > = [];
-    const stopCascadeFrom = input.stopCascadeFrom ?? input.threadId;
-    for (const task of subagents) {
-      if (
-        task.origin !== "app_owned" ||
-        task.childThreadId === null ||
-        task.promotedAt !== undefined
-      )
-        continue;
-      const threadId = task.childThreadId;
-      if (input.childThreadIds !== undefined && !input.childThreadIds.includes(threadId)) continue;
-      yield* deps
-        .dispatch({
-          type: "thread.stop",
-          commandId: CommandId.make(`${input.commandId}:stop:${threadId}`),
-          threadId,
-          stopDelegatedTasks: false,
-          ...(input.reason === undefined ? {} : { reason: input.reason }),
-          stopCascadeFrom,
-        })
-        .pipe(
-          Effect.andThen(
-            stopDelegatedTasks({
-              ...input,
-              threadId,
-              childThreadIds: undefined,
-              stopCascadeFrom,
-            }),
-          ),
-          Effect.catch((error) =>
-            Effect.logWarning("Unable to stop a delegated task", {
-              parentThreadId: input.threadId,
-              threadId,
-              error,
-            }).pipe(Effect.andThen(Effect.sync(() => failures.push(error)))),
-          ),
-        );
-    }
-    if (failures[0] !== undefined) return yield* Effect.fail(failures[0]);
-  });
-  return stopDelegatedTasks;
 }
 
 function latestSteerableRun(
@@ -2028,7 +1976,7 @@ const make = Effect.gen(function* () {
     }),
     dispatch,
     getThreadHistoryPage: Effect.fn("ThreadManagementService.getThreadHistoryPage")(
-      function (threadId, cursor, throughEntryId, conversationOnly, workMode) {
+      function (threadId, cursor, throughEntryId, conversationOnly, workMode, compactWindow) {
         return ensureProjectionTranscript(threadId).pipe(
           Effect.andThen(
             orchestrator.getThreadHistoryPage(
@@ -2037,6 +1985,7 @@ const make = Effect.gen(function* () {
               throughEntryId,
               conversationOnly,
               workMode,
+              compactWindow,
             ),
           ),
         );
@@ -2083,9 +2032,11 @@ const make = Effect.gen(function* () {
     getProjectThreadRecords,
     getProjectThread,
     getShellSnapshot: orchestrator.getShellSnapshot,
+    listMcpThreadPage: orchestrator.listMcpThreadPage,
     getAgentAwarenessSnapshot: orchestrator.getAgentAwarenessSnapshot,
     listActiveSubagentThreadIds: orchestrator.listActiveSubagentThreadIds,
     listLaunchEdges: orchestrator.listLaunchEdges,
+    listActiveShellIndex: orchestrator.listActiveShellIndex,
     countThreads: orchestrator.countThreads,
     listOlderSettledThreads: orchestrator.listOlderSettledThreads,
     readShellSnapshot: orchestrator.readShellSnapshot,

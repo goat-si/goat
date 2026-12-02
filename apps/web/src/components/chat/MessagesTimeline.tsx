@@ -388,6 +388,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
     () => new Map(),
   );
   const [fullscreenAppRowId, setFullscreenAppRowId] = useState<string | null>(null);
+  const [historyLoadSettling, setHistoryLoadSettling] = useState(false);
+  if (historyControls?.loading && !historyLoadSettling) setHistoryLoadSettling(true);
   let paintedExpandedRunIds = expandedRunIds;
   let paintedExpandedWorkGroupIds = expandedWorkGroupIds;
   let paintedExpandedAttemptIds = expandedAttemptIds;
@@ -405,6 +407,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     });
     setPositionedThreadKey(null);
     setSettlingListIdentity(listIdentityKey);
+    setHistoryLoadSettling(false);
     // A viewer pinned in another thread must not keep live follow off here,
     // nor when that thread comes back.
     setFullscreenAppRowId(null);
@@ -991,6 +994,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     // frame the previous thread scheduled laid out the previous thread's rows.
     if (laidOutData === rows) {
       setSettlingListIdentity((current) => (current === listIdentityKey ? null : current));
+      if (!historyControls?.loading) setHistoryLoadSettling(false);
     }
     handleScroll();
   });
@@ -1106,13 +1110,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
       workspaceRoot={workspaceRoot}
     />
   );
+  const defaultListHeader = topFadeEnabled ? TIMELINE_LIST_FADE_HEADER : TIMELINE_LIST_HEADER;
   const listHeaderLeadingContent =
     parentThreadLink === null ? (
-      topFadeEnabled ? (
-        TIMELINE_LIST_FADE_HEADER
-      ) : (
-        TIMELINE_LIST_HEADER
-      )
+      defaultListHeader
     ) : (
       <div className="messages-timeline-row-frame">
         <div className="chat-content-lane pt-1 sm:pt-2">
@@ -1129,7 +1130,16 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const listHeader = (
     <>
       {parentThreadLink === null ? listHeaderLeadingContent : null}
-      {historyControls ? <TimelineHistoryControl {...historyControls} /> : null}
+      {historyControls ? (
+        <TimelineHistoryControl
+          {...historyControls}
+          onLoadEarlier={(throughEntryId) => {
+            navigateTimeline();
+            setHistoryLoadSettling(true);
+            historyControls.onLoadEarlier(throughEntryId);
+          }}
+        />
+      ) : null}
       {parentThreadLink !== null ? listHeaderLeadingContent : null}
     </>
   );
@@ -1279,7 +1289,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
     anchoredEndSpace ||
     !liveFollowEnabled ||
     fullscreenAppRowId !== null ||
-    disclosureToggleSettling
+    disclosureToggleSettling ||
+    historyControls?.loading ||
+    historyLoadSettling
       ? false
       : isWorking && !syncing && !prefersReducedMotion && settlingListIdentity === null
         ? TIMELINE_MAINTAIN_SCROLL_AT_END_SMOOTH

@@ -38,6 +38,10 @@ export function makeRestartEffect(input: {
           providerThreadId: request.providerThreadId,
           providerTurnId: request.providerTurnId,
           interruptedAttemptId: request.interruptedAttemptId,
+          ...(request.sessionTransition?.type === "detach" ||
+          request.sessionTransition?.type === "replace"
+            ? { requestRuntimeRestart: true }
+            : {}),
           ...(request.sessionTransition?.type === "replace"
             ? {
                 replacementProviderSessionId:

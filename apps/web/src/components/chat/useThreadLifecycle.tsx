@@ -711,9 +711,14 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
       );
     };
   const shortcuts = {
-    "thread.regenerateTitle": () => {
+    "thread.regenerateTitle": ({ event }) => {
       if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return false;
-      if (!activeThreadShell || !activeThreadRef || activeThreadShell.titleRegeneration != null)
+      if (
+        event.repeat ||
+        !activeThreadShell ||
+        !activeThreadRef ||
+        activeThreadShell.titleRegeneration != null
+      )
         return;
       if (!readEnvironmentSupportsTitleRegeneration(activeThreadRef.environmentId)) return;
       void regenerateThreadTitle({
@@ -724,9 +729,10 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
         if (toast) toastManager.add(toast);
       });
     },
-    "thread.settle": () => {
+    "thread.settle": ({ event }) => {
       if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return false;
-      if (!activeThreadShell || !activeThreadRef || !supportsSettlement) return;
+      // A held key would toggle back on every repeat; act on the first press only.
+      if (event.repeat || !activeThreadShell || !activeThreadRef || !supportsSettlement) return;
       if (activeThreadSettled) {
         void handleUnsettleActiveThread();
         return;
@@ -743,7 +749,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
         return false;
       }
       if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return false;
-      if (!activeThreadShell || !activeThreadRef || !supportsPinning) return;
+      if (event.repeat || !activeThreadShell || !activeThreadRef || !supportsPinning) return;
       void (
         activeThreadPinned ? confirmAndUnpinThread(activeThreadRef) : pinThread(activeThreadRef)
       ).then(

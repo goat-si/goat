@@ -102,6 +102,14 @@ export const OPEN_MODEL_ACCESS_RELEASE = [1, 5, 1] as const;
 // `agy acp` 1.5.0 steers a running turn with the next prompt; the 1.4 harness queues it.
 const PROMPT_STEERING_RELEASE = [1, 5, 0] as const;
 
+/**
+ * Appended to Antigravity's native system prompt on GOAT MCP sessions: calling `agy`'s native
+ * `schedule` tool leaves an `in_progress` timer alive and can hold `session/prompt` open after
+ * the reply finishes, blocking queued GOAT messages and remote reports.
+ */
+export const ANTIGRAVITY_GOAT_SYSTEM_PROMPT_APPEND =
+  'Do not call your native `schedule` tool for timers or recurring jobs: it holds your ACP turn open and blocks queued GOAT messages and remote reports. Use GOAT\'s `schedule.create` (`goat_call {path:"schedule.create", args:{...}}`) instead, then end your turn.';
+
 export const antigravitySteersWithPrompt = (
   initializeResult: EffectAcpSchema.InitializeResponse,
 ) => {
@@ -158,6 +166,7 @@ export const makeAntigravityAcpRuntime = Effect.fn("makeAntigravityAcpRuntime")(
       authenticateEagerly: true,
       resumeMethod: "resume",
       cancelBehavior: "wait-for-prompt",
+      cancelTimeout: input.cancelTimeout ?? "2 seconds",
       clientInfo: { name: "goat", title: "GOAT", version: packageJson.version },
       sessionMeta: (initializeResult) =>
         antigravitySessionMeta(initializeResult, input.sessionSystemPromptAppend),
