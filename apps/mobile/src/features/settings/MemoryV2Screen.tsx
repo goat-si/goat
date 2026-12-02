@@ -616,7 +616,10 @@ function MemoryV2ConnectedScreen({
     });
     return () => { active = false; };
   }, [actions, historyRetry, selectedFileKey]);
-  const selectedFile = historyFile?.path === selectedFileBase?.path ? historyFile : selectedFileBase;
+  // plain values first: the React Compiler cannot lower optional chaining inside a ternary test
+  const historyPath = historyFile ? historyFile.path : undefined;
+  const selectedBasePath = selectedFileBase ? selectedFileBase.path : undefined;
+  const selectedFile = historyPath === selectedBasePath ? historyFile : selectedFileBase;
   const effectiveBots = baseSnapshot.bots.map((bot) => ({
     ...bot,
     excludeSharedMemory: overrides.botIsolation?.[bot.botId] ?? bot.excludeSharedMemory,

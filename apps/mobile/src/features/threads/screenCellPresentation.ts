@@ -342,7 +342,7 @@ export function normalizeScreenCellStatus(
 
   switch (itemStatus) {
     case "pending":
-    case "in_progress":
+    case "running":
     case "waiting":
       return "running";
     case "failed":
