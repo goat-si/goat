@@ -2,10 +2,23 @@
 // check, v1's payload checks, and event forwarding.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { installPreviewEventForwarding, installPreviewIpc, type PreviewIpcEvent } from "./ipc.ts";
+import {
+  installPreviewEventForwarding,
+  installPreviewIpc,
+  type PreviewDownloadsIpcPort,
+  type PreviewIpcEvent,
+  type PreviewPasskeysIpcPort,
+  type PreviewSessionsIpcPort,
+} from "./ipc.ts";
+import { resolvePartitionScope } from "./BrowserSession.ts";
+import type { DesktopPreviewDownloadRecord } from "./previewContracts.ts";
 import { calls, makeTestManager, makeTestPreviewWebContents } from "../test-fixtures/previewTestkit.ts";
 
-const setup = () => {
+const setup = (ports?: {
+  readonly sessions?: PreviewSessionsIpcPort;
+  readonly downloads?: PreviewDownloadsIpcPort;
+  readonly passkeys?: PreviewPasskeysIpcPort;
+}) => {
   const { manager, setFromId } = makeTestManager();
   const mainFrame = { parent: null, url: "goat2-dev://app/" };
   const appContents = { isDestroyed: () => false, mainFrame };
@@ -24,6 +37,9 @@ const setup = () => {
     ipcMain,
     manager,
     isTrustedAppFrame: (event) => event.senderFrame?.url.startsWith("goat2-dev://app") === true,
+    sessions: ports?.sessions,
+    downloads: ports?.downloads,
+    passkeys: ports?.passkeys,
   });
   const invoke = (channel: string, payload: unknown, event: PreviewIpcEvent = { sender: appContents, senderFrame: mainFrame } as never) =>
     Promise.resolve().then(() => handlers.get(channel)!(event, payload));
@@ -172,5 +188,122 @@ describe("preview ipc", () => {
     await invoke("desktop:preview-stop-find-in-page", { tabId: "tab_find" });
     assert.deepEqual(stopCalls, [["clearSelection"]]);
     stop();
+  });
+
+  it("handles multi-profile/incognito config, clearCookies/clearCache, downloads, and passkeys status IPC", async () => {
+    const getSessionCalls: Array<{
+      readonly environmentId: string;
+      readonly profileId?: string | undefined;
+      readonly incognito?: boolean | undefined;
+    }> = [];
+    const clearCookiesCalls: Array<ReadonlyArray<string> | undefined> = [];
+    const clearCacheCalls: Array<ReadonlyArray<string> | undefined> = [];
+    const downloadListeners = new Set<(record: DesktopPreviewDownloadRecord) => void>();
+    const sampleDownload: DesktopPreviewDownloadRecord = {
+      id: "dl_1",
+      url: "https://localhost:3000/file.zip",
+      filename: "file.zip",
+      mimeType: "application/zip",
+      savePath: "/tmp/file.zip",
+      totalBytes: 128,
+      receivedBytes: 64,
+      state: "progressing",
+      startedAt: 1_000,
+      completedAt: null,
+      webContentsId: 42,
+    };
+    const cancelledIds: Array<string> = [];
+
+    const downloadsPort: PreviewDownloadsIpcPort = {
+      listDownloads: () => [sampleDownload],
+      cancelDownload: (id) => {
+        cancelledIds.push(id);
+        return id === "dl_1";
+      },
+      onUpdate: (listener) => {
+        downloadListeners.add(listener);
+        return () => downloadListeners.delete(listener);
+      },
+    };
+    const sessionsPort: PreviewSessionsIpcPort = {
+      getSession: async (input) => {
+        getSessionCalls.push(input);
+        return {};
+      },
+      clearCookies: async (partitions) => {
+        clearCookiesCalls.push(partitions);
+      },
+      clearCache: async (partitions) => {
+        clearCacheCalls.push(partitions);
+      },
+    };
+    const passkeysPort: PreviewPasskeysIpcPort = {
+      status: () => ({ configured: true, bridgeEnabled: true, platform: "darwin" }),
+    };
+
+    const { manager, invoke } = setup({
+      sessions: sessionsPort,
+      downloads: downloadsPort,
+      passkeys: passkeysPort,
+    });
+    const payloadError = { _tag: "PreviewIpcPayloadError" };
+
+    // getPreviewConfig: default, named profile, incognito, and validation.
+    await assert.rejects(
+      invoke("desktop:preview-get-config", { environmentId: "local", incognito: "yes" }),
+      payloadError,
+    );
+    const workScope = resolvePartitionScope("local", "work");
+    assert.deepEqual(await invoke("desktop:preview-get-config", { environmentId: "local", profileId: "work" }), {
+      partition: workScope.partition,
+      webPreferences: "contextIsolation=true,sandbox=true,nodeIntegration=false",
+    });
+    const incognitoScope = resolvePartitionScope("local", undefined, true);
+    assert.deepEqual(await invoke("desktop:preview-get-config", { environmentId: "local", incognito: true }), {
+      partition: incognitoScope.partition,
+      webPreferences: "contextIsolation=true,sandbox=true,nodeIntegration=false",
+      incognito: true,
+    });
+    assert.equal(getSessionCalls.length, 2);
+
+    // clearCookies & clearCache: payload validation, global clear, and profile-targeted clear.
+    await assert.rejects(invoke("desktop:preview-clear-cookies", "bad"), payloadError);
+    await assert.rejects(invoke("desktop:preview-clear-cookies", { profileId: "work" }), payloadError);
+    await assert.rejects(invoke("desktop:preview-clear-cookies", { incognito: true }), payloadError);
+    await assert.rejects(invoke("desktop:preview-clear-cache", { environmentId: "  " }), payloadError);
+    await assert.rejects(invoke("desktop:preview-clear-cache", { environmentId: "local", incognito: 1 }), payloadError);
+
+    await invoke("desktop:preview-clear-cookies", undefined);
+    await invoke("desktop:preview-clear-cookies", { environmentId: "local" });
+    await invoke("desktop:preview-clear-cookies", { environmentId: "local", profileId: "work" });
+    assert.deepEqual(clearCookiesCalls, [undefined, undefined, [workScope.partition]]);
+
+    await invoke("desktop:preview-clear-cache", { environmentId: "local", incognito: true });
+    assert.deepEqual(clearCacheCalls, [[incognitoScope.partition]]);
+
+    // downloads list, cancel, and event forwarding.
+    await assert.rejects(invoke("desktop:preview-downloads-list", { extra: true }), payloadError);
+    assert.deepEqual(await invoke("desktop:preview-downloads-list", undefined), [sampleDownload]);
+    await assert.rejects(invoke("desktop:preview-download-cancel", { downloadId: " " }), payloadError);
+    assert.equal(await invoke("desktop:preview-download-cancel", { downloadId: "dl_1" }), true);
+    assert.equal(await invoke("desktop:preview-download-cancel", { downloadId: "dl_missing" }), false);
+    assert.deepEqual(cancelledIds, ["dl_1", "dl_missing"]);
+
+    const sent: unknown[][] = [];
+    const stop = installPreviewEventForwarding(manager, (...args) => sent.push(args), {
+      downloads: downloadsPort,
+    });
+    for (const listener of downloadListeners) listener(sampleDownload);
+    assert.deepEqual(sent.at(-1), ["desktop:preview-download-update", sampleDownload]);
+    stop();
+    assert.equal(downloadListeners.size, 0);
+
+    // passkeys status.
+    await assert.rejects(invoke("desktop:preview-passkeys-status", { extra: true }), payloadError);
+    assert.deepEqual(await invoke("desktop:preview-passkeys-status", undefined), {
+      configured: true,
+      bridgeEnabled: true,
+      platform: "darwin",
+    });
   });
 });

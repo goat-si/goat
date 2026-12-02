@@ -1108,6 +1108,7 @@ pub struct Supervisor {
     app_engine: Option<Arc<dyn super::app_port::AppEngine>>,
     tab_port: Option<Arc<dyn super::relay::TabPort>>,
     cursor_phases: Option<crate::cursor::ScreenCursorPhases>,
+    site_notes: Option<Arc<super::site_notes::SiteNotesStore>>,
     threads: Mutex<HashMap<String, Arc<Thread>>>,
     slots: Arc<Semaphore>,
     live_slots: Arc<Semaphore>,
@@ -1141,6 +1142,14 @@ impl Supervisor {
         self.cursor_phases = cursor_phases;
         self
     }
+    /// The host-owned per-origin site notes store delivered once per `(thread, origin)` to `tab.note`.
+    pub fn with_site_notes(
+        mut self,
+        site_notes: Option<Arc<super::site_notes::SiteNotesStore>>,
+    ) -> Self {
+        self.site_notes = site_notes;
+        self
+    }
     /// Returns the cursor phase tracker used by screen cells in this supervisor, when attached.
     pub fn cursor_phases(&self) -> Option<&crate::cursor::ScreenCursorPhases> {
         self.cursor_phases.as_ref()
@@ -1150,6 +1159,7 @@ impl Supervisor {
             app_engine: None,
             tab_port: None,
             cursor_phases: None,
+            site_notes: None,
             threads: Mutex::new(HashMap::new()),
             slots: Arc::new(Semaphore::new(CAPACITY)),
             live_slots: Arc::new(Semaphore::new(CAPACITY)),
@@ -1334,6 +1344,7 @@ impl Supervisor {
             child = Some(spawned);
         }
         let mut child = child.expect("child was spawned");
+        child.child().set_site_notes(self.site_notes.clone());
         let reset = request.reset;
         let cell_id = request.cell_id.to_owned();
         let result = tokio::select! { biased;

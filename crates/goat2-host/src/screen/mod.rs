@@ -4,6 +4,7 @@ pub mod child;
 pub mod goat_port;
 pub mod journal;
 pub mod relay;
+pub mod site_notes;
 pub mod supervisor;
 mod tabs;
 #[doc(hidden)]
