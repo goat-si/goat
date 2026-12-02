@@ -22,8 +22,8 @@ import {
 export const THREAD_HISTORY_PAGE_POLICY = {
   maxUserTurns: 6,
   maxItems: 48,
-  maxTurnItems: 120,
-  maxEncodedBytes: 393_216,
+  maxTurnItems: 250,
+  maxEncodedBytes: 1_048_576,
 } as const;
 
 /** Tighter tail window for bandwidth- and memory-constrained mobile clients. */

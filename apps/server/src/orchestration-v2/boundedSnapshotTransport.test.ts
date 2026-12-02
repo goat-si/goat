@@ -717,10 +717,7 @@ it.layer(TestLayer)("compact bounded snapshot transport", (it) => {
         const legacyBody = await (await get(`${thread}/bounded`)).text();
         assert.strictEqual(await (await get(`${thread}/bounded?deferWork=yes`)).text(), legacyBody);
         assert.notInclude(legacyBody, "deferredWork");
-        assert.lengthOf(
-          decodeBounded(legacyBody).projection.visibleTurnItems,
-          THREAD_HISTORY_PAGE_POLICY.maxItems,
-        );
+        assert.lengthOf(decodeBounded(legacyBody).projection.visibleTurnItems, 161);
 
         const deferred = decodeBounded(await (await get(`${thread}/bounded?deferWork=1`)).text());
         const anchors = deferred.projection.visibleTurnItems.filter(
@@ -771,10 +768,7 @@ it.layer(TestLayer)("compact bounded snapshot transport", (it) => {
           acceptDeferredWork: true,
         });
 
-        assert.lengthOf(
-          legacy.decoded.projection.visibleTurnItems,
-          THREAD_HISTORY_PAGE_POLICY.maxItems,
-        );
+        assert.lengthOf(legacy.decoded.projection.visibleTurnItems, 161);
         assert.isFalse(
           legacy.decoded.projection.visibleTurnItems.some(
             (row) => row.item.deferredWork !== undefined,

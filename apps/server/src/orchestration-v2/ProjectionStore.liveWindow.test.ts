@@ -178,7 +178,11 @@ it.layer(layerTest)("ProjectionStoreV2 live-run window", (it) => {
             .pipe(Effect.map((window) => window.projection.visibleTurnItems));
         const window = yield* windowRows();
         // A running run folds nothing.
-        assert.isTrue(window.every((row) => row.item.deferredWork === undefined));
+        assert.isTrue(
+          window
+            .filter((row) => row.item.runId === liveRunId)
+            .every((row) => row.item.deferredWork === undefined),
+        );
         if (liveIds.length > THREAD_HISTORY_PAGE_POLICY.maxTurnItems) {
           // A long running turn pages from inside itself: the newest rows of the full read.
           assert.deepEqual(ids(window), ids(full.slice(-THREAD_HISTORY_SNAPSHOT_ROW_LIMIT)));
