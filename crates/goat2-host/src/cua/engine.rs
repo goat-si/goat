@@ -5204,6 +5204,34 @@ read line
         )
     }
 
+    #[cfg(unix)]
+    fn startup_ctx() -> AppCallCtx {
+        let mut context = ctx(None, None);
+        context.deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        context
+    }
+
+    #[cfg(unix)]
+    async fn wait_fake_driver_startup<T>(
+        log: &std::path::Path,
+        call: impl std::future::Future<Output = T>,
+    ) -> T {
+        let ready = log.with_extension("initialize-ready");
+        // Each wrapped call must prove the generation it starts, not reuse an earlier child's marker.
+        let _ = std::fs::remove_file(&ready);
+        let wait = async {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while !ready.exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("fake driver did not answer initialize");
+        };
+        let (result, ()) = tokio::join!(call, wait);
+        result
+    }
+
     async fn engine_with_binding(desk: Arc<Desk>) -> CuaAppEngine {
         let engine = CuaAppEngine::new(None, None, desk);
         engine.inner.lock().await.bindings.insert(
@@ -6123,6 +6151,7 @@ read line
 import json, os, sys, time
 
 LOG_PATH = {log_path:?}
+READY_PATH = {ready_path:?}
 {hello_stmt}
 
 def log_event(obj):
@@ -6165,6 +6194,8 @@ for raw in sys.stdin:
                 "serverInfo": {{"name": "cua-driver", "version": "{version}"}},
             }},
         }})
+        with open(READY_PATH, "w") as ready:
+            ready.write(str(os.getpid()))
     elif method == "notifications/initialized":
         continue
     elif method == "tools/call":
@@ -6196,6 +6227,10 @@ for raw in sys.stdin:
             send({{"jsonrpc": "2.0", "id": req_id, "result": ok_result({{}})}})
 "#,
             log_path = log_path.display().to_string(),
+            ready_path = log_path
+                .with_extension("initialize-ready")
+                .display()
+                .to_string(),
         )
     }
 
@@ -6772,18 +6807,22 @@ for raw in sys.stdin:
         *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
         let engine = CuaAppEngine::new(Some(launch), None, desk);
 
-        let _ = engine
-            .call(ctx(None, None), AppMethod::ListApps, json!({}))
-            .await
-            .expect("list_apps");
-        let _ = engine
-            .call(
-                ctx(None, None),
+        let _ = wait_fake_driver_startup(
+            &log,
+            engine.call(startup_ctx(), AppMethod::ListApps, json!({})),
+        )
+        .await
+        .expect("list_apps");
+        let _ = wait_fake_driver_startup(
+            &log,
+            engine.call(
+                startup_ctx(),
                 AppMethod::BindApp,
                 json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
-            )
-            .await
-            .expect("bind_app");
+            ),
+        )
+        .await
+        .expect("bind_app");
         let _ = engine
             .call(bound_ctx(), AppMethod::GetWindowState, json!({}))
             .await
@@ -8320,7 +8359,7 @@ for raw in sys.stdin:
                     per_pid_log = os.path.join({overlay_dir:?}, f"overlay-{{os.getpid()}}.jsonl")
                     with os.fdopen(os.dup(3), "r", buffering=1) as ov:
                         with open({ready:?}, "w") as rf:
-                            rf.write("ready\n")
+                            rf.write(str(os.getpid()))
                             rf.flush()
                         for ov_line in ov:
                             with open(per_pid_log, "a") as of:
@@ -8368,23 +8407,28 @@ for raw in sys.stdin:
         let engine = CuaAppEngine::new(Some(launch), None, desk);
 
         // Bind + press_key so the input lease judging window is active.
-        let _ = engine
-            .call(
-                ctx(None, None),
+        let _ = wait_fake_driver_startup(
+            &log,
+            engine.call(
+                startup_ctx(),
                 AppMethod::BindApp,
                 json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
-            )
-            .await
-            .expect("bind_app");
+            ),
+        )
+        .await
+        .expect("bind_app");
+        let wait_ready = std::time::Instant::now();
+        while !ready.exists()
+            || std::fs::read_to_string(&ready).ok()
+                != std::fs::read_to_string(log.with_extension("initialize-ready")).ok()
+        {
+            assert!(wait_ready.elapsed() < Duration::from_secs(10));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         let _ = engine
             .call(bound_ctx(), AppMethod::PressKey, json!({"key": "a"}))
             .await
             .expect("press_key opens judging window");
-        let wait_ready = std::time::Instant::now();
-        while !ready.exists() {
-            assert!(wait_ready.elapsed() < Duration::from_secs(10));
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
 
         // 1. GOATCUA1-tagged event must NOT pause the engine (synchronized via same-socket ack barrier).
         let outcome = {
@@ -8914,14 +8958,16 @@ for raw in sys.stdin:
         *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
         let engine = CuaAppEngine::new(Some(launch), None, desk);
 
-        let reply = engine
-            .call(
-                ctx(None, None),
+        let reply = wait_fake_driver_startup(
+            &log,
+            engine.call(
+                startup_ctx(),
                 AppMethod::BindApp,
                 json!({"name": "MyApp", "window_id": 7}),
-            )
-            .await
-            .expect("bind executable app");
+            ),
+        )
+        .await
+        .expect("bind executable app");
         assert_eq!(reply.value["binding"]["windowId"], json!(7));
 
         let manifest_text = std::fs::read_to_string(state_dir.join("capability-manifest.yaml"))
