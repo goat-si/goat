@@ -57,12 +57,12 @@ describe("presentHostStorage", () => {
     const view = presentHostStorage(storage(), NOW);
     expect(view.level).toBe("ok");
     expect(view.alert).toBeNull();
-    expect(view.summary).toBe("History 900 MB of 2 GB · memory 12 MB of 100 MB");
+    expect(view.summary).toBe("History 900 MB of 2 GB · memory 12 MB of 256 MB");
     const approaching = presentHostStorage(storage({ historyBytes: 1.6 * GB }), NOW);
     expect(approaching).toMatchObject({ level: "approaching", tone: "muted", alert: null });
     expect(approaching.archive).toBeNull();
     // Memory approaches at the memory store's own target, half its budget.
-    expect(presentHostStorage(storage({ memoryBytes: 60 * MB }), NOW)).toMatchObject({
+    expect(presentHostStorage(storage({ memoryBytes: 140 * MB }), NOW)).toMatchObject({
       level: "approaching",
       alert: null,
     });
@@ -80,9 +80,9 @@ describe("presentHostStorage", () => {
   });
 
   it("sends an oversized memory store to its settings instead of compacting history", () => {
-    const view = presentHostStorage(storage({ memoryBytes: 150 * MB }), NOW);
+    const view = presentHostStorage(storage({ memoryBytes: 300 * MB }), NOW);
     expect(view).toMatchObject({ level: "over", action: "memory_settings" });
-    expect(view.alert).toBe("Memory store is 150 MB, over its 100 MB budget");
+    expect(view.alert).toBe("Memory store is 300 MB, over its 256 MB budget");
   });
 
   it("reports compaction progress and its result", () => {

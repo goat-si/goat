@@ -216,7 +216,7 @@ describe("r4 authoritative lineage", () => {
     ),
   );
   it.effect(
-    "pressure removes covered events while keeping completed sync, payload and receipt",
+    "pressure removes covered events and completed sync while keeping payload and receipt",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
@@ -267,7 +267,7 @@ describe("r4 authoritative lineage", () => {
             }),
           );
           assert.isAbove(status.removedRows, 0);
-          assert.lengthOf(yield* h.sql`SELECT 1 FROM memory_outbox WHERE id=${workId}`, 1);
+          assert.lengthOf(yield* h.sql`SELECT 1 FROM memory_outbox WHERE id=${workId}`, 0);
           assert.lengthOf(
             yield* h.sql`SELECT 1 FROM memory_events WHERE operation_id=${op.operationId}`,
             0,
@@ -329,7 +329,7 @@ describe("r4 authoritative lineage", () => {
             pressure: true,
           }),
         );
-        assert.lengthOf(yield* e.sql`SELECT 1 FROM memory_outbox WHERE id=${ack.workId}`, 1);
+        assert.lengthOf(yield* e.sql`SELECT 1 FROM memory_outbox WHERE id=${ack.workId}`, 0);
         const repeated = yield* e.service.settleHubAcknowledgement(ack);
         assert.isFalse(repeated.incorporated);
       }),

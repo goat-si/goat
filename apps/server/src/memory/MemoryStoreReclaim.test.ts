@@ -160,7 +160,7 @@ const storeFull = () =>
       memoryFailure("goat_memory_remember")(
         new Store.MemoryCapacityError({
           dimension: "live_payload_bytes",
-          current: 117_727_232,
+          current: 280_000_000,
           limit: M.MEMORY_STORE_BUDGET_BYTES,
           budget: "store",
           reclaim: "completed",
@@ -336,7 +336,7 @@ describe("MemoryStoreReclaim", () => {
       const refusal = (fields: Partial<Store.MemoryCapacityError>) =>
         new Store.MemoryCapacityError({
           dimension: "live_payload_bytes",
-          current: 117_727_232,
+          current: 280_000_000,
           limit: M.MEMORY_STORE_BUDGET_BYTES,
           budget: "store",
           reclaimable: 0,
