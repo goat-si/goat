@@ -125,6 +125,7 @@ describe("Fleet graph fullscreen", () => {
     readonly data?: FleetSnapshot;
     readonly onSelectMachine?: (id: string | null) => void;
     readonly onOpenSettings?: (id: string) => void;
+    readonly onNewThread?: (id: string) => void;
   } = {}) {
     Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
     const shims = installGraphJsdomShims();
@@ -151,6 +152,7 @@ describe("Fleet graph fullscreen", () => {
               onSelectMachine(id);
             }}
             onOpenSettings={onOpenSettings}
+            onNewThread={options.onNewThread}
           />
         </V1I18n>
       );
@@ -330,6 +332,23 @@ describe("Fleet graph fullscreen", () => {
     expect(onOpenSettings).toHaveBeenCalledWith("dev-2");
     expect(document.querySelector('[data-fleet-graph-fullscreen="true"]')).toBeNull();
     unmount();
+  });
+
+  it("offers a new thread on the selected remote machine", () => {
+    const onNewThread = vi.fn();
+    const { container, flushResize } = mountFleetScreen({ onNewThread });
+    act(() => container.querySelector<HTMLButtonElement>('button[aria-label="Expand fleet graph"]')?.click());
+    flushResize();
+    const dialog = document.querySelector<HTMLElement>('[data-fleet-graph-fullscreen="true"]');
+    const node = dialog?.querySelector<SVGGElement>('[role="button"][aria-label^="Build Mini"]');
+    act(() => {
+      node?.dispatchEvent(new PointerEvent("pointerdown", { button: 0, clientX: 100, clientY: 100, bubbles: true }));
+      node?.dispatchEvent(new PointerEvent("pointerup", { button: 0, clientX: 100, clientY: 100, bubbles: true }));
+    });
+    const button = [...(dialog?.querySelectorAll("button") ?? [])].find((item) => item.textContent?.includes("New thread in Build Mini"));
+    expect(button).toBeDefined();
+    act(() => button?.click());
+    expect(onNewThread).toHaveBeenCalledWith("dev-2");
   });
 
   it("expands dense 20-machine fleet generously across the fullscreen viewport", () => {

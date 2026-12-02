@@ -20,6 +20,9 @@ import type {
   OpenInEditorInput,
 } from "./shell/externalLauncher.ts";
 import type {
+  DesktopPreviewAnnotationCapturedEvent,
+  DesktopPreviewAnnotationStartOptions,
+  DesktopPreviewAnnotationThemeMode,
   DesktopPreviewBridge,
   DesktopPreviewFindInput,
   DesktopPreviewFindResult,
@@ -27,6 +30,7 @@ import type {
   DesktopPreviewPermissionRequest,
   DesktopPreviewPermissionResponseDecision,
   DesktopPreviewPermissionSettledEvent,
+  DesktopPreviewPickStateEvent,
   DesktopPreviewRecordingInputEvent,
   DesktopPreviewRecordingPrivateEvent,
   DesktopPreviewTabState,
@@ -41,6 +45,7 @@ import type {
   MacSnapShotIpcResult,
   MacSnapShotOptions,
 } from "./snapShot/index.ts";
+import type { DesktopPasskeyStateSnapshot } from "./passkeys/types.ts";
 
 interface Goat2Build {
   readonly commit: string;
@@ -100,6 +105,12 @@ const PREVIEW_CHANNELS = {
   PREVIEW_FIND_IN_PAGE_CHANNEL: "desktop:preview-find-in-page",
   PREVIEW_STOP_FIND_IN_PAGE_CHANNEL: "desktop:preview-stop-find-in-page",
   PREVIEW_FIND_RESULT_CHANNEL: "desktop:preview-find-result",
+  PREVIEW_START_PICK_CHANNEL: "desktop:preview-start-pick",
+  PREVIEW_CANCEL_PICK_CHANNEL: "desktop:preview-cancel-pick",
+  PREVIEW_SET_ANNOTATION_THEME_CHANNEL: "desktop:preview-set-annotation-theme",
+  PREVIEW_SET_ANNOTATION_SEND_ENABLED_CHANNEL: "desktop:preview-set-annotation-send-enabled",
+  PREVIEW_ANNOTATION_CAPTURED_CHANNEL: "desktop:preview-annotation-captured",
+  PREVIEW_PICK_STATE_CHANNEL: "desktop:preview-pick-state",
 } as const;
 const C = PREVIEW_CHANNELS;
 
@@ -261,6 +272,48 @@ const preview: DesktopPreviewBridge = Object.freeze({
       };
       ipcRenderer.on(C.PREVIEW_PERMISSION_SETTLED_CHANNEL, wrappedListener);
       return () => ipcRenderer.removeListener(C.PREVIEW_PERMISSION_SETTLED_CHANNEL, wrappedListener);
+    },
+  }),
+  annotation: Object.freeze({
+    startPick: (tabId: string, options?: DesktopPreviewAnnotationStartOptions) =>
+      ipcRenderer.invoke(C.PREVIEW_START_PICK_CHANNEL, {
+        tabId,
+        ...(options?.theme !== undefined ? { theme: options.theme } : {}),
+        ...(options?.sendEnabled !== undefined ? { sendEnabled: options.sendEnabled } : {}),
+      }),
+    cancelPick: (tabId: string) =>
+      ipcRenderer.invoke(C.PREVIEW_CANCEL_PICK_CHANNEL, { tabId }),
+    setTheme: (tabId: string, theme: DesktopPreviewAnnotationThemeMode) =>
+      ipcRenderer.invoke(C.PREVIEW_SET_ANNOTATION_THEME_CHANNEL, { tabId, theme }),
+    setSendEnabled: (tabId: string, enabled: boolean) =>
+      ipcRenderer.invoke(C.PREVIEW_SET_ANNOTATION_SEND_ENABLED_CHANNEL, { tabId, enabled }),
+    onCaptured: (listener: (event: DesktopPreviewAnnotationCapturedEvent) => void) => {
+      const wrappedListener = (_event: Electron.IpcRendererEvent, event: unknown) => {
+        if (typeof event !== "object" || event === null) return;
+        const payload = event as Record<string, unknown>;
+        if (
+          typeof payload["tabId"] !== "string" ||
+          typeof payload["annotation"] !== "object" ||
+          payload["annotation"] === null
+        ) {
+          return;
+        }
+        listener(event as DesktopPreviewAnnotationCapturedEvent);
+      };
+      ipcRenderer.on(C.PREVIEW_ANNOTATION_CAPTURED_CHANNEL, wrappedListener);
+      return () => ipcRenderer.removeListener(C.PREVIEW_ANNOTATION_CAPTURED_CHANNEL, wrappedListener);
+    },
+    onPickStateChange: (listener: (event: DesktopPreviewPickStateEvent) => void) => {
+      const wrappedListener = (_event: Electron.IpcRendererEvent, event: unknown) => {
+        if (typeof event !== "object" || event === null) return;
+        const payload = event as Record<string, unknown>;
+        if (typeof payload["tabId"] !== "string" || typeof payload["active"] !== "boolean") {
+          return;
+        }
+        listener({ tabId: payload["tabId"], active: payload["active"] });
+      };
+      ipcRenderer.on(C.PREVIEW_PICK_STATE_CHANNEL, wrappedListener);
+      return () => ipcRenderer.removeListener(C.PREVIEW_PICK_STATE_CHANNEL, wrappedListener);
     },
   }),
 } satisfies DesktopPreviewBridge);
@@ -514,6 +567,47 @@ function isDesktopSnapShotEventPayload(value: unknown): value is DesktopSnapShot
   return false;
 }
 
+function isDesktopPasskeyStatePayload(value: unknown): value is DesktopPasskeyStateSnapshot {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const root = value as Record<string, unknown>;
+  const status = root["status"];
+  if (typeof status !== "object" || status === null || Array.isArray(status)) return false;
+  const s = status as Record<string, unknown>;
+  if (
+    typeof s["available"] !== "boolean" ||
+    (s["platform"] !== "mac_os" &&
+      s["platform"] !== "windows" &&
+      s["platform"] !== "linux" &&
+      s["platform"] !== "unsupported") ||
+    typeof s["supportsAssertion"] !== "boolean" ||
+    typeof s["supportsRegistration"] !== "boolean" ||
+    typeof s["requiresUserPresence"] !== "boolean" ||
+    (s["unavailableReason"] !== null && typeof s["unavailableReason"] !== "string")
+  ) {
+    return false;
+  }
+  const activePrompt = root["activePrompt"];
+  if (activePrompt === null) return true;
+  if (typeof activePrompt !== "object" || Array.isArray(activePrompt)) return false;
+  const p = activePrompt as Record<string, unknown>;
+  return (
+    typeof p["requestId"] === "string" &&
+    (p["operation"] === "assert" || p["operation"] === "register") &&
+    typeof p["rpId"] === "string" &&
+    typeof p["origin"] === "string" &&
+    (p["phase"] === "pending_presence" ||
+      p["phase"] === "blocked_origin" ||
+      p["phase"] === "cancelled" ||
+      p["phase"] === "timed_out" ||
+      p["phase"] === "unavailable" ||
+      p["phase"] === "completed") &&
+    typeof p["requiresUserPresence"] === "boolean" &&
+    typeof p["startedAt"] === "string" &&
+    (p["settledAt"] === null || typeof p["settledAt"] === "string") &&
+    (p["detail"] === null || typeof p["detail"] === "string")
+  );
+}
+
 const trustedDesktopApi = Object.freeze({
   openPermissionGuide: (pane: string, target?: PermissionGuideTargetInput): Promise<boolean> => {
     if (pane !== "accessibility" && pane !== "screen-recording") return Promise.resolve(false);
@@ -653,6 +747,27 @@ const trustedDesktopApi = Object.freeze({
       ipcRenderer.removeListener("goat2:update-state", wrappedListener);
     };
   },
+  passkeys: Object.freeze({
+    getStatus: (): Promise<DesktopPasskeyStateSnapshot> =>
+      ipcRenderer.invoke("goat2:passkey-get-status"),
+    cancel: (requestId?: string): Promise<{ readonly cancelled: boolean }> =>
+      requestId === undefined
+        ? ipcRenderer.invoke("goat2:passkey-cancel")
+        : ipcRenderer.invoke("goat2:passkey-cancel", { requestId }),
+    onState: (listener: (state: DesktopPasskeyStateSnapshot) => void): (() => void) => {
+      const wrappedListener = (_event: Electron.IpcRendererEvent, payload: unknown) => {
+        if (!isDesktopPasskeyStatePayload(payload)) return;
+        listener(payload);
+      };
+      ipcRenderer.on("goat2:passkey-state", wrappedListener);
+      let unsubscribed = false;
+      return () => {
+        if (unsubscribed) return;
+        unsubscribed = true;
+        ipcRenderer.removeListener("goat2:passkey-state", wrappedListener);
+      };
+    },
+  }),
 });
 
 contextBridge.exposeInMainWorld(

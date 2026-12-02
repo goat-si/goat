@@ -102,6 +102,13 @@
   padding-inline: clamp(16px, 4.5cqi, 48px);
 }
 
+/* Inside a real v1 ChatCanvas, keep GOAT 2's fluid gutter but add v1's inline-details and preview
+   clearance. This selector must outrank the standalone timeline rule above (v1/index.css:3008-3035). */
+[data-v1] [data-chat-canvas] [data-goat2-timeline-root] .messages-timeline-scroll {
+  padding-inline-start: calc(clamp(16px, 4.5cqi, 48px) + var(--chat-lane-inset-start, 0px) - var(--chat-timeline-gutter, 0px));
+  padding-inline-end: calc(clamp(16px, 4.5cqi, 48px) + var(--chat-lane-inset-end, 0px) - var(--chat-timeline-gutter, 0px));
+}
+
 /* Shared TopBar: keep History Back/Forward visible at narrow widths (e.g. 700px) so every screen keeps identical controls. */
 [data-v1] [data-topbar-history] > div {
   display: flex;

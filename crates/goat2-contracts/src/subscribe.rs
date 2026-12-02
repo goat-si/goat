@@ -2439,6 +2439,14 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         thread_id: ThreadId,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
         text: String,
         #[serde(deserialize_with = "known_input_mode")]
         #[ts(as = "InputModeKnown")]
@@ -2671,6 +2679,14 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         thread_id: ThreadId,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Stop chosen agents of `threadId` (the parent): app-owned child threads and provider-native
     /// subagents, each fenced by the run the client saw (P3-A agents view). Closed like the other
@@ -2739,6 +2755,14 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         thread_id: ThreadId,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
         request_id: RequestId,
         #[serde(deserialize_with = "known_request_outcome")]
         #[ts(as = "RequestOutcomeKnown")]

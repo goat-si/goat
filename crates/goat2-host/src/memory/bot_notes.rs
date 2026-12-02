@@ -8,10 +8,12 @@
 //! revision drifts.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::time::Duration;
 
 use goat2_contracts::{
     BotNoteSearchHit, BotNoteSearchResult, ChannelListBotNotesResult, MemoryMatchKind,
@@ -37,6 +39,11 @@ const INDEX_REL_PATH: &str = "memory/.index/bot_notes.sqlite";
 const BM25_K1: f64 = 1.2;
 const BM25_B: f64 = 0.75;
 const EXACT_MATCH_BONUS: i64 = 10_000;
+const SQLITE_BUSY_TIMEOUT_MS: u64 = 5000;
+const SQLITE_WAL_AUTOCHECKPOINT_PAGES: u32 = 1000;
+const SQLITE_INCREMENTAL_VACUUM_PAGES: u32 = 256;
+const BOT_NOTES_MAINTENANCE_WRITE_INTERVAL: u64 = 64;
+const AUTO_VACUUM_MIGRATION_MAX_BYTES: i64 = 256 * 1024 * 1024;
 
 /// Errors returned by unified bot-notes storage and search operations.
 #[derive(Debug, Error)]
@@ -287,6 +294,7 @@ pub struct UnifiedBotNotesStore {
     data_dir: PathBuf,
     index_db_path: PathBuf,
     lock: Mutex<()>,
+    writes_since_maintenance: AtomicU64,
 }
 
 impl UnifiedBotNotesStore {
@@ -303,6 +311,7 @@ impl UnifiedBotNotesStore {
             data_dir,
             index_db_path,
             lock: Mutex::new(()),
+            writes_since_maintenance: AtomicU64::new(0),
         };
         if let Err(err) = store.open_index_db() {
             tracing::warn!(%err, "deferred derived bot-notes index initialization");
@@ -313,6 +322,31 @@ impl UnifiedBotNotesStore {
     /// Returns the path of the derived SQLite index database.
     pub fn index_db_path(&self) -> &Path {
         &self.index_db_path
+    }
+
+    /// Best-effort SQLite hygiene: bounded incremental vacuum + non-blocking WAL checkpoint.
+    /// Never fails callers or stalls concurrent readers/writers on `SQLITE_BUSY`.
+    pub fn maintain(&self, truncate: bool) {
+        let _guard = self.lock_store();
+        if !self.index_db_path.exists() {
+            return;
+        }
+        if let Ok(conn) = self.open_index_db() {
+            maintain_sqlite(&conn, SQLITE_INCREMENTAL_VACUUM_PAGES, truncate);
+            self.writes_since_maintenance
+                .store(0, AtomicOrdering::Relaxed);
+        }
+    }
+
+    fn maybe_maintain_locked(&self, conn: &Connection) {
+        let prev = self
+            .writes_since_maintenance
+            .fetch_add(1, AtomicOrdering::Relaxed);
+        if prev + 1 >= BOT_NOTES_MAINTENANCE_WRITE_INTERVAL {
+            maintain_sqlite(conn, SQLITE_INCREMENTAL_VACUUM_PAGES, false);
+            self.writes_since_maintenance
+                .store(0, AtomicOrdering::Relaxed);
+        }
     }
 
     fn lock_store(&self) -> MutexGuard<'_, ()> {
@@ -355,7 +389,9 @@ impl UnifiedBotNotesStore {
         };
         let _guard = self.lock_store();
         let mut conn = self.open_index_db()?;
-        sync_bot_index_locked(&mut conn, bot_id, &listed)?;
+        if sync_bot_index_locked(&mut conn, bot_id, &listed)? {
+            self.maybe_maintain_locked(&conn);
+        }
         Ok(listed)
     }
 
@@ -387,7 +423,9 @@ impl UnifiedBotNotesStore {
 
         let _guard = self.lock_store();
         let mut conn = self.open_index_db()?;
-        sync_bot_index_locked(&mut conn, bot_id, &listed)?;
+        if sync_bot_index_locked(&mut conn, bot_id, &listed)? {
+            self.maybe_maintain_locked(&conn);
+        }
         Ok(listed)
     }
 
@@ -409,7 +447,9 @@ impl UnifiedBotNotesStore {
         };
         let _guard = self.lock_store();
         let mut conn = self.open_index_db()?;
-        sync_bot_index_locked(&mut conn, bot_id, &listed)?;
+        if sync_bot_index_locked(&mut conn, bot_id, &listed)? {
+            self.maybe_maintain_locked(&conn);
+        }
 
         let total_notes = listed.notes.len() as u32;
         let active_notes = listed
@@ -568,6 +608,7 @@ impl UnifiedBotNotesStore {
             params![bot_id],
         )?;
         tx.commit()?;
+        self.maybe_maintain_locked(&conn);
         Ok(())
     }
 }
@@ -611,12 +652,84 @@ fn remove_sqlite_files(db_path: &Path) {
     }
 }
 
+static LEGACY_AUTO_VACUUM_ATTEMPTED: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+
+fn mark_legacy_auto_vacuum_attempted(db_path: &Path) -> bool {
+    let set = LEGACY_AUTO_VACUUM_ATTEMPTED.get_or_init(|| Mutex::new(HashSet::new()));
+    let mut guard = set.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.insert(db_path.to_path_buf())
+}
+
+fn configure_auto_vacuum(conn: &Connection, db_path: &Path) -> Result<(), rusqlite::Error> {
+    let page_count: i64 = conn.pragma_query_value(None, "page_count", |r| r.get(0))?;
+    let current: i64 = conn.pragma_query_value(None, "auto_vacuum", |r| r.get(0))?;
+    if current == 2 {
+        return Ok(());
+    }
+    if page_count == 0 {
+        conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+        return Ok(());
+    }
+    if !mark_legacy_auto_vacuum_attempted(db_path) {
+        return Ok(());
+    }
+    let page_size: i64 = conn.pragma_query_value(None, "page_size", |r| r.get(0))?;
+    let db_bytes = page_count.saturating_mul(page_size);
+    if db_bytes <= AUTO_VACUUM_MIGRATION_MAX_BYTES {
+        let _ = conn.busy_timeout(Duration::ZERO);
+        let migrate_res = conn
+            .pragma_update(None, "auto_vacuum", "INCREMENTAL")
+            .and_then(|()| conn.execute_batch("VACUUM;"));
+        conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))?;
+        if let Err(err) = migrate_res {
+            tracing::warn!(
+                path = %db_path.display(),
+                error = %err,
+                "bot_notes legacy auto_vacuum VACUUM skipped; will retry on next restart"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn maintain_sqlite(conn: &Connection, vacuum_pages: u32, truncate: bool) {
+    // PRAGMA incremental_vacuum(N) yields one row per freed page; step through all rows so
+    // up to N pages are reclaimed rather than stopping after 1 page.
+    if let Ok(mut stmt) = conn.prepare(&format!("PRAGMA incremental_vacuum({vacuum_pages});"))
+        && let Ok(mut rows) = stmt.query([])
+    {
+        while let Ok(Some(_)) = rows.next() {}
+    }
+    let passive: rusqlite::Result<(i64, i64, i64)> =
+        conn.query_row("PRAGMA wal_checkpoint(PASSIVE);", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        });
+    let can_truncate = match passive {
+        Ok((busy, log, checkpointed)) => truncate || (busy == 0 && log > 0 && checkpointed == log),
+        Err(_) => false,
+    };
+    if can_truncate {
+        let _ = conn.busy_timeout(Duration::ZERO);
+        let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE);", [], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        });
+        let _ = conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS));
+    }
+}
+
 fn open_and_init_db(db_path: &Path) -> Result<Connection, BotNotesError> {
     let conn = Connection::open(db_path)?;
+    conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))?;
+    // Must be configured before journal_mode=WAL or table creation on a brand-new DB.
+    configure_auto_vacuum(&conn, db_path)?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
+    conn.pragma_update(None, "wal_autocheckpoint", SQLITE_WAL_AUTOCHECKPOINT_PAGES)?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.pragma_update(None, "secure_delete", "ON")?;
-    conn.pragma_update(None, "busy_timeout", 5000)?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS bot_note_meta (
             bot_id TEXT PRIMARY KEY,
@@ -651,7 +764,7 @@ fn sync_bot_index_locked(
     conn: &mut Connection,
     bot_id: &str,
     listed: &ChannelListBotNotesResult,
-) -> Result<(), BotNotesError> {
+) -> Result<bool, BotNotesError> {
     let scope = bot_scope_key(bot_id);
     let total_notes = listed.notes.len() as i64;
     let active_notes = listed
@@ -675,7 +788,7 @@ fn sync_bot_index_locked(
         && total == total_notes
         && active == active_notes
     {
-        return Ok(());
+        return Ok(false);
     }
 
     let now = crate::util::now_rfc3339();
@@ -728,7 +841,7 @@ fn sync_bot_index_locked(
     )?;
 
     tx.commit()?;
-    Ok(())
+    Ok(true)
 }
 
 fn load_bot_rows(
@@ -1063,5 +1176,267 @@ mod tests {
             "Authoritative markdown survives index deletion."
         );
         assert_eq!(rebuilt.hits[0].match_kind, MemoryMatchKind::Exact);
+    }
+
+    #[test]
+    fn bot_notes_enables_incremental_auto_vacuum_and_checkpoints_wal() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = UnifiedBotNotesStore::open(dir.path().to_path_buf()).expect("open store");
+        let db_path = store.index_db_path().to_path_buf();
+
+        // Keep an idle connection open so WAL mode retains `-wal` across operations.
+        let observer = Connection::open(&db_path).expect("open observer");
+        let auto_vacuum: i64 = observer
+            .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
+            .expect("query auto_vacuum");
+        assert_eq!(
+            auto_vacuum, 2,
+            "expected bot_notes.sqlite auto_vacuum = INCREMENTAL (2)"
+        );
+        let journal_mode: String = observer
+            .pragma_query_value(None, "journal_mode", |r| r.get(0))
+            .expect("query journal_mode");
+        assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+
+        let payload = "p".repeat(4096);
+        for i in 0..32 {
+            let bot_id = format!("hygiene-bot-{i}");
+            let body = format!("{NOTES_HEADER}- 2026-12-01: hygiene note {i} {payload}\n");
+            store
+                .write_bot_notes(&bot_id, &body, None)
+                .expect("write bot notes");
+        }
+        for i in 0..24 {
+            store
+                .remove_bot_index(&format!("hygiene-bot-{i}"))
+                .expect("remove bot index");
+        }
+
+        let freelist_before: i64 = observer
+            .pragma_query_value(None, "freelist_count", |r| r.get(0))
+            .expect("query freelist_before");
+        assert!(
+            freelist_before > 20,
+            "expected > 20 freelist pages before vacuum, got {freelist_before}"
+        );
+
+        // Concurrent reader transaction must not block maintenance.
+        {
+            let reader = Connection::open(&db_path).expect("open reader");
+            reader.execute_batch("BEGIN DEFERRED;").expect("begin read");
+            let _: i64 = reader
+                .query_row("SELECT COUNT(*) FROM bot_note_meta", [], |r| r.get(0))
+                .expect("read under tx");
+            store.maintain(true);
+            reader.execute_batch("COMMIT;").expect("end read");
+        }
+
+        store.maintain(true);
+
+        let freelist_after: i64 = observer
+            .pragma_query_value(None, "freelist_count", |r| r.get(0))
+            .expect("query freelist_after");
+        assert!(
+            freelist_before - freelist_after >= 20,
+            "expected incremental_vacuum to free >= 20 pages in one pass (before={freelist_before}, after={freelist_after})"
+        );
+
+        let mut wal_name = db_path.as_os_str().to_owned();
+        wal_name.push("-wal");
+        let wal_path = PathBuf::from(wal_name);
+        if wal_path.exists() {
+            assert_eq!(
+                fs::metadata(&wal_path).expect("wal metadata").len(),
+                0,
+                "expected bot_notes.sqlite-wal to be truncated to 0 bytes after maintenance"
+            );
+        }
+
+        let surviving = store
+            .search_bot_notes("hygiene-bot-31", "hygiene note 31", 5)
+            .expect("surviving bot searchable");
+        assert_eq!(surviving.hits.len(), 1);
+    }
+
+    #[test]
+    fn bot_notes_migrates_legacy_auto_vacuum_none_to_incremental() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let index_dir = dir.path().join(INDEX_REL_DIR);
+        fs::create_dir_all(&index_dir).expect("create index dir");
+        let db_path = dir.path().join(INDEX_REL_PATH);
+        {
+            let legacy = Connection::open(&db_path).expect("open legacy");
+            legacy
+                .pragma_update(None, "journal_mode", "WAL")
+                .expect("wal");
+            legacy
+                .execute_batch(
+                    "CREATE TABLE legacy_marker (id INTEGER PRIMARY KEY, label TEXT NOT NULL);
+                     INSERT INTO legacy_marker (id, label) VALUES (1, 'preserved');",
+                )
+                .expect("legacy table");
+            let mode: i64 = legacy
+                .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
+                .expect("query legacy mode");
+            assert_eq!(mode, 0);
+        }
+
+        let _store = UnifiedBotNotesStore::open(dir.path().to_path_buf()).expect("open store");
+        let raw = Connection::open(&db_path).expect("reopen raw");
+        let mode: i64 = raw
+            .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
+            .expect("query migrated mode");
+        assert_eq!(
+            mode, 2,
+            "legacy bot_notes.sqlite should migrate to INCREMENTAL (2)"
+        );
+        let preserved: String = raw
+            .query_row("SELECT label FROM legacy_marker WHERE id = 1", [], |r| {
+                r.get(0)
+            })
+            .expect("legacy row preserved");
+        assert_eq!(preserved, "preserved");
+    }
+
+    #[test]
+    fn bot_notes_legacy_auto_vacuum_skips_fast_on_lock_and_does_not_retry_in_process() {
+        use std::time::Instant;
+
+        // 1) WAL-mode legacy DB with an active write lock: opening and reading UnifiedBotNotesStore
+        //    must skip VACUUM immediately (0ms busy_timeout) instead of stalling 5s, and must not
+        //    retry VACUUM on subsequent operations in the same process.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let index_dir = dir.path().join(INDEX_REL_DIR);
+        fs::create_dir_all(&index_dir).expect("create index dir");
+        let db_path = dir.path().join(INDEX_REL_PATH);
+        {
+            let legacy = Connection::open(&db_path).expect("open legacy");
+            legacy
+                .pragma_update(None, "journal_mode", "WAL")
+                .expect("wal");
+            legacy
+                .execute_batch(
+                    "CREATE TABLE bot_note_meta (
+                        bot_id TEXT PRIMARY KEY,
+                        scope TEXT NOT NULL,
+                        revision TEXT,
+                        total_notes INTEGER NOT NULL,
+                        active_notes INTEGER NOT NULL,
+                        updated_at TEXT NOT NULL
+                     );
+                     CREATE TABLE bot_note_rows (
+                        bot_id TEXT NOT NULL,
+                        scope TEXT NOT NULL,
+                        note_index INTEGER NOT NULL,
+                        date TEXT,
+                        text TEXT NOT NULL,
+                        tokens TEXT NOT NULL,
+                        PRIMARY KEY (bot_id, note_index)
+                     );
+                     CREATE VIRTUAL TABLE bot_note_fts USING fts5(
+                        bot_id UNINDEXED,
+                        scope UNINDEXED,
+                        note_index UNINDEXED,
+                        text,
+                        tokens,
+                        tokenize = 'trigram'
+                     );
+                     INSERT INTO bot_note_meta (bot_id, scope, revision, total_notes, active_notes, updated_at)
+                     VALUES ('locked-bot', 'bot:locked-bot', NULL, 0, 0, '2026-12-01T00:00:00Z');",
+                )
+                .expect("legacy schema");
+            let mode: i64 = legacy
+                .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
+                .expect("query legacy mode");
+            assert_eq!(mode, 0);
+        }
+
+        let blocker = Connection::open(&db_path).expect("open blocker");
+        blocker
+            .execute_batch("BEGIN IMMEDIATE;")
+            .expect("begin write lock");
+
+        let started = Instant::now();
+        let store = UnifiedBotNotesStore::open(dir.path().to_path_buf()).expect("open store");
+        let listed = store.list_bot_notes("locked-bot").expect("list notes");
+        let elapsed = started.elapsed();
+        assert!(listed.notes.is_empty());
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "opening/reading legacy DB under lock must not block for 5s (took {elapsed:?})"
+        );
+
+        blocker.execute_batch("ROLLBACK;").expect("end write lock");
+        drop(blocker);
+
+        // Subsequent operations in the same store/process must not retry VACUUM.
+        let started_after = Instant::now();
+        let listed_again = store.list_bot_notes("locked-bot").expect("list again");
+        assert!(listed_again.notes.is_empty());
+        assert!(started_after.elapsed() < Duration::from_millis(500));
+
+        let raw = Connection::open(&db_path).expect("reopen raw");
+        let mode: i64 = raw
+            .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
+            .expect("query auto_vacuum after operations");
+        assert_eq!(
+            mode, 0,
+            "failed legacy auto_vacuum migration should not be retried within the same process"
+        );
+
+        // 2) Rollback-journal legacy DB with a concurrent reader holding a read transaction:
+        //    configure_auto_vacuum skips VACUUM immediately, restores busy_timeout, and does not
+        //    retry after the reader commits.
+        let reader_dir = tempfile::tempdir().expect("reader tempdir");
+        let reader_db = reader_dir.path().join("legacy_reader.sqlite");
+        {
+            let legacy = Connection::open(&reader_db).expect("open legacy rollback db");
+            legacy
+                .execute_batch(
+                    "CREATE TABLE marker (id INTEGER PRIMARY KEY);
+                     INSERT INTO marker (id) VALUES (1);",
+                )
+                .expect("create marker");
+            let mode: i64 = legacy
+                .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
+                .expect("query mode");
+            assert_eq!(mode, 0);
+        }
+
+        let reader = Connection::open(&reader_db).expect("open reader");
+        reader
+            .execute_batch("BEGIN DEFERRED;")
+            .expect("begin read tx");
+        let count: i64 = reader
+            .query_row("SELECT COUNT(*) FROM marker", [], |r| r.get(0))
+            .expect("read under tx");
+        assert_eq!(count, 1);
+
+        let conn = Connection::open(&reader_db).expect("open conn");
+        conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))
+            .expect("set busy timeout");
+        let started_reader = Instant::now();
+        configure_auto_vacuum(&conn, &reader_db).expect("configure under reader");
+        let elapsed_reader = started_reader.elapsed();
+        assert!(
+            elapsed_reader < Duration::from_millis(500),
+            "configure_auto_vacuum under concurrent reader must not block for 5s (took {elapsed_reader:?})"
+        );
+        let restored_timeout: i64 = conn
+            .pragma_query_value(None, "busy_timeout", |r| r.get(0))
+            .expect("query busy_timeout");
+        assert_eq!(restored_timeout, SQLITE_BUSY_TIMEOUT_MS as i64);
+
+        reader.execute_batch("COMMIT;").expect("commit read tx");
+        drop(reader);
+
+        configure_auto_vacuum(&conn, &reader_db).expect("second configure skips retry");
+        let reader_mode: i64 = conn
+            .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
+            .expect("query reader db auto_vacuum");
+        assert_eq!(
+            reader_mode, 0,
+            "failed legacy auto_vacuum migration under concurrent reader must not retry in process"
+        );
     }
 }

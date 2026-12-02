@@ -755,6 +755,9 @@ pub fn is_host_identity(name: &str) -> bool {
                 | "CODEX_TOOL_CALL_ID"
                 | "CODEX_INTERNAL_ORIGINATOR_OVERRIDE"
                 | "GOAT2_HOST_TOKEN"
+                | "GOAT2_PASSKEY_BRIDGE_TOKEN"
+                | "GOAT2_PASSKEY_BRIDGE_SOCKET"
+                | "GOAT2_PASSKEY_HELPER"
         )
 }
 
@@ -969,5 +972,22 @@ mod tests {
         );
         assert_eq!(renamed.len(), 1);
         assert_eq!(renamed[0].name, "Renamed");
+    }
+
+    #[test]
+    fn host_identity_filter_blocks_passkey_bridge_env() {
+        for name in [
+            "GOAT2_HOST_TOKEN",
+            "GOAT2_PASSKEY_BRIDGE_TOKEN",
+            "GOAT2_PASSKEY_BRIDGE_SOCKET",
+            "GOAT2_PASSKEY_HELPER",
+        ] {
+            assert!(
+                is_host_identity(name),
+                "expected {name} to be host identity"
+            );
+        }
+        assert!(!is_host_identity("PATH"));
+        assert!(!is_host_identity("GOAT2_DATA_DIR"));
     }
 }

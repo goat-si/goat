@@ -67,6 +67,7 @@ import {
   hasComputerUseHistory,
 } from "@goat/client-runtime/work-log/computer-use";
 import { commandCodeText, ReplCodeText } from "./ReplCodeText";
+import { parseScreenCellEntry } from "./screenCellPresentation";
 import { threadComputerUseEntry } from "./threadComputerUseEntry";
 
 import { AppText as Text } from "../../components/ui/AppText";
@@ -896,21 +897,25 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
       ? notificationChildThreadId(row.projectedItem.item.source)
       : undefined;
   const hasHistory = hasComputerUseHistory(row.projectedItem.item);
-  const canExpand = (row.canExpand || hasHistory) && notifiedSubagentThreadId === undefined;
+  const screenCell = parseScreenCellEntry(row.projectedItem.item, row.workEntry.toolLifecycleStatus);
+  const canExpand =
+    (row.canExpand || hasHistory || screenCell !== null) && notifiedSubagentThreadId === undefined;
   const reasoning = row.projectedItem.item.type === "reasoning" ? row.projectedItem.item : null;
   const fetchedItem = fetchedDetail.data?.item ?? null;
   const isRead = toolGroupAction(row.workEntry) === "read";
   const shownItem = fetchedItem ?? row.projectedItem.item;
   const call =
-    expanded && !isRead && shownItem.type === "command_execution"
-      ? toolCallLines({ command: shownItem.input })
-      : expanded && !isRead && shownItem.type === "dynamic_tool"
-        ? toolCallLines({ args: computerUseDisplayInput(shownItem.toolName, shownItem.input) })
-        : expanded && shownItem.type === "file_search"
-          ? toolCallLines({ args: { pattern: shownItem.pattern } })
-          : expanded && shownItem.type === "web_search"
-            ? toolCallLines({ args: { query: shownItem.patterns?.join(", ") } })
-            : null;
+    screenCell !== null
+      ? null
+      : expanded && !isRead && shownItem.type === "command_execution"
+        ? toolCallLines({ command: shownItem.input })
+        : expanded && !isRead && shownItem.type === "dynamic_tool"
+          ? toolCallLines({ args: computerUseDisplayInput(shownItem.toolName, shownItem.input) })
+          : expanded && shownItem.type === "file_search"
+            ? toolCallLines({ args: { pattern: shownItem.pattern } })
+            : expanded && shownItem.type === "web_search"
+              ? toolCallLines({ args: { query: shownItem.patterns?.join(", ") } })
+              : null;
   const failedExitCode =
     call && shownItem.type === "command_execution" && shownItem.exitCode
       ? shownItem.exitCode
@@ -921,7 +926,12 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
     row.projectedItem.item.type === "file_change" &&
     row.projectedItem.item.status !== "failed";
   const fullDetail =
-    expanded && !reasoning && !call && !inlineDiff && !row.workEntry.questionAnswer
+    expanded &&
+    screenCell === null &&
+    !reasoning &&
+    !call &&
+    !inlineDiff &&
+    !row.workEntry.questionAnswer
       ? fetchedItem && !isRead
         ? formatItemFullDetail(row.projectedItem, fetchedItem)
         : row.getFullDetail()
@@ -953,6 +963,7 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
   const computerUse = computerUseRun(row.projectedItem.item);
   const previewText = relativizeWorkLabelPaths(
     row.groupStandIn?.label ??
+      screenCell?.title ??
       computerUse?.summary ??
       workEntryRowLabel(row.workEntry, false, props.workspaceRoot),
     row.workEntry.changedFiles,
@@ -964,7 +975,9 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
   const toolSummary = workEntryToolSummary(row.workEntry.structuredPayload);
   const accessiblePreview = [previewText, answerPreview, toolSummary].filter(Boolean).join(": ");
   const displayText = relativizeWorkLabelPaths(
-    row.groupStandIn?.label ?? workEntryRowLabel(row.workEntry, expanded, props.workspaceRoot),
+    row.groupStandIn?.label ??
+      screenCell?.title ??
+      workEntryRowLabel(row.workEntry, expanded, props.workspaceRoot),
     row.workEntry.changedFiles,
     props.workspaceRoot,
   );
@@ -1136,7 +1149,8 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
         row.projectedItem,
         computerUse,
         row.workEntry.toolLifecycleStatus,
-        expanded && hasHistory,
+        expanded && (hasHistory || screenCell !== null),
+        props.onPressPreview,
       )}
       {expanded &&
       (reasoning ||

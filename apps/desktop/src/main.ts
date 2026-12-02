@@ -160,6 +160,9 @@ import {
   normalizeScreenRecordingAccessStatus,
   readMacActiveWindowContext,
 } from "./snapShot/index.ts";
+import { installDesktopPasskeyIpc } from "./passkeys/DesktopPasskeyIpc.ts";
+import { MacPasskeyExecutor } from "./passkeys/MacPasskeyExecutor.ts";
+import { PasskeyBridgeServer } from "./passkeys/PasskeyBridgeServer.ts";
 
 /** Shown in the menu, About and the title bar. */
 const DISPLAY_NAME = "GOAT 2 (Dev)";
@@ -460,6 +463,19 @@ const cuaSafetyBridge = createCuaSafetyBridge({
   attachPowerMonitor: false,
   log,
 });
+const passkeyExecutor = new MacPasskeyExecutor({
+  platform: process.platform,
+  packaged: app.isPackaged,
+  execPath: process.execPath,
+  resourcesPath: process.resourcesPath,
+  env: process.env,
+  log,
+});
+const passkeyBridgeServer = new PasskeyBridgeServer({
+  executor: passkeyExecutor,
+  ...(process.platform === "darwin" ? { runtimeDir: join(app.getPath("userData"), "pk") } : {}),
+  log,
+});
 
 let runningWorkAdapterRef: ReturnType<typeof createHostRunningWorkAdapter> | null = null;
 const supervisor = new HostSupervisor({
@@ -470,6 +486,7 @@ const supervisor = new HostSupervisor({
   expectedVersion: shippedHostVersion(),
   autoReplaceOwnerId: hostEnv.GOAT2_APP_OWNER_ID ?? "",
   healthUrl: (announce) => `http://127.0.0.1:${announce.port ?? HOST_PORT}/health`,
+  getPasskeyBridgeConnection: () => passkeyBridgeServer.getConnection(),
   output: hostLog,
   log,
   onState: (state) => {
@@ -870,6 +887,7 @@ function createWindow(): BrowserWindow {
     developmentLoadRetryIndex = 0;
     if (process.platform === "darwin") syncMacosWindowButtons(win);
     desktopUpdaterBackend.ipc.syncTarget(win.webContents);
+    desktopPasskeyController.syncTarget(win.webContents);
   });
   win.webContents.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
     if (!isMainFrame) return;
@@ -1073,6 +1091,16 @@ const macSnapShotIpc = installMacSnapShotIpc({
     checkScreenRecordingAccess: () =>
       normalizeScreenRecordingAccessStatus(systemPreferences.getMediaAccessStatus("screen")),
   },
+});
+const desktopPasskeyController = installDesktopPasskeyIpc({
+  ipcMain,
+  bridge: passkeyBridgeServer,
+  isTrustedInvoke: trustedInvoke,
+  getBroadcastTargets: () =>
+    liveAppWindows()
+      .filter((win) => isAppUrl(win.webContents.getURL()))
+      .map((win) => win.webContents),
+  log,
 });
 installPreviewEventForwarding(previewManager, (channel, ...args) => {
   for (const win of liveAppWindows()) {
@@ -1550,7 +1578,17 @@ if (!app.requestSingleInstanceLock()) {
       log(`shell environment: ${answered ? "login shell answered" : "login shell did not answer (retrying)"}`);
     });
     log(`shell environment: ${cached ? "cached answer applied" : "no cached answer, waiting for the login shell"}`);
-    const hostEnvironmentReady: Promise<unknown> = cached ? Promise.resolve() : discovery.first;
+    const passkeyBridgeReady: Promise<unknown> =
+      process.platform === "darwin"
+        ? passkeyBridgeServer.start().catch((error: unknown) => {
+            log(`passkeys: failed to start macOS passkey bridge socket: ${String(error)}`);
+            return null;
+          })
+        : Promise.resolve(null);
+    const hostEnvironmentReady: Promise<unknown> = Promise.all([
+      cached ? Promise.resolve() : discovery.first,
+      passkeyBridgeReady,
+    ]);
     const startHost = () => void hostEnvironmentReady.then(() => supervisor.start());
     const restartHost = () => {
       const win = mainWindow();
@@ -1615,6 +1653,7 @@ let previewClosingForQuit = false;
 app.on("will-quit", (event) => {
   const alreadyQuittingForUpdate = desktopUpdaterBackend.isQuittingForUpdate();
   desktopUpdaterBackend.clearQuittingForUpdate();
+  desktopPasskeyController.dispose();
   backgroundThrottling.releaseAll();
   cuaSafetyBridge.dispose();
   powerGuard.releaseAll();

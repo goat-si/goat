@@ -4,6 +4,7 @@
 // Recording.ts; no picture-in-picture), destroy :3292-3307, the returned operations :3309-3360 (the slice-1, 2a and
 // 2b subset of the v1 PreviewManager service :3362-3473, incl. startRecording / stopRecording / saveRecording /
 // subscribeRecordingInputs). GOAT 2: subscribeRecordingPrivate, and a closed tab's recording ends with the tab.
+import { createAnnotationCapture } from "./AnnotationCapture.ts";
 import { createControlSessions } from "./ControlSession.ts";
 import { createGuestInput } from "./Input.ts";
 import { createAutomationDomHelpers } from "./automation/AutomationDomHelpers.ts";
@@ -68,6 +69,14 @@ export const createPreviewManager = (
     isClosing: (tabId) => tabs.isClosing(tabId),
   });
   const tabs = createTabLife({ port, store, control, input, screencast, mainWindow: () => currentMainWindow });
+  const annotation = createAnnotationCapture({
+    port,
+    store,
+    control,
+    screencast,
+    requireWebContents: (tabId) => tabs.requireWebContents(tabId),
+    isClosing: (tabId) => tabs.isClosing(tabId),
+  });
   const findResultListeners = new Set<(event: DesktopPreviewFindResult) => void>();
   const findAttachments = new Map<string, { readonly webContentsId: number; readonly dispose: () => void }>();
   const detachFindListener = (tabId: string): void => {
@@ -320,12 +329,14 @@ export const createPreviewManager = (
   };
 
   const closeTab = async (tabId: string): Promise<void> => {
+    annotation.tabClosed(tabId);
     detachFindListener(tabId);
     await tabs.closeTab(tabId);
     await recordings.tabClosed(tabId);
   };
 
   const destroy = async (): Promise<void> => {
+    annotation.destroy();
     unsubscribeFindCleanup();
     for (const tabId of [...findAttachments.keys()]) detachFindListener(tabId);
     findResultListeners.clear();
@@ -390,6 +401,14 @@ export const createPreviewManager = (
     saveRecording: recordings.saveRecording,
     subscribeRecordingInputs: recordings.subscribeRecordingInputs,
     subscribeRecordingPrivate: recordings.subscribeRecordingPrivate,
+    startPick: annotation.startPick,
+    cancelPick: annotation.cancelPick,
+    setAnnotationTheme: annotation.setAnnotationTheme,
+    setAnnotationSendEnabled: annotation.setAnnotationSendEnabled,
+    captureElementAnnotation: annotation.captureElementAnnotation,
+    isPicking: annotation.isPicking,
+    subscribeAnnotationCaptured: annotation.subscribeCaptured,
+    subscribePickState: annotation.subscribePickState,
     /** Test access to the live debugger session of a guest. */
     controlSession: (webContentsId: number) => control.get(webContentsId),
     /** Test access to the frame-capture sessions. */

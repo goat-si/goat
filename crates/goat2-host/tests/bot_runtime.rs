@@ -182,6 +182,7 @@ async fn command(
 async fn say(t: &T, id: &ThreadId, key: &str, text: &str) {
     t.host
         .command(ClientFrame::SendInput {
+            machine: None,
             req_id: format!("r-{key}"),
             client_request_id: key.into(),
             thread_id: id.clone(),
@@ -204,6 +205,7 @@ async fn say_default(t: &T, id: &ThreadId, key: &str, text: &str) {
         "text": text,
     }))
     .unwrap_or_else(|_| ClientFrame::SendInput {
+        machine: None,
         req_id: format!("r-{key}"),
         client_request_id: key.into(),
         thread_id: id.clone(),
@@ -1175,6 +1177,7 @@ async fn a_worker_brief_declined_before_a_restart_is_sent_with_the_resend() {
     let request_id = resend(&t).expect("the resend survives the restart");
     t.host
         .command(ClientFrame::ResolveRequest {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "wd-resend".into(),
             thread_id: worker.clone(),
@@ -1530,6 +1533,7 @@ async fn a_bot_brief_declined_before_a_restart_is_sent_with_the_resend() {
     let request_id = resend(&t).expect("the resend survives the restart");
     t.host
         .command(ClientFrame::ResolveRequest {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "bd-resend".into(),
             thread_id: id.clone(),
@@ -1886,6 +1890,7 @@ async fn a_bot_question_card_survives_a_restart_and_its_answer_wakes_the_bot() {
     answers.insert("delivery".into(), serde_json::json!(["Separate PRs"]));
     t.host
         .command(ClientFrame::ResolveRequest {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "answer-1".into(),
             thread_id: id.clone(),

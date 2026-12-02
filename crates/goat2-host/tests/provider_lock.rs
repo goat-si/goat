@@ -168,6 +168,7 @@ async fn an_empty_thread_moves_to_another_instance_and_starts_there() {
     assert_eq!(card.engine.provider_instance_id.to_string(), "codex-2");
     // Its first run starts on the new instance.
     host.command(ClientFrame::SendInput {
+        machine: None,
         req_id: "r".into(),
         client_request_id: "first".into(),
         thread_id: id.clone(),

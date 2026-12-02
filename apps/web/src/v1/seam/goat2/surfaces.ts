@@ -125,6 +125,8 @@ import { V1SideChatCloseConfirm as SideChatCloseConfirm, V1SideChatSurface as Si
 import * as SideChat from "./sideChat/sideChatPort.ts";
 import { joinReviewComments, messageWithReviewComments, removeReviewComments, ReviewCommentChips, reviewCommentsSummary, splitReviewComments, useThreadReviewComments } from "./changes/threadReviewComments.tsx";
 import type { ReviewCommentContext } from "../../reviewCommentContext";
+import { joinPreviewAnnotations, messageWithPreviewAnnotations, PreviewAnnotationChips, previewAnnotationsSummary, removeThreadPreviewAnnotations, splitPreviewAnnotations, useThreadPreviewAnnotations } from "./browser/threadPreviewAnnotations.tsx";
+import type { PreviewAnnotationPayload } from "@goat/contracts";
 import { V1BotMarkdown as BotMarkdown } from "./BotMarkdown.tsx";
 import { QRCodeSvg } from "../../components/ui/qr-code";
 import { v1Notifications as notificationKit } from "./notifications.ts";
@@ -135,7 +137,7 @@ import { V1UsageScreen as UsageScreen } from "./usage/V1UsageScreen.tsx";
 import { V1ProviderSubagentRow as ProviderSubagentRow } from "./agents/V1ProviderSubagentRow.tsx";
 import { V1AgentInlineRow as AgentInlineRow, V1AgentProviderIcon as AgentProviderIcon } from "./agents/V1AgentInlineRow.tsx";
 import { V1AgentTimeLabel as AgentTimeLabel } from "./agents/V1AgentTimeLabel.tsx";
-import { V1ThreadDetailsPopover as ThreadDetailsPopover } from "./details/V1ThreadDetailsPopover.tsx";
+import { V1StartedThreadCanvas as StartedThreadCanvas, V1StartedThreadDetailsProvider as StartedThreadDetailsProvider, V1ThreadDetailsPopover as ThreadDetailsPopover } from "./details/V1ThreadDetailsPopover.tsx";
 import { V1AppRootOverlay as AppRootOverlay } from "./V1AppRootOverlay.tsx";
 import { confirmWithDialogFallback as confirmDialogFn, isConfirmDialogActive as isConfirmActiveFn } from "./confirmDialog.ts";
 import { getClientSettings, useClientSettings } from "../hooks/useSettings.ts";
@@ -182,7 +184,7 @@ export const NewThreadHero: typeof Api.NewThreadHero = Hero;
 export { NewThreadToolbar } from "./NewThreadToolbar.tsx";
 export { NewThreadCanvas } from "./NewThreadCanvas.tsx";
 export { NewThreadDetailsToggle } from "./NewThreadDetailsToggle.tsx";
-export { resetNewThreadWorkspace } from "./newThreadDraft.ts";
+export { resetNewThreadWorkspace, targetNewThreadMachine } from "./newThreadDraft.ts";
 export { V1CommandPalette } from "./palette/V1CommandPalette.tsx";
 export { resolveHostThreadSearcher } from "./palette/search.ts";
 export const usePublishHostProjects: typeof Api.usePublishHostProjects = usePublishProjects;
@@ -228,6 +230,15 @@ export const reviewComments: typeof Api.reviewComments = {
   split: splitReviewComments,
   join: joinReviewComments,
   summary: reviewCommentsSummary,
+};
+export const previewAnnotations: typeof Api.previewAnnotations = {
+  useThreadAnnotations: useThreadPreviewAnnotations,
+  messageWith: (text, annotations) => messageWithPreviewAnnotations(text, annotations as ReadonlyArray<PreviewAnnotationPayload>),
+  remove: removeThreadPreviewAnnotations,
+  Chips: PreviewAnnotationChips as unknown as typeof Api.previewAnnotations.Chips,
+  split: splitPreviewAnnotations,
+  join: joinPreviewAnnotations,
+  summary: previewAnnotationsSummary,
 };
 export const v1Notifications: typeof Api.v1Notifications = notificationKit;
 export const NotificationSettingsScreen: typeof Api.NotificationSettingsScreen = NotificationScreen;
@@ -293,6 +304,8 @@ export const V1ThreadTerminal: typeof Api.V1ThreadTerminal = ThreadTerminal;
 export const V1ThreadProjectScripts: typeof Api.V1ThreadProjectScripts = ThreadProjectScripts;
 export const useThreadTerminalDrawer: typeof Api.useThreadTerminalDrawer = useTerminalDrawer;
 export const V1ThreadRightPanel: typeof Api.V1ThreadRightPanel = ThreadRightPanel;
+export const V1StartedThreadCanvas: typeof Api.V1StartedThreadCanvas = StartedThreadCanvas;
+export const V1StartedThreadDetailsProvider: typeof Api.V1StartedThreadDetailsProvider = StartedThreadDetailsProvider;
 export const V1ThreadDetailsPopover: typeof Api.V1ThreadDetailsPopover = ThreadDetailsPopover;
 export const useThreadRightPanel: typeof Api.useThreadRightPanel = useRightPanel;
 export const toggleThreadRightPanel: typeof Api.toggleThreadRightPanel = toggleRightPanel;

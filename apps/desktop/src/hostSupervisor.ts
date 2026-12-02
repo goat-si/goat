@@ -47,6 +47,8 @@ import {
   type HostRecord,
 } from "./hostAttach.ts";
 import { processIdentity, proveReplaceable, type ReplaceProof } from "./hostOwnership.ts";
+import { applyPasskeyBridgeEnv } from "./passkeys/passkeyBridgeEnv.ts";
+import type { PasskeyBridgeConnection } from "./passkeys/types.ts";
 
 /** goat2-host's exit code when another host already serves the data dir (server.rs ALREADY_RUNNING_EXIT). */
 export const ALREADY_RUNNING_EXIT = 75;
@@ -151,6 +153,8 @@ export interface HostSupervisorOptions {
   /** Overrides v1's jittered delay (tests). */
   readonly restartDelayMs?: (attempt: number) => number;
   readonly now?: () => number;
+  /** Optional supplier of the live macOS passkey bridge Unix socket and session bearer token. */
+  readonly getPasskeyBridgeConnection?: () => PasskeyBridgeConnection | null;
 }
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -865,9 +869,16 @@ export class HostSupervisor {
     this.#set({ phase: "starting", pid: null, announce: null, mode: "owned", token: null, owner: null, updateNeeded: false });
     let child: ChildProcess;
     try {
+      const spawnEnv = this.#opts.getPasskeyBridgeConnection
+        ? (() => {
+            const copy: NodeJS.ProcessEnv = { ...this.#opts.env };
+            applyPasskeyBridgeEnv(copy, this.#opts.getPasskeyBridgeConnection());
+            return copy;
+          })()
+        : this.#opts.env;
       child = spawn(this.#opts.command, [...(this.#opts.args ?? [])], {
         cwd: this.#opts.cwd,
-        env: this.#opts.env,
+        env: spawnEnv,
         detached: true,
         stdio: ["pipe", "pipe", "pipe"],
       });

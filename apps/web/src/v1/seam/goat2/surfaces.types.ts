@@ -200,13 +200,17 @@ export declare const NewThreadToolbar: ComponentType;
 export declare const NewThreadCanvas: ComponentType<{ readonly children: ReactNode }>;
 /** The header's thread panel control for the new thread's details card (v1 PanelLayoutControls, thread panel only). */
 export declare const NewThreadDetailsToggle: ComponentType;
+export declare const V1StartedThreadDetailsProvider: ComponentType<{ readonly children: ReactNode }>;
+export declare const V1StartedThreadCanvas: ComponentType<{ threadId: string; card: import("@goat2/contracts-rs").ThreadCard; cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>; agents?: ReactNode; readonly children: ReactNode }>;
 export declare const V1ThreadDetailsPopover: ComponentType<{ threadId: string; card: import("@goat2/contracts-rs").ThreadCard; cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>; agents?: ReactNode }>;
 /** After a started thread: the next new thread starts on the project checkout (v1 drops the draft after a send). */
 export declare function resetNewThreadWorkspace(): void;
+export declare function targetNewThreadMachine(machine: import("@goat2/contracts-rs").MachineRef): void;
 /** Thread mode publishes the host's projects for v1's project lists (the hero's picker). */
 export declare function usePublishHostProjects(projects: ReadonlyArray<import("@goat2/contracts-rs").Project>, unavailable?: string | null): void;
 /** The new thread's start: the chosen project's folder (undefined without a project), its title and its default model. */
 export declare function useNewThreadTarget(): {
+  readonly machine: import("@goat2/contracts-rs").MachineRef | null;
   readonly cwd: string | undefined;
   /** start_thread's projectId (C5-22): the chosen host project; undefined for "No project". */
   readonly projectId: string | undefined;
@@ -1289,6 +1293,20 @@ export declare const reviewComments: {
   /** A queue row's or outbox line's text: the typed text and "N line comments". */
   readonly summary: (message: string) => string;
 };
+/** S2-15: one browser element/page annotation waiting for its thread's next message (opaque to GOAT 2 code). */
+export interface V1PreviewAnnotation {
+  readonly id: string;
+}
+/** S2-15: a main thread's browser element/page annotations go above its composer's input and out with the next message. */
+export declare const previewAnnotations: {
+  readonly useThreadAnnotations: (threadId: string | null) => ReadonlyArray<V1PreviewAnnotation>;
+  readonly messageWith: (text: string, annotations: ReadonlyArray<V1PreviewAnnotation>) => string;
+  readonly remove: (threadId: string, annotationIds: ReadonlyArray<string>) => void;
+  readonly Chips: ComponentType<{ readonly threadId: string; readonly annotations: ReadonlyArray<V1PreviewAnnotation> }>;
+  readonly split: (message: string) => { readonly text: string; readonly blocks: string; readonly count: number };
+  readonly join: (text: string, blocks: string) => string;
+  readonly summary: (message: string) => string;
+};
 
 /** Fleet: the header, Table | Analysis tabs, FleetGraph and the Machines table, over the host's fleet feed. */
 export type V1FleetTab = "table" | "analysis";
@@ -1302,6 +1320,7 @@ export declare const V1FleetScreen: ComponentType<{
   readonly onSelectMachine: (machineId: string | null) => void;
   /** A machine row's "Settings…": Settings › Machines on that machine. */
   readonly onOpenSettings: (machineId: string) => void;
+  readonly onNewThread?: ((machineId: string) => void) | undefined;
   /** Optional host cordon toggle callback. */
   readonly onCordonMachine?: ((machineId: string, cordoned: boolean) => void | Promise<void>) | undefined;
   /** Optional host drain toggle callback. */

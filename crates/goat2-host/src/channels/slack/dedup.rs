@@ -8,6 +8,7 @@
 
 use std::path::Path;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use rusqlite::{Connection, TransactionBehavior, params};
 
@@ -51,6 +52,7 @@ pub enum SlackDedupError {
 pub struct SlackDedupStore {
     conn: Mutex<Connection>,
     ttl_ms: u64,
+    writes_since_maintenance: AtomicU64,
 }
 
 impl SlackDedupStore {
@@ -67,11 +69,12 @@ impl SlackDedupStore {
             std::fs::create_dir_all(parent)?;
         }
         let conn = Connection::open(path)?;
-        configure_connection(&conn, true)?;
+        super::configure_sqlite_connection(&conn, true)?;
         init_schema(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
             ttl_ms: ttl_ms.max(1),
+            writes_since_maintenance: AtomicU64::new(0),
         })
     }
 
@@ -82,16 +85,38 @@ impl SlackDedupStore {
 
     pub fn open_in_memory_with_ttl(ttl_ms: u64) -> Result<Self, SlackDedupError> {
         let conn = Connection::open_in_memory()?;
-        configure_connection(&conn, false)?;
+        super::configure_sqlite_connection(&conn, false)?;
         init_schema(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
             ttl_ms: ttl_ms.max(1),
+            writes_since_maintenance: AtomicU64::new(0),
         })
     }
 
     pub fn ttl_ms(&self) -> u64 {
         self.ttl_ms
+    }
+
+    /// Best-effort SQLite hygiene: bounded incremental vacuum + non-blocking WAL checkpoint.
+    /// Never fails callers or stalls concurrent Slack event ingestion on `SQLITE_BUSY`.
+    pub fn maintain(&self, truncate: bool) {
+        let conn = self
+            .conn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        super::maintain_sqlite(&conn, super::SQLITE_INCREMENTAL_VACUUM_PAGES, truncate);
+        self.writes_since_maintenance.store(0, Ordering::Relaxed);
+    }
+
+    fn maybe_maintain_locked(&self, conn: &Connection) {
+        let prev = self
+            .writes_since_maintenance
+            .fetch_add(1, Ordering::Relaxed);
+        if prev + 1 >= super::SLACK_MAINTENANCE_WRITE_INTERVAL {
+            super::maintain_sqlite(conn, super::SQLITE_INCREMENTAL_VACUUM_PAGES, false);
+            self.writes_since_maintenance.store(0, Ordering::Relaxed);
+        }
     }
 
     /// Atomically checks whether `event_id` OR `client_msg_id` is active for `connection_id` at
@@ -233,6 +258,7 @@ impl SlackDedupStore {
             )?;
         }
         tx.commit()?;
+        self.maybe_maintain_locked(&conn);
         Ok(DedupOutcome::Admitted)
     }
 
@@ -246,6 +272,10 @@ impl SlackDedupStore {
             "DELETE FROM slack_dedup_keys WHERE expires_at_ms <= ?1",
             params![u64_to_i64(now_ms)],
         )?;
+        if removed > 0 {
+            super::maintain_sqlite(&conn, super::SQLITE_INCREMENTAL_VACUUM_PAGES, false);
+            self.writes_since_maintenance.store(0, Ordering::Relaxed);
+        }
         Ok(removed)
     }
 
@@ -262,15 +292,6 @@ impl SlackDedupStore {
         )?;
         Ok(count.max(0) as usize)
     }
-}
-
-fn configure_connection(conn: &Connection, wal: bool) -> Result<(), rusqlite::Error> {
-    if wal {
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.pragma_update(None, "synchronous", "NORMAL")?;
-    }
-    conn.pragma_update(None, "busy_timeout", 5000)?;
-    Ok(())
 }
 
 fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {

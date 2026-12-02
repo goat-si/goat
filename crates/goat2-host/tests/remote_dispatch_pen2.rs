@@ -21,6 +21,7 @@ use goat2_host::api::{
     ThreadSendArgs, ThreadStatusArgs, WsHost,
 };
 use goat2_host::core::{Host, HostOptions};
+use goat2_host::engine::EngineEvent;
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use goat2_host::mcp::remote_dispatch::{
     OpenedPeerStream, OriginReportSource, PeerDialer, PeerRpcBody, PeerRpcRequest, RemoteDialError,
@@ -184,6 +185,157 @@ async fn create_active_thread(
         .unwrap();
     let caller = wait_for_active_caller(host, fake, &tid).await;
     (tid, caller)
+}
+
+#[tokio::test]
+async fn person_controls_remote_thread_through_bound_peer() {
+    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
+    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
+    dialer.register("peer-b", "peer-b", b.streams.clone());
+    a.host.set_peer_dialer(dialer.clone());
+    let (id, _) =
+        create_active_thread(&b.host, &b.fake, "ui-boot", "Remote", RuntimeMode::Auto).await;
+    let machine = serde_json::json!({"nodeId": "peer-b", "name": "peer-b"});
+    let send: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "send_input", "reqId": "send", "clientRequestId": "ui-send", "threadId": id,
+        "machine": machine, "text": "remote followup", "mode": "followup"
+    }))
+    .unwrap();
+    a.host.command(send.clone()).await.unwrap();
+    a.host.command(send).await.unwrap();
+    let destination_replay = serde_json::from_value(serde_json::json!({
+        "type":"send_input", "reqId":"destination-retry", "clientRequestId":"ui-send", "threadId":id,
+        "text":"remote followup", "mode":"followup"
+    })).unwrap();
+    assert_eq!(
+        b.host.command(destination_replay).await.unwrap().deduped,
+        Some(true)
+    );
+    let conflicting = serde_json::from_value(serde_json::json!({
+        "type":"send_input", "reqId":"different", "clientRequestId":"ui-send", "threadId":id,
+        "machine":machine, "text":"changed", "mode":"followup"
+    }))
+    .unwrap();
+    assert_eq!(
+        a.host.command(conflicting).await.unwrap_err().reason,
+        "idempotency_conflict"
+    );
+    let accepted = b.host.store().read_after(&id, 0).unwrap().into_iter().filter(|line| matches!(&line.event, LogEvent::InputAccepted(input) if input.text == "remote followup")).count();
+    assert_eq!(accepted, 1);
+    b.fake.emit(
+        &id,
+        EngineEvent::RequestOpened {
+            turn_id: b.fake.active_turn(&id).unwrap(),
+            key: "approval".into(),
+            item_id: None,
+            kind: goat2_contracts::RequestKind::Approval,
+            summary: "Approve?".into(),
+            item: None,
+        },
+    );
+    let request = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(request) = b.host.store().fold(&id).unwrap().open_requests.first() {
+                break request.request_id.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let answer = serde_json::from_value(serde_json::json!({"type":"resolve_request", "reqId":"answer", "clientRequestId":"ui-answer", "threadId":id, "machine":machine, "requestId":request, "outcome":"accept"})).unwrap();
+    a.host.command(answer).await.unwrap();
+    assert!(b.host.store().fold(&id).unwrap().open_requests.is_empty());
+    let stop = serde_json::from_value(serde_json::json!({"type":"stop_thread", "reqId":"stop", "clientRequestId":"ui-stop", "threadId":id, "machine":machine})).unwrap();
+    a.host.command(stop).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if b.fake.calls().iter().any(
+                |call| matches!(call, FakeCall::Interrupt { thread_id, .. } if *thread_id == id),
+            ) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("remote stop reached the engine");
+    let missing = serde_json::from_value(serde_json::json!({"type":"stop_thread", "reqId":"missing", "clientRequestId":"ui-missing", "threadId":"missing", "machine":machine})).unwrap();
+    assert_eq!(
+        a.host.command(missing).await.unwrap_err().reason,
+        "thread_not_found"
+    );
+    b.access
+        .set_members(["peer-b".to_owned()].into_iter().collect());
+    let unbound = serde_json::from_value(serde_json::json!({"type":"stop_thread", "reqId":"unbound", "clientRequestId":"ui-unbound", "threadId":id, "machine":machine})).unwrap();
+    assert_eq!(
+        a.host.command(unbound).await.unwrap_err().reason,
+        "peer_unreachable"
+    );
+    dialer.unregister("peer-b");
+    let offline = serde_json::from_value(serde_json::json!({"type":"stop_thread", "reqId":"offline", "clientRequestId":"ui-offline", "threadId":id, "machine":machine})).unwrap();
+    assert_eq!(
+        a.host.command(offline).await.unwrap_err().reason,
+        "peer_unreachable"
+    );
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn lost_reply_to_person_control_reports_unknown_outcome() {
+    use futures_util::{SinkExt, StreamExt};
+    use goat2_contracts::{HostFrame, MeshHello};
+    use goat2_host::ws::peer::{MESH_CAP_REMOTE_DISPATCH, MESH_CAP_UI_THREAD_CONTROL};
+    use tokio_tungstenite::tungstenite::Message;
+    struct DropReply;
+    #[async_trait]
+    impl PeerDialer for DropReply {
+        async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+            let (client, server) = tokio::io::duplex(1 << 16);
+            tokio::spawn(async move {
+                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
+                let hello = HostFrame::MeshHello {
+                    hello: MeshHello {
+                        protocol_version: 1,
+                        min_protocol_version: 1,
+                        capabilities: vec![
+                            MESH_CAP_REMOTE_DISPATCH.into(),
+                            MESH_CAP_UI_THREAD_CONTROL.into(),
+                        ],
+                        host_version: "test".into(),
+                    },
+                    machine: serde_json::from_value(
+                        serde_json::json!({"nodeId":"peer-b", "name":"peer-b"}),
+                    )
+                    .unwrap(),
+                };
+                ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+                    .await
+                    .unwrap();
+                assert!(matches!(ws.next().await, Some(Ok(Message::Text(_)))));
+                // The peer might have applied the command, but no reply reaches the sender.
+            });
+            Ok(OpenedPeerStream {
+                stream: peer_io(Vec::new(), client),
+                peer_node_id: "peer-b".into(),
+                peer_name: "peer-b".into(),
+                expect_device: Some("peer-b".into()),
+            })
+        }
+    }
+    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    a.host.set_peer_dialer(Arc::new(DropReply));
+    let stop = serde_json::from_value(serde_json::json!({"type":"stop_thread", "reqId":"r", "clientRequestId":"same-key", "threadId":"t", "machine":{"nodeId":"peer-b", "name":"peer-b"}})).unwrap();
+    let error = a.host.command(stop).await.unwrap_err();
+    assert_eq!(
+        error.code,
+        goat2_contracts::AgentSurfaceErrorCode::UnknownOutcome
+    );
+    assert!(error.retryable);
+    assert!(error.message.contains("same request key"));
+    a.host.shutdown().await;
 }
 
 async fn wait_for_active_caller(host: &Host, fake: &FakeEngine, tid: &ThreadId) -> Caller {
@@ -2891,7 +3043,7 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
                     .await
                     .unwrap();
                 let Some(Ok(Message::Text(raw))) = ws.next().await else {
-                    panic!("expected LaunchThread text frame from new host");
+                    return; // UI control checks capability before sending to this old peer.
                 };
                 *captured.lock().unwrap() = Some(raw.to_string());
                 let parsed: LegacyPeerRpcRequest = serde_json::from_str(&raw).expect(
@@ -2970,6 +3122,15 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
         val["body"].get("launchedBy").is_none(),
         "must omit launchedBy for legacy peer: {val}"
     );
+
+    let stop = serde_json::from_value(serde_json::json!({
+        "type":"stop_thread", "reqId":"r-old", "clientRequestId":"ui-old",
+        "threadId":"thr_legacy_remote_1", "machine":{"nodeId":"peer-legacy", "name":"Legacy Mac"}
+    }))
+    .unwrap();
+    let error = peer_a.host.command(stop).await.unwrap_err();
+    assert_eq!(error.reason, "remote_outdated");
+    assert!(error.message.contains("Update"));
 
     peer_a.host.shutdown().await;
 }

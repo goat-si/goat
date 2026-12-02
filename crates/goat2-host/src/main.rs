@@ -20,6 +20,11 @@ fn user_initiated_qos() {
 }
 
 fn main() {
+    // Capture the Desktop passkey bridge socket & per-session bearer token into process-local
+    // memory and immediately scrub them from the process environment before any exec, thread, or
+    // Tokio runtime spawn so child engines/terminals can never inherit them.
+    goat2_host::secrets::passkeys::capture_and_scrub_passkey_bridge_env();
+
     // herdr-core runs `goat2-host --terminal-tui <cli> <args>` for a session's terminal UI. It
     // execs the CLI before any host argument parsing, logging, process group or runtime.
     #[cfg(unix)]

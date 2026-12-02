@@ -237,7 +237,7 @@ impl Refused {
     }
     /// A refusal of a passing condition given before the command wrote or sent anything. Use it
     /// only where both hold (see [passing_refusal] for the sites).
-    pub(super) fn passing(reason: Reason, message: impl Into<String>) -> Self {
+    pub(crate) fn passing(reason: Reason, message: impl Into<String>) -> Self {
         Self {
             error: command_error(reason, message),
             passing: true,
@@ -1028,13 +1028,25 @@ async fn handle_read_command(host: &Host, key: String, frame: Command) -> Comman
 
 async fn handle_merge_back_inner(
     host: &Host,
-    frame: Command,
+    mut frame: Command,
     caller_run: Option<CallerRun>,
     conn_id: u64,
     conn_alive: Option<Arc<std::sync::atomic::AtomicBool>>,
 ) -> CommandReply {
     // refresh_providers answers within REFRESH_ANSWER_WITHIN of its arrival.
     let arrived = tokio::time::Instant::now();
+    if let Command::StartThread {
+        machine: Some(machine),
+        ..
+    } = &frame
+        && crate::mcp::remote_dispatch::local_device_id(host)
+            .await
+            .as_deref()
+            == Some(machine.node_id.as_str())
+        && let Command::StartThread { machine, .. } = &mut frame
+    {
+        *machine = None;
+    }
     // A secret answer bypasses DedupeCache, in_flight, and command_lock completely (docs/structure/71
     // I-3): values are never serialized into dedupe args, logged, written to goat.jsonl, or echoed
     // in replies. Per-request serialization happens inside SecretRequests::answer.
@@ -1345,9 +1357,25 @@ async fn handle_merge_back_inner(
         return reply;
     }
     // External work runs outside the lock so other commands can proceed.
-    let unlocked = matches!(
-        frame,
-        Command::SearchAcpRegistry { .. }
+    let remote_control = match &frame {
+        Command::SendInput {
+            machine: Some(machine),
+            ..
+        }
+        | Command::StopThread {
+            machine: Some(machine),
+            ..
+        }
+        | Command::ResolveRequest {
+            machine: Some(machine),
+            ..
+        } => crate::mcp::remote_dispatch::resolve_target_machine(host, machine).is_some(),
+        _ => false,
+    };
+    let unlocked = remote_control
+        || matches!(
+            frame,
+            Command::SearchAcpRegistry { .. }
             | Command::PrepareAcpRegistryAgent { .. }
             | Command::RescanGlobalSkills { .. }
             | Command::TerminalOpenTui { .. }
@@ -1370,12 +1398,33 @@ async fn handle_merge_back_inner(
             // Pen 2 remote machine open/interest may dial a remote peer: never under the command lock.
             | Command::OpenMachine { .. }
             | Command::SetMachineInterest { .. }
-    );
+            | Command::StartThread { machine: Some(_), .. }
+        );
     let (guard, answered) = if alongside {
         // Not registered: the first call's entry stays the one repeats see.
         drop(guard);
         (None, None)
     } else if unlocked {
+        if matches!(
+            frame,
+            Command::StartThread {
+                machine: Some(_),
+                ..
+            }
+        ) {
+            host.inner.dedupe.lock().expect("dedupe").insert_if_absent(
+                key.clone(),
+                DedupeEntry {
+                    args: Some(args.clone()),
+                    rebuilt: None,
+                    reply: Err(command_error(
+                        Reason::UnknownOutcome,
+                        "remote launch is in progress",
+                    )),
+                    rerun: true,
+                },
+            );
+        }
         let (answered, reply) = tokio::sync::watch::channel(None);
         host.inner.in_flight.lock().expect("in flight").insert(
             key.clone(),
@@ -1394,13 +1443,18 @@ async fn handle_merge_back_inner(
         host,
         key: &key,
         answered,
-        unknown_on_drop: matches!(
-            frame,
-            Command::GitRunAction { .. }
-                | Command::GitCreateBranch { .. }
-                | Command::GitCheckoutBranch { .. }
-                | Command::GitDeleteBranch { .. }
-        ),
+        unknown_on_drop: remote_control
+            || matches!(
+                frame,
+                Command::GitRunAction { .. }
+                    | Command::GitCreateBranch { .. }
+                    | Command::GitCheckoutBranch { .. }
+                    | Command::GitDeleteBranch { .. }
+                    | Command::StartThread {
+                        machine: Some(_),
+                        ..
+                    }
+            ),
     };
     // A file save's cached reply keeps no path; a replay rebuilds it from the retry's own arguments
     // (lane C review on be147f7).
@@ -1416,11 +1470,32 @@ async fn handle_merge_back_inner(
     );
     // MCP thread.send_attachments: the person's send_input arm, with the calling run checked by the
     // thread's actor when it admits the input (see [send_with_attachments]).
-    let executed = match caller_run {
-        Some(caller) if matches!(frame, Command::SendInput { .. }) => {
-            Box::pin(execute_send_for(host, frame, caller)).await
+    let executed = if remote_control && caller_run.is_none() {
+        let machine = match &frame {
+            Command::SendInput {
+                machine: Some(machine),
+                ..
+            }
+            | Command::StopThread {
+                machine: Some(machine),
+                ..
+            }
+            | Command::ResolveRequest {
+                machine: Some(machine),
+                ..
+            } => machine.clone(),
+            _ => unreachable!(),
+        };
+        crate::mcp::remote_dispatch::ui_thread_control(host, &machine, frame)
+            .await
+            .map_err(Refused::passing_error)
+    } else {
+        match caller_run {
+            Some(caller) if matches!(frame, Command::SendInput { .. }) => {
+                Box::pin(execute_send_for(host, frame, caller)).await
+            }
+            _ => execute(host, frame, arrived, conn_id, conn_alive.as_ref()).await,
         }
-        _ => execute(host, frame, arrived, conn_id, conn_alive.as_ref()).await,
     };
     let _guard = match guard {
         Some(guard) => guard,
@@ -3254,11 +3329,61 @@ async fn execute_1(
             }
         }
         Command::StartThread {
-            machine: Some(_), ..
-        } => Err(Refused::passing(
-            Reason::NotAvailable,
-            "remote machines are not available yet",
-        )),
+            machine: Some(machine),
+            client_request_id,
+            kind,
+            title,
+            bot_id,
+            parent,
+            side_chat_of,
+            model_selection,
+            runtime_mode,
+            cwd,
+            text,
+            attachments,
+            mode,
+            workspace_strategy,
+            project_id,
+            ..
+        } => {
+            if kind != ThreadKind::User
+                || bot_id.is_some()
+                || parent.is_some()
+                || side_chat_of.is_some()
+                || attachments.as_ref().is_some_and(|a| !a.is_empty())
+                || mode.is_some()
+            {
+                return Err(command_error(
+                    Reason::InvalidRequest,
+                    "unsupported remote start options",
+                )
+                .into());
+            }
+            let model_selection = model_selection.ok_or_else(|| {
+                command_error(Reason::InvalidRequest, "modelSelection is required")
+            })?;
+            if runtime_mode
+                .as_ref()
+                .is_some_and(|m| crate::bot::routing::exceeds(&RuntimeMode::FullAccess, m))
+            {
+                return Err(command_error(Reason::NotAllowed, "unsupported runtime mode").into());
+            }
+            crate::mcp::remote_dispatch::ui_start_remote(
+                host,
+                &machine,
+                crate::mcp::remote_dispatch::UiStartRequest {
+                    client_request_id,
+                    title,
+                    model_selection,
+                    runtime_mode,
+                    cwd,
+                    text,
+                    workspace_strategy,
+                    project_id,
+                },
+            )
+            .await
+        }
         Command::StartThread {
             client_request_id,
             kind,
@@ -8023,6 +8148,7 @@ mod dedupe_tests {
             rerun: false,
         };
         let same_send = Command::SendInput {
+            machine: None,
             req_id: "r1".into(),
             client_request_id: "c1".into(),
             thread_id: thread_id.clone(),
@@ -8032,6 +8158,7 @@ mod dedupe_tests {
             workspace_strategy: None,
         };
         let diff_text = Command::SendInput {
+            machine: None,
             req_id: "r2".into(),
             client_request_id: "c1".into(),
             thread_id: thread_id.clone(),
@@ -8041,6 +8168,7 @@ mod dedupe_tests {
             workspace_strategy: None,
         };
         let diff_cmd = Command::StopThread {
+            machine: None,
             req_id: "r3".into(),
             client_request_id: "c1".into(),
             thread_id: thread_id.clone(),

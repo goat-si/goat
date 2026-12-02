@@ -1256,6 +1256,7 @@ async fn p1_2_host_restart_closes_open_secret_cards_and_rejects_under_new_run() 
     let (mut live2, _) = host2.watch_thread(&thread_id);
     host2
         .command(ClientFrame::SendInput {
+            machine: None,
             req_id: "post-restart-send".into(),
             client_request_id: "post-restart-input".into(),
             thread_id: thread_id.clone(),

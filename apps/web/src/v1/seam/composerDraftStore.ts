@@ -72,11 +72,15 @@ interface Goat2DraftStoreState {
   /** P3-D: review comments a diff line comment adds for the thread's composer (v1's inline prompt reference waits for
    * the composer side). */
   readonly reviewCommentsByThreadKey: Readonly<Record<string, ReadonlyArray<ReviewCommentContext>>>;
-  /** The draft getComposerDraft returns per key: kept until its comments change, so a selector reading it sees the
+  /** S2-15: browser element picker & page annotations waiting for the thread's composer. */
+  readonly previewAnnotationsByThreadKey: Readonly<Record<string, ReadonlyArray<PreviewAnnotationPayload>>>;
+  /** The draft getComposerDraft returns per key: kept until its comments/annotations change, so a selector reading it sees the
    * same object between changes (v1 returned its stored draft; a fresh object each read loops useSyncExternalStore). */
   readonly draftsByThreadKey: Readonly<Record<string, ComposerThreadDraftState>>;
   readonly addReviewComment: (target: ComposerThreadTarget, comment: ReviewCommentContext) => void;
   readonly removeReviewComment: (target: ComposerThreadTarget, commentId: string) => void;
+  readonly addPreviewAnnotation: (target: ComposerThreadTarget, annotation: PreviewAnnotationPayload) => void;
+  readonly removePreviewAnnotation: (target: ComposerThreadTarget, annotationId: string) => void;
   /** Lane F (BranchToolbar): GOAT 2 keeps no drafts for started threads (v1 getDraftThreadByRef, :420). */
   readonly getDraftThreadByRef: (threadRef: unknown) => Goat2DraftSession | null;
   /** Lane F (BranchToolbar): v1 setDraftThreadContext (:463-480) for the new thread's workspace. */
@@ -98,19 +102,41 @@ const emptyDraft = (): ComposerThreadDraftState => ({
 
 const EMPTY_NEW_THREAD_DRAFT: ComposerThreadDraftState = emptyDraft();
 
-/** A key's comments and its draft change together; a key without comments has no draft (the new thread's draft
- * falls back to the empty one). */
-function withComments(
+/** A key's review comments, preview annotations, and its draft change together; an empty key drops its draft entry. */
+function withDraftContextItems(
   state: Goat2DraftStoreState,
   key: string,
   comments: ReviewCommentContext[],
-): Pick<Goat2DraftStoreState, "reviewCommentsByThreadKey" | "draftsByThreadKey"> {
+  annotations: PreviewAnnotationPayload[],
+): Pick<
+  Goat2DraftStoreState,
+  "reviewCommentsByThreadKey" | "previewAnnotationsByThreadKey" | "draftsByThreadKey"
+> {
   const { [key]: _comments, ...otherComments } = state.reviewCommentsByThreadKey;
+  const { [key]: _annotations, ...otherAnnotations } = state.previewAnnotationsByThreadKey;
   const { [key]: _draft, ...otherDrafts } = state.draftsByThreadKey;
-  if (comments.length === 0) return { reviewCommentsByThreadKey: otherComments, draftsByThreadKey: otherDrafts };
+  const nextComments = comments.length === 0 ? otherComments : { ...otherComments, [key]: comments };
+  const nextAnnotations =
+    annotations.length === 0 ? otherAnnotations : { ...otherAnnotations, [key]: annotations };
+  if (comments.length === 0 && annotations.length === 0) {
+    return {
+      reviewCommentsByThreadKey: nextComments,
+      previewAnnotationsByThreadKey: nextAnnotations,
+      draftsByThreadKey: otherDrafts,
+    };
+  }
+  const existing = state.draftsByThreadKey[key];
   return {
-    reviewCommentsByThreadKey: { ...otherComments, [key]: comments },
-    draftsByThreadKey: { ...otherDrafts, [key]: { ...emptyDraft(), reviewComments: comments } },
+    reviewCommentsByThreadKey: nextComments,
+    previewAnnotationsByThreadKey: nextAnnotations,
+    draftsByThreadKey: {
+      ...otherDrafts,
+      [key]: {
+        ...(existing ?? emptyDraft()),
+        reviewComments: comments,
+        previewAnnotations: annotations,
+      },
+    },
   };
 }
 
@@ -157,19 +183,57 @@ const store = create<Goat2DraftStoreState>()((set, get) => ({
     });
   },
   reviewCommentsByThreadKey: {},
+  previewAnnotationsByThreadKey: {},
   draftsByThreadKey: {},
   addReviewComment: (target, comment) =>
     set((state) => {
       const key = draftKey(target);
-      const current = state.reviewCommentsByThreadKey[key] ?? [];
-      return withComments(state, key, [...current.filter((entry) => entry.id !== comment.id), { ...comment }]);
+      const currentComments = state.reviewCommentsByThreadKey[key] ?? [];
+      const currentAnnotations = [...(state.previewAnnotationsByThreadKey[key] ?? [])];
+      return withDraftContextItems(
+        state,
+        key,
+        [...currentComments.filter((entry) => entry.id !== comment.id), { ...comment }],
+        currentAnnotations,
+      );
     }),
   removeReviewComment: (target, commentId) =>
     set((state) => {
       const key = draftKey(target);
-      const current = state.reviewCommentsByThreadKey[key];
-      if (!current?.some((entry) => entry.id === commentId)) return state;
-      return withComments(state, key, current.filter((entry) => entry.id !== commentId));
+      const currentComments = state.reviewCommentsByThreadKey[key];
+      if (!currentComments?.some((entry) => entry.id === commentId)) return state;
+      const currentAnnotations = [...(state.previewAnnotationsByThreadKey[key] ?? [])];
+      return withDraftContextItems(
+        state,
+        key,
+        currentComments.filter((entry) => entry.id !== commentId),
+        currentAnnotations,
+      );
+    }),
+  addPreviewAnnotation: (target, annotation) =>
+    set((state) => {
+      const key = draftKey(target);
+      const currentComments = [...(state.reviewCommentsByThreadKey[key] ?? [])];
+      const currentAnnotations = state.previewAnnotationsByThreadKey[key] ?? [];
+      return withDraftContextItems(
+        state,
+        key,
+        currentComments,
+        [...currentAnnotations.filter((entry) => entry.id !== annotation.id), { ...annotation }],
+      );
+    }),
+  removePreviewAnnotation: (target, annotationId) =>
+    set((state) => {
+      const key = draftKey(target);
+      const currentAnnotations = state.previewAnnotationsByThreadKey[key];
+      if (!currentAnnotations?.some((entry) => entry.id === annotationId)) return state;
+      const currentComments = [...(state.reviewCommentsByThreadKey[key] ?? [])];
+      return withDraftContextItems(
+        state,
+        key,
+        currentComments,
+        currentAnnotations.filter((entry) => entry.id !== annotationId),
+      );
     }),
 }));
 

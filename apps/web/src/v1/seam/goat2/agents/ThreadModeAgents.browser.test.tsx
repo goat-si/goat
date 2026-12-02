@@ -84,9 +84,9 @@ async function openAgentsFromDetails(host: HTMLElement) {
     expect(button).not.toBeNull()
     return button!
   })
-  toggle.click()
+  if (document.querySelector('[data-thread-details-panel="inline"], [data-thread-details-panel="popover"]') === null) toggle.click()
   const previous = await vi.waitFor(() => {
-    const dialog = document.querySelector('[role="dialog"][aria-label="Thread details"]')
+    const dialog = document.querySelector('[data-thread-details-panel="inline"], [data-thread-details-panel="popover"]')
     const button = [...(dialog?.querySelectorAll('button') ?? [])].find(node => node.textContent?.includes('Previous agents'))
     expect(button).toBeDefined()
     return button!

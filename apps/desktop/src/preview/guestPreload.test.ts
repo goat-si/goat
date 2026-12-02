@@ -17,12 +17,137 @@ interface RecordedIpcMessage {
 interface PreloadHarness {
   readonly sent: RecordedIpcMessage[];
   readonly sentToHost: RecordedIpcMessage[];
+  readonly dispatchIpc: (channel: string, ...args: unknown[]) => void;
   readonly dispatchWindow: (type: string, event: Record<string, unknown>) => void;
   readonly flushTimers: () => void;
   readonly advanceTime: (ms: number) => void;
+  readonly overlayHosts: () => ReadonlyArray<FakeDomElement>;
 }
 
-function loadGuestPreload(): PreloadHarness {
+interface FakeDomElement {
+  readonly tagName: string;
+  readonly attributes: Map<string, string>;
+  readonly style: Record<string, string>;
+  readonly children: FakeDomElement[];
+  readonly listeners: Map<string, Array<(event: Record<string, unknown>) => void>>;
+  className: string;
+  type: string;
+  value: string;
+  placeholder: string;
+  textContent: string;
+  parentElement: FakeDomElement | null;
+  shadowRoot: FakeDomElement | null;
+  shadowMode: string | null;
+  removed: boolean;
+  readonly setAttribute: (name: string, val: string) => void;
+  readonly getAttribute: (name: string) => string | null;
+  readonly hasAttribute: (name: string) => boolean;
+  readonly append: (...nodes: FakeDomElement[]) => void;
+  readonly remove: () => void;
+  readonly attachShadow: (init?: { readonly mode?: string }) => FakeDomElement;
+  readonly addEventListener: (type: string, fn: (event: Record<string, unknown>) => void) => void;
+  readonly dispatch: (type: string, event?: Record<string, unknown>) => void;
+  readonly focus: () => void;
+  readonly getBoundingClientRect: () => { left: number; top: number; width: number; height: number };
+  readonly cloneNode: () => FakeDomElement;
+  readonly querySelectorAll: (selector: string) => FakeDomElement[];
+  readonly outerHTML: string;
+}
+
+function makeFakeElement(tag: string, attrs: Record<string, string> = {}, rect = { left: 20, top: 40, width: 120, height: 36 }): FakeDomElement {
+  const attributes = new Map<string, string>(Object.entries(attrs));
+  const children: FakeDomElement[] = [];
+  const listeners = new Map<string, Array<(event: Record<string, unknown>) => void>>();
+  const el: FakeDomElement = {
+    tagName: tag.toUpperCase(),
+    attributes,
+    style: {},
+    children,
+    listeners,
+    className: attrs["class"] ?? "",
+    type: attrs["type"] ?? "",
+    value: attrs["value"] ?? "",
+    placeholder: "",
+    textContent: "",
+    parentElement: null,
+    shadowRoot: null,
+    shadowMode: null,
+    removed: false,
+    setAttribute(name: string, val: string) {
+      attributes.set(name, val);
+    },
+    getAttribute(name: string) {
+      return attributes.get(name) ?? null;
+    },
+    hasAttribute(name: string) {
+      return attributes.has(name);
+    },
+    append(...nodes: FakeDomElement[]) {
+      for (const node of nodes) {
+        node.parentElement = el;
+        node.removed = false;
+        children.push(node);
+      }
+    },
+    remove() {
+      el.removed = true;
+      if (el.parentElement) {
+        const idx = el.parentElement.children.indexOf(el);
+        if (idx >= 0) el.parentElement.children.splice(idx, 1);
+        el.parentElement = null;
+      }
+    },
+    attachShadow(init?: { readonly mode?: string }) {
+      const shadow = makeFakeElement("shadow-root");
+      el.shadowRoot = shadow;
+      el.shadowMode = init?.mode ?? null;
+      return shadow;
+    },
+    addEventListener(type: string, fn: (event: Record<string, unknown>) => void) {
+      const list = listeners.get(type) ?? [];
+      list.push(fn);
+      listeners.set(type, list);
+    },
+    dispatch(type: string, event: Record<string, unknown> = {}) {
+      const evt = {
+        isTrusted: true,
+        preventDefault: () => undefined,
+        stopPropagation: () => undefined,
+        stopImmediatePropagation: () => undefined,
+        ...event,
+      };
+      for (const fn of listeners.get(type) ?? []) fn(evt);
+    },
+    focus() {},
+    getBoundingClientRect: () => rect,
+    cloneNode() {
+      const copy = makeFakeElement(tag, Object.fromEntries(attributes.entries()), rect);
+      copy.textContent = el.textContent;
+      for (const child of children) copy.append(child.cloneNode());
+      return copy;
+    },
+    querySelectorAll(selector: string) {
+      const wanted = selector.split(",").map((s) => s.trim().toLowerCase());
+      const found: FakeDomElement[] = [];
+      const walk = (node: FakeDomElement) => {
+        for (const child of node.children) {
+          if (wanted.includes(child.tagName.toLowerCase())) found.push(child);
+          walk(child);
+        }
+      };
+      walk(el);
+      return found;
+    },
+    get outerHTML() {
+      const attrStr = [...attributes.entries()].map(([k, v]) => ` ${k}="${v}"`).join("");
+      const inner = children.length > 0 ? children.map((c) => c.outerHTML).join("") : el.textContent;
+      return `<${tag.toLowerCase()}${attrStr}>${inner}</${tag.toLowerCase()}>`;
+    },
+  };
+  return el;
+}
+
+function loadGuestPreload(options?: { readonly hoverTarget?: FakeDomElement }): PreloadHarness {
   const source = readFileSync(new URL("./guestPreload.cts", import.meta.url), "utf8");
   const transpiled = ts.transpileModule(source, {
     compilerOptions: {
@@ -56,8 +181,19 @@ function loadGuestPreload(): PreloadHarness {
     },
   };
 
+  const documentElement = makeFakeElement("html");
+  class MockDate extends Date {
+    constructor(value?: number) {
+      super(value ?? nowMs);
+    }
+    static override now(): number {
+      return nowMs;
+    }
+  }
+
   const sandbox = {
-    Date: { now: () => nowMs },
+    Date: MockDate,
+    Element: Object,
     require: (specifier: string) => {
       assert.equal(specifier, "electron");
       return electronMock;
@@ -66,13 +202,27 @@ function loadGuestPreload(): PreloadHarness {
       devicePixelRatio: 1,
       innerWidth: 1280,
       innerHeight: 720,
+      location: { href: "https://app.example.test/settings" },
+      getComputedStyle: () => ({
+        getPropertyValue: (prop: string) => (prop === "display" ? "flex" : prop === "color" ? "rgb(0, 0, 0)" : ""),
+      }),
       addEventListener: (type: string, listener: (event: Record<string, unknown>) => void) => {
         const list = windowListeners.get(type) ?? [];
         list.push(listener);
         windowListeners.set(type, list);
       },
+      removeEventListener: (type: string, listener: (event: Record<string, unknown>) => void) => {
+        const list = windowListeners.get(type);
+        if (!list) return;
+        const idx = list.indexOf(listener);
+        if (idx >= 0) list.splice(idx, 1);
+      },
     },
     document: {
+      title: "Settings",
+      documentElement,
+      createElement: (tag: string) => makeFakeElement(tag),
+      elementFromPoint: () => options?.hoverTarget ?? null,
       querySelector: () => null,
     },
     requestAnimationFrame: (callback: () => void) => {
@@ -98,8 +248,13 @@ function loadGuestPreload(): PreloadHarness {
   return {
     sent,
     sentToHost,
+    dispatchIpc: (channel, ...args) => {
+      for (const listener of ipcListeners.get(channel) ?? []) {
+        listener({}, ...args);
+      }
+    },
     dispatchWindow: (type, event) => {
-      for (const listener of windowListeners.get(type) ?? []) {
+      for (const listener of [...(windowListeners.get(type) ?? [])]) {
         listener(event);
       }
     },
@@ -113,6 +268,8 @@ function loadGuestPreload(): PreloadHarness {
     advanceTime: (ms: number) => {
       nowMs += ms;
     },
+    overlayHosts: () =>
+      documentElement.children.filter((child) => child.hasAttribute("data-goat-preview-picker")),
   };
 }
 
@@ -138,11 +295,17 @@ describe("guestPreload", () => {
       [...source.matchAll(/^const ([A-Z_]+_CHANNEL) = "([^"]+)";$/gmu)].map((match) => [match[1], match[2]]),
     );
     assert.deepEqual(Object.keys(inlined).sort(), [
+      "ANNOTATION_CAPTURED_CHANNEL",
+      "ANNOTATION_SEND_ENABLED_CHANNEL",
+      "ANNOTATION_THEME_CHANNEL",
+      "CANCEL_PICK_CHANNEL",
+      "ELEMENT_PICKED_CHANNEL",
       "HUMAN_INPUT_CHANNEL",
       "PAGE_UNHANDLED_SHORTCUT_CHANNEL",
       "POINTER_DOWN_HOST_CHANNEL",
       "RECORDING_CURSOR_CHANNEL",
       "RECORDING_INPUT_CHANNEL",
+      "START_PICK_CHANNEL",
       "THUMB_PRESS_CHANNEL",
     ]);
     for (const [name, value] of Object.entries(inlined)) {
@@ -390,5 +553,106 @@ describe("guestPreload", () => {
           (entry.payload as { kind?: string }).kind === "composition",
       ),
     );
+  });
+
+  it("mounts isolated Shadow-DOM picker overlay, scrubs password input values, and submits annotation cleanly", () => {
+    const form = makeFakeElement("form", { id: "login-form" });
+    const pwd = makeFakeElement("input", { type: "password", name: "password", value: "s3cr3t-pass" });
+    form.append(pwd);
+    const harness = loadGuestPreload({ hoverTarget: form });
+
+    harness.dispatchIpc(GuestProtocol.START_PICK_CHANNEL, { theme: "dark", sendEnabled: false });
+    assert.equal(harness.overlayHosts().length, 1);
+    const host = harness.overlayHosts()[0]!;
+    assert.equal(host.getAttribute("data-theme"), "dark");
+
+    // Closed shadow root prevents hostile page JS from inspecting or tampering with the overlay.
+    assert.equal(host.shadowMode, "closed");
+
+    // Untrusted synthetic clicks from page scripts are ignored.
+    harness.dispatchWindow("click", {
+      isTrusted: false,
+      clientX: 40,
+      clientY: 50,
+      target: form,
+      preventDefault: () => undefined,
+      stopPropagation: () => undefined,
+      stopImmediatePropagation: () => undefined,
+    });
+    const shadow = host.shadowRoot!;
+    const pop = shadow.children.find((child) => child.className === "pop")!;
+    assert.notEqual(pop.style["display"], "flex");
+
+    // Trusted click selects the hovered form and opens the Shadow-DOM popover.
+    harness.dispatchWindow("click", {
+      isTrusted: true,
+      clientX: 40,
+      clientY: 50,
+      target: form,
+      preventDefault: () => undefined,
+      stopPropagation: () => undefined,
+      stopImmediatePropagation: () => undefined,
+    });
+    const textarea = pop.children.find((child) => child.tagName === "TEXTAREA")!;
+    textarea.value = "Align the submit button";
+
+    // Enter during IME composition must not submit the annotation early.
+    textarea.dispatch("keydown", {
+      isTrusted: true,
+      key: "Enter",
+      code: "Enter",
+      keyCode: 229,
+      isComposing: true,
+    });
+    assert.equal(harness.overlayHosts().length, 1);
+    assert.equal(
+      harness.sent.some((msg) => msg.channel === GuestProtocol.ANNOTATION_CAPTURED_CHANNEL),
+      false,
+    );
+
+    const row = pop.children.find((child) => child.className === "pop-row")!;
+    const attachBtn = row.children.find((child) => child.textContent === "Attach")!;
+    // Untrusted synthetic click on Attach button is ignored.
+    attachBtn.dispatch("click", { isTrusted: false });
+    assert.equal(harness.overlayHosts().length, 1);
+
+    // Trusted click submits cleanly.
+    attachBtn.dispatch("click", { isTrusted: true });
+
+    // Overlay is completely removed before sending the annotation capture IPC.
+    assert.equal(harness.overlayHosts().length, 0);
+    const captured = harness.sent.find((msg) => msg.channel === GuestProtocol.ANNOTATION_CAPTURED_CHANNEL);
+    assert.ok(captured);
+    const payload = captured.payload as {
+      comment: string;
+      submission: string;
+      element: { selector: string; htmlPreview: string; tagName: string };
+    };
+    assert.equal(payload.comment, "Align the submit button");
+    assert.equal(payload.submission, "attach");
+    assert.equal(payload.element.selector, "#login-form");
+    assert.equal(payload.element.tagName, "form");
+    assert.ok(!payload.element.htmlPreview.includes("s3cr3t-pass"));
+    assert.ok(payload.element.htmlPreview.includes("[REDACTED]"));
+  });
+
+  it("cancels picking on Escape and cleans up DOM artifacts on main CANCEL_PICK_CHANNEL", () => {
+    const harness = loadGuestPreload();
+    harness.dispatchIpc(GuestProtocol.START_PICK_CHANNEL, { theme: "light" });
+    assert.equal(harness.overlayHosts().length, 1);
+
+    harness.dispatchWindow("keydown", {
+      ...keyEvent({ key: "Escape", code: "Escape", keyCode: 27 }),
+      preventDefault: () => undefined,
+      stopPropagation: () => undefined,
+    });
+    assert.equal(harness.overlayHosts().length, 0);
+    assert.ok(harness.sent.some((msg) => msg.channel === GuestProtocol.CANCEL_PICK_CHANNEL));
+
+    // Re-activating and receiving main CANCEL_PICK_CHANNEL removes overlay with no artifacts.
+    harness.dispatchIpc(GuestProtocol.START_PICK_CHANNEL, { theme: "light" });
+    assert.equal(harness.overlayHosts().length, 1);
+    harness.dispatchIpc(GuestProtocol.CANCEL_PICK_CHANNEL);
+    assert.equal(harness.overlayHosts().length, 0);
   });
 });

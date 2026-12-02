@@ -30,7 +30,13 @@ pub(super) async fn probe(
         if key_text.starts_with("GOAT_")
             || key_text.starts_with("T3CODE_")
             || key_text.starts_with("CODEX_")
-            || key_text == "GOAT2_HOST_TOKEN"
+            || matches!(
+                key_text.as_ref(),
+                "GOAT2_HOST_TOKEN"
+                    | "GOAT2_PASSKEY_BRIDGE_TOKEN"
+                    | "GOAT2_PASSKEY_BRIDGE_SOCKET"
+                    | "GOAT2_PASSKEY_HELPER"
+            )
         {
             command.env_remove(key);
         }
@@ -133,7 +139,17 @@ fn discovery_launch(
     // Pi, so no instance setting can stand in for GOAT's MCP credentials or gates.
     launch.env_set.extend(
         env.iter()
-            .filter(|(k, _)| !k.starts_with("GOAT_") && !k.starts_with("T3CODE_"))
+            .filter(|(k, _)| {
+                !k.starts_with("GOAT_")
+                    && !k.starts_with("T3CODE_")
+                    && !matches!(
+                        k.as_str(),
+                        "GOAT2_HOST_TOKEN"
+                            | "GOAT2_PASSKEY_BRIDGE_TOKEN"
+                            | "GOAT2_PASSKEY_BRIDGE_SOCKET"
+                            | "GOAT2_PASSKEY_HELPER"
+                    )
+            })
             .map(|(k, v)| (k.into(), v.into())),
     );
     launch.args.extend([

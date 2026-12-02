@@ -1557,6 +1557,15 @@ impl PenLinks {
         }
     }
 
+    /// Resolve only an exact bound device ID belonging to a current, identity-verified member.
+    pub fn resolve_bound_device(&self, device_id: &str) -> Option<String> {
+        let node_id = self.bindings.node_of(device_id)?;
+        if !self.has_member(&node_id) || self.alerts.claimed(&node_id).is_some() {
+            return None;
+        }
+        Some(node_id)
+    }
+
     /// Resolve a user/MCP `host` target (bound device id, bound Pen node id, or unique bound member name)
     /// to `(pen_node_id, device_id)`. Never resolves unbound or non-member machines.
     pub fn resolve_host_target(&self, query: &str) -> Result<(String, String), PeerStatusError> {

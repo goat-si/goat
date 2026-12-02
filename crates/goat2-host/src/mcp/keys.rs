@@ -12,7 +12,9 @@
 //! unknown outcome).
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
@@ -23,6 +25,11 @@ use crate::api::SurfaceResult;
 pub(crate) const KEY_LIFETIME_MS: i64 = 24 * 60 * 60 * 1000;
 const DIR: &str = "mcp-keys";
 const FILE: &str = "mcp-keys.sqlite";
+const SQLITE_BUSY_TIMEOUT_MS: u64 = 5000;
+const SQLITE_WAL_AUTOCHECKPOINT_PAGES: u32 = 1000;
+const SQLITE_INCREMENTAL_VACUUM_PAGES: u32 = 256;
+const MCP_KEYS_MAINTENANCE_WRITE_INTERVAL: u64 = 128;
+const AUTO_VACUUM_MIGRATION_MAX_BYTES: i64 = 256 * 1024 * 1024;
 /// The largest result kept for a replay (the store's own inline bound,
 /// goat2_contracts::limits::BLOB_THRESHOLD_BYTES); a larger outcome replays as unknown.
 pub(crate) const MAX_RESULT_BYTES: usize = goat2_contracts::limits::BLOB_THRESHOLD_BYTES;
@@ -155,10 +162,60 @@ pub(crate) struct KeyStore {
     domains: &'static [&'static dyn KeyDomain],
     /// Set once the hourly prune runs: started from the first call inside a Tokio runtime
     /// (an open outside one, e.g. a first synchronous use, starts it later; review P2).
-    pruning: std::sync::atomic::AtomicBool,
+    pruning: AtomicBool,
+    /// Counts mutating store operations between best-effort incremental vacuum + WAL checkpoints.
+    writes_since_maintenance: AtomicU64,
     /// Tests: fail the n-th with_db call from now (0 = never).
     #[cfg(test)]
     pub(crate) fail_with_db: std::sync::atomic::AtomicUsize,
+}
+
+fn configure_auto_vacuum(conn: &Connection) -> rusqlite::Result<()> {
+    let page_count: i64 = conn.pragma_query_value(None, "page_count", |r| r.get(0))?;
+    let current: i64 = conn.pragma_query_value(None, "auto_vacuum", |r| r.get(0))?;
+    if current == 2 {
+        return Ok(());
+    }
+    if page_count == 0 {
+        conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+        return Ok(());
+    }
+    let page_size: i64 = conn.pragma_query_value(None, "page_size", |r| r.get(0))?;
+    let db_bytes = page_count.saturating_mul(page_size);
+    if db_bytes <= AUTO_VACUUM_MIGRATION_MAX_BYTES {
+        conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+        let _ = conn.execute_batch("VACUUM;");
+    }
+    Ok(())
+}
+
+fn maintain_sqlite(conn: &Connection, vacuum_pages: u32, truncate: bool) {
+    // PRAGMA incremental_vacuum(N) yields one row per freed page; step through all rows so
+    // up to N pages are reclaimed rather than stopping after 1 page.
+    if let Ok(mut stmt) = conn.prepare(&format!("PRAGMA incremental_vacuum({vacuum_pages});"))
+        && let Ok(mut rows) = stmt.query([])
+    {
+        while let Ok(Some(_)) = rows.next() {}
+    }
+    let passive: rusqlite::Result<(i64, i64, i64)> =
+        conn.query_row("PRAGMA wal_checkpoint(PASSIVE);", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        });
+    let can_truncate = match passive {
+        Ok((busy, log, checkpointed)) => truncate || (busy == 0 && log > 0 && checkpointed == log),
+        Err(_) => false,
+    };
+    if can_truncate {
+        let _ = conn.busy_timeout(Duration::ZERO);
+        let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE);", [], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        });
+        let _ = conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS));
+    }
 }
 
 impl KeyStore {
@@ -179,9 +236,13 @@ impl KeyStore {
         let path = dir.join(FILE);
         private_file(&path).map_err(not_private)?;
         let db = Connection::open(&path)?;
+        db.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))?;
+        // Must be configured before journal_mode=WAL or table creation on a brand-new DB.
+        configure_auto_vacuum(&db)?;
+        db.pragma_update(None, "journal_mode", "WAL")?;
+        db.pragma_update(None, "wal_autocheckpoint", SQLITE_WAL_AUTOCHECKPOINT_PAGES)?;
         db.execute_batch(
-            "PRAGMA journal_mode = WAL;
-             CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, value BLOB NOT NULL);
+            "CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, value BLOB NOT NULL);
              CREATE TABLE IF NOT EXISTS mcp_keys (
                 thread_id TEXT NOT NULL,
                 path TEXT NOT NULL,
@@ -216,6 +277,7 @@ impl KeyStore {
             }
         };
         // SQLite gives -wal and -shm the main file's mode; set them too in case they predate it.
+        private_file(&path).map_err(not_private)?;
         for suffix in ["-wal", "-shm"] {
             let mut side = path.clone().into_os_string();
             side.push(suffix);
@@ -229,12 +291,32 @@ impl KeyStore {
             salt,
             boot: uuid::Uuid::new_v4().simple().to_string(),
             domains,
-            pruning: std::sync::atomic::AtomicBool::new(false),
+            pruning: AtomicBool::new(false),
+            writes_since_maintenance: AtomicU64::new(0),
             #[cfg(test)]
             fail_with_db: std::sync::atomic::AtomicUsize::new(0),
         };
         store.prune(now_ms)?;
         Ok(store)
+    }
+
+    /// Best-effort SQLite hygiene: bounded incremental vacuum + non-blocking WAL checkpoint.
+    /// Never fails callers or stalls writers on `SQLITE_BUSY`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn maintain(&self, truncate: bool) {
+        let db = self.db.lock().expect("mcp keys");
+        maintain_sqlite(&db, SQLITE_INCREMENTAL_VACUUM_PAGES, truncate);
+        self.writes_since_maintenance.store(0, Ordering::Relaxed);
+    }
+
+    fn maybe_maintain_locked(&self, db: &Connection) {
+        let prev = self
+            .writes_since_maintenance
+            .fetch_add(1, Ordering::Relaxed);
+        if prev + 1 >= MCP_KEYS_MAINTENANCE_WRITE_INTERVAL {
+            maintain_sqlite(db, SQLITE_INCREMENTAL_VACUUM_PAGES, false);
+            self.writes_since_maintenance.store(0, Ordering::Relaxed);
+        }
     }
 
     /// Start the hourly prune if it does not run yet and a Tokio runtime is current; true once
@@ -283,6 +365,10 @@ impl KeyStore {
                 }
             }
         }
+        if pruned > 0 {
+            maintain_sqlite(&db, SQLITE_INCREMENTAL_VACUUM_PAGES, false);
+            self.writes_since_maintenance.store(0, Ordering::Relaxed);
+        }
         Ok(pruned)
     }
 
@@ -297,7 +383,6 @@ impl KeyStore {
     ) -> rusqlite::Result<T> {
         #[cfg(test)]
         {
-            use std::sync::atomic::Ordering;
             let n = self.fail_with_db.load(Ordering::SeqCst);
             if n > 0 {
                 self.fail_with_db.store(n - 1, Ordering::SeqCst);
@@ -306,7 +391,12 @@ impl KeyStore {
                 }
             }
         }
-        f(&mut self.db.lock().expect("mcp keys"))
+        let mut db = self.db.lock().expect("mcp keys");
+        let out = f(&mut db);
+        if out.is_ok() {
+            self.maybe_maintain_locked(&db);
+        }
+        out
     }
 
     /// This host start's id: a row a domain marked as under way with another one was left by a
@@ -333,7 +423,12 @@ impl KeyStore {
     /// completed rows past `expires_at` on each reservation; here every expired row, so the file
     /// stays bounded by a day of keyed calls).
     pub(crate) fn reserve(&self, key: &Key, args: &Value, now_ms: i64) -> rusqlite::Result<Found> {
-        self.reserve_in(&self.db.lock().expect("mcp keys"), key, args, now_ms)
+        let db = self.db.lock().expect("mcp keys");
+        let found = self.reserve_in(&db, key, args, now_ms)?;
+        if matches!(found, Found::Reserved) {
+            self.maybe_maintain_locked(&db);
+        }
+        Ok(found)
     }
 
     /// [KeyStore::reserve] on a connection (or transaction) the caller holds through
@@ -398,7 +493,10 @@ impl KeyStore {
         result: &SurfaceResult,
         now_ms: i64,
     ) -> rusqlite::Result<()> {
-        self.complete_in(&self.db.lock().expect("mcp keys"), key, result, now_ms)
+        let db = self.db.lock().expect("mcp keys");
+        self.complete_in(&db, key, result, now_ms)?;
+        self.maybe_maintain_locked(&db);
+        Ok(())
     }
 
     /// The key's row, read inside the caller's transaction: a domain checks the router's
@@ -495,7 +593,10 @@ impl KeyStore {
     /// Effects are uncertain (v1 `unknown`): the key stays taken, never expires (only completed
     /// rows do) and replays as an unknown outcome.
     pub(crate) fn unknown(&self, key: &Key) -> rusqlite::Result<()> {
-        self.unknown_in(&self.db.lock().expect("mcp keys"), key)
+        let db = self.db.lock().expect("mcp keys");
+        self.unknown_in(&db, key)?;
+        self.maybe_maintain_locked(&db);
+        Ok(())
     }
 
     /// [KeyStore::unknown] inside the caller's transaction ([KeyStore::with_db]).
@@ -515,7 +616,10 @@ impl KeyStore {
 
     /// Nothing ran (a retryable error): the key may be used again.
     pub(crate) fn release(&self, key: &Key) -> rusqlite::Result<()> {
-        self.release_in(&self.db.lock().expect("mcp keys"), key)
+        let db = self.db.lock().expect("mcp keys");
+        self.release_in(&db, key)?;
+        self.maybe_maintain_locked(&db);
+        Ok(())
     }
 
     /// [KeyStore::release] inside the caller's transaction ([KeyStore::with_db]). Only this
@@ -1039,6 +1143,187 @@ mod tests {
             if let Ok(meta) = std::fs::metadata(dir.path().join("mcp-keys.sqlite-wal")) {
                 assert_eq!(meta.permissions().mode() & 0o777, 0o600);
             }
+        }
+    }
+
+    #[test]
+    fn mcp_keys_enables_incremental_auto_vacuum_and_checkpoints_wal() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = KeyStore::open(dir.path(), 0).unwrap();
+        let db_path = dir.path().join(DIR).join(FILE);
+
+        {
+            let db = store.db.lock().expect("mcp keys");
+            let auto_vacuum: i64 = db
+                .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
+                .unwrap();
+            assert_eq!(
+                auto_vacuum, 2,
+                "expected mcp-keys.sqlite auto_vacuum = INCREMENTAL (2)"
+            );
+            let journal_mode: String = db
+                .pragma_query_value(None, "journal_mode", |r| r.get(0))
+                .unwrap();
+            assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+            let autocheckpoint: i64 = db
+                .pragma_query_value(None, "wal_autocheckpoint", |r| r.get(0))
+                .unwrap();
+            assert_eq!(autocheckpoint, SQLITE_WAL_AUTOCHECKPOINT_PAGES as i64);
+        }
+
+        let payload = SurfaceResult::ok(json!({"blob": "k".repeat(8192)}));
+        let args = json!({"op": "hygiene"});
+        for i in 0..32 {
+            let k = key(&format!("hygiene-{i}"));
+            let ts = if i < 24 { 0 } else { 10 };
+            assert!(matches!(
+                store.reserve(&k, &args, ts).unwrap(),
+                Found::Reserved
+            ));
+            store.complete(&k, &payload, ts).unwrap();
+        }
+
+        // Delete the 24 older completed keys directly to observe freelist reclamation cleanly.
+        {
+            let db = store.db.lock().expect("mcp keys");
+            let deleted = db
+                .execute(
+                    "DELETE FROM mcp_keys WHERE state = 'completed' AND expires_at <= ?1",
+                    params![KEY_LIFETIME_MS],
+                )
+                .unwrap();
+            assert_eq!(deleted, 24);
+        }
+
+        let freelist_before: i64 = {
+            let db = store.db.lock().expect("mcp keys");
+            db.pragma_query_value(None, "freelist_count", |r| r.get(0))
+                .unwrap()
+        };
+        assert!(
+            freelist_before > 20,
+            "expected > 20 freelist pages before vacuum, got {freelist_before}"
+        );
+
+        // Concurrent reader transaction must not block maintenance.
+        {
+            let reader = Connection::open(&db_path).unwrap();
+            reader.execute_batch("BEGIN DEFERRED;").unwrap();
+            let _: i64 = reader
+                .query_row("SELECT COUNT(*) FROM mcp_keys", [], |r| r.get(0))
+                .unwrap();
+            store.maintain(true);
+            reader.execute_batch("COMMIT;").unwrap();
+        }
+
+        store.maintain(true);
+
+        let freelist_after: i64 = {
+            let db = store.db.lock().expect("mcp keys");
+            db.pragma_query_value(None, "freelist_count", |r| r.get(0))
+                .unwrap()
+        };
+        assert!(
+            freelist_before - freelist_after >= 20,
+            "expected incremental_vacuum to free >= 20 pages in one pass (before={freelist_before}, after={freelist_after})"
+        );
+
+        let wal_path = dir.path().join(DIR).join("mcp-keys.sqlite-wal");
+        if wal_path.exists() {
+            assert_eq!(
+                std::fs::metadata(&wal_path).unwrap().len(),
+                0,
+                "expected mcp-keys.sqlite-wal to be truncated to 0 bytes after maintenance"
+            );
+        }
+
+        // Remaining 8 keys still replay cleanly.
+        for i in 24..32 {
+            let k = key(&format!("hygiene-{i}"));
+            assert!(matches!(
+                store.reserve(&k, &args, KEY_LIFETIME_MS + 1).unwrap(),
+                Found::Replay(_)
+            ));
+        }
+    }
+
+    #[test]
+    fn mcp_keys_migrates_legacy_auto_vacuum_none_to_incremental_and_preserves_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let keys_dir = dir.path().join(DIR);
+        private_dir(&keys_dir).unwrap();
+        let db_path = keys_dir.join(FILE);
+        private_file(&db_path).unwrap();
+
+        let args = json!({"legacy": "keep-me"});
+        let expected_outcome = SurfaceResult::ok(json!({"replayed": true}));
+        let salt = vec![42u8; 32];
+        let digest = {
+            use sha2::Digest;
+            let mut h = sha2::Sha256::new();
+            h.update(&salt);
+            h.update(canonical(&args).to_string().as_bytes());
+            h.finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        };
+        {
+            let legacy = Connection::open(&db_path).unwrap();
+            legacy.pragma_update(None, "journal_mode", "WAL").unwrap();
+            legacy
+                .execute_batch(
+                    "CREATE TABLE meta (name TEXT PRIMARY KEY, value BLOB NOT NULL);
+                     CREATE TABLE mcp_keys (
+                        thread_id TEXT NOT NULL,
+                        path TEXT NOT NULL,
+                        client_request_id TEXT NOT NULL,
+                        args_digest TEXT NOT NULL,
+                        state TEXT NOT NULL,
+                        boot TEXT NOT NULL,
+                        result TEXT,
+                        expires_at INTEGER NOT NULL,
+                        PRIMARY KEY (thread_id, path, client_request_id)
+                     );",
+                )
+                .unwrap();
+            legacy
+                .execute(
+                    "INSERT INTO meta (name, value) VALUES ('salt', ?1)",
+                    params![salt],
+                )
+                .unwrap();
+            legacy
+                .execute(
+                    "INSERT INTO mcp_keys (thread_id, path, client_request_id, args_digest, state, boot, result, expires_at)
+                     VALUES ('thread', 'thread.start', 'legacy-k', ?1, 'completed', 'old-boot', ?2, ?3)",
+                    params![
+                        digest,
+                        serde_json::to_string(&expected_outcome).unwrap(),
+                        KEY_LIFETIME_MS * 2
+                    ],
+                )
+                .unwrap();
+            let mode: i64 = legacy
+                .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
+                .unwrap();
+            assert_eq!(mode, 0);
+        }
+
+        let store = KeyStore::open(dir.path(), 1).unwrap();
+        {
+            let db = store.db.lock().expect("mcp keys");
+            let mode: i64 = db
+                .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
+                .unwrap();
+            assert_eq!(
+                mode, 2,
+                "legacy mcp-keys.sqlite should migrate to INCREMENTAL (2)"
+            );
+        }
+        match store.reserve(&key("legacy-k"), &args, 1).unwrap() {
+            Found::Replay(res) => assert_eq!(*res, expected_outcome),
+            _ => panic!("expected legacy completed MCP key to replay after migration"),
         }
     }
 }

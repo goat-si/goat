@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement } from "react";
+import { act, createElement, Fragment } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project as WireProject } from "@goat2/contracts-rs";
@@ -14,6 +14,9 @@ import { NEW_THREAD_COMPOSER, publishMainComposer } from "../../../threads/mainC
 import { GOAT2_ENVIRONMENT_ID } from "./environment";
 import { NewThreadCanvas } from "./NewThreadCanvas";
 import { __resetNewThreadDraftForTests, GOAT2_NEW_THREAD_DRAFT_ID, setGoat2HostProjects } from "./newThreadDraft";
+import * as newThreadDraft from "./newThreadDraft";
+import { scopeProjectRef } from "@goat/client-runtime/environment";
+import { NewThreadHero, useNewThreadTarget } from "./NewThreadHero";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -57,6 +60,29 @@ afterEach(() => {
 });
 
 describe("NewThreadCanvas project scripts run feedback", () => {
+  it("targets a remote machine and resets the next draft to local", () => {
+    newThreadDraft.targetNewThreadMachine({ nodeId: "remote-1", name: "Studio" });
+    expect(newThreadDraft.readNewThreadDraft()).toMatchObject({ machine: { nodeId: "remote-1", name: "Studio" } });
+    let target: ReturnType<typeof useNewThreadTarget> | null = null;
+    function TargetProbe() {
+      target = useNewThreadTarget();
+      return null;
+    }
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    act(() => root.render(createElement(Fragment, null, createElement(NewThreadHero), createElement(TargetProbe))));
+    expect(container.textContent).toContain("Run on Studio");
+    expect(target).toMatchObject({ machine: { nodeId: "remote-1", name: "Studio" }, cwd: undefined, projectId: undefined, workspaceStrategy: undefined });
+    act(() => newThreadDraft.targetNewThread(scopeProjectRef(GOAT2_ENVIRONMENT_ID, newThreadDraft.GOAT2_SCRATCH_PROJECT_ID)));
+    expect(newThreadDraft.readNewThreadDraft().machine).toBeNull();
+    act(() => newThreadDraft.targetNewThreadMachine({ nodeId: "remote-1", name: "Studio" }));
+    act(() => newThreadDraft.resetNewThreadWorkspace());
+    expect(newThreadDraft.readNewThreadDraft()).toMatchObject({ machine: null });
+    expect(target).toMatchObject({ machine: null });
+    act(() => root.unmount());
+    container.remove();
+  });
   it("shows an informative toast and focuses the composer instead of silently no-oping when Run is clicked on a draft", () => {
     const project: WireProject = {
       id: "proj-1",

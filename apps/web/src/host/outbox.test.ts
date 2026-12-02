@@ -8,6 +8,18 @@ const sentFrames = () => { const out: ClientFrame[] = []; return { out, send: (f
 const toThread = () => "t1";
 
 describe("outbox", () => {
+  it("retains the remote machine and request key on retry after reload", () => {
+    const store = memoryStorage();
+    const machine = { nodeId: "remote-id", name: "remote" };
+    const box = new Outbox(store, ids);
+    const entry = box.add({ threadId: "t1", machine }, "hello", "steer");
+    const sent = sentFrames();
+    box.flush(toThread, sent.send);
+    const reloaded = new Outbox(store, ids);
+    reloaded.resend(entry.clientRequestId, true, toThread, sent.send);
+    expect(sent.out).toHaveLength(2);
+    for (const frame of sent.out) expect(frame).toMatchObject({ type: "send_input", threadId: "t1", machine, clientRequestId: entry.clientRequestId });
+  });
   it("persists before sending and sends each entry once", () => {
     const store = memoryStorage();
     const box = new Outbox(store, ids);

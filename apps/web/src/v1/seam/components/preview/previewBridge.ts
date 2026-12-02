@@ -5,6 +5,8 @@ import {
   type DesktopPreviewBridge,
   type DesktopPreviewFindBridge,
   type DesktopPreviewWebviewConfig,
+  type PreviewAnnotationPayload,
+  type PreviewAnnotationSubmission,
   PreviewCaptureFailure,
   type PreviewCaptureFailureEncoded,
 } from "@goat/contracts";
@@ -96,7 +98,44 @@ export type Goat2PreviewBridge = Pick<
     }) => Promise<{ readonly url: string }>;
     /** Non-modal per-origin permission dock bridge. */
     readonly permissions?: Goat2PreviewPermissionsBridge;
+    /** Element picker & page annotation capture bridge (S2-15). */
+    readonly annotation?: Goat2PreviewAnnotationBridge;
   };
+
+export type Goat2PreviewAnnotationThemeMode = "light" | "dark";
+
+export interface Goat2PreviewAnnotationStartOptions {
+  readonly theme?: Goat2PreviewAnnotationThemeMode | undefined;
+  readonly sendEnabled?: boolean | undefined;
+}
+
+export interface Goat2PreviewAnnotationCapturedEvent {
+  readonly tabId: string;
+  readonly annotation: PreviewAnnotationPayload;
+  readonly submission: PreviewAnnotationSubmission;
+  readonly screenshotFailed?: boolean | undefined;
+}
+
+export interface Goat2PreviewPickStateEvent {
+  readonly tabId: string;
+  readonly active: boolean;
+}
+
+export interface Goat2PreviewAnnotationBridge {
+  readonly startPick: (
+    tabId: string,
+    options?: Goat2PreviewAnnotationStartOptions,
+  ) => Promise<void>;
+  readonly cancelPick: (tabId: string) => Promise<void>;
+  readonly setTheme: (tabId: string, theme: Goat2PreviewAnnotationThemeMode) => Promise<void>;
+  readonly setSendEnabled: (tabId: string, enabled: boolean) => Promise<void>;
+  readonly onCaptured: (
+    listener: (event: Goat2PreviewAnnotationCapturedEvent) => void,
+  ) => () => void;
+  readonly onPickStateChange: (
+    listener: (event: Goat2PreviewPickStateEvent) => void,
+  ) => () => void;
+}
 
 export type Goat2PreviewPermissionDecision = "allow-once" | "allow-origin" | "block";
 export type Goat2PreviewPermissionResponseDecision = Goat2PreviewPermissionDecision | "dismiss";

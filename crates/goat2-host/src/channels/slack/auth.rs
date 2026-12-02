@@ -11,6 +11,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use goat2_contracts::{
     BotId, RuntimeMode, SLACK_BOT_BINDING_LIMIT, SlackAuthMode, SlackBotBinding, SlackChannelScope,
@@ -178,6 +179,7 @@ fn runtime_mode_rank(mode: &RuntimeMode) -> Option<u8> {
 /// link registry and the connection's access policy.
 pub struct SlackAuthGuard {
     conn: Mutex<Connection>,
+    writes_since_maintenance: AtomicU64,
 }
 
 impl SlackAuthGuard {
@@ -190,23 +192,44 @@ impl SlackAuthGuard {
             std::fs::create_dir_all(parent)?;
         }
         let conn = Connection::open(path)?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.pragma_update(None, "synchronous", "NORMAL")?;
-        conn.pragma_update(None, "busy_timeout", 5000)?;
+        super::configure_sqlite_connection(&conn, true)?;
         init_schema(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
+            writes_since_maintenance: AtomicU64::new(0),
         })
     }
 
     /// Opens an in-memory identity link registry for tests.
     pub fn open_in_memory() -> Result<Self, SlackAuthStoreError> {
         let conn = Connection::open_in_memory()?;
-        conn.pragma_update(None, "busy_timeout", 5000)?;
+        super::configure_sqlite_connection(&conn, false)?;
         init_schema(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
+            writes_since_maintenance: AtomicU64::new(0),
         })
+    }
+
+    /// Best-effort SQLite hygiene: bounded incremental vacuum + non-blocking WAL checkpoint.
+    /// Never fails callers or stalls concurrent auth/link operations on `SQLITE_BUSY`.
+    pub fn maintain(&self, truncate: bool) {
+        let conn = self
+            .conn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        super::maintain_sqlite(&conn, super::SQLITE_INCREMENTAL_VACUUM_PAGES, truncate);
+        self.writes_since_maintenance.store(0, Ordering::Relaxed);
+    }
+
+    fn maybe_maintain_locked(&self, conn: &Connection) {
+        let prev = self
+            .writes_since_maintenance
+            .fetch_add(1, Ordering::Relaxed);
+        if prev + 1 >= super::SLACK_MAINTENANCE_WRITE_INTERVAL {
+            super::maintain_sqlite(conn, super::SQLITE_INCREMENTAL_VACUUM_PAGES, false);
+            self.writes_since_maintenance.store(0, Ordering::Relaxed);
+        }
     }
 
     /// Links `(connection_id, team_id, slack_user_id)` to `goat_account_id` with the
@@ -272,6 +295,7 @@ impl SlackAuthGuard {
                 linked_at_ms.min(i64::MAX as u64) as i64
             ],
         )?;
+        self.maybe_maintain_locked(&conn);
         Ok(())
     }
 
@@ -291,6 +315,9 @@ impl SlackAuthGuard {
              WHERE connection_id = ?1 AND team_id = ?2 AND slack_user_id = ?3",
             params![connection_id.trim(), team_id.trim(), slack_user_id.trim()],
         )?;
+        if removed > 0 {
+            self.maybe_maintain_locked(&conn);
+        }
         Ok(removed > 0)
     }
 
@@ -434,6 +461,7 @@ impl SlackAuthGuard {
                 expires_at_ms.min(i64::MAX as u64) as i64,
             ],
         )?;
+        self.maybe_maintain_locked(&conn);
         Ok(IssuedLinkCode {
             code,
             runtime_mode_ceiling: effective_ceiling,
@@ -451,6 +479,10 @@ impl SlackAuthGuard {
             "DELETE FROM slack_link_codes WHERE expires_at_ms <= ?1 OR consumed_at_ms IS NOT NULL",
             params![now_ms.min(i64::MAX as u64) as i64],
         )?;
+        if removed > 0 {
+            super::maintain_sqlite(&conn, super::SQLITE_INCREMENTAL_VACUUM_PAGES, false);
+            self.writes_since_maintenance.store(0, Ordering::Relaxed);
+        }
         Ok(removed)
     }
 
@@ -531,6 +563,7 @@ impl SlackAuthGuard {
             ],
         )?;
         tx.commit()?;
+        self.maybe_maintain_locked(&conn);
         Ok(RedeemLinkOutcome::Linked { goat_account_id })
     }
 

@@ -7,7 +7,11 @@
 
 use std::fmt;
 use std::net::IpAddr;
+#[cfg(unix)]
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+#[cfg(unix)]
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -17,12 +21,79 @@ use serde::{Deserialize, Serialize};
 use url::{Host, Url};
 
 use super::blocked_hosts::{
-    BLOCKED_HOST_CODE, BlockedActionKind, HostAccessDecision, HumanHandoffSignal,
-    evaluate_passkey_rp_id, evaluate_url,
+    BLOCKED_HOST_CODE, BlockedActionKind, BlockedHostCategory, HostAccessDecision,
+    HumanHandoffSignal, NEEDS_HUMAN_STATUS, evaluate_passkey_rp_id, evaluate_url,
 };
+use super::redact;
 
 /// Wire protocol version for the native macOS AuthenticationServices passkey bridge.
 pub const MAC_PASSKEY_BRIDGE_VERSION: u32 = 1;
+
+/// Environment variable naming the local Unix domain socket served by the Desktop macOS passkey bridge.
+pub const PASSKEY_BRIDGE_SOCKET_ENV: &str = "GOAT2_PASSKEY_BRIDGE_SOCKET";
+
+/// Environment variable carrying the per-session bearer token for the Desktop macOS passkey bridge.
+pub const PASSKEY_BRIDGE_TOKEN_ENV: &str = "GOAT2_PASSKEY_BRIDGE_TOKEN";
+
+/// Environment variable naming an optional unpackaged native macOS passkey helper override.
+pub const PASSKEY_HELPER_ENV: &str = "GOAT2_PASSKEY_HELPER";
+
+#[cfg(unix)]
+#[derive(Clone)]
+struct CapturedPasskeyBridgeEnv {
+    socket_path: Option<PathBuf>,
+    auth_token: Option<String>,
+}
+
+#[cfg(unix)]
+static CAPTURED_PASSKEY_BRIDGE_ENV: OnceLock<CapturedPasskeyBridgeEnv> = OnceLock::new();
+
+#[cfg(unix)]
+fn parse_passkey_bridge_env<F>(lookup: F) -> CapturedPasskeyBridgeEnv
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let socket_path = lookup(PASSKEY_BRIDGE_SOCKET_ENV)
+        .map(|raw| raw.trim().to_owned())
+        .filter(|raw| !raw.is_empty())
+        .map(PathBuf::from);
+    let auth_token = lookup(PASSKEY_BRIDGE_TOKEN_ENV)
+        .map(|raw| raw.trim().to_owned())
+        .filter(|raw| !raw.is_empty());
+    CapturedPasskeyBridgeEnv {
+        socket_path,
+        auth_token,
+    }
+}
+
+/// Capture `GOAT2_PASSKEY_BRIDGE_SOCKET` and `GOAT2_PASSKEY_BRIDGE_TOKEN` into process-local
+/// memory once and immediately scrub them (plus `GOAT2_PASSKEY_HELPER`) from the process
+/// environment so spawned agent or terminal child processes can never inherit them.
+///
+/// Must be called once during single-threaded host startup before creating the Tokio runtime or
+/// spawning any worker/child threads.
+pub fn capture_and_scrub_passkey_bridge_env() {
+    #[cfg(unix)]
+    let _ = CAPTURED_PASSKEY_BRIDGE_ENV
+        .get_or_init(|| parse_passkey_bridge_env(|name| std::env::var(name).ok()));
+
+    // SAFETY: called once during single-threaded host startup in `main()` before spawning the
+    // Tokio runtime, worker threads, or child processes.
+    unsafe {
+        std::env::remove_var(PASSKEY_BRIDGE_SOCKET_ENV);
+        std::env::remove_var(PASSKEY_BRIDGE_TOKEN_ENV);
+        std::env::remove_var(PASSKEY_HELPER_ENV);
+    }
+}
+
+/// Maximum accepted response frame size from the local passkey bridge (64 KiB).
+pub const MAX_PASSKEY_BRIDGE_MESSAGE_BYTES: usize = 64 * 1024;
+
+/// Maximum decoded byte length accepted for WebAuthn authenticator response blobs.
+const MAX_RESPONSE_BLOB_BYTES: usize = 32 * 1024;
+
+/// Maximum character length of a sanitized bridge error detail string.
+const MAX_BRIDGE_DETAIL_CHARS: usize = 240;
 
 /// Minimum decoded byte length of a WebAuthn challenge.
 pub const MIN_CHALLENGE_BYTES: usize = 16;
@@ -436,6 +507,92 @@ impl fmt::Debug for MacPasskeyBridgeResponse {
     }
 }
 
+/// Authenticated newline-delimited JSON request envelope sent over the local macOS passkey
+/// bridge Unix domain socket.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MacPasskeyBridgeWireRequest {
+    pub version: u32,
+    pub request_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_token: Option<String>,
+    pub payload: MacPasskeyBridgeRequest,
+}
+
+impl fmt::Debug for MacPasskeyBridgeWireRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MacPasskeyBridgeWireRequest")
+            .field("version", &self.version)
+            .field("request_id", &self.request_id)
+            .field("auth_token", &self.auth_token.as_ref().map(|_| REDACTED))
+            .field("payload", &self.payload)
+            .finish()
+    }
+}
+
+/// Value-free error payload returned by the local macOS passkey bridge.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MacPasskeyBridgeWireError {
+    pub code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+impl fmt::Debug for MacPasskeyBridgeWireError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MacPasskeyBridgeWireError")
+            .field("code", &self.code)
+            .field("detail", &self.detail.as_ref().map(|_| REDACTED))
+            .finish()
+    }
+}
+
+/// Newline-delimited JSON response envelope returned by the local macOS passkey bridge.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum MacPasskeyBridgeWireResponse {
+    Ok {
+        version: u32,
+        #[serde(rename = "requestId")]
+        request_id: String,
+        payload: MacPasskeyBridgeResponse,
+    },
+    Error {
+        version: u32,
+        #[serde(default, rename = "requestId")]
+        request_id: Option<String>,
+        error: MacPasskeyBridgeWireError,
+    },
+}
+
+impl fmt::Debug for MacPasskeyBridgeWireResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Ok {
+                version,
+                request_id,
+                payload,
+            } => f
+                .debug_struct("MacPasskeyBridgeWireResponse::Ok")
+                .field("version", version)
+                .field("request_id", request_id)
+                .field("payload", payload)
+                .finish(),
+            Self::Error {
+                version,
+                request_id,
+                error,
+            } => f
+                .debug_struct("MacPasskeyBridgeWireResponse::Error")
+                .field("version", version)
+                .field("request_id", request_id)
+                .field("error", error)
+                .finish(),
+        }
+    }
+}
+
 /// Low-level transport contract connecting [`PasskeyBackendMac`] to native macOS
 /// `AuthenticationServices` (`ASAuthorizationPlatformPublicKeyCredentialProvider`).
 #[async_trait]
@@ -446,6 +603,447 @@ pub trait MacPasskeyBridge: Send + Sync {
         &self,
         request: MacPasskeyBridgeRequest,
     ) -> Result<MacPasskeyBridgeResponse, PasskeyError>;
+}
+
+/// Concrete macOS passkey bridge communicating with the Desktop shell's local Unix domain socket
+/// (`GOAT2_PASSKEY_BRIDGE_SOCKET`) using newline-delimited JSON authenticated by a per-session
+/// bearer token (`GOAT2_PASSKEY_BRIDGE_TOKEN`).
+#[cfg(unix)]
+#[derive(Clone)]
+pub struct UnixSocketMacPasskeyBridge {
+    socket_path: Option<PathBuf>,
+    auth_token: Option<String>,
+    max_response_bytes: usize,
+}
+
+#[cfg(unix)]
+impl fmt::Debug for UnixSocketMacPasskeyBridge {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UnixSocketMacPasskeyBridge")
+            .field("configured", &self.socket_path.is_some())
+            .field("has_auth_token", &self.auth_token.is_some())
+            .field("max_response_bytes", &self.max_response_bytes)
+            .finish()
+    }
+}
+
+#[cfg(unix)]
+impl UnixSocketMacPasskeyBridge {
+    /// Create a bridge targeting an explicit local Unix domain socket path and optional bearer token.
+    pub fn new(socket_path: PathBuf, auth_token: Option<String>) -> Self {
+        let normalized_token = auth_token
+            .map(|token| token.trim().to_owned())
+            .filter(|token| !token.is_empty());
+        Self {
+            socket_path: Some(socket_path),
+            auth_token: normalized_token,
+            max_response_bytes: MAX_PASSKEY_BRIDGE_MESSAGE_BYTES,
+        }
+    }
+
+    /// Create an unconfigured Unix-socket bridge that fails closed until configured.
+    pub fn unconfigured() -> Self {
+        Self {
+            socket_path: None,
+            auth_token: None,
+            max_response_bytes: MAX_PASSKEY_BRIDGE_MESSAGE_BYTES,
+        }
+    }
+
+    /// Read socket path and optional bearer token from the startup-captured environment (if
+    /// [`capture_and_scrub_passkey_bridge_env`] ran), falling back to `GOAT2_PASSKEY_BRIDGE_SOCKET`
+    /// and `GOAT2_PASSKEY_BRIDGE_TOKEN` for standalone library callers and tests.
+    pub fn from_env() -> Self {
+        if let Some(captured) = CAPTURED_PASSKEY_BRIDGE_ENV.get() {
+            return Self {
+                socket_path: captured.socket_path.clone(),
+                auth_token: captured.auth_token.clone(),
+                max_response_bytes: MAX_PASSKEY_BRIDGE_MESSAGE_BYTES,
+            };
+        }
+        Self::from_env_lookup(|name| std::env::var(name).ok())
+    }
+
+    /// Testable constructor using an injectable environment lookup function.
+    pub(crate) fn from_env_lookup<F>(lookup: F) -> Self
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        let captured = parse_passkey_bridge_env(lookup);
+        Self {
+            socket_path: captured.socket_path,
+            auth_token: captured.auth_token,
+            max_response_bytes: MAX_PASSKEY_BRIDGE_MESSAGE_BYTES,
+        }
+    }
+
+    /// Override the maximum accepted wire response frame size in bytes.
+    pub fn with_max_response_bytes(mut self, max_bytes: usize) -> Self {
+        self.max_response_bytes = max_bytes.max(1);
+        self
+    }
+
+    /// Configured socket path, if any.
+    pub fn socket_path(&self) -> Option<&Path> {
+        self.socket_path.as_deref()
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn verify_socket_security(path: &Path) -> Result<(), PasskeyError> {
+        use std::os::unix::fs::{FileTypeExt, MetadataExt};
+
+        let meta =
+            std::fs::symlink_metadata(path).map_err(|_| PasskeyError::BridgeUnavailable {
+                detail: "macOS passkey bridge socket is missing or inaccessible".to_owned(),
+            })?;
+        if !meta.file_type().is_socket() {
+            return Err(PasskeyError::BridgeUnavailable {
+                detail: "macOS passkey bridge path is not a Unix domain socket".to_owned(),
+            });
+        }
+        let current_uid = unsafe { libc::geteuid() };
+        if meta.uid() != current_uid {
+            return Err(PasskeyError::BridgeUnavailable {
+                detail: "macOS passkey bridge socket is not owned by the current user".to_owned(),
+            });
+        }
+        let mode = meta.mode() & 0o777;
+        if (mode & 0o077) != 0 {
+            return Err(PasskeyError::BridgeUnavailable {
+                detail: "macOS passkey bridge socket has unsafe group or world permissions"
+                    .to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    fn probe_socket_live(path: &Path) -> bool {
+        if Self::verify_socket_security(path).is_err() {
+            return false;
+        }
+        match std::os::unix::net::UnixStream::connect(path) {
+            Ok(_stream) => true,
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => true,
+            Err(_) => false,
+        }
+    }
+}
+
+#[cfg(unix)]
+#[async_trait]
+impl MacPasskeyBridge for UnixSocketMacPasskeyBridge {
+    fn is_ready(&self) -> bool {
+        self.socket_path
+            .as_deref()
+            .is_some_and(Self::probe_socket_live)
+    }
+
+    async fn invoke(
+        &self,
+        request: MacPasskeyBridgeRequest,
+    ) -> Result<MacPasskeyBridgeResponse, PasskeyError> {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::UnixStream;
+
+        let Some(path) = self.socket_path.as_deref() else {
+            return Err(PasskeyError::BridgeUnavailable {
+                detail: "macOS passkey bridge socket is not configured".to_owned(),
+            });
+        };
+        Self::verify_socket_security(path)?;
+
+        let (request_rp_id, request_origin) = match &request {
+            MacPasskeyBridgeRequest::Assert { request, .. } => {
+                (request.rp_id.clone(), request.origin.clone())
+            }
+            MacPasskeyBridgeRequest::Register { request, .. } => {
+                (request.rp_id.clone(), request.origin.clone())
+            }
+        };
+
+        let request_id = uuid::Uuid::new_v4().to_string();
+        let envelope = MacPasskeyBridgeWireRequest {
+            version: MAC_PASSKEY_BRIDGE_VERSION,
+            request_id: request_id.clone(),
+            auth_token: self.auth_token.clone(),
+            payload: request,
+        };
+        let mut encoded = serde_json::to_vec(&envelope).map_err(|_| PasskeyError::Internal {
+            code: "bridge_serialize_failed",
+        })?;
+        encoded.push(b'\n');
+
+        let stream = UnixStream::connect(path)
+            .await
+            .map_err(|err| map_connect_io_error(&err))?;
+        let peer_cred = stream
+            .peer_cred()
+            .map_err(|_| PasskeyError::BridgeUnavailable {
+                detail: "could not verify macOS passkey bridge peer credentials".to_owned(),
+            })?;
+        // SAFETY: geteuid has no arguments and no side effects.
+        let current_uid = unsafe { libc::geteuid() };
+        verify_peer_uid(peer_cred.uid(), current_uid)?;
+        let (reader_half, mut writer_half) = stream.into_split();
+
+        writer_half
+            .write_all(&encoded)
+            .await
+            .map_err(|err| map_transport_io_error(&err))?;
+        writer_half
+            .flush()
+            .await
+            .map_err(|err| map_transport_io_error(&err))?;
+
+        let max_bytes = self.max_response_bytes;
+        let mut bounded_reader = BufReader::new(reader_half.take((max_bytes + 1) as u64));
+        let mut line_buf = Vec::new();
+        let bytes_read = bounded_reader
+            .read_until(b'\n', &mut line_buf)
+            .await
+            .map_err(|err| map_transport_io_error(&err))?;
+
+        if bytes_read == 0 {
+            return Err(PasskeyError::BridgeUnavailable {
+                detail: "macOS passkey bridge closed the connection without a response".to_owned(),
+            });
+        }
+        if line_buf.len() > max_bytes || !line_buf.ends_with(b"\n") {
+            return Err(PasskeyError::Internal {
+                code: "bridge_response_too_large",
+            });
+        }
+
+        let wire_response: MacPasskeyBridgeWireResponse = serde_json::from_slice(&line_buf)
+            .map_err(|_| PasskeyError::Internal {
+                code: "bridge_invalid_response",
+            })?;
+
+        match wire_response {
+            MacPasskeyBridgeWireResponse::Error {
+                version,
+                request_id: resp_id,
+                error,
+            } => {
+                if version != MAC_PASSKEY_BRIDGE_VERSION {
+                    return Err(PasskeyError::Internal {
+                        code: "bridge_protocol_mismatch",
+                    });
+                }
+                if let Some(id) = resp_id.as_deref()
+                    && !id.is_empty()
+                    && id != request_id
+                {
+                    return Err(PasskeyError::Internal {
+                        code: "bridge_protocol_mismatch",
+                    });
+                }
+                Err(map_bridge_wire_error(
+                    &error,
+                    &request_rp_id,
+                    &request_origin,
+                ))
+            }
+            MacPasskeyBridgeWireResponse::Ok {
+                version,
+                request_id: resp_id,
+                payload,
+            } => {
+                if version != MAC_PASSKEY_BRIDGE_VERSION || resp_id != request_id {
+                    return Err(PasskeyError::Internal {
+                        code: "bridge_protocol_mismatch",
+                    });
+                }
+                match &payload {
+                    MacPasskeyBridgeResponse::Assertion { version, response } => {
+                        if *version != MAC_PASSKEY_BRIDGE_VERSION {
+                            return Err(PasskeyError::Internal {
+                                code: "bridge_protocol_mismatch",
+                            });
+                        }
+                        validate_assertion_response(response)?;
+                    }
+                    MacPasskeyBridgeResponse::Registration { version, response } => {
+                        if *version != MAC_PASSKEY_BRIDGE_VERSION {
+                            return Err(PasskeyError::Internal {
+                                code: "bridge_protocol_mismatch",
+                            });
+                        }
+                        validate_registration_response(response)?;
+                    }
+                }
+                Ok(payload)
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[allow(clippy::result_large_err)]
+fn verify_peer_uid(peer_uid: u32, current_uid: u32) -> Result<(), PasskeyError> {
+    if peer_uid != current_uid {
+        return Err(PasskeyError::BridgeUnavailable {
+            detail: "macOS passkey bridge peer is not owned by the current user".to_owned(),
+        });
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn map_connect_io_error(err: &std::io::Error) -> PasskeyError {
+    match err.kind() {
+        std::io::ErrorKind::NotFound
+        | std::io::ErrorKind::ConnectionRefused
+        | std::io::ErrorKind::PermissionDenied => PasskeyError::BridgeUnavailable {
+            detail: "could not connect to local macOS passkey bridge socket".to_owned(),
+        },
+        _ => PasskeyError::BridgeUnavailable {
+            detail: "macOS passkey bridge socket connection failed".to_owned(),
+        },
+    }
+}
+
+#[cfg(unix)]
+fn map_transport_io_error(err: &std::io::Error) -> PasskeyError {
+    match err.kind() {
+        std::io::ErrorKind::BrokenPipe
+        | std::io::ErrorKind::ConnectionReset
+        | std::io::ErrorKind::ConnectionAborted
+        | std::io::ErrorKind::UnexpectedEof => PasskeyError::BridgeUnavailable {
+            detail: "macOS passkey bridge disconnected during ceremony".to_owned(),
+        },
+        std::io::ErrorKind::TimedOut => PasskeyError::TimedOut,
+        _ => PasskeyError::Internal {
+            code: "bridge_io_error",
+        },
+    }
+}
+
+#[cfg(unix)]
+fn sanitize_bridge_detail(raw: Option<&str>, fallback: &str) -> String {
+    let Some(detail) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return fallback.to_owned();
+    };
+    let redacted = redact::redact_text(detail);
+    let cleaned: String = redacted
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_BRIDGE_DETAIL_CHARS)
+        .collect();
+    if cleaned.trim().is_empty() {
+        fallback.to_owned()
+    } else {
+        cleaned
+    }
+}
+
+#[cfg(unix)]
+fn map_bridge_wire_error(
+    error: &MacPasskeyBridgeWireError,
+    rp_id: &str,
+    origin: &str,
+) -> PasskeyError {
+    match error.code.as_str() {
+        "user_cancelled" => PasskeyError::UserCancelled,
+        "timed_out" => PasskeyError::TimedOut,
+        "human_presence_required" => PasskeyError::HumanPresenceRequired,
+        "credential_not_found" => PasskeyError::CredentialNotFound,
+        "origin_rp_id_mismatch" => PasskeyError::OriginRpIdMismatch,
+        "invalid_request" => PasskeyError::InvalidRequest {
+            reason: "passkey bridge rejected request as invalid",
+        },
+        "blocked_origin" | "blocked_host" => {
+            if let HostAccessDecision::Blocked(signal) =
+                evaluate_url(origin, BlockedActionKind::PasskeyAssertion)
+            {
+                return PasskeyError::BlockedOrigin { signal };
+            }
+            if let HostAccessDecision::Blocked(signal) = evaluate_passkey_rp_id(rp_id) {
+                return PasskeyError::BlockedOrigin { signal };
+            }
+            PasskeyError::BlockedOrigin {
+                signal: HumanHandoffSignal {
+                    status: NEEDS_HUMAN_STATUS.to_owned(),
+                    code: BLOCKED_HOST_CODE.to_owned(),
+                    category: BlockedHostCategory::IdentityProvider,
+                    action: BlockedActionKind::PasskeyAssertion,
+                    matched_rule: rp_id.to_owned(),
+                    origin: Some(origin.to_owned()),
+                    reason:
+                        "Passkey origin is blocked by the native bridge; human handoff is required."
+                            .to_owned(),
+                },
+            }
+        }
+        "bridge_unavailable" => PasskeyError::BridgeUnavailable {
+            detail: sanitize_bridge_detail(
+                error.detail.as_deref(),
+                "macOS AuthenticationServices bridge is unavailable",
+            ),
+        },
+        "unauthorized" | "auth_failed" => PasskeyError::BridgeUnavailable {
+            detail: "macOS passkey bridge authentication failed".to_owned(),
+        },
+        "unsupported_platform" => PasskeyError::UnsupportedPlatform {
+            platform: PasskeyPlatform::current(),
+            detail: sanitize_bridge_detail(
+                error.detail.as_deref(),
+                "native passkey bridge is unsupported on this platform",
+            ),
+        },
+        "bridge_protocol_mismatch" | "protocol_mismatch" => PasskeyError::Internal {
+            code: "bridge_protocol_mismatch",
+        },
+        _ => PasskeyError::Internal {
+            code: "bridge_error",
+        },
+    }
+}
+
+/// Validate a [`PasskeyAssertionResponse`] returned by a platform bridge.
+#[allow(clippy::result_large_err)]
+pub fn validate_assertion_response(
+    response: &PasskeyAssertionResponse,
+) -> Result<(), PasskeyError> {
+    validate_response_b64url(&response.credential_id_b64url, MAX_CREDENTIAL_ID_BYTES)?;
+    validate_response_b64url(&response.client_data_json_b64url, MAX_RESPONSE_BLOB_BYTES)?;
+    validate_response_b64url(&response.authenticator_data_b64url, MAX_RESPONSE_BLOB_BYTES)?;
+    validate_response_b64url(&response.signature_b64url, MAX_RESPONSE_BLOB_BYTES)?;
+    if let Some(ref user_handle) = response.user_handle_b64url {
+        validate_response_b64url(user_handle, MAX_USER_ID_BYTES)?;
+    }
+    Ok(())
+}
+
+/// Validate a [`PasskeyRegistrationResponse`] returned by a platform bridge.
+#[allow(clippy::result_large_err)]
+pub fn validate_registration_response(
+    response: &PasskeyRegistrationResponse,
+) -> Result<(), PasskeyError> {
+    validate_response_b64url(&response.credential_id_b64url, MAX_CREDENTIAL_ID_BYTES)?;
+    validate_response_b64url(&response.client_data_json_b64url, MAX_RESPONSE_BLOB_BYTES)?;
+    validate_response_b64url(&response.attestation_object_b64url, MAX_RESPONSE_BLOB_BYTES)?;
+    Ok(())
+}
+
+#[allow(clippy::result_large_err)]
+fn validate_response_b64url(encoded: &str, max_bytes: usize) -> Result<(), PasskeyError> {
+    if encoded.is_empty() {
+        return Err(PasskeyError::Internal {
+            code: "bridge_invalid_response",
+        });
+    }
+    let decoded = URL_SAFE_NO_PAD
+        .decode(encoded)
+        .map_err(|_| PasskeyError::Internal {
+            code: "bridge_invalid_response",
+        })?;
+    if decoded.is_empty() || decoded.len() > max_bytes {
+        return Err(PasskeyError::Internal {
+            code: "bridge_invalid_response",
+        });
+    }
+    Ok(())
 }
 
 /// macOS passkey backend backed by an optional [`MacPasskeyBridge`].
@@ -546,6 +1144,7 @@ impl PasskeyBackend for PasskeyBackendMac {
             MacPasskeyBridgeResponse::Assertion { version, response }
                 if version == MAC_PASSKEY_BRIDGE_VERSION =>
             {
+                validate_assertion_response(&response)?;
                 Ok(response)
             }
             _ => Err(PasskeyError::Internal {
@@ -573,6 +1172,7 @@ impl PasskeyBackend for PasskeyBackendMac {
             MacPasskeyBridgeResponse::Registration { version, response }
                 if version == MAC_PASSKEY_BRIDGE_VERSION =>
             {
+                validate_registration_response(&response)?;
                 Ok(response)
             }
             _ => Err(PasskeyError::Internal {
@@ -655,7 +1255,9 @@ impl PasskeyBackend for UnsupportedPasskeyBackend {
 pub fn default_passkey_backend() -> Arc<dyn PasskeyBackend> {
     #[cfg(target_os = "macos")]
     {
-        Arc::new(PasskeyBackendMac::unconfigured())
+        Arc::new(PasskeyBackendMac::with_bridge(Arc::new(
+            UnixSocketMacPasskeyBridge::from_env(),
+        )))
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -1317,6 +1919,502 @@ mod tests {
             let reg_err = validate_registration_request(&reg).unwrap_err();
             assert!(matches!(reg_err, PasskeyError::BlockedOrigin { .. }));
             assert!(reg_err.needs_human());
+        }
+    }
+
+    #[cfg(unix)]
+    mod unix_socket_bridge_tests {
+        use super::*;
+        use std::os::unix::fs::PermissionsExt;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::UnixListener;
+
+        fn short_tempdir() -> tempfile::TempDir {
+            tempfile::Builder::new()
+                .prefix("g2pk-")
+                .tempdir_in("/tmp")
+                .expect("short tempdir in /tmp")
+        }
+
+        fn set_owner_only_permissions(path: &Path) {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+                .expect("chmod 0600 on socket");
+        }
+
+        async fn spawn_bridge_server<F, Fut>(
+            socket_path: PathBuf,
+            handler: F,
+        ) -> tokio::task::JoinHandle<()>
+        where
+            F: Fn(MacPasskeyBridgeWireRequest) -> Fut + Send + Sync + 'static,
+            Fut: std::future::Future<Output = Option<String>> + Send,
+        {
+            let listener = UnixListener::bind(&socket_path).expect("bind unix listener");
+            set_owner_only_permissions(&socket_path);
+            let handler = Arc::new(handler);
+            tokio::spawn(async move {
+                while let Ok((stream, _)) = listener.accept().await {
+                    let handler = Arc::clone(&handler);
+                    tokio::spawn(async move {
+                        let (reader_half, mut writer_half) = stream.into_split();
+                        let mut reader = BufReader::new(reader_half);
+                        let mut line = String::new();
+                        match reader.read_line(&mut line).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(_) => {}
+                        }
+                        let wire_req: MacPasskeyBridgeWireRequest =
+                            serde_json::from_str(&line).expect("valid wire request JSON");
+                        if let Some(reply_line) = handler(wire_req).await {
+                            let _ = writer_half.write_all(reply_line.as_bytes()).await;
+                            let _ = writer_half.flush().await;
+                        }
+                    });
+                }
+            })
+        }
+
+        #[tokio::test]
+        async fn unix_socket_bridge_assertion_and_registration_round_trip() {
+            let dir = short_tempdir();
+            let sock = dir.path().join("pk.sock");
+            let expected_token = "session-token-abc123";
+
+            let server = spawn_bridge_server(sock.clone(), move |wire_req| async move {
+                assert_eq!(wire_req.version, MAC_PASSKEY_BRIDGE_VERSION);
+                assert_eq!(wire_req.auth_token.as_deref(), Some(expected_token));
+                let resp = match wire_req.payload {
+                    MacPasskeyBridgeRequest::Assert { .. } => MacPasskeyBridgeWireResponse::Ok {
+                        version: MAC_PASSKEY_BRIDGE_VERSION,
+                        request_id: wire_req.request_id,
+                        payload: MacPasskeyBridgeResponse::Assertion {
+                            version: MAC_PASSKEY_BRIDGE_VERSION,
+                            response: PasskeyAssertionResponse {
+                                credential_id_b64url: URL_SAFE_NO_PAD.encode([0x10u8; 16]),
+                                client_data_json_b64url: URL_SAFE_NO_PAD
+                                    .encode(br#"{"type":"webauthn.get"}"#),
+                                authenticator_data_b64url: URL_SAFE_NO_PAD.encode([0x20u8; 37]),
+                                signature_b64url: URL_SAFE_NO_PAD.encode([0x30u8; 64]),
+                                user_handle_b64url: Some(URL_SAFE_NO_PAD.encode([0x40u8; 16])),
+                            },
+                        },
+                    },
+                    MacPasskeyBridgeRequest::Register { .. } => MacPasskeyBridgeWireResponse::Ok {
+                        version: MAC_PASSKEY_BRIDGE_VERSION,
+                        request_id: wire_req.request_id,
+                        payload: MacPasskeyBridgeResponse::Registration {
+                            version: MAC_PASSKEY_BRIDGE_VERSION,
+                            response: PasskeyRegistrationResponse {
+                                credential_id_b64url: URL_SAFE_NO_PAD.encode([0x50u8; 16]),
+                                client_data_json_b64url: URL_SAFE_NO_PAD
+                                    .encode(br#"{"type":"webauthn.create"}"#),
+                                attestation_object_b64url: URL_SAFE_NO_PAD.encode([0x60u8; 48]),
+                                transports: vec!["internal".to_owned()],
+                            },
+                        },
+                    },
+                };
+                Some(format!(
+                    "{}\n",
+                    serde_json::to_string(&resp).expect("serialize wire response")
+                ))
+            })
+            .await;
+
+            let bridge =
+                UnixSocketMacPasskeyBridge::new(sock.clone(), Some(expected_token.to_owned()));
+            assert!(bridge.is_ready());
+            let backend = PasskeyBackendMac::with_bridge(Arc::new(bridge));
+            let status = backend.status();
+            assert!(status.available);
+            assert!(status.supports_assertion);
+            assert!(status.supports_registration);
+            assert!(status.requires_user_presence);
+
+            let assert_res = backend
+                .assert(sample_assertion_request())
+                .await
+                .expect("assertion over unix socket");
+            assert_eq!(
+                assert_res.credential_id_b64url,
+                URL_SAFE_NO_PAD.encode([0x10u8; 16])
+            );
+
+            let reg_res = backend
+                .register(sample_registration_request())
+                .await
+                .expect("registration over unix socket");
+            assert_eq!(reg_res.transports, vec!["internal"]);
+
+            server.abort();
+        }
+
+        #[tokio::test]
+        async fn unix_socket_bridge_maps_auth_and_ceremony_errors_cleanly() {
+            type ErrorMatcher = fn(&PasskeyError) -> bool;
+            let cases: &[(&str, ErrorMatcher)] = &[
+                ("user_cancelled", |e| {
+                    *e == PasskeyError::UserCancelled && e.needs_human()
+                }),
+                ("timed_out", |e| {
+                    *e == PasskeyError::TimedOut && e.needs_human()
+                }),
+                ("human_presence_required", |e| {
+                    *e == PasskeyError::HumanPresenceRequired && e.needs_human()
+                }),
+                ("credential_not_found", |e| {
+                    *e == PasskeyError::CredentialNotFound && !e.needs_human()
+                }),
+                ("origin_rp_id_mismatch", |e| {
+                    *e == PasskeyError::OriginRpIdMismatch
+                }),
+                ("invalid_request", |e| {
+                    matches!(e, PasskeyError::InvalidRequest { .. })
+                }),
+                ("blocked_origin", |e| {
+                    matches!(e, PasskeyError::BlockedOrigin { .. }) && e.needs_human()
+                }),
+                ("unauthorized", |e| {
+                    matches!(e, PasskeyError::BridgeUnavailable { .. })
+                }),
+                ("bridge_unavailable", |e| {
+                    matches!(e, PasskeyError::BridgeUnavailable { .. })
+                }),
+                ("unsupported_platform", |e| {
+                    matches!(e, PasskeyError::UnsupportedPlatform { .. })
+                }),
+                ("protocol_mismatch", |e| {
+                    *e == PasskeyError::Internal {
+                        code: "bridge_protocol_mismatch",
+                    }
+                }),
+            ];
+
+            for (idx, (code, predicate)) in cases.iter().enumerate() {
+                let dir = short_tempdir();
+                let sock = dir.path().join(format!("err-{idx}.sock"));
+                let error_code = (*code).to_owned();
+                let server = spawn_bridge_server(sock.clone(), move |wire_req| {
+                    let error_code = error_code.clone();
+                    async move {
+                        let resp = MacPasskeyBridgeWireResponse::Error {
+                            version: MAC_PASSKEY_BRIDGE_VERSION,
+                            request_id: Some(wire_req.request_id),
+                            error: MacPasskeyBridgeWireError {
+                                code: error_code,
+                                detail: Some("bridge detail".to_owned()),
+                            },
+                        };
+                        Some(format!(
+                            "{}\n",
+                            serde_json::to_string(&resp).expect("serialize")
+                        ))
+                    }
+                })
+                .await;
+
+                let backend = PasskeyBackendMac::with_bridge(Arc::new(
+                    UnixSocketMacPasskeyBridge::new(sock.clone(), Some("tok".to_owned())),
+                ));
+                let err = backend
+                    .assert(sample_assertion_request())
+                    .await
+                    .expect_err("expected mapped error");
+                assert!(
+                    predicate(&err),
+                    "code={code} mapped to unexpected error: {err:?}"
+                );
+                server.abort();
+            }
+        }
+
+        #[tokio::test]
+        async fn unix_socket_bridge_rejects_malformed_oversized_and_mismatched_responses() {
+            // 1. Malformed JSON response
+            let dir = short_tempdir();
+            let sock_json = dir.path().join("bad-json.sock");
+            let s1 = spawn_bridge_server(sock_json.clone(), |_| async {
+                Some("{not valid json\n".to_owned())
+            })
+            .await;
+            let b1 = PasskeyBackendMac::with_bridge(Arc::new(UnixSocketMacPasskeyBridge::new(
+                sock_json, None,
+            )));
+            assert_eq!(
+                b1.assert(sample_assertion_request()).await.unwrap_err(),
+                PasskeyError::Internal {
+                    code: "bridge_invalid_response"
+                }
+            );
+            s1.abort();
+
+            // 2. Non-base64url signature in assertion response
+            let sock_b64 = dir.path().join("bad-b64.sock");
+            let s2 = spawn_bridge_server(sock_b64.clone(), |wire_req| async move {
+                let resp = MacPasskeyBridgeWireResponse::Ok {
+                    version: MAC_PASSKEY_BRIDGE_VERSION,
+                    request_id: wire_req.request_id,
+                    payload: MacPasskeyBridgeResponse::Assertion {
+                        version: MAC_PASSKEY_BRIDGE_VERSION,
+                        response: PasskeyAssertionResponse {
+                            credential_id_b64url: URL_SAFE_NO_PAD.encode([1u8; 16]),
+                            client_data_json_b64url: URL_SAFE_NO_PAD.encode(b"{}"),
+                            authenticator_data_b64url: URL_SAFE_NO_PAD.encode([2u8; 37]),
+                            signature_b64url: "not+valid/base64===".to_owned(),
+                            user_handle_b64url: None,
+                        },
+                    },
+                };
+                Some(format!("{}\n", serde_json::to_string(&resp).unwrap()))
+            })
+            .await;
+            let b2 = PasskeyBackendMac::with_bridge(Arc::new(UnixSocketMacPasskeyBridge::new(
+                sock_b64, None,
+            )));
+            assert_eq!(
+                b2.assert(sample_assertion_request()).await.unwrap_err(),
+                PasskeyError::Internal {
+                    code: "bridge_invalid_response"
+                }
+            );
+            s2.abort();
+
+            // 3. Oversized response frame
+            let sock_big = dir.path().join("big.sock");
+            let s3 = spawn_bridge_server(sock_big.clone(), |_| async {
+                Some(format!("{}\n", "a".repeat(2048)))
+            })
+            .await;
+            let b3 = PasskeyBackendMac::with_bridge(Arc::new(
+                UnixSocketMacPasskeyBridge::new(sock_big, None).with_max_response_bytes(256),
+            ));
+            assert_eq!(
+                b3.assert(sample_assertion_request()).await.unwrap_err(),
+                PasskeyError::Internal {
+                    code: "bridge_response_too_large"
+                }
+            );
+            s3.abort();
+
+            // 4. Protocol version / request_id mismatch
+            let sock_ver = dir.path().join("ver.sock");
+            let s4 = spawn_bridge_server(sock_ver.clone(), |_| async {
+                let resp = MacPasskeyBridgeWireResponse::Ok {
+                    version: MAC_PASSKEY_BRIDGE_VERSION,
+                    request_id: "wrong-request-id".to_owned(),
+                    payload: MacPasskeyBridgeResponse::Assertion {
+                        version: MAC_PASSKEY_BRIDGE_VERSION,
+                        response: PasskeyAssertionResponse {
+                            credential_id_b64url: URL_SAFE_NO_PAD.encode([1u8; 16]),
+                            client_data_json_b64url: URL_SAFE_NO_PAD.encode(b"{}"),
+                            authenticator_data_b64url: URL_SAFE_NO_PAD.encode([2u8; 37]),
+                            signature_b64url: URL_SAFE_NO_PAD.encode([3u8; 64]),
+                            user_handle_b64url: None,
+                        },
+                    },
+                };
+                Some(format!("{}\n", serde_json::to_string(&resp).unwrap()))
+            })
+            .await;
+            let b4 = PasskeyBackendMac::with_bridge(Arc::new(UnixSocketMacPasskeyBridge::new(
+                sock_ver, None,
+            )));
+            assert_eq!(
+                b4.assert(sample_assertion_request()).await.unwrap_err(),
+                PasskeyError::Internal {
+                    code: "bridge_protocol_mismatch"
+                }
+            );
+            s4.abort();
+
+            // 5. Immediate EOF (bridge crashes mid-ceremony)
+            let sock_eof = dir.path().join("eof.sock");
+            let s5 = spawn_bridge_server(sock_eof.clone(), |_| async { None }).await;
+            let b5 = PasskeyBackendMac::with_bridge(Arc::new(UnixSocketMacPasskeyBridge::new(
+                sock_eof, None,
+            )));
+            assert!(matches!(
+                b5.assert(sample_assertion_request()).await.unwrap_err(),
+                PasskeyError::BridgeUnavailable { .. }
+            ));
+            s5.abort();
+        }
+
+        #[tokio::test]
+        async fn unix_socket_bridge_fails_closed_for_missing_stale_and_unsafe_sockets() {
+            let dir = short_tempdir();
+
+            // Missing socket
+            let missing_bridge =
+                UnixSocketMacPasskeyBridge::new(dir.path().join("nope.sock"), None);
+            assert!(!missing_bridge.is_ready());
+            let missing_backend = PasskeyBackendMac::with_bridge(Arc::new(missing_bridge));
+            assert!(!missing_backend.status().available);
+            assert!(matches!(
+                missing_backend
+                    .assert(sample_assertion_request())
+                    .await
+                    .unwrap_err(),
+                PasskeyError::BridgeUnavailable { .. }
+            ));
+
+            // Stale socket (listener bound then dropped, file remains on disk)
+            let stale_path = dir.path().join("stale.sock");
+            {
+                let _listener = UnixListener::bind(&stale_path).expect("bind stale");
+                set_owner_only_permissions(&stale_path);
+            }
+            let stale_bridge = UnixSocketMacPasskeyBridge::new(stale_path.clone(), None);
+            assert!(!stale_bridge.is_ready());
+            assert!(matches!(
+                stale_bridge
+                    .invoke(MacPasskeyBridgeRequest::Assert {
+                        version: MAC_PASSKEY_BRIDGE_VERSION,
+                        request: sample_assertion_request(),
+                    })
+                    .await
+                    .unwrap_err(),
+                PasskeyError::BridgeUnavailable { .. }
+            ));
+
+            // Group/world-writable socket rejected
+            let unsafe_path = dir.path().join("unsafe.sock");
+            let _unsafe_listener = UnixListener::bind(&unsafe_path).expect("bind unsafe");
+            std::fs::set_permissions(&unsafe_path, std::fs::Permissions::from_mode(0o660))
+                .expect("chmod 0660");
+            let unsafe_bridge = UnixSocketMacPasskeyBridge::new(unsafe_path, None);
+            assert!(!unsafe_bridge.is_ready());
+            assert!(matches!(
+                unsafe_bridge
+                    .invoke(MacPasskeyBridgeRequest::Assert {
+                        version: MAC_PASSKEY_BRIDGE_VERSION,
+                        request: sample_assertion_request(),
+                    })
+                    .await
+                    .unwrap_err(),
+                PasskeyError::BridgeUnavailable { .. }
+            ));
+
+            // Regular file instead of socket rejected
+            let regular_file = dir.path().join("regular.txt");
+            std::fs::write(&regular_file, b"not a socket").expect("write regular file");
+            std::fs::set_permissions(&regular_file, std::fs::Permissions::from_mode(0o600))
+                .expect("chmod 0600");
+            let file_bridge = UnixSocketMacPasskeyBridge::new(regular_file, None);
+            assert!(!file_bridge.is_ready());
+
+            // Env lookup parser trims empty values and loads configured values cleanly
+            let env_empty = UnixSocketMacPasskeyBridge::from_env_lookup(|_| Some("   ".to_owned()));
+            assert!(env_empty.socket_path().is_none());
+            assert!(!env_empty.is_ready());
+
+            let env_set = UnixSocketMacPasskeyBridge::from_env_lookup(|key| match key {
+                PASSKEY_BRIDGE_SOCKET_ENV => Some("/tmp/example-passkey.sock".to_owned()),
+                PASSKEY_BRIDGE_TOKEN_ENV => Some("tok-123".to_owned()),
+                _ => None,
+            });
+            assert_eq!(
+                env_set.socket_path(),
+                Some(Path::new("/tmp/example-passkey.sock"))
+            );
+        }
+
+        #[test]
+        fn unix_socket_bridge_and_wire_envelopes_redact_auth_token_and_canaries() {
+            let auth_token_canary = "BRIDGE_AUTH_TOKEN_CANARY_5544332211";
+            let detail_canary = "BRIDGE_DETAIL_CANARY_9988776655";
+            let challenge_canary = "WIRE_CHALLENGE_CANARY_1122334455";
+            let signature_canary = "WIRE_SIGNATURE_CANARY_6677889900";
+
+            let bridge = UnixSocketMacPasskeyBridge::new(
+                PathBuf::from("/tmp/redaction-test.sock"),
+                Some(auth_token_canary.to_owned()),
+            );
+            let wire_req = MacPasskeyBridgeWireRequest {
+                version: MAC_PASSKEY_BRIDGE_VERSION,
+                request_id: "req-1".to_owned(),
+                auth_token: Some(auth_token_canary.to_owned()),
+                payload: MacPasskeyBridgeRequest::Assert {
+                    version: MAC_PASSKEY_BRIDGE_VERSION,
+                    request: PasskeyAssertionRequest {
+                        rp_id: "example.com".to_owned(),
+                        origin: "https://app.example.com".to_owned(),
+                        challenge_b64url: challenge_canary.to_owned(),
+                        allow_credential_ids_b64url: vec![],
+                        user_verification: UserVerificationRequirement::Required,
+                        timeout_ms: 30_000,
+                    },
+                },
+            };
+            let wire_ok = MacPasskeyBridgeWireResponse::Ok {
+                version: MAC_PASSKEY_BRIDGE_VERSION,
+                request_id: "req-1".to_owned(),
+                payload: MacPasskeyBridgeResponse::Assertion {
+                    version: MAC_PASSKEY_BRIDGE_VERSION,
+                    response: PasskeyAssertionResponse {
+                        credential_id_b64url: "cred".to_owned(),
+                        client_data_json_b64url: "client".to_owned(),
+                        authenticator_data_b64url: "auth".to_owned(),
+                        signature_b64url: signature_canary.to_owned(),
+                        user_handle_b64url: None,
+                    },
+                },
+            };
+            let wire_err = MacPasskeyBridgeWireResponse::Error {
+                version: MAC_PASSKEY_BRIDGE_VERSION,
+                request_id: Some("req-1".to_owned()),
+                error: MacPasskeyBridgeWireError {
+                    code: "bridge_unavailable".to_owned(),
+                    detail: Some(detail_canary.to_owned()),
+                },
+            };
+
+            let outputs = [
+                format!("{bridge:?}"),
+                format!("{wire_req:?}"),
+                format!("{wire_ok:?}"),
+                format!("{wire_err:?}"),
+            ];
+            for rendered in &outputs {
+                for canary in [
+                    auth_token_canary,
+                    detail_canary,
+                    challenge_canary,
+                    signature_canary,
+                ] {
+                    assert!(
+                        !rendered.contains(canary),
+                        "canary {canary} leaked in Debug output: {rendered}"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn verify_peer_uid_fails_closed_on_mismatched_owner() {
+            assert!(verify_peer_uid(501, 501).is_ok());
+            let err = verify_peer_uid(502, 501).expect_err("mismatched UID must fail closed");
+            assert!(matches!(err, PasskeyError::BridgeUnavailable { .. }));
+        }
+
+        #[test]
+        fn capture_and_scrub_retains_bridge_env_in_memory_and_clears_process_env() {
+            let test_sock = "/tmp/g2pk-nonexistent-scrub-test.sock";
+            let test_token = "scrubbed-session-token-canary";
+            // SAFETY: test-only env mutation for passkey bridge startup scrub verification.
+            unsafe {
+                std::env::set_var(PASSKEY_BRIDGE_SOCKET_ENV, test_sock);
+                std::env::set_var(PASSKEY_BRIDGE_TOKEN_ENV, test_token);
+                std::env::set_var(PASSKEY_HELPER_ENV, "/tmp/fake-helper");
+            }
+            capture_and_scrub_passkey_bridge_env();
+            assert!(std::env::var_os(PASSKEY_BRIDGE_SOCKET_ENV).is_none());
+            assert!(std::env::var_os(PASSKEY_BRIDGE_TOKEN_ENV).is_none());
+            assert!(std::env::var_os(PASSKEY_HELPER_ENV).is_none());
+
+            let bridge = UnixSocketMacPasskeyBridge::from_env();
+            assert_eq!(bridge.socket_path(), Some(Path::new(test_sock)));
+            assert_eq!(bridge.auth_token.as_deref(), Some(test_token));
         }
     }
 }

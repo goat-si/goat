@@ -8,6 +8,7 @@ import { constants as fsConstants } from "node:fs";
 import { access, readdir, realpath, stat } from "node:fs/promises";
 import * as nodePath from "node:path";
 import { stripInspectOptions } from "../inspectorGuard.ts";
+import { stripPasskeyBridgeEnv } from "../passkeys/passkeyBridgeEnv.ts";
 
 export type EditorLaunchStyle = "direct-path" | "goto" | "line-column";
 
@@ -374,6 +375,7 @@ export function resolveCommandEditorArgs(
 export function sanitizeExternalLaunchEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const sanitized: NodeJS.ProcessEnv = { ...env };
   delete sanitized.ELECTRON_RUN_AS_NODE;
+  stripPasskeyBridgeEnv(sanitized);
   for (const key of Object.keys(sanitized)) {
     if (key.startsWith("GOAT2_")) {
       delete sanitized[key];

@@ -6262,6 +6262,9 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "mode": {
           "$ref": "#/$defs/InputModeKnown"
         },
@@ -6522,6 +6525,9 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -6625,6 +6631,9 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
         },
         "optionId": {
           "description": "Kind `decision`: the chosen option id (with outcome `decided`).",

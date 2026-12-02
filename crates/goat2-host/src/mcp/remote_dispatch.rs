@@ -49,7 +49,8 @@ use crate::pen_links::PenLinks;
 use crate::remote_links::{HelloCheck, read_hello, ws_config};
 use crate::util::{new_id, now_rfc3339};
 use crate::ws::peer::{
-    MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_DISPATCH_LINEAGE, PEER_RPC_PATH, Peer, PeerIo,
+    MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_DISPATCH_LINEAGE, MESH_CAP_UI_START_THREAD,
+    MESH_CAP_UI_THREAD_CONTROL, PEER_RPC_PATH, Peer, PeerIo,
 };
 
 /// Maximum UTF-16 code units permitted for an `origin.report` summary (v1 `origin.ts`).
@@ -333,6 +334,13 @@ pub struct PeerRpcRequest {
     deny_unknown_fields
 )]
 pub enum PeerRpcBody {
+    UiStartThread {
+        request: UiStartRequest,
+    },
+    UiThreadControl {
+        #[serde(deserialize_with = "deserialize_ui_thread_control")]
+        frame: goat2_contracts::ClientFrame,
+    },
     LaunchThread {
         caller_thread_id: ThreadId,
         caller_runtime_mode: RuntimeMode,
@@ -400,6 +408,61 @@ pub enum PeerRpcBody {
         #[serde(default)]
         idempotency_key: Option<String>,
     },
+}
+
+/// Closed person-origin launch payload; it grants no agent-origin authority.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UiStartRequest {
+    pub client_request_id: String,
+    pub title: Option<String>,
+    pub model_selection: ModelSelection,
+    pub runtime_mode: Option<RuntimeMode>,
+    pub cwd: Option<String>,
+    pub text: Option<String>,
+    pub project_id: Option<ProjectId>,
+    pub workspace_strategy: Option<WorkspaceStrategy>,
+}
+
+// The UI operation is closed independently of ClientFrame, whose other variants are not
+// authorized on the peer surface. The target is always local at the receiving host.
+fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<goat2_contracts::ClientFrame, D::Error> {
+    use serde::de::Error;
+    let value = Value::deserialize(d)?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| D::Error::custom("expected UI command"))?;
+    let allowed: &[&str] = match object.get("type").and_then(Value::as_str) {
+        Some("send_input") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "text",
+            "mode",
+            "attachments",
+            "workspaceStrategy",
+        ],
+        Some("stop_thread") => &["type", "reqId", "clientRequestId", "threadId"],
+        Some("resolve_request") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "requestId",
+            "outcome",
+            "text",
+            "answers",
+            "optionId",
+        ],
+        _ => return Err(D::Error::custom("unsupported UI command")),
+    };
+    if object.keys().any(|key| !allowed.contains(&key.as_str())) {
+        return Err(D::Error::custom("unknown UI command field"));
+    }
+    serde_json::from_value(value).map_err(D::Error::custom)
 }
 
 fn default_true() -> bool {
@@ -529,6 +592,10 @@ impl RemoteDialError {
 /// inject an in-process/loopback dialer wired directly to another `Host`'s `ws::peer::peer_router`.
 #[async_trait]
 pub trait PeerDialer: Send + Sync + 'static {
+    /// Resolve a UI device ID without accepting names or unbound identities.
+    fn resolve_ui_device(&self, _device_id: &str) -> Option<String> {
+        None
+    }
     async fn open_rpc_stream(&self, host: &str) -> Result<OpenedPeerStream, RemoteDialError>;
 }
 
@@ -545,6 +612,13 @@ impl PenPeerDialer {
 
 #[async_trait]
 impl PeerDialer for PenPeerDialer {
+    fn resolve_ui_device(&self, device_id: &str) -> Option<String> {
+        self.pen_links
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()?
+            .resolve_bound_device(device_id)
+    }
     async fn open_rpc_stream(&self, host: &str) -> Result<OpenedPeerStream, RemoteDialError> {
         let resolved = {
             let guard = self.pen_links.lock().unwrap_or_else(|p| p.into_inner());
@@ -727,6 +801,14 @@ struct PersistedState {
     dispatched: HashMap<String, DispatchedThread>,
     #[serde(default)]
     launch_receipts: HashMap<String, LaunchReceipt>,
+    #[serde(default)]
+    ui_launch_receipts: HashMap<String, UiLaunchReceipt>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct UiLaunchReceipt {
+    fingerprint: String,
+    reply: Option<crate::api::CommandReply>,
 }
 
 struct DispatchState {
@@ -742,6 +824,7 @@ struct DispatchState {
 /// Host-owned coordinator for Pen 2 remote dispatch, scope bindings, and origin report routing.
 pub struct RemoteDispatchService {
     state_path: Option<PathBuf>,
+    ui_receipt_store_unreadable: bool,
     dialer: Mutex<Option<Arc<dyn PeerDialer>>>,
     rpc_timeout: Mutex<Duration>,
     state: Mutex<DispatchState>,
@@ -750,13 +833,20 @@ pub struct RemoteDispatchService {
 impl RemoteDispatchService {
     pub fn open(data_dir: Option<&Path>, default_dialer: Option<Arc<dyn PeerDialer>>) -> Arc<Self> {
         let state_path = data_dir.map(|d| d.join("remote-dispatch").join("state.json"));
-        let persisted = state_path
-            .as_ref()
-            .and_then(|p| std::fs::read(p).ok())
-            .and_then(|bytes| serde_json::from_slice::<PersistedState>(&bytes).ok())
-            .unwrap_or_default();
+        let (persisted, ui_receipt_store_unreadable) = match state_path.as_ref().map(std::fs::read)
+        {
+            Some(Ok(bytes)) => match serde_json::from_slice::<PersistedState>(&bytes) {
+                Ok(state) => (state, false),
+                Err(_) => (PersistedState::default(), true),
+            },
+            Some(Err(error)) if error.kind() != std::io::ErrorKind::NotFound => {
+                (PersistedState::default(), true)
+            }
+            _ => (PersistedState::default(), false),
+        };
         Arc::new(Self {
             state_path,
+            ui_receipt_store_unreadable,
             dialer: Mutex::new(default_dialer),
             rpc_timeout: Mutex::new(DEFAULT_PEER_RPC_TIMEOUT),
             state: Mutex::new(DispatchState {
@@ -1003,6 +1093,26 @@ impl RemoteDispatchService {
         }
     }
 
+    fn persist_ui_locked(&self, persisted: &PersistedState) -> std::io::Result<()> {
+        let path = self
+            .state_path
+            .as_ref()
+            .ok_or_else(|| std::io::Error::other("UI receipt store unavailable"))?;
+        let parent = path
+            .parent()
+            .ok_or_else(|| std::io::Error::other("invalid receipt path"))?;
+        std::fs::create_dir_all(parent)?;
+        let bytes = serde_json::to_vec_pretty(persisted).map_err(std::io::Error::other)?;
+        let tmp = path.with_extension("json.tmp");
+        use std::io::Write;
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, path)?;
+        std::fs::File::open(parent)?.sync_all()?;
+        Ok(())
+    }
+
     fn register_watcher(&self, thread_id: ThreadId, handle: AbortHandle) {
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(prev) = guard.watchers.insert(thread_id, handle) {
@@ -1026,6 +1136,8 @@ struct PeerRpcClient {
     peer_device_id: String,
     peer_name: String,
     supports_lineage: bool,
+    supports_ui_start: bool,
+    supports_ui_thread_control: bool,
     deadline: tokio::time::Instant,
 }
 
@@ -1130,6 +1242,16 @@ async fn open_and_handshake_peer_rpc(
         .capabilities
         .iter()
         .any(|c| c == MESH_CAP_REMOTE_DISPATCH_LINEAGE);
+    let supports_ui_start = hello
+        .hello
+        .capabilities
+        .iter()
+        .any(|c| c == MESH_CAP_UI_START_THREAD);
+    let supports_ui_thread_control = hello
+        .hello
+        .capabilities
+        .iter()
+        .any(|c| c == MESH_CAP_UI_THREAD_CONTROL);
 
     Ok(PeerRpcClient {
         socket,
@@ -1137,6 +1259,8 @@ async fn open_and_handshake_peer_rpc(
         peer_device_id: hello.machine.node_id,
         peer_name,
         supports_lineage,
+        supports_ui_start,
+        supports_ui_thread_control,
         deadline,
     })
 }
@@ -1305,6 +1429,127 @@ pub fn resolve_target_machine(host: &Host, machine: &MachineRef) -> Option<Strin
         return None;
     }
     Some(machine.node_id.clone())
+}
+
+pub(crate) async fn local_device_id(host: &Host) -> Option<String> {
+    WsHost::this_machine(host)
+        .map(|m| m.node_id)
+        .or_else(|| {
+            std::fs::read_to_string(
+                host.inner
+                    .opts
+                    .data_dir
+                    .join(goat2_fleet::identity::DEVICE_ID_FILE),
+            )
+            .ok()
+            .and_then(|s| {
+                let id = s.trim_matches(goat2_contracts::is_ecmascript_whitespace);
+                (!id.is_empty()).then(|| id.to_owned())
+            })
+        })
+        .or(host.control_plane().health_snapshot().await.machine_id)
+}
+
+/// UI peer launch: everything through the handshake is known to be pre-send.
+pub(crate) async fn ui_start_remote(
+    host: &Host,
+    machine: &MachineRef,
+    request: UiStartRequest,
+) -> Result<crate::api::CommandValue, crate::core::commands::Refused> {
+    use crate::api::{Reason, command_error};
+    use crate::core::commands::Refused;
+    let svc = &host.inner.remote_dispatch;
+    let name = if machine.name.trim().is_empty() {
+        machine.node_id.as_str()
+    } else {
+        machine.name.as_str()
+    };
+    let dialer = svc.current_dialer().ok_or_else(|| {
+        Refused::passing(
+            Reason::NotAvailable,
+            format!("Cannot reach {name}: this machine is not connected to a Pen mesh"),
+        )
+    })?;
+    let node = dialer.resolve_ui_device(&machine.node_id).ok_or_else(|| {
+        Refused::passing(
+            Reason::NotAvailable,
+            format!("{name} is not connected right now: it is offline, not running GOAT 2, or no longer in this Pen mesh"),
+        )
+    })?;
+    check_target_placement_admission(host, &machine.node_id, "ui", &request.client_request_id)
+        .map_err(|_| {
+            Refused::passing(
+                Reason::NotAvailable,
+                format!("{name} is cordoned or draining: new threads are paused there"),
+            )
+        })?;
+    let client = open_and_handshake_peer_rpc(svc, &node).await.map_err(|e| {
+        let detail = match e {
+            SurfaceResult::Error { error } => error.message,
+            _ => "no answer".to_owned(),
+        };
+        Refused::passing(
+            Reason::NotAvailable,
+            format!("{name} is unreachable: {detail}"),
+        )
+    })?;
+    if client.peer_node_id != node || client.peer_device_id != machine.node_id {
+        return Err(Refused::passing(
+            Reason::NotAvailable,
+            format!(
+                "{name} answered with a different machine identity; check Fleet for an identity alert"
+            ),
+        ));
+    }
+    if !client.supports_ui_start {
+        return Err(Refused::passing(
+            Reason::NotAvailable,
+            format!(
+                "{name} runs an older GOAT 2 that cannot start threads for other machines; update it from Fleet"
+            ),
+        ));
+    }
+    let (response, _, _) = send_peer_rpc(client, PeerRpcBody::UiStartThread { request })
+        .await
+        .map_err(|_| {
+            Refused::passing(
+                Reason::UnknownOutcome,
+                "remote launch outcome is unknown; retry with the same key",
+            )
+        })?;
+    if response.ok {
+        return serde_json::from_value(response.value.unwrap_or_default()).map_err(|_| {
+            Refused::passing(
+                Reason::UnknownOutcome,
+                "invalid remote receipt; retry with the same key",
+            )
+        });
+    }
+    let Some(error) = response.error else {
+        return Err(Refused::passing(
+            Reason::UnknownOutcome,
+            "missing remote receipt",
+        ));
+    };
+    match error.reason.as_str() {
+        "idempotency_conflict" | "idempotency_mismatch" => {
+            Err(command_error(Reason::IdempotencyConflict, error.message).into())
+        }
+        "unknown_outcome" | "outcome_unknown" => {
+            Err(Refused::passing(Reason::UnknownOutcome, error.message))
+        }
+        "not_available" | "placement_cordoned" | "too_many_requests" => {
+            Err(Refused::passing(Reason::NotAvailable, error.message))
+        }
+        _ => Err(crate::api::CommandError {
+            code: error.code,
+            reason: error.reason,
+            message: error.message,
+            retryable: error.retryable,
+            details: None,
+        }
+        .into()),
+    }
 }
 
 fn normalized_launcher_title(raw: &str) -> Option<String> {
@@ -2543,6 +2788,20 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
 pub async fn handle_peer_rpc(host: &Host, peer: &Peer, req: PeerRpcRequest) -> PeerRpcResponse {
     let req_id = req.req_id;
     let result = match req.body {
+        PeerRpcBody::UiStartThread { request } => handle_ui_start(host, peer, request).await,
+        PeerRpcBody::UiThreadControl { frame } => {
+            let reply = WsHost::command(host, frame).await;
+            return match serde_json::to_value(reply) {
+                Ok(value) => PeerRpcResponse::ok(req_id, value),
+                Err(_) => PeerRpcResponse::err(
+                    req_id,
+                    ErrorCode::UnknownOutcome,
+                    "unknown_outcome",
+                    "The result could not be encoded; retry with the same request key",
+                    true,
+                ),
+            };
+        }
         PeerRpcBody::LaunchThread {
             caller_thread_id,
             caller_runtime_mode,
@@ -2641,6 +2900,282 @@ pub async fn handle_peer_rpc(host: &Host, peer: &Peer, req: PeerRpcRequest) -> P
         }
     };
     PeerRpcResponse::from_surface(req_id, result)
+}
+
+async fn handle_ui_start(host: &Host, peer: &Peer, request: UiStartRequest) -> SurfaceResult {
+    if host.inner.remote_dispatch.ui_receipt_store_unreadable {
+        return SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_available",
+            "UI receipt store is unreadable",
+            true,
+        );
+    }
+    if !valid_id_token(&request.client_request_id)
+        || request
+            .runtime_mode
+            .as_ref()
+            .is_some_and(|m| crate::bot::routing::exceeds(&RuntimeMode::FullAccess, m))
+    {
+        return SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_request",
+            "invalid UI launch request",
+            false,
+        );
+    }
+    let key = format!("{}:ui:{}", peer.node_id, request.client_request_id);
+    let fingerprint = match serde_json::to_vec(&request) {
+        Ok(value) => {
+            use sha2::Digest;
+            format!("{:x}", sha2::Sha256::digest(value))
+        }
+        Err(_) => {
+            return SurfaceResult::err(
+                ErrorCode::InvalidRequest,
+                "invalid_request",
+                "invalid UI launch request",
+                false,
+            );
+        }
+    };
+    let svc = &host.inner.remote_dispatch;
+    let local_id = local_device_id(host).await;
+    let admission = match local_id {
+        Some(id) => {
+            check_target_placement_admission(host, &id, &peer.node_id, &request.client_request_id)
+                .err()
+        }
+        None => {
+            let registry = crate::control::machine::drain_registry_for_host(host);
+            if registry.is_corrupt() || !registry.snapshot().is_empty() {
+                Some(SurfaceResult::err(
+                    ErrorCode::Unavailable,
+                    "not_available",
+                    "local identity unavailable",
+                    true,
+                ))
+            } else {
+                None
+            }
+        }
+    };
+    let (mut rx, owner) = {
+        let mut state = svc.state.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(receipt) = state.persisted.ui_launch_receipts.get(&key) {
+            if receipt.fingerprint != fingerprint {
+                return SurfaceResult::err(
+                    ErrorCode::Conflict,
+                    "idempotency_conflict",
+                    "key already used with different arguments",
+                    false,
+                );
+            }
+            if let Some(reply) = &receipt.reply {
+                let reply = reply.clone();
+                if svc.persist_ui_locked(&state.persisted).is_err() {
+                    return SurfaceResult::err(
+                        ErrorCode::UnknownOutcome,
+                        "unknown_outcome",
+                        "launch receipt could not be persisted",
+                        true,
+                    );
+                }
+                return ui_reply_surface(reply);
+            }
+            if let Some((_, rx)) = state.in_flight_launches.get(&key) {
+                (rx.clone(), None)
+            } else {
+                return SurfaceResult::err(
+                    ErrorCode::UnknownOutcome,
+                    "unknown_outcome",
+                    "launch receipt is incomplete; manual reconciliation required",
+                    true,
+                );
+            }
+        } else {
+            if admission.is_some() {
+                return SurfaceResult::err(
+                    ErrorCode::Unavailable,
+                    "not_available",
+                    "local placement unavailable",
+                    true,
+                );
+            }
+            state.persisted.ui_launch_receipts.insert(
+                key.clone(),
+                UiLaunchReceipt {
+                    fingerprint: fingerprint.clone(),
+                    reply: None,
+                },
+            );
+            if svc.persist_ui_locked(&state.persisted).is_err() {
+                state.persisted.ui_launch_receipts.remove(&key);
+                return SurfaceResult::err(
+                    ErrorCode::Unavailable,
+                    "not_available",
+                    "could not persist launch reservation",
+                    true,
+                );
+            }
+            let (tx, rx) = watch::channel(None);
+            state
+                .in_flight_launches
+                .insert(key.clone(), (fingerprint, rx.clone()));
+            (rx, Some(tx))
+        }
+    };
+    if let Some(tx) = owner {
+        let host = host.clone();
+        let key = key.clone();
+        tokio::spawn(async move {
+            let command = goat2_contracts::ClientFrame::StartThread {
+                req_id: key.clone(),
+                client_request_id: key.clone(),
+                kind: ThreadKind::User,
+                title: request.title,
+                bot_id: None,
+                parent: None,
+                side_chat_of: None,
+                machine: None,
+                model_selection: Some(request.model_selection),
+                runtime_mode: request.runtime_mode,
+                cwd: request.cwd,
+                text: request.text,
+                attachments: None,
+                mode: None,
+                workspace_strategy: request.workspace_strategy,
+                project_id: request.project_id,
+            };
+            let reply = host.command(command).await;
+            let svc = &host.inner.remote_dispatch;
+            let mut state = svc.state.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(receipt) = state.persisted.ui_launch_receipts.get_mut(&key) {
+                receipt.reply = Some(reply.clone());
+            }
+            let result = if svc.persist_ui_locked(&state.persisted).is_ok() {
+                ui_reply_surface(reply)
+            } else {
+                SurfaceResult::err(
+                    ErrorCode::UnknownOutcome,
+                    "unknown_outcome",
+                    "launch completed but receipt could not be persisted",
+                    true,
+                )
+            };
+            state.in_flight_launches.remove(&key);
+            drop(state);
+            tx.send_replace(Some(result));
+        });
+    }
+    loop {
+        if let Some(result) = rx.borrow().clone() {
+            return result;
+        }
+        if rx.changed().await.is_err() {
+            return SurfaceResult::err(
+                ErrorCode::UnknownOutcome,
+                "unknown_outcome",
+                "launch interrupted",
+                true,
+            );
+        }
+    }
+}
+
+fn ui_reply_surface(reply: crate::api::CommandReply) -> SurfaceResult {
+    match reply {
+        Ok(value) => SurfaceResult::ok(serde_json::to_value(value).unwrap_or_default()),
+        Err(error) => SurfaceResult::err(error.code, error.reason, error.message, error.retryable),
+    }
+}
+
+/// Route a person's command to the device bound to its machine id. The peer's reply is the
+/// original local command reply, including its idempotency and refusal details.
+pub(crate) async fn ui_thread_control(
+    host: &Host,
+    machine: &MachineRef,
+    mut frame: goat2_contracts::ClientFrame,
+) -> crate::api::CommandReply {
+    let surface_error = |result: SurfaceResult| match result {
+        SurfaceResult::Error { error } => goat2_contracts::CommandError {
+            code: error.code,
+            reason: error.reason,
+            message: error.message,
+            retryable: error.retryable,
+            details: error.details,
+        },
+        _ => crate::api::command_error(crate::api::Reason::Internal, "Invalid peer error"),
+    };
+    let client = open_and_handshake_peer_rpc(&host.inner.remote_dispatch, &machine.node_id)
+        .await
+        .map_err(|result| {
+            let mut error = surface_error(result);
+            if error.reason == "remote_outdated" {
+                error.message = "Update the remote machine to control its threads".into();
+            }
+            error
+        })?;
+    if client.peer_device_id != machine.node_id {
+        return Err(crate::api::command_error(
+            crate::api::Reason::IdentityChanged,
+            "The remote machine identity changed",
+        ));
+    }
+    if !client.supports_ui_thread_control {
+        return Err(goat2_contracts::CommandError {
+            code: ErrorCode::FailedPrecondition,
+            reason: "remote_outdated".into(),
+            message: "Update the remote machine to control its threads".into(),
+            retryable: false,
+            details: None,
+        });
+    }
+    match &mut frame {
+        goat2_contracts::ClientFrame::SendInput { machine, .. }
+        | goat2_contracts::ClientFrame::StopThread { machine, .. }
+        | goat2_contracts::ClientFrame::ResolveRequest { machine, .. } => *machine = None,
+        _ => {
+            return Err(crate::api::command_error(
+                crate::api::Reason::InvalidRequest,
+                "Unsupported remote command",
+            ));
+        }
+    }
+    let (response, _, _) = send_peer_rpc(client, PeerRpcBody::UiThreadControl { frame })
+        .await
+        .map_err(|result| {
+            if matches!(&result, SurfaceResult::Error { error } if error.reason == "payload_too_large" || (error.code == ErrorCode::Internal && error.reason == "internal")) {
+                return surface_error(result);
+            }
+            let mut error = crate::api::command_error(
+                crate::api::Reason::UnknownOutcome,
+                "The remote machine may have applied this command; retry with the same request key",
+            );
+            error.retryable = true;
+            error
+        })?;
+    if !response.ok {
+        let error = response.error.ok_or_else(|| {
+            crate::api::command_error(
+                crate::api::Reason::UnknownOutcome,
+                "The remote machine returned no result; retry with the same request key",
+            )
+        })?;
+        return Err(goat2_contracts::CommandError {
+            code: error.code,
+            reason: error.reason,
+            message: error.message,
+            retryable: error.retryable,
+            details: None,
+        });
+    }
+    serde_json::from_value(response.value.unwrap_or(Value::Null)).map_err(|_| {
+        crate::api::command_error(
+            crate::api::Reason::UnknownOutcome,
+            "The remote machine returned an invalid result; retry with the same request key",
+        )
+    })?
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3958,6 +4493,20 @@ fn status_json(host: &Host, card: ThreadCard) -> Value {
 #[cfg(test)]
 mod unit_tests {
     use super::*;
+
+    #[test]
+    fn ui_control_wire_rejects_other_commands_extra_fields_and_forwarding() {
+        let valid = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame":{"type":"stop_thread", "reqId":"r", "clientRequestId":"c", "threadId":"t"}}});
+        assert!(serde_json::from_value::<PeerRpcRequest>(valid.clone()).is_ok());
+        for field in ["machine", "unexpected"] {
+            let mut invalid = valid.clone();
+            invalid["body"]["frame"][field] = json!({"nodeId":"x", "name":"x"});
+            assert!(serde_json::from_value::<PeerRpcRequest>(invalid).is_err());
+        }
+        let mut invalid = valid;
+        invalid["body"]["frame"]["type"] = json!("archive_thread");
+        assert!(serde_json::from_value::<PeerRpcRequest>(invalid).is_err());
+    }
 
     #[test]
     fn remote_report_framing_quotes_injected_closing_tags_and_unicode_separators() {

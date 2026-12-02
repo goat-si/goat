@@ -18,6 +18,9 @@ const PREFIX: &str = "goat.";
 const SUFFIX: &str = ".jsonl.zst";
 const PARTIAL: &str = ".partial";
 const LEVEL: i32 = 3;
+/// Cap zstd decoder window allocation at 2^23 (8 MiB) instead of zstd's 128 MiB default.
+/// Segments written at `LEVEL = 3` use at most windowLog 20..22 (<= 4 MiB).
+const MAX_DECODER_WINDOW_LOG: u32 = 23;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Segment {
@@ -149,21 +152,13 @@ pub fn write(
     Ok(Segment { first, last, path })
 }
 
-/// Call `f` for every line of a segment, oldest first, until it returns false. Data that does not
-/// decompress (a broken frame, a checksum mismatch, a frame cut short or an empty file) goes to
-/// `corrupt`; other I/O errors (the file cannot be opened or read) stay I/O errors. zstd reports
-/// its own errors as `Other` and an early end of frame as `UnexpectedEof`; no OS errno maps to
-/// either, and `read_until` on a file returns `Ok(0)` at a real end of file.
-pub fn for_each_line<E: From<io::Error>>(
-    seg: &Segment,
-    corrupt: impl Fn(String) -> E,
-    f: impl FnMut(&[u8]) -> Result<bool, E>,
-) -> Result<(), E> {
-    for_each_line_bounded(seg, None, None, corrupt, f)
-}
-
-/// Like [for_each_line], with optional per-line and total decompressed byte caps so a malformed
-/// segment without newlines cannot allocate unbounded memory.
+/// Call `f` for every line of a segment, oldest first, until it returns false, enforcing optional
+/// per-line and total decompressed byte caps so a malformed segment cannot allocate or decompress
+/// unbounded memory. Data that does not decompress (a broken frame, a checksum mismatch, a frame
+/// cut short or an empty file) goes to `corrupt`; other I/O errors (the file cannot be opened or
+/// read) stay I/O errors. zstd reports its own errors as `Other` and an early end of frame as
+/// `UnexpectedEof`; no OS errno maps to either, and `read_until` on a file returns `Ok(0)` at a
+/// real end of file.
 pub fn for_each_line_bounded<E: From<io::Error>>(
     seg: &Segment,
     max_line_bytes: Option<usize>,
@@ -182,16 +177,27 @@ pub fn for_each_line_bounded<E: From<io::Error>>(
         }
     };
     let file = File::open(&seg.path)?;
-    let decoder = zstd::stream::read::Decoder::new(file).map_err(classify)?;
+    let mut decoder = zstd::stream::read::Decoder::new(file).map_err(classify)?;
+    decoder
+        .window_log_max(MAX_DECODER_WINDOW_LOG)
+        .map_err(classify)?;
     let mut reader = BufReader::new(decoder);
     let mut buf = Vec::new();
     let mut total_read: usize = 0;
     loop {
         buf.clear();
-        let n = match max_line_bytes {
-            Some(limit) => {
-                let cap = limit.saturating_add(1) as u64;
-                let mut limited = (&mut reader).take(cap);
+        let line_cap = max_line_bytes.map(|limit| limit.saturating_add(1));
+        let total_cap =
+            max_total_bytes.map(|max_total| max_total.saturating_sub(total_read).saturating_add(1));
+        let iter_cap = match (line_cap, total_cap) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+        let n = match iter_cap {
+            Some(cap) => {
+                let mut limited = (&mut reader).take(cap as u64);
                 limited.read_until(b'\n', &mut buf).map_err(classify)?
             }
             None => reader.read_until(b'\n', &mut buf).map_err(classify)?,
@@ -199,17 +205,17 @@ pub fn for_each_line_bounded<E: From<io::Error>>(
         if n == 0 {
             return Ok(());
         }
-        if let Some(limit) = max_line_bytes {
-            let line_len = buf.strip_suffix(b"\n").map_or(buf.len(), |s| s.len());
-            if line_len > limit || (buf.len() > limit && !buf.ends_with(b"\n")) {
-                return Err(corrupt(format!("line exceeds {limit} byte limit")));
-            }
-        }
         if let Some(max_total) = max_total_bytes {
             total_read = total_read
                 .checked_add(n)
                 .filter(|&b| b <= max_total)
                 .ok_or_else(|| corrupt(format!("segment exceeds {max_total} byte limit")))?;
+        }
+        if let Some(limit) = max_line_bytes {
+            let line_len = buf.strip_suffix(b"\n").map_or(buf.len(), |s| s.len());
+            if line_len > limit || (buf.len() > limit && !buf.ends_with(b"\n")) {
+                return Err(corrupt(format!("line exceeds {limit} byte limit")));
+            }
         }
         let line = buf.strip_suffix(b"\n").unwrap_or(&buf);
         if !f(line)? {
@@ -322,6 +328,116 @@ mod tests {
         assert!(
             err.to_string().contains("exceeds 64 byte limit"),
             "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn bounded_line_reader_enforces_total_byte_cap_before_reading_full_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(file_name(1, 1));
+        {
+            let file = File::create(&path).unwrap();
+            let mut enc = zstd::stream::write::Encoder::new(file, LEVEL).unwrap();
+            enc.include_checksum(true).unwrap();
+            enc.write_all(&vec![b'x'; 4096]).unwrap();
+            enc.finish().unwrap();
+        }
+        let seg = Segment {
+            first: 1,
+            last: 1,
+            path,
+        };
+        for max_line in [None, Some(1024)] {
+            let err =
+                for_each_line_bounded(&seg, max_line, Some(64), io::Error::other, |_| Ok(true))
+                    .unwrap_err();
+            assert!(
+                err.to_string().contains("segment exceeds 64 byte limit"),
+                "unexpected error for max_line={max_line:?}: {err}"
+            );
+        }
+
+        // Exact boundary passes cleanly.
+        let exact_path = dir.path().join(file_name(1, 2));
+        {
+            let file = File::create(&exact_path).unwrap();
+            let mut enc = zstd::stream::write::Encoder::new(file, LEVEL).unwrap();
+            enc.include_checksum(true).unwrap();
+            enc.write_all(b"line1\nline2\n").unwrap();
+            enc.finish().unwrap();
+        }
+        let exact_seg = Segment {
+            first: 1,
+            last: 2,
+            path: exact_path,
+        };
+        let mut seen = Vec::new();
+        for_each_line_bounded(&exact_seg, Some(5), Some(12), io::Error::other, |raw| {
+            seen.push(raw.to_vec());
+            Ok(true)
+        })
+        .unwrap();
+        assert_eq!(seen, vec![b"line1".to_vec(), b"line2".to_vec()]);
+    }
+
+    #[test]
+    fn bounded_line_reader_enforces_decoder_window_log_limit() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // Legitimate segments compressed by `segment::write` decode cleanly under MAX_DECODER_WINDOW_LOG.
+        let src_path = dir.path().join("src.jsonl");
+        let payload = b"first-line\nsecond-line\nthird-line\n";
+        fs::write(&src_path, payload).unwrap();
+        let src_file = File::open(&src_path).unwrap();
+        let normal_seg =
+            write(dir.path(), 1, 3, &src_file, 0, payload.len() as u64, false).unwrap();
+        let mut lines = Vec::new();
+        for_each_line_bounded(
+            &normal_seg,
+            Some(1024),
+            Some(4096),
+            io::Error::other,
+            |raw| {
+                lines.push(raw.to_vec());
+                Ok(true)
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            lines,
+            vec![
+                b"first-line".to_vec(),
+                b"second-line".to_vec(),
+                b"third-line".to_vec(),
+            ]
+        );
+
+        // Crafted zstd frame advertising a window larger than MAX_DECODER_WINDOW_LOG is rejected.
+        let crafted_path = dir.path().join(file_name(4, 4));
+        {
+            let file = File::create(&crafted_path).unwrap();
+            let mut enc = zstd::stream::write::Encoder::new(file, LEVEL).unwrap();
+            enc.window_log(MAX_DECODER_WINDOW_LOG + 2).unwrap();
+            enc.include_checksum(true).unwrap();
+            enc.write_all(b"crafted-large-window-line\n").unwrap();
+            enc.finish().unwrap();
+        }
+        let crafted_seg = Segment {
+            first: 4,
+            last: 4,
+            path: crafted_path,
+        };
+        let err = for_each_line_bounded(
+            &crafted_seg,
+            Some(1024),
+            Some(4096),
+            io::Error::other,
+            |_| Ok(true),
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("does not decompress"),
+            "expected corrupt decompression error for oversized windowLog, got: {err}"
         );
     }
 }

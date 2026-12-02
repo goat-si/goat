@@ -4,8 +4,11 @@ import {
   type ComputerUseRun,
 } from "@goat/client-runtime/work-log/computer-use";
 import type { WorkLogToolLifecycleStatus } from "@goat/client-runtime/work-log/presentation";
-import { ThreadComputerUseHistoryForItem } from "./ThreadComputerUseHistory";
+import type { FilePreviewSource } from "../../components/FilePreviewModal";
+import { parseScreenCellEntry } from "./screenCellPresentation";
 import { ThreadComputerUseCard } from "./ThreadComputerUseCard";
+import { ThreadComputerUseHistoryForItem } from "./ThreadComputerUseHistory";
+import { ThreadScreenCellCard } from "./ThreadScreenCellCard";
 
 export function threadHistoryForItem(
   environmentId: EnvironmentId,
@@ -27,8 +30,19 @@ export function threadComputerUseEntry(
   run: ComputerUseRun | undefined,
   status: WorkLogToolLifecycleStatus | undefined,
   expanded: boolean,
+  onPressPreview?: (source: FilePreviewSource) => void,
 ) {
   if (!expanded) return null;
+  const screenCell = parseScreenCellEntry(row.item, status);
+  if (screenCell !== null) {
+    return (
+      <ThreadScreenCellCard
+        environmentId={environmentId}
+        model={screenCell}
+        {...(onPressPreview === undefined ? {} : { onPressPreview })}
+      />
+    );
+  }
   return run ? (
     <ThreadComputerUseCard
       run={run}

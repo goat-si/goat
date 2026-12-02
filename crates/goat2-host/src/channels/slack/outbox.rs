@@ -9,6 +9,7 @@
 
 use std::path::Path;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use goat2_contracts::{ReplyAddress, SlackOutboxEntry, SlackOutboxStatus};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
@@ -79,6 +80,7 @@ pub enum OutboxError {
 pub struct SlackOutboxLedger {
     conn: Mutex<Connection>,
     config: SlackOutboxConfig,
+    writes_since_maintenance: AtomicU64,
 }
 
 impl SlackOutboxLedger {
@@ -97,11 +99,12 @@ impl SlackOutboxLedger {
             std::fs::create_dir_all(parent)?;
         }
         let conn = Connection::open(path)?;
-        configure_connection(&conn, true)?;
+        super::configure_sqlite_connection(&conn, true)?;
         init_schema(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
             config: sanitize_config(config),
+            writes_since_maintenance: AtomicU64::new(0),
         })
     }
 
@@ -111,16 +114,38 @@ impl SlackOutboxLedger {
 
     pub fn open_in_memory_with_config(config: SlackOutboxConfig) -> Result<Self, OutboxError> {
         let conn = Connection::open_in_memory()?;
-        configure_connection(&conn, false)?;
+        super::configure_sqlite_connection(&conn, false)?;
         init_schema(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
             config: sanitize_config(config),
+            writes_since_maintenance: AtomicU64::new(0),
         })
     }
 
     pub fn config(&self) -> SlackOutboxConfig {
         self.config
+    }
+
+    /// Best-effort SQLite hygiene: bounded incremental vacuum + non-blocking WAL checkpoint.
+    /// Never fails callers or stalls concurrent outbox writers on `SQLITE_BUSY`.
+    pub fn maintain(&self, truncate: bool) {
+        let conn = self
+            .conn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        super::maintain_sqlite(&conn, super::SQLITE_INCREMENTAL_VACUUM_PAGES, truncate);
+        self.writes_since_maintenance.store(0, Ordering::Relaxed);
+    }
+
+    fn maybe_maintain_locked(&self, conn: &Connection) {
+        let prev = self
+            .writes_since_maintenance
+            .fetch_add(1, Ordering::Relaxed);
+        if prev + 1 >= super::SLACK_MAINTENANCE_WRITE_INTERVAL {
+            super::maintain_sqlite(conn, super::SQLITE_INCREMENTAL_VACUUM_PAGES, false);
+            self.writes_since_maintenance.store(0, Ordering::Relaxed);
+        }
     }
 
     /// Returns the highest persisted lease fence across all Slack connections (`0` when empty).
@@ -156,6 +181,7 @@ impl SlackOutboxLedger {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         check_and_advance_fence(&tx, connection_id, lease_seq)?;
         tx.commit()?;
+        self.maybe_maintain_locked(&conn);
         Ok(())
     }
 
@@ -233,6 +259,7 @@ impl SlackOutboxLedger {
             slack_message_ts: None,
         };
         tx.commit()?;
+        self.maybe_maintain_locked(&conn);
         Ok(OutboxEnqueueOutcome {
             entry,
             created: true,
@@ -291,6 +318,9 @@ impl SlackOutboxLedger {
             }
         }
         tx.commit()?;
+        if !claimed.is_empty() {
+            self.maybe_maintain_locked(&conn);
+        }
         Ok(claimed)
     }
 
@@ -329,6 +359,7 @@ impl SlackOutboxLedger {
         let updated =
             fetch_by_id(&tx, outbox_id)?.ok_or_else(|| OutboxError::NotFound(outbox_id.into()))?;
         tx.commit()?;
+        self.maybe_maintain_locked(&conn);
         Ok(updated)
     }
 
@@ -389,6 +420,7 @@ impl SlackOutboxLedger {
         let updated =
             fetch_by_id(&tx, outbox_id)?.ok_or_else(|| OutboxError::NotFound(outbox_id.into()))?;
         tx.commit()?;
+        self.maybe_maintain_locked(&conn);
         Ok(updated)
     }
 
@@ -428,6 +460,7 @@ impl SlackOutboxLedger {
         let updated =
             fetch_by_id(&tx, outbox_id)?.ok_or_else(|| OutboxError::NotFound(outbox_id.into()))?;
         tx.commit()?;
+        self.maybe_maintain_locked(&conn);
         Ok(updated)
     }
 
@@ -472,6 +505,9 @@ impl SlackOutboxLedger {
             params![connection_id, fence_i64, now_i64],
         )?;
         tx.commit()?;
+        if dead + requeued > 0 {
+            self.maybe_maintain_locked(&conn);
+        }
         Ok(dead + requeued)
     }
 
@@ -516,15 +552,6 @@ fn sanitize_config(cfg: SlackOutboxConfig) -> SlackOutboxConfig {
         base_backoff_ms: base,
         max_backoff_ms: cfg.max_backoff_ms.max(base),
     }
-}
-
-fn configure_connection(conn: &Connection, wal: bool) -> Result<(), rusqlite::Error> {
-    if wal {
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.pragma_update(None, "synchronous", "NORMAL")?;
-    }
-    conn.pragma_update(None, "busy_timeout", 5000)?;
-    Ok(())
 }
 
 fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
