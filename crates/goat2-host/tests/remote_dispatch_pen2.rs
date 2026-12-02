@@ -1349,7 +1349,8 @@ async fn launched_by_distinguishes_local_launch_local_subagent_and_remote_dispat
         thread_title: Some("Origin Coordinator".into()),
         via: Some(LaunchLineageVia::ThreadLaunch),
         work_kind: None,
-        run_id: None,
+        // A local launch records the launching run (scheduled-task recursion guards walk it).
+        run_id: ProjectText::parse(coord_caller.run_id.as_str()).ok(),
     };
     assert_eq!(local_launch_card.kind, ThreadKind::User);
     assert_eq!(local_launch_card.parent, None);
