@@ -940,6 +940,44 @@ impl SecretRequests {
         self.consume_ref(secret_ref, &scope, Some(origin))
     }
 
+    /// Like [Self::consume_for_origin], but validates the stored secret under the lock before
+    /// deleting the one-use ref. If `validate` returns `Err`, the ref remains intact.
+    pub async fn consume_for_origin_if<T, E>(
+        &self,
+        secret_ref: &SecretRef,
+        thread_id: &ThreadId,
+        origin: &str,
+        validate: impl FnOnce(&str) -> Result<T, E>,
+    ) -> Result<T, UseError<E>> {
+        let scope = self
+            .ledger
+            .scope(thread_id)
+            .await
+            .map_err(|_| SecretRequestError::new(Reason::LoadFailed))?;
+        let _span = tracing::info_span!("SecretRequests.consumeForOriginIf").entered();
+        let _guard = self.lock();
+        let stored = self.read_ref(secret_ref, &scope, false)?;
+        if stored.card_thread_id.is_some() {
+            return Err(SecretRequestError::new(Reason::CardRef).into());
+        }
+        if stored.login_thread_id.is_some() {
+            return Err(SecretRequestError::new(Reason::LoginRef).into());
+        }
+        match stored.origin.as_deref() {
+            None => return Err(SecretRequestError::new(Reason::OriginRequired).into()),
+            Some(saved) if saved != origin => {
+                return Err(SecretRequestError::new(Reason::OriginMismatch).into());
+            }
+            Some(_) => {}
+        }
+        let validated = validate(&stored.value).map_err(UseError::Fill)?;
+        let name = secret_ref
+            .store_name()
+            .ok_or_else(|| SecretRequestError::new(Reason::InvalidRef))?;
+        self.remove_used(&name)?;
+        Ok(validated)
+    }
+
     /// v1 `readRef` (:357-385): a live ref's envelope, left in the store. Call under the lock.
     fn read_ref(
         &self,

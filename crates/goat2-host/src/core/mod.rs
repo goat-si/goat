@@ -1707,7 +1707,9 @@ impl Host {
         self.spawn_pressure_monitor();
         self.spawn_fleet_work();
         self.spawn_upload_sweep();
-        let _ = self.secret_requests();
+        if let Some(secrets) = self.secret_requests() {
+            self.inner.screen.set_secret_requests(secrets.clone());
+        }
         self.spawn_secret_sweep();
         if let Ok(projects) = &self.inner.projects {
             let live = projects.list(false);

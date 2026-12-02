@@ -65,6 +65,27 @@ describe("decideFrame", () => {
   it("masks every text-bearing element once the text budget ran out", () => {
     assert.equal(decideFrame({ fields: [], texts: [], used: CAPTURE_TEXT_BUDGET_BYTES, overflow: true }).maskAllText, true);
   });
+
+  it("masks non-sensitive fields and text nodes echoing thread-filled secrets (R1-P1-1)", () => {
+    const decision = decideFrame(
+      {
+        fields: [
+          field(0, { type: "text", name: "notes" }, "my-thread-secret-9988"),
+          field(1, { type: "text", name: "memo" }, "prefix my-thread-secret-9988 suffix"),
+          field(2, { type: "text", name: "safe" }, "ordinary value"),
+        ],
+        texts: [
+          { index: 0, text: "Safe paragraph" },
+          { index: 1, text: "Echoed: my-thread-secret-9988" },
+        ],
+        used: 0,
+        overflow: false,
+      },
+      { filledSecrets: ["my-thread-secret-9988"] },
+    );
+    assert.deepEqual(decision.show, [2]);
+    assert.deepEqual(decision.mask, [1]);
+  });
 });
 
 describe("prepareCaptureRedaction", () => {

@@ -66,8 +66,17 @@ interface FrameCaptureSession {
 interface CapturedImage {
   toPNG(): Uint8Array;
   isEmpty?(): boolean;
+  toJPEG?(quality: number): Uint8Array;
+  crop?(rect: { x: number; y: number; width: number; height: number }): CapturedImage;
   getSize?(): { width: number; height: number };
   resize?(options: { width?: number; height?: number; quality?: "good" | "better" | "best" }): CapturedImage;
+}
+
+export interface RedactedCaptureOptions {
+  readonly region?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
+  readonly format?: "png" | "jpeg";
+  readonly quality?: number;
+  readonly filledSecrets?: ReadonlyArray<string>;
 }
 
 /** Reads width/height from a valid PNG's IHDR chunk (bytes 16..24, big-endian uint32), or null. */
@@ -87,6 +96,36 @@ function readPngDimensions(png: Uint8Array): { readonly width: number; readonly 
   }
   const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
   return { width: view.getUint32(16, false), height: view.getUint32(20, false) };
+}
+
+/** Reads width/height from a JPEG SOF marker, or null. */
+function readJpegDimensions(jpeg: Uint8Array): { readonly width: number; readonly height: number } | null {
+  if (jpeg.byteLength < 4 || jpeg[0] !== 0xff || jpeg[1] !== 0xd8) return null;
+  const view = new DataView(jpeg.buffer, jpeg.byteOffset, jpeg.byteLength);
+  let offset = 2;
+  while (offset + 4 <= jpeg.byteLength) {
+    if (jpeg[offset] !== 0xff) return null;
+    while (offset < jpeg.byteLength && jpeg[offset] === 0xff) offset += 1;
+    if (offset >= jpeg.byteLength) return null;
+    const marker = jpeg[offset] ?? 0;
+    offset += 1;
+    if (marker === 0xd9 || marker === 0xda) return null;
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) continue;
+    if (offset + 2 > jpeg.byteLength) return null;
+    const segmentLen = view.getUint16(offset, false);
+    if (segmentLen < 2 || offset + segmentLen > jpeg.byteLength) return null;
+    const isSof =
+      marker >= 0xc0 &&
+      marker <= 0xcf &&
+      marker !== 0xc4 &&
+      marker !== 0xc8 &&
+      marker !== 0xcc;
+    if (isSof && segmentLen >= 7) {
+      return { height: view.getUint16(offset + 3, false), width: view.getUint16(offset + 5, false) };
+    }
+    offset += segmentLen;
+  }
+  return null;
 }
 
 export type Screencast = ReturnType<typeof createScreencast>;
@@ -372,7 +411,7 @@ export const createScreencast = (deps: {
   /** Runs the full redacted capture pipeline (caller holds withCaptureLock(tabId)). */
   const captureRedactedUnlocked = async (
     tabId: string,
-    options?: { readonly readLayoutMetrics?: boolean },
+    options?: { readonly readLayoutMetrics?: boolean; readonly filledSecrets?: ReadonlyArray<string> },
   ): Promise<{
     readonly wc: Electron.WebContents;
     readonly image: CapturedImage;
@@ -396,6 +435,7 @@ export const createScreencast = (deps: {
         tabId,
         webContentsId: wc.id,
         log: port.log,
+        ...(options?.filledSecrets ? { filledSecrets: options.filledSecrets } : {}),
       });
       try {
         const [confirmed] = await Promise.all([
@@ -487,33 +527,53 @@ export const createScreencast = (deps: {
     };
   };
 
-  /** Redacted in-memory PNG capture (automation screenshot path): same CaptureRedaction pipeline, no disk write. */
+  /** Redacted in-memory PNG/JPEG capture (automation screenshot path): same CaptureRedaction pipeline, no disk write. */
   const captureRedactedPng = (
     tabId: string,
+    options?: RedactedCaptureOptions,
   ): Promise<{
     readonly png: Uint8Array;
     readonly width: number;
     readonly height: number;
     readonly cssWidth?: number;
     readonly cssHeight?: number;
+    readonly mimeType: "image/png" | "image/jpeg";
   }> =>
     withCaptureLock(tabId, async () => {
       const { image, cssWidth: metricsCssWidth, cssHeight: metricsCssHeight } = await captureRedactedUnlocked(tabId, {
         readLayoutMetrics: true,
+        ...(options?.filledSecrets ? { filledSecrets: options.filledSecrets } : {}),
       });
-      let png = image.toPNG();
-      const dipSize = image.getSize?.();
+      let workingImage = image;
+      let cssWidth = metricsCssWidth ?? 0;
+      let cssHeight = metricsCssHeight ?? 0;
+      if (options?.region) {
+        const cropRect = {
+          x: Math.max(0, Math.round(options.region.x)),
+          y: Math.max(0, Math.round(options.region.y)),
+          width: Math.max(1, Math.round(options.region.width)),
+          height: Math.max(1, Math.round(options.region.height)),
+        };
+        if (workingImage.crop) {
+          workingImage = workingImage.crop(cropRect);
+        }
+        cssWidth = cropRect.width;
+        cssHeight = cropRect.height;
+      }
+      const dipSize = workingImage.getSize?.();
+      let png = workingImage.toPNG();
       let size = readPngDimensions(png) ?? dipSize ?? { width: 0, height: 0 };
-      const cssWidth = metricsCssWidth ?? (dipSize && dipSize.width > 0 ? dipSize.width : size.width);
-      const cssHeight = metricsCssHeight ?? (dipSize && dipSize.height > 0 ? dipSize.height : size.height);
-      if (image.resize && cssWidth > 0 && cssHeight > 0) {
+      if (cssWidth <= 0) cssWidth = dipSize && dipSize.width > 0 ? dipSize.width : size.width;
+      if (cssHeight <= 0) cssHeight = dipSize && dipSize.height > 0 ? dipSize.height : size.height;
+      if (workingImage.resize && cssWidth > 0 && cssHeight > 0) {
         const targetWidth = Math.max(1, Math.min(Math.round(cssWidth), MAX_AUTOMATION_SCREENSHOT_WIDTH));
         const targetHeight = Math.max(1, Math.round(cssHeight * (targetWidth / cssWidth)));
         if (size.width > targetWidth || size.height > targetHeight) {
-          const resized = image.resize({ width: targetWidth, height: targetHeight });
+          const resized = workingImage.resize({ width: targetWidth, height: targetHeight });
           const resizedPng = resized.toPNG();
           const resizedSize = readPngDimensions(resizedPng) ?? resized.getSize?.();
           if (resizedSize && resizedSize.width > 0 && resizedSize.height > 0) {
+            workingImage = resized;
             png = resizedPng;
             size = resizedSize;
           }
@@ -534,12 +594,26 @@ export const createScreencast = (deps: {
           downscaleWidth = resizedSize.width;
         }
       }
+      if (options?.format === "jpeg" && workingImage.toJPEG) {
+        const quality = Math.min(100, Math.max(1, Math.round(options.quality ?? 80)));
+        const jpeg = workingImage.toJPEG(quality);
+        const jpegSize = readJpegDimensions(jpeg) ?? workingImage.getSize?.() ?? size;
+        return {
+          png: jpeg,
+          width: jpegSize.width,
+          height: jpegSize.height,
+          ...(cssWidth > 0 ? { cssWidth } : {}),
+          ...(cssHeight > 0 ? { cssHeight } : {}),
+          mimeType: "image/jpeg",
+        };
+      }
       return {
         png,
         width: size.width,
         height: size.height,
         ...(cssWidth > 0 ? { cssWidth } : {}),
         ...(cssHeight > 0 ? { cssHeight } : {}),
+        mimeType: "image/png",
       };
     });
 

@@ -2,10 +2,10 @@
 import type { ScreenRelayShortText } from "./ScreenRelayShortText.ts";
 import type { ScreenRelayText } from "./ScreenRelayText.ts";
 import type { ScreenRelayUrl } from "./ScreenRelayUrl.ts";
-import type { ScreenTabNavPhase } from "./ScreenTabNavPhase.ts";
+import type { ScreenTabLoadState } from "./ScreenTabLoadState.ts";
 import type { ScreenTabTarget } from "./ScreenTabTarget.ts";
 
 /**
  * State condition checked by verify_state and wait_for.
  */
-export type ScreenTabCondition = { text?: ScreenRelayText, urlIncludes?: ScreenRelayUrl, urlGlob?: ScreenRelayUrl, loadState?: ScreenTabNavPhase, target?: ScreenTabTarget, enabled?: boolean, checked?: boolean, selected?: boolean, state?: ScreenRelayShortText, };
+export type ScreenTabCondition = { text?: ScreenRelayText, urlIncludes?: ScreenRelayUrl, urlGlob?: ScreenRelayUrl, loadState?: ScreenTabLoadState, value?: ScreenRelayText, target?: ScreenTabTarget, enabled?: boolean, checked?: boolean, selected?: boolean, state?: ScreenRelayShortText, };

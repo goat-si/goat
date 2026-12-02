@@ -23,6 +23,9 @@
 // scrubbed, masked) and admits through the thread's delivery session.
 // Not yet (refused method_not_allowed until their slice): capture / fillSecret / requestHandoff (I4).
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
+import type { RedactedCaptureOptions } from "../Screencast.ts";
+import type { DomElementProbe, DomFetchError, DomFetchOk, DomFillOutcome } from "./AutomationDomHelpers.ts";
+import { createDocIdentityReader, createSecretFence, filterDraftElements } from "./AutomationSecretFence.ts";
 import { normalizePreviewUrl } from "../previewUrl.ts";
 import { isSensitiveField, redactText, REDACTION_REPLACEMENT } from "@goat2/secret-redaction";
 import { createDeliverySessions } from "./DeliverySession.ts";
@@ -105,11 +108,19 @@ export interface AutomationTabSource {
   navigate(runtimeTabId: string, url: string, deadlineAt?: number): Promise<void>;
   goBack(runtimeTabId: string, deadlineAt?: number): Promise<void>;
   goForward(runtimeTabId: string, deadlineAt?: number): Promise<void>;
-  /** Redacted PNG capture through CaptureRedaction (in-memory, no disk write). */
+  /** Redacted PNG/JPEG capture through CaptureRedaction (in-memory, no disk write). */
   captureRedactedPng?(
     runtimeTabId: string,
+    options?: RedactedCaptureOptions,
   ): Promise<
-    | { readonly png: Uint8Array; readonly width: number; readonly height: number; readonly cssWidth?: number; readonly cssHeight?: number }
+    | {
+        readonly png: Uint8Array;
+        readonly width: number;
+        readonly height: number;
+        readonly cssWidth?: number;
+        readonly cssHeight?: number;
+        readonly mimeType?: "image/png" | "image/jpeg";
+      }
     | "devtools_open"
     | "redaction_refused"
     | "capture_timeout"
@@ -130,7 +141,7 @@ export interface AutomationTabSource {
   selectOption?(
     runtimeTabId: string,
     backendNodeId: number,
-    opts: { readonly value?: string; readonly label?: string },
+    opts: { readonly value?: string; readonly label?: string; readonly values?: ReadonlyArray<string> },
   ): Promise<"ok" | "field_mismatch" | "params_not_allowed" | "devtools_open" | "unavailable" | null>;
   selectTextInNode?(
     runtimeTabId: string,
@@ -148,6 +159,41 @@ export interface AutomationTabSource {
     expression: string,
     timeoutMs: number,
   ): Promise<{ readonly value: unknown } | "devtools_open" | "unavailable" | "expired" | null>;
+  fetchInTab?(
+    runtimeTabId: string,
+    url: string,
+    opts: { readonly format?: "markdown" | "text"; readonly timeoutMs: number },
+  ): Promise<DomFetchOk | DomFetchError | "params_not_allowed" | "devtools_open" | "unavailable" | "expired" | null>;
+  mainFrameLoaderId?(runtimeTabId: string): Promise<string | null>;
+  mainFrameHistoryEntryId?(runtimeTabId: string): Promise<number | null>;
+  matchElementValue?(
+    runtimeTabId: string,
+    backendNodeId: number,
+    expectedValue: string,
+  ): Promise<{ readonly matches: boolean } | "redaction_refused" | "devtools_open" | "unavailable" | null>;
+  probeElementState?(
+    runtimeTabId: string,
+    backendNodeId: number,
+  ): Promise<DomElementProbe | "devtools_open" | "unavailable" | null>;
+  fillSecretField?(
+    runtimeTabId: string,
+    backendNodeId: number | undefined,
+    value: string,
+    expectedOrigin: string,
+    kind?: "secret" | "one_time_code",
+  ): Promise<"ok" | "field_mismatch" | "origin_mismatch" | "devtools_open" | "unavailable" | null>;
+  fillLoginFields?(
+    runtimeTabId: string,
+    backendNodeId: number | undefined,
+    credentials: { readonly username?: string; readonly password?: string },
+    expectedOrigin: string,
+  ): Promise<DomFillOutcome | "field_mismatch" | "origin_mismatch" | "devtools_open" | "unavailable" | null>;
+  fillCardFields?(
+    runtimeTabId: string,
+    backendNodeId: number | undefined,
+    card: { readonly number?: string; readonly expMonth?: string; readonly expYear?: string; readonly cvc?: string; readonly name?: string },
+    expectedOrigin: string,
+  ): Promise<DomFillOutcome | "field_mismatch" | "origin_mismatch" | "devtools_open" | "unavailable" | null>;
 }
 
 /** The scoped thread key's parts, or null (the same split as the web's parseScopedThreadKey). */
@@ -209,6 +255,8 @@ function consoleText(params: unknown): string {
   );
 }
 
+const LOG_TIMESTAMP_THRESHOLD_MS = 1_000_000_000_000;
+
 interface AgentTab {
   readonly threadKey: string;
   readonly tabId: string;
@@ -244,6 +292,9 @@ export function createAutomationPorts(deps: {
   const ledger = createReceiptLedger(epoch);
   /** The redaction delivery sessions, one per thread (DeliverySession.ts); memory only (owner decision A). */
   const sessions = createDeliverySessions({ redactText, replacement: REDACTION_REPLACEMENT });
+  /** Post-fill fence (R1-P1-1): blocks evaluate/screenshots after secret fills until navigation. */
+  const fence = createSecretFence();
+  const readDoc = createDocIdentityReader(deps.tabs);
 
   /** Starts (or keeps) an agent tab's log collector on its debugger; otherwise why it could not. */
   const startLogs = async (runtimeTabId: string, tab: AgentTab): Promise<true | "devtools_open" | "unavailable"> => {
@@ -287,6 +338,14 @@ export function createAutomationPorts(deps: {
         requests.delete(String(p["requestId"]));
         if (request && p["canceled"] !== true) add("network_failed", cut(String(p["errorText"] ?? "failed")), now(), { method: request.method, url: request.url });
       } else if (method === "Network.loadingFinished") requests.delete(String(p["requestId"]));
+      else if (method === "Page.navigatedWithinDocument" && fence.hasTabFence(runtimeTabId)) {
+        void fence.learnCurrentDoc(runtimeTabId, readDoc);
+      } else if (method === "Page.frameNavigated" && fence.hasTabFence(runtimeTabId)) {
+        const frame = p["frame"] as { parentId?: unknown } | undefined;
+        if (!frame || frame.parentId === undefined || frame.parentId === null || frame.parentId === "") {
+          void fence.learnCurrentDoc(runtimeTabId, readDoc);
+        }
+      }
     });
     const offDetach = session.onDetach(() => {
       // DevTools or a crash took the debugger: the next logs() starts a new collector; entries so far are kept.
@@ -309,6 +368,7 @@ export function createAutomationPorts(deps: {
     }
     tab.logs = collector;
     void session.send("Runtime.enable", {}).catch(() => undefined);
+    void session.send("Page.enable", {}).catch(() => undefined);
     // No response-body buffers: logs() never reads bodies (review P2 on a2706b1).
     void session.send("Network.enable", { maxTotalBufferSize: 0, maxResourceBufferSize: 0, maxPostDataSize: 0 }).catch(() => undefined);
     return true;
@@ -345,6 +405,7 @@ export function createAutomationPorts(deps: {
     // A closed tab is gone from the store; its last event is the closed one.
     if (deps.tabs.state(runtimeTabId) === null) {
       tab.closed = true;
+      fence.onTabClosed(runtimeTabId);
       tab.logs?.stop();
       tab.logs = undefined;
       pendingLogs.delete(runtimeTabId);
@@ -363,6 +424,7 @@ export function createAutomationPorts(deps: {
       if (tab.webContentsId !== null) {
         tab.generation += 1;
         reset = "guest_replaced";
+        fence.onGuestReplaced(runtimeTabId);
         // A new guest: a new collector (the old one's entries belong to the old page).
         tab.logs?.stop();
         tab.logs = undefined;
@@ -372,11 +434,15 @@ export function createAutomationPorts(deps: {
       tab.surfaceGeneration += 1;
     }
     const url = state.navStatus.kind === "Idle" ? null : state.navStatus.url;
-    if (reset === undefined && url !== null && url !== tab.url && state.navStatus.kind === "Loading") {
+    const urlChanged = url !== null && url !== tab.url;
+    if (reset === undefined && urlChanged && state.navStatus.kind === "Loading") {
       tab.surfaceGeneration += 1;
       reset = "navigated";
     }
     tab.url = url;
+    if ((urlChanged || state.navStatus.kind === "Success") && !tab.closed && fence.hasTabFence(runtimeTabId)) {
+      void fence.learnCurrentDoc(runtimeTabId, readDoc);
+    }
     emit(runtimeTabId, tab, state, reset);
     // (Re)start the collector whenever the tab has a guest and none runs: after the first attach and after a
     // reattach (DevTools closed, a recovered session) the next state event restarts it (review P2 on a2706b1).
@@ -465,6 +531,7 @@ export function createAutomationPorts(deps: {
       tabs: deps.tabs,
       agentTabs,
       sessions,
+      fence,
       now,
       isDisposed: () => disposed || destroyed,
       refOf,
@@ -561,7 +628,20 @@ export function createAutomationPorts(deps: {
         const badUrl = checkUrl(url);
         if (badUrl) return badUrl;
         const deadlineAt = options?.deadlineAt;
-        return effect(requestId, `navigate|${ref.tabId}|${url}`, ref, () => deps.tabs.navigate(ref.tabId, url, deadlineAt), deadlineAt);
+        return effect(
+          requestId,
+          `navigate|${ref.tabId}|${url}`,
+          ref,
+          async () => {
+            if (fence.hasTabFence(ref.tabId)) await fence.learnCurrentDoc(ref.tabId, readDoc);
+            try {
+              await deps.tabs.navigate(ref.tabId, url, deadlineAt);
+            } finally {
+              if (fence.hasTabFence(ref.tabId)) await fence.learnCurrentDoc(ref.tabId, readDoc);
+            }
+          },
+          deadlineAt,
+        );
       },
       async history(requestId, ref, direction, options) {
         const checked = live(ref);
@@ -573,7 +653,14 @@ export function createAutomationPorts(deps: {
           requestId,
           `history|${ref.tabId}|${direction}`,
           ref,
-          () => (direction === "back" ? deps.tabs.goBack(ref.tabId, deadlineAt) : deps.tabs.goForward(ref.tabId, deadlineAt)),
+          async () => {
+            if (fence.hasTabFence(ref.tabId)) await fence.learnCurrentDoc(ref.tabId, readDoc);
+            try {
+              await (direction === "back" ? deps.tabs.goBack(ref.tabId, deadlineAt) : deps.tabs.goForward(ref.tabId, deadlineAt));
+            } finally {
+              if (fence.hasTabFence(ref.tabId)) await fence.learnCurrentDoc(ref.tabId, readDoc);
+            }
+          },
           deadlineAt,
         );
       },
@@ -655,6 +742,17 @@ export function createAutomationPorts(deps: {
       async observe(ref, options) {
         const checked = live(ref);
         if ("kind" in checked) return checked;
+        let scopeNodeId: number | null | undefined;
+        if (options?.scope !== undefined) {
+          if (!deps.tabs.querySelector) {
+            return refusal("unavailable", "Selector lookup is not wired on this desktop build.");
+          }
+          const queried = await deps.tabs.querySelector(ref.tabId, options.scope);
+          if (queried === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
+          if (queried === "unavailable") return refusal("unavailable", "Scope lookup failed; try again.");
+          if (queried === null) return refusal("tab_closed", `Tab ${ref.tabId} has no live page.`);
+          scopeNodeId = queried.backendNodeId;
+        }
         const sources = await deps.tabs.observeSources(ref.tabId);
         if (sources === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
         if (sources === "unavailable") return refusal("unavailable", "The page could not be read (too large, or the debugger failed); try again.");
@@ -680,7 +778,18 @@ export function createAutomationPorts(deps: {
           const asked = options?.limits?.[key];
           if (typeof asked === "number" && Number.isFinite(asked) && asked >= 0) limits[key] = Math.min(limits[key], Math.floor(asked));
         }
-        const observation = finalizeObservation(draft, masking, limits);
+        const filteredDraft =
+          scopeNodeId !== undefined || options?.interactiveOnly === true || options?.fullPage === false
+            ? {
+                ...draft,
+                elements: filterDraftElements(draft.elements, {
+                  ...(scopeNodeId !== undefined ? { scopeNodeId } : {}),
+                  ...(options?.interactiveOnly !== undefined ? { interactiveOnly: options.interactiveOnly } : {}),
+                  ...(options?.fullPage !== undefined ? { fullPage: options.fullPage } : {}),
+                }),
+              }
+            : draft;
+        const observation = finalizeObservation(filteredDraft, masking, limits);
         const delivery = sessions.admit(threadKey, observationSlots(observation));
         if ("kind" in delivery) return delivery;
         return { ...observation, delivery };
@@ -696,15 +805,34 @@ export function createAutomationPorts(deps: {
         const collector = recheck.tab.logs as LogCollector;
         const masking = sessions.masking(threadKey);
         if ("kind" in masking) return masking;
-        const logs = finalizeLogs({ ref, entries: collector.entries, dropped: collector.dropped, since: Number.isFinite(since) ? since : 0 }, masking);
+        let sinceSeq = 0;
+        let sinceTimestampMs: number | undefined;
+        if (typeof since === "number") {
+          if (Number.isFinite(since)) {
+            if (since >= LOG_TIMESTAMP_THRESHOLD_MS) sinceTimestampMs = since;
+            else sinceSeq = since;
+          }
+        } else if (since && typeof since === "object") {
+          if (typeof since.since === "number" && Number.isFinite(since.since)) sinceSeq = since.since;
+          if (typeof since.sinceTimestampMs === "number" && Number.isFinite(since.sinceTimestampMs)) {
+            sinceTimestampMs = since.sinceTimestampMs;
+          }
+        }
+        const logs = finalizeLogs(
+          {
+            ref,
+            entries: collector.entries,
+            dropped: collector.dropped,
+            since: sinceSeq,
+            ...(sinceTimestampMs !== undefined ? { sinceTimestampMs } : {}),
+          },
+          masking,
+        );
         const delivery = sessions.admit(threadKey, logsSlots(logs));
         if ("kind" in delivery) return delivery;
         return { ...logs, delivery };
       },
       ...actions,
-      async fillSecret() {
-        return notYet("fillSecret()");
-      },
       async requestHandoff() {
         return notYet("requestHandoff()");
       },
@@ -766,6 +894,7 @@ export function createAutomationPorts(deps: {
     /** App quit: stop following tab state; every port answers disconnected and waiting opens settle. */
     destroy(): void {
       destroyed = true;
+      fence.clear();
       for (const endLease of [...allLeases]) endLease("disconnected");
       for (const tab of agentTabs.values()) {
         tab.logs?.stop();
