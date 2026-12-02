@@ -14,17 +14,176 @@ use goat2_control::state::LineageId;
 use goat2_control::store::StateMachineStore;
 use goat2_control::{
     Command, ControlNode, ControlTimings, NodeConfig, NodeId, RaftRequest, RaftResponse, Response,
+    VoterPath,
 };
 use goat2_mesh::pen::SnapshotMember;
+use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{oneshot, watch};
 
-use crate::control_plane::status::{ControlPlaneHealth, ControlPlaneState, RaftMemberView};
-use crate::control_plane::transport::{PeerDirectory, RaftDialer, SwappableRaftDialer};
+use crate::control_plane::status::{
+    ControlPlaneHealth, ControlPlaneState, ControlTimingsPreset, RaftMemberView, RaftServiceHealth,
+};
+use crate::control_plane::transport::{
+    PeerDirectory, PeerEndpoint, RaftDialer, SwappableRaftDialer,
+};
 use crate::pen_links::Bindings;
 
 /// Environment variable selecting the host's control-plane startup mode.
 pub const CONTROL_PLANE_ENV: &str = "GOAT2_CONTROL_PLANE";
+/// Environment variable naming the Raft cluster id when `GOAT2_CONTROL_PLANE=cluster`.
+pub const CONTROL_PLANE_CLUSTER_ID_ENV: &str = "GOAT2_CONTROL_PLANE_CLUSTER_ID";
+/// Environment variable naming this host's numeric Raft node id when `GOAT2_CONTROL_PLANE=cluster`.
+pub const CONTROL_PLANE_NODE_ID_ENV: &str = "GOAT2_CONTROL_PLANE_NODE_ID";
+/// Environment variable selecting cluster bootstrap behavior (`single` | `cluster` | `none`).
+pub const CONTROL_PLANE_BOOTSTRAP_ENV: &str = "GOAT2_CONTROL_PLANE_BOOTSTRAP";
+/// Environment variable listing static cluster peers (`node_id:machine_id[:pen_node_id[:direct|relay[:voter|learner]]]`).
+pub const CONTROL_PLANE_PEERS_ENV: &str = "GOAT2_CONTROL_PLANE_PEERS";
+/// Environment variable selecting direct vs relay Raft timings (`auto` | `direct` | `relay`).
+pub const CONTROL_PLANE_TRANSPORT_ENV: &str = "GOAT2_CONTROL_PLANE_TRANSPORT";
+/// Environment variable controlling whether this node campaigns in elections (`0`/`false`/`witness` disables campaigning).
+pub const CONTROL_PLANE_CAMPAIGN_ENV: &str = "GOAT2_CONTROL_PLANE_CAMPAIGN";
+
+/// Transport path preference for selecting Raft [`ControlTimings`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ControlTransportMode {
+    /// Derive from voter peer paths via [`ControlTimings::for_voter_paths`] (defaults to direct).
+    #[default]
+    Auto,
+    /// Force direct (LAN / Tailscale) timings.
+    Direct,
+    /// Force relay-safe timings.
+    Relay,
+}
+
+impl ControlTransportMode {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "direct" => Some(Self::Direct),
+            "relay" => Some(Self::Relay),
+            _ => None,
+        }
+    }
+}
+
+/// Resolves effective [`ControlTimings`] from a [`ControlTransportMode`] and voter peer paths.
+pub fn resolve_control_timings(
+    transport: ControlTransportMode,
+    voter_paths: impl IntoIterator<Item = VoterPath>,
+) -> ControlTimings {
+    match transport {
+        ControlTransportMode::Direct => ControlTimings::direct(),
+        ControlTransportMode::Relay => ControlTimings::relay(),
+        ControlTransportMode::Auto => ControlTimings::for_voter_paths(voter_paths),
+    }
+}
+
+/// Classifies a [`ControlTimings`] value into its [`ControlTimingsPreset`].
+pub fn timings_preset(timings: ControlTimings) -> ControlTimingsPreset {
+    if timings == ControlTimings::direct() {
+        ControlTimingsPreset::Direct
+    } else if timings == ControlTimings::relay() {
+        ControlTimingsPreset::Relay
+    } else {
+        ControlTimingsPreset::Custom
+    }
+}
+
+/// Static peer configuration for a multi-node Raft cluster member.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClusterPeerConfig {
+    pub node_id: NodeId,
+    pub machine_id: String,
+    pub pen_node_id: String,
+    pub noise_pub: Option<String>,
+    pub voter: bool,
+    pub path: VoterPath,
+}
+
+impl ClusterPeerConfig {
+    pub fn new(node_id: NodeId, machine_id: impl Into<String>) -> Self {
+        Self {
+            node_id,
+            machine_id: machine_id.into(),
+            pen_node_id: String::new(),
+            noise_pub: None,
+            voter: true,
+            path: VoterPath::Direct,
+        }
+    }
+
+    pub fn with_pen_node_id(mut self, pen_node_id: impl Into<String>) -> Self {
+        self.pen_node_id = pen_node_id.into();
+        self
+    }
+
+    pub fn with_noise_pub(mut self, noise_pub: impl Into<String>) -> Self {
+        self.noise_pub = Some(noise_pub.into());
+        self
+    }
+
+    pub fn with_voter(mut self, voter: bool) -> Self {
+        self.voter = voter;
+        self
+    }
+
+    pub fn with_path(mut self, path: VoterPath) -> Self {
+        self.path = path;
+        self
+    }
+
+    /// Parses comma-separated peer entries of the form:
+    /// `node_id:machine_id[:pen_node_id[:direct|relay[:voter|learner]]]`.
+    pub fn parse_list(raw: &str) -> Vec<Self> {
+        let mut peers = Vec::new();
+        for item in raw.split(',') {
+            let trimmed = item.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let parts: Vec<&str> = trimmed.split(':').map(str::trim).collect();
+            if parts.len() < 2 {
+                tracing::warn!(entry = %trimmed, "ignoring malformed GOAT2_CONTROL_PLANE_PEERS entry");
+                continue;
+            }
+            let Ok(node_id) = parts[0].parse::<NodeId>() else {
+                tracing::warn!(entry = %trimmed, "ignoring peer entry with invalid node_id");
+                continue;
+            };
+            if node_id == 0 || parts[1].is_empty() {
+                tracing::warn!(entry = %trimmed, "ignoring peer entry with zero node_id or empty machine_id");
+                continue;
+            }
+            let machine_id = parts[1].to_owned();
+            let pen_node_id = parts.get(2).copied().unwrap_or_default().to_owned();
+            let mut path = VoterPath::Direct;
+            let mut voter = true;
+            for token in parts.iter().skip(3) {
+                match token.to_ascii_lowercase().as_str() {
+                    "" => {}
+                    "direct" => path = VoterPath::Direct,
+                    "relay" => path = VoterPath::Relay,
+                    "voter" => voter = true,
+                    "learner" => voter = false,
+                    other => {
+                        tracing::warn!(entry = %trimmed, token = %other, "ignoring unknown peer attribute");
+                    }
+                }
+            }
+            peers.push(Self {
+                node_id,
+                machine_id,
+                pen_node_id,
+                noise_pub: None,
+                voter,
+                path,
+            });
+        }
+        peers
+    }
+}
 
 /// Startup mode for the host's control plane.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +204,9 @@ pub struct ControlPlaneConfig {
     pub machine_id: String,
     pub mode: ControlPlaneMode,
     pub timings: ControlTimings,
+    pub transport_mode: ControlTransportMode,
+    pub initial_peers: Vec<ClusterPeerConfig>,
+    pub bootstrap_initial_voters: bool,
     pub campaign: bool,
     pub clock: Option<Clock>,
 }
@@ -56,6 +218,9 @@ impl fmt::Debug for ControlPlaneConfig {
             .field("machine_id", &self.machine_id)
             .field("mode", &self.mode)
             .field("timings", &self.timings)
+            .field("transport_mode", &self.transport_mode)
+            .field("initial_peers", &self.initial_peers)
+            .field("bootstrap_initial_voters", &self.bootstrap_initial_voters)
             .field("campaign", &self.campaign)
             .field("clock", &self.clock.as_ref().map(|_| "<custom>"))
             .finish()
@@ -63,15 +228,71 @@ impl fmt::Debug for ControlPlaneConfig {
 }
 
 impl ControlPlaneConfig {
-    /// Builds a config from [`CONTROL_PLANE_ENV`], falling back to resuming an existing
-    /// `<data_dir>/control/cluster.json` as [`ControlPlaneMode::Standalone`] or staying
-    /// [`ControlPlaneMode::Disabled`] when unset.
+    /// Builds a config from `GOAT2_CONTROL_PLANE*` environment variables, falling back to resuming
+    /// an existing `<data_dir>/control/cluster.json` as [`ControlPlaneMode::Standalone`] or
+    /// staying [`ControlPlaneMode::Disabled`] when unset.
     pub fn from_env(data_dir: PathBuf, machine_id: String) -> Self {
-        let cluster_exists = data_dir.join("control").join("cluster.json").exists();
+        let existing_cluster = ControlDir::open(&data_dir)
+            .ok()
+            .and_then(|dir| dir.cluster().ok().flatten());
+        let cluster_exists =
+            existing_cluster.is_some() || data_dir.join("control").join("cluster.json").exists();
+
+        let transport_mode = std::env::var(CONTROL_PLANE_TRANSPORT_ENV)
+            .ok()
+            .and_then(|raw| ControlTransportMode::parse(&raw))
+            .unwrap_or(ControlTransportMode::Auto);
+
+        let initial_peers = std::env::var(CONTROL_PLANE_PEERS_ENV)
+            .ok()
+            .map(|raw| ClusterPeerConfig::parse_list(&raw))
+            .unwrap_or_default();
+
+        let campaign = std::env::var(CONTROL_PLANE_CAMPAIGN_ENV)
+            .ok()
+            .map(|raw| {
+                !matches!(
+                    raw.trim().to_ascii_lowercase().as_str(),
+                    "0" | "false" | "witness" | "off"
+                )
+            })
+            .unwrap_or(true);
+
+        let mut bootstrap_initial_voters = false;
         let mode = match std::env::var(CONTROL_PLANE_ENV) {
             Ok(raw) => match raw.trim().to_ascii_lowercase().as_str() {
                 "1" | "true" | "standalone" | "on" => ControlPlaneMode::Standalone,
                 "0" | "false" | "off" => ControlPlaneMode::Disabled,
+                "cluster" | "cluster_member" | "member" => {
+                    let node_id = std::env::var(CONTROL_PLANE_NODE_ID_ENV)
+                        .ok()
+                        .and_then(|v| v.trim().parse::<NodeId>().ok())
+                        .filter(|&id| id > 0)
+                        .or_else(|| existing_cluster.as_ref().map(|c| c.node_id))
+                        .unwrap_or(1);
+                    let cluster_id = std::env::var(CONTROL_PLANE_CLUSTER_ID_ENV)
+                        .ok()
+                        .map(|v| v.trim().to_owned())
+                        .filter(|v| !v.is_empty())
+                        .or_else(|| existing_cluster.as_ref().map(|c| c.cluster_id.clone()))
+                        .unwrap_or_else(|| "goat2-cluster".to_owned());
+                    let bootstrap_single_voter = match std::env::var(CONTROL_PLANE_BOOTSTRAP_ENV) {
+                        Ok(b) => match b.trim().to_ascii_lowercase().as_str() {
+                            "1" | "true" | "single" => true,
+                            "cluster" | "multi" | "voters" => {
+                                bootstrap_initial_voters = true;
+                                false
+                            }
+                            _ => false,
+                        },
+                        Err(_) => false,
+                    };
+                    ControlPlaneMode::ClusterMember {
+                        node_id,
+                        cluster_id,
+                        bootstrap_single_voter,
+                    }
+                }
                 _ if cluster_exists => ControlPlaneMode::Standalone,
                 _ => ControlPlaneMode::Disabled,
             },
@@ -83,12 +304,22 @@ impl ControlPlaneConfig {
                 }
             }
         };
+
+        let voter_paths = initial_peers
+            .iter()
+            .filter(|peer| peer.voter)
+            .map(|peer| peer.path);
+        let timings = resolve_control_timings(transport_mode, voter_paths);
+
         Self {
             data_dir,
             machine_id,
             mode,
-            timings: ControlTimings::direct(),
-            campaign: true,
+            timings,
+            transport_mode,
+            initial_peers,
+            bootstrap_initial_voters,
+            campaign,
             clock: None,
         }
     }
@@ -99,6 +330,9 @@ impl ControlPlaneConfig {
             machine_id,
             mode: ControlPlaneMode::Disabled,
             timings: ControlTimings::direct(),
+            transport_mode: ControlTransportMode::Auto,
+            initial_peers: Vec::new(),
+            bootstrap_initial_voters: false,
             campaign: true,
             clock: None,
         }
@@ -110,6 +344,9 @@ impl ControlPlaneConfig {
             machine_id,
             mode: ControlPlaneMode::Standalone,
             timings: ControlTimings::direct(),
+            transport_mode: ControlTransportMode::Auto,
+            initial_peers: Vec::new(),
+            bootstrap_initial_voters: false,
             campaign: true,
             clock: None,
         }
@@ -131,9 +368,61 @@ impl ControlPlaneConfig {
                 bootstrap_single_voter,
             },
             timings: ControlTimings::direct(),
+            transport_mode: ControlTransportMode::Auto,
+            initial_peers: Vec::new(),
+            bootstrap_initial_voters: false,
             campaign: true,
             clock: None,
         }
+    }
+
+    /// Configures static peers and refreshes standard `timings` from voter paths when in `Auto` mode.
+    pub fn with_peers(mut self, peers: Vec<ClusterPeerConfig>) -> Self {
+        self.initial_peers = peers;
+        if self.transport_mode == ControlTransportMode::Auto
+            && matches!(
+                timings_preset(self.timings),
+                ControlTimingsPreset::Direct | ControlTimingsPreset::Relay
+            )
+        {
+            self.timings = resolve_control_timings(self.transport_mode, self.voter_paths());
+        }
+        self
+    }
+
+    /// Sets [`ControlTransportMode`] and updates `timings` accordingly.
+    pub fn with_transport_mode(mut self, mode: ControlTransportMode) -> Self {
+        self.transport_mode = mode;
+        self.timings = resolve_control_timings(mode, self.voter_paths());
+        self
+    }
+
+    /// Selects `timings` dynamically via [`ControlTimings::for_voter_paths`].
+    pub fn with_voter_paths(mut self, paths: impl IntoIterator<Item = VoterPath>) -> Self {
+        self.timings = ControlTimings::for_voter_paths(paths);
+        self
+    }
+
+    /// Enables or disables bootstrapping all configured initial voters (including self) on an
+    /// uninitialized node.
+    pub fn with_bootstrap_initial_voters(mut self, bootstrap: bool) -> Self {
+        self.bootstrap_initial_voters = bootstrap;
+        self
+    }
+
+    /// Configures whether this node campaigns in elections (`false` for witness nodes).
+    pub fn with_campaign(mut self, campaign: bool) -> Self {
+        self.campaign = campaign;
+        self
+    }
+
+    /// Returns the [`VoterPath`] entries of all configured voting peers.
+    pub fn voter_paths(&self) -> Vec<VoterPath> {
+        self.initial_peers
+            .iter()
+            .filter(|peer| peer.voter)
+            .map(|peer| peer.path)
+            .collect()
     }
 }
 
@@ -174,6 +463,12 @@ pub struct ControlPlaneHandle {
     peers: Arc<PeerDirectory>,
     bindings: RwLock<Option<Arc<Bindings>>>,
     membership_by_machine: RwLock<HashMap<String, NodeId>>,
+    voter_ids: RwLock<BTreeSet<NodeId>>,
+    membership_version: watch::Sender<u64>,
+    configured_timings: ControlTimings,
+    transport_mode: ControlTransportMode,
+    observed_voter_paths: RwLock<BTreeMap<NodeId, VoterPath>>,
+    raft_service_health: RwLock<Option<RaftServiceHealth>>,
     shutdown_tx: watch::Sender<bool>,
 }
 
@@ -181,6 +476,7 @@ impl ControlPlaneHandle {
     /// Returns a disabled handle performing zero disk IO.
     pub fn disabled() -> Arc<Self> {
         let (shutdown_tx, _) = watch::channel(false);
+        let (membership_version, _) = watch::channel(0);
         Arc::new(Self {
             runtime: RwLock::new(RuntimeState {
                 state: ControlPlaneState::Disabled,
@@ -195,6 +491,12 @@ impl ControlPlaneHandle {
             peers: PeerDirectory::new(),
             bindings: RwLock::new(None),
             membership_by_machine: RwLock::new(HashMap::new()),
+            voter_ids: RwLock::new(BTreeSet::new()),
+            membership_version,
+            configured_timings: ControlTimings::direct(),
+            transport_mode: ControlTransportMode::Auto,
+            observed_voter_paths: RwLock::new(BTreeMap::new()),
+            raft_service_health: RwLock::new(None),
             shutdown_tx,
         })
     }
@@ -203,6 +505,7 @@ impl ControlPlaneHandle {
     /// local work while `/health` exposes the control-plane failure.
     pub fn failed(reason: String) -> Arc<Self> {
         let (shutdown_tx, _) = watch::channel(true);
+        let (membership_version, _) = watch::channel(0);
         Arc::new(Self {
             runtime: RwLock::new(RuntimeState {
                 state: ControlPlaneState::Failed,
@@ -217,6 +520,12 @@ impl ControlPlaneHandle {
             peers: PeerDirectory::new(),
             bindings: RwLock::new(None),
             membership_by_machine: RwLock::new(HashMap::new()),
+            voter_ids: RwLock::new(BTreeSet::new()),
+            membership_version,
+            configured_timings: ControlTimings::direct(),
+            transport_mode: ControlTransportMode::Auto,
+            observed_voter_paths: RwLock::new(BTreeMap::new()),
+            raft_service_health: RwLock::new(None),
             shutdown_tx,
         })
     }
@@ -253,6 +562,7 @@ impl ControlPlaneHandle {
                         "control plane record is superseded; staying fail-closed"
                     );
                     let (shutdown_tx, _) = watch::channel(true);
+                    let (membership_version, _) = watch::channel(0);
                     return Ok(Arc::new(Self {
                         runtime: RwLock::new(RuntimeState {
                             state: ControlPlaneState::Superseded,
@@ -267,6 +577,12 @@ impl ControlPlaneHandle {
                         peers: PeerDirectory::new(),
                         bindings: RwLock::new(None),
                         membership_by_machine: RwLock::new(HashMap::new()),
+                        voter_ids: RwLock::new(BTreeSet::new()),
+                        membership_version,
+                        configured_timings: config.timings,
+                        transport_mode: config.transport_mode,
+                        observed_voter_paths: RwLock::new(BTreeMap::new()),
+                        raft_service_health: RwLock::new(None),
                         shutdown_tx,
                     }));
                 }
@@ -318,6 +634,22 @@ impl ControlPlaneHandle {
             }
         };
 
+        let peers = PeerDirectory::new();
+        let mut initial_voter_paths = BTreeMap::new();
+        for peer in &config.initial_peers {
+            if peer.node_id != info.node_id {
+                peers.upsert_peer(PeerEndpoint {
+                    node_id: peer.node_id,
+                    machine_id: peer.machine_id.clone(),
+                    pen_node_id: peer.pen_node_id.clone(),
+                    noise_pub: peer.noise_pub.clone(),
+                });
+            }
+            if peer.voter {
+                initial_voter_paths.insert(peer.node_id, peer.path);
+            }
+        }
+
         let log = DiskLogStore::open(&dir)?;
         let state_machine = StateMachineStore::open(&dir)?;
         let dialer = match initial_dialer {
@@ -344,7 +676,7 @@ impl ControlPlaneHandle {
         .map_err(|e| ControlPlaneError::Fatal(e.to_string()))?;
         let node = Arc::new(node);
 
-        let should_bootstrap = matches!(
+        let should_bootstrap_single = matches!(
             config.mode,
             ControlPlaneMode::Standalone
                 | ControlPlaneMode::ClusterMember {
@@ -352,18 +684,36 @@ impl ControlPlaneHandle {
                     ..
                 }
         );
-        if should_bootstrap {
+        if config.bootstrap_initial_voters || should_bootstrap_single {
             let initialized = node
                 .raft()
                 .is_initialized()
                 .await
                 .map_err(|e| ControlPlaneError::Fatal(e.to_string()))?;
             if !initialized {
-                let basic_node = serde_json::from_value(serde_json::json!({
+                let mut voters = BTreeMap::new();
+                let self_basic = serde_json::from_value(serde_json::json!({
                     "addr": info.machine,
                 }))
                 .map_err(|e| ControlPlaneError::Initialize(e.to_string()))?;
-                let voters = BTreeMap::from([(info.node_id, basic_node)]);
+                voters.insert(info.node_id, self_basic);
+                if config.bootstrap_initial_voters {
+                    for peer in &config.initial_peers {
+                        if peer.voter && peer.node_id != info.node_id {
+                            let peer_basic = serde_json::from_value(serde_json::json!({
+                                "addr": peer.machine_id,
+                            }))
+                            .map_err(|e| ControlPlaneError::Initialize(e.to_string()))?;
+                            voters.insert(peer.node_id, peer_basic);
+                        }
+                    }
+                    if voters.len().is_multiple_of(2) {
+                        return Err(ControlPlaneError::Initialize(format!(
+                            "{} initial voters: cluster bootstrap requires an odd voter count (1, 3, or 5)",
+                            voters.len()
+                        )));
+                    }
+                }
                 node.initialize(voters)
                     .await
                     .map_err(|e| ControlPlaneError::Initialize(e.to_string()))?;
@@ -371,8 +721,19 @@ impl ControlPlaneHandle {
         }
 
         let (shutdown_tx, _) = watch::channel(false);
+        let (membership_version, _) = watch::channel(0);
         let mut initial_members = HashMap::new();
         initial_members.insert(info.machine.clone(), info.node_id);
+        let mut initial_voters = BTreeSet::new();
+        if config.bootstrap_initial_voters || should_bootstrap_single {
+            initial_voters.insert(info.node_id);
+        }
+        for peer in &config.initial_peers {
+            initial_members.insert(peer.machine_id.clone(), peer.node_id);
+            if peer.voter {
+                initial_voters.insert(peer.node_id);
+            }
+        }
         let handle = Arc::new(Self {
             runtime: RwLock::new(RuntimeState {
                 state: ControlPlaneState::Active,
@@ -384,9 +745,15 @@ impl ControlPlaneHandle {
                 membership_watcher: None,
             }),
             dialer,
-            peers: PeerDirectory::new(),
+            peers,
             bindings: RwLock::new(None),
             membership_by_machine: RwLock::new(initial_members),
+            voter_ids: RwLock::new(initial_voters),
+            membership_version,
+            configured_timings: config.timings,
+            transport_mode: config.transport_mode,
+            observed_voter_paths: RwLock::new(initial_voter_paths),
+            raft_service_health: RwLock::new(None),
             shutdown_tx,
         });
         handle.refresh_membership(&node).await;
@@ -432,11 +799,12 @@ impl ControlPlaneHandle {
                 let Some(handle) = weak_membership.upgrade() else {
                     return;
                 };
+                let membership = m.membership_config.membership();
                 handle.update_membership_cache(
-                    m.membership_config
-                        .membership()
+                    membership
                         .nodes()
                         .map(|(id, basic)| (basic.addr.clone(), *id)),
+                    membership.voter_ids(),
                 );
             }
         })
@@ -461,14 +829,36 @@ impl ControlPlaneHandle {
         Ok(handle)
     }
 
-    fn update_membership_cache(&self, entries: impl IntoIterator<Item = (String, NodeId)>) {
-        let mut map = self
-            .membership_by_machine
-            .write()
-            .unwrap_or_else(|p| p.into_inner());
-        map.clear();
-        for (machine, id) in entries {
-            map.insert(machine, id);
+    fn update_membership_cache(
+        &self,
+        entries: impl IntoIterator<Item = (String, NodeId)>,
+        voters: impl IntoIterator<Item = NodeId>,
+    ) {
+        let next_map: HashMap<String, NodeId> = entries.into_iter().collect();
+        let next_voters: BTreeSet<NodeId> = voters.into_iter().collect();
+        let map_changed = {
+            let mut map = self
+                .membership_by_machine
+                .write()
+                .unwrap_or_else(|p| p.into_inner());
+            let changed = *map != next_map;
+            if changed {
+                *map = next_map;
+            }
+            changed
+        };
+        let voters_changed = {
+            let mut set = self.voter_ids.write().unwrap_or_else(|p| p.into_inner());
+            let changed = *set != next_voters;
+            if changed {
+                *set = next_voters;
+            }
+            changed
+        };
+        if map_changed || voters_changed {
+            self.membership_version.send_modify(|v| {
+                *v = v.saturating_add(1);
+            });
         }
     }
 
@@ -479,12 +869,15 @@ impl ControlPlaneHandle {
             .metrics(|_| true, "membership snapshot")
             .await
         {
-            self.update_membership_cache(
-                m.membership_config
-                    .membership()
-                    .nodes()
-                    .map(|(id, basic)| (basic.addr.clone(), *id)),
-            );
+            let membership = m.membership_config.membership();
+            if membership.nodes().next().is_some() {
+                self.update_membership_cache(
+                    membership
+                        .nodes()
+                        .map(|(id, basic)| (basic.addr.clone(), *id)),
+                    membership.voter_ids(),
+                );
+            }
         }
     }
 
@@ -596,16 +989,211 @@ impl ControlPlaneHandle {
         node.add_learner(id, machine)
             .await
             .map_err(map_propose_error)?;
-        self.membership_by_machine
-            .write()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(machine.to_owned(), id);
+        let changed = {
+            let mut map = self
+                .membership_by_machine
+                .write()
+                .unwrap_or_else(|p| p.into_inner());
+            map.insert(machine.to_owned(), id) != Some(id)
+        };
+        if changed {
+            self.membership_version
+                .send_modify(|v| *v = v.saturating_add(1));
+        }
         Ok(())
     }
 
     pub async fn set_voters(&self, voters: BTreeSet<NodeId>) -> Result<(), ControlPlaneError> {
         let node = self.active_node()?;
-        node.set_voters(voters).await.map_err(map_propose_error)
+        node.set_voters(voters.clone())
+            .await
+            .map_err(map_propose_error)?;
+        let changed = {
+            let mut set = self.voter_ids.write().unwrap_or_else(|p| p.into_inner());
+            let diff = *set != voters;
+            if diff {
+                *set = voters;
+            }
+            diff
+        };
+        if changed {
+            self.membership_version
+                .send_modify(|v| *v = v.saturating_add(1));
+        }
+        Ok(())
+    }
+
+    /// Synchronizes a configured cluster peer set on an active leader: registers peer endpoints,
+    /// records voter transport paths, adds missing learners, and promotes an odd voter set.
+    pub async fn sync_configured_peers(
+        &self,
+        peers: &[ClusterPeerConfig],
+    ) -> Result<(), ControlPlaneError> {
+        let node = self.active_node()?;
+        let self_id = node.id();
+        for peer in peers {
+            if peer.node_id != self_id {
+                self.peers.upsert_peer(PeerEndpoint {
+                    node_id: peer.node_id,
+                    machine_id: peer.machine_id.clone(),
+                    pen_node_id: peer.pen_node_id.clone(),
+                    noise_pub: peer.noise_pub.clone(),
+                });
+            }
+            if peer.voter {
+                self.set_voter_path(peer.node_id, peer.path);
+            }
+        }
+
+        let metrics = node
+            .raft()
+            .wait(None)
+            .metrics(|_| true, "sync configured peers")
+            .await
+            .map_err(|e| ControlPlaneError::Fatal(e.to_string()))?;
+        let membership = metrics.membership_config.membership();
+        let existing_nodes: BTreeSet<NodeId> = membership.nodes().map(|(id, _)| *id).collect();
+        let current_voters: BTreeSet<NodeId> = membership.voter_ids().collect();
+
+        for peer in peers {
+            if peer.node_id != self_id && !existing_nodes.contains(&peer.node_id) {
+                self.add_learner(peer.node_id, &peer.machine_id).await?;
+            }
+        }
+
+        let mut target_voters = BTreeSet::new();
+        target_voters.insert(self_id);
+        for peer in peers {
+            if peer.voter {
+                target_voters.insert(peer.node_id);
+            }
+        }
+        if !target_voters.len().is_multiple_of(2) && target_voters != current_voters {
+            self.set_voters(target_voters).await?;
+        }
+        self.refresh_membership(&node).await;
+        Ok(())
+    }
+
+    /// Subscribes to live Raft membership changes (voter/learner additions, promotions, removals).
+    pub fn watch_membership(&self) -> watch::Receiver<u64> {
+        self.membership_version.subscribe()
+    }
+
+    /// Returns the current set of Raft voting node ids.
+    pub fn voter_node_ids(&self) -> BTreeSet<NodeId> {
+        self.voter_ids
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// Resolves all remote Raft voter node ids to their Pen 2 node ids (using `PeerDirectory` and
+    /// `bindings`) so `PeerAccess` can assign `PeerRole::Voter` dynamically.
+    pub fn voter_pen_node_ids(&self, bindings: Option<&Bindings>) -> BTreeSet<String> {
+        let self_node_id = self.node().map(|n| n.id());
+        let voters = self.voter_node_ids();
+        let machines_by_node: HashMap<NodeId, String> = self
+            .membership_by_machine
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .map(|(machine, id)| (*id, machine.clone()))
+            .collect();
+        let mut out = BTreeSet::new();
+        for node_id in voters {
+            if self_node_id == Some(node_id) {
+                continue;
+            }
+            if let Some(pen_id) = self.peers.pen_node_id_for(node_id) {
+                out.insert(pen_id);
+                continue;
+            }
+            let machine = machines_by_node
+                .get(&node_id)
+                .cloned()
+                .or_else(|| self.peers.machine_id_for(node_id));
+            if let Some(machine_id) = machine
+                && let Some(pen_id) = bindings.and_then(|b| b.node_of(&machine_id))
+            {
+                out.insert(pen_id);
+            }
+        }
+        out
+    }
+
+    /// Records the observed transport path (`Direct` vs `Relay`) for a Raft node.
+    pub fn set_voter_path(&self, node_id: NodeId, path: VoterPath) {
+        self.observed_voter_paths
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(node_id, path);
+    }
+
+    /// Updates observed voter transport paths from Pen 2 peer path measurements (`pen_node_id -> VoterPath`).
+    pub fn observe_peer_paths(&self, paths: impl IntoIterator<Item = (String, VoterPath)>) {
+        let mut updates = Vec::new();
+        for (pen_node_id, path) in paths {
+            if let Some(node_id) = self.resolve_caller_node_id(&pen_node_id) {
+                updates.push((node_id, path));
+            }
+        }
+        if updates.is_empty() {
+            return;
+        }
+        let mut map = self
+            .observed_voter_paths
+            .write()
+            .unwrap_or_else(|p| p.into_inner());
+        for (node_id, path) in updates {
+            map.insert(node_id, path);
+        }
+    }
+
+    /// Returns the [`ControlTimings`] that the running node was started with.
+    pub fn configured_timings(&self) -> ControlTimings {
+        self.configured_timings
+    }
+
+    /// Computes recommended [`ControlTimings`] from [`ControlTransportMode`] and live observed
+    /// voter paths using [`ControlTimings::for_voter_paths`].
+    pub fn recommended_timings(&self) -> ControlTimings {
+        let voter_ids = self.voter_node_ids();
+        let observed = self
+            .observed_voter_paths
+            .read()
+            .unwrap_or_else(|p| p.into_inner());
+        let paths: Vec<VoterPath> = if voter_ids.is_empty() {
+            observed.values().copied().collect()
+        } else {
+            voter_ids
+                .iter()
+                .filter_map(|id| observed.get(id).copied())
+                .collect()
+        };
+        resolve_control_timings(self.transport_mode, paths)
+    }
+
+    /// Returns true if observed voter paths recommend a different timing preset than the running
+    /// node's configured timings (a node restart applies the new timings).
+    pub fn restart_required_for_timings(&self) -> bool {
+        self.recommended_timings() != self.configured_timings
+    }
+
+    /// Records the current Pen `goat2-raft` service registration/reconnect health.
+    pub fn set_raft_service_health(&self, health: Option<RaftServiceHealth>) {
+        *self
+            .raft_service_health
+            .write()
+            .unwrap_or_else(|p| p.into_inner()) = health;
+    }
+
+    /// Reads the current Pen `goat2-raft` service registration/reconnect health.
+    pub fn raft_service_health(&self) -> Option<RaftServiceHealth> {
+        self.raft_service_health
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 
     pub async fn wait_for_leader(&self, timeout: Duration) -> Result<NodeId, ControlPlaneError> {
@@ -671,12 +1259,15 @@ impl ControlPlaneHandle {
                 };
                 let control_status = node.status().await;
                 let membership = metrics.membership_config.membership();
-                self.update_membership_cache(
-                    membership
-                        .nodes()
-                        .map(|(id, basic)| (basic.addr.clone(), *id)),
-                );
                 let voter_set: BTreeSet<NodeId> = membership.voter_ids().collect();
+                if membership.nodes().next().is_some() {
+                    self.update_membership_cache(
+                        membership
+                            .nodes()
+                            .map(|(id, basic)| (basic.addr.clone(), *id)),
+                        voter_set.iter().copied(),
+                    );
+                }
                 let leader_node_id = metrics.current_leader;
                 let leader_machine =
                     leader_node_id.and_then(|id| membership.get_node(&id).map(|n| n.addr.clone()));
@@ -696,6 +1287,9 @@ impl ControlPlaneHandle {
                 let voters = members.iter().filter(|m| m.voter).count();
                 let learners = members.iter().filter(|m| !m.voter).count();
                 let last_applied_index = metrics.last_applied.map(|id| id.index());
+                let effective_preset = timings_preset(self.configured_timings);
+                let recommended_preset = timings_preset(self.recommended_timings());
+                let raft_service = self.raft_service_health();
 
                 ControlPlaneHealth {
                     state: ControlPlaneState::Active,
@@ -713,6 +1307,9 @@ impl ControlPlaneHandle {
                     members,
                     last_applied_index,
                     error: None,
+                    timings_preset: Some(effective_preset),
+                    recommended_timings_preset: Some(recommended_preset),
+                    raft_service,
                     control_status,
                 }
             }
@@ -867,6 +1464,7 @@ impl ControlPlaneHandle {
         let _ = self.shutdown_tx.send(true);
         self.dialer.clear();
         self.peers.clear_snapshot_members();
+        self.set_raft_service_health(None);
         let (node, watcher, membership_watcher) = {
             let mut rt = self.runtime.write().unwrap_or_else(|p| p.into_inner());
             rt.state = ControlPlaneState::Stopped;

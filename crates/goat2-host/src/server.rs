@@ -520,6 +520,17 @@ pub fn bind_exclusive(port: u16) -> Result<(tokio::net::TcpListener, PortGuard),
     })
 }
 
+struct DrainListenerGuard {
+    registry: Arc<crate::control::machine::MachineDrainRegistry>,
+    listener_id: u64,
+}
+
+impl Drop for DrainListenerGuard {
+    fn drop(&mut self) {
+        self.registry.remove_change_listener(self.listener_id);
+    }
+}
+
 pub struct Running {
     pub host: Host,
     pub ready: Ready,
@@ -532,6 +543,7 @@ pub struct Running {
     keep_awake: tokio::task::JoinHandle<()>,
     port_guard: PortGuard,
     snapshots: Arc<HostJsonSnapshots>,
+    _drain_listener: DrainListenerGuard,
     /// Detach / stop requests from the app (`/lifecycle`).
     pub lifecycle: Arc<crate::lifecycle::Lifecycle>,
     /// Voice PCM16 WebSocket relay & speech sidecar lifecycle handle (`/ws/speech/{session_id}`).
@@ -1119,7 +1131,10 @@ async fn start_inner(
         goat2_fleet::identity::device_id(&data_dir, || uuid::Uuid::new_v4().to_string())
             .unwrap_or_else(|_| "local".to_owned());
     let control_plane = match Box::pin(crate::control_plane::ControlPlaneHandle::start(
-        crate::control_plane::ControlPlaneConfig::from_env(data_dir.clone(), control_machine_id),
+        crate::control_plane::ControlPlaneConfig::from_env(
+            data_dir.clone(),
+            control_machine_id.clone(),
+        ),
     ))
     .await
     {
@@ -1133,6 +1148,15 @@ async fn start_inner(
         }
     };
     let _ = host.inner.control_plane.set(control_plane.clone());
+    // Hook authoritative drain-state registry into both live fleet wakeups and Pen PeerAccess.
+    let drain_registry = crate::control::machine::drain_registry_for_host(&host);
+    let drain_sched_touch = host.inner.sched.clone();
+    let drain_listener_id =
+        drain_registry.add_change_listener(Arc::new(move || drain_sched_touch.touch()));
+    let drain_listener = DrainListenerGuard {
+        registry: drain_registry.clone(),
+        listener_id: drain_listener_id,
+    };
     // This host's Pen service goat2 (R-D S14): other machines of its mesh read its cards over Pen.
     let sched_touch = host.inner.sched.clone();
     let _ = host
@@ -1150,6 +1174,9 @@ async fn start_inner(
                 phones,
                 on_change: Some(Arc::new(move || sched_touch.touch())),
                 control_plane: Some(control_plane.clone()),
+                drain_registry: Some(drain_registry),
+                local_device_id: Some(control_machine_id),
+                raft_reconnect_policy: crate::pen_service::RaftReconnectPolicy::default(),
             },
         ));
 
@@ -1218,6 +1245,7 @@ async fn start_inner(
         ))
         .merge(crate::lifecycle::router(host.clone(), lifecycle.clone()))
         .merge(crate::remote_update_dispatch::router(host.clone()))
+        .merge(fleet_control_router(host.clone(), ui_token.clone()))
         .merge(crate::assets::router(host.inner.assets.clone()))
         .merge(crate::assets::upload_router(host.inner.uploads.clone()))
         .merge(code_cell_scripts_router(host.clone(), http_guard.clone()));
@@ -1280,6 +1308,7 @@ async fn start_inner(
         keep_awake,
         port_guard,
         snapshots,
+        _drain_listener: drain_listener,
         lifecycle,
         speech,
     })
@@ -1396,6 +1425,157 @@ pub(crate) fn code_cell_scripts_router(
             get(get_script).options(preflight),
         )
         .with_state(ScriptState { host, http_guard })
+}
+
+#[derive(Clone)]
+struct FleetControlState {
+    host: Host,
+    ui_token: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FleetDrainMutationBody {
+    node_id: String,
+}
+
+fn fleet_auth_ok(headers: &axum::http::HeaderMap, ui_token: &str) -> bool {
+    headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .is_some_and(|given| crate::util::token_eq(given, ui_token))
+}
+
+fn surface_to_http(res: crate::api::SurfaceResult) -> axum::response::Response {
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    match res {
+        crate::api::SurfaceResult::Ok { value, .. } => (
+            StatusCode::OK,
+            axum::Json(json!({ "status": "ok", "value": value })),
+        )
+            .into_response(),
+        crate::api::SurfaceResult::Error { error } => {
+            let status = match error.code {
+                crate::api::ErrorCode::InvalidRequest => StatusCode::BAD_REQUEST,
+                crate::api::ErrorCode::NotFound => StatusCode::NOT_FOUND,
+                crate::api::ErrorCode::PermissionDenied => StatusCode::FORBIDDEN,
+                crate::api::ErrorCode::Conflict | crate::api::ErrorCode::FailedPrecondition => {
+                    StatusCode::CONFLICT
+                }
+                crate::api::ErrorCode::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+                _ => StatusCode::INTERNAL_SERVER_ERROR,
+            };
+            (
+                status,
+                axum::Json(json!({ "status": "error", "error": error })),
+            )
+                .into_response()
+        }
+        crate::api::SurfaceResult::NeedsHuman { handoff, next, .. } => (
+            StatusCode::CONFLICT,
+            axum::Json(json!({ "status": "needs_human", "handoff": handoff, "next": next })),
+        )
+            .into_response(),
+    }
+}
+
+fn fleet_control_router(host: Host, ui_token: String) -> Router {
+    use axum::extract::State;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::IntoResponse;
+    use axum::routing::post;
+
+    async fn get_drain_state(
+        State(state): State<FleetControlState>,
+        headers: HeaderMap,
+    ) -> axum::response::Response {
+        if !fleet_auth_ok(&headers, &state.ui_token) {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        let registry = crate::control::machine::drain_registry_for_host(&state.host);
+        let states: std::collections::BTreeMap<String, &str> = registry
+            .snapshot()
+            .into_iter()
+            .map(|(k, v)| (k, v.as_str()))
+            .collect();
+        (
+            StatusCode::OK,
+            axum::Json(json!({
+                "drainStates": states,
+                "corrupt": registry.is_corrupt(),
+                "corruptReason": registry.corrupt_reason(),
+            })),
+        )
+            .into_response()
+    }
+
+    async fn post_cordon(
+        State(state): State<FleetControlState>,
+        headers: HeaderMap,
+        axum::Json(body): axum::Json<FleetDrainMutationBody>,
+    ) -> axum::response::Response {
+        if !fleet_auth_ok(&headers, &state.ui_token) {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        surface_to_http(crate::control::machine::cordon_machine(
+            &state.host,
+            &body.node_id,
+        ))
+    }
+
+    async fn post_uncordon(
+        State(state): State<FleetControlState>,
+        headers: HeaderMap,
+        axum::Json(body): axum::Json<FleetDrainMutationBody>,
+    ) -> axum::response::Response {
+        if !fleet_auth_ok(&headers, &state.ui_token) {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        surface_to_http(crate::control::machine::uncordon_machine(
+            &state.host,
+            &body.node_id,
+        ))
+    }
+
+    async fn post_drain(
+        State(state): State<FleetControlState>,
+        headers: HeaderMap,
+        axum::Json(body): axum::Json<FleetDrainMutationBody>,
+    ) -> axum::response::Response {
+        if !fleet_auth_ok(&headers, &state.ui_token) {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        surface_to_http(crate::control::machine::drain_machine(
+            &state.host,
+            &body.node_id,
+            None,
+        ))
+    }
+
+    async fn post_complete_drain(
+        State(state): State<FleetControlState>,
+        headers: HeaderMap,
+        axum::Json(body): axum::Json<FleetDrainMutationBody>,
+    ) -> axum::response::Response {
+        if !fleet_auth_ok(&headers, &state.ui_token) {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        surface_to_http(crate::control::machine::complete_drain_machine(
+            &state.host,
+            &body.node_id,
+            None,
+        ))
+    }
+
+    Router::new()
+        .route("/api/fleet/drain-state", get(get_drain_state))
+        .route("/api/fleet/cordon", post(post_cordon))
+        .route("/api/fleet/uncordon", post(post_uncordon))
+        .route("/api/fleet/drain", post(post_drain))
+        .route("/api/fleet/complete-drain", post(post_complete_drain))
+        .with_state(FleetControlState { host, ui_token })
 }
 
 /// One HTTP/1.0 request to 127.0.0.1 (std only, 2 s timeouts): status code and JSON body.

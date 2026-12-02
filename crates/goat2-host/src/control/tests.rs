@@ -2318,3 +2318,161 @@ fn parse_human_cli_value_supports_all_types_at_file_and_redacts_errors() {
     assert!(!unknown_err.message.contains(SAMPLE_TOKEN));
     assert!(!unknown_err.message.contains(secret_payload));
 }
+
+#[tokio::test]
+async fn machine_cordon_drain_placement_mcp_handlers_enforce_gate_wake_fleet_and_block_remote_launch()
+ {
+    use crate::api::{
+        MachineCompleteDrainArgs, MachineCordonArgs, MachineDrainArgs, MachinePlacementArgs,
+        MachineUncordonArgs, WsHost,
+    };
+    use crate::mcp::remote_dispatch::{
+        PeerRpcBody, PeerRpcRequest, RemoteWorkKind, handle_peer_rpc,
+    };
+    use crate::ws::peer::Peer;
+
+    let (host, codex, dir) = make_host(sample_probe(
+        None,
+        vec![sample_model("gpt-6.1-terra", Some(false))],
+    ))
+    .await;
+    let cwd = dir.path().display().to_string();
+    let (_auto_id, auto_caller) =
+        start_person_run(&host, &codex, "drain-auto", RuntimeMode::Auto, &cwd).await;
+    let (full_id, full_caller) =
+        start_person_run(&host, &codex, "drain-full", RuntimeMode::FullAccess, &cwd).await;
+
+    // 1. Outside FullAccess, machine.cordon requires approval (NeedsHuman) and leaves state Active.
+    let handoff = host
+        .machine_cordon(
+            &auto_caller,
+            MachineCordonArgs {
+                node_id: "local-dev".into(),
+                client_request_id: "cordon-auto-1".into(),
+            },
+        )
+        .await;
+    assert!(
+        matches!(handoff, SurfaceResult::NeedsHuman { .. }),
+        "expected NeedsHuman outside FullAccess, got {handoff:?}"
+    );
+    assert_eq!(
+        super::machine::machine_drain_state(&host, "local-dev"),
+        goat2_fleet::admission::DrainState::Active
+    );
+
+    // 2. Inside FullAccess, machine.cordon executes and immediately wakes watch_host_status (fleet).
+    let mut fleet_watch = WsHost::watch_host_status(&host).expect("host status watch");
+    let before_seq = *fleet_watch.borrow_and_update();
+
+    let cordoned = ok_val(
+        host.machine_cordon(
+            &full_caller,
+            MachineCordonArgs {
+                node_id: "local-dev".into(),
+                client_request_id: "cordon-full-1".into(),
+            },
+        )
+        .await,
+    );
+    assert_eq!(cordoned["drainState"], "cordoned");
+    assert_eq!(cordoned["acceptingPlacements"], false);
+
+    tokio::time::timeout(Duration::from_secs(2), fleet_watch.changed())
+        .await
+        .expect("cordon must wake subscribe_fleet / watch_host_status immediately")
+        .unwrap();
+    assert!(*fleet_watch.borrow_and_update() > before_seq);
+
+    // 3. machine.placement skips the cordoned local machine with reason "cordoned".
+    let placement = ok_val(
+        host.machine_placement(&auto_caller, MachinePlacementArgs::default())
+            .await,
+    );
+    assert!(placement["eligible"].as_array().unwrap().is_empty());
+    assert_eq!(placement["skipped"][0]["reasons"], json!(["cordoned"]));
+    assert!(placement.get("recommended").is_none());
+
+    // 4. Remote launch RPC (PeerRpcBody::LaunchThread) fails closed with placement_cordoned.
+    let rpc_resp = handle_peer_rpc(
+        &host,
+        &Peer {
+            node_id: "bbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+            name: "remote-peer".into(),
+        },
+        PeerRpcRequest {
+            req_id: "rpc-1".into(),
+            body: PeerRpcBody::LaunchThread {
+                caller_thread_id: full_id.clone(),
+                caller_runtime_mode: RuntimeMode::FullAccess,
+                correlation_id: "corr-cordon-1".into(),
+                work_kind: RemoteWorkKind::Launch,
+                title: "Blocked remote launch".into(),
+                project_id: None,
+                cwd: Some(cwd.clone()),
+                scratch: None,
+                model_selection: None,
+                fallback_model_selection: None,
+                runtime_mode: Some(RuntimeMode::FullAccess),
+                workspace_strategy: None,
+                message: None,
+                notify_on_completion: false,
+                report_delivery: crate::api::ReportDeliveryMode::None,
+                client_request_id: Some("rem-1".into()),
+                caller_thread_title: None,
+                launched_by: None,
+            },
+        },
+    )
+    .await;
+    assert!(!rpc_resp.ok, "remote launch must fail closed when cordoned");
+    let rpc_err = rpc_resp.error.expect("error payload");
+    assert_eq!(rpc_err.code, ErrorCode::FailedPrecondition);
+    assert_eq!(rpc_err.reason, "placement_cordoned");
+
+    // 5. machine.drain (with active runs -> draining) & machine.complete_drain (refused while runs active).
+    let drained = ok_val(
+        host.machine_drain(
+            &full_caller,
+            MachineDrainArgs {
+                node_id: "local-dev".into(),
+                client_request_id: "drain-full-1".into(),
+            },
+        )
+        .await,
+    );
+    assert_eq!(drained["drainState"], "draining");
+    let (code, reason, _) = err_parts(
+        host.machine_complete_drain(
+            &full_caller,
+            MachineCompleteDrainArgs {
+                node_id: "local-dev".into(),
+                client_request_id: "complete-drain-full-1".into(),
+            },
+        )
+        .await,
+    );
+    assert_eq!(code, ErrorCode::FailedPrecondition);
+    assert_eq!(reason, "active_runs_remaining");
+
+    // 6. machine.uncordon restores Active state and placement eligibility.
+    let uncordoned = ok_val(
+        host.machine_uncordon(
+            &full_caller,
+            MachineUncordonArgs {
+                node_id: "local-dev".into(),
+                client_request_id: "uncordon-full-1".into(),
+            },
+        )
+        .await,
+    );
+    assert_eq!(uncordoned["drainState"], "active");
+    assert_eq!(uncordoned["acceptingPlacements"], true);
+
+    let placement_after = ok_val(
+        host.machine_placement(&auto_caller, MachinePlacementArgs::default())
+            .await,
+    );
+    assert_eq!(placement_after["eligible"].as_array().unwrap().len(), 1);
+    assert!(placement_after["skipped"].as_array().unwrap().is_empty());
+}

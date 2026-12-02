@@ -7,21 +7,24 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use goat2_contracts::{
-    ClientFrame, MachineInterest, MachineRef, ThreadStatus, is_ecmascript_whitespace,
+    ClientFrame, MachineInterest, MachinePath, MachineRef, ServerProviderState, ThreadStatus,
+    is_ecmascript_whitespace,
 };
 use goat2_fleet::admission::{
     AdmitContext, AdmitDecision, DrainState, DrainTransitionError, PlacementKey, Reservation,
     admit_with_drain_state,
 };
 use goat2_fleet::placement::{
-    PlacementCandidate, PlacementRanking, PlacementRequirements, score_and_rank_candidates,
+    PlacementCandidate, PlacementProvider, PlacementRanking, PlacementRequirements,
+    score_and_rank_candidates,
 };
 use goat2_fleet::{RelayTrafficCounters, project_fleet_machine_telemetry};
 use serde_json::{Value, json};
 
 use crate::api::{
-    Caller, ErrorCode, MachineConnectArgs, MachineForgetArgs, MachineStatusArgs, MachineTrustArgs,
-    SurfaceResult, WsHost,
+    Caller, ErrorCode, MachineCompleteDrainArgs, MachineConnectArgs, MachineCordonArgs,
+    MachineDrainArgs, MachineForgetArgs, MachinePlacementArgs, MachineStatusArgs, MachineTrustArgs,
+    MachineUncordonArgs, SurfaceResult, WsHost,
 };
 use crate::core::Host;
 
@@ -413,6 +416,7 @@ fn mirror_drain_state_to_links(host: &Host, node_id: &str, state: DrainState) {
     {
         links.set_machine_drain_state(node_id, state);
     }
+    host.inner.sched.touch();
 }
 
 fn active_runs_for_machine(host: &Host, node_id: &str) -> Option<u32> {
@@ -975,6 +979,322 @@ pub(crate) async fn forget(host: &Host, caller: &Caller, args: MachineForgetArgs
         "forgotten": true,
         "nodeId": args.node_id,
     });
+    crate::control::redact_host_value(host, &mut out);
+    SurfaceResult::ok(out)
+}
+
+/// `machine.cordon`: cordon a machine so it refuses new placements while preserving running work.
+pub(crate) async fn cordon(host: &Host, caller: &Caller, args: MachineCordonArgs) -> SurfaceResult {
+    const PATH: &str = "machine.cordon";
+    if !validate_device_id(&args.node_id) {
+        return SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_node_id",
+            "nodeId must start with a letter or digit and use only letters, digits, '.', '_' or '-' (1 to 256 characters).",
+            false,
+        );
+    }
+    let _fenced =
+        match crate::control::gate::fence_and_authorize_write(host, caller, PATH, None).await {
+            Ok(guard) => guard,
+            Err(res) => return res,
+        };
+    let mut res = cordon_machine(host, &args.node_id);
+    if let SurfaceResult::Ok { ref mut value, .. } = res {
+        crate::control::redact_host_value(host, value);
+    }
+    res
+}
+
+/// `machine.uncordon`: uncordon a machine back to active placement admission.
+pub(crate) async fn uncordon(
+    host: &Host,
+    caller: &Caller,
+    args: MachineUncordonArgs,
+) -> SurfaceResult {
+    const PATH: &str = "machine.uncordon";
+    if !validate_device_id(&args.node_id) {
+        return SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_node_id",
+            "nodeId must start with a letter or digit and use only letters, digits, '.', '_' or '-' (1 to 256 characters).",
+            false,
+        );
+    }
+    let _fenced =
+        match crate::control::gate::fence_and_authorize_write(host, caller, PATH, None).await {
+            Ok(guard) => guard,
+            Err(res) => return res,
+        };
+    let mut res = uncordon_machine(host, &args.node_id);
+    if let SurfaceResult::Ok { ref mut value, .. } = res {
+        crate::control::redact_host_value(host, value);
+    }
+    res
+}
+
+/// `machine.drain`: transition a machine into draining (or drained if zero runs are active).
+pub(crate) async fn drain(host: &Host, caller: &Caller, args: MachineDrainArgs) -> SurfaceResult {
+    const PATH: &str = "machine.drain";
+    if !validate_device_id(&args.node_id) {
+        return SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_node_id",
+            "nodeId must start with a letter or digit and use only letters, digits, '.', '_' or '-' (1 to 256 characters).",
+            false,
+        );
+    }
+    let _fenced =
+        match crate::control::gate::fence_and_authorize_write(host, caller, PATH, None).await {
+            Ok(guard) => guard,
+            Err(res) => return res,
+        };
+    let mut res = drain_machine(host, &args.node_id, None);
+    if let SurfaceResult::Ok { ref mut value, .. } = res {
+        crate::control::redact_host_value(host, value);
+    }
+    res
+}
+
+/// `machine.complete_drain`: finalize draining once zero active runs remain.
+pub(crate) async fn complete_drain(
+    host: &Host,
+    caller: &Caller,
+    args: MachineCompleteDrainArgs,
+) -> SurfaceResult {
+    const PATH: &str = "machine.complete_drain";
+    if !validate_device_id(&args.node_id) {
+        return SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_node_id",
+            "nodeId must start with a letter or digit and use only letters, digits, '.', '_' or '-' (1 to 256 characters).",
+            false,
+        );
+    }
+    let _fenced =
+        match crate::control::gate::fence_and_authorize_write(host, caller, PATH, None).await {
+            Ok(guard) => guard,
+            Err(res) => return res,
+        };
+    let mut res = complete_drain_machine(host, &args.node_id, None);
+    if let SurfaceResult::Ok { ref mut value, .. } = res {
+        crate::control::redact_host_value(host, value);
+    }
+    res
+}
+
+/// `machine.placement`: rank eligible local and remote fleet machines for workload placement.
+pub(crate) async fn placement(
+    host: &Host,
+    _caller: &Caller,
+    args: MachinePlacementArgs,
+) -> SurfaceResult {
+    observe_local_active_runs(host);
+
+    let mut candidates = Vec::new();
+    let local_machine = WsHost::this_machine(host);
+    let local_node_id = local_machine.as_ref().map(|m| m.node_id.clone());
+    let local_status = WsHost::host_status(host);
+    let local_fleet_sample = WsHost::fleet(host).and_then(Result::ok).and_then(|snap| {
+        local_node_id.as_deref().and_then(|id| {
+            snap.machines
+                .into_iter()
+                .find(|m| m.status.machine.node_id == id)
+                .and_then(|m| m.sample)
+        })
+    });
+    let local_drain = local_node_id
+        .as_deref()
+        .map(|id| machine_drain_state(host, id))
+        .unwrap_or(DrainState::Active);
+    let local_providers: Vec<PlacementProvider> = host
+        .inner
+        .providers
+        .current()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| PlacementProvider {
+            instance_id: p.instance_id.as_str().to_owned(),
+            driver: p.driver,
+            active: p.enabled && p.probe.installed && p.probe.status == ServerProviderState::Ready,
+        })
+        .collect();
+    let local_mem_free = local_fleet_sample.as_ref().and_then(|s| {
+        if s.memory_total_bytes > 0 {
+            let free = s.memory_total_bytes.saturating_sub(s.memory_used_bytes);
+            Some((free as f64 / s.memory_total_bytes as f64).clamp(0.0, 1.0))
+        } else {
+            None
+        }
+    });
+    candidates.push(PlacementCandidate {
+        host_key: None,
+        reachable: true,
+        compatible: true,
+        drain_state: local_drain,
+        pressure_level: local_status.as_ref().map(|s| s.pressure.level.clone()),
+        load_per_core: local_fleet_sample
+            .as_ref()
+            .and_then(|s| s.load_per_core)
+            .or_else(|| local_status.as_ref().and_then(|s| s.pressure.load_per_core)),
+        running: local_status
+            .as_ref()
+            .map(|s| s.admission.running)
+            .unwrap_or(0),
+        pending: local_status
+            .as_ref()
+            .map(|s| s.admission.waiting)
+            .unwrap_or(0),
+        max_threads: local_status.as_ref().and_then(|s| s.admission.max_runs),
+        memory_free_ratio: local_mem_free,
+        disk_available_bytes: local_fleet_sample
+            .as_ref()
+            .map(|s| s.disk.available_bytes)
+            .or_else(|| local_status.as_ref().map(|s| s.disk.available_bytes)),
+        platform_os: Some(std::env::consts::OS.to_owned()),
+        providers: local_providers,
+        relayed: false,
+    });
+
+    let pen_links = host
+        .inner
+        .pen_links
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    if let Some(links) = pen_links {
+        for (pen_node_id, device_id, _name) in links.bound_members() {
+            if local_node_id.as_deref() == Some(device_id.as_str()) {
+                continue;
+            }
+            let drain_state = machine_drain_state(host, &device_id);
+            let active_path = links.active_path_for_node(&pen_node_id);
+            let cached = links.cached_host_status(&device_id);
+            let relayed = active_path == Some(MachinePath::Relay)
+                || cached
+                    .as_ref()
+                    .and_then(|c| c.relay_telemetry.as_ref())
+                    .is_some_and(|r| r.relayed_connections > 0 && r.direct_connections == 0);
+            let candidate = match cached {
+                Some(remote) => {
+                    let mem_free = remote.sample.as_ref().and_then(|s| {
+                        if s.memory_total_bytes > 0 {
+                            let free = s.memory_total_bytes.saturating_sub(s.memory_used_bytes);
+                            Some((free as f64 / s.memory_total_bytes as f64).clamp(0.0, 1.0))
+                        } else {
+                            None
+                        }
+                    });
+                    PlacementCandidate {
+                        host_key: Some(device_id),
+                        reachable: true,
+                        compatible: true,
+                        drain_state,
+                        pressure_level: remote
+                            .pressure
+                            .as_ref()
+                            .map(|p| p.level.clone())
+                            .or_else(|| remote.sample.as_ref().map(|s| s.pressure.level.clone())),
+                        load_per_core: remote
+                            .sample
+                            .as_ref()
+                            .and_then(|s| s.load_per_core)
+                            .or_else(|| remote.pressure.as_ref().and_then(|p| p.load_per_core)),
+                        running: remote
+                            .admission
+                            .as_ref()
+                            .map(|a| a.running)
+                            .unwrap_or(remote.threads.running),
+                        pending: remote
+                            .admission
+                            .as_ref()
+                            .map(|a| a.waiting)
+                            .unwrap_or(remote.threads.queued),
+                        max_threads: remote.admission.as_ref().and_then(|a| a.max_runs),
+                        memory_free_ratio: mem_free,
+                        disk_available_bytes: remote
+                            .sample
+                            .as_ref()
+                            .map(|s| s.disk.available_bytes)
+                            .or_else(|| remote.disk.as_ref().map(|d| d.available_bytes)),
+                        platform_os: Some(remote.platform),
+                        providers: remote
+                            .providers
+                            .into_iter()
+                            .map(|p| PlacementProvider {
+                                instance_id: p.instance_id,
+                                driver: p.driver,
+                                active: p.enabled
+                                    && p.installed
+                                    && p.status == ServerProviderState::Ready,
+                            })
+                            .collect(),
+                        relayed,
+                    }
+                }
+                None => PlacementCandidate {
+                    host_key: Some(device_id),
+                    reachable: active_path.is_some(),
+                    compatible: active_path.is_some(),
+                    drain_state,
+                    pressure_level: None,
+                    load_per_core: None,
+                    running: 0,
+                    pending: 0,
+                    max_threads: None,
+                    memory_free_ratio: None,
+                    disk_available_bytes: None,
+                    platform_os: None,
+                    providers: Vec::new(),
+                    relayed,
+                },
+            };
+            candidates.push(candidate);
+        }
+    }
+
+    let reqs = PlacementRequirements {
+        platform: args.platform,
+        provider_instance_id: args.provider_instance_id,
+        driver: args.driver,
+        min_disk_bytes: args.min_disk_bytes,
+        prefer_direct: args.prefer_direct.unwrap_or(true),
+    };
+    let ranking = select_placement_target(&candidates, &reqs);
+    let eligible: Vec<Value> = ranking
+        .eligible
+        .iter()
+        .map(|r| {
+            json!({
+                "rank": r.rank,
+                "host": r.host_key,
+                "score": r.score,
+                "pressure": r.pressure_level,
+                "loadPerCore": r.load_per_core,
+                "running": r.running,
+                "relayed": r.relayed,
+            })
+        })
+        .collect();
+    let skipped: Vec<Value> = ranking
+        .skipped
+        .iter()
+        .map(|s| {
+            let reasons: Vec<&'static str> = s.reasons.iter().map(|r| r.as_str()).collect();
+            json!({
+                "host": s.host_key,
+                "reasons": reasons,
+            })
+        })
+        .collect();
+
+    let mut out_map = serde_json::Map::new();
+    if let Some(rec) = ranking.recommended {
+        out_map.insert("recommended".into(), rec.map_or(Value::Null, |h| json!(h)));
+    }
+    out_map.insert("eligible".into(), Value::Array(eligible));
+    out_map.insert("skipped".into(), Value::Array(skipped));
+    let mut out = Value::Object(out_map);
     crate::control::redact_host_value(host, &mut out);
     SurfaceResult::ok(out)
 }

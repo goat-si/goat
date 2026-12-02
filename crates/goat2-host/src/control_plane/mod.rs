@@ -15,12 +15,19 @@ pub use goat2_control::state::LineageId;
 pub use goat2_control::wire::SERVICE as RAFT_SERVICE;
 pub use goat2_control::{
     Command, ControlEntry, ControlNode, ControlState, ControlTimings, MachineId, NodeConfig,
-    NodeId, RaftRequest, RaftResponse, Response,
+    NodeId, RaftRequest, RaftResponse, Response, VoterPath,
 };
 pub use handle::{
-    CONTROL_PLANE_ENV, ControlPlaneConfig, ControlPlaneError, ControlPlaneHandle, ControlPlaneMode,
+    CONTROL_PLANE_BOOTSTRAP_ENV, CONTROL_PLANE_CAMPAIGN_ENV, CONTROL_PLANE_CLUSTER_ID_ENV,
+    CONTROL_PLANE_ENV, CONTROL_PLANE_NODE_ID_ENV, CONTROL_PLANE_PEERS_ENV,
+    CONTROL_PLANE_TRANSPORT_ENV, ClusterPeerConfig, ControlPlaneConfig, ControlPlaneError,
+    ControlPlaneHandle, ControlPlaneMode, ControlTransportMode, resolve_control_timings,
+    timings_preset,
 };
-pub use status::{ControlPlaneHealth, ControlPlaneState, RaftMemberView};
+pub use status::{
+    ControlPlaneHealth, ControlPlaneState, ControlTimingsPreset, RaftMemberView, RaftServiceHealth,
+    RaftServiceState,
+};
 pub use transport::{
     BoxedRaftStream, PeerDirectory, PeerEndpoint, PenRaftDialer, RaftDialFuture, RaftDialer,
     RaftIo, SwappableRaftDialer,

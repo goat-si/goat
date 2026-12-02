@@ -1522,6 +1522,54 @@ pub struct MachineForgetArgs {
     pub client_request_id: String,
 }
 
+/// `machine.cordon` (`goat_machine_cordon`) arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MachineCordonArgs {
+    pub node_id: String,
+    pub client_request_id: String,
+}
+
+/// `machine.uncordon` (`goat_machine_uncordon`) arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MachineUncordonArgs {
+    pub node_id: String,
+    pub client_request_id: String,
+}
+
+/// `machine.drain` (`goat_machine_drain`) arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MachineDrainArgs {
+    pub node_id: String,
+    pub client_request_id: String,
+}
+
+/// `machine.complete_drain` (`goat_machine_complete_drain`) arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MachineCompleteDrainArgs {
+    pub node_id: String,
+    pub client_request_id: String,
+}
+
+/// `machine.placement` (`goat_machine_placement`) arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MachinePlacementArgs {
+    #[serde(default)]
+    pub platform: Option<String>,
+    #[serde(default)]
+    pub provider_instance_id: Option<String>,
+    #[serde(default)]
+    pub driver: Option<String>,
+    #[serde(default)]
+    pub min_disk_bytes: Option<u64>,
+    #[serde(default)]
+    pub prefer_direct: Option<bool>,
+}
+
 /// What the MCP module needs from the host. The MCP module owns the registry, `goat_describe`,
 /// argument decoding, `clientRequestId` reservation and the HTTP/auth layer; the host owns the
 /// effects. Every method returns the v1 three-shape envelope.
@@ -2165,6 +2213,64 @@ pub trait McpHost: Send + Sync + 'static {
             ErrorCode::Unavailable,
             "not_supported",
             "machine.forget is not supported here",
+            false,
+        )
+    }
+    /// `machine.cordon`: cordon a machine so it refuses new placements while preserving running work.
+    async fn machine_cordon(&self, caller: &Caller, args: MachineCordonArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "machine.cordon is not supported here",
+            false,
+        )
+    }
+    /// `machine.uncordon`: uncordon a machine back to active placement admission.
+    async fn machine_uncordon(&self, caller: &Caller, args: MachineUncordonArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "machine.uncordon is not supported here",
+            false,
+        )
+    }
+    /// `machine.drain`: transition a machine into draining (or drained if zero runs are active).
+    async fn machine_drain(&self, caller: &Caller, args: MachineDrainArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "machine.drain is not supported here",
+            false,
+        )
+    }
+    /// `machine.complete_drain`: finalize draining once zero active runs remain.
+    async fn machine_complete_drain(
+        &self,
+        caller: &Caller,
+        args: MachineCompleteDrainArgs,
+    ) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "machine.complete_drain is not supported here",
+            false,
+        )
+    }
+    /// `machine.placement`: rank eligible fleet machines for workload placement.
+    async fn machine_placement(
+        &self,
+        caller: &Caller,
+        args: MachinePlacementArgs,
+    ) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "machine.placement is not supported here",
             false,
         )
     }

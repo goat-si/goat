@@ -200,5 +200,73 @@ describe("GOAT 2 fleet adapter: host-reported Home and relay metadata (zero fabr
     expect(view.homeMachineName).toBeNull();
     expect(view.relayTotalBytesToday).toBeNull();
     expect(view.relayBytesByMachine.size).toBe(0);
+    expect(view.drainStates.size).toBe(0);
+    expect(view.controlPlane).toBeNull();
+  });
+
+  it("reads host-reported drainState across machine, status, and snapshot map without fabricating missing states", () => {
+    const withDrainStates = {
+      drainStates: { "dev-3": "drained", "dev-4": "invalid_value" },
+      machines: [
+        machine("dev-1", "Studio", { drainState: "cordoned" }),
+        {
+          status: { machine: { nodeId: "dev-2", name: "Worker" }, state: "online", version: "1", drainState: "draining" },
+        },
+        machine("dev-3", "Drained Node"),
+        machine("dev-4", "Plain Node"),
+      ],
+    } as unknown as FleetSnapshot;
+
+    const view = createGoat2FleetAdapter(() => 1)(withDrainStates, true);
+    expect(view.drainStates.get("dev-1")).toBe("cordoned");
+    expect(view.drainStates.get("dev-2")).toBe("draining");
+    expect(view.drainStates.get("dev-3")).toBe("drained");
+    expect(view.drainStates.has("dev-4")).toBe(false);
+  });
+
+  it("parses Raft controlPlane health and home.healthy fallback without fabricating degradation", () => {
+    const quorumLost = {
+      controlPlane: {
+        state: "quorum_lost",
+        hasQuorum: false,
+        leaderNodeId: "dev-1",
+        voters: ["dev-1", "dev-2", "dev-3"],
+        raftServiceHealthy: false,
+        error: "2 of 3 voters unreachable",
+      },
+      machines: [machine("dev-1", "Studio Home")],
+    } as unknown as FleetSnapshot;
+    const lostView = createGoat2FleetAdapter(() => 1)(quorumLost, true);
+    expect(lostView.controlPlane).toMatchObject({
+      state: "quorum_lost",
+      hasQuorum: false,
+      leaderNodeId: "dev-1",
+      leaderName: "Studio Home",
+      voterCount: 3,
+      raftServiceHealthy: false,
+      superseded: false,
+      error: "2 of 3 voters unreachable",
+    });
+
+    const homeUnhealthy = {
+      home: { nodeId: "dev-1", name: "Studio Home", voterCount: 3, healthy: false },
+      machines: [machine("dev-1", "Studio Home")],
+    } as unknown as FleetSnapshot;
+    const degradedView = createGoat2FleetAdapter(() => 2)(homeUnhealthy, true);
+    expect(degradedView.controlPlane).toMatchObject({
+      state: "degraded",
+      hasQuorum: false,
+      leaderNodeId: "dev-1",
+      leaderName: "Studio Home",
+      voterCount: 3,
+    });
+
+    const homeHealthy = {
+      home: { nodeId: "dev-1", name: "Studio Home", voterCount: 3, healthy: true },
+      machines: [machine("dev-1", "Studio Home")],
+    } as unknown as FleetSnapshot;
+    const healthyView = createGoat2FleetAdapter(() => 3)(homeHealthy, true);
+    expect(healthyView.controlPlane?.state).toBe("healthy");
+    expect(healthyView.controlPlane?.hasQuorum).toBe(true);
   });
 });

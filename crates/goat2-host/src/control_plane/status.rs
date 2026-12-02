@@ -15,6 +15,69 @@ pub enum ControlPlaneState {
     Stopped,
 }
 
+/// Registration and reconnect state of the Pen `goat2-raft` service listener.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RaftServiceState {
+    Unregistered,
+    Registered,
+    Reconnecting,
+    Failed,
+}
+
+/// Point-in-time health of the Pen `goat2-raft` service registration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RaftServiceHealth {
+    pub state: RaftServiceState,
+    pub reconnect_attempts: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
+impl RaftServiceHealth {
+    pub fn unregistered() -> Self {
+        Self {
+            state: RaftServiceState::Unregistered,
+            reconnect_attempts: 0,
+            last_error: None,
+        }
+    }
+
+    pub fn registered(reconnect_attempts: u32) -> Self {
+        Self {
+            state: RaftServiceState::Registered,
+            reconnect_attempts,
+            last_error: None,
+        }
+    }
+
+    pub fn reconnecting(reconnect_attempts: u32, error: impl Into<String>) -> Self {
+        Self {
+            state: RaftServiceState::Reconnecting,
+            reconnect_attempts,
+            last_error: Some(error.into()),
+        }
+    }
+
+    pub fn failed(reconnect_attempts: u32, error: impl Into<String>) -> Self {
+        Self {
+            state: RaftServiceState::Failed,
+            reconnect_attempts,
+            last_error: Some(error.into()),
+        }
+    }
+}
+
+/// Effective Raft timing preset derived from `ControlTimings`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ControlTimingsPreset {
+    Direct,
+    Relay,
+    Custom,
+}
+
 /// Summary view of a single Raft member in the control-plane cluster.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -56,6 +119,12 @@ pub struct ControlPlaneHealth {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timings_preset: Option<ControlTimingsPreset>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended_timings_preset: Option<ControlTimingsPreset>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raft_service: Option<RaftServiceHealth>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control_status: Option<goat2_control::status::ControlStatus>,
 }
 
@@ -77,6 +146,9 @@ impl ControlPlaneHealth {
             members: Vec::new(),
             last_applied_index: None,
             error: None,
+            timings_preset: None,
+            recommended_timings_preset: None,
+            raft_service: None,
             control_status: None,
         }
     }
@@ -98,6 +170,9 @@ impl ControlPlaneHealth {
             members: Vec::new(),
             last_applied_index: None,
             error: None,
+            timings_preset: None,
+            recommended_timings_preset: None,
+            raft_service: None,
             control_status: None,
         }
     }
@@ -119,6 +194,9 @@ impl ControlPlaneHealth {
             members: Vec::new(),
             last_applied_index: None,
             error: Some(reason),
+            timings_preset: None,
+            recommended_timings_preset: None,
+            raft_service: None,
             control_status: None,
         }
     }
@@ -146,6 +224,9 @@ impl ControlPlaneHealth {
             members: Vec::new(),
             last_applied_index: None,
             error: None,
+            timings_preset: None,
+            recommended_timings_preset: None,
+            raft_service: None,
             control_status: None,
         }
     }

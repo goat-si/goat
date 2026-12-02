@@ -172,6 +172,20 @@ impl GatePolicy {
                     "This needs a person's {SETTINGS_WRITE_SCOPE} approval for {path}. GOAT asked them on the needs-you card; call again once they answer."
                 ),
             }),
+            "machine.cordon" | "machine.uncordon" | "machine.drain" | "machine.complete_drain" => {
+                Ok(Self {
+                    scope: SETTINGS_WRITE_SCOPE.to_owned(),
+                    full_access_bypass: true,
+                    allow_session: true,
+                    summary: "Allow this agent to change machine drain state?".to_owned(),
+                    detail: format!(
+                        "The agent wants to run {path} to update machine cordon or drain state."
+                    ),
+                    handoff_title: format!(
+                        "This needs a person's {SETTINGS_WRITE_SCOPE} approval for {path}. GOAT asked them on the needs-you card; call again once they answer."
+                    ),
+                })
+            }
             _ => Ok(Self {
                 scope: SETTINGS_WRITE_SCOPE.to_owned(),
                 full_access_bypass: true,

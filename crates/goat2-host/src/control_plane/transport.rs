@@ -196,6 +196,26 @@ impl PeerDirectory {
         })
     }
 
+    /// Look up the Pen 2 node id associated with a Raft [`NodeId`], if known.
+    pub fn pen_node_id_for(&self, node_id: NodeId) -> Option<String> {
+        let inner = self.inner.read().unwrap_or_else(|p| p.into_inner());
+        inner
+            .by_node_id
+            .get(&node_id)
+            .map(|e| e.pen_node_id.clone())
+            .filter(|s| !s.is_empty())
+    }
+
+    /// Look up the machine id associated with a Raft [`NodeId`], if known.
+    pub fn machine_id_for(&self, node_id: NodeId) -> Option<String> {
+        let inner = self.inner.read().unwrap_or_else(|p| p.into_inner());
+        inner
+            .by_node_id
+            .get(&node_id)
+            .map(|e| e.machine_id.clone())
+            .filter(|s| !s.is_empty())
+    }
+
     /// Resolves a verified incoming Pen node id to its Raft [`NodeId`], failing closed (`None`)
     /// when no authoritative mapping exists.
     pub fn resolve_sender_node_id<F>(

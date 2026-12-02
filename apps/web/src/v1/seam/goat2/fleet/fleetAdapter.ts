@@ -6,7 +6,14 @@ import type { EnvironmentId, HostStatusEntry, HostStatusMetrics } from "@goat/co
 import type { FleetMachine, FleetSnapshot } from "@goat/client-runtime/state/fleet";
 import { UNKNOWN_FLEET_CONNECTION, type FleetConnection } from "@goat/client-runtime/state/fleet-connection";
 import { fleetMachineHeat, NO_FLEET_HEAT, type FleetMachineHeat } from "@goat/client-runtime/state/fleet-heat";
-import { readHostHomeMetadata, readHostRelayMetadata } from "../../../../fleet/fleetControlMeta.ts";
+import {
+  readHostControlPlaneMetadata,
+  readHostDrainStates,
+  readHostHomeMetadata,
+  readHostRelayMetadata,
+  type HostControlPlaneMetadata,
+  type HostDrainState,
+} from "../../../../fleet/fleetControlMeta.ts";
 import { recordHostSamples, type HostHistory } from "../../../components/fleet/fleetTelemetry";
 
 export interface Goat2FleetView {
@@ -41,9 +48,14 @@ export interface Goat2FleetView {
   readonly relayBytesByMachine: ReadonlyMap<string, number>;
   /** Host-reported total relay bytes transferred today across the fleet, or null when not reported. */
   readonly relayTotalBytesToday: number | null;
+  /** Host-reported drain/cordon state per machine id (only populated for machines reporting a drain state). */
+  readonly drainStates: ReadonlyMap<string, HostDrainState>;
+  /** Host-reported Raft / control-plane health metadata, or null when not reported. */
+  readonly controlPlane: HostControlPlaneMetadata | null;
 }
 
 const EMPTY_RELAY_MAP: ReadonlyMap<string, number> = new Map();
+const EMPTY_DRAIN_MAP: ReadonlyMap<string, HostDrainState> = new Map();
 
 /** Same reading: HostSample has no timestamp of its own, so a snapshot sent for a run-count change is not a new point. */
 const sameReading = (a: HostSample, b: HostSample) =>
@@ -202,6 +214,8 @@ export function createGoat2FleetAdapter(now: () => number = Date.now) {
     const currentMachineId = machines[0]?.id ?? null;
     const home = readHostHomeMetadata(input);
     const relay = readHostRelayMetadata(input);
+    const drainStates = readHostDrainStates(input);
+    const controlPlane = readHostControlPlaneMetadata(input);
     const view: Goat2FleetView = {
       snapshot: {
         machines,
@@ -227,6 +241,8 @@ export function createGoat2FleetAdapter(now: () => number = Date.now) {
       homeMachineName: home?.name ?? null,
       relayBytesByMachine: relay?.perMachineBytes ?? EMPTY_RELAY_MAP,
       relayTotalBytesToday: relay?.bytesToday ?? null,
+      drainStates: drainStates.size > 0 ? drainStates : EMPTY_DRAIN_MAP,
+      controlPlane,
     };
     lastInput = input;
     lastLive = live;

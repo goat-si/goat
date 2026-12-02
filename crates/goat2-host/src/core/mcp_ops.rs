@@ -6936,6 +6936,46 @@ impl McpHost for Host {
         crate::control::machine::forget(self, caller, args).await
     }
 
+    async fn machine_cordon(
+        &self,
+        caller: &Caller,
+        args: crate::api::MachineCordonArgs,
+    ) -> SurfaceResult {
+        crate::control::machine::cordon(self, caller, args).await
+    }
+
+    async fn machine_uncordon(
+        &self,
+        caller: &Caller,
+        args: crate::api::MachineUncordonArgs,
+    ) -> SurfaceResult {
+        crate::control::machine::uncordon(self, caller, args).await
+    }
+
+    async fn machine_drain(
+        &self,
+        caller: &Caller,
+        args: crate::api::MachineDrainArgs,
+    ) -> SurfaceResult {
+        crate::control::machine::drain(self, caller, args).await
+    }
+
+    async fn machine_complete_drain(
+        &self,
+        caller: &Caller,
+        args: crate::api::MachineCompleteDrainArgs,
+    ) -> SurfaceResult {
+        crate::control::machine::complete_drain(self, caller, args).await
+    }
+
+    async fn machine_placement(
+        &self,
+        caller: &Caller,
+        args: crate::api::MachinePlacementArgs,
+    ) -> SurfaceResult {
+        crate::control::machine::placement(self, caller, args).await
+    }
+
     async fn decision_request(&self, caller: &Caller, args: DecisionRequestArgs) -> SurfaceResult {
         const VALID_PROFILES: &[&str] =
             &["observer", "worker", "manager", "merge-manager", "owner"];

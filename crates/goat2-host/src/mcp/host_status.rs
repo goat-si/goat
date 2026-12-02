@@ -7,9 +7,7 @@ use std::time::Duration;
 use goat2_contracts::{MachineRef, ServerProviderState};
 use goat2_fleet::RelayTrafficCounters;
 use goat2_fleet::admission::DrainState;
-use goat2_fleet::placement::{
-    PlacementCandidate, PlacementProvider, PlacementRequirements, score_and_rank_candidates,
-};
+use goat2_fleet::placement::{PlacementCandidate, PlacementProvider, PlacementRequirements};
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
@@ -612,7 +610,7 @@ fn rank_placement(entries: &[EvaluatedEntry], reqs: &HostStatusPlacementArgs) ->
         min_disk_bytes: None,
         prefer_direct: true,
     };
-    let ranking = score_and_rank_candidates(&candidates, &placement_reqs);
+    let ranking = crate::control::machine::select_placement_target(&candidates, &placement_reqs);
 
     let ranked_json: Vec<Value> = ranking
         .eligible

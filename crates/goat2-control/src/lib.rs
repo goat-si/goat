@@ -18,7 +18,9 @@ pub mod transport;
 pub mod types;
 pub mod wire;
 
-pub use node::{ControlAccess, ControlAuthorizer, ControlNode, ControlTimings, NodeConfig};
+pub use node::{
+    ControlAccess, ControlAuthorizer, ControlNode, ControlTimings, NodeConfig, VoterPath,
+};
 pub use state::{
     Command, ControlEntry, ControlState, MAX_ENTRY_BYTES, MAX_INLINE_PAYLOAD_BYTES,
     MAX_METADATA_STRING_BYTES, MAX_SNAPSHOT_CHUNKS, MAX_SNAPSHOT_COMPRESSED_BYTES,

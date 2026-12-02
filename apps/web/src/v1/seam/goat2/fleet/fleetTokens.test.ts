@@ -34,6 +34,7 @@ const FLEET_UI_FILES = [
   "FleetSummaryStrip.tsx",
   "FleetFilterBar.tsx",
   "FleetHostMenu.tsx",
+  "FleetRaftRecoveryBanner.tsx",
 ] as const;
 
 describe("Fleet semantic tokens and anti-slop guards", () => {

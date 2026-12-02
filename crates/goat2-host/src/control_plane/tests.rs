@@ -1,19 +1,23 @@
+use std::collections::BTreeMap;
 use std::io;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use goat2_control::disk::{ClusterInfo, ControlDir};
 use goat2_control::state::LineageId;
 use goat2_control::wire::Dialer as _;
-use goat2_control::{Command, ControlTimings, NodeId, RaftRequest, Response};
+use goat2_control::{Command, ControlTimings, NodeId, RaftRequest, Response, VoterPath};
 use goat2_mesh::pen::{ServiceTarget, SnapshotMember};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::oneshot;
 
 use crate::control_plane::{
-    BoxedRaftStream, CONTROL_PLANE_ENV, ControlPlaneConfig, ControlPlaneError, ControlPlaneHandle,
-    ControlPlaneMode, ControlPlaneState, PeerDirectory, PeerEndpoint, RaftDialFuture, RaftDialer,
-    SwappableRaftDialer,
+    BoxedRaftStream, CONTROL_PLANE_BOOTSTRAP_ENV, CONTROL_PLANE_CAMPAIGN_ENV,
+    CONTROL_PLANE_CLUSTER_ID_ENV, CONTROL_PLANE_ENV, CONTROL_PLANE_NODE_ID_ENV,
+    CONTROL_PLANE_PEERS_ENV, CONTROL_PLANE_TRANSPORT_ENV, ClusterPeerConfig, ControlPlaneConfig,
+    ControlPlaneError, ControlPlaneHandle, ControlPlaneMode, ControlPlaneState,
+    ControlTimingsPreset, ControlTransportMode, PeerDirectory, PeerEndpoint, RaftDialFuture,
+    RaftDialer, RaftServiceHealth, RaftServiceState, SwappableRaftDialer,
 };
 use crate::pen_links::Bindings;
 
@@ -629,4 +633,401 @@ async fn peer_bound_to_local_device_id_is_refused_and_cannot_spoof_self_node() {
     );
 
     handle.shutdown().await;
+}
+
+struct MultiEnvRestore {
+    saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+}
+
+impl MultiEnvRestore {
+    fn set(pairs: &[(&'static str, Option<&str>)]) -> Self {
+        let mut saved = Vec::with_capacity(pairs.len());
+        for &(key, val) in pairs {
+            saved.push((key, std::env::var_os(key)));
+            // SAFETY: Serialized across tests via ENV_LOCK.
+            unsafe {
+                match val {
+                    Some(v) => std::env::set_var(key, v),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+        Self { saved }
+    }
+}
+
+impl Drop for MultiEnvRestore {
+    fn drop(&mut self) {
+        // SAFETY: Serialized across tests via ENV_LOCK.
+        unsafe {
+            for (key, prev) in &self.saved {
+                match prev {
+                    Some(v) => std::env::set_var(key, v),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn config_from_env_supports_cluster_mode_peers_and_dynamic_direct_vs_relay_timings() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+
+    // 1. Cluster mode with direct voters + relay learner => Auto selects direct timings.
+    {
+        let _env = MultiEnvRestore::set(&[
+            (CONTROL_PLANE_ENV, Some("cluster")),
+            (CONTROL_PLANE_CLUSTER_ID_ENV, Some("cluster-prod")),
+            (CONTROL_PLANE_NODE_ID_ENV, Some("2")),
+            (CONTROL_PLANE_BOOTSTRAP_ENV, Some("cluster")),
+            (
+                CONTROL_PLANE_PEERS_ENV,
+                Some(
+                    "1:m1:aaaaaaaaaaaaaaaaaaaaaaaaaa:direct:voter,3:m3:cccccccccccccccccccccccccc:direct:voter,4:m4:dddddddddddddddddddddddddd:relay:learner",
+                ),
+            ),
+            (CONTROL_PLANE_TRANSPORT_ENV, Some("auto")),
+            (CONTROL_PLANE_CAMPAIGN_ENV, Some("witness")),
+        ]);
+        let cfg = ControlPlaneConfig::from_env(tmp.path().to_path_buf(), "m2".into());
+        assert_eq!(
+            cfg.mode,
+            ControlPlaneMode::ClusterMember {
+                node_id: 2,
+                cluster_id: "cluster-prod".into(),
+                bootstrap_single_voter: false,
+            }
+        );
+        assert!(cfg.bootstrap_initial_voters);
+        assert!(!cfg.campaign, "witness disables campaigning");
+        assert_eq!(cfg.initial_peers.len(), 3);
+        assert_eq!(
+            cfg.timings,
+            ControlTimings::direct(),
+            "relay learner must not force relay timings when all voters are direct"
+        );
+    }
+
+    // 2. Any relay voter in Auto mode selects ControlTimings::relay() via ControlTimings::for_voter_paths.
+    {
+        let _env = MultiEnvRestore::set(&[
+            (CONTROL_PLANE_ENV, Some("cluster")),
+            (CONTROL_PLANE_CLUSTER_ID_ENV, Some("cluster-relay")),
+            (CONTROL_PLANE_NODE_ID_ENV, Some("1")),
+            (CONTROL_PLANE_BOOTSTRAP_ENV, Some("single")),
+            (
+                CONTROL_PLANE_PEERS_ENV,
+                Some(
+                    "2:m2:bbbbbbbbbbbbbbbbbbbbbbbbbb:direct:voter,3:m3:cccccccccccccccccccccccccc:relay:voter",
+                ),
+            ),
+            (CONTROL_PLANE_TRANSPORT_ENV, Some("auto")),
+            (CONTROL_PLANE_CAMPAIGN_ENV, None),
+        ]);
+        let cfg = ControlPlaneConfig::from_env(tmp.path().to_path_buf(), "m1".into());
+        assert_eq!(
+            cfg.mode,
+            ControlPlaneMode::ClusterMember {
+                node_id: 1,
+                cluster_id: "cluster-relay".into(),
+                bootstrap_single_voter: true,
+            }
+        );
+        assert!(!cfg.bootstrap_initial_voters);
+        assert!(cfg.campaign);
+        assert_eq!(cfg.timings, ControlTimings::relay());
+    }
+
+    // 3. Explicit transport override (`relay` vs `direct`) overrides Auto.
+    {
+        let _env = MultiEnvRestore::set(&[
+            (CONTROL_PLANE_ENV, Some("standalone")),
+            (CONTROL_PLANE_TRANSPORT_ENV, Some("relay")),
+            (CONTROL_PLANE_PEERS_ENV, None),
+        ]);
+        let cfg = ControlPlaneConfig::from_env(tmp.path().to_path_buf(), "m1".into());
+        assert_eq!(cfg.transport_mode, ControlTransportMode::Relay);
+        assert_eq!(cfg.timings, ControlTimings::relay());
+    }
+    {
+        let _env = MultiEnvRestore::set(&[
+            (CONTROL_PLANE_ENV, Some("cluster")),
+            (
+                CONTROL_PLANE_PEERS_ENV,
+                Some("2:m2:bbbbbbbbbbbbbbbbbbbbbbbbbb:relay:voter"),
+            ),
+            (CONTROL_PLANE_TRANSPORT_ENV, Some("direct")),
+        ]);
+        let cfg = ControlPlaneConfig::from_env(tmp.path().to_path_buf(), "m1".into());
+        assert_eq!(cfg.transport_mode, ControlTransportMode::Direct);
+        assert_eq!(cfg.timings, ControlTimings::direct());
+    }
+}
+
+#[derive(Default)]
+struct InProcClusterRouter {
+    nodes: RwLock<BTreeMap<NodeId, Arc<ControlPlaneHandle>>>,
+}
+
+impl InProcClusterRouter {
+    fn register(&self, id: NodeId, handle: Arc<ControlPlaneHandle>) {
+        self.nodes
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(id, handle);
+    }
+
+    fn unregister(&self, id: NodeId) {
+        self.nodes
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&id);
+    }
+}
+
+struct InProcDialer {
+    caller_pen_node_id: String,
+    router: Arc<InProcClusterRouter>,
+}
+
+impl RaftDialer for InProcDialer {
+    fn dial(&self, target: NodeId, _addr: &str) -> RaftDialFuture {
+        let target_cp = self
+            .router
+            .nodes
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&target)
+            .cloned();
+        let caller_pen_node_id = self.caller_pen_node_id.clone();
+        Box::pin(async move {
+            let Some(target_cp) = target_cp else {
+                return Err(io::Error::new(
+                    io::ErrorKind::ConnectionRefused,
+                    format!("node {target} unreachable"),
+                ));
+            };
+            let (client_half, server_half) = tokio::io::duplex(256 * 1024);
+            let prefixed = goat2_control::wire::Prefixed::new(Vec::new(), server_half);
+            tokio::spawn(async move {
+                target_cp
+                    .serve_verified_stream(caller_pen_node_id, prefixed, std::future::pending())
+                    .await;
+            });
+            Ok(Box::pin(client_half) as BoxedRaftStream)
+        })
+    }
+}
+
+#[tokio::test]
+async fn multi_node_bootstrap_leadership_failover_and_dynamic_timings_health() {
+    let dir1 = tempfile::tempdir().unwrap();
+    let dir2 = tempfile::tempdir().unwrap();
+    let dir3 = tempfile::tempdir().unwrap();
+
+    // Even voter count fails closed during initial multi-voter bootstrap.
+    let bad_dir = tempfile::tempdir().unwrap();
+    let bad_cfg = ControlPlaneConfig::cluster_member(
+        bad_dir.path().to_path_buf(),
+        "m1".into(),
+        1,
+        "c-bad",
+        false,
+    )
+    .with_peers(vec![
+        ClusterPeerConfig::new(2, "m2").with_pen_node_id("bbbbbbbbbbbbbbbbbbbbbbbbbb"),
+    ])
+    .with_bootstrap_initial_voters(true);
+    assert!(matches!(
+        ControlPlaneHandle::start(bad_cfg).await,
+        Err(ControlPlaneError::Initialize(_))
+    ));
+
+    let router = Arc::new(InProcClusterRouter::default());
+    let pen1 = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let pen2 = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let pen3 = "cccccccccccccccccccccccccc";
+
+    let all_peers = vec![
+        ClusterPeerConfig::new(1, "m1")
+            .with_pen_node_id(pen1)
+            .with_path(VoterPath::Direct),
+        ClusterPeerConfig::new(2, "m2")
+            .with_pen_node_id(pen2)
+            .with_path(VoterPath::Direct),
+        ClusterPeerConfig::new(3, "m3")
+            .with_pen_node_id(pen3)
+            .with_path(VoterPath::Direct),
+    ];
+
+    let mut cfg1 = ControlPlaneConfig::cluster_member(
+        dir1.path().to_path_buf(),
+        "m1".into(),
+        1,
+        "cluster-multi",
+        false,
+    )
+    .with_peers(all_peers.clone())
+    .with_bootstrap_initial_voters(true);
+    cfg1.timings = fast_timings();
+
+    let mut cfg2 = ControlPlaneConfig::cluster_member(
+        dir2.path().to_path_buf(),
+        "m2".into(),
+        2,
+        "cluster-multi",
+        false,
+    )
+    .with_peers(all_peers.clone());
+    cfg2.timings = fast_timings();
+
+    let mut cfg3 = ControlPlaneConfig::cluster_member(
+        dir3.path().to_path_buf(),
+        "m3".into(),
+        3,
+        "cluster-multi",
+        false,
+    )
+    .with_peers(all_peers);
+    cfg3.timings = fast_timings();
+
+    // Start followers 2 and 3 first, then register all three before bootstrapping node 1.
+    let node2 = ControlPlaneHandle::start_with_dialer(
+        cfg2,
+        Arc::new(InProcDialer {
+            caller_pen_node_id: pen2.into(),
+            router: router.clone(),
+        }),
+    )
+    .await
+    .unwrap();
+    let node3 = ControlPlaneHandle::start_with_dialer(
+        cfg3,
+        Arc::new(InProcDialer {
+            caller_pen_node_id: pen3.into(),
+            router: router.clone(),
+        }),
+    )
+    .await
+    .unwrap();
+    router.register(2, node2.clone());
+    router.register(3, node3.clone());
+
+    let node1 = ControlPlaneHandle::start_with_dialer(
+        cfg1,
+        Arc::new(InProcDialer {
+            caller_pen_node_id: pen1.into(),
+            router: router.clone(),
+        }),
+    )
+    .await
+    .unwrap();
+    router.register(1, node1.clone());
+
+    let initial_leader = node1
+        .wait_for_leader(Duration::from_secs(10))
+        .await
+        .expect("3-node cluster elects a leader");
+    assert!(matches!(initial_leader, 1..=3));
+
+    // Wait for all 3 nodes to agree on leader and 3 voters.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let h1 = node1.health_snapshot().await;
+        let h2 = node2.health_snapshot().await;
+        let h3 = node3.health_snapshot().await;
+        if h1.voters == 3
+            && h2.voters == 3
+            && h3.voters == 3
+            && h1.leader_node_id.is_some()
+            && h2.leader_node_id == h1.leader_node_id
+            && h3.leader_node_id == h1.leader_node_id
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "3-node cluster did not converge: h1={h1:?}, h2={h2:?}, h3={h3:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    // Verify voter_pen_node_ids resolves remote voters and dynamic peer path updates recommended timings.
+    let remote_voters = node1.voter_pen_node_ids(None);
+    assert!(remote_voters.contains(pen2));
+    assert!(remote_voters.contains(pen3));
+    assert!(!remote_voters.contains(pen1));
+
+    assert_eq!(node1.recommended_timings(), ControlTimings::direct());
+    node1.observe_peer_paths([(pen3.to_owned(), VoterPath::Relay)]);
+    assert_eq!(node1.recommended_timings(), ControlTimings::relay());
+    assert!(node1.restart_required_for_timings());
+
+    node1.set_raft_service_health(Some(RaftServiceHealth::registered(1)));
+    let h1 = node1.health_snapshot().await;
+    assert_eq!(h1.timings_preset, Some(ControlTimingsPreset::Custom));
+    assert_eq!(
+        h1.recommended_timings_preset,
+        Some(ControlTimingsPreset::Relay)
+    );
+    assert_eq!(
+        h1.raft_service
+            .as_ref()
+            .map(|r| (r.state, r.reconnect_attempts)),
+        Some((RaftServiceState::Registered, 1))
+    );
+
+    // Propose a command on the current leader and verify failover when that leader shuts down.
+    let leader_id = h1.leader_node_id.expect("leader");
+    let leader_handle = match leader_id {
+        1 => &node1,
+        2 => &node2,
+        _ => &node3,
+    };
+    let (_, resp) = leader_handle
+        .propose(Command::SetHome {
+            machine: "m1".into(),
+        })
+        .await
+        .expect("propose on leader succeeds");
+    assert_eq!(resp, Response::HomeSet);
+
+    // Shut down the leader and confirm the remaining 2 voters elect a new leader.
+    router.unregister(leader_id);
+    leader_handle.shutdown().await;
+
+    let survivors: Vec<(NodeId, &Arc<ControlPlaneHandle>)> =
+        [(1u64, &node1), (2u64, &node2), (3u64, &node3)]
+            .into_iter()
+            .filter(|(id, _)| *id != leader_id)
+            .collect();
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let new_leader = loop {
+        let mut elected = None;
+        for (_, h) in &survivors {
+            let snap = h.health_snapshot().await;
+            if let Some(lid) = snap.leader_node_id
+                && lid != leader_id
+            {
+                elected = Some(lid);
+                break;
+            }
+        }
+        if let Some(lid) = elected {
+            break lid;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "remaining 2 voters did not elect a new leader after node {leader_id} shutdown"
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    };
+    assert_ne!(new_leader, leader_id);
+
+    for (_, h) in survivors {
+        h.shutdown().await;
+    }
 }

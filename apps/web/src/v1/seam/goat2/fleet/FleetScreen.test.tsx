@@ -849,4 +849,166 @@ describe("Fleet fluid wide-screen layout, summary strip, overflow actions, filte
     expect(container.querySelector('[data-fleet-machine-row="node-1"]')).toBeNull();
     unmount();
   });
+
+  it("hydrates drainState from host snapshots and reconciles optimistic toggles on snapshot updates", () => {
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+    const shims = installGraphJsdomShims();
+    cleanupShims = shims.restore;
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const onCordonMachine = vi.fn();
+    const onDrainMachine = vi.fn();
+
+    const makeSnap = (dev1Drain: string, dev2Drain: string): FleetSnapshot =>
+      ({
+        machines: [
+          {
+            status: { machine: { nodeId: "dev-1", name: "Mac Studio" }, state: "online", version: "1", drainState: dev1Drain },
+            sample,
+          },
+          {
+            status: { machine: { nodeId: "dev-2", name: "Build Mini" }, state: "online", version: "1" },
+            drainState: dev2Drain,
+            sample,
+          },
+        ],
+      }) as unknown as FleetSnapshot;
+
+    const renderSnap = (snap: FleetSnapshot) => {
+      act(() => {
+        root.render(
+          <V1I18n>
+            <FleetScreen
+              snapshot={snap}
+              unavailable={null}
+              live={true}
+              tab="table"
+              onTab={vi.fn()}
+              selectedMachineId={null}
+              onSelectMachine={vi.fn()}
+              onOpenSettings={vi.fn()}
+              onCordonMachine={onCordonMachine}
+              onDrainMachine={onDrainMachine}
+            />
+          </V1I18n>,
+        );
+      });
+    };
+
+    renderSnap(makeSnap("cordoned", "drained"));
+    act(() => shims.flushResize());
+
+    expect(container.querySelector('[data-fleet-machine-row="dev-1"] [data-fleet-control-tag="cordoned"]')?.textContent).toBe("Cordoned");
+    expect(container.querySelector('[data-fleet-machine-row="dev-2"] [data-fleet-control-tag="drained"]')?.textContent).toBe("Drained");
+    expect(container.querySelector("[data-fleet-control-summary]")?.textContent).toContain("1 cordoned");
+    expect(container.querySelector("[data-fleet-control-summary]")?.textContent).toContain("1 drained");
+
+    // Optimistic uncordon on dev-1 transitions locally while awaiting host confirmation.
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-fleet-host-menu-trigger="dev-1"]')?.click();
+    });
+    act(() => {
+      document.body.querySelector<HTMLButtonElement>('[role="menuitem"][data-fleet-action="cordon"]')?.click();
+    });
+    expect(onCordonMachine).toHaveBeenCalledWith("dev-1", false);
+    expect(container.querySelector('[data-fleet-machine-row="dev-1"] [data-fleet-control-tag]')).toBeNull();
+
+    // Authoritative host snapshot reconciles immediately even if host reports draining / active.
+    renderSnap(makeSnap("draining", "active"));
+    expect(container.querySelector('[data-fleet-machine-row="dev-1"] [data-fleet-control-tag="draining"]')?.textContent).toBe("Draining");
+    expect(container.querySelector('[data-fleet-machine-row="dev-2"] [data-fleet-control-tag]')).toBeNull();
+
+    activeUnmounts.push(() => {
+      act(() => root.unmount());
+      container.remove();
+    });
+  });
+
+  it("renders Raft cluster recovery banner on quorum loss or degraded state and hides it when healthy", () => {
+    const onRetry = vi.fn();
+    const onDetails = vi.fn();
+    const degradedSnapshot = {
+      home: { nodeId: "dev-1", name: "Studio Home", voterCount: 3, healthy: false },
+      controlPlane: {
+        state: "quorum_lost",
+        hasQuorum: false,
+        leaderNodeId: "dev-1",
+        voters: ["dev-1", "dev-2", "dev-3"],
+        error: "Only 1 of 3 voters reachable",
+      },
+      machines: [
+        {
+          status: { machine: { nodeId: "dev-1", name: "Studio Home" }, state: "online", version: "1" },
+          sample,
+        },
+      ],
+    } as unknown as FleetSnapshot;
+
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+    const shims = installGraphJsdomShims();
+    cleanupShims = shims.restore;
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+
+    const mount = (snap: FleetSnapshot) => {
+      act(() => {
+        root.render(
+          <V1I18n>
+            <FleetScreen
+              snapshot={snap}
+              unavailable={null}
+              live={true}
+              tab="table"
+              onTab={vi.fn()}
+              selectedMachineId={null}
+              onSelectMachine={vi.fn()}
+              onOpenSettings={vi.fn()}
+              onRetryControlPlane={onRetry}
+              onOpenControlPlaneDetails={onDetails}
+            />
+          </V1I18n>,
+        );
+      });
+    };
+
+    mount(degradedSnapshot);
+    act(() => shims.flushResize());
+
+    const banner = container.querySelector<HTMLElement>("[data-fleet-raft-recovery-banner]");
+    expect(banner).not.toBeNull();
+    expect(banner?.getAttribute("role")).toBe("alert");
+    expect(banner?.textContent).toContain("Cluster quorum lost");
+    expect(banner?.textContent).toContain("Studio Home");
+    expect(banner?.textContent).toContain("3 voters");
+    expect(banner?.textContent).toContain("Only 1 of 3 voters reachable");
+
+    act(() => {
+      banner?.querySelector<HTMLButtonElement>("[data-fleet-raft-retry]")?.click();
+      banner?.querySelector<HTMLButtonElement>("[data-fleet-raft-details]")?.click();
+    });
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    expect(onDetails).toHaveBeenCalledTimes(1);
+
+    // Korean locale switches banner copy cleanly.
+    act(() => {
+      setWebLocaleForTest("ko");
+    });
+    expect(container.querySelector("[data-fleet-raft-recovery-banner]")?.textContent).toContain("클러스터 정족수 손실");
+
+    // Healthy snapshot hides the recovery banner completely.
+    const healthySnapshot = {
+      home: { nodeId: "dev-1", name: "Studio Home", voterCount: 3, healthy: true },
+      controlPlane: { state: "healthy", hasQuorum: true, leaderNodeId: "dev-1", voterCount: 3, raftServiceHealthy: true },
+      machines: degradedSnapshot.machines,
+    } as unknown as FleetSnapshot;
+    mount(healthySnapshot);
+    expect(container.querySelector("[data-fleet-raft-recovery-banner]")).toBeNull();
+
+    activeUnmounts.push(() => {
+      act(() => root.unmount());
+      container.remove();
+    });
+  });
 });

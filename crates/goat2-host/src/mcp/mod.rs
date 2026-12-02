@@ -1247,6 +1247,26 @@ async fn dispatch(
             host.machine_forget(caller, decode!(args, e, api::MachineForgetArgs))
                 .await
         }
+        "machine.cordon" => {
+            host.machine_cordon(caller, decode!(args, e, api::MachineCordonArgs))
+                .await
+        }
+        "machine.uncordon" => {
+            host.machine_uncordon(caller, decode!(args, e, api::MachineUncordonArgs))
+                .await
+        }
+        "machine.drain" => {
+            host.machine_drain(caller, decode!(args, e, api::MachineDrainArgs))
+                .await
+        }
+        "machine.complete_drain" => {
+            host.machine_complete_drain(caller, decode!(args, e, api::MachineCompleteDrainArgs))
+                .await
+        }
+        "machine.placement" => {
+            host.machine_placement(caller, decode!(args, e, api::MachinePlacementArgs))
+                .await
+        }
         "appearance.theme_read" => {
             host.appearance_theme_read(caller, decode!(args, e, api::AppearanceThemeReadArgs))
                 .await
@@ -1605,6 +1625,21 @@ impl Service {
             }
             "machine.forget" => {
                 serde_json::from_value::<api::MachineForgetArgs>(args.clone()).map(|_| ())
+            }
+            "machine.cordon" => {
+                serde_json::from_value::<api::MachineCordonArgs>(args.clone()).map(|_| ())
+            }
+            "machine.uncordon" => {
+                serde_json::from_value::<api::MachineUncordonArgs>(args.clone()).map(|_| ())
+            }
+            "machine.drain" => {
+                serde_json::from_value::<api::MachineDrainArgs>(args.clone()).map(|_| ())
+            }
+            "machine.complete_drain" => {
+                serde_json::from_value::<api::MachineCompleteDrainArgs>(args.clone()).map(|_| ())
+            }
+            "machine.placement" => {
+                serde_json::from_value::<api::MachinePlacementArgs>(args.clone()).map(|_| ())
             }
             "schedule.create" => {
                 serde_json::from_value::<schedule::ScheduleCreateArgs>(args.clone()).map(|_| ())
@@ -2067,6 +2102,62 @@ impl Service {
                     return invalid(e, "invalid nodeId".into());
                 }
             }
+            "machine.cordon" => {
+                let decoded: api::MachineCordonArgs =
+                    serde_json::from_value(args.clone()).expect("decoded");
+                if !valid_control_key(&decoded.client_request_id) {
+                    return invalid(e, "clientRequestId is required".into());
+                }
+                if !crate::control::machine::validate_device_id(&decoded.node_id) {
+                    return invalid(e, "invalid nodeId".into());
+                }
+            }
+            "machine.uncordon" => {
+                let decoded: api::MachineUncordonArgs =
+                    serde_json::from_value(args.clone()).expect("decoded");
+                if !valid_control_key(&decoded.client_request_id) {
+                    return invalid(e, "clientRequestId is required".into());
+                }
+                if !crate::control::machine::validate_device_id(&decoded.node_id) {
+                    return invalid(e, "invalid nodeId".into());
+                }
+            }
+            "machine.drain" => {
+                let decoded: api::MachineDrainArgs =
+                    serde_json::from_value(args.clone()).expect("decoded");
+                if !valid_control_key(&decoded.client_request_id) {
+                    return invalid(e, "clientRequestId is required".into());
+                }
+                if !crate::control::machine::validate_device_id(&decoded.node_id) {
+                    return invalid(e, "invalid nodeId".into());
+                }
+            }
+            "machine.complete_drain" => {
+                let decoded: api::MachineCompleteDrainArgs =
+                    serde_json::from_value(args.clone()).expect("decoded");
+                if !valid_control_key(&decoded.client_request_id) {
+                    return invalid(e, "clientRequestId is required".into());
+                }
+                if !crate::control::machine::validate_device_id(&decoded.node_id) {
+                    return invalid(e, "invalid nodeId".into());
+                }
+            }
+            "machine.placement" => {
+                let decoded: api::MachinePlacementArgs =
+                    serde_json::from_value(args.clone()).expect("decoded");
+                for (field, val) in [
+                    ("platform", decoded.platform.as_deref()),
+                    (
+                        "providerInstanceId",
+                        decoded.provider_instance_id.as_deref(),
+                    ),
+                    ("driver", decoded.driver.as_deref()),
+                ] {
+                    if val.is_some_and(|s| s.trim().is_empty()) {
+                        return invalid(e, format!("{field} must not be blank"));
+                    }
+                }
+            }
             "schedule.create" => {
                 let decoded: schedule::ScheduleCreateArgs =
                     serde_json::from_value(args.clone()).expect("decoded");
@@ -2247,6 +2338,10 @@ impl Service {
                 | "machine.connect"
                 | "machine.trust"
                 | "machine.forget"
+                | "machine.cordon"
+                | "machine.uncordon"
+                | "machine.drain"
+                | "machine.complete_drain"
                 | "appearance.theme_set"
                 | "machine.color_set"
         ) || control_extended::is_write_path(path)

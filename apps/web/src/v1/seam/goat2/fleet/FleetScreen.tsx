@@ -5,11 +5,20 @@ import { useState, type CSSProperties, type ReactNode } from "react";
 import type { FleetSnapshot as Goat2FleetSnapshot } from "@goat2/contracts-rs";
 import type { FleetMachine } from "@goat/client-runtime/state/fleet";
 import { useWebT, webT, type WebTranslationKey, type WebTranslationVars } from "../../../../i18n/index.ts";
+import {
+  isControlPlaneDegraded,
+  type HostControlPlaneMetadata,
+} from "../../../../fleet/fleetControlMeta.ts";
 import { createGoat2FleetAdapter, type Goat2FleetView } from "./fleetAdapter";
 import { FleetAnalysis } from "./FleetAnalysis";
 import { FleetGraphCard } from "./FleetGraphCard";
-import type { FleetHostControlState } from "./fleetHelpers";
+import {
+  countHostControlModes,
+  reconcileHostControls,
+  type PendingHostControlOverrides,
+} from "./fleetHelpers";
 import { FleetMachinesTable } from "./FleetMachinesTable";
+import { FleetRaftRecoveryBanner } from "./FleetRaftRecoveryBanner";
 import { FleetSummaryStrip } from "./FleetSummaryStrip";
 
 export type FleetTab = "table" | "analysis";
@@ -185,6 +194,12 @@ export interface FleetScreenProps {
   readonly onCordonMachine?: ((machineId: string, cordoned: boolean) => void) | undefined;
   /** Optional host drain toggle callback (finish active runs then pause). */
   readonly onDrainMachine?: ((machineId: string, draining: boolean) => void) | undefined;
+  /** Optional override for host-reported Raft/control-plane health metadata. */
+  readonly controlPlane?: HostControlPlaneMetadata | null | undefined;
+  /** Optional retry/refresh action for the Raft control-plane recovery banner. */
+  readonly onRetryControlPlane?: (() => void) | undefined;
+  /** Optional details/settings action for the Raft control-plane recovery banner. */
+  readonly onOpenControlPlaneDetails?: (() => void) | undefined;
   /** The host's security alerts (identity), drawn by the caller: above the graph, and under the Analysis header. */
   readonly alerts?: ReactNode;
 }
@@ -209,10 +224,14 @@ function Message({ children }: { readonly children: ReactNode }) {
 
 export function FleetScreen(props: FleetScreenProps) {
   const tr = useWebT();
+  const webT = useWebT();
   const live = props.live && props.unavailable === null;
   const view = useGoat2FleetView(props.snapshot, props.live, props.unavailable !== null);
-  const [hostControls, setHostControls] = useState<FleetHostControlState>({});
+  const [pendingOverrides, setPendingOverrides] = useState<PendingHostControlOverrides>({});
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+
+  const hostControls = reconcileHostControls(view?.drainStates, pendingOverrides, props.snapshot);
+  const effectiveControlPlane = props.controlPlane !== undefined ? props.controlPlane : (view?.controlPlane ?? null);
 
   const toggle = (id: string) => props.onSelectMachine(props.selectedMachineId === id ? null : id);
 
@@ -220,14 +239,18 @@ export function FleetScreen(props: FleetScreenProps) {
     if (!props.onCordonMachine) return;
     const label = view?.snapshot.machines.find((m) => m.id === machineId)?.label ?? machineId;
     const nextCordoned = hostControls[machineId] !== "cordoned";
-    setHostControls((current) => ({
+    setPendingOverrides((current) => ({
       ...current,
-      [machineId]: nextCordoned ? "cordoned" : "active",
+      [machineId]: {
+        mode: nextCordoned ? "cordoned" : "active",
+        baseline: view?.drainStates.get(machineId),
+        snapshotRef: props.snapshot,
+      },
     }));
     setStatusNotice(
       nextCordoned
-        ? tr("fleet.notice.cordoned", { label })
-        : tr("fleet.notice.uncordoned", { label }),
+        ? tr("fleet.controls.noticeCordoned", { label })
+        : tr("fleet.controls.noticeUncordoned", { label }),
     );
     props.onCordonMachine(machineId, nextCordoned);
   };
@@ -235,15 +258,22 @@ export function FleetScreen(props: FleetScreenProps) {
   const handleToggleDrain = (machineId: string) => {
     if (!props.onDrainMachine) return;
     const label = view?.snapshot.machines.find((m) => m.id === machineId)?.label ?? machineId;
-    const nextDraining = hostControls[machineId] !== "draining";
-    setHostControls((current) => ({
+    const currentMode = hostControls[machineId] ?? "active";
+    const nextDraining = currentMode !== "draining" && currentMode !== "drained";
+    setPendingOverrides((current) => ({
       ...current,
-      [machineId]: nextDraining ? "draining" : "active",
+      [machineId]: {
+        mode: nextDraining ? "draining" : "active",
+        baseline: view?.drainStates.get(machineId),
+        snapshotRef: props.snapshot,
+      },
     }));
     setStatusNotice(
       nextDraining
-        ? tr("fleet.notice.draining", { label })
-        : tr("fleet.notice.drainCancelled", { label }),
+        ? tr("fleet.controls.noticeDraining", { label })
+        : currentMode === "drained"
+          ? tr("fleet.controls.noticeResumed", { label })
+          : tr("fleet.controls.noticeDrainCancelled", { label }),
     );
     props.onDrainMachine(machineId, nextDraining);
   };
@@ -251,9 +281,16 @@ export function FleetScreen(props: FleetScreenProps) {
   const cordonHandler = props.onCordonMachine ? handleToggleCordon : undefined;
   const drainHandler = props.onDrainMachine ? handleToggleDrain : undefined;
 
-  const controlValues = Object.values(hostControls);
-  const cordonedCount = controlValues.filter((mode) => mode === "cordoned").length;
-  const drainingCount = controlValues.filter((mode) => mode === "draining").length;
+  const { cordoned: cordonedCount, draining: drainingCount, drained: drainedCount } =
+    countHostControlModes(hostControls);
+
+  const raftBanner = isControlPlaneDegraded(effectiveControlPlane) ? (
+    <FleetRaftRecoveryBanner
+      controlPlane={effectiveControlPlane}
+      onRetry={props.onRetryControlPlane}
+      onDetails={props.onOpenControlPlaneDetails}
+    />
+  ) : null;
 
   if (props.tab === "analysis" && view !== null) {
     return (
@@ -274,6 +311,7 @@ export function FleetScreen(props: FleetScreenProps) {
           live={live}
           unavailable={props.unavailable}
           alerts={props.alerts}
+          raftBanner={raftBanner}
           tabs={<Tabs tab={props.tab} onTab={props.onTab} analysis />}
           hostControls={hostControls}
           statusNotice={statusNotice}
@@ -323,7 +361,10 @@ export function FleetScreen(props: FleetScreenProps) {
         </div>
 
         {view === null ? (
-          props.unavailable !== null ? <Message>{props.unavailable}</Message> : null
+          <>
+            {raftBanner}
+            {props.unavailable !== null ? <Message>{props.unavailable}</Message> : null}
+          </>
         ) : (
           <div
             role="tabpanel"
@@ -335,7 +376,9 @@ export function FleetScreen(props: FleetScreenProps) {
               view={view}
               cordonedCount={cordonedCount}
               drainingCount={drainingCount}
+              drainedCount={drainedCount}
             />
+            {raftBanner}
             {props.alerts}
             <FleetGraphCard
               view={view}

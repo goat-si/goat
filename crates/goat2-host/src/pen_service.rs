@@ -7,11 +7,12 @@
 //! streams at once; a new mesh or node id starts the service over. No node, or a node in no mesh: nothing is
 //! registered, and the host tries again later.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use goat2_contracts::MachinePath;
 use goat2_mesh::pen::discovery::{
     DiscoveryCache, MdnsTransport, UdpMdnsTransport, discover_peers_into_cache, is_valid_peer_addr,
 };
@@ -22,9 +23,10 @@ use goat2_mesh::pen::{
 use tokio::sync::{mpsc, watch};
 
 use crate::api::WsHost;
+use crate::control_plane::{RaftServiceHealth, VoterPath};
 use crate::ws::WsOptions;
 use crate::ws::peer::{
-    Peer, PeerAccess, PeerCapability, PeerIo, accept_delivery, peer_router, serve_peers,
+    Peer, PeerAccess, PeerCapability, PeerIo, PeerRole, accept_delivery, peer_router, serve_peers,
 };
 use crate::ws::phone::{PhoneGate, accept_phone_delivery, phone_router, serve_phones};
 
@@ -96,6 +98,64 @@ fn next_restart(wait: Duration, ran: Duration) -> Duration {
         RESTART_FIRST
     } else {
         (wait * 2).clamp(RESTART_FIRST, RETRY)
+    }
+}
+
+/// Bounded exponential backoff policy for re-registering `goat2-raft` within an active Pen run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RaftReconnectPolicy {
+    pub initial_delay: Duration,
+    pub max_delay: Duration,
+    /// A registration that stayed healthy for at least this duration resets the next delay back
+    /// to `initial_delay`.
+    pub stable_after: Duration,
+}
+
+impl Default for RaftReconnectPolicy {
+    fn default() -> Self {
+        Self {
+            initial_delay: Duration::from_millis(250),
+            max_delay: Duration::from_secs(30),
+            stable_after: Duration::from_secs(60),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct RaftReconnectBackoff {
+    policy: RaftReconnectPolicy,
+    current_delay: Duration,
+    attempts: u32,
+}
+
+impl RaftReconnectBackoff {
+    pub(crate) fn new(policy: RaftReconnectPolicy) -> Self {
+        Self {
+            policy,
+            current_delay: Duration::ZERO,
+            attempts: 0,
+        }
+    }
+
+    /// Records a failed registration or unexpected disconnect after `connected_for` and returns
+    /// the bounded backoff delay before the next registration attempt.
+    pub(crate) fn on_failure(&mut self, connected_for: Option<Duration>) -> Duration {
+        self.attempts = self.attempts.saturating_add(1);
+        let floor = self.policy.initial_delay.max(Duration::from_millis(1));
+        let cap = self.policy.max_delay.max(floor);
+        let next = if connected_for.is_some_and(|d| d >= self.policy.stable_after)
+            || self.current_delay.is_zero()
+        {
+            floor
+        } else {
+            self.current_delay.saturating_mul(2).clamp(floor, cap)
+        };
+        self.current_delay = next;
+        next
+    }
+
+    pub(crate) fn attempts(&self) -> u32 {
+        self.attempts
     }
 }
 
@@ -453,6 +513,12 @@ pub struct MeshParts {
     /// Optional embedded Raft control plane. When present and active, this Pen service run also
     /// registers [`RAFT_SERVICE`] (`goat2-raft`) and wires peer discovery and outbound dialing.
     pub control_plane: Option<Arc<crate::control_plane::ControlPlaneHandle>>,
+    /// Authoritative local drain registry bound onto `PeerAccess` for fail-closed remote dispatch.
+    pub drain_registry: Option<Arc<crate::control::machine::MachineDrainRegistry>>,
+    /// Fallback local machine device id used when binding `drain_registry` before `host.this_machine()` settles.
+    pub local_device_id: Option<String>,
+    /// Reconnect backoff policy for `goat2-raft` registration recovery.
+    pub raft_reconnect_policy: RaftReconnectPolicy,
 }
 
 /// Runs the service until the returned task is aborted (host shutdown).
@@ -512,6 +578,15 @@ async fn session(
         self_id: first.self_id.clone(),
     });
     let access = PeerAccess::new(first.self_id.clone());
+    if let Some(drain_registry) = &mesh.drain_registry {
+        let local_device_id = host
+            .this_machine()
+            .map(|m| m.node_id)
+            .or_else(|| mesh.local_device_id.clone());
+        if let Some(device_id) = local_device_id {
+            access.bind_drain_registry(drain_registry.clone(), device_id);
+        }
+    }
     let first_members = member_ids(&first);
     access.set_members(first_members.clone());
     let (members_tx, members_rx) = watch::channel(first_members);
@@ -581,7 +656,7 @@ async fn session(
     *mesh.current.lock().unwrap_or_else(|p| p.into_inner()) = pen_links.clone();
     let _current = ClearOnDrop(mesh.current.clone());
     // Replicated Raft control plane over Pen service `goat2-raft` (logical `goat2.raft`).
-    // Degrades cleanly if `goat2-raft` cannot register so `goat2` card links stay healthy.
+    // Degrades cleanly while recovering with bounded exponential backoff so `goat2` card links stay healthy.
     let active_cp = mesh
         .control_plane
         .as_ref()
@@ -590,6 +665,8 @@ async fn session(
     let _detach_cp = active_cp
         .as_ref()
         .map(|cp| DetachControlPlaneOnDrop(cp.clone()));
+    let mut raft_backoff = RaftReconnectBackoff::new(mesh.raft_reconnect_policy);
+    let mut raft_retry_at: Option<tokio::time::Instant> = None;
     let mut raft_reg = if let Some(cp) = &active_cp {
         cp.sync_pen_snapshot(&first.members, &mesh.bindings);
         cp.set_bindings(Some(mesh.bindings.clone()));
@@ -604,61 +681,53 @@ async fn session(
                 Some(mesh.bindings.clone()),
             );
         }
-        let raft_key = ServiceKey::random();
-        let (raft_pin_tx, raft_pin) = watch::channel(goat2_mesh::pen::DeliveryPin {
-            channel: node.channel,
-            key: raft_key.clone(),
-            name: RAFT_SERVICE.into(),
-            mesh: first.mesh.clone(),
-            self_id: first.self_id.clone(),
-        });
-        match listen_deliveries(raft_pin).await {
-            Ok(raft_listener) => {
-                match register(node, RAFT_SERVICE, raft_listener.port, &raft_key).await {
-                    Ok(mut reg) => {
-                        let events = std::mem::replace(&mut reg.events, mpsc::channel(1).1);
-                        tracing::info!(
-                            mesh = %first.mesh,
-                            node = %first.self_id,
-                            service = RAFT_SERVICE,
-                            "pen service goat2-raft registered"
-                        );
-                        Some(RaftServiceSession {
-                            _pin_tx: raft_pin_tx,
-                            listener: raft_listener,
-                            events,
-                            _reg: reg,
-                        })
-                    }
-                    Err(err) => {
-                        tracing::warn!(
-                            %err,
-                            service = RAFT_SERVICE,
-                            "pen service goat2-raft registration failed; continuing with goat2 only"
-                        );
-                        None
-                    }
-                }
+        match register_raft_service(node, &first.mesh, &first.self_id).await {
+            Ok(session) => {
+                cp.set_raft_service_health(Some(RaftServiceHealth::registered(0)));
+                Some(session)
             }
             Err(err) => {
+                let delay = raft_backoff.on_failure(None);
                 tracing::warn!(
                     %err,
                     service = RAFT_SERVICE,
-                    "pen service goat2-raft delivery listener failed; continuing with goat2 only"
+                    attempt = raft_backoff.attempts(),
+                    wait_ms = delay.as_millis() as u64,
+                    "pen service goat2-raft initial registration failed; scheduling reconnect"
                 );
+                cp.set_raft_service_health(Some(RaftServiceHealth::reconnecting(
+                    raft_backoff.attempts(),
+                    err,
+                )));
+                raft_retry_at = Some(tokio::time::Instant::now() + delay);
                 None
             }
         }
     } else {
         None
     };
+
+    let mut last_snapshot = first.clone();
+    sync_peer_access_and_paths(
+        &access,
+        &last_snapshot,
+        &mesh.phones,
+        active_cp.as_deref(),
+        &mesh.bindings,
+        pen_links.as_deref(),
+    );
+    let mut cp_membership_rx = active_cp.as_ref().map(|cp| cp.watch_membership());
+    let mut phones_membership_rx = mesh.phones.watch_membership();
+
     let mut reopens = Reopens::default();
     loop {
+        let raft_disconnected = raft_reg.is_none();
         let (mut raft_listener, mut raft_events) = match raft_reg.as_mut() {
             Some(r) => (Some(&mut r.listener), Some(&mut r.events)),
             None => (None, None),
         };
-        let mut drop_raft = false;
+        let mut drop_raft_reason: Option<String> = None;
+        let mut reconnected_raft: Option<RaftServiceSession> = None;
         tokio::select! {
             delivery = listener.deliveries.recv() => {
                 let Some(delivery) = delivery else { return Ok("the delivery listener closed".into()) };
@@ -672,11 +741,39 @@ async fn session(
                         }
                     }
                     None => {
-                        tracing::warn!(
-                            service = RAFT_SERVICE,
-                            "pen service goat2-raft delivery listener closed; continuing with goat2 only"
-                        );
-                        drop_raft = true;
+                        drop_raft_reason = Some("goat2-raft delivery listener closed".into());
+                    }
+                }
+            }
+            () = sleep_until_opt(raft_retry_at), if active_cp.is_some() && raft_disconnected && raft_retry_at.is_some() => {
+                raft_retry_at = None;
+                if let Some(cp) = &active_cp {
+                    if !cp.is_active() {
+                        cp.set_raft_service_health(None);
+                    } else {
+                        match register_raft_service(node, &first.mesh, &first.self_id).await {
+                            Ok(session) => {
+                                cp.set_raft_service_health(Some(RaftServiceHealth::registered(
+                                    raft_backoff.attempts(),
+                                )));
+                                reconnected_raft = Some(session);
+                            }
+                            Err(err) => {
+                                let delay = raft_backoff.on_failure(None);
+                                tracing::warn!(
+                                    %err,
+                                    service = RAFT_SERVICE,
+                                    attempt = raft_backoff.attempts(),
+                                    wait_ms = delay.as_millis() as u64,
+                                    "pen service goat2-raft reconnect failed; retrying"
+                                );
+                                cp.set_raft_service_health(Some(RaftServiceHealth::reconnecting(
+                                    raft_backoff.attempts(),
+                                    err,
+                                )));
+                                raft_retry_at = Some(tokio::time::Instant::now() + delay);
+                            }
+                        }
                     }
                 }
             }
@@ -714,6 +811,41 @@ async fn session(
                 if let Some(cp) = &active_cp {
                     cp.sync_pen_snapshot(&snapshot.members, &mesh.bindings);
                 }
+                last_snapshot = snapshot;
+                sync_peer_access_and_paths(
+                    &access,
+                    &last_snapshot,
+                    &mesh.phones,
+                    active_cp.as_deref(),
+                    &mesh.bindings,
+                    pen_links.as_deref(),
+                );
+            }
+            changed = watch_changed_opt(&mut cp_membership_rx) => {
+                if changed {
+                    sync_peer_access_and_paths(
+                        &access,
+                        &last_snapshot,
+                        &mesh.phones,
+                        active_cp.as_deref(),
+                        &mesh.bindings,
+                        pen_links.as_deref(),
+                    );
+                } else {
+                    cp_membership_rx = None;
+                }
+            }
+            changed = phones_membership_rx.changed() => {
+                if changed.is_ok() {
+                    sync_peer_access_and_paths(
+                        &access,
+                        &last_snapshot,
+                        &mesh.phones,
+                        active_cp.as_deref(),
+                        &mesh.bindings,
+                        pen_links.as_deref(),
+                    );
+                }
             }
             event = events.recv() => match event {
                 // an invite that is used up or burned ends at the node; its waiting pairings end at expiry or answer
@@ -726,21 +858,41 @@ async fn session(
                 Some(RegistrationEvent::Line(_))
                 | Some(RegistrationEvent::InviteExhausted { .. })
                 | Some(RegistrationEvent::InviteBurned { .. }) => {}
-                Some(RegistrationEvent::Replaced { .. })
-                | Some(RegistrationEvent::Closed)
-                | None => {
-                    tracing::warn!(
-                        service = RAFT_SERVICE,
-                        "pen service goat2-raft registration ended; continuing with goat2 only"
-                    );
-                    drop_raft = true;
+                Some(RegistrationEvent::Replaced { id }) => {
+                    drop_raft_reason = Some(format!("goat2-raft registration replaced by {id}"));
+                }
+                Some(RegistrationEvent::Closed) | None => {
+                    drop_raft_reason = Some("goat2-raft registration closed".into());
                 }
             },
             // the node did not take the phone list: a broken registration stays broken, so register again
             () = mesh.phones.rejoin_wanted() => return Ok("the node did not take the phone list".into()),
         }
-        if drop_raft {
-            raft_reg = None;
+        if let Some(session) = reconnected_raft {
+            raft_reg = Some(session);
+        }
+        if let Some(reason) = drop_raft_reason {
+            let connected_for = raft_reg.take().map(|r| r.connected_at.elapsed());
+            if let Some(cp) = &active_cp {
+                if cp.is_active() {
+                    let delay = raft_backoff.on_failure(connected_for);
+                    tracing::warn!(
+                        %reason,
+                        service = RAFT_SERVICE,
+                        attempt = raft_backoff.attempts(),
+                        wait_ms = delay.as_millis() as u64,
+                        "pen service goat2-raft disconnected; scheduling reconnect"
+                    );
+                    cp.set_raft_service_health(Some(RaftServiceHealth::reconnecting(
+                        raft_backoff.attempts(),
+                        reason,
+                    )));
+                    raft_retry_at = Some(tokio::time::Instant::now() + delay);
+                } else {
+                    cp.set_raft_service_health(None);
+                    raft_retry_at = None;
+                }
+            }
         }
     }
 }
@@ -750,6 +902,118 @@ struct RaftServiceSession {
     listener: DeliveryListener,
     events: mpsc::Receiver<RegistrationEvent>,
     _reg: Registration,
+    connected_at: std::time::Instant,
+}
+
+async fn register_raft_service(
+    node: &PenNode,
+    mesh: &str,
+    self_id: &str,
+) -> Result<RaftServiceSession, String> {
+    let raft_key = ServiceKey::random();
+    let (raft_pin_tx, raft_pin) = watch::channel(goat2_mesh::pen::DeliveryPin {
+        channel: node.channel,
+        key: raft_key.clone(),
+        name: RAFT_SERVICE.into(),
+        mesh: mesh.to_owned(),
+        self_id: self_id.to_owned(),
+    });
+    let raft_listener = listen_deliveries(raft_pin)
+        .await
+        .map_err(|err| format!("delivery listener failed: {err}"))?;
+    let mut reg = register(node, RAFT_SERVICE, raft_listener.port, &raft_key)
+        .await
+        .map_err(|err| format!("service registration failed: {err}"))?;
+    let events = std::mem::replace(&mut reg.events, mpsc::channel(1).1);
+    tracing::info!(
+        %mesh,
+        node = %self_id,
+        service = RAFT_SERVICE,
+        "pen service goat2-raft registered"
+    );
+    Ok(RaftServiceSession {
+        _pin_tx: raft_pin_tx,
+        listener: raft_listener,
+        events,
+        _reg: reg,
+        connected_at: std::time::Instant::now(),
+    })
+}
+
+/// Synchronizes `PeerAccess` members, revocations, and roles (`Voter` / `Phone` / `Peer`) from the
+/// live Pen snapshot, paired phones list, and active Raft control-plane membership, and forwards
+/// observed peer transport paths (`Direct` vs `Relay`) into the control plane.
+pub(crate) fn sync_peer_access_and_paths(
+    access: &PeerAccess,
+    snapshot: &goat2_mesh::pen::Snapshot,
+    phones: &crate::phones::Phones,
+    control_plane: Option<&crate::control_plane::ControlPlaneHandle>,
+    bindings: &crate::pen_links::Bindings,
+    pen_links: Option<&crate::pen_links::PenLinks>,
+) {
+    access.set_members(member_ids(snapshot));
+    for revoked in &snapshot.revoked {
+        access.revoke_member(revoked.node_id.clone());
+    }
+
+    let phone_ids: BTreeSet<String> = phones.rows().into_iter().map(|p| p.id).collect();
+    let voter_pen_ids: BTreeSet<String> = control_plane
+        .filter(|cp| cp.is_active())
+        .map(|cp| cp.voter_pen_node_ids(Some(bindings)))
+        .unwrap_or_default();
+
+    let mut roles: BTreeMap<String, PeerRole> = BTreeMap::new();
+    for member in &snapshot.members {
+        if member.node_id == snapshot.self_id {
+            continue;
+        }
+        let role = if phone_ids.contains(&member.node_id) {
+            PeerRole::Phone
+        } else if voter_pen_ids.contains(&member.node_id) {
+            PeerRole::Voter
+        } else {
+            PeerRole::Peer
+        };
+        roles.insert(member.node_id.clone(), role);
+    }
+    for phone_id in phone_ids {
+        roles.insert(phone_id, PeerRole::Phone);
+    }
+    access.set_member_roles(roles);
+
+    if let (Some(cp), Some(links)) = (control_plane.filter(|cp| cp.is_active()), pen_links) {
+        let mut observed_paths = Vec::new();
+        for member in &snapshot.members {
+            if member.node_id == snapshot.self_id {
+                continue;
+            }
+            if let Some(path) = links.active_path_for_node(&member.node_id) {
+                let voter_path = if path == MachinePath::Relay {
+                    VoterPath::Relay
+                } else {
+                    VoterPath::Direct
+                };
+                observed_paths.push((member.node_id.clone(), voter_path));
+            }
+        }
+        if !observed_paths.is_empty() {
+            cp.observe_peer_paths(observed_paths);
+        }
+    }
+}
+
+async fn sleep_until_opt(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn watch_changed_opt(rx: &mut Option<watch::Receiver<u64>>) -> bool {
+    match rx {
+        Some(rx) => rx.changed().await.is_ok(),
+        None => std::future::pending().await,
+    }
 }
 
 async fn recv_opt<T>(rx: &mut Option<&mut mpsc::Receiver<T>>) -> Option<T> {
@@ -907,6 +1171,7 @@ impl Drop for DetachControlPlaneOnDrop {
     fn drop(&mut self) {
         self.0.detach_transport();
         self.0.clear_pen_snapshot();
+        self.0.set_raft_service_health(None);
     }
 }
 
@@ -1098,6 +1363,9 @@ mod tests {
             phones: phones.clone(),
             on_change: None,
             control_plane: None,
+            drain_registry: None,
+            local_device_id: None,
+            raft_reconnect_policy: RaftReconnectPolicy::default(),
         };
         let run = spawn(Arc::new(host), data.clone(), WsOptions::default(), mesh);
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -1629,6 +1897,9 @@ mod tests {
             phones,
             on_change: None,
             control_plane: Some(cp.clone()),
+            drain_registry: None,
+            local_device_id: None,
+            raft_reconnect_policy: RaftReconnectPolicy::default(),
         };
 
         let run = spawn(Arc::new(host), data.clone(), WsOptions::default(), mesh);
@@ -1701,6 +1972,9 @@ mod tests {
             phones: Arc::new(crate::phones::Phones::in_memory()),
             on_change: None,
             control_plane: None,
+            drain_registry: None,
+            local_device_id: None,
+            raft_reconnect_policy: RaftReconnectPolicy::default(),
         };
 
         let handle: tokio::task::JoinHandle<()> =
@@ -1974,5 +2248,386 @@ mod tests {
         assert!(discovery.peers().is_empty());
         assert_eq!(bg_changes.load(Ordering::SeqCst), 2);
         drop(discovery);
+    }
+
+    #[test]
+    fn raft_reconnect_backoff_doubles_caps_and_resets_after_stable_session() {
+        let mut backoff = RaftReconnectBackoff::new(RaftReconnectPolicy {
+            initial_delay: Duration::from_millis(250),
+            max_delay: Duration::from_secs(4),
+            stable_after: Duration::from_secs(60),
+        });
+        assert_eq!(backoff.attempts(), 0);
+        assert_eq!(backoff.on_failure(None), Duration::from_millis(250));
+        assert_eq!(backoff.attempts(), 1);
+        assert_eq!(
+            backoff.on_failure(Some(Duration::from_secs(1))),
+            Duration::from_millis(500)
+        );
+        assert_eq!(
+            backoff.on_failure(Some(Duration::from_secs(2))),
+            Duration::from_secs(1)
+        );
+        assert_eq!(backoff.on_failure(None), Duration::from_secs(2));
+        assert_eq!(backoff.on_failure(None), Duration::from_secs(4));
+        assert_eq!(backoff.on_failure(None), Duration::from_secs(4));
+        // After a stable session >= stable_after, next failure resets back to initial_delay.
+        assert_eq!(
+            backoff.on_failure(Some(Duration::from_secs(60))),
+            Duration::from_millis(250)
+        );
+        assert_eq!(backoff.attempts(), 7);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn goat2_raft_recovers_after_initial_failure_and_disconnect_with_health_reporting() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+
+        let dir = tempfile::Builder::new()
+            .prefix("rdpenraftrec")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let data = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir_all(data.join("pen")).unwrap();
+        std::fs::write(data.join("pen/channel"), "release\n").unwrap();
+        let listener = tokio::net::UnixListener::bind(data.join("pen/control.sock")).unwrap();
+
+        let raft_attempts = Arc::new(AtomicUsize::new(0));
+        let goat2_attempts = Arc::new(AtomicUsize::new(0));
+        let (drop_raft_tx, drop_raft_rx) = tokio::sync::watch::channel(false);
+        let (event_tx, mut event_rx) = mpsc::unbounded_channel::<String>();
+
+        let fake_node = {
+            let raft_attempts = raft_attempts.clone();
+            let goat2_attempts = goat2_attempts.clone();
+            tokio::spawn(async move {
+                loop {
+                    let Ok((stream, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let raft_attempts = raft_attempts.clone();
+                    let goat2_attempts = goat2_attempts.clone();
+                    let mut drop_raft_rx = drop_raft_rx.clone();
+                    let event_tx = event_tx.clone();
+                    tokio::spawn(async move {
+                        let mut r = BufReader::new(stream);
+                        let mut line = String::new();
+                        if r.read_line(&mut line).await.unwrap_or(0) == 0 {
+                            return;
+                        }
+                        let op: serde_json::Value = serde_json::from_str(&line).unwrap();
+                        if op["op"] == "watch.snapshot" {
+                            let snap = snapshot_line(1, "https://relay.example");
+                            if r.get_mut().write_all(snap.as_bytes()).await.is_err() {
+                                return;
+                            }
+                            let mut rest = String::new();
+                            while r.read_line(&mut rest).await.unwrap_or(0) > 0 {}
+                        } else if op["op"] == "service.register" {
+                            let name = op["name"].as_str().unwrap_or("").to_owned();
+                            if name == SERVICE {
+                                goat2_attempts.fetch_add(1, Ordering::SeqCst);
+                                let _ = event_tx.send("goat2:registered".into());
+                                let answer = serde_json::json!({
+                                    "t": "registered",
+                                    "id": "reg-goat2",
+                                    "name": name,
+                                    "port": op["port"],
+                                });
+                                if r.get_mut()
+                                    .write_all(format!("{answer}\n").as_bytes())
+                                    .await
+                                    .is_err()
+                                {
+                                    return;
+                                }
+                                loop {
+                                    let mut next = String::new();
+                                    if r.read_line(&mut next).await.unwrap_or(0) == 0 {
+                                        return;
+                                    }
+                                    let v: serde_json::Value = serde_json::from_str(&next).unwrap();
+                                    let answer =
+                                        serde_json::json!({"t": "clients", "gen": v["gen"]});
+                                    if r.get_mut()
+                                        .write_all(format!("{answer}\n").as_bytes())
+                                        .await
+                                        .is_err()
+                                    {
+                                        return;
+                                    }
+                                }
+                            } else if name == RAFT_SERVICE {
+                                let attempt = raft_attempts.fetch_add(1, Ordering::SeqCst) + 1;
+                                if attempt == 1 {
+                                    // Simulate initial registration failure.
+                                    let err = serde_json::json!({"t": "error", "error": "temporary raft failure"});
+                                    let _ =
+                                        r.get_mut().write_all(format!("{err}\n").as_bytes()).await;
+                                    let _ = event_tx.send("raft:failed-1".into());
+                                    return;
+                                }
+                                let answer = serde_json::json!({
+                                    "t": "registered",
+                                    "id": format!("reg-raft-{attempt}"),
+                                    "name": name,
+                                    "port": op["port"],
+                                });
+                                if r.get_mut()
+                                    .write_all(format!("{answer}\n").as_bytes())
+                                    .await
+                                    .is_err()
+                                {
+                                    return;
+                                }
+                                let _ = event_tx.send(format!("raft:registered-{attempt}"));
+                                if attempt == 2 {
+                                    // Wait for test signal, then drop the goat2-raft registration.
+                                    let _ = drop_raft_rx.wait_for(|v| *v).await;
+                                    let _ = event_tx.send("raft:dropped-2".into());
+                                    return;
+                                }
+                                let mut rest = String::new();
+                                while r.read_line(&mut rest).await.unwrap_or(0) > 0 {}
+                            }
+                        }
+                    });
+                }
+            })
+        };
+
+        let cp = crate::control_plane::ControlPlaneHandle::start(
+            crate::control_plane::ControlPlaneConfig::standalone(data.clone(), "machine-1".into()),
+        )
+        .await
+        .unwrap();
+        cp.wait_for_leader(Duration::from_secs(10)).await.unwrap();
+
+        let (store, _) = crate::store::LaneAStore::open_unsynced(&data).unwrap();
+        let host = crate::core::Host::open(
+            crate::core::HostOptions::new(data.clone(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+            crate::stall::StallRecorder::open(&data).unwrap(),
+        )
+        .unwrap();
+        let mesh = MeshParts {
+            links: crate::remote_links::RemoteLinks::new(),
+            bindings: Arc::new(crate::pen_links::Bindings::load(&data)),
+            alerts: Arc::new(Default::default()),
+            current: Arc::new(std::sync::Mutex::new(None)),
+            phones: Arc::new(crate::phones::Phones::in_memory()),
+            on_change: None,
+            control_plane: Some(cp.clone()),
+            drain_registry: None,
+            local_device_id: None,
+            raft_reconnect_policy: RaftReconnectPolicy {
+                initial_delay: Duration::from_millis(20),
+                max_delay: Duration::from_millis(100),
+                stable_after: Duration::from_secs(60),
+            },
+        };
+
+        let run = spawn(Arc::new(host), data.clone(), WsOptions::default(), mesh);
+
+        // Wait until attempt 2 registers goat2-raft cleanly after attempt 1 failed.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let mut saw_failed_1 = false;
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let ev = tokio::time::timeout(remaining, event_rx.recv())
+                .await
+                .expect("timed out waiting for initial raft recovery")
+                .expect("fake pen closed");
+            if ev == "raft:failed-1" {
+                saw_failed_1 = true;
+            }
+            if ev == "raft:registered-2" {
+                break;
+            }
+        }
+        assert!(saw_failed_1, "attempt 1 must have failed first");
+
+        // Poll health until Registered with reconnect_attempts == 1.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let health = cp.health_snapshot().await;
+            if let Some(ref rs) = health.raft_service
+                && rs.state == crate::control_plane::RaftServiceState::Registered
+                && rs.reconnect_attempts == 1
+                && rs.last_error.is_none()
+            {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "expected Registered health after first recovery, got {:?}",
+                health.raft_service
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        // Now drop attempt 2 and verify automatic recovery to attempt 3 while goat2 stays up.
+        drop_raft_tx.send_replace(true);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let ev = tokio::time::timeout(remaining, event_rx.recv())
+                .await
+                .expect("timed out waiting for post-disconnect raft recovery")
+                .expect("fake pen closed");
+            if ev == "raft:registered-3" {
+                break;
+            }
+        }
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let health = cp.health_snapshot().await;
+            if let Some(ref rs) = health.raft_service
+                && rs.state == crate::control_plane::RaftServiceState::Registered
+                && rs.reconnect_attempts == 2
+                && rs.last_error.is_none()
+            {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "expected Registered health with 2 reconnect attempts, got {:?}",
+                health.raft_service
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            goat2_attempts.load(Ordering::SeqCst),
+            1,
+            "primary goat2 registration must never be disrupted during goat2-raft recovery"
+        );
+
+        // Exiting the run resets raft service health cleanly via DetachControlPlaneOnDrop.
+        run.abort();
+        let _ = run.await;
+        assert_eq!(cp.raft_service_health(), None);
+
+        fake_node.abort();
+        cp.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn sync_peer_access_assigns_voter_phone_peer_roles_and_enforces_bound_drain_registry() {
+        use goat2_fleet::admission::DrainState;
+
+        let dir = tempfile::tempdir().unwrap();
+        let self_pen = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let voter_pen = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let voter3_pen = "ffffffffffffffffffffffffff";
+        let peer_pen = "cccccccccccccccccccccccccc";
+        let phone_pen = "dddddddddddddddddddddddddd";
+        let revoked_pen = "eeeeeeeeeeeeeeeeeeeeeeeeee";
+        let key_a = "ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY";
+
+        // Start a 3-voter cluster config so voter_pen and voter3_pen are active Raft voters.
+        let cp = crate::control_plane::ControlPlaneHandle::start(
+            crate::control_plane::ControlPlaneConfig::cluster_member(
+                dir.path().to_path_buf(),
+                "machine-1".into(),
+                1,
+                "cluster-roles",
+                false,
+            )
+            .with_peers(vec![
+                crate::control_plane::ClusterPeerConfig::new(2, "machine-2")
+                    .with_pen_node_id(voter_pen),
+                crate::control_plane::ClusterPeerConfig::new(3, "machine-3")
+                    .with_pen_node_id(voter3_pen),
+            ])
+            .with_bootstrap_initial_voters(true),
+        )
+        .await
+        .unwrap();
+
+        // Add paired phone into phones.json.
+        std::fs::create_dir_all(dir.path().join("mesh")).unwrap();
+        std::fs::write(
+            dir.path().join("mesh/phones.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "phones": [{
+                    "id": phone_pen,
+                    "noisePub": key_a,
+                    "name": "Phone",
+                    "platform": "ios",
+                    "pairedAt": "2026-12-01T00:00:00Z"
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let phones = Arc::new(crate::phones::Phones::load(dir.path()));
+        let bindings = crate::pen_links::Bindings::in_memory();
+
+        let snapshot = goat2_mesh::pen::Snapshot {
+            generation: 1,
+            mesh: "mmmmmmmmmmmmmmmmmmmmmmmmmm".into(),
+            self_id: self_pen.into(),
+            members: vec![
+                goat2_mesh::pen::SnapshotMember {
+                    node_id: self_pen.into(),
+                    noise_pub: key_a.into(),
+                    name: "Self".into(),
+                    online: true,
+                },
+                goat2_mesh::pen::SnapshotMember {
+                    node_id: voter_pen.into(),
+                    noise_pub: key_a.into(),
+                    name: "Voter".into(),
+                    online: true,
+                },
+                goat2_mesh::pen::SnapshotMember {
+                    node_id: peer_pen.into(),
+                    noise_pub: key_a.into(),
+                    name: "Peer".into(),
+                    online: true,
+                },
+                goat2_mesh::pen::SnapshotMember {
+                    node_id: phone_pen.into(),
+                    noise_pub: key_a.into(),
+                    name: "Phone".into(),
+                    online: true,
+                },
+            ],
+            revoked: vec![goat2_mesh::pen::SnapshotRevoked {
+                node_id: revoked_pen.into(),
+                name: "Revoked".into(),
+            }],
+            relays: Vec::new(),
+        };
+
+        let access = PeerAccess::new(self_pen);
+        let drain_registry = Arc::new(crate::control::machine::MachineDrainRegistry::new());
+        access.bind_drain_registry(drain_registry.clone(), "machine-1".into());
+
+        // Raft voter gets PeerRole::Voter, paired phone gets PeerRole::Phone, other member gets PeerRole::Peer.
+        sync_peer_access_and_paths(&access, &snapshot, &phones, Some(&cp), &bindings, None);
+        assert_eq!(access.member_role(voter_pen), Some(PeerRole::Voter));
+        assert_eq!(access.member_role(peer_pen), Some(PeerRole::Peer));
+        assert_eq!(access.member_role(phone_pen), Some(PeerRole::Phone));
+        assert!(access.is_revoked(revoked_pen));
+        assert!(access.peer_may(voter_pen, PeerCapability::ControlRaft));
+        assert!(!access.peer_may(voter_pen, PeerCapability::RemoteDispatch));
+        assert!(access.peer_may(peer_pen, PeerCapability::RemoteDispatch));
+        assert!(!access.peer_may(phone_pen, PeerCapability::ReadCards));
+
+        // Binding drain registry rejects RemoteDispatch immediately when cordoned/draining.
+        assert_eq!(drain_registry.cordon("machine-1"), Ok(DrainState::Cordoned));
+        assert!(!access.peer_may(peer_pen, PeerCapability::RemoteDispatch));
+        assert!(access.peer_may(peer_pen, PeerCapability::ReadHostStatus));
+        assert_eq!(access.reported_drain_state(), Some(DrainState::Cordoned));
+
+        assert_eq!(drain_registry.uncordon("machine-1"), Ok(DrainState::Active));
+        assert!(access.peer_may(peer_pen, PeerCapability::RemoteDispatch));
+
+        cp.shutdown().await;
     }
 }

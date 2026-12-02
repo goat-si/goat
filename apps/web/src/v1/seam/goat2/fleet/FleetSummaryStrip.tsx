@@ -21,14 +21,15 @@ export function FleetSummaryStrip(props: {
   readonly view: Goat2FleetView;
   readonly cordonedCount?: number | undefined;
   readonly drainingCount?: number | undefined;
+  readonly drainedCount?: number | undefined;
   readonly compact?: boolean | undefined;
 }) {
   const webT = useWebT();
-  const { view, cordonedCount = 0, drainingCount = 0, compact = false } = props;
+  const { view, cordonedCount = 0, drainingCount = 0, drainedCount = 0, compact = false } = props;
   const isSingleMachine = view.snapshot.machines.length <= 1;
   const showRelay = !isSingleMachine || view.relayTotalBytesToday !== null;
   const showHome = !isSingleMachine || view.homeMachineName !== null;
-  const showControls = cordonedCount > 0 || drainingCount > 0;
+  const showControls = cordonedCount > 0 || drainingCount > 0 || drainedCount > 0;
 
   if (!showRelay && !showHome && !showControls) {
     return null;
@@ -110,12 +111,17 @@ export function FleetSummaryStrip(props: {
         >
           {cordonedCount > 0 ? (
             <span style={{ fontVariantNumeric: "tabular-nums" }}>
-              {webT("fleet.strip.cordonedCount", { count: cordonedCount })}
+              {webT("fleet.controls.cordonedCount", { count: cordonedCount })}
             </span>
           ) : null}
           {drainingCount > 0 ? (
             <span style={{ fontVariantNumeric: "tabular-nums" }}>
-              {webT("fleet.strip.drainingCount", { count: drainingCount })}
+              {webT("fleet.controls.drainingCount", { count: drainingCount })}
+            </span>
+          ) : null}
+          {drainedCount > 0 ? (
+            <span style={{ fontVariantNumeric: "tabular-nums" }}>
+              {webT("fleet.controls.drainedCount", { count: drainedCount })}
             </span>
           ) : null}
         </div>
@@ -151,11 +157,16 @@ export function HomeHostTag() {
   );
 }
 
-/** Subtle neutral status chip shown when a host is cordoned or draining. */
+/** Subtle neutral status chip shown when a host is cordoned, draining, or drained. */
 export function HostControlTag({ mode }: { readonly mode: FleetHostControlMode }) {
   const webT = useWebT();
   if (mode === "active") return null;
-  const label = mode === "cordoned" ? webT("fleet.strip.cordoned") : webT("fleet.strip.draining");
+  const label =
+    mode === "cordoned"
+      ? webT("fleet.controls.cordonedTag")
+      : mode === "draining"
+        ? webT("fleet.controls.drainingTag")
+        : webT("fleet.controls.drainedTag");
   return (
     <span
       data-fleet-control-tag={mode}

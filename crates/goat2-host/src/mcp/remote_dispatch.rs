@@ -2562,6 +2562,46 @@ async fn handle_remote_launch(
             false,
         );
     }
+    // Enforce local cordon/drain placement admission fail-closed on incoming remote launches.
+    if let Some(local_machine) = WsHost::this_machine(host) {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        let key = goat2_fleet::admission::PlacementKey {
+            owner_key: format!("remote:{}:{}", peer.node_id, correlation_id),
+            attempt: 1,
+            issued_at_ms: now_ms,
+            fence: 1,
+        };
+        let ctx = goat2_fleet::admission::AdmitContext {
+            now_ms,
+            watermark_ms: 0,
+            placer_rows: 0,
+            cordoned: false,
+            pending: 0,
+            live: 0,
+            max_threads: None,
+        };
+        if let goat2_fleet::admission::AdmitDecision::RefusedFenced(row) =
+            crate::control::machine::admit_placement_for_host(
+                host,
+                &local_machine.node_id,
+                None,
+                key,
+                &peer.node_id,
+                &correlation_id,
+                &ctx,
+            )
+            && let Some(refused) = row.refused
+        {
+            return SurfaceResult::err(
+                ErrorCode::FailedPrecondition,
+                refused.classification(),
+                refused.message(),
+                false,
+            );
+        }
+    }
 
     let dedupe_key = client_request_id
         .as_deref()

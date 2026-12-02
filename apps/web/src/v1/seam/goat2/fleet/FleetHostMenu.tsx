@@ -149,6 +149,12 @@ export function FleetHostMenu(props: FleetHostMenuProps) {
   const canDrain = onToggleDrain !== undefined;
   const isCordoned = controlMode === "cordoned";
   const isDraining = controlMode === "draining";
+  const isDrained = controlMode === "drained";
+  const drainLabel = isDraining
+    ? webT("fleet.controls.cancelDrain")
+    : isDrained
+      ? webT("fleet.controls.resumeHost")
+      : webT("fleet.controls.drain");
 
   const itemStyle = (enabled: boolean): CSSProperties => ({
     all: "unset",
@@ -216,8 +222,8 @@ export function FleetHostMenu(props: FleetHostMenuProps) {
           triggerRef.current?.focus();
         }}
       >
-        <span>{isCordoned ? webT("fleet.menu.uncordon") : webT("fleet.menu.cordon")}</span>
-        {!canCordon ? <span style={textStyle(11, 14, FAINT)}>{webT("fleet.menu.hostCommandUnavailable")}</span> : null}
+        <span>{isCordoned ? webT("fleet.controls.uncordon") : webT("fleet.controls.cordon")}</span>
+        {!canCordon ? <span style={textStyle(11, 14, FAINT)}>{webT("fleet.controls.hostCommandUnavailable")}</span> : null}
       </button>
 
       <button
@@ -239,8 +245,8 @@ export function FleetHostMenu(props: FleetHostMenuProps) {
           triggerRef.current?.focus();
         }}
       >
-        <span>{isDraining ? webT("fleet.menu.cancelDrain") : webT("fleet.menu.drain")}</span>
-        {!canDrain ? <span style={textStyle(11, 14, FAINT)}>{webT("fleet.menu.hostCommandUnavailable")}</span> : null}
+        <span>{drainLabel}</span>
+        {!canDrain ? <span style={textStyle(11, 14, FAINT)}>{webT("fleet.controls.hostCommandUnavailable")}</span> : null}
       </button>
 
       {onOpenSettings ? (

@@ -1,12 +1,65 @@
+import type { HostDrainState } from "../../../../fleet/fleetControlMeta.ts";
 import type { Goat2FleetView } from "./fleetAdapter";
 
 export { formatRelayBytes } from "../../../../fleet/fleetControlMeta.ts";
 
 export type FleetStatusFilter = "all" | "online" | "offline" | "attention";
 
-export type FleetHostControlMode = "active" | "cordoned" | "draining";
+export type FleetHostControlMode = HostDrainState;
 
 export type FleetHostControlState = Readonly<Record<string, FleetHostControlMode>>;
+
+export interface PendingHostControlOverride {
+  readonly mode: FleetHostControlMode;
+  readonly baseline: FleetHostControlMode | undefined;
+  readonly snapshotRef: unknown;
+}
+
+export type PendingHostControlOverrides = Readonly<Record<string, PendingHostControlOverride>>;
+
+/**
+ * Hydrates effective per-machine host control modes from the live host snapshot's `drainStates`,
+ * overlaying optimistic pending mutations until a newer host snapshot arrives with authoritative state.
+ */
+export function reconcileHostControls(
+  snapshotDrainStates: ReadonlyMap<string, FleetHostControlMode> | undefined,
+  pendingOverrides: PendingHostControlOverrides,
+  currentSnapshot: unknown,
+): FleetHostControlState {
+  const effective: Record<string, FleetHostControlMode> = {};
+  if (snapshotDrainStates !== undefined) {
+    for (const [machineId, mode] of snapshotDrainStates) {
+      effective[machineId] = mode;
+    }
+  }
+  for (const [machineId, override] of Object.entries(pendingOverrides)) {
+    const sameSnapshot = override.snapshotRef === currentSnapshot;
+    const snapshotHasAuthoritativeState =
+      snapshotDrainStates !== undefined && snapshotDrainStates.has(machineId);
+    const snapshotClearedPreviousState =
+      !sameSnapshot && override.baseline !== undefined && !snapshotHasAuthoritativeState;
+    if (sameSnapshot || (!snapshotHasAuthoritativeState && !snapshotClearedPreviousState)) {
+      effective[machineId] = override.mode;
+    }
+  }
+  return effective;
+}
+
+export function countHostControlModes(controls: FleetHostControlState): {
+  readonly cordoned: number;
+  readonly draining: number;
+  readonly drained: number;
+} {
+  let cordoned = 0;
+  let draining = 0;
+  let drained = 0;
+  for (const mode of Object.values(controls)) {
+    if (mode === "cordoned") cordoned += 1;
+    else if (mode === "draining") draining += 1;
+    else if (mode === "drained") drained += 1;
+  }
+  return { cordoned, draining, drained };
+}
 
 export const FLEET_VIRTUALIZE_THRESHOLD = 12;
 

@@ -195,6 +195,38 @@ impl McpHost for Fake {
         self.routes.lock().unwrap().push("machine.forget");
         SurfaceResult::ok(json!({}))
     }
+    async fn machine_cordon(&self, _: &api::Caller, _: api::MachineCordonArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("machine.cordon");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn machine_uncordon(
+        &self,
+        _: &api::Caller,
+        _: api::MachineUncordonArgs,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("machine.uncordon");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn machine_drain(&self, _: &api::Caller, _: api::MachineDrainArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("machine.drain");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn machine_complete_drain(
+        &self,
+        _: &api::Caller,
+        _: api::MachineCompleteDrainArgs,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("machine.complete_drain");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn machine_placement(
+        &self,
+        _: &api::Caller,
+        _: api::MachinePlacementArgs,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("machine.placement");
+        SurfaceResult::ok(json!({}))
+    }
     async fn appearance_theme_read(
         &self,
         _: &api::Caller,
@@ -1767,6 +1799,17 @@ fn registry_examples_decode() {
                 }
                 "machine.trust" => serde_json::from_value::<api::MachineTrustArgs>(a).map(|_| ()),
                 "machine.forget" => serde_json::from_value::<api::MachineForgetArgs>(a).map(|_| ()),
+                "machine.cordon" => serde_json::from_value::<api::MachineCordonArgs>(a).map(|_| ()),
+                "machine.uncordon" => {
+                    serde_json::from_value::<api::MachineUncordonArgs>(a).map(|_| ())
+                }
+                "machine.drain" => serde_json::from_value::<api::MachineDrainArgs>(a).map(|_| ()),
+                "machine.complete_drain" => {
+                    serde_json::from_value::<api::MachineCompleteDrainArgs>(a).map(|_| ())
+                }
+                "machine.placement" => {
+                    serde_json::from_value::<api::MachinePlacementArgs>(a).map(|_| ())
+                }
                 "thread.report_result" => {
                     serde_json::from_value::<api::ReportResultArgs>(a).map(|_| ())
                 }
@@ -2181,6 +2224,11 @@ fn registry_schema_fields_match_structs() {
             "machine.connect" => fields::<api::MachineConnectArgs>(e),
             "machine.trust" => fields::<api::MachineTrustArgs>(e),
             "machine.forget" => fields::<api::MachineForgetArgs>(e),
+            "machine.cordon" => fields::<api::MachineCordonArgs>(e),
+            "machine.uncordon" => fields::<api::MachineUncordonArgs>(e),
+            "machine.drain" => fields::<api::MachineDrainArgs>(e),
+            "machine.complete_drain" => fields::<api::MachineCompleteDrainArgs>(e),
+            "machine.placement" => fields::<api::MachinePlacementArgs>(e),
             "thread.report_result" => fields::<api::ReportResultArgs>(e),
             "user.send" => fields::<api::UserSendArgs>(e),
             "request.ask" => fields::<api::RequestAskArgs>(e),
@@ -2514,6 +2562,11 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "machine.connect"
                 | "machine.trust"
                 | "machine.forget"
+                | "machine.cordon"
+                | "machine.uncordon"
+                | "machine.drain"
+                | "machine.complete_drain"
+                | "machine.placement"
                 | "memory.search"
                 | "memory.read"
                 | "memory.edit"
@@ -4150,17 +4203,24 @@ async fn control_plane_paths_are_discoverable_via_describe() {
         "machine.connect",
         "machine.trust",
         "machine.forget",
+        "machine.cordon",
+        "machine.uncordon",
+        "machine.drain",
+        "machine.complete_drain",
+        "machine.placement",
     ];
-    let res = call(&url, "good", "goat_describe", json!({"paths": expected})).await;
-    assert_eq!(res["status"], "ok", "{res}");
-    assert_eq!(res["value"]["missing"], json!([]), "{res}");
-    let found: Vec<_> = res["value"]["entries"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|e| e["path"].as_str().unwrap())
-        .collect();
-    assert_eq!(found, expected);
+    for chunk in expected.chunks(10) {
+        let res = call(&url, "good", "goat_describe", json!({"paths": chunk})).await;
+        assert_eq!(res["status"], "ok", "{res}");
+        assert_eq!(res["value"]["missing"], json!([]), "{res}");
+        let found: Vec<_> = res["value"]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(found, chunk);
+    }
 
     for (resource, expected_paths) in [
         (
@@ -4180,6 +4240,11 @@ async fn control_plane_paths_are_discoverable_via_describe() {
                 "machine.connect",
                 "machine.trust",
                 "machine.forget",
+                "machine.cordon",
+                "machine.uncordon",
+                "machine.drain",
+                "machine.complete_drain",
+                "machine.placement",
                 "machine.color_set",
             ],
         ),
@@ -4355,6 +4420,23 @@ async fn control_plane_pre_validation_refuses_invalid_inputs_before_caller() {
             "machine.forget",
             json!({"nodeId": " ", "clientRequestId": "k6"}),
         ),
+        (
+            "machine.cordon",
+            json!({"nodeId": " ", "clientRequestId": "k7"}),
+        ),
+        (
+            "machine.uncordon",
+            json!({"nodeId": " ", "clientRequestId": "k8"}),
+        ),
+        (
+            "machine.drain",
+            json!({"nodeId": " ", "clientRequestId": "k9"}),
+        ),
+        (
+            "machine.complete_drain",
+            json!({"nodeId": " ", "clientRequestId": "k10"}),
+        ),
+        ("machine.placement", json!({"platform": "   "})),
     ] {
         let res = call(
             &url,

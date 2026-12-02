@@ -6,6 +6,7 @@ import type { EnvironmentId, HostStatusEntry } from "@goat/contracts";
 import { cpuPercent, loadPerCore, memoryPercent } from "@goat/client-runtime/state/host-metrics";
 import type { FleetHeatTier } from "@goat/client-runtime/state/fleet-heat";
 import { useWebT } from "../../../../i18n/index.ts";
+import { isControlPlaneDegraded } from "../../../../fleet/fleetControlMeta.ts";
 import {
   fleetHostRows,
   hottestHost,
@@ -17,13 +18,17 @@ import type { Goat2FleetView } from "./fleetAdapter";
 import { FleetFilterBar } from "./FleetFilterBar";
 import { FleetHostMenu } from "./FleetHostMenu";
 import {
+  countHostControlModes,
   FLEET_VIRTUALIZE_THRESHOLD,
   formatRelayBytes,
   machineMatchesQuery,
   machineMatchesStatusFilter,
+  reconcileHostControls,
   type FleetHostControlState,
   type FleetStatusFilter,
+  type PendingHostControlOverrides,
 } from "./fleetHelpers";
+import { FleetRaftRecoveryBanner } from "./FleetRaftRecoveryBanner";
 import { FleetSummaryStrip, HomeHostTag, HostControlTag } from "./FleetSummaryStrip";
 import { FleetVirtualList } from "./FleetVirtualList";
 
@@ -109,6 +114,7 @@ export interface FleetAnalysisProps {
   readonly tabs: ReactNode;
   readonly unavailable: string | null;
   readonly alerts?: ReactNode;
+  readonly raftBanner?: ReactNode;
   readonly hostControls?: FleetHostControlState | undefined;
   readonly statusNotice?: string | null | undefined;
   readonly onToggleCordon?: ((machineId: string) => void) | undefined;
@@ -123,10 +129,11 @@ export function FleetAnalysis(props: FleetAnalysisProps) {
   const { view, live } = props;
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<FleetStatusFilter>("all");
-  const [localControls, setLocalControls] = useState<FleetHostControlState>({});
+  const [pendingOverrides, setPendingOverrides] = useState<PendingHostControlOverrides>({});
   const [localNotice, setLocalNotice] = useState<string | null>(null);
 
-  const hostControls = props.hostControls ?? localControls;
+  const hydratedLocalControls = reconcileHostControls(view.drainStates, pendingOverrides, view);
+  const hostControls = props.hostControls ?? hydratedLocalControls;
   const statusNotice = props.statusNotice !== undefined ? props.statusNotice : localNotice;
 
   const cordonHandler: ((machineId: string) => void) | undefined = props.onToggleCordon
@@ -135,14 +142,18 @@ export function FleetAnalysis(props: FleetAnalysisProps) {
       ? (machineId: string) => {
           const machineLabel = view.snapshot.machines.find((m) => m.id === machineId)?.label ?? machineId;
           const nextCordoned = hostControls[machineId] !== "cordoned";
-          setLocalControls((current) => ({
+          setPendingOverrides((current) => ({
             ...current,
-            [machineId]: nextCordoned ? "cordoned" : "active",
+            [machineId]: {
+              mode: nextCordoned ? "cordoned" : "active",
+              baseline: view.drainStates.get(machineId),
+              snapshotRef: view,
+            },
           }));
           setLocalNotice(
             nextCordoned
-              ? webT("fleet.notice.cordoned", { label: machineLabel })
-              : webT("fleet.notice.uncordoned", { label: machineLabel }),
+              ? webT("fleet.controls.noticeCordoned", { label: machineLabel })
+              : webT("fleet.controls.noticeUncordoned", { label: machineLabel }),
           );
           props.onCordonMachine?.(machineId, nextCordoned);
         }
@@ -153,15 +164,22 @@ export function FleetAnalysis(props: FleetAnalysisProps) {
     : props.onDrainMachine
       ? (machineId: string) => {
           const machineLabel = view.snapshot.machines.find((m) => m.id === machineId)?.label ?? machineId;
-          const nextDraining = hostControls[machineId] !== "draining";
-          setLocalControls((current) => ({
+          const currentMode = hostControls[machineId] ?? "active";
+          const nextDraining = currentMode !== "draining" && currentMode !== "drained";
+          setPendingOverrides((current) => ({
             ...current,
-            [machineId]: nextDraining ? "draining" : "active",
+            [machineId]: {
+              mode: nextDraining ? "draining" : "active",
+              baseline: view.drainStates.get(machineId),
+              snapshotRef: view,
+            },
           }));
           setLocalNotice(
             nextDraining
-              ? webT("fleet.notice.draining", { label: machineLabel })
-              : webT("fleet.notice.drainCancelled", { label: machineLabel }),
+              ? webT("fleet.controls.noticeDraining", { label: machineLabel })
+              : currentMode === "drained"
+                ? webT("fleet.controls.noticeResumed", { label: machineLabel })
+                : webT("fleet.controls.noticeDrainCancelled", { label: machineLabel }),
           );
           props.onDrainMachine?.(machineId, nextDraining);
         }
@@ -195,9 +213,14 @@ export function FleetAnalysis(props: FleetAnalysisProps) {
       })
     : rows;
 
-  const controlValues = Object.values(hostControls);
-  const cordonedCount = controlValues.filter((mode) => mode === "cordoned").length;
-  const drainingCount = controlValues.filter((mode) => mode === "draining").length;
+  const { cordoned: cordonedCount, draining: drainingCount, drained: drainedCount } =
+    countHostControlModes(hostControls);
+  const effectiveRaftBanner =
+    props.raftBanner !== undefined
+      ? props.raftBanner
+      : isControlPlaneDegraded(view.controlPlane)
+        ? <FleetRaftRecoveryBanner controlPlane={view.controlPlane} />
+        : null;
 
   return (
     <div
@@ -281,8 +304,15 @@ export function FleetAnalysis(props: FleetAnalysisProps) {
         view={view}
         cordonedCount={cordonedCount}
         drainingCount={drainingCount}
+        drainedCount={drainedCount}
         compact
       />
+
+      {effectiveRaftBanner == null ? null : (
+        <div style={{ boxSizing: "border-box", flexShrink: 0, width: "100%", paddingInline: 28, paddingTop: 14 }}>
+          {effectiveRaftBanner}
+        </div>
+      )}
 
       {props.alerts == null ? null : (
         <div style={{ boxSizing: "border-box", flexShrink: 0, width: "100%", paddingInline: 28, paddingTop: 14 }}>

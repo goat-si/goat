@@ -560,5 +560,240 @@
       "idempotentHint": false,
       "openWorldHint": false
     }
+  },
+  {
+    "path": "machine.cordon",
+    "name": "goat_machine_cordon",
+    "summary": "Cordon a machine to block new workload placements.",
+    "description": "Cordon a machine by nodeId so it refuses new placements while preserving currently running work. Requires clientRequestId and settings.write authorization. Reconcile with machine.status.",
+    "guide": "Mark a machine as cordoned so it stops admitting new placements while active runs continue. Requires nodeId, clientRequestId, and settings.write authorization; outside full-access, raises an inline approval handoff without consuming the key. Reconcile with machine.status.",
+    "effect": "destructive",
+    "capability": "settings.write",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "machine.status",
+    "requires": "either",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "nodeId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Machine device identifier to cordon."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Caller-generated idempotency key."
+        }
+      },
+      "required": ["nodeId", "clientRequestId"]
+    },
+    "examples": [
+      {
+        "title": "Cordon a machine",
+        "args": {
+          "nodeId": "mac-studio",
+          "clientRequestId": "machine-cordon-1"
+        }
+      }
+    ],
+    "annotations": {
+      "title": "Cordon a machine",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "machine.uncordon",
+    "name": "goat_machine_uncordon",
+    "summary": "Uncordon a machine to resume workload placements.",
+    "description": "Uncordon a machine by nodeId back to active placement admission. Requires clientRequestId and settings.write authorization. Reconcile with machine.status.",
+    "guide": "Return a cordoned, draining, or drained machine back to active state so it admits new placements again. Requires nodeId, clientRequestId, and settings.write authorization. Reconcile with machine.status.",
+    "effect": "destructive",
+    "capability": "settings.write",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "machine.status",
+    "requires": "either",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "nodeId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Machine device identifier to uncordon."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Caller-generated idempotency key."
+        }
+      },
+      "required": ["nodeId", "clientRequestId"]
+    },
+    "examples": [
+      {
+        "title": "Uncordon a machine",
+        "args": {
+          "nodeId": "mac-studio",
+          "clientRequestId": "machine-uncordon-1"
+        }
+      }
+    ],
+    "annotations": {
+      "title": "Uncordon a machine",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "machine.drain",
+    "name": "goat_machine_drain",
+    "summary": "Begin draining active runs on a machine.",
+    "description": "Transition a machine by nodeId into draining (or drained immediately when zero active runs remain). Requires clientRequestId and settings.write authorization. Reconcile with machine.status.",
+    "guide": "Begin draining a machine so it refuses new placements and tracks remaining active runs until drained. Requires nodeId, clientRequestId, and settings.write authorization. Reconcile with machine.status.",
+    "effect": "destructive",
+    "capability": "settings.write",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "machine.status",
+    "requires": "either",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "nodeId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Machine device identifier to drain."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Caller-generated idempotency key."
+        }
+      },
+      "required": ["nodeId", "clientRequestId"]
+    },
+    "examples": [
+      {
+        "title": "Drain a machine",
+        "args": {
+          "nodeId": "mac-studio",
+          "clientRequestId": "machine-drain-1"
+        }
+      }
+    ],
+    "annotations": {
+      "title": "Drain a machine",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "machine.complete_drain",
+    "name": "goat_machine_complete_drain",
+    "summary": "Complete draining a machine once zero runs remain.",
+    "description": "Transition a draining machine by nodeId to drained when zero active runs remain. Fails closed if not draining or if runs remain. Requires clientRequestId and settings.write authorization. Reconcile with machine.status.",
+    "guide": "Finalize draining a machine once zero active runs remain; fails closed with failed_precondition otherwise. Requires nodeId, clientRequestId, and settings.write authorization. Reconcile with machine.status.",
+    "effect": "destructive",
+    "capability": "settings.write",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "machine.status",
+    "requires": "either",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "nodeId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Machine device identifier to finish draining."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Caller-generated idempotency key."
+        }
+      },
+      "required": ["nodeId", "clientRequestId"]
+    },
+    "examples": [
+      {
+        "title": "Complete draining a machine",
+        "args": {
+          "nodeId": "mac-studio",
+          "clientRequestId": "machine-complete-drain-1"
+        }
+      }
+    ],
+    "annotations": {
+      "title": "Complete draining a machine",
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "machine.placement",
+    "name": "goat_machine_placement",
+    "summary": "Rank eligible fleet machines for workload placement.",
+    "description": "Evaluate local and bound remote fleet machines against optional platform, provider, disk, and transport constraints, respecting live cordon and drain states.",
+    "guide": "Score and rank eligible machines in the fleet for placing a workload, skipping cordoned, draining, drained, unreachable, or incompatible machines with explicit reasons.",
+    "effect": "read",
+    "requires": "either",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "platform": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional target OS platform filter (e.g. 'macos', 'linux')."
+        },
+        "providerInstanceId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional required ready provider instance identifier."
+        },
+        "driver": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional required ready provider driver name."
+        },
+        "minDiskBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Optional minimum available disk space in bytes."
+        },
+        "preferDirect": {
+          "type": "boolean",
+          "description": "Whether to prefer direct paths over relayed connections (default true)."
+        }
+      },
+      "required": []
+    },
+    "examples": [
+      {
+        "title": "Rank placement targets preferring direct paths",
+        "args": {
+          "platform": "linux",
+          "preferDirect": true
+        }
+      }
+    ],
+    "annotations": {
+      "title": "Rank fleet placement targets",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
   }
 ]
