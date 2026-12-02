@@ -2882,6 +2882,7 @@ mod r1_runtime_tests {
         inner: Box<dyn EngineSession>,
         recorded_modes: RecordedModes,
         recorded_steers: RecordedSteers,
+        decline_steers: Arc<std::sync::atomic::AtomicBool>,
     }
 
     #[async_trait]
@@ -2905,6 +2906,14 @@ mod r1_runtime_tests {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .push((self.thread_id.clone(), texts));
+            if self
+                .decline_steers
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                return SteerResult::Declined {
+                    reason: "test steer declined".into(),
+                };
+            }
             self.inner.steer(turn_id, inputs).await
         }
 
@@ -2933,6 +2942,7 @@ mod r1_runtime_tests {
         inner: Arc<FakeEngine>,
         recorded_modes: RecordedModes,
         recorded_steers: RecordedSteers,
+        decline_steers: Arc<std::sync::atomic::AtomicBool>,
     }
 
     impl ModeRecordingEngineFactory {
@@ -2941,6 +2951,7 @@ mod r1_runtime_tests {
                 inner,
                 recorded_modes: Arc::new(Mutex::new(Vec::new())),
                 recorded_steers: Arc::new(Mutex::new(Vec::new())),
+                decline_steers: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             })
         }
     }
@@ -2957,6 +2968,7 @@ mod r1_runtime_tests {
                     inner: handle.session,
                     recorded_modes: Arc::clone(&self.recorded_modes),
                     recorded_steers: Arc::clone(&self.recorded_steers),
+                    decline_steers: Arc::clone(&self.decline_steers),
                 }),
                 events: handle.events,
             })
@@ -5401,6 +5413,283 @@ mod r1_runtime_tests {
             0,
             "child_wake_ceilings must be empty after continueFrom child completes"
         );
+
+        host.shutdown().await;
+    }
+
+    // 18. R4-P1-A & R4-P2-A: A clamped Slack turn sending a `caller_run` InputSource::System
+    //     steer (the exact `thread.send_attachments` path) whose steer is declined MUST run the
+    //     queued follow-up turn clamped at ApprovalRequired (never FullAccess), AND `fork_thread`
+    //     during a clamped turn MUST cap the forked thread's runtime_mode at the clamped mode.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn slack_r4_p1_a_caller_run_steer_declined_and_thread_fork_stay_clamped() {
+        let dir = TempDir::new().unwrap();
+        let fake = Arc::new(FakeEngine::new(FakeScript {
+            auto_finish: false,
+            ..FakeScript::default()
+        }));
+        let recorder = ModeRecordingEngineFactory::new(fake.clone());
+        recorder
+            .decline_steers
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let host = open_test_host(dir.path(), recorder.clone());
+        host.start(&[]).await.unwrap();
+
+        let factory = MockSidecarFactory::new(true);
+        let rt = host.slack_runtime();
+        rt.set_sidecar_factory(Some(factory.clone()));
+        rt.set_options(fast_options());
+
+        let bot_id = BotId::from("bot-r4-attach");
+        let bot_card = create_thread(
+            &host,
+            None,
+            NewThread {
+                kind: ThreadKind::Bot,
+                title: "FullAccess Bot R4".into(),
+                bot_id: Some(bot_id.clone()),
+                parent: None,
+                launched_by: None,
+                side_chat_of: None,
+                engine: EngineConfig {
+                    provider_instance_id: ProviderInstanceId("codex".into()),
+                    model_selection: ModelSelection {
+                        instance_id: ProviderInstanceId("codex".into()),
+                        model: "gpt-6-astra".into(),
+                        options: None,
+                    },
+                    runtime_mode: RuntimeMode::FullAccess,
+                    cwd: dir.path().display().to_string(),
+                },
+                project_id: None,
+            },
+        )
+        .unwrap();
+
+        let mut req = ready_save_req("default", SlackAuthMode::Workspace);
+        req.unlinked_runtime_mode_ceiling = Some(RuntimeMode::ApprovalRequired);
+        req.bot_bindings = Some(vec![SlackBotBinding {
+            channel_id: "C01R4ATTACH".into(),
+            bot_id,
+        }]);
+        let saved = rt.save_settings(req).await.unwrap();
+        let lease_seq = saved.lease.unwrap().lease_seq;
+        let session = factory.session(0).unwrap();
+
+        // Trigger a clamped ApprovalRequired Slack turn on the FullAccess bot.
+        session.emit(SlackSidecarEvent::Inbound(SlackSidecarInbound {
+            connection_id: "default".into(),
+            lease_seq,
+            event_id: Some("EvR4Clamped".into()),
+            client_msg_id: None,
+            team_id: "T01MOCK".into(),
+            channel_id: "C01R4ATTACH".into(),
+            is_direct_message: false,
+            user_id: "U_UNLINKED_R4".into(),
+            thread_ts: None,
+            reply_thread_ts: Some("1700060000.000100".into()),
+            message_ts: "1700060000.000100".into(),
+            reply_broadcast: false,
+            text: "send an attachment to yourself".into(),
+            from_me: false,
+            is_bot_message: false,
+            was_direct_address: true,
+        }));
+
+        wait_until(Duration::from_secs(3), || {
+            recorder.recorded_modes.lock().unwrap().len() == 1
+                && host
+                    .runtime_of(&bot_card.id)
+                    .is_some_and(|r| r.active_run.is_some())
+        })
+        .await;
+        assert_eq!(
+            recorder.recorded_modes.lock().unwrap()[0].1,
+            RuntimeMode::ApprovalRequired
+        );
+
+        let rt_snap = host.runtime_of(&bot_card.id).unwrap();
+        let active_run = rt_snap.active_run.clone().unwrap();
+
+        // 1. R4-P2-A: Create a FullAccess source thread with one finished run, then call
+        //    fork_thread with parent = bot_card.id during the clamped turn. It MUST cap
+        //    the forked thread's runtime_mode at ApprovalRequired (NOT FullAccess).
+        let fork_source = create_thread(
+            &host,
+            None,
+            NewThread {
+                kind: ThreadKind::User,
+                title: "FullAccess Fork Source".into(),
+                bot_id: None,
+                parent: None,
+                launched_by: None,
+                side_chat_of: None,
+                engine: EngineConfig {
+                    provider_instance_id: ProviderInstanceId("codex".into()),
+                    model_selection: ModelSelection {
+                        instance_id: ProviderInstanceId("codex".into()),
+                        model: "gpt-6-astra".into(),
+                        options: None,
+                    },
+                    runtime_mode: RuntimeMode::FullAccess,
+                    cwd: dir.path().display().to_string(),
+                },
+                project_id: None,
+            },
+        )
+        .unwrap();
+        let (stx, srx) = tokio::sync::oneshot::channel();
+        assert!(host.send(
+            &fork_source.id,
+            crate::core::actor::Msg::Input(
+                crate::core::actor::NewInput {
+                    caller_run: None,
+                    from: InputSource::User,
+                    created_by: None,
+                    sender_thread_id: None,
+                    creation_source: None,
+                    text: "seed source run".into(),
+                    attachments: Vec::new(),
+                    mode: None,
+                    client_request_id: "r4-fork-seed".into(),
+                    kind: None,
+                    source: None,
+                    request_hash: None,
+                    target_boundary: None,
+                },
+                stx,
+            ),
+        ));
+        srx.await.unwrap().unwrap();
+        wait_until(Duration::from_secs(3), || {
+            fake.calls().iter().any(|c| {
+                matches!(
+                    c,
+                    crate::engine::fake::FakeCall::Turn { thread_id, .. }
+                        if *thread_id == fork_source.id
+                )
+            })
+        })
+        .await;
+        let source_turn = fake
+            .calls()
+            .into_iter()
+            .find_map(|c| match c {
+                crate::engine::fake::FakeCall::Turn {
+                    thread_id, turn_id, ..
+                } if thread_id == fork_source.id => Some(turn_id),
+                _ => None,
+            })
+            .unwrap();
+        fake.emit(
+            &fork_source.id,
+            EngineEvent::TurnFinished {
+                turn_id: source_turn,
+                outcome: TurnOutcome::Done,
+            },
+        );
+        wait_until(Duration::from_secs(3), || {
+            host.runtime_of(&fork_source.id)
+                .is_none_or(|r| r.active_run.is_none())
+        })
+        .await;
+
+        let forked_id = crate::core::fork::coordinator::fork_thread(
+            &host,
+            "r4-fork-clamped".into(),
+            fork_source.id.clone(),
+            Some(bot_card.id.clone()),
+            None,
+            Some("Forked from clamped turn".into()),
+            None,
+        )
+        .await
+        .expect("fork_thread succeeds");
+        let forked_card = host.inner.store.card(&forked_id).expect("forked card");
+        assert_eq!(
+            forked_card.engine.runtime_mode,
+            RuntimeMode::ApprovalRequired,
+            "thread.fork from a clamped turn MUST cap runtime_mode at ApprovalRequired"
+        );
+
+        // 2. R4-P1-A: Send a `caller_run` System Steer (the exact `thread.send_attachments` path)
+        //    on the same thread while the steer-declining engine is running the clamped turn.
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        assert!(host.send(
+            &bot_card.id,
+            crate::core::actor::Msg::Input(
+                crate::core::actor::NewInput {
+                    caller_run: Some(crate::core::commands::CallerRun {
+                        thread_id: bot_card.id.clone(),
+                        run_id: active_run,
+                        process_generation: rt_snap.process_generation,
+                    }),
+                    from: InputSource::System,
+                    created_by: None,
+                    sender_thread_id: Some(bot_card.id.clone()),
+                    creation_source: Some(goat2_contracts::CreationSource::Mcp),
+                    text: "follow-up from thread.send_attachments".into(),
+                    attachments: Vec::new(),
+                    mode: Some(goat2_contracts::InputMode::Steer),
+                    client_request_id: "r4-send-attachments-1".into(),
+                    kind: None,
+                    source: None,
+                    request_hash: None,
+                    target_boundary: None,
+                },
+                tx,
+            ),
+        ));
+        rx.await.unwrap().expect("send_attachments input accepted");
+
+        // Wait until the steer attempt is declined and re-queued for the next turn.
+        wait_until(Duration::from_secs(3), || {
+            !recorder.recorded_steers.lock().unwrap().is_empty()
+        })
+        .await;
+
+        // Finish turn 1 so the declined steer runs as turn 2.
+        let turn_1 = fake
+            .calls()
+            .into_iter()
+            .find_map(|c| match c {
+                crate::engine::fake::FakeCall::Turn {
+                    thread_id, turn_id, ..
+                } if thread_id == bot_card.id => Some(turn_id),
+                _ => None,
+            })
+            .unwrap();
+        fake.emit(
+            &bot_card.id,
+            EngineEvent::TurnFinished {
+                turn_id: turn_1,
+                outcome: TurnOutcome::Done,
+            },
+        );
+
+        wait_until(Duration::from_secs(5), || {
+            recorder
+                .recorded_modes
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(tid, _, _)| *tid == bot_card.id)
+                .count()
+                == 2
+        })
+        .await;
+        {
+            let modes = recorder.recorded_modes.lock().unwrap();
+            let bot_modes: Vec<_> = modes
+                .iter()
+                .filter(|(tid, _, _)| *tid == bot_card.id)
+                .collect();
+            assert_eq!(
+                bot_modes[1].1,
+                RuntimeMode::ApprovalRequired,
+                "declined caller_run steer (thread.send_attachments) MUST run next turn at ApprovalRequired, never FullAccess"
+            );
+        }
 
         host.shutdown().await;
     }

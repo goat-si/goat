@@ -237,10 +237,13 @@ pub(crate) async fn fork_thread(
     };
     let mut target_engine = card.engine.clone();
     if let Some((_, parent_card, _)) = &child {
-        target_engine.runtime_mode = capped_mode(
-            &target_engine.runtime_mode,
+        let effective_parent_mode = host.effective_caller_runtime_mode(
+            &parent_card.id,
+            None,
             &parent_card.engine.runtime_mode,
         );
+        target_engine.runtime_mode =
+            capped_mode(&target_engine.runtime_mode, &effective_parent_mode);
     }
     let mut snapshot = None;
     let mut snapshot_repository = None;

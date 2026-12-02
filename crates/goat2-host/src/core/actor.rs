@@ -2010,13 +2010,25 @@ impl Actor {
             _ => None,
         };
         let child_ceiling = child_ceiling_entry.as_ref().map(|(mode, _)| mode.clone());
-        let effective_ceiling = match (runtime_mode_ceiling.clone(), child_ceiling) {
+        let caller_run_ceiling = input.caller_run.as_ref().and_then(|caller| {
+            self.host
+                .active_run_runtime_ceiling(&caller.thread_id, Some(&caller.run_id))
+        });
+        let mut effective_ceiling = match (runtime_mode_ceiling.clone(), child_ceiling) {
             (Some(a), Some(b)) => Some(clamp_runtime_mode(&a, &b)),
             (Some(a), None) => Some(a),
             (None, Some(b)) => Some(b),
-            (None, None) => matches!(input.from, InputSource::Slack { .. })
-                .then_some(goat2_contracts::RuntimeMode::ApprovalRequired),
+            (None, None) => None,
         };
+        if let Some(caller_limit) = caller_run_ceiling {
+            effective_ceiling = Some(match effective_ceiling {
+                Some(existing) => clamp_runtime_mode(&existing, &caller_limit),
+                None => caller_limit,
+            });
+        }
+        if effective_ceiling.is_none() && matches!(input.from, InputSource::Slack { .. }) {
+            effective_ceiling = Some(goat2_contracts::RuntimeMode::ApprovalRequired);
+        }
         if mode == InputMode::Steer
             && let Some(ref ceiling) = effective_ceiling
             && let Phase::Running(ref run) = self.phase

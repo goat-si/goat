@@ -1710,6 +1710,24 @@ impl Host {
             .remove(thread_id);
     }
 
+    /// Returns any active-run runtime mode ceiling recorded for `(thread_id, run_id)`.
+    pub(crate) fn active_run_runtime_ceiling(
+        &self,
+        thread_id: &ThreadId,
+        run_id: Option<&RunId>,
+    ) -> Option<goat2_contracts::RuntimeMode> {
+        self.inner
+            .active_run_runtime_ceilings
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(thread_id)
+            .and_then(|(stored_run, mode)| {
+                run_id
+                    .is_none_or(|rid| rid == stored_run)
+                    .then(|| mode.clone())
+            })
+    }
+
     /// Returns the caller's effective runtime mode, clamped by any active turn ceiling recorded
     /// for `(thread_id, run_id)` so child delegation and schedule gates cannot exceed a clamped
     /// Slack or child-wake turn.
@@ -1719,18 +1737,7 @@ impl Host {
         run_id: Option<&RunId>,
         card_mode: &goat2_contracts::RuntimeMode,
     ) -> goat2_contracts::RuntimeMode {
-        let ceiling = self
-            .inner
-            .active_run_runtime_ceilings
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get(thread_id)
-            .and_then(|(stored_run, mode)| {
-                run_id
-                    .is_none_or(|rid| rid == stored_run)
-                    .then(|| mode.clone())
-            });
-        match ceiling {
+        match self.active_run_runtime_ceiling(thread_id, run_id) {
             Some(limit) => crate::core::actor::clamp_runtime_mode(card_mode, &limit),
             None => card_mode.clone(),
         }
