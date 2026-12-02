@@ -1079,14 +1079,17 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
     let task = tokio::spawn(async move {
         actor.settle_interrupted_preparation();
         actor.close_stale_session_signins();
-        actor.close_stale_session_work().await;
+        Box::pin(actor.close_stale_session_work()).await;
         if actor.deferred_bot_switch.is_some() && matches!(actor.phase, Phase::Idle) {
-            actor.apply_deferred_bot_switch().await;
+            Box::pin(actor.apply_deferred_bot_switch()).await;
         }
         while let Some(msg) = rx.recv().await {
             let started = Instant::now();
             let label = format!("{msg:?}");
-            actor.handle(msg).await;
+            // Boxed: handle's state machine is large in debug builds; inline it would sit in this
+            // task future, which tokio::spawn copies on the spawning stack (the deep command path
+            // that first spawns a thread's actor overflowed the 2 MiB test stack).
+            Box::pin(actor.handle(msg)).await;
             // A start that did not become a run (an engine start error, an unstarted run) lets its
             // workspace hold go here, whatever path set the phase back (lane E P3).
             if matches!(actor.phase, Phase::Idle | Phase::WaitingPermit) {
@@ -1105,12 +1108,12 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
             actor.withdraw_stale_starts();
             if actor.deferred_bot_switch.is_some()
                 && matches!(actor.phase, Phase::Idle)
-                && actor.apply_deferred_bot_switch().await
+                && Box::pin(actor.apply_deferred_bot_switch()).await
             {
                 actor.maybe_start();
             }
             if actor.is_fenced() {
-                actor.settle_fenced().await;
+                Box::pin(actor.settle_fenced()).await;
             }
             actor.answer_queued_start();
             actor.sync_runtime();

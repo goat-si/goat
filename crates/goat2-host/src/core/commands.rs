@@ -1187,7 +1187,7 @@ async fn handle_read_command(host: &Host, key: String, frame: Command) -> Comman
         crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
         let status = crate::worktree::restore::get_thread_workspace_status(host, thread_id).await;
         return Ok(CommandValue {
-            thread_workspace_status: Some(status),
+            thread_workspace_status: Some(Box::new(status)),
             ..CommandValue::default()
         });
     }
@@ -3463,6 +3463,67 @@ async fn execute_0(host: &Host, frame: Command, arrived: tokio::time::Instant) -
     }
 }
 
+/// The remote branch of execute_1's StartThread (person-origin start on another machine).
+#[inline(never)]
+async fn execute_remote_start(host: &Host, frame: Command) -> Executed {
+    let Command::StartThread {
+        machine: Some(machine),
+        client_request_id,
+        kind,
+        title,
+        bot_id,
+        parent,
+        side_chat_of,
+        model_selection,
+        runtime_mode,
+        cwd,
+        text,
+        attachments,
+        mode,
+        workspace_strategy,
+        project_id,
+        ..
+    } = frame
+    else {
+        return Err(command_error(Reason::InvalidRequest, "not a remote thread start").into());
+    };
+    if kind != ThreadKind::User
+        || bot_id.is_some()
+        || parent.is_some()
+        || side_chat_of.is_some()
+        || attachments.as_ref().is_some_and(|a| !a.is_empty())
+        || mode.is_some()
+    {
+        return Err(
+            command_error(Reason::InvalidRequest, "unsupported remote start options").into(),
+        );
+    }
+    let model_selection = model_selection
+        .ok_or_else(|| command_error(Reason::InvalidRequest, "modelSelection is required"))?;
+    if runtime_mode
+        .as_ref()
+        .is_some_and(|m| crate::bot::routing::exceeds(&RuntimeMode::FullAccess, m))
+    {
+        return Err(command_error(Reason::NotAllowed, "unsupported runtime mode").into());
+    }
+    // Boxed: the peer dial and handshake would otherwise grow every command future (stack overflow in debug tests).
+    Box::pin(crate::mcp::remote_dispatch::ui_start_remote(
+        host,
+        &machine,
+        crate::mcp::remote_dispatch::UiStartRequest {
+            client_request_id,
+            title,
+            model_selection,
+            runtime_mode,
+            cwd,
+            text,
+            workspace_strategy,
+            project_id,
+        },
+    ))
+    .await
+}
+
 #[allow(unused_variables)]
 async fn execute_1(
     host: &Host,
@@ -3554,62 +3615,13 @@ async fn execute_1(
                 )),
             }
         }
-        Command::StartThread {
-            machine: Some(machine),
-            client_request_id,
-            kind,
-            title,
-            bot_id,
-            parent,
-            side_chat_of,
-            model_selection,
-            runtime_mode,
-            cwd,
-            text,
-            attachments,
-            mode,
-            workspace_strategy,
-            project_id,
-            ..
+        frame @ Command::StartThread {
+            machine: Some(_), ..
         } => {
-            if kind != ThreadKind::User
-                || bot_id.is_some()
-                || parent.is_some()
-                || side_chat_of.is_some()
-                || attachments.as_ref().is_some_and(|a| !a.is_empty())
-                || mode.is_some()
-            {
-                return Err(command_error(
-                    Reason::InvalidRequest,
-                    "unsupported remote start options",
-                )
-                .into());
-            }
-            let model_selection = model_selection.ok_or_else(|| {
-                command_error(Reason::InvalidRequest, "modelSelection is required")
-            })?;
-            if runtime_mode
-                .as_ref()
-                .is_some_and(|m| crate::bot::routing::exceeds(&RuntimeMode::FullAccess, m))
-            {
-                return Err(command_error(Reason::NotAllowed, "unsupported runtime mode").into());
-            }
-            // Boxed: the peer dial and handshake would otherwise grow every command future (stack overflow in debug tests).
-            Box::pin(crate::mcp::remote_dispatch::ui_start_remote(
-                host,
-                &machine,
-                crate::mcp::remote_dispatch::UiStartRequest {
-                    client_request_id,
-                    title,
-                    model_selection,
-                    runtime_mode,
-                    cwd,
-                    text,
-                    workspace_strategy,
-                    project_id,
-                },
-            ))
-            .await
+            // Own boxed frame: this arm's locals would otherwise sit in execute_1's debug poll frame on
+            // every StartThread, and core::commands dedupe_tests merge_back_* overflowed the 2 MiB
+            // test-thread stack after the remote start landed (28c6dc57b6).
+            Box::pin(execute_remote_start(host, frame)).await
         }
         Command::StartThread {
             client_request_id,
@@ -3887,7 +3899,7 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             let status =
                 crate::worktree::restore::get_thread_workspace_status(host, &thread_id).await;
             Ok(CommandValue {
-                thread_workspace_status: Some(status),
+                thread_workspace_status: Some(Box::new(status)),
                 ..CommandValue::default()
             })
         }
@@ -5427,7 +5439,7 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
             };
             match host.inner.forge.git_run_action(input, thread_id).await {
                 Ok(result) => Ok(CommandValue {
-                    git_action: Some(result),
+                    git_action: Some(Box::new(result)),
                     ..Default::default()
                 }),
                 Err(err) => {
@@ -5652,9 +5664,9 @@ async fn project_frame(host: &Host, frame: &Command) -> Executed {
     .map_err(|e: Box<crate::projects::frames::Fail>| Refused::from(*e))?;
     let mut value = CommandValue::default();
     match answer {
-        FrameAnswer::Created(created) => value.project_created = Some(created),
+        FrameAnswer::Created(created) => value.project_created = Some(Box::new(created)),
         FrameAnswer::Project(project) => value.project = Some(project),
-        FrameAnswer::Opened(opened) => value.project_opened = Some(opened),
+        FrameAnswer::Opened(opened) => value.project_opened = Some(Box::new(opened)),
     }
     Ok(value)
 }
@@ -7466,6 +7478,21 @@ mod dedupe_tests {
         assert!(entry(vec![file("a")]).matches(&start(Some(vec![file("a")])), &args));
         assert!(!entry(vec![file("a")]).matches(&start(Some(vec![file("b")])), &args));
         assert!(!entry(vec![file("a")]).matches(&start(None), &args));
+    }
+
+    /// Debug async frames on the command path hold CommandValue by value about 180 times
+    /// (handle_merge_back_inner alone ~48 slots), so its size sets how deep merge_test and the
+    /// merge_back_* tests can go on the default 2 MiB test-thread stack (18ff42c6090 at 11,744 B
+    /// and the remote start at 11,488 B both overflowed). Box new large struct payloads instead of
+    /// raising this bound or the test stack.
+    #[test]
+    fn command_value_stays_small_enough_for_the_debug_command_stack() {
+        let size = std::mem::size_of::<CommandValue>();
+        println!("CommandValue: {size} bytes");
+        assert!(
+            size <= 8_192,
+            "CommandValue grew to {size} bytes; box the new large Option<struct> field"
+        );
     }
 
     #[tokio::test]
