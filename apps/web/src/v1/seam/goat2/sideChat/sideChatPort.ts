@@ -301,14 +301,19 @@ export function closeSideChats(client: Client, parentId: string, threadIds: read
     for (const threadId of emptyIds) {
       retired.add(threadId);
       useRightPanelStore.getState().closeSurface(refOf(parentId), sideChatSurfaceId(threadId));
-      const task = client.command({ type: "delete_thread", threadId }).then((result) => {
-        closing.delete(threadId);
-        if (!result.ok) {
-          // If the host could not delete the empty thread, keep it retired locally and let reconciliation settle.
-          return;
-        }
-        retired.delete(threadId);
-      });
+      const task = client
+        .command({ type: "delete_thread", threadId })
+        .then((result) => {
+          closing.delete(threadId);
+          if (!result.ok) {
+            // If the host could not delete the empty thread, keep it retired locally and let reconciliation settle.
+            return;
+          }
+          retired.delete(threadId);
+        })
+        .catch(() => {
+          closing.delete(threadId);
+        });
       closing.set(threadId, task);
     }
   }

@@ -199,12 +199,14 @@ export function ThreadComputerUseStrip({
     const seq = returnSeqRef.current + 1;
     returnSeqRef.current = seq;
     setReturning(true);
-    void Promise.resolve(onReturnToBot()).finally(() => {
-      returningRef.current = false;
-      if (returnSeqRef.current === seq) {
-        setReturning(false);
-      }
-    });
+    void Promise.resolve(onReturnToBot())
+      .catch(() => {})
+      .finally(() => {
+        returningRef.current = false;
+        if (returnSeqRef.current === seq) {
+          setReturning(false);
+        }
+      });
   };
 
   // Arm host-wide Escape emergency stop only while desktop computer use is actively controlling.

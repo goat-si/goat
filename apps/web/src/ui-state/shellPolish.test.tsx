@@ -646,9 +646,9 @@ describe("G23 Items A & C + R1 guards: ThreadFrame, FleetSidebar, SideChat gutte
     expect(expandedImgSrc).toContain("createPortal(dialog, v1PortalRoot())");
 
     const fleetScreenSrc = fs.readFileSync(path.join(srcRoot, "v1/seam/goat2/fleet/FleetScreen.tsx"), "utf8");
-    expect(fleetScreenSrc).toContain('<nav aria-label="Machines"');
+    expect(fleetScreenSrc).toContain('<nav aria-label={tr("fleet.sidebar.ariaLabel")}');
     expect(fleetScreenSrc).toContain('width: "100%"');
-    expect(fleetScreenSrc).not.toMatch(/<nav aria-label="Machines"[^>]*width:\s*256/);
+    expect(fleetScreenSrc).not.toMatch(/<nav aria-label=\{tr\("fleet\.sidebar\.ariaLabel"\)\}[^>]*width:\s*256/);
 
     // DECISIONS 2143e084920: no left-rail Search icon, sole RailAccountMenu pinned to rail bottom on every screen.
     // Compact Option 1 redesign: RailAccountMenu no longer dumps all 14 LIVE_SETTINGS_SECTIONS in the popover.

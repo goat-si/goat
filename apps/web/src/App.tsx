@@ -248,7 +248,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         setUi,
         toggleSidebar: () => {
           const mode = shortcutStateRef.current.ui.mode;
-          if (mode !== "inbox" && mode !== "usage") toggleSidebar();
+          if (mode !== "inbox" && mode !== "usage" && mode !== "routines") toggleSidebar();
         },
         toggleSidebarActivity: () => {
           void sidebarActivityRef.current.toggleActivity();
