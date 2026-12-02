@@ -1792,6 +1792,20 @@ async fn handle_pr_watch(host: &Host, caller: &Caller, args: Value) -> SurfaceRe
         Ok(card) => card,
         Err(err) => return (*err).into(),
     };
+    // GOAT 1 PullRequestWatchService.ts:51: children leave watching to their parent.
+    if card.parent.is_some()
+        || host
+            .store()
+            .card(&caller.thread_id)
+            .is_some_and(|caller_card| caller_card.parent.is_some())
+    {
+        return SurfaceResult::err(
+            ErrorCode::FailedPrecondition,
+            "precondition_failed",
+            "This thread is a subagent, so it cannot watch pull requests. Its parent thread owns the pull request: finish your task and report back instead.",
+            false,
+        );
+    }
     let linked = match lookup_linked_pr(host, &card.id).await {
         Ok(linked) => linked,
         Err(err) => {

@@ -48,6 +48,8 @@ struct Watch {
     pending: Option<Pending>,
     failures: u32,
     retry_at_ms: i64,
+    #[serde(default)]
+    comment_wakes: u32,
 }
 
 fn read(path: &Path) -> std::io::Result<Vec<Watch>> {
@@ -225,20 +227,30 @@ pub(crate) async fn register(
     pr: PullRequestRef,
     url: String,
 ) -> Result<bool, String> {
-    let _lock = host.inner.pr_watch_lock.lock().await;
-    let mut watches = read(&path(host)).map_err(|e| e.to_string())?;
-    if watches.iter().any(|w| same(w, &thread, &pr)) {
-        return Ok(true);
+    {
+        let _lock = host.inner.pr_watch_lock.lock().await;
+        if read(&path(host))
+            .map_err(|e| e.to_string())?
+            .iter()
+            .any(|w| same(w, &thread, &pr))
+        {
+            return Ok(true);
+        }
     }
     let (detail, activity) = snapshot(host, &cwd, &pr).await?;
     if detail.summary.state != PullRequestState::Open {
         return Err("Only open pull requests can be watched".to_owned());
     }
     let cursor = cursor(&detail, Some(&activity), None)?;
+    let _lock = host.inner.pr_watch_lock.lock().await;
     let _fence = host
         .fence(caller)
         .await
         .map_err(|_| "calling run ended while starting the watch".to_owned())?;
+    let mut watches = read(&path(host)).map_err(|e| e.to_string())?;
+    if watches.iter().any(|w| same(w, &thread, &pr)) {
+        return Ok(true);
+    }
     watches.push(Watch {
         generation: crate::util::new_id("pr-watch"),
         thread_id: thread,
@@ -249,6 +261,7 @@ pub(crate) async fn register(
         pending: None,
         failures: 0,
         retry_at_ms: 0,
+        comment_wakes: 0,
     });
     save(&path(host), &watches).map_err(|e| e.to_string())?;
     Ok(false)
@@ -337,9 +350,12 @@ fn changes(
                         return false;
                     };
                     (at > through || (at == through && !w.cursor.remark_ids.contains(&r.id)))
-                        && r.author
-                            .as_ref()
-                            .is_none_or(|a| !a.login.eq_ignore_ascii_case(&activity.viewer))
+                        && r.author.as_ref().is_none_or(|a| {
+                            // GOAT 1 pullRequestWatch.ts:81-93 ignores bots by default.
+                            !a.login.eq_ignore_ascii_case(&activity.viewer)
+                                && a.is_bot != Some(true)
+                                && !a.login.to_ascii_lowercase().ends_with("[bot]")
+                        })
                 })
                 .collect()
         })
@@ -444,6 +460,22 @@ async fn apply(
         } else {
             changes(&watches[index], &detail, activity.as_ref(), &next)?
         };
+        // GOAT 1 pullRequestWatch.ts:350-352,380: progress resets the comment loop limit.
+        let comments_only = lines
+            .first()
+            .is_some_and(|line| line.starts_with("- ") && line.contains(" new comment"))
+            && !lines.iter().any(|line| {
+                line.starts_with("- The branch")
+                    || line.starts_with("- All ")
+                    || line.starts_with("- Checks")
+            });
+        if next.head != watches[index].cursor.head || (!lines.is_empty() && !comments_only) {
+            watches[index].comment_wakes = 0;
+        }
+        if comments_only {
+            watches[index].comment_wakes = watches[index].comment_wakes.saturating_add(1);
+        }
+        let exhausted = comments_only && watches[index].comment_wakes >= 10;
         let text = if terminal {
             format!(
                 "Pull request #{} ({}) was {}, so GOAT stopped watching it.",
@@ -457,10 +489,15 @@ async fn apply(
             )
         } else if !lines.is_empty() {
             format!(
-                "Update on pull request #{} ({}), which GOAT is watching for you:\n{}\n\nLook into each item and act on it as your task requires. This PR stays linked and watched, so do not link, watch, or list it again. End your turn when you are done, and GOAT wakes you on the next change. When you hand the work back to the user, call goat_pull_request_unwatch first so the thread returns to their inbox.",
+                "Update on pull request #{} ({}), which GOAT is watching for you:\n{}\n\n{}",
                 watches[index].pr.number,
                 watches[index].url,
-                lines.join("\n")
+                lines.join("\n"),
+                if exhausted {
+                    "GOAT stopped watching after 10 comment-only updates in a row. Call goat_pull_request_watch to watch it again."
+                } else {
+                    "Look into each item and act on it as your task requires. This PR stays linked and watched, so do not link, watch, or list it again. End your turn when you are done, and GOAT wakes you on the next change. When you hand the work back to the user, call goat_pull_request_unwatch first so the thread returns to their inbox."
+                }
             )
         } else {
             watches[index].cursor = next;
@@ -471,19 +508,13 @@ async fn apply(
             save(&path(host), &watches).map_err(|e| e.to_string())?;
             return Ok(());
         };
-        let id = format!(
-            "pr-watch:{}",
-            crate::util::stable_id(&[
-                &watches[index].generation,
-                &serde_json::to_string(&next).map_err(|e| e.to_string())?,
-                &text
-            ])
-        );
+        // Persist a fresh ID with the pending wake; replay after a crash keeps that same ID.
+        let id = format!("pr-watch:{}", crate::util::new_id("wake"));
         watches[index].pending = Some(Pending {
             id,
             text,
             cursor: next,
-            ended: terminal,
+            ended: terminal || exhausted,
         });
         save(&path(host), &watches).map_err(|e| e.to_string())?;
     }
@@ -625,6 +656,7 @@ mod tests {
             pending: None,
             failures: 0,
             retry_at_ms: 0,
+            comment_wakes: 0,
         }
     }
     #[test]
@@ -653,5 +685,24 @@ mod tests {
         );
         a.review_threads_truncated = true;
         assert!(cursor(&detail("success"), Some(&a), Some(&updated.cursor)).is_err());
+    }
+
+    #[test]
+    fn bot_remarks_are_ignored_but_advance_the_cursor() {
+        let mut w = watch();
+        w.cursor.checks = gate(detail("success").checks.as_ref());
+        let mut a = activity();
+        a.comments = serde_json::from_value(json!([
+            {"id":"typed", "kind":"issue-comment", "author":{"login":"machine", "isBot":true, "name":null, "avatarUrl":null}, "body":"typed", "createdAt":"2026-01-01T00:00:01Z", "editedAt":null, "url":null, "path":null, "reviewState":null},
+            {"id":"suffix", "kind":"issue-comment", "author":{"login":"robot[BOT]", "name":null, "avatarUrl":null}, "body":"suffix", "createdAt":"2026-01-01T00:00:02Z", "editedAt":null, "url":null, "path":null, "reviewState":null}
+        ])).unwrap();
+        let next = cursor(&detail("success"), Some(&a), Some(&w.cursor)).unwrap();
+        assert!(
+            changes(&w, &detail("success"), Some(&a), &next)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(next.remarks_through, "2026-01-01T00:00:02Z");
+        assert!(next.remark_ids.contains("suffix"));
     }
 }
