@@ -913,6 +913,10 @@ struct Actor {
     pgen: u64,
     held: bool,
     fork_holds: std::collections::HashSet<String>,
+    /// Wait-mode children with live waiters stopped when this parent's run stopped: maps child
+    /// thread id to the active run id observed at stop time (None if still starting), so only that
+    /// exact interrupted attempt skips enqueuing a spurious wake input.
+    stopped_wait_children: std::collections::HashMap<ThreadId, Option<RunId>>,
     /// The run's shared hold on its working folder (worktree/lease.rs): from just before the
     /// engine starts the run until the run ends, so cleanup never moves the folder under it.
     workspace_hold: Option<crate::worktree::lease::SharedHold>,
@@ -1029,6 +1033,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         pgen: 0,
         held,
         fork_holds: std::collections::HashSet::new(),
+        stopped_wait_children: std::collections::HashMap::new(),
         workspace_hold: None,
         portable_delivered: false,
         start_only: None,
@@ -1372,7 +1377,7 @@ impl Actor {
                 .filter(|q| q.input_id == *only)
                 .cloned()
                 .collect(),
-            None => take_batch(pending),
+            None => super::queue_policy::take_batch(pending),
         }
     }
 
@@ -3524,11 +3529,8 @@ impl Actor {
             return;
         }
         let pending = self.pending();
-        let head = match &self.start_only {
-            Some(only) => pending.iter().find(|q| q.input_id == *only),
-            None => pending.first(),
-        };
-        let Some(head) = head else {
+        let batch = self.batch_from(&pending);
+        let Some(head) = batch.first() else {
             // A queued start's input left the queue while it waited: nothing starts.
             self.start_only = None;
             return;
@@ -6335,6 +6337,14 @@ impl Actor {
                 .await;
             return;
         }
+        if let Some(expected_run) = self.stopped_wait_children.remove(&outcome.child_thread_id) {
+            let matches_stopped_run =
+                expected_run.is_none() || expected_run == outcome.child_run_id;
+            if matches_stopped_run && outcome.status == ChildResultStatus::Interrupted {
+                let _ = self.append(vec![LogEvent::ChildReported(reported)]);
+                return;
+            }
+        }
         let _ = self
             .accept_with(
                 wake_input(&outcome, &child_title),
@@ -6346,8 +6356,12 @@ impl Actor {
 
     // ------------------------------------------------------------------ stop / requests / queue
 
-    fn stop_wait_children(&self, run_id: &RunId) {
+    fn stop_wait_children(&mut self, run_id: &RunId) {
         for child in self.host.wait_mode_children(run_id) {
+            if self.host.has_live_waiter(&child) {
+                let active_run = self.host.runtime_of(&child).and_then(|rt| rt.active_run);
+                self.stopped_wait_children.insert(child.clone(), active_run);
+            }
             self.host.send(
                 &child,
                 Msg::Stop {
@@ -7126,9 +7140,11 @@ impl Actor {
         };
         let events = match edit {
             QueueEdit::Edit { input_id, text } => {
-                if !is_queued(&input_id) {
-                    return Err(not_queued());
-                }
+                let q = pending
+                    .iter()
+                    .find(|q| q.input_id == input_id)
+                    .ok_or_else(not_queued)?;
+                super::queue_policy::editable(q, Some(&text))?;
                 if continuation(&input_id) {
                     return Err(Refusal::new(
                         Reason::NotAllowed,
@@ -7141,9 +7157,11 @@ impl Actor {
                 })]
             }
             QueueEdit::Cancel { input_id } => {
-                if !is_queued(&input_id) {
-                    return Err(not_queued());
-                }
+                let q = pending
+                    .iter()
+                    .find(|q| q.input_id == input_id)
+                    .ok_or_else(not_queued)?;
+                super::queue_policy::editable(q, None)?;
                 let events = vec![LogEvent::InputChanged(InputChanged {
                     cancelled: Some(true),
                     ..change(input_id.clone())
@@ -7172,9 +7190,10 @@ impl Actor {
                     .map(|q| q.input_id.clone())
                     .filter(|id| fold.starting_input_ids.contains(id) && !input_ids.contains(id))
                     .collect();
-                starting
+                let moved: Vec<_> = starting.into_iter().chain(input_ids).collect();
+                super::queue_policy::reorder(&pending, &moved)?;
+                moved
                     .into_iter()
-                    .chain(input_ids)
                     .enumerate()
                     .map(|(i, id)| {
                         LogEvent::InputChanged(InputChanged {
@@ -7185,27 +7204,42 @@ impl Actor {
                     .collect()
             }
             QueueEdit::PromoteToSteer { input_id } => {
-                let Some(q) = pending.iter().find(|q| q.input_id == input_id).cloned() else {
-                    return Err(not_queued());
+                let run = match &self.phase {
+                    Phase::Running(run) => Some(run),
+                    _ => None,
                 };
-                if continuation(&input_id) {
-                    return Err(Refusal::new(
-                        Reason::SteerRefused,
-                        "an engine continuation runs only as its own turn",
-                    ));
-                }
-                if !matches!(self.phase, Phase::Running(_)) {
-                    return Err(Refusal::new(Reason::SteerRefused, "no run to steer into"));
-                }
-                self.write(vec![LogEvent::InputChanged(InputChanged {
-                    mode: Some(InputMode::Steer),
-                    ..change(input_id)
-                })])?;
-                self.steer_now(&QueuedInput {
-                    mode: InputMode::Steer,
-                    ..q
-                })
-                .await?;
+                let steerable = self.session.is_some()
+                    && self
+                        .host
+                        .inner
+                        .store
+                        .card(&self.id)
+                        .and_then(|card| {
+                            self.host
+                                .inner
+                                .providers
+                                .factory_for_start(card.engine.provider_instance_id.as_str())
+                                .ok()
+                        })
+                        .is_some_and(|(factory, _, _)| {
+                            factory.capabilities().turns.supports_active_steering
+                        });
+                let q = pending.iter().find(|q| q.input_id == input_id);
+                super::queue_policy::promote(
+                    q,
+                    super::queue_policy::PromoteState {
+                        continuation: continuation(&input_id),
+                        running: run.is_some(),
+                        stopping: run.is_some_and(|run| run.stopping),
+                        resend_blocked: self.resend_blocked(),
+                        steerable,
+                        turn_ready: run.is_some_and(|run| !run.turn_id.is_empty()),
+                    },
+                )?;
+                // InputSteering persists the send boundary. A decline restores the original
+                // input and mode, while an accepted steer is removed by InputDelivered.
+                self.steer_now(q.expect("promote checked queued input"))
+                    .await?;
                 return Ok(());
             }
         };
@@ -7652,27 +7686,6 @@ fn resend_blocked_in(fold: &goat2_contracts::Fold) -> bool {
             .open_requests
             .iter()
             .any(|r| r.kind == RequestKind::Resend)
-}
-
-/// Inputs for the next run: an interrupt input alone; else the head, plus following child
-/// results (coalesced wake) or following collect inputs.
-fn take_batch(pending: &[QueuedInput]) -> Vec<QueuedInput> {
-    if let Some(q) = pending.iter().find(|q| q.mode == InputMode::Interrupt) {
-        return vec![q.clone()];
-    }
-    let Some(head) = pending.first() else {
-        return Vec::new();
-    };
-    let same: fn(&QueuedInput, &QueuedInput) -> bool = match (&head.source, &head.mode) {
-        (InputSource::Child { .. }, _) => |_, q| matches!(q.source, InputSource::Child { .. }),
-        (_, InputMode::Collect) => |_, q| q.mode == InputMode::Collect,
-        _ => return vec![head.clone()],
-    };
-    pending
-        .iter()
-        .take_while(|q| same(head, q))
-        .cloned()
-        .collect()
 }
 
 #[cfg(test)]

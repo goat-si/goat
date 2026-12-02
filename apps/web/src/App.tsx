@@ -31,6 +31,7 @@ import { RailThreadsButton } from "./shell/RailThreadsButton.tsx";
 import { FaceGallery, type RenderFace } from "@goat2/bot-face";
 import { NewBotDialog } from "./bot-home/NewBot.tsx";
 import { ThreadMode } from "./threads/ThreadMode.tsx";
+import { QueuedMessages } from "./threads/QueuedMessages.tsx";
 import { WorkerPanel } from "./bot-home/WorkerPanel.tsx";
 import { SETTINGS_ARCHIVED_PATH, SETTINGS_CHANNELS_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_INTEGRATIONS_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_PROJECTS_PATH, SETTINGS_ROUTINES_PATH, SETTINGS_SECRETS_PATH, SETTINGS_SOURCE_CONTROL_PATH } from "./settings/SettingsMode.tsx";
 import { ProjectsSettingsMain } from "./settings/ProjectsSettingsPage.tsx";
@@ -1293,35 +1294,9 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings }: { bot: B
       <P.QueueBanner
         count={queued.length}
         header={btn(queueOpen ? "Collapse queued messages" : "Expand queued messages", () => setQueueOpen((v) => !v), { "aria-expanded": queueOpen })}
-        rows={queueOpen ? queued.map((q, i) => (
-          <P.QueueRow
-            key={q.inputId}
-            text={collapseV1CapabilityContextForDraft(q.text)}
-            steerLabel={running ? "Steer" : i === 0 ? "Send now" : null}
-            grip={{
-              "aria-label": "Reorder queued message (arrow keys)",
-              tabIndex: 0,
-              role: "button",
-              onKeyDown: (e) => {
-                if (isImeComposingEvent(e)) return;
-                const ids = queued.map((x) => x.inputId);
-                const j = e.key === "ArrowUp" ? i - 1 : e.key === "ArrowDown" ? i + 1 : -1;
-                if (j < 0 || j >= ids.length || !bot.threadId) return;
-                e.preventDefault();
-                [ids[i], ids[j]] = [ids[j]!, ids[i]!];
-                void runCommand({ type: "reorder_queued", threadId: bot.threadId, inputIds: ids });
-              },
-            }}
-            edit={btn("Edit queued message", () => { setEditing(q.inputId); setEditingDraft(collapseV1CapabilityContextForDraft(q.text)); })}
-            steer={running || i === 0
-              ? btn(
-                  running ? "Steer now" : "Send now (the queue resumes from the first message)",
-                  () => bot.threadId && void runCommand(running ? { type: "promote_to_steer", threadId: bot.threadId, inputId: q.inputId } : { type: "resume_queue", threadId: bot.threadId }),
-                )
-              : { "aria-hidden": true, "data-hidden": true }}
-            remove={btn("Delete queued message", () => bot.threadId && void runCommand({ type: "cancel_queued", threadId: bot.threadId, inputId: q.inputId }))}
-          />
-        )) : null}
+        rows={queueOpen ? <QueuedMessages key={bot.threadId} queued={queued} threadId={bot.threadId} running={running} run={runCommand}
+          displayText={collapseV1CapabilityContextForDraft}
+          edit={(q) => { setEditing(q.inputId); setEditingDraft(collapseV1CapabilityContextForDraft(q.text)); }} /> : null}
       />
     </div>
   ) : null;

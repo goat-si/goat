@@ -7,6 +7,7 @@
 
 pub mod actor;
 mod card_forward;
+pub(crate) mod command_receipts;
 pub mod commands;
 pub(crate) mod fork;
 pub(crate) mod handoff;
@@ -16,6 +17,7 @@ pub mod mcp_ops;
 mod mcp_terminal;
 #[cfg(all(test, unix))]
 mod mcp_terminal_tests;
+pub(crate) mod queue_policy;
 pub mod sched;
 pub(crate) mod secret_ledger;
 pub mod settle;
@@ -1661,6 +1663,15 @@ impl Host {
         crate::bot::start(self);
         inbox_feed::start(self).await;
         commands::rebuild_dedupe(self).await;
+        if let Err(err) = fork::merge_receipt::reconcile_startup(
+            &self.keys(),
+            self.inner.store.clone(),
+            crate::thread_actions::now_ms(),
+        )
+        .await
+        {
+            tracing::warn!(?err, "merge-back receipt reconciliation failed");
+        }
         self.spawn_memory_sampler();
         crate::thread_actions::timers::start(self);
         self.spawn_pressure_monitor();

@@ -231,6 +231,14 @@ pub(crate) fn lookup(store: &KeyStore, key: &str) -> rusqlite::Result<Option<Rec
     store.with_db(|db| read(db, key))
 }
 
+pub(crate) fn active(store: &KeyStore) -> rusqlite::Result<Vec<Receipt>> {
+    store.with_db(|db| {
+        let mut stmt = db.prepare("SELECT key, digest, state, expires_at, row FROM merge_back_receipts WHERE state IN ('reserved', 'admitting', 'unresolved')")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Option<i64>>(3)?, r.get::<_, String>(4)?)))?;
+        rows.map(|r| { let (key, digest, state, expiry, row) = r?; validate_row(&key, &digest, &state, expiry, &row) }).collect()
+    })
+}
+
 /// Atomically expire this key, reserve it, or compare the retained digest.
 pub(crate) fn reserve_digest(
     store: &KeyStore,
@@ -308,6 +316,26 @@ pub(crate) fn claim(
     new.attempt = uuid::Uuid::new_v4().to_string();
     new.state = State::Reserved;
     cas(store, old, Some(&new))
+}
+
+/// Remove the exact fenced prior attempt after a complete negative scan (or before admission).
+/// A single CAS prevents a concurrent retry's new reservation from being removed.
+pub(crate) fn release_prior(
+    store: &KeyStore,
+    old: &Receipt,
+    negative_scan: bool,
+) -> rusqlite::Result<bool> {
+    if old.boot == store.boot()
+        || !(matches!(old.state, State::Reserved)
+            || negative_scan
+                && matches!(
+                    old.state,
+                    State::Admitting { .. } | State::Unresolved { .. }
+                ))
+    {
+        return Err(invalid_data());
+    }
+    cas(store, old, None)
 }
 
 /// Mark an uncertain current attempt; failure leaves the admitting row intact.
@@ -389,6 +417,20 @@ pub(crate) fn release_admitting(store: &KeyStore, old: &Receipt) -> rusqlite::Re
 mod tests {
     use super::*;
     use std::sync::{Arc, Barrier};
+
+    #[test]
+    fn merge_back_prior_release_cannot_remove_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let previous = KeyStore::open(dir.path(), 0).unwrap();
+        let old = fresh(&previous, "release-prior", 0);
+        assert!(release_prior(&previous, &old, false).is_err());
+        drop(previous);
+        let current = KeyStore::open(dir.path(), 0).unwrap();
+        assert!(release_prior(&current, &old, false).unwrap());
+        let replacement = fresh(&current, "release-prior", 1);
+        assert!(!release_prior(&current, &old, false).unwrap());
+        assert_eq!(lookup(&current, &old.key).unwrap(), Some(replacement));
+    }
 
     fn fresh(store: &KeyStore, id: &str, now: i64) -> Receipt {
         match reserve_digest(
