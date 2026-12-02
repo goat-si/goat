@@ -52,6 +52,7 @@ export interface ComposerTriggerMenuProps {
   readonly highlightedIndex: number;
   readonly isLoading: boolean;
   readonly emptyMessage: string;
+  readonly errorText?: string | undefined;
   readonly onHighlightIndex: (index: number) => void;
   readonly onSelect: (item: ComposerTriggerItem) => void;
   readonly onDismiss: () => void;
@@ -292,6 +293,7 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
     highlightedIndex,
     isLoading,
     emptyMessage,
+    errorText,
     onHighlightIndex,
     onSelect,
     onDismiss,
@@ -395,7 +397,8 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
         aria-label={menuAriaLabel(triggerKind)}
         className="max-h-64 overflow-y-auto p-1.5"
       >
-        {items.length === 0 ? (
+        {errorText ? <div role="status" data-composer-thread-search-error="true" className="px-3 py-2 text-xs text-muted-foreground">{errorText}</div> : null}
+        {items.length === 0 && errorText && !isLoading ? null : items.length === 0 ? (
           <div
             role="status"
             data-composer-trigger-empty="true"

@@ -87,6 +87,7 @@ export interface UseComposerTriggersResult {
   readonly setHighlightedIndex: (index: number) => void;
   readonly isLoading: boolean;
   readonly emptyMessage: string;
+  readonly errorText?: string | undefined;
   readonly onTriggerEvent: (event: ComposerTriggerEditorEvent) => void;
   readonly onEditorKeyDown: (event: KeyboardEvent) => boolean;
   readonly selectItem: (item: ComposerTriggerItem) => void;
@@ -133,7 +134,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     () => EMPTY_EXPANDED_HARNESSES,
   );
 
-  const { items, isLoading, emptyMessage } = useComposerTriggerSources({
+  const { items, isLoading, emptyMessage, errorText } = useComposerTriggerSources({
     trigger: activeTrigger,
     cwd,
     threadId,
@@ -488,6 +489,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     setHighlightedIndex,
     isLoading,
     emptyMessage,
+    errorText,
     onTriggerEvent,
     onEditorKeyDown,
     selectItem,
