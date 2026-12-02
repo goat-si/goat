@@ -100,7 +100,8 @@ import {
 } from "./usageBreakdown";
 import {
   METRIC_OPTIONS,
-  WINDOW_OPTIONS,
+  getUsageWindowOptions,
+  isUsageWindowDays,
   resolveUsageShortcutAction,
   type UsageMetric,
 } from "./usageShortcuts";
@@ -114,10 +115,6 @@ import {
 
 function isUsageMetric(value: string | null | undefined): value is UsageMetric {
   return METRIC_OPTIONS.some((option) => option.value === value);
-}
-
-function isUsageWindowDays(value: number): value is UsagePagePreferences["windowDays"] {
-  return WINDOW_OPTIONS.some((option) => option.days === value);
 }
 
 const providerLabel = (provider: UsageProviderKind) => PROVIDER_PRESENTATION[provider].label;
@@ -181,7 +178,7 @@ function UsageModelDialogHost({
 export function UsagePage() {
   const gt = useGT();
   const m = useMessages();
-  const windows = WINDOW_OPTIONS.map((option) => ({ ...option, label: m(option.label) }));
+  const windows = getUsageWindowOptions(gt);
   const metrics = METRIC_OPTIONS.map((option) => ({ ...option, label: m(option.label) }));
   const [preferences, setPreferences] = useState(readUsagePagePreferences);
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);

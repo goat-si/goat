@@ -1,4 +1,4 @@
-import { msg } from "gt-react";
+import { msg, type useGT } from "gt-react";
 import type { KeybindingCommand, ResolvedKeybindingsConfig } from "@goat/contracts";
 import type { UsageChartMetric } from "./UsageProviderChart";
 import { resolveShortcutCommand, type ShortcutEventLike } from "../../keybindings";
@@ -15,11 +15,25 @@ export const METRIC_OPTIONS = [
 }[];
 
 export const WINDOW_OPTIONS = [
-  { days: 1, label: msg("Past 24h"), command: "usage.period.day" },
-  { days: 7, label: msg("7 days"), command: "usage.period.week" },
-  { days: 30, label: msg("30 days"), command: "usage.period.month" },
-  { days: 90, label: msg("90 days"), command: "usage.period.quarter" },
+  { days: 1, command: "usage.period.day" },
+  { days: 7, command: "usage.period.week" },
+  { days: 30, command: "usage.period.month" },
+  { days: 90, command: "usage.period.quarter" },
 ] as const;
+
+export function isUsageWindowDays(value: number): value is (typeof WINDOW_OPTIONS)[number]["days"] {
+  return WINDOW_OPTIONS.some((option) => option.days === value);
+}
+
+export function getUsageWindowOptions(gt: ReturnType<typeof useGT>) {
+  return WINDOW_OPTIONS.map((option) => ({
+    ...option,
+    label:
+      option.days === 1
+        ? gt("Past 24h")
+        : gt("{days, plural, one {# day} other {# days}}", { days: option.days }),
+  }));
+}
 
 function resolveUsageShortcut(
   event: ShortcutEventLike & { target: EventTarget | null },
