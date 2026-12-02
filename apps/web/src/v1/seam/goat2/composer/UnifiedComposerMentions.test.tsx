@@ -372,21 +372,21 @@ describe("GOAT 2 Unified $ / @ Composer Screen Integration (G37 + D-2026-12-01-Q
     typeText(editorHandle, "($cxc");
     expect(document.querySelector('[data-composer-trigger-menu="true"]')).not.toBeNull();
 
-    // Enter-pick accepts $cxc-loop and starts 500ms submit guard
+    // Enter-pick accepts $cxc-loop and starts the one-frame submit guard
     act(() => {
       textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
     });
     expect(latestValue).toBe("($cxc-loop ");
     expect(submitted).toEqual([]);
 
-    // Pressing Enter 100ms later MUST NOT submit (500ms guard active)
-    vi.advanceTimersByTime(100);
+    // An Enter in the same frame MUST NOT submit (one-frame guard active)
+    vi.advanceTimersByTime(4);
     act(() => {
       textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
     });
     expect(submitted).toEqual([]);
 
-    // Shift+Enter inside the 500ms guard is NOT blocked by the submit guard (TipTap HardBreak inserts newline)
+    // Shift+Enter inside the guard is NOT blocked by the submit guard (TipTap HardBreak inserts newline)
     const shiftEnter = new KeyboardEvent("keydown", {
       key: "Enter",
       shiftKey: true,
@@ -399,7 +399,7 @@ describe("GOAT 2 Unified $ / @ Composer Screen Integration (G37 + D-2026-12-01-Q
     expect(latestValue).toBe("($cxc-loop \n");
     expect(submitted).toEqual([]);
 
-    // Pressing Enter after 500ms guard expires submits cleanly
+    // Pressing Enter after the guard expires (the next frame) submits cleanly
     vi.advanceTimersByTime(ENTER_PICK_SUBMIT_GUARD_MS);
     act(() => {
       textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
