@@ -1,3 +1,5 @@
+import { GTProvider } from "gt-react";
+import chinese from "../../i18n/translations/zh.json";
 import * as DateTime from "effect/DateTime";
 import { Atom } from "effect/reactivity";
 import { environmentThreadDetails } from "../../state/threads";
@@ -556,6 +558,19 @@ function usageLimitEntries(resetAt: string) {
 }
 
 describe("MessagesTimeline usage limit notice", () => {
+  it("localizes the reset notice while preserving the viewer's timezone", async () => {
+    const entries = usageLimitEntries("2026-03-17T19:30:00.000Z");
+    const view = (locale: string) => (
+      <GTProvider locale={locale} translations={{ zh: chinese }}>
+        <MessagesTimeline {...baseProps()} timelineEntries={entries} />
+      </GTProvider>
+    );
+    await using screen = await render(view("zh"));
+    await expect.element(screen.getByText(/已达到用量上限。请在 .+ 后重试。/)).toBeVisible();
+    await screen.rerender(view("en"));
+    await expect.element(screen.getByText(/Usage limit reached\. Retry after/)).toBeVisible();
+  });
+
   it("labels the retry time with the viewer's timezone", async () => {
     await using screen = await renderTimeline(usageLimitEntries("2026-03-17T19:30:00.000Z"));
     const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;

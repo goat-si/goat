@@ -1,3 +1,4 @@
+import { useGT } from "gt-react";
 import { WorkLogBlock } from "./WorkLog";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { useAtomValue } from "@effect/atom-react";
@@ -24,6 +25,7 @@ import { TimelineRowCtx, type TimelineRow } from "./timelineRowContext";
 import { v2EventPresentation, subagentGroupTiming } from "./TimelineV2EventRow.logic";
 
 export function V2EventTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "event" }> }) {
+  const gt = useGT();
   const ctx = use(TimelineRowCtx);
   const { item, visibility, sourceThreadId } = row.projectedItem;
   if (item.type === "subagent" && (row.subagents?.length ?? 1) > 1) {
@@ -58,7 +60,7 @@ export function V2EventTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
       />
     );
   }
-  const presentation = v2EventPresentation(item);
+  const presentation = v2EventPresentation(item, gt);
   const Icon = presentation.icon;
   if (item.type === "error") {
     return (

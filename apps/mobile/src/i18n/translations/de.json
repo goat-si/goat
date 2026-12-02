@@ -90,5 +90,14 @@
   "61ee56caa5880fae": "Rechner des Ausführenden",
   "0158b772ab348c18": "Letzte Aktualisierung",
   "b949b3f1ed6bb373": "Bericht des Ausführenden erhalten",
-  "a7a2c522026264c0": "Bericht des Ausführenden fehlt"
+  "a7a2c522026264c0": "Bericht des Ausführenden fehlt",
+  "81d48ad533f04c08": "Anbieterfehler",
+  "d407926eb12273d6": "Nutzungslimit erreicht",
+  "5a2d803b3ea43f18": "Nutzungslimit erreicht.",
+  "f78772e7dba25340": "Nutzungslimit erreicht. Versuche es nach {time} erneut.",
+  "17783248201b6e43": "Anbieteranfrage wird wiederholt ({progress})",
+  "a6209e17ae7ac686": "Anbieter wieder verfügbar ({progress} Wiederholungen)",
+  "09df7347c46250f0": "Nutzungslimit nach {progress} Wiederholungen erreicht",
+  "084fec3db720d90a": "Anbieterfehler nach {progress} Wiederholungen",
+  "ed8b45cc0303e955": "Wiederholung der Anbieteranfrage gestoppt ({progress})"
 }

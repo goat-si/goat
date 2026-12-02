@@ -90,5 +90,14 @@
   "61ee56caa5880fae": "Worker machine",
   "0158b772ab348c18": "Latest update",
   "b949b3f1ed6bb373": "Worker report received",
-  "a7a2c522026264c0": "Worker report missing"
+  "a7a2c522026264c0": "Worker report missing",
+  "81d48ad533f04c08": "Provider error",
+  "d407926eb12273d6": "Usage limit reached",
+  "5a2d803b3ea43f18": "Usage limit reached.",
+  "f78772e7dba25340": "Usage limit reached. Retry after {time}.",
+  "17783248201b6e43": "Retrying provider ({progress})",
+  "a6209e17ae7ac686": "Provider recovered ({progress} retries)",
+  "09df7347c46250f0": "Usage limit reached after {progress} retries",
+  "084fec3db720d90a": "Provider error after {progress} retries",
+  "ed8b45cc0303e955": "Provider retry stopped ({progress})"
 }

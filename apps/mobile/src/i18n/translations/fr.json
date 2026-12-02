@@ -90,5 +90,14 @@
   "61ee56caa5880fae": "Machine de l’agent exécutant",
   "0158b772ab348c18": "Dernière mise à jour",
   "b949b3f1ed6bb373": "Rapport de l’agent reçu",
-  "a7a2c522026264c0": "Rapport de l’agent manquant"
+  "a7a2c522026264c0": "Rapport de l’agent manquant",
+  "81d48ad533f04c08": "Erreur du fournisseur",
+  "d407926eb12273d6": "Limite d’utilisation atteinte",
+  "5a2d803b3ea43f18": "La limite d’utilisation a été atteinte.",
+  "f78772e7dba25340": "La limite d’utilisation a été atteinte. Réessayez après {time}.",
+  "17783248201b6e43": "Nouvelle tentative auprès du fournisseur ({progress})",
+  "a6209e17ae7ac686": "Fournisseur de nouveau disponible ({progress} tentatives)",
+  "09df7347c46250f0": "Limite d’utilisation atteinte après {progress} tentatives",
+  "084fec3db720d90a": "Erreur du fournisseur après {progress} tentatives",
+  "ed8b45cc0303e955": "Nouvelles tentatives auprès du fournisseur arrêtées ({progress})"
 }

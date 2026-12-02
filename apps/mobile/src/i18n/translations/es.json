@@ -90,5 +90,14 @@
   "61ee56caa5880fae": "Equipo del agente de trabajo",
   "0158b772ab348c18": "Última actualización",
   "b949b3f1ed6bb373": "Informe del agente recibido",
-  "a7a2c522026264c0": "Falta el informe del agente"
+  "a7a2c522026264c0": "Falta el informe del agente",
+  "81d48ad533f04c08": "Error del proveedor",
+  "d407926eb12273d6": "Límite de uso alcanzado",
+  "5a2d803b3ea43f18": "Se ha alcanzado el límite de uso.",
+  "f78772e7dba25340": "Se ha alcanzado el límite de uso. Vuelve a intentarlo después de {time}.",
+  "17783248201b6e43": "Reintentando con el proveedor ({progress})",
+  "a6209e17ae7ac686": "Proveedor recuperado ({progress} reintentos)",
+  "09df7347c46250f0": "Límite de uso alcanzado tras {progress} reintentos",
+  "084fec3db720d90a": "Error del proveedor tras {progress} reintentos",
+  "ed8b45cc0303e955": "Reintentos con el proveedor detenidos ({progress})"
 }

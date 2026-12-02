@@ -1,3 +1,5 @@
+import { providerErrorPresentation } from "@goat/client-runtime/work-log/provider-error";
+import { useGT } from "../../i18n/I18nProvider";
 import { workRowSymbolName } from "./thread-work-log-icons";
 import { Button } from "../../components/ui/Button";
 import { ThreadSubagentGroup } from "./thread-subagent-group";
@@ -798,6 +800,7 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
     readonly expanded: boolean;
   },
 ) {
+  const gt = useGT();
   const { row, expanded } = props;
   const openLinkedThread = useOpenLinkedThread();
   const streamsOutput =
@@ -823,11 +826,13 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
         })} (${new Intl.DateTimeFormat().resolvedOptions().timeZone})`
       : null;
     const label = warning
-      ? `Usage limit reached.${resetTime ? ` Retry after ${resetTime}.` : ""}`
-      : row.summary;
+      ? resetTime
+        ? gt("Usage limit reached. Retry after {time}.", { time: resetTime })
+        : gt("Usage limit reached.")
+      : providerErrorPresentation(failureItem, gt).label;
     return (
       <WorkLogPressable
-        accessibilityLabel={warning ? label : `${row.summary}: ${failureItem.failure.message}`}
+        accessibilityLabel={warning ? label : `${label}: ${failureItem.failure.message}`}
         accessibilityHint="Long press to copy."
         onLongPress={() => props.onCopyRow(row.id, row.getCopyText())}
       >
@@ -951,8 +956,11 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
     );
   const toolPresentation = resolveWorkEntryToolPresentation(row.workEntry);
   const computerUse = computerUseRun(row.projectedItem.item);
+  const providerLabel =
+    failureItem.type === "error" ? providerErrorPresentation(failureItem, gt).label : null;
   const previewText = relativizeWorkLabelPaths(
     row.groupStandIn?.label ??
+      providerLabel ??
       computerUse?.summary ??
       workEntryRowLabel(row.workEntry, false, props.workspaceRoot),
     row.workEntry.changedFiles,
@@ -964,7 +972,9 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
   const toolSummary = workEntryToolSummary(row.workEntry.structuredPayload);
   const accessiblePreview = [previewText, answerPreview, toolSummary].filter(Boolean).join(": ");
   const displayText = relativizeWorkLabelPaths(
-    row.groupStandIn?.label ?? workEntryRowLabel(row.workEntry, expanded, props.workspaceRoot),
+    row.groupStandIn?.label ??
+      providerLabel ??
+      workEntryRowLabel(row.workEntry, expanded, props.workspaceRoot),
     row.workEntry.changedFiles,
     props.workspaceRoot,
   );

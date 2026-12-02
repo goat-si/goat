@@ -90,5 +90,14 @@
   "61ee56caa5880fae": "Máquina do agente executor",
   "0158b772ab348c18": "Última atualização",
   "b949b3f1ed6bb373": "Relatório do agente recebido",
-  "a7a2c522026264c0": "Relatório do agente ausente"
+  "a7a2c522026264c0": "Relatório do agente ausente",
+  "81d48ad533f04c08": "Erro do provedor",
+  "d407926eb12273d6": "Limite de uso atingido",
+  "5a2d803b3ea43f18": "O limite de uso foi atingido.",
+  "f78772e7dba25340": "O limite de uso foi atingido. Tente novamente após {time}.",
+  "17783248201b6e43": "Tentando o provedor novamente ({progress})",
+  "a6209e17ae7ac686": "Provedor recuperado ({progress} tentativas)",
+  "09df7347c46250f0": "Limite de uso atingido após {progress} tentativas",
+  "084fec3db720d90a": "Erro do provedor após {progress} tentativas",
+  "ed8b45cc0303e955": "Tentativas com o provedor interrompidas ({progress})"
 }

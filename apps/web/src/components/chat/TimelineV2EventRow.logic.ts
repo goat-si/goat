@@ -14,7 +14,10 @@ import * as DateTime from "effect/DateTime";
 
 type V2EventTone = "muted" | "warning" | "danger" | "success";
 
-export function v2EventPresentation(item: OrchestrationV2TurnItem): {
+export function v2EventPresentation(
+  item: OrchestrationV2TurnItem,
+  gt?: Parameters<typeof providerErrorPresentation>[1],
+): {
   readonly label: string;
   readonly detail: string | null;
   readonly tone: V2EventTone;
@@ -22,7 +25,7 @@ export function v2EventPresentation(item: OrchestrationV2TurnItem): {
 } {
   switch (item.type) {
     case "error": {
-      const presentation = providerErrorPresentation(item);
+      const presentation = providerErrorPresentation(item, gt);
       return {
         ...presentation,
         tone:
