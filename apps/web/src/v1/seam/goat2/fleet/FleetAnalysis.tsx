@@ -271,7 +271,7 @@ export function FleetAnalysis(props: FleetAnalysisProps) {
         {props.tabs}
       </header>
 
-      <div aria-hidden data-fleet-analysis-divider="" style={{ backgroundColor: "var(--goat2-border)", flexShrink: 0, height: 1 }} />
+      <div aria-hidden data-fleet-analysis-divider="" style={{ backgroundColor: "var(--goat2-border)", flexShrink: 0, height: 1, width: "100%" }} />
 
       <FleetSummaryStrip
         view={view}

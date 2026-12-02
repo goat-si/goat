@@ -90,7 +90,7 @@ describe("Fleet semantic tokens and anti-slop guards", () => {
     expect(analysis).toContain("var(--goat2-fleet-running, #2F80ED)");
     expect(analysis).toContain("var(--goat2-fleet-ok, #059669)");
     expect(analysis).not.toContain("${ACCENT}00");
-    expect(analysis).not.toContain("linear-gradient(");
+    expect(analysis).not.toContain("linear-gradient");
     expect(analysis).toContain("var(--goat2-border)");
     expect(analysis).not.toContain("<Bracket");
     expect(analysis).not.toContain("THIS MAC");
