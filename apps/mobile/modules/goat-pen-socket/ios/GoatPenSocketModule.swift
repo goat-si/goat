@@ -199,7 +199,7 @@ private final class GoatPenSocketConnections {
       let timeoutWork = DispatchWorkItem { [weak self] in
         self?.finishLocked(id: id, code: 1006, reason: reason)
       }
-      queue.asyncAfter(deadline: .now() + .seconds(3), execute: timeoutWork)
+      self.queue.asyncAfter(deadline: .now() + .seconds(3), execute: timeoutWork)
       entry.connection.send(
         content: reasonData,
         contentContext: context,
