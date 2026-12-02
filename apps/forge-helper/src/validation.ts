@@ -64,9 +64,13 @@ export function isActivity(value: unknown): value is PullRequestActivity {
     ["issue-comment", "review-comment", "review"].includes(entry.kind) &&
     (entry.author === null || isActor(entry.author)) && string(entry.body) && trimmed(entry.createdAt) &&
     nullableString(entry.editedAt) && nullableString(entry.url) && nullableString(entry.path) && nullableString(entry.reviewState);
-  return isObject(value) && hasOnlyKeys(value, ["comments", "commentsTruncated", "reviewThreadsTruncated", "viewer"]) &&
+  const checkRun = (entry: unknown): boolean => isObject(entry) &&
+    hasOnlyKeys(entry, ["id", "name", "author", "status", "conclusion", "startedAt", "completedAt", "url"]) &&
+    trimmed(entry.id) && trimmed(entry.name) && nullableString(entry.author) && trimmed(entry.status) &&
+    nullableString(entry.conclusion) && nullableString(entry.startedAt) && nullableString(entry.completedAt) && nullableString(entry.url);
+  return isObject(value) && hasOnlyKeys(value, ["comments", "commentsTruncated", "reviewThreadsTruncated", "viewer", "checkRuns"]) &&
     Array.isArray(value.comments) && value.comments.every(comment) && boolean(value.commentsTruncated) &&
-    boolean(value.reviewThreadsTruncated) && trimmed(value.viewer);
+    boolean(value.reviewThreadsTruncated) && trimmed(value.viewer) && Array.isArray(value.checkRuns) && value.checkRuns.every(checkRun);
 }
 
 export function isProviderStatus(value: unknown): value is ForgeProviderStatus {

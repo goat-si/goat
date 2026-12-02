@@ -1698,7 +1698,8 @@ impl Actor {
                 let _ = reply.send(result);
             }
             Msg::Wake(input, reply) => {
-                let result = self.accept(input).await;
+                let automatic = input.client_request_id.starts_with("pr-watch:");
+                let result = self.accept_with(input, Vec::new(), automatic).await;
                 let _ = reply.send(result);
             }
             Msg::TuiReleased => {
@@ -2216,7 +2217,8 @@ impl Actor {
         }
         // A person's input or a parent's `thread.send` releases a Stop hold (v1: the next send
         // releases it); child results and answers do not.
-        let releases_hold = (input.from.is_human() || matches!(input.from, InputSource::System))
+        let releases_hold = !automatic
+            && (input.from.is_human() || matches!(input.from, InputSource::System))
             && !input.client_request_id.starts_with(CONTINUATION_PREFIX)
             && input.kind != Some(InputKind::MergeBack);
         let input_id = InputId::new(new_id("in"));

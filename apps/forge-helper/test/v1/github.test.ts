@@ -11,7 +11,7 @@ import { HttpClient, HttpClientResponse } from "effect/http";
 import { SourceControlHost } from "../../v1/packages/source-control-core/src/server/SourceControlHost.ts";
 import * as SourceControlRateLimit from "../../v1/packages/source-control-core/src/server/SourceControlRateLimit.ts";
 import { coreResponse } from "../../v1/packages/source-control-github/src/server/gitHubPullRequestTestFixtures.ts";
-import { makeGitHubAdapter } from "../../src/drivers/github.ts";
+import { completeReviewThreadTails, makeGitHubAdapter, parseCheckRunPage } from "../../src/drivers/github.ts";
 import { createServer } from "../../src/server.ts";
 import { HostRequestContext, makeHost } from "../../src/host/index.ts";
 import type { CredentialSnapshot } from "../../src/protocol.ts";
@@ -19,6 +19,35 @@ import type { ProviderRuntime } from "../../src/drivers/runtime.ts";
 
 const key = { cwd: "/synthetic", host: "github.com", repository: "acme/web", number: 7 };
 const signal = () => new AbortController().signal;
+test("check-run pages retain stable IDs, actors, timestamps and conclusions", () => {
+  const row = { node_id: "CR_123", name: "build", app: { slug: "actions" }, status: "completed", conclusion: "success",
+    started_at: "2026-01-01T00:00:00Z", completed_at: "2026-01-01T00:01:00Z", html_url: "https://example.test/run/1" };
+  assert.deepEqual(parseCheckRunPage(JSON.stringify({ check_runs: [row] })), [{ id: "CR_123", name: "build", author: "actions",
+    status: "completed", conclusion: "success", startedAt: row.started_at, completedAt: row.completed_at, url: row.html_url }]);
+  for (const invalid of ["invalid JSON", "{}", JSON.stringify({ check_runs: [{ ...row, node_id: "" }] }), JSON.stringify({ check_runs: [{ ...row, started_at: 3 }] })]) {
+    assert.throws(() => parseCheckRunPage(invalid), { code: "transport" });
+  }
+});
+test("activity tails preserve truncation and reject repeated or incomplete pages", async () => {
+  const comment = (id: string) => ({ id, author: null, body: id, createdAt: "2026-01-01T00:00:00Z", url: null });
+  const initial = { comments: [], commentsTruncated: true, reviewThreadsTruncated: false, commentCount: 2,
+    commits: [], reviewThreads: [{ id: "thread", path: "src/a", line: null, side: "right", isResolved: false,
+      isOutdated: false, comments: [comment("first")], commentCount: 2, nextCommentsCursor: "page-1" }] } as const;
+  const seen: string[] = [];
+  const completed = await completeReviewThreadTails(initial, async (thread, cursor) => {
+    seen.push(`${thread}:${cursor}`);
+    return { comments: [comment("second")], nextCursor: null };
+  });
+  assert.deepEqual(seen, ["thread:page-1"]);
+  assert.equal(completed.commentsTruncated, true);
+  assert.deepEqual(completed.comments.map((c) => [c.id, c.kind, c.path]), [["second", "review-comment", "src/a"]]);
+  const proved = await completeReviewThreadTails(initial, async () => ({ comments: [comment("second")], nextCursor: null }), true);
+  assert.equal(proved.commentsTruncated, false);
+  await assert.rejects(completeReviewThreadTails(initial, async () => ({ comments: [], nextCursor: "page-1" })), { code: "payload_too_large" });
+  await assert.rejects(completeReviewThreadTails(initial, async () => ({ comments: [], nextCursor: null })), { code: "transport" });
+  const truncated = { ...initial, reviewThreadsTruncated: true };
+  assert.equal(await completeReviewThreadTails(truncated, async () => { throw Error("must not read"); }), truncated);
+});
 const credential = (value: string, account = "account"): CredentialSnapshot => ({ provider: "github", origin: "https://github.com", account, sourceFingerprint: "stable-fingerprint", value });
 const node = (title = "Pull request 7") => ({
   number: 7, title, url: "https://github.com/acme/web/pull/7", state: "OPEN", isDraft: false,

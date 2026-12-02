@@ -236,6 +236,16 @@ export interface PullRequestActivity {
   readonly commentsTruncated: boolean;
   readonly reviewThreadsTruncated: boolean;
   readonly viewer: string;
+  readonly checkRuns: ReadonlyArray<{
+    readonly id: string;
+    readonly name: string;
+    readonly author: string | null;
+    readonly status: string;
+    readonly conclusion: string | null;
+    readonly startedAt: string | null;
+    readonly completedAt: string | null;
+    readonly url: string | null;
+  }>;
 }
 
 export type PauseMechanism = "primary-quota-reserve" | "rate-limit-backoff";

@@ -43,6 +43,19 @@ pub struct PullRequestActivity {
     pub comments_truncated: bool,
     pub review_threads_truncated: bool,
     pub viewer: String,
+    pub check_runs: Vec<PullRequestCheckRun>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestCheckRun {
+    pub id: String,
+    pub name: String,
+    pub author: Option<String>,
+    pub status: String,
+    pub conclusion: Option<String>,
+    pub started_at: Option<String>,
+    pub completed_at: Option<String>,
+    pub url: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -171,6 +184,26 @@ fn array(value: &Value, check: impl Fn(&Value) -> bool) -> bool {
 }
 
 pub(super) fn validate_activity(value: Value) -> Result<PullRequestActivity, ForgeError> {
+    fn check_run(value: &Value) -> bool {
+        object(
+            value,
+            &[
+                "id",
+                "name",
+                "author",
+                "status",
+                "conclusion",
+                "startedAt",
+                "completedAt",
+                "url",
+            ],
+        ) && ["id", "name", "status"]
+            .iter()
+            .all(|k| value.get(*k).is_some_and(trimmed))
+            && ["author", "conclusion", "startedAt", "completedAt", "url"]
+                .iter()
+                .all(|k| nullable(value.get(*k)))
+    }
     fn remark(value: &Value) -> bool {
         object(
             value,
@@ -204,12 +237,14 @@ pub(super) fn validate_activity(value: Value) -> Result<PullRequestActivity, For
             "commentsTruncated",
             "reviewThreadsTruncated",
             "viewer",
+            "checkRuns",
         ],
     ) || !value.get("comments").is_some_and(|v| array(v, remark))
         || !["commentsTruncated", "reviewThreadsTruncated"]
             .iter()
             .all(|k| value.get(*k).is_some_and(Value::is_boolean))
         || !value.get("viewer").is_some_and(trimmed)
+        || !value.get("checkRuns").is_some_and(|v| array(v, check_run))
     {
         return Err(ForgeError::Transport);
     }

@@ -1,0 +1,657 @@
+//! Persistent pull request watches. Polling and wake wording are ported from GOAT 1's
+//! PullRequestWatchReactor.ts and pullRequestWatch.ts at aff016ec4486.
+use super::{
+    Host,
+    actor::{Msg, NewInput},
+    commands,
+};
+use crate::forge::protocol::{PullRequestActivity, PullRequestRemark};
+use goat2_contracts::{
+    InputMode, InputSource, PullRequestCheck, PullRequestCheckStatus, PullRequestDetail,
+    PullRequestMergeability, PullRequestRef, PullRequestState, ThreadId,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+const INTERVAL: Duration = Duration::from_secs(120);
+const FILE: &str = "pr-watches.json";
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+struct Cursor {
+    head: Option<String>,
+    checks: Option<Vec<String>>,
+    remarks_through: String,
+    remark_ids: BTreeSet<String>,
+    state: PullRequestState,
+    mergeability: Option<PullRequestMergeability>,
+    conflicting: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Pending {
+    id: String,
+    text: String,
+    cursor: Cursor,
+    ended: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Watch {
+    generation: String,
+    thread_id: ThreadId,
+    cwd: PathBuf,
+    pr: PullRequestRef,
+    url: String,
+    cursor: Cursor,
+    pending: Option<Pending>,
+    failures: u32,
+    retry_at_ms: i64,
+}
+
+fn read(path: &Path) -> std::io::Result<Vec<Watch>> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(std::io::Error::other),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+fn save(path: &Path, watches: &[Watch]) -> std::io::Result<()> {
+    std::fs::create_dir_all(
+        path.parent()
+            .ok_or_else(|| std::io::Error::other("invalid watch path"))?,
+    )?;
+    let tmp = path.with_extension(format!("json.tmp.{}", crate::util::new_id("w")));
+    let data = serde_json::to_vec(watches).map_err(std::io::Error::other)?;
+    std::fs::write(&tmp, data)?;
+    if let Err(error) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(tmp);
+        return Err(error);
+    }
+    Ok(())
+}
+fn path(host: &Host) -> PathBuf {
+    host.options().data_dir.join(FILE)
+}
+fn same(w: &Watch, thread: &ThreadId, pr: &PullRequestRef) -> bool {
+    &w.thread_id == thread
+        && w.pr.number == pr.number
+        && w.pr.host.eq_ignore_ascii_case(&pr.host)
+        && w.pr.repository.eq_ignore_ascii_case(&pr.repository)
+}
+
+fn timestamp(remark: &PullRequestRemark) -> &str {
+    remark.edited_at.as_deref().unwrap_or(&remark.created_at)
+}
+fn time(value: &str) -> Result<chrono::DateTime<chrono::FixedOffset>, String> {
+    chrono::DateTime::parse_from_rfc3339(value)
+        .map_err(|_| "forge returned an invalid remark timestamp".to_owned())
+}
+fn gate(checks: Option<&Vec<PullRequestCheck>>) -> Option<Vec<String>> {
+    let checks = checks?;
+    if checks.is_empty() || checks.iter().any(|c| c.placeholder == Some(true)) {
+        return None;
+    }
+    let required = checks.iter().any(|c| c.required == Some(true));
+    let gate: Vec<_> = checks
+        .iter()
+        .filter(|c| !required || c.required == Some(true))
+        .collect();
+    if gate.iter().any(|c| {
+        matches!(
+            c.status,
+            PullRequestCheckStatus::Pending
+                | PullRequestCheckStatus::ActionRequired
+                | PullRequestCheckStatus::Unknown(_)
+        )
+    }) {
+        return None;
+    }
+    let mut values: Vec<String> = gate
+        .iter()
+        .map(|c| {
+            format!(
+                "{}\u{0}{}\u{0}{}",
+                c.name,
+                c.url.as_deref().unwrap_or(""),
+                serde_json::to_value(&c.status)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_owned))
+                    .unwrap_or_default()
+            )
+        })
+        .collect();
+    values.sort();
+    Some(values)
+}
+fn complete(activity: &PullRequestActivity) -> Result<(), String> {
+    if activity.comments_truncated || activity.review_threads_truncated {
+        return Err("forge activity is incomplete; no watch cursor was advanced".to_owned());
+    }
+    for remark in &activity.comments {
+        time(timestamp(remark))?;
+    }
+    Ok(())
+}
+fn cursor(
+    detail: &PullRequestDetail,
+    activity: Option<&PullRequestActivity>,
+    old: Option<&Cursor>,
+) -> Result<Cursor, String> {
+    let mut through = old
+        .map(|c| c.remarks_through.clone())
+        .unwrap_or_else(crate::util::now_rfc3339);
+    let mut ids = old.map(|c| c.remark_ids.clone()).unwrap_or_default();
+    if let Some(activity) = activity {
+        complete(activity)?;
+        for remark in &activity.comments {
+            let at = timestamp(remark);
+            let ordering = time(at)?.cmp(&time(&through)?);
+            if ordering.is_gt() {
+                through = at.to_owned();
+                ids.clear();
+            }
+            if ordering.is_ge() {
+                ids.insert(remark.id.clone());
+            }
+        }
+    } else if old.is_none() {
+        return Err("a complete activity baseline is required".to_owned());
+    }
+    let checks_incomplete = detail
+        .checks
+        .as_ref()
+        .is_none_or(|checks| checks.iter().any(|c| c.placeholder == Some(true)));
+    let checks = match detail.checks.as_ref() {
+        None => old
+            .map(|c| c.checks.clone())
+            .ok_or("forge did not report check data")?,
+        Some(checks) if checks.iter().any(|c| c.placeholder == Some(true)) => old
+            .map(|c| c.checks.clone())
+            .ok_or("forge check data is incomplete")?,
+        Some(checks) => gate(Some(checks)),
+    };
+    Ok(Cursor {
+        head: if checks_incomplete {
+            old.and_then(|c| c.head.clone())
+        } else {
+            detail.head_sha.clone()
+        },
+        checks,
+        remarks_through: through,
+        remark_ids: ids,
+        state: detail.summary.state.clone(),
+        mergeability: detail.summary.mergeability.clone(),
+        conflicting: match detail.summary.mergeability {
+            Some(PullRequestMergeability::Conflicting) => true,
+            Some(PullRequestMergeability::Mergeable) => false,
+            _ => old.is_some_and(|c| c.conflicting),
+        },
+    })
+}
+async fn snapshot(
+    host: &Host,
+    cwd: &Path,
+    pr: &PullRequestRef,
+) -> Result<(PullRequestDetail, PullRequestActivity), String> {
+    let (_, detail) = host
+        .forge()
+        .pull_request_get(cwd.to_owned(), pr.clone(), true, true)
+        .await
+        .map_err(|e| e.to_string())?;
+    let detail = detail.ok_or_else(|| "forge returned no pull request detail".to_owned())?;
+    let activity = host
+        .forge()
+        .pull_request_activity(cwd.to_owned(), pr.clone())
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok((detail, activity))
+}
+
+pub(crate) async fn watching(
+    host: &Host,
+    thread: &ThreadId,
+    pr: &PullRequestRef,
+) -> std::io::Result<bool> {
+    let _lock = host.inner.pr_watch_lock.lock().await;
+    Ok(read(&path(host))?.iter().any(|w| same(w, thread, pr)))
+}
+pub(crate) async fn register(
+    host: &Host,
+    caller: &crate::api::Caller,
+    thread: ThreadId,
+    cwd: PathBuf,
+    pr: PullRequestRef,
+    url: String,
+) -> Result<bool, String> {
+    let _lock = host.inner.pr_watch_lock.lock().await;
+    let mut watches = read(&path(host)).map_err(|e| e.to_string())?;
+    if watches.iter().any(|w| same(w, &thread, &pr)) {
+        return Ok(true);
+    }
+    let (detail, activity) = snapshot(host, &cwd, &pr).await?;
+    if detail.summary.state != PullRequestState::Open {
+        return Err("Only open pull requests can be watched".to_owned());
+    }
+    let cursor = cursor(&detail, Some(&activity), None)?;
+    let _fence = host
+        .fence(caller)
+        .await
+        .map_err(|_| "calling run ended while starting the watch".to_owned())?;
+    watches.push(Watch {
+        generation: crate::util::new_id("pr-watch"),
+        thread_id: thread,
+        cwd,
+        pr,
+        url,
+        cursor,
+        pending: None,
+        failures: 0,
+        retry_at_ms: 0,
+    });
+    save(&path(host), &watches).map_err(|e| e.to_string())?;
+    Ok(false)
+}
+pub(crate) async fn unregister(
+    host: &Host,
+    caller: &crate::api::Caller,
+    thread: &ThreadId,
+    pr: Option<&PullRequestRef>,
+) -> std::io::Result<bool> {
+    let _lock = host.inner.pr_watch_lock.lock().await;
+    let _fence = host
+        .fence(caller)
+        .await
+        .map_err(|_| std::io::Error::other("calling run ended while stopping the watch"))?;
+    let mut watches = read(&path(host))?;
+    let before = watches.len();
+    watches.retain(|w| &w.thread_id != thread || pr.is_some_and(|pr| !same(w, thread, pr)));
+    if before != watches.len() {
+        save(&path(host), &watches)?;
+    }
+    Ok(before != watches.len())
+}
+fn changes(
+    w: &Watch,
+    detail: &PullRequestDetail,
+    activity: Option<&PullRequestActivity>,
+    next: &Cursor,
+) -> Result<Vec<String>, String> {
+    let mut lines = Vec::new();
+    if next.checks.is_some() && (next.head != w.cursor.head || next.checks != w.cursor.checks) {
+        let commit = next
+            .head
+            .as_ref()
+            .map(|sha| format!(" on {}", sha.chars().take(7).collect::<String>()))
+            .unwrap_or_default();
+        let checks = detail
+            .checks
+            .as_ref()
+            .expect("checks represented by cursor");
+        let required = checks.iter().any(|c| c.required == Some(true));
+        let selected: Vec<_> = checks
+            .iter()
+            .filter(|c| !required || c.required == Some(true))
+            .collect();
+        let failed: Vec<_> = selected
+            .iter()
+            .filter(|c| {
+                matches!(
+                    c.status,
+                    PullRequestCheckStatus::Failure | PullRequestCheckStatus::Cancelled
+                )
+            })
+            .collect();
+        if failed.is_empty() {
+            lines.push(format!(
+                "- All {} {}{} passed{}.",
+                selected.len(),
+                if required { "required " } else { "" },
+                if selected.len() == 1 {
+                    "check"
+                } else {
+                    "checks"
+                },
+                commit
+            ));
+        } else {
+            lines.push(format!("- Checks failed{commit}:"));
+            lines.extend(failed.iter().map(|c| {
+                format!(
+                    "  - {}{}",
+                    c.name,
+                    c.url.as_ref().map(|u| format!(" {u}")).unwrap_or_default()
+                )
+            }));
+        }
+    }
+    let through = time(&w.cursor.remarks_through)?;
+    let fresh: Vec<_> = activity
+        .map(|activity| {
+            activity
+                .comments
+                .iter()
+                .filter(|r| {
+                    let Ok(at) = time(timestamp(r)) else {
+                        return false;
+                    };
+                    (at > through || (at == through && !w.cursor.remark_ids.contains(&r.id)))
+                        && r.author
+                            .as_ref()
+                            .is_none_or(|a| !a.login.eq_ignore_ascii_case(&activity.viewer))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if !fresh.is_empty() {
+        lines.push(format!(
+            "- {} new {}:",
+            fresh.len(),
+            if fresh.len() == 1 {
+                "comment"
+            } else {
+                "comments"
+            }
+        ));
+        lines.extend(fresh.iter().map(|r| {
+            format!(
+                "  - {}: {}{}",
+                r.author
+                    .as_ref()
+                    .map(|a| a.login.as_str())
+                    .unwrap_or("someone"),
+                if r.body.trim().is_empty() {
+                    r.review_state.as_deref().unwrap_or("reviewed").to_owned()
+                } else {
+                    r.body.chars().take(300).collect()
+                },
+                r.url.as_ref().map(|u| format!(" {u}")).unwrap_or_default()
+            )
+        }));
+    }
+    if next.conflicting && !w.cursor.conflicting {
+        lines.push(format!(
+            "- The branch now conflicts with {}.",
+            detail.summary.base_branch
+        ));
+    }
+    Ok(lines)
+}
+async fn deliver(host: &Host, w: &Watch, pending: &Pending) -> Result<(), String> {
+    let store = host.store().clone();
+    let thread = w.thread_id.clone();
+    let wake_id = pending.id.clone();
+    let already_accepted = tokio::task::spawn_blocking(move || {
+        store.read_after(&thread, 0).map(|lines| lines.iter().any(|line| {
+            matches!(&line.event, goat2_contracts::LogEvent::InputAccepted(input) if input.client_request_id == wake_id)
+        }))
+    }).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+    if already_accepted {
+        return Ok(());
+    }
+    let input = NewInput {
+        caller_run: None,
+        from: InputSource::System,
+        created_by: None,
+        sender_thread_id: None,
+        creation_source: None,
+        text: pending.text.clone(),
+        attachments: Vec::new(),
+        mode: Some(InputMode::Followup),
+        client_request_id: pending.id.clone(),
+        kind: None,
+        source: None,
+        request_hash: None,
+        target_boundary: None,
+    };
+    commands::ask(host, &w.thread_id, |tx| Msg::Wake(input, tx))
+        .await
+        .map_err(|e| e.message)?;
+    Ok(())
+}
+async fn apply(
+    host: &Host,
+    original: &Watch,
+    detail: Option<PullRequestDetail>,
+    activity: Option<PullRequestActivity>,
+) -> Result<(), String> {
+    let _lock = host.inner.pr_watch_lock.lock().await;
+    let mut watches = read(&path(host)).map_err(|e| e.to_string())?;
+    let Some(index) = watches
+        .iter()
+        .position(|w| w.generation == original.generation)
+    else {
+        return Ok(());
+    };
+    let complete_read = activity.is_some();
+    if watches[index].pending.is_none() {
+        let detail = detail.ok_or("missing detail")?;
+        let terminal = matches!(
+            detail.summary.state,
+            PullRequestState::Merged | PullRequestState::Closed
+        );
+        let next = if terminal {
+            let mut next = watches[index].cursor.clone();
+            next.state = detail.summary.state.clone();
+            next.mergeability = detail.summary.mergeability.clone();
+            next
+        } else {
+            cursor(&detail, activity.as_ref(), Some(&watches[index].cursor))?
+        };
+        let lines = if terminal {
+            Vec::new()
+        } else {
+            changes(&watches[index], &detail, activity.as_ref(), &next)?
+        };
+        let text = if terminal {
+            format!(
+                "Pull request #{} ({}) was {}, so GOAT stopped watching it.",
+                watches[index].pr.number,
+                watches[index].url,
+                if detail.summary.state == PullRequestState::Merged {
+                    "merged"
+                } else {
+                    "closed"
+                }
+            )
+        } else if !lines.is_empty() {
+            format!(
+                "Update on pull request #{} ({}), which GOAT is watching for you:\n{}\n\nLook into each item and act on it as your task requires. This PR stays linked and watched, so do not link, watch, or list it again. End your turn when you are done, and GOAT wakes you on the next change. When you hand the work back to the user, call goat_pull_request_unwatch first so the thread returns to their inbox.",
+                watches[index].pr.number,
+                watches[index].url,
+                lines.join("\n")
+            )
+        } else {
+            watches[index].cursor = next;
+            if complete_read {
+                watches[index].failures = 0;
+                watches[index].retry_at_ms = 0;
+            }
+            save(&path(host), &watches).map_err(|e| e.to_string())?;
+            return Ok(());
+        };
+        let id = format!(
+            "pr-watch:{}",
+            crate::util::stable_id(&[
+                &watches[index].generation,
+                &serde_json::to_string(&next).map_err(|e| e.to_string())?,
+                &text
+            ])
+        );
+        watches[index].pending = Some(Pending {
+            id,
+            text,
+            cursor: next,
+            ended: terminal,
+        });
+        save(&path(host), &watches).map_err(|e| e.to_string())?;
+    }
+    let pending = watches[index].pending.clone().expect("pending just set");
+    deliver(host, &watches[index], &pending).await?;
+    if pending.ended {
+        watches.remove(index);
+    } else {
+        watches[index].cursor = pending.cursor;
+        watches[index].pending = None;
+        if complete_read {
+            watches[index].failures = 0;
+            watches[index].retry_at_ms = 0;
+        }
+    }
+    save(&path(host), &watches).map_err(|e| e.to_string())?;
+    Ok(())
+}
+async fn poll_one(host: &Host, w: Watch) -> Result<(), String> {
+    if w.pending.is_some() {
+        return apply(host, &w, None, None).await;
+    }
+    let (_, detail) = host
+        .forge()
+        .pull_request_get(w.cwd.clone(), w.pr.clone(), true, true)
+        .await
+        .map_err(|e| e.to_string())?;
+    let detail = detail.ok_or("forge returned no pull request detail")?;
+    if matches!(
+        detail.summary.state,
+        PullRequestState::Merged | PullRequestState::Closed
+    ) {
+        return apply(host, &w, Some(detail), None).await;
+    }
+    let activity = host
+        .forge()
+        .pull_request_activity(w.cwd.clone(), w.pr.clone())
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|activity| {
+            complete(&activity)?;
+            Ok(activity)
+        });
+    match activity {
+        Ok(activity) => apply(host, &w, Some(detail), Some(activity)).await,
+        Err(error) => {
+            apply(host, &w, Some(detail), None).await?;
+            Err(error)
+        }
+    }
+}
+pub(crate) async fn sweep(host: &Host) -> Result<(), String> {
+    let watches = {
+        let _lock = host.inner.pr_watch_lock.lock().await;
+        read(&path(host)).map_err(|e| e.to_string())?
+    };
+    let mut failed = false;
+    for watch in watches {
+        if watch.retry_at_ms > chrono::Utc::now().timestamp_millis() {
+            continue;
+        }
+        if let Err(error) = poll_one(host, watch.clone()).await {
+            failed = true;
+            tracing::warn!(thread = %watch.thread_id, error = %error, "pull request watch poll failed");
+            let _lock = host.inner.pr_watch_lock.lock().await;
+            let mut watches = read(&path(host)).map_err(|e| e.to_string())?;
+            if let Some(w) = watches
+                .iter_mut()
+                .find(|w| w.generation == watch.generation)
+            {
+                w.failures = w.failures.saturating_add(1);
+                let delay =
+                    (120_000_i64 * 2_i64.pow(w.failures.saturating_sub(1).min(4))).min(1_800_000);
+                w.retry_at_ms = chrono::Utc::now().timestamp_millis() + delay;
+                save(&path(host), &watches).map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    if failed {
+        Err("one or more pull request watch reads failed".to_owned())
+    } else {
+        Ok(())
+    }
+}
+pub(crate) fn start(host: &Host) {
+    let weak = std::sync::Arc::downgrade(&host.inner);
+    let task = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(INTERVAL);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            interval.tick().await;
+            let Some(inner) = weak.upgrade() else {
+                break;
+            };
+            if let Err(error) = sweep(&Host { inner }).await {
+                tracing::warn!(%error, "pull request watch sweep failed");
+            }
+        }
+    });
+    host.track(&task);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn detail(status: &str) -> PullRequestDetail {
+        serde_json::from_value(json!({
+            "summary": { "host":"github.com", "repository":"acme/repo", "number":7,
+                "url":"https://github.com/acme/repo/pull/7", "state":"open", "title":"example",
+                "headBranch":"work", "baseBranch":"main", "isDraft":false, "updatedAt":null, "syncedAt":"now" },
+            "headSha":"abc", "checks":[{"name":"test", "status":status, "description":null, "url":null, "required":true}]
+        })).unwrap()
+    }
+    fn activity() -> PullRequestActivity {
+        serde_json::from_value(json!({"comments":[], "commentsTruncated":false, "reviewThreadsTruncated":false, "viewer":"agent", "checkRuns":[]})).unwrap()
+    }
+    fn watch() -> Watch {
+        Watch {
+            generation: "generation".into(),
+            thread_id: ThreadId::new("thread"),
+            cwd: PathBuf::from("/repo"),
+            pr: PullRequestRef {
+                host: "github.com".into(),
+                repository: "acme/repo".into(),
+                number: 7.try_into().unwrap(),
+            },
+            url: "https://github.com/acme/repo/pull/7".into(),
+            cursor: Cursor {
+                head: Some("abc".into()),
+                checks: None,
+                remarks_through: "2026-01-01T00:00:00Z".into(),
+                remark_ids: BTreeSet::new(),
+                state: PullRequestState::Open,
+                mergeability: None,
+                conflicting: false,
+            },
+            pending: None,
+            failures: 0,
+            retry_at_ms: 0,
+        }
+    }
+    #[test]
+    fn cursor_preserves_boundaries_and_rejects_partial_activity() {
+        let w = watch();
+        let mut a = activity();
+        a.comments = serde_json::from_value(json!([
+            {"id":"own", "kind":"issue-comment", "author":{"login":"agent", "name":null, "avatarUrl":null}, "body":"mine", "createdAt":"2026-01-01T00:00:01Z", "editedAt":null, "url":null, "path":null, "reviewState":null},
+            {"id":"review", "kind":"review", "author":{"login":"reviewer", "name":null, "avatarUrl":null}, "body":"", "createdAt":"2026-01-01T00:00:01Z", "editedAt":null, "url":null, "path":null, "reviewState":"APPROVED"}
+        ])).unwrap();
+        let next = cursor(&detail("success"), Some(&a), Some(&w.cursor)).unwrap();
+        assert_eq!(next.remark_ids.len(), 2);
+        let lines = changes(&w, &detail("success"), Some(&a), &next)
+            .unwrap()
+            .join("\n");
+        assert!(lines.contains("All 1 required check passed"));
+        assert!(lines.contains("reviewer: APPROVED"));
+        assert!(!lines.contains("agent: mine"));
+        let mut updated = w.clone();
+        updated.cursor = next;
+        let unchanged = cursor(&detail("success"), Some(&a), Some(&updated.cursor)).unwrap();
+        assert!(
+            changes(&updated, &detail("success"), Some(&a), &unchanged)
+                .unwrap()
+                .is_empty()
+        );
+        a.review_threads_truncated = true;
+        assert!(cursor(&detail("success"), Some(&a), Some(&updated.cursor)).is_err());
+    }
+}

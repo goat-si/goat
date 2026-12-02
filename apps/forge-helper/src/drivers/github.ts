@@ -5,15 +5,73 @@ import { SourceControlProviderKind } from "@goat/contracts";
 
 import { SourceControlHost } from "../../v1/packages/source-control-core/src/server/SourceControlHost.ts";
 import * as SourceControlRateLimit from "../../v1/packages/source-control-core/src/server/SourceControlRateLimit.ts";
-import { makeGitHubInstance } from "../../v1/packages/source-control-github/src/server/driver.ts";
+import * as Layer from "effect/Layer";
+import { withOwnServices } from "../../v1/packages/source-control-core/src/server/driver.ts";
+import * as GitHubPullRequestApi from "../../v1/packages/source-control-github/src/server/GitHubPullRequestApi.ts";
+import * as GitHubPullRequestProvider from "../../v1/packages/source-control-github/src/server/GitHubPullRequestProvider.ts";
+import * as GitHubRest from "../../v1/packages/source-control-github/src/server/GitHubRest.ts";
+import * as GitHubHttpClient from "../../v1/packages/source-control-github/src/server/GitHubHttpClient.ts";
+import * as GitHubQuota from "../../v1/packages/source-control-github/src/server/GitHubQuota.ts";
 import type { GitHubQuotaState } from "../../v1/packages/source-control-github/src/server/GitHubQuota.ts";
 import { PinnedGitHubCredential } from "../../v1/packages/source-control-github/src/server/GitHubRequestPolicy.ts";
 import { normalizeDestination } from "../host/index.ts";
-import { ForgeError, type CredentialSnapshot, type Pause, type PullRequestKey } from "../protocol.ts";
+import { ForgeError, type CredentialSnapshot, type Pause, type PullRequestActivity, type PullRequestKey } from "../protocol.ts";
 import { toDetail, toSummary } from "./mapping.ts";
 import { requestCredential } from "./runtime.ts";
 import type { ProviderAdapter } from "./types.ts";
 import type { ProviderRuntime } from "./runtime.ts";
+import type { ProviderChangeRequestActivity } from "../../v1/packages/source-control-core/src/server/PullRequestProvider.ts";
+import type { PullRequestThreadCommentsResult } from "../../../web/src/v1/packages/contracts/src/pullRequest.ts";
+
+export function parseCheckRunPage(body: string): PullRequestActivity["checkRuns"] {
+  let data: unknown;
+  try { data = JSON.parse(body); } catch { throw new ForgeError("transport"); }
+  if (!data || typeof data !== "object" || !Array.isArray((data as { check_runs?: unknown }).check_runs)) throw new ForgeError("transport");
+  return (data as { check_runs: unknown[] }).check_runs.map((raw) => {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new ForgeError("transport");
+    const row = raw as Record<string, unknown>;
+    const nullable = (value: unknown): value is string | null => value === null || typeof value === "string";
+    if (typeof row.node_id !== "string" || !row.node_id.trim() || typeof row.name !== "string" || !row.name.trim() ||
+        typeof row.status !== "string" || !row.status.trim() || !nullable(row.conclusion) || !nullable(row.started_at) ||
+        !nullable(row.completed_at) || !nullable(row.html_url) ||
+        !(row.app == null || (typeof row.app === "object" && !Array.isArray(row.app)))) throw new ForgeError("transport");
+    const app = row.app as { slug?: unknown; name?: unknown } | null | undefined;
+    const author = typeof app?.slug === "string" ? app.slug : typeof app?.name === "string" ? app.name : null;
+    return { id: row.node_id.trim(), name: row.name.trim(), author, status: row.status.trim(),
+      conclusion: row.conclusion, startedAt: row.started_at, completedAt: row.completed_at, url: row.html_url };
+  });
+}
+
+/** Complete the visible review-thread tails before the host advances its shared watermark. */
+export async function completeReviewThreadTails(
+  activity: ProviderChangeRequestActivity,
+  fetchPage: (threadId: string, cursor: string) => Promise<PullRequestThreadCommentsResult>,
+  issueAndReviewsComplete = false,
+): Promise<ProviderChangeRequestActivity> {
+  if (activity.reviewThreadsTruncated !== false) return activity;
+  const remarks = [...activity.comments];
+  for (const thread of activity.reviewThreads) {
+    let cursor = thread.nextCommentsCursor ?? null;
+    if (cursor === null) continue;
+    const cursors = new Set<string>();
+    const tail = new Map<string, (typeof thread.comments)[number]>();
+    let hidden = 0;
+    while (cursor !== null) {
+      if (cursors.has(cursor) || cursors.size >= 100) throw new ForgeError("payload_too_large");
+      cursors.add(cursor);
+      const page = await fetchPage(thread.id, cursor);
+      for (const comment of page.comments) tail.set(comment.id, comment);
+      hidden += page.hiddenCount ?? 0;
+      cursor = page.nextCursor;
+    }
+    if (thread.comments.length + tail.size + hidden < (thread.commentCount ?? 0)) throw new ForgeError("transport");
+    for (const comment of tail.values()) remarks.push({ ...comment, kind: "review-comment", path: thread.path, reviewState: null });
+  }
+  // The provider combines thread-tail and issue/review truncation into one flag. Only a separate
+  // read of that part can prove the combined result complete after these tails are fetched.
+  return { ...activity, comments: [...new Map(remarks.map((comment) => [comment.id, comment])).values()],
+    commentsTruncated: activity.commentsTruncated && !issueAndReviewsComplete };
+}
 
 // Include the actual secret value as well as every admitted identity component. The digest,
 // never the raw credential, is used by the v1 batch, validator, quota and pause scopes.
@@ -68,7 +126,18 @@ export interface GitHubAdapter extends ProviderAdapter {
 }
 
 export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHubAdapter> => {
-  const instance = await runtime.build(makeGitHubInstance);
+  // Build the same v1 services once, including its raw reader so we can distinguish incomplete
+  // issue/review pages from review-thread tails without bypassing the pinned quota scope.
+  const services = GitHubPullRequestApi.layer.pipe(
+    Layer.provideMerge(GitHubRest.layerWithDependencies),
+    Layer.provideMerge(GitHubHttpClient.layer),
+  );
+  const instance = await runtime.build(withOwnServices(Effect.all({
+    pullRequests: GitHubPullRequestProvider.make,
+    quota: GitHubQuota.GitHubQuota,
+    raw: GitHubPullRequestApi.GitHubPullRequestApi,
+    rest: GitHubRest.GitHubRest,
+  }), services));
   const pr = instance.pullRequests;
   if (!pr || !pr.getChangeRequestSummary) throw new ForgeError("unavailable");
   const summary = pr.getChangeRequestSummary;
@@ -185,10 +254,47 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
       return toDetail(key, result, new Date().toISOString());
     },
     async getPullRequestActivity(key, credential, signal) {
-      const [activity, viewer] = await Promise.all([
+      const [initialActivity, viewer, detail] = await Promise.all([
         read(pr.getChangeRequestActivity(key), key, credential, signal),
         read(pr.getViewer(key), key, credential, signal),
+        read(pr.getChangeRequest(key), key, credential, signal),
       ]);
+      verifyUrl(key, detail.url);
+      if (!detail.headSha || !/^[0-9a-f]{40,64}$/i.test(detail.headSha)) throw new ForgeError("transport");
+      const repository = key.repository.split("/");
+      if (repository.length !== 2 || repository.some((part) => !part || part === "." || part === "..")) throw new ForgeError("bad_request");
+      const prefix = `repos/${repository.map(encodeURIComponent).join("/")}/commits/${encodeURIComponent(detail.headSha)}/check-runs`;
+      const checkRuns: Array<PullRequestActivity["checkRuns"][number]> = [];
+      for (let page = 1; page <= 100; page++) {
+        const response = await read(instance.rest.rest({ host: key.host, operation: "pullRequestWatchCheckRuns", path: `${prefix}?per_page=100&page=${page}` }), key, credential, signal,
+          (error) => {
+            const tag = (error as { readonly _tag?: string })._tag;
+            if (tag === "GitHubApiRateLimitError" || tag === "SourceControlRateLimitPausedError") return new ForgeError("rate_limited", error.retryAt);
+            if (tag === "GitHubApiAuthenticationError" || tag === "GitHubNotSignedInError") return new ForgeError("unavailable");
+            if (tag === "GitHubApiNotFoundError") return new ForgeError("not_found");
+            return fixedFailure(error);
+          });
+        if (response.truncated || response.invalidUtf8) throw new ForgeError("transport");
+        const rows = parseCheckRunPage(response.body);
+        checkRuns.push(...rows);
+        if (rows.length < 100) break;
+        if (page === 100) throw new ForgeError("payload_too_large");
+      }
+      // As in v1 PullRequestWatchReactor.readRemarks, incomplete tails cannot move a watermark.
+      const threadComments = pr.getReviewThreadComments;
+      const raw = initialActivity.commentsTruncated && initialActivity.reviewThreadsTruncated === false
+        ? await read(instance.raw.getPullRequestActivity(key), key, credential, signal, (error) => {
+          const tag = (error as { readonly _tag?: string })._tag;
+          if (tag === "GitHubApiRateLimitError" || tag === "SourceControlRateLimitPausedError") return new ForgeError("rate_limited", error.retryAt);
+          if (tag === "GitHubApiAuthenticationError" || tag === "GitHubNotSignedInError") return new ForgeError("unavailable");
+          if (tag === "GitHubApiNotFoundError") return new ForgeError("not_found");
+          return fixedFailure(error);
+        })
+        : null;
+      // Keep remarks observed by the second read too, in case activity changed between reads.
+      const combined = raw === null ? initialActivity : { ...initialActivity, comments: [...initialActivity.comments, ...raw.comments] };
+      const activity = threadComments ? await completeReviewThreadTails(combined,
+        (threadId, cursor) => read(threadComments({ ...key, threadId, cursor }), key, credential, signal), raw !== null && !raw.truncated) : combined;
       return {
         comments: activity.comments.map((comment) => ({
           id: comment.id, kind: comment.kind, author: comment.author === null ? null : {
@@ -199,8 +305,9 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
           url: comment.url, path: comment.path, reviewState: comment.reviewState,
         })),
         commentsTruncated: activity.commentsTruncated,
-        reviewThreadsTruncated: activity.reviewThreadsTruncated ?? false,
+        reviewThreadsTruncated: activity.reviewThreadsTruncated ?? true,
         viewer,
+        checkRuns,
       };
     },
   };

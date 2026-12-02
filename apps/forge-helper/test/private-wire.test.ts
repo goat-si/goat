@@ -55,12 +55,15 @@ const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
 test("activity carries stable remarks and rejects malformed or secret-bearing replies", async () => {
   const activity = {
     viewer: "agent", commentsTruncated: false, reviewThreadsTruncated: false,
+    checkRuns: [{ id: "run:1", name: "build", author: "actions", status: "completed", conclusion: "success",
+      startedAt: "2026-01-01T00:00:00Z", completedAt: "2026-01-01T00:01:00Z", url: null }],
     comments: [{ id: "review:1", kind: "review" as const, author: { login: "reviewer", name: null, avatarUrl: null },
       body: "looks good", createdAt: "2026-01-01T00:00:00Z", editedAt: null, url: null, path: null, reviewState: "APPROVED" }],
   };
   assert.equal(isActivity(activity), true);
   assert.equal(isActivity({ ...activity, comments: [{ ...activity.comments[0], id: "" }] }), false);
   assert.equal(isActivity({ ...activity, commentsTruncated: undefined }), false);
+  assert.equal(isActivity({ ...activity, checkRuns: [{ ...activity.checkRuns[0], id: "" }] }), false);
   let result = activity;
   const h = makeHarness({ getPullRequest: async () => cleanSummary, getPullRequestActivity: async () => result });
   h.send(1, "initialize", { protocol: 1, driver: "real" }); await tick();
