@@ -288,10 +288,13 @@ struct Slot {
     stale: bool,
     /// Last failed card.json / index write, if the cache is behind because of it.
     cache_error: Option<String>,
-    /// seq -> line start offset, every [HINT_EVERY] lines seen.
+    /// seq -> line start offset, every [HINT_EVERY] lines seen and every checkpoint line.
     hints: BTreeMap<u64, u64>,
     /// (seq, start offset) of the last checkpoint line this process wrote: a compaction point.
     last_checkpoint: Option<(u64, u64)>,
+    /// Cached seq of the newest `checkpoint` line in the thread's log (`None` = not yet known,
+    /// `Some(None)` = verified none, `Some(Some(seq))` = newest checkpoint seq).
+    latest_checkpoint_seq: Option<Option<u64>>,
     /// A compaction of this thread is running (its compression happens without the thread lock).
     compacting: bool,
     /// The fold's native agent history (C5-8) is in memory. The index doc leaves it out to keep
@@ -1063,6 +1066,7 @@ impl Store {
             cache_error: None,
             hints: BTreeMap::new(),
             last_checkpoint: None,
+            latest_checkpoint_seq: None,
             compacting: false,
             native_loaded: true,
             subs: Vec::new(),
@@ -2031,6 +2035,7 @@ impl Store {
         slot.header_end = header_end;
         slot.len = len;
         slot.synced_len = len;
+        slot.latest_checkpoint_seq = Some(None);
         // Nothing is visible until the cache is written; a failure here leaves the committed log for
         // the next start to finish (creating row). The thread is installed with its lock held, so an
         // append or delete on it waits until the card is announced, and the cardSeq is assigned in
@@ -2875,9 +2880,15 @@ impl Store {
         }
         let mut bytes = Vec::new();
         let mut checkpoint_at = None;
+        let mut new_hints = Vec::new();
         for line in &lines {
-            if matches!(line.event, LogEvent::Checkpoint(_)) {
-                checkpoint_at = Some((line.seq, slot.len + bytes.len() as u64));
+            let line_start = slot.len + bytes.len() as u64;
+            let is_checkpoint = matches!(line.event, LogEvent::Checkpoint(_));
+            if line.seq.is_multiple_of(HINT_EVERY) || is_checkpoint {
+                new_hints.push((line.seq, line_start));
+            }
+            if is_checkpoint {
+                checkpoint_at = Some((line.seq, line_start));
             }
             bytes.extend_from_slice(&line::encode(line)?);
         }
@@ -2897,8 +2908,10 @@ impl Store {
             slot.health = Health::Poisoned(e.to_string());
             return Err(e);
         }
-        if checkpoint_at.is_some() {
+        slot.hints.extend(new_hints);
+        if let Some((seq, _)) = checkpoint_at {
             slot.last_checkpoint = checkpoint_at;
+            slot.latest_checkpoint_seq = Some(Some(seq));
         }
         // Card writes go through outside a run, on a status change and at run end; in a run they
         // are batched until `flush`.
@@ -3235,7 +3248,9 @@ impl Store {
                     detail,
                 })?;
                 let seq = parsed.seq();
-                if seq.is_multiple_of(HINT_EVERY) {
+                if seq.is_multiple_of(HINT_EVERY)
+                    || matches!(&parsed, Parsed::Event(line) if matches!(line.event, LogEvent::Checkpoint(_)))
+                {
                     hints.push((seq, start));
                 }
                 if seq <= after {
@@ -3357,6 +3372,210 @@ impl Store {
         })
     }
 
+    /// Seq of the newest `checkpoint` line in the thread's log.
+    /// O(1) when cached on the slot; otherwise O(tail) backward scan from the log end.
+    pub fn latest_checkpoint_seq(&self, id: &ThreadId) -> Result<Option<u64>> {
+        let Some(slot) = self.slot(id) else {
+            return Ok(None);
+        };
+        self.latest_checkpoint_seq_inner(&slot)
+            .map_err(|e| quarantine(&mut lock(&slot), replaced_outside(id, e)))
+    }
+
+    fn latest_checkpoint_seq_inner(&self, slot_arc: &Arc<Mutex<Slot>>) -> Result<Option<u64>> {
+        let mut slot = lock(slot_arc);
+        if slot.is_deleted() {
+            return Ok(None);
+        }
+        self.ensure_ready(&mut slot)?;
+        if let Some(cached) = slot.latest_checkpoint_seq {
+            return Ok(cached);
+        }
+        let snapshot_head = slot.card.applied_seq;
+        let file = self.open_log_read(&slot.log_path())?;
+        let id_text = slot.id.to_string();
+        let mut hints = Vec::new();
+        let mut found = None;
+        let mut hot_first = None;
+        log::scan_back(
+            &file,
+            slot.header_end,
+            slot.len,
+            |start, raw| -> Result<bool> {
+                let parsed = line::decode(raw).map_err(|detail| StoreError::CorruptLog {
+                    thread: id_text.clone(),
+                    detail,
+                })?;
+                let seq = parsed.seq();
+                hot_first = Some(seq);
+                let is_checkpoint = matches!(&parsed, Parsed::Event(line) if matches!(line.event, LogEvent::Checkpoint(_)));
+                if seq.is_multiple_of(HINT_EVERY) || is_checkpoint {
+                    hints.push((seq, start));
+                }
+                if is_checkpoint {
+                    found = Some(seq);
+                    return Ok(false);
+                }
+                Ok(true)
+            },
+        )?;
+        slot.hints.extend(hints);
+        if found.is_some() {
+            slot.latest_checkpoint_seq = Some(found);
+            return Ok(found);
+        }
+        let segments = match hot_first.filter(|f| *f > 1) {
+            Some(hot_first) => self.segments_for_read(&slot, hot_first)?,
+            None => {
+                slot.latest_checkpoint_seq = Some(None);
+                return Ok(None);
+            }
+        };
+        drop(slot);
+        for seg in segments.iter().rev() {
+            let segment_error = |detail: String| StoreError::CorruptLog {
+                thread: id_text.clone(),
+                detail: format!("segment {}-{}: {detail}", seg.first, seg.last),
+            };
+            let mut seg_found = None;
+            segment::for_each_line(seg, segment_error, |raw| -> Result<bool> {
+                let parsed = line::decode(raw).map_err(|detail| StoreError::CorruptLog {
+                    thread: id_text.clone(),
+                    detail,
+                })?;
+                if matches!(&parsed, Parsed::Event(line) if matches!(line.event, LogEvent::Checkpoint(_)))
+                {
+                    seg_found = Some(parsed.seq());
+                }
+                Ok(true)
+            })?;
+            if seg_found.is_some() {
+                found = seg_found;
+                break;
+            }
+        }
+        let mut slot = lock(slot_arc);
+        if !slot.is_deleted()
+            && slot.card.applied_seq == snapshot_head
+            && slot.latest_checkpoint_seq.is_none()
+        {
+            slot.latest_checkpoint_seq = Some(found);
+        }
+        Ok(found)
+    }
+
+    /// All known lines with `seq > after`, oldest first, read in a single O(tail) backward pass
+    /// with zero O(N^2) vector prepending.
+    pub fn read_after(&self, id: &ThreadId, after: u64) -> Result<Vec<LogLine>> {
+        let slot = self
+            .slot(id)
+            .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
+        self.read_after_inner(&slot, after)
+            .map_err(|e| quarantine(&mut lock(&slot), replaced_outside(id, e)))
+    }
+
+    fn read_after_inner(&self, slot_arc: &Arc<Mutex<Slot>>, after: u64) -> Result<Vec<LogLine>> {
+        let mut slot = lock(slot_arc);
+        self.ensure_ready(&mut slot)?;
+        let head = slot.card.applied_seq;
+        if after >= head {
+            return Ok(Vec::new());
+        }
+        let file = self.open_log_read(&slot.log_path())?;
+        let id_text = slot.id.to_string();
+        let mut out: Vec<LogLine> = Vec::new();
+        let mut hints = Vec::new();
+        let mut hot_first = None;
+        let mut reached = false;
+        log::scan_back(
+            &file,
+            slot.header_end,
+            slot.len,
+            |start, raw| -> Result<bool> {
+                let parsed = line::decode(raw).map_err(|detail| StoreError::CorruptLog {
+                    thread: id_text.clone(),
+                    detail,
+                })?;
+                let seq = parsed.seq();
+                hot_first = Some(seq);
+                if seq.is_multiple_of(HINT_EVERY)
+                    || matches!(&parsed, Parsed::Event(line) if matches!(line.event, LogEvent::Checkpoint(_)))
+                {
+                    hints.push((seq, start));
+                }
+                if seq <= after {
+                    reached = true;
+                    return Ok(false);
+                }
+                if let Parsed::Event(line) = parsed {
+                    out.push(*line);
+                }
+                Ok(true)
+            },
+        )?;
+        slot.hints.extend(hints);
+        let segments = match hot_first.filter(|f| !reached && *f > 1 && *f > after + 1) {
+            Some(hot_first) => self.segments_for_read(&slot, hot_first)?,
+            None => Vec::new(),
+        };
+        drop(slot);
+        for seg in segments.iter().rev() {
+            if seg.last <= after {
+                break;
+            }
+            let segment_error = |detail: String| StoreError::CorruptLog {
+                thread: id_text.clone(),
+                detail: format!("segment {}-{}: {detail}", seg.first, seg.last),
+            };
+            let mut seq = seg.first;
+            let mut raw_kept: Vec<Vec<u8>> = Vec::new();
+            segment::for_each_line(seg, segment_error, |raw| -> Result<bool> {
+                if seq > seg.last {
+                    return Err(segment_error(format!("more lines than seq {}", seg.last)));
+                }
+                if seq > after {
+                    raw_kept.push(raw.to_vec());
+                }
+                seq += 1;
+                Ok(true)
+            })?;
+            if seq < seg.last + 1 {
+                return Err(segment_error(format!(
+                    "ends at seq {} instead of {}",
+                    seq - 1,
+                    seg.last
+                )));
+            }
+            let newest = seg.last;
+            for (i, raw) in raw_kept.iter().rev().enumerate() {
+                let parsed = line::decode(raw).map_err(|detail| StoreError::CorruptLog {
+                    thread: id_text.clone(),
+                    detail,
+                })?;
+                if parsed.seq() != newest - i as u64 {
+                    return Err(StoreError::CorruptLog {
+                        thread: id_text.clone(),
+                        detail: format!(
+                            "segment {}-{}: expected seq {}, found {}",
+                            seg.first,
+                            seg.last,
+                            newest - i as u64,
+                            parsed.seq()
+                        ),
+                    });
+                }
+                if let Parsed::Event(line) = parsed {
+                    out.push(*line);
+                }
+            }
+            if seg.first <= after + 1 {
+                break;
+            }
+        }
+        out.reverse();
+        Ok(out)
+    }
+
     /// Up to `limit` lines with seq < `before`, oldest first.
     pub fn read_page(&self, id: &ThreadId, before: u64, limit: u32) -> Result<Page> {
         if limit == 0 || limit > PAGE_MAX {
@@ -3402,7 +3621,9 @@ impl Store {
             })?;
             let seq = parsed.seq();
             hot_first = Some(seq);
-            if seq.is_multiple_of(HINT_EVERY) {
+            if seq.is_multiple_of(HINT_EVERY)
+                || matches!(&parsed, Parsed::Event(line) if matches!(line.event, LogEvent::Checkpoint(_)))
+            {
                 hints.push((seq, start));
             }
             if seq >= before {
@@ -3866,4 +4087,246 @@ fn needs_startup_check(fold: &Fold, card: &ThreadCard) -> bool {
     fold.active_run_id.is_some()
         || !fold.starting_input_ids.is_empty()
         || card.title_regeneration.is_some()
+}
+
+#[cfg(test)]
+mod tail_perf_tests {
+    use super::*;
+
+    fn test_created() -> ThreadCreated {
+        ThreadCreated {
+            kind: ThreadKind::User,
+            title: "250-turn perf thread".into(),
+            project_id: None,
+            bot_id: None,
+            side_chat_of: None,
+            forked_from: None,
+            engine_ref: None,
+            workspace: None,
+            client_request_id: None,
+            request_hash: None,
+            parent: None,
+            launched_by: None,
+            engine: EngineConfig {
+                provider_instance_id: "codex".into(),
+                model_selection: ModelSelection {
+                    instance_id: "codex".into(),
+                    model: "gpt-5".into(),
+                    options: None,
+                },
+                runtime_mode: RuntimeMode::FullAccess,
+                cwd: "/tmp".into(),
+            },
+            follow_up_mode: FollowUpMode::Steer,
+        }
+    }
+
+    fn turn_events(id: &ThreadId, turn: usize, diff_bytes: usize) -> Vec<LogEvent> {
+        let input_id = InputId::new(format!("in_{turn}"));
+        let run_id = RunId::new(format!("run_{turn}"));
+        let diff_payload = format!("@@ turn {turn} @@\n{}", "d".repeat(diff_bytes));
+        vec![
+            LogEvent::InputAccepted(InputAccepted {
+                created_by: None,
+                sender_thread_id: None,
+                creation_source: None,
+                input_id: input_id.clone(),
+                from: InputSource::User,
+                kind: None,
+                source: None,
+                request_hash: None,
+                mode: InputMode::Followup,
+                text: format!("Prompt for turn {turn}"),
+                attachments: vec![],
+                client_request_id: format!("cr_{turn}"),
+                starts_run: false,
+            }),
+            LogEvent::RunStarted(RunStarted {
+                run_id: run_id.clone(),
+                input_ids: vec![input_id],
+                generation: 1,
+                engine_ref: Some(EngineRef {
+                    driver: EngineDriver::Codex,
+                    id: "codex-perf".into(),
+                }),
+            }),
+            LogEvent::ItemCompleted(Box::new(ItemCompleted {
+                run_id: run_id.clone(),
+                item: TurnItem {
+                    id: ItemId::new(format!("fc_{turn}")),
+                    thread_id: id.clone(),
+                    run_id: Some(run_id.clone()),
+                    provider_thread_id: None,
+                    provider_turn_id: Some(format!("t_{turn}")),
+                    native_item_ref: None,
+                    parent_item_id: None,
+                    ordinal: 1,
+                    status: TurnItemStatus::Completed,
+                    title: Some(format!("Edit file_{turn}.rs")),
+                    started_at: None,
+                    completed_at: Some("2026-12-01T00:00:00Z".into()),
+                    updated_at: "2026-12-01T00:00:00Z".into(),
+                    body: TurnItemBody::FileChange {
+                        file_name: format!("src/file_{turn}.rs"),
+                        additions: Some(120),
+                        deletions: Some(10),
+                        diff_str: Some(diff_payload),
+                        patch: None,
+                        patch_omitted: None,
+                        changes: None,
+                    },
+                },
+                engine_locator: None,
+                blob: None,
+            })),
+            LogEvent::ItemCompleted(Box::new(ItemCompleted {
+                run_id: run_id.clone(),
+                item: TurnItem {
+                    id: ItemId::new(format!("msg_{turn}")),
+                    thread_id: id.clone(),
+                    run_id: Some(run_id.clone()),
+                    provider_thread_id: None,
+                    provider_turn_id: Some(format!("t_{turn}")),
+                    native_item_ref: None,
+                    parent_item_id: None,
+                    ordinal: 2,
+                    status: TurnItemStatus::Completed,
+                    title: None,
+                    started_at: None,
+                    completed_at: Some("2026-12-01T00:00:01Z".into()),
+                    updated_at: "2026-12-01T00:00:01Z".into(),
+                    body: TurnItemBody::AssistantMessage {
+                        phase: Some(AssistantMessagePhase::FinalAnswer),
+                        delivery: None,
+                        message_id: MessageId::new(format!("m_{turn}")),
+                        text: format!("Completed turn {turn} cleanly."),
+                        attachments: None,
+                        streaming: false,
+                    },
+                },
+                engine_locator: None,
+                blob: None,
+            })),
+            LogEvent::RunFinished(RunFinished {
+                run_id,
+                outcome: RunOutcome::Completed,
+                stopped_by: None,
+                reason: None,
+                token_usage: None,
+            }),
+        ]
+    }
+
+    #[test]
+    fn backward_indexed_tail_slice_250_turn_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let opts = StoreOptions {
+            fsync: false,
+            ..StoreOptions::default()
+        };
+        let (store, _) = Store::open(dir.path(), opts.clone()).unwrap();
+        let id = ThreadId::new("perf-250");
+        store
+            .create_thread(Some(id.clone()), test_created())
+            .unwrap();
+
+        let mut cp_240 = 0u64;
+        for turn in 1..=250 {
+            let appended = store
+                .append(&id, turn_events(&id, turn, 24 * 1024))
+                .unwrap();
+            if turn == 240 {
+                cp_240 = appended.lines.last().unwrap().seq;
+            }
+        }
+        let head = store.card(&id).unwrap().unwrap().applied_seq;
+        // 1 thread.created + 250 * (5 appended + 1 auto checkpoint) = 1501 lines.
+        assert_eq!(head, 1 + 250 * 6);
+
+        // O(1) cached checkpoint lookup.
+        let t_cp = Instant::now();
+        let latest_cp = store.latest_checkpoint_seq(&id).unwrap();
+        let cp_hot_ms = t_cp.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(latest_cp, Some(head));
+
+        // O(tail) single-pass read_after for the last 10 turns (60 lines).
+        let t_tail = Instant::now();
+        let tail = store.read_after(&id, cp_240.saturating_sub(1)).unwrap();
+        let tail_hot_ms = t_tail.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(tail.first().map(|l| l.seq), Some(cp_240));
+        assert_eq!(tail.last().map(|l| l.seq), Some(head));
+        assert_eq!(tail.len(), (head - cp_240 + 1) as usize);
+        assert!(tail.windows(2).all(|w| w[0].seq + 1 == w[1].seq));
+
+        // Reopen cold and verify cold backward scan + hint-indexed read_page for older turns.
+        drop(store);
+        let (reopened, _) = Store::open(dir.path(), opts).unwrap();
+        let t_cold_cp = Instant::now();
+        assert_eq!(reopened.latest_checkpoint_seq(&id).unwrap(), Some(head));
+        let cp_cold_ms = t_cold_cp.elapsed().as_secs_f64() * 1000.0;
+
+        let t_cold_tail = Instant::now();
+        let cold_tail = reopened.read_after(&id, cp_240.saturating_sub(1)).unwrap();
+        let tail_cold_ms = t_cold_tail.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(cold_tail.len(), tail.len());
+
+        // Older page retrieval returns full unmodified 24 KB diffs.
+        let page = reopened.read_page(&id, cp_240, 30).unwrap();
+        assert!(page.has_more);
+        let older_diff = page.lines.iter().find_map(|l| match &l.event {
+            LogEvent::ItemCompleted(ic) => match &ic.item.body {
+                TurnItemBody::FileChange { diff_str, .. } => diff_str.as_ref(),
+                _ => None,
+            },
+            _ => None,
+        });
+        assert!(
+            older_diff.is_some_and(|d| d.len() > 24 * 1024),
+            "older page must retain full unmodified diff"
+        );
+
+        eprintln!(
+            "[bench goat2-thread-store 250-turn] head={head} tail_lines={} \
+             latest_cp_hot={cp_hot_ms:.3}ms latest_cp_cold={cp_cold_ms:.3}ms \
+             read_after_hot={tail_hot_ms:.3}ms read_after_cold={tail_cold_ms:.3}ms",
+            tail.len()
+        );
+        // Generous ceiling to avoid CI flakes while guaranteeing O(tail) behavior.
+        assert!(
+            tail_hot_ms < 500.0 && tail_cold_ms < 500.0,
+            "tail slice too slow: hot={tail_hot_ms:.2}ms cold={tail_cold_ms:.2}ms"
+        );
+    }
+
+    #[test]
+    fn read_after_and_latest_checkpoint_work_across_sealed_segments() {
+        let dir = tempfile::tempdir().unwrap();
+        let opts = StoreOptions {
+            fsync: false,
+            compact_bytes: 32 * 1024,
+            ..StoreOptions::default()
+        };
+        let (store, _) = Store::open(dir.path(), opts.clone()).unwrap();
+        let id = ThreadId::new("compacted-tail");
+        store
+            .create_thread(Some(id.clone()), test_created())
+            .unwrap();
+
+        for turn in 1..=12 {
+            store.append(&id, turn_events(&id, turn, 8 * 1024)).unwrap();
+        }
+        let head = store.card(&id).unwrap().unwrap().applied_seq;
+        assert_eq!(store.latest_checkpoint_seq(&id).unwrap(), Some(head));
+
+        // Reading across compacted segments + hot file yields every line in strict seq order.
+        let all = store.read_after(&id, 0).unwrap();
+        assert_eq!(all.len(), head as usize);
+        assert!(all.windows(2).all(|w| w[0].seq + 1 == w[1].seq));
+
+        let mid = head / 2;
+        let partial = store.read_after(&id, mid).unwrap();
+        assert_eq!(partial.len(), (head - mid) as usize);
+        assert_eq!(partial.first().map(|l| l.seq), Some(mid + 1));
+        assert_eq!(partial.last().map(|l| l.seq), Some(head));
+    }
 }

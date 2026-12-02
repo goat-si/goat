@@ -3,7 +3,8 @@ import { HostStatusFeed, type HostStatus } from "./hostStatus.ts";
 // HostClient: owns the transport, the folded state (store.ts) and the outbox; React reads it via HostProvider.
 import type { StorageCleanupReport, StorageCleanupSettingsPatch } from "./wire.ts";
 import { goat2PerfHook } from "./perfHook.ts";
-import { apply, botRows, clearEndedThreadTransient, presentFenced, dropToolOutput, emptyState, emptyThread, isEndedCardStatus, isToolOutputFrame, type HostState, type ThreadView } from "./store.ts";
+import { apply, applyBatch, botRows, clearEndedThreadTransient, presentFenced, dropToolOutput, emptyState, emptyThread, isEndedCardStatus, isToolOutputFrame, type HostState, type ThreadView } from "./store.ts";
+import { HostFrameCoalescer, isCoalescableStreamFrame } from "./frameCoalescer.ts";
 import { Outbox, type OutboxStorage, type OutboxTarget } from "./outbox.ts";
 import type { ConnectionState, Transport } from "./transport.ts";
 import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
@@ -425,7 +426,34 @@ export class HostClient {
     }
   }
 
+  private readonly streamCoalescer = new HostFrameCoalescer(() => {
+    this.flushStreamFrames();
+    this.notifyNow();
+  });
+  private flushStreamFrames(trailingFrames?: ReadonlyArray<HostFrame>): boolean {
+    const queued = this.streamCoalescer.drain();
+    const batch =
+      trailingFrames && trailingFrames.length > 0
+        ? queued.length > 0
+          ? [...queued, ...trailingFrames]
+          : trailingFrames
+        : queued;
+    if (batch.length === 0) return false;
+    const acceptedIds = new Set<string>();
+    for (const f of batch) {
+      if (f.type === "thread_event" && f.line.type === "input.accepted") {
+        acceptedIds.add((f.line as Extract<LogLine, { type: "input.accepted" }>).clientRequestId);
+      }
+    }
+    const { state, outgoing } = applyBatch(this.snapshot.state, batch);
+    if (state !== this.snapshot.state) this.setState(state);
+    for (const f of outgoing) this.send(f);
+    if (acceptedIds.size > 0) this.outbox.onAccepted(acceptedIds);
+    return true;
+  }
+
   getSnapshot = () => {
+    if (this.streamCoalescer.hasPending) this.flushStreamFrames();
     if (this.cardDraft) this.publishCards();
     this.cardsShared = true;
     return this.snapshot;
@@ -541,6 +569,7 @@ export class HostClient {
   private send(frame: ClientFrame) { this.transport.send(frame); }
 
   private onState(s: ConnectionState) {
+    if (this.streamCoalescer.hasPending) this.flushStreamFrames();
     if (this.cardDraft) this.publishCards();
     if (s === "open" || s === "connecting") {
       this.intentionallyClosed = false;
@@ -715,6 +744,20 @@ export class HostClient {
       this.clearThreadTransientNow(frame.threadId, pendingEnd);
     }
     if (this.cardDraft && !THREAD_STREAM_FRAMES.has(frame.type)) this.publishCards();
+    if (this.streamCoalescer.canCoalesce() && isCoalescableStreamFrame(this.snapshot.state, frame)) {
+      this.streamCoalescer.enqueue(frame);
+      return;
+    }
+    if (frame.type === "thread_caught_up" && this.streamCoalescer.hasPending) {
+      if (this.retryUnderNewReplayRule(frame)) {
+        this.flushStreamFrames();
+        return;
+      }
+      this.flushStreamFrames([frame]);
+      this.saveCache();
+      return;
+    }
+    if (this.streamCoalescer.hasPending) this.flushStreamFrames();
     this.applyFrame(frame);
   }
 
@@ -2000,6 +2043,7 @@ export class HostClient {
 
   close() {
     this.intentionallyClosed = true;
+    this.streamCoalescer.cancel();
     this.lastAgentCursors.clear();
     if (this.snapshot.intentionallyClosed !== true) {
       this.set({ intentionallyClosed: true });

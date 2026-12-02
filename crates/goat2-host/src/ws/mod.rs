@@ -2912,51 +2912,336 @@ fn native_agents_at(
 }
 /// The rule that picks a fresh replay's start, sent on every `thread_caught_up` so a client drops
 /// lines it kept under another rule (owner 2026-12-01, G28: cached threads opened blank). Bump it
-/// whenever the start rule changes. 1: the latest turns ([turn_checkpoint]).
+/// whenever the start rule changes. 1: the latest turns ([collect_fresh_tail]).
 const REPLAY_RULE: u32 = 1;
 
-/// How far back [turn_checkpoint] reads, in log seqs (unknown event types count too): a latest
+/// How far back [collect_fresh_tail] reads, in log seqs (unknown event types count too): a latest
 /// turn longer than this (items, inputs and requests, not text deltas) opens at its run-end
 /// checkpoint as before. Far above a cursor replay's bound ([limits::REPLAY_MAX_EVENTS]), since a
 /// fresh replay already sends a running turn whole.
 const TURN_SCAN_MAX_LINES: u64 = 8192;
-/// Turns a fresh replay opens with, and the encoded size the turns before the latest may add
-/// (v1 apps/server/src/orchestration-v2/threadHistoryPaging.ts:16-21 @ 916b5ccc1b2: 10 user turns,
-/// 1 MiB; the latest turn is always whole, as a running one is).
+/// Turns a fresh replay opens with, and the projected wire byte budget for turns strictly before
+/// the latest turn (the latest/active turn itself is always kept intact; older turns beyond the
+/// budget remain seamlessly reachable via `read_page`).
 const FRESH_TURNS: usize = 10;
-const FRESH_MAX_BYTES: usize = limits::REPLAY_MAX_BYTES;
+const FRESH_MAX_BYTES: usize = 768 * 1024;
+/// Maximum historical completed/terminal native subagents included on `thread_caught_up`
+/// (active/non-terminal subagents are always retained; pruned entries increment
+/// `native_agents_truncated` so the UI knows older entries exist).
+const INITIAL_TAIL_COMPLETED_NATIVE_AGENTS_CAP: usize = 32;
+/// Inline tool output / diff byte threshold above which strictly older (non-latest) turn items
+/// defer their heavy output on initial tail replay (setting `output_omitted` / `patch_omitted`
+/// without mutating the on-disk log; full output stays retrievable via `read_page` / `get_turn_item`
+/// / `read_blob`).
+const DEFER_HISTORICAL_OUTPUT_BYTES: usize = 4 * 1024;
 
-/// Where a fresh replay starts so it opens with the latest turns whole (G28): the newest
-/// checkpoint older than the last [FRESH_TURNS] `run.started` lines and every `input.accepted`
-/// those runs took, taking older turns only while the lines from there to the head stay within
-/// [FRESH_MAX_BYTES]. `Some(Some(seq))` is that checkpoint, `Some(None)` the start of the log,
-/// and `None` when even the latest turn's start lies more than [TURN_SCAN_MAX_LINES] seqs back
-/// (the caller keeps the latest checkpoint). A thread that never ran starts at the log's start,
-/// which holds its waiting inputs. Reads backwards a page at a time from the head.
-fn turn_checkpoint(
+/// Zero-allocation writer that counts serialized JSON bytes.
+struct ByteCounter(usize);
+
+impl std::io::Write for ByteCounter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 += buf.len();
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn json_byte_len(value: &impl serde::Serialize) -> Result<usize, serde_json::Error> {
+    let mut counter = ByteCounter(0);
+    serde_json::to_writer(&mut counter, value)?;
+    Ok(counter.0)
+}
+
+/// Zero-allocation writer that aborts as soon as serialized JSON exceeds `limit` bytes.
+struct BoundedCounter {
+    limit: usize,
+    seen: usize,
+}
+
+impl std::io::Write for BoundedCounter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.seen += buf.len();
+        if self.seen > self.limit {
+            return Err(std::io::Error::other("exceeded byte limit"));
+        }
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn json_exceeds_bytes(value: &impl serde::Serialize, limit: usize) -> bool {
+    let mut counter = BoundedCounter { limit, seen: 0 };
+    serde_json::to_writer(&mut counter, value).is_err()
+}
+
+fn is_active_native_agent(status: &goat2_contracts::TurnItemStatus) -> bool {
+    matches!(
+        status,
+        goat2_contracts::TurnItemStatus::Idle
+            | goat2_contracts::TurnItemStatus::Pending
+            | goat2_contracts::TurnItemStatus::Running
+            | goat2_contracts::TurnItemStatus::Waiting
+    )
+}
+
+/// Prune historical completed/terminal native subagents when a long thread accumulates many
+/// completed entries, while keeping 100% of active/non-terminal entries and the newest
+/// [INITIAL_TAIL_COMPLETED_NATIVE_AGENTS_CAP] completed entries by `last_seq`.
+fn prune_native_agents_cohort(native: &mut NativeAgents) {
+    let terminal_count = native
+        .agents
+        .iter()
+        .filter(|a| !is_active_native_agent(&a.status))
+        .count();
+    if terminal_count <= INITIAL_TAIL_COMPLETED_NATIVE_AGENTS_CAP {
+        return;
+    }
+    let active_count = native.agents.len() - terminal_count;
+    let max_terminal = INITIAL_TAIL_COMPLETED_NATIVE_AGENTS_CAP
+        .min(goat2_thread_store::fold::NATIVE_AGENTS_MAX.saturating_sub(active_count));
+    let mut terminal: Vec<(usize, u64)> = native
+        .agents
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| !is_active_native_agent(&a.status))
+        .map(|(idx, a)| (idx, a.last_seq))
+        .collect();
+    terminal.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
+    let mut keep = vec![false; native.agents.len()];
+    for (idx, a) in native.agents.iter().enumerate() {
+        if is_active_native_agent(&a.status) {
+            keep[idx] = true;
+        }
+    }
+    for (idx, _) in terminal.into_iter().take(max_terminal) {
+        keep[idx] = true;
+    }
+    let before = native.agents.len();
+    let mut idx = 0usize;
+    native.agents.retain(|_| {
+        let kept = keep[idx];
+        idx += 1;
+        kept
+    });
+    let dropped = before.saturating_sub(native.agents.len());
+    native.truncated = native.truncated.saturating_add(dropped as u32);
+}
+
+/// Defer heavy inline outputs/diffs on a historical tool item strictly older than the latest turn.
+fn defer_historical_item_output(item: &mut goat2_contracts::ItemCompleted) {
+    match &mut item.item.body {
+        goat2_contracts::TurnItemBody::CommandExecution {
+            output,
+            output_omitted,
+            ..
+        } if output
+            .as_ref()
+            .is_some_and(|text| text.len() > DEFER_HISTORICAL_OUTPUT_BYTES) =>
+        {
+            *output = None;
+            *output_omitted = Some(true);
+        }
+        goat2_contracts::TurnItemBody::DynamicTool {
+            output,
+            output_omitted,
+            ..
+        } if output
+            .as_ref()
+            .is_some_and(|val| json_exceeds_bytes(val, DEFER_HISTORICAL_OUTPUT_BYTES)) =>
+        {
+            *output = None;
+            *output_omitted = Some(true);
+        }
+        goat2_contracts::TurnItemBody::FileChange {
+            diff_str,
+            patch,
+            patch_omitted,
+            ..
+        } => {
+            let mut deferred = false;
+            if diff_str
+                .as_ref()
+                .is_some_and(|text| text.len() > DEFER_HISTORICAL_OUTPUT_BYTES)
+            {
+                *diff_str = None;
+                deferred = true;
+            }
+            if patch
+                .as_ref()
+                .is_some_and(|text| text.len() > DEFER_HISTORICAL_OUTPUT_BYTES)
+            {
+                *patch = None;
+                deferred = true;
+            }
+            if deferred {
+                *patch_omitted = Some(true);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Compact replayed initial tail lines in memory (never mutating the stored log):
+/// - strips duplicated `fold.native_agents` from replayed `checkpoint` lines (the authoritative
+///   cohort travels once on `thread_caught_up`);
+/// - trims bulky optional request cards/context on intermediate checkpoints for requests already
+///   resolved later inside the same tail window (keeping every still-open request, pending
+///   handoff, queued input, steer, and hold 100% intact);
+/// - defers heavy inline tool outputs/diffs (> [DEFER_HISTORICAL_OUTPUT_BYTES]) on turns strictly
+///   older than the latest/active turn.
+fn compact_initial_tail_lines(lines: &mut [LogLine]) {
+    let latest_run = lines.iter().rev().find_map(|line| match &line.event {
+        goat2_contracts::LogEvent::RunStarted(started) => Some((line.seq, started.run_id.clone())),
+        _ => None,
+    });
+    let last_checkpoint_seq = lines.iter().rev().find_map(|line| {
+        matches!(line.event, goat2_contracts::LogEvent::Checkpoint(_)).then_some(line.seq)
+    });
+    let first_seq = lines.first().map(|line| line.seq);
+    let mut resolved_in_tail: HashSet<goat2_contracts::RequestId> = HashSet::new();
+    for line in lines.iter() {
+        if let goat2_contracts::LogEvent::RequestResolved(resolved) = &line.event {
+            resolved_in_tail.insert(resolved.request_id.clone());
+        }
+    }
+    for line in lines.iter_mut() {
+        match &mut line.event {
+            goat2_contracts::LogEvent::Checkpoint(cp) => {
+                // `thread_caught_up` carries the authoritative pruned native-agent history once.
+                cp.fold.native_agents.clear();
+                cp.fold.native_agents_truncated = 0;
+                cp.fold.native_agents_from = None;
+                // Intermediate checkpoints (neither the replay anchor nor the newest checkpoint)
+                // drop bulky optional payloads for requests that are already resolved in this tail.
+                let is_intermediate =
+                    Some(line.seq) != first_seq && Some(line.seq) != last_checkpoint_seq;
+                if is_intermediate && !resolved_in_tail.is_empty() {
+                    for req in &mut cp.fold.open_requests {
+                        if resolved_in_tail.contains(&req.request_id) {
+                            req.item = None;
+                            req.context = None;
+                        }
+                    }
+                }
+            }
+            goat2_contracts::LogEvent::ItemCompleted(completed) => {
+                if let Some((latest_seq, latest_run_id)) = &latest_run
+                    && line.seq < *latest_seq
+                    && completed.run_id != *latest_run_id
+                {
+                    defer_historical_item_output(completed);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Projected wire byte cost of an older-turn line during [collect_fresh_tail], accounting for
+/// checkpoint native-agent stripping and historical tool-output deferral without allocating a
+/// `Vec<u8>` via `serde_json::to_vec`.
+fn projected_tail_line_bytes(line: &LogLine) -> usize {
+    match &line.event {
+        goat2_contracts::LogEvent::Checkpoint(cp) if !cp.fold.native_agents.is_empty() => {
+            // Avoid serializing up to 256 native_agents that will be stripped on replay.
+            let queued_bytes: usize = cp
+                .fold
+                .queued_inputs
+                .iter()
+                .map(|q| q.text.len() + 128)
+                .sum();
+            let held_bytes: usize = cp
+                .fold
+                .held_inputs
+                .iter()
+                .flat_map(|h| h.inputs.iter())
+                .map(|q| q.text.len() + 128)
+                .sum();
+            let req_bytes: usize = cp
+                .fold
+                .open_requests
+                .iter()
+                .map(|r| r.summary.len() + r.context.as_ref().map_or(0, String::len) + 256)
+                .sum();
+            1024 + queued_bytes + held_bytes + req_bytes
+        }
+        goat2_contracts::LogEvent::ItemCompleted(completed) => match &completed.item.body {
+            goat2_contracts::TurnItemBody::CommandExecution { input, output, .. }
+                if output
+                    .as_ref()
+                    .is_some_and(|s| s.len() > DEFER_HISTORICAL_OUTPUT_BYTES) =>
+            {
+                512 + input.len()
+            }
+            goat2_contracts::TurnItemBody::DynamicTool {
+                tool_name, output, ..
+            } if output
+                .as_ref()
+                .is_some_and(|v| json_exceeds_bytes(v, DEFER_HISTORICAL_OUTPUT_BYTES)) =>
+            {
+                512 + tool_name.as_ref().map_or(0, String::len)
+            }
+            goat2_contracts::TurnItemBody::FileChange {
+                file_name,
+                diff_str,
+                patch,
+                ..
+            } if diff_str
+                .as_ref()
+                .is_some_and(|s| s.len() > DEFER_HISTORICAL_OUTPUT_BYTES)
+                || patch
+                    .as_ref()
+                    .is_some_and(|s| s.len() > DEFER_HISTORICAL_OUTPUT_BYTES) =>
+            {
+                512 + file_name.len()
+            }
+            _ => json_byte_len(line).map_or(0, |n| n + 1),
+        },
+        _ => json_byte_len(line).map_or(0, |n| n + 1),
+    }
+}
+
+/// Single-pass backward tail collector for fresh replays (G28): finds the newest checkpoint older
+/// than the last [FRESH_TURNS] `run.started` lines and every `input.accepted` those runs took
+/// (taking older turns only while projected wire bytes stay within [FRESH_MAX_BYTES]) and returns
+/// the collected lines directly in ascending seq order without reading the tail from disk a second
+/// time. Falls back to `latest_checkpoint` if even the latest turn's start lies more than
+/// [TURN_SCAN_MAX_LINES] seqs back or if a concurrent run moved ahead of `latest_checkpoint`.
+fn collect_fresh_tail(
     store: &dyn ThreadStore,
     id: &ThreadId,
-) -> Result<Option<Option<u64>>, StoreError> {
-    const TURN_PAGE: usize = 256;
+    latest_checkpoint: Option<u64>,
+) -> Result<Vec<LogLine>, StoreError> {
     let Some(head) = store.last_seq(id) else {
         return Err(StoreError::ThreadMissing(id.to_string()));
     };
     let mut before = head.saturating_add(1);
+    let mut page_limit: usize = 96;
     let mut bytes = 0usize;
     let mut runs = 0usize;
     // Inputs of the runs met so far whose input.accepted is not met yet.
     let mut waiting: HashSet<goat2_contracts::InputId> = HashSet::new();
-    // The newest start found that holds every met run whole.
-    let mut best: Option<u64> = None;
-    loop {
-        let (lines, more, first) = store.read_page_cursor(id, before, TURN_PAGE)?;
-        for line in lines.iter().rev() {
+    // The newest start found that holds every met run whole: (checkpoint_seq, rev_lines_len).
+    let mut best: Option<(u64, usize)> = None;
+    let mut rev_lines: Vec<LogLine> = Vec::new();
+    let mut exceeded_scan_limit = false;
+
+    'scan: loop {
+        let (lines, more, first) = store.read_page_cursor(id, before, page_limit)?;
+        page_limit = (page_limit * 2).min(512);
+        for line in lines.into_iter().rev() {
             if best.is_some() {
-                bytes += serde_json::to_vec(line).map_or(0, |v| v.len() + 1);
+                bytes += projected_tail_line_bytes(&line);
                 if bytes > FRESH_MAX_BYTES {
-                    return Ok(Some(best));
+                    break 'scan;
                 }
             }
+            let seq = line.seq;
+            let mut hit_checkpoint = false;
             match &line.event {
                 goat2_contracts::LogEvent::RunStarted(started) => {
                     runs += 1;
@@ -2966,30 +3251,68 @@ fn turn_checkpoint(
                     waiting.remove(&accepted.input_id);
                 }
                 goat2_contracts::LogEvent::Checkpoint(_) if runs > 0 && waiting.is_empty() => {
-                    if best.is_none() {
-                        // The lines from here to the head count against the budget for the
-                        // turns before (the latest turn itself is always sent whole).
-                        bytes = 0;
-                    }
-                    best = Some(line.seq);
-                    if runs >= FRESH_TURNS {
-                        return Ok(Some(best));
-                    }
+                    hit_checkpoint = true;
                 }
                 _ => {}
+            }
+            rev_lines.push(line);
+            if hit_checkpoint {
+                if best.is_none() {
+                    // The lines from here to the head count against the budget for the
+                    // turns before (the latest turn itself is always sent whole).
+                    bytes = 0;
+                }
+                best = Some((seq, rev_lines.len()));
+                if runs >= FRESH_TURNS {
+                    break 'scan;
+                }
             }
         }
         match first {
             Some(first) if more && first < before => {
                 if best.is_none() && head.saturating_sub(first) > TURN_SCAN_MAX_LINES {
-                    return Ok(None);
+                    exceeded_scan_limit = true;
+                    break;
                 }
                 before = first;
             }
-            // The start of the log; the whole log is within budget (or holds the latest turn).
-            _ => return Ok(Some(None)),
+            // Reached the start of the log; the whole log is within budget (or holds the latest turn).
+            _ => {
+                best = None;
+                break;
+            }
         }
     }
+
+    if exceeded_scan_limit {
+        if let Some(cp_seq) = latest_checkpoint {
+            if let Some(pos) = rev_lines.iter().position(|line| line.seq == cp_seq) {
+                rev_lines.truncate(pos + 1);
+                rev_lines.reverse();
+                return Ok(rev_lines);
+            }
+            return store.read_after(id, cp_seq.saturating_sub(1));
+        }
+        return store.read_after(id, 0);
+    }
+
+    if let Some((best_seq, keep_len)) = best {
+        // Preserve the invariant that the replay always includes `latest_checkpoint` if a new run
+        // started and checkpointed after `latest_checkpoint` was captured.
+        if let Some(cp_seq) = latest_checkpoint
+            && best_seq > cp_seq
+        {
+            if let Some(pos) = rev_lines.iter().position(|line| line.seq == cp_seq) {
+                rev_lines.truncate(pos + 1);
+                rev_lines.reverse();
+                return Ok(rev_lines);
+            }
+            return store.read_after(id, cp_seq.saturating_sub(1));
+        }
+        rev_lines.truncate(keep_len);
+    }
+    rev_lines.reverse();
+    Ok(rev_lines)
 }
 
 fn replay(
@@ -3026,7 +3349,7 @@ fn replay_once(
         .last_seq(id)
         .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
     let mut reset = forced;
-    let mut start = match after {
+    let start = match after {
         Some(cursor) if reset.is_none() && cursor.epoch != epoch => {
             reset = Some(ResetReason::EpochChanged);
             None
@@ -3040,29 +3363,33 @@ fn replay_once(
     };
     if let Some(seq) = start {
         let lines = store.read_after(id, seq)?;
-        let bytes: usize = lines
-            .iter()
-            .map(|line| {
-                serde_json::to_vec(line)
-                    .map(|v| v.len() + 1)
-                    .map_err(|e| StoreError::Io(std::io::Error::other(e)))
-            })
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .sum();
+        let mut bytes = 0usize;
+        for line in &lines {
+            let len = json_byte_len(line).map_err(|e| StoreError::Io(std::io::Error::other(e)))?;
+            bytes += len + 1;
+            if bytes > limits::REPLAY_MAX_BYTES {
+                break;
+            }
+        }
         // The store's cursor contract (subscribe.rs ResetReason::TooFarBehind): more than the replay
         // bound behind answers the latest checkpoint and a reset instead. That holds for a client
         // the queue cap cut off too: one away longer than the bound resumes from the checkpoint,
         // since a longer replay would cost the client more than the checkpoint does.
         if lines.len() > limits::REPLAY_MAX_EVENTS || bytes > limits::REPLAY_MAX_BYTES {
             reset = Some(ResetReason::TooFarBehind);
-            start = None;
         } else {
             // The client keeps its own copy of everything up to its cursor; the history is
             // folded from the latest checkpoint to the replay's end.
             let upto = lines.last().map_or(last, |line| line.seq.max(last));
-            let from = checkpoint.unwrap_or(1).saturating_sub(1);
-            let native = native_agents_at(id, &epoch, &store.read_after(id, from)?, upto);
+            let mut native = if let Some(cp_seq) = checkpoint
+                && let Some(pos) = lines.iter().position(|line| line.seq == cp_seq)
+            {
+                native_agents_at(id, &epoch, &lines[pos..], upto)
+            } else {
+                let from = checkpoint.unwrap_or(1).saturating_sub(1);
+                native_agents_at(id, &epoch, &store.read_after(id, from)?, upto)
+            };
+            prune_native_agents_cohort(&mut native);
             return Ok(Replay {
                 epoch,
                 lines,
@@ -3072,29 +3399,14 @@ fn replay_once(
             });
         }
     }
-    let from = match start {
-        Some(v) => v,
-        // A fresh replay starts at the checkpoint before the latest turn, so a reopened thread
-        // shows that turn (its input.accepted, run and late items) with older turns behind
-        // read_page (G28; v1 apps/web/src/components/chat/TimelineHistoryControl.tsx:4-20
-        // @ 916b5ccc1b2 opens with the latest turns visible). The latest checkpoint alone sits at
-        // the run's end, which left a finished thread showing almost nothing. When the turn's
-        // start is further back than the scan bound, the latest checkpoint stays the start.
-        None => {
-            let turn = turn_checkpoint(store, id)?;
-            let base = match (turn, checkpoint) {
-                // The earlier of the two: a run started after the checkpoint read above has its
-                // own turn checkpoint at or past it.
-                (Some(turn), Some(latest)) => turn.map_or(0, |c| c.min(latest)),
-                (Some(turn), None) => turn.unwrap_or(0),
-                (None, latest) => latest.unwrap_or(0),
-            };
-            base.saturating_sub(1)
-        }
-    };
-    let lines = store.read_after(id, from)?;
+    // A fresh replay (or reset fallback) collects the latest turns in a single backward pass,
+    // computes the authoritative native-agent history before compacting checkpoints/older turns,
+    // and prunes the historical completed subagent cohort.
+    let mut lines = collect_fresh_tail(store, id, checkpoint)?;
     let upto = lines.last().map_or(last, |line| line.seq.max(last));
-    let native = native_agents_at(id, &epoch, &lines, upto);
+    let mut native = native_agents_at(id, &epoch, &lines, upto);
+    prune_native_agents_cohort(&mut native);
+    compact_initial_tail_lines(&mut lines);
     Ok(Replay {
         epoch,
         lines,
@@ -11240,5 +11552,609 @@ mod tests {
         drop(ws);
         server.abort();
         host.shutdown().await;
+    }
+
+    #[test]
+    fn desktop_tail_250_turn_thread_budget_cohort_pruning_and_deferred_outputs() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open_unsynced(dir.path()).unwrap();
+        let id = ThreadId::from("perf-250-desktop");
+        store.create(&id, created()).unwrap();
+        let ev = |v: serde_json::Value| serde_json::from_value::<LogEvent>(v).unwrap();
+        let diff_payload = "d".repeat(20 * 1024);
+        let cmd_output = "c".repeat(16 * 1024);
+
+        let mut turn_245_blob = None;
+        let mut turn_245_seq_after = 0u64;
+        for turn in 1..=249usize {
+            let input_id = format!("in-{turn}");
+            let run_id = format!("run-{turn}");
+            let mut events = vec![
+                ev(json!({
+                    "type": "input.accepted",
+                    "inputId": input_id,
+                    "from": {"kind": "user"},
+                    "mode": "followup",
+                    "text": format!("Turn {turn} prompt"),
+                    "attachments": [],
+                    "clientRequestId": format!("cr-{turn}"),
+                    "startsRun": false
+                })),
+                ev(json!({
+                    "type": "run.started",
+                    "runId": run_id,
+                    "inputIds": [format!("in-{turn}")],
+                    "generation": 1,
+                    "engineRef": {"driver": "codex", "id": "codex-250"}
+                })),
+                ev(json!({
+                    "type": "item.completed",
+                    "runId": run_id,
+                    "item": {
+                        "id": format!("fc-{turn}"),
+                        "threadId": "perf-250-desktop",
+                        "runId": run_id,
+                        "providerThreadId": null,
+                        "providerTurnId": format!("pt-{turn}"),
+                        "nativeItemRef": null,
+                        "parentItemId": null,
+                        "ordinal": 1,
+                        "status": "completed",
+                        "title": format!("Edit file_{turn}.rs"),
+                        "startedAt": null,
+                        "completedAt": "2026-12-01T00:00:00Z",
+                        "updatedAt": "2026-12-01T00:00:00Z",
+                        "type": "file_change",
+                        "fileName": format!("src/file_{turn}.rs"),
+                        "additions": 80,
+                        "deletions": 12,
+                        "diffStr": diff_payload
+                    },
+                    "engineLocator": {"turnId": format!("pt-{turn}"), "itemId": format!("fc-{turn}")}
+                })),
+                ev(json!({
+                    "type": "item.completed",
+                    "runId": run_id,
+                    "item": {
+                        "id": format!("cmd-{turn}"),
+                        "threadId": "perf-250-desktop",
+                        "runId": run_id,
+                        "providerThreadId": null,
+                        "providerTurnId": format!("pt-{turn}"),
+                        "nativeItemRef": null,
+                        "parentItemId": null,
+                        "ordinal": 2,
+                        "status": "completed",
+                        "title": "cargo test",
+                        "startedAt": null,
+                        "completedAt": "2026-12-01T00:00:01Z",
+                        "updatedAt": "2026-12-01T00:00:01Z",
+                        "type": "command_execution",
+                        "input": "cargo test",
+                        "output": cmd_output,
+                        "exitCode": 0
+                    },
+                    "engineLocator": {"turnId": format!("pt-{turn}"), "itemId": format!("cmd-{turn}")}
+                })),
+            ];
+            if turn <= 100 {
+                // Accumulate 100 completed native subagents across historical turns.
+                events.push(ev(json!({
+                    "type": "item.completed",
+                    "runId": run_id,
+                    "item": {
+                        "id": format!("sub-item-{turn}"),
+                        "threadId": "perf-250-desktop",
+                        "runId": run_id,
+                        "providerThreadId": null,
+                        "providerTurnId": format!("pt-{turn}"),
+                        "nativeItemRef": null,
+                        "parentItemId": null,
+                        "ordinal": 3,
+                        "status": "completed",
+                        "title": format!("Completed subagent {turn}"),
+                        "startedAt": null,
+                        "completedAt": "2026-12-01T00:00:02Z",
+                        "updatedAt": "2026-12-01T00:00:02Z",
+                        "type": "subagent",
+                        "subagentId": format!("sub-{turn:03}"),
+                        "origin": "provider_native",
+                        "driver": "codex",
+                        "providerInstanceId": "codex",
+                        "childThreadId": null,
+                        "prompt": format!("Completed task {turn}"),
+                        "result": "ok"
+                    },
+                    "engineLocator": {"turnId": format!("pt-{turn}"), "itemId": format!("sub-item-{turn}")}
+                })));
+            }
+            if (242..=246).contains(&turn) {
+                // Historical completed requests inside the tail window.
+                let req_id = format!("req-done-{turn}");
+                events.push(ev(json!({
+                    "type": "request.opened",
+                    "requestId": req_id,
+                    "runId": run_id,
+                    "itemId": null,
+                    "kind": "approval",
+                    "summary": format!("Historical approval {turn}"),
+                    "context": "x".repeat(2000)
+                })));
+                events.push(ev(json!({
+                    "type": "request.resolved",
+                    "requestId": format!("req-done-{turn}"),
+                    "outcome": "accept"
+                })));
+            }
+            events.push(ev(json!({
+                "type": "run.finished",
+                "runId": run_id,
+                "outcome": "completed"
+            })));
+            let appended = store.append(&id, events).unwrap();
+            if turn == 245 {
+                turn_245_seq_after = appended.lines.last().unwrap().seq + 1;
+                for line in &appended.lines {
+                    if let LogEvent::ItemCompleted(ic) = &line.event
+                        && ic.item.id.as_str() == "cmd-245"
+                    {
+                        turn_245_blob = ic.blob.clone();
+                    }
+                }
+            }
+        }
+
+        // Turn 250 (latest active turn): heavy diff, 2 active running subagents, and an open request.
+        let active_events = vec![
+            ev(json!({
+                "type": "input.accepted",
+                "inputId": "in-250",
+                "from": {"kind": "user"},
+                "mode": "followup",
+                "text": "Active latest turn 250",
+                "attachments": [],
+                "clientRequestId": "cr-250",
+                "startsRun": false
+            })),
+            ev(json!({
+                "type": "run.started",
+                "runId": "run-250",
+                "inputIds": ["in-250"],
+                "generation": 1,
+                "engineRef": {"driver": "codex", "id": "codex-250"}
+            })),
+            ev(json!({
+                "type": "item.completed",
+                "runId": "run-250",
+                "item": {
+                    "id": "fc-250",
+                    "threadId": "perf-250-desktop",
+                    "runId": "run-250",
+                    "providerThreadId": null,
+                    "providerTurnId": "pt-250",
+                    "nativeItemRef": null,
+                    "parentItemId": null,
+                    "ordinal": 1,
+                    "status": "completed",
+                    "title": "Edit latest.rs",
+                    "startedAt": null,
+                    "completedAt": "2026-12-01T00:05:00Z",
+                    "updatedAt": "2026-12-01T00:05:00Z",
+                    "type": "file_change",
+                    "fileName": "src/latest.rs",
+                    "additions": 99,
+                    "deletions": 5,
+                    "diffStr": diff_payload
+                },
+                "engineLocator": {"turnId": "pt-250", "itemId": "fc-250"}
+            })),
+            ev(json!({
+                "type": "item.completed",
+                "runId": "run-250",
+                "item": {
+                    "id": "sub-active-item-1",
+                    "threadId": "perf-250-desktop",
+                    "runId": "run-250",
+                    "providerThreadId": null,
+                    "providerTurnId": "pt-250",
+                    "nativeItemRef": null,
+                    "parentItemId": null,
+                    "ordinal": 2,
+                    "status": "completed",
+                    "title": "Active worker 1",
+                    "startedAt": null,
+                    "completedAt": "2026-12-01T00:05:01Z",
+                    "updatedAt": "2026-12-01T00:05:01Z",
+                    "type": "subagent",
+                    "subagentId": "active-sub-1",
+                    "origin": "provider_native",
+                    "driver": "codex",
+                    "providerInstanceId": "codex",
+                    "childThreadId": null,
+                    "prompt": "Active worker 1",
+                    "result": null
+                },
+                "engineLocator": {"turnId": "pt-250", "itemId": "sub-active-item-1"}
+            })),
+            ev(json!({
+                "type": "request.opened",
+                "requestId": "req-open-250",
+                "runId": "run-250",
+                "itemId": null,
+                "kind": "approval",
+                "summary": "Pending approval in latest turn",
+                "context": "Allow deploy?"
+            })),
+        ];
+        store.append(&id, active_events).unwrap();
+
+        // Measure optimized fresh initial tail replay.
+        let started = Instant::now();
+        let replay = super::replay(&store, &id, None, None).unwrap();
+        let replay_ms = started.elapsed().as_secs_f64() * 1000.0;
+
+        // Baseline ("before"): raw uncompacted lines for the same tail window + unpruned native agents.
+        let tail_start = replay.lines.first().unwrap().seq;
+        assert!(
+            tail_start > 1,
+            "should slice tail rather than full 250 turns"
+        );
+        let raw_lines = store.read_after(&id, tail_start.saturating_sub(1)).unwrap();
+        let raw_upto = raw_lines.last().unwrap().seq;
+        let raw_native = super::native_agents_at(&id, &replay.epoch, &raw_lines, raw_upto);
+        let wire_bytes = |lines: &[LogLine], native: &super::NativeAgents| -> usize {
+            let events_bytes: usize = lines
+                .iter()
+                .map(|line| {
+                    serde_json::to_vec(&HostFrame::ThreadEvent {
+                        machine: None,
+                        sub_id: "s".into(),
+                        thread_id: id.clone(),
+                        line: Box::new(line.clone()),
+                    })
+                    .unwrap()
+                    .len()
+                })
+                .sum();
+            let caught_up_bytes = serde_json::to_vec(&HostFrame::ThreadCaughtUp {
+                machine: None,
+                sub_id: "s".into(),
+                thread_id: id.clone(),
+                cursor: ThreadCursor {
+                    epoch: replay.epoch.clone(),
+                    seq: raw_upto,
+                },
+                native_agents: native.agents.clone(),
+                native_agents_truncated: native.truncated,
+                native_agents_from: native.from,
+                replay_rule: super::REPLAY_RULE,
+            })
+            .unwrap()
+            .len();
+            events_bytes + caught_up_bytes
+        };
+        let before_bytes = wire_bytes(&raw_lines, &raw_native);
+        let after_bytes = wire_bytes(&replay.lines, &replay.native);
+
+        eprintln!(
+            "[bench goat2-host 250-turn desktop tail] before_bytes={before_bytes} \
+             after_bytes={after_bytes} ratio={:.2}x replay_ms={replay_ms:.3}ms \
+             raw_native_agents={} pruned_native_agents={} truncated={}",
+            before_bytes as f64 / after_bytes.max(1) as f64,
+            raw_native.agents.len(),
+            replay.native.agents.len(),
+            replay.native.truncated,
+        );
+
+        // 1. Wire bytes drop dramatically (well under 256 KB vs multi-hundred KB / MB raw).
+        assert!(
+            after_bytes < 256 * 1024,
+            "optimized initial tail should be < 256 KB, got {after_bytes} bytes (before={before_bytes})"
+        );
+        assert!(
+            before_bytes > after_bytes * 4,
+            "expected >4x reduction: before={before_bytes} after={after_bytes}"
+        );
+        // 2. Single-digit ms latency on local box (generous ceiling for CI stability).
+        assert!(
+            replay_ms < 500.0,
+            "tail replay latency too high: {replay_ms:.2}ms"
+        );
+        // 3. Cohort pruning kept active/newest 32 completed subagents and accurately tracked truncation.
+        assert_eq!(raw_native.agents.len(), 101);
+        assert_eq!(
+            replay.native.agents.len(),
+            super::INITIAL_TAIL_COMPLETED_NATIVE_AGENTS_CAP
+        );
+        assert_eq!(
+            replay.native.truncated as usize,
+            101 - super::INITIAL_TAIL_COMPLETED_NATIVE_AGENTS_CAP
+        );
+        assert!(
+            replay
+                .native
+                .agents
+                .iter()
+                .any(|a| a.subagent_id == "active-sub-1"),
+            "newest subagent from latest turn must be kept"
+        );
+        // 4. All replayed checkpoints stripped duplicated native_agents.
+        for line in &replay.lines {
+            if let LogEvent::Checkpoint(cp) = &line.event {
+                assert!(
+                    cp.fold.native_agents.is_empty(),
+                    "replayed checkpoint should not duplicate native_agents"
+                );
+            }
+        }
+        // 5. Latest turn (turn 250) diff & open request are 100% intact.
+        let latest_fc = replay
+            .lines
+            .iter()
+            .find_map(|l| match &l.event {
+                LogEvent::ItemCompleted(ic) if ic.item.id.as_str() == "fc-250" => Some(ic),
+                _ => None,
+            })
+            .expect("latest turn file_change present");
+        match &latest_fc.item.body {
+            goat2_contracts::TurnItemBody::FileChange {
+                diff_str,
+                patch_omitted,
+                ..
+            } => {
+                assert_eq!(diff_str.as_ref().map(String::len), Some(20 * 1024));
+                assert_eq!(*patch_omitted, None);
+            }
+            other => panic!("unexpected body: {other:?}"),
+        }
+        assert!(
+            replay.lines.iter().any(|l| matches!(
+                &l.event,
+                LogEvent::RequestOpened(r) if r.request_id.as_str() == "req-open-250"
+            )),
+            "open request in latest turn must remain intact"
+        );
+        // 6. Older turn inside the initial tail (turn 245) deferred its heavy inline diff.
+        let older_fc = replay
+            .lines
+            .iter()
+            .find_map(|l| match &l.event {
+                LogEvent::ItemCompleted(ic) if ic.item.id.as_str() == "fc-245" => Some(ic),
+                _ => None,
+            })
+            .expect("turn 245 file_change present in 10-turn tail");
+        match &older_fc.item.body {
+            goat2_contracts::TurnItemBody::FileChange {
+                diff_str,
+                patch_omitted,
+                ..
+            } => {
+                assert_eq!(*diff_str, None);
+                assert_eq!(*patch_omitted, Some(true));
+            }
+            other => panic!("unexpected body: {other:?}"),
+        }
+        // 7. On-disk store is NEVER mutated: read_page & read_blob return 100% full outputs!
+        let (page, has_more) = store.read_page(&id, turn_245_seq_after, 20).unwrap();
+        assert!(has_more);
+        let full_older_fc = page
+            .iter()
+            .find_map(|l| match &l.event {
+                LogEvent::ItemCompleted(ic) if ic.item.id.as_str() == "fc-245" => Some(ic),
+                _ => None,
+            })
+            .expect("fc-245 in read_page");
+        match &full_older_fc.item.body {
+            goat2_contracts::TurnItemBody::FileChange {
+                diff_str,
+                patch_omitted,
+                ..
+            } => {
+                assert_eq!(diff_str.as_ref().map(String::len), Some(20 * 1024));
+                assert_eq!(*patch_omitted, None);
+            }
+            other => panic!("unexpected body: {other:?}"),
+        }
+        let blob_ref = turn_245_blob.expect("cmd-245 blob recorded");
+        let blob_bytes = store.read_blob(&id, &blob_ref).unwrap();
+        assert_eq!(blob_bytes.len(), 16 * 1024);
+    }
+
+    #[test]
+    fn defer_historical_inline_command_and_dynamic_tool_outputs_preserves_latest_turn() {
+        let ev = |v: serde_json::Value| serde_json::from_value::<LogEvent>(v).unwrap();
+        let mk_line = |seq: u64, event: LogEvent| LogLine::new(seq, "2026-12-01T00:00:00Z", event);
+        let big = "x".repeat(12 * 1024);
+        let small = "short output";
+
+        let mut lines = vec![
+            mk_line(
+                1,
+                ev(
+                    json!({"type": "run.started", "runId": "r1", "inputIds": [], "generation": 1, "engineRef": null}),
+                ),
+            ),
+            mk_line(
+                2,
+                ev(json!({
+                    "type": "item.completed",
+                    "runId": "r1",
+                    "item": {
+                        "id": "old-cmd-big", "threadId": "t", "runId": "r1",
+                        "providerThreadId": null, "providerTurnId": null, "nativeItemRef": null,
+                        "parentItemId": null, "ordinal": 1, "status": "completed", "title": null,
+                        "startedAt": null, "completedAt": "2026-12-01T00:00:00Z", "updatedAt": "2026-12-01T00:00:00Z",
+                        "type": "command_execution", "input": "cat huge.log", "output": big, "exitCode": 0
+                    },
+                    "engineLocator": null
+                })),
+            ),
+            mk_line(
+                3,
+                ev(json!({
+                    "type": "item.completed",
+                    "runId": "r1",
+                    "item": {
+                        "id": "old-cmd-small", "threadId": "t", "runId": "r1",
+                        "providerThreadId": null, "providerTurnId": null, "nativeItemRef": null,
+                        "parentItemId": null, "ordinal": 2, "status": "completed", "title": null,
+                        "startedAt": null, "completedAt": "2026-12-01T00:00:00Z", "updatedAt": "2026-12-01T00:00:00Z",
+                        "type": "command_execution", "input": "echo ok", "output": small, "exitCode": 0
+                    },
+                    "engineLocator": null
+                })),
+            ),
+            mk_line(
+                4,
+                ev(json!({
+                    "type": "item.completed",
+                    "runId": "r1",
+                    "item": {
+                        "id": "old-tool-big", "threadId": "t", "runId": "r1",
+                        "providerThreadId": null, "providerTurnId": null, "nativeItemRef": null,
+                        "parentItemId": null, "ordinal": 3, "status": "completed", "title": null,
+                        "startedAt": null, "completedAt": "2026-12-01T00:00:00Z", "updatedAt": "2026-12-01T00:00:00Z",
+                        "type": "dynamic_tool", "toolName": "search", "input": {"q": "a"},
+                        "output": {"blob": big}
+                    },
+                    "engineLocator": null
+                })),
+            ),
+            mk_line(
+                5,
+                ev(
+                    json!({"type": "run.started", "runId": "r2", "inputIds": [], "generation": 1, "engineRef": null}),
+                ),
+            ),
+            mk_line(
+                6,
+                ev(json!({
+                    "type": "item.completed",
+                    "runId": "r2",
+                    "item": {
+                        "id": "latest-cmd-big", "threadId": "t", "runId": "r2",
+                        "providerThreadId": null, "providerTurnId": null, "nativeItemRef": null,
+                        "parentItemId": null, "ordinal": 1, "status": "completed", "title": null,
+                        "startedAt": null, "completedAt": "2026-12-01T00:00:00Z", "updatedAt": "2026-12-01T00:00:00Z",
+                        "type": "command_execution", "input": "cat latest.log", "output": big, "exitCode": 0
+                    },
+                    "engineLocator": null
+                })),
+            ),
+        ];
+
+        super::compact_initial_tail_lines(&mut lines);
+
+        // Older big command output deferred.
+        match &lines[1].event {
+            LogEvent::ItemCompleted(ic) => match &ic.item.body {
+                goat2_contracts::TurnItemBody::CommandExecution {
+                    output,
+                    output_omitted,
+                    ..
+                } => {
+                    assert_eq!(*output, None);
+                    assert_eq!(*output_omitted, Some(true));
+                }
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        }
+        // Older small command output untouched.
+        match &lines[2].event {
+            LogEvent::ItemCompleted(ic) => match &ic.item.body {
+                goat2_contracts::TurnItemBody::CommandExecution {
+                    output,
+                    output_omitted,
+                    ..
+                } => {
+                    assert_eq!(output.as_deref(), Some(small));
+                    assert_eq!(*output_omitted, None);
+                }
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        }
+        // Older big dynamic tool output deferred.
+        match &lines[3].event {
+            LogEvent::ItemCompleted(ic) => match &ic.item.body {
+                goat2_contracts::TurnItemBody::DynamicTool {
+                    output,
+                    output_omitted,
+                    ..
+                } => {
+                    assert_eq!(*output, None);
+                    assert_eq!(*output_omitted, Some(true));
+                }
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        }
+        // Latest turn big command output preserved 100% intact.
+        match &lines[5].event {
+            LogEvent::ItemCompleted(ic) => match &ic.item.body {
+                goat2_contracts::TurnItemBody::CommandExecution {
+                    output,
+                    output_omitted,
+                    ..
+                } => {
+                    assert_eq!(output.as_ref().map(String::len), Some(12 * 1024));
+                    assert_eq!(*output_omitted, None);
+                }
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        }
+
+        // Verify cohort pruning preserves ALL active/running subagents even with 100 completed ones.
+        let mk_agent = |sub: &str, status: goat2_contracts::TurnItemStatus, seq: u64| {
+            goat2_contracts::NativeAgentSummary {
+                driver: goat2_contracts::EngineDriver::Codex,
+                subagent_id: sub.into(),
+                item_id: Some(ItemId::from(format!("item-{sub}"))),
+                first_item_id: Some(ItemId::from(format!("item-{sub}"))),
+                item_ordinal: Some(1),
+                run_id: "r1".into(),
+                status,
+                title: Some(format!("Agent {sub}")),
+                task: Some("work".into()),
+                model: None,
+                child_thread_id: None,
+                first_seq: seq,
+                last_seq: seq,
+                first_at: "2026-12-01T00:00:00Z".into(),
+                last_at: "2026-12-01T00:00:00Z".into(),
+            }
+        };
+        let mut native = super::NativeAgents {
+            agents: (1..=100u64)
+                .map(|i| {
+                    mk_agent(
+                        &format!("done-{i:03}"),
+                        goat2_contracts::TurnItemStatus::Completed,
+                        i,
+                    )
+                })
+                .chain([
+                    mk_agent("running-old", goat2_contracts::TurnItemStatus::Running, 5),
+                    mk_agent("waiting-old", goat2_contracts::TurnItemStatus::Waiting, 10),
+                ])
+                .collect(),
+            truncated: 0,
+            from: Some(1),
+        };
+        super::prune_native_agents_cohort(&mut native);
+        assert_eq!(
+            native.agents.len(),
+            2 + super::INITIAL_TAIL_COMPLETED_NATIVE_AGENTS_CAP
+        );
+        assert_eq!(
+            native.truncated as usize,
+            100 - super::INITIAL_TAIL_COMPLETED_NATIVE_AGENTS_CAP
+        );
+        assert!(native.agents.iter().any(|a| a.subagent_id == "running-old"));
+        assert!(native.agents.iter().any(|a| a.subagent_id == "waiting-old"));
+        assert!(native.agents.iter().any(|a| a.subagent_id == "done-100"));
+        assert!(!native.agents.iter().any(|a| a.subagent_id == "done-001"));
     }
 }

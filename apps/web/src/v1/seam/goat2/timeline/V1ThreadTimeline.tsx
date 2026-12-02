@@ -55,6 +55,16 @@ import { deriveTurnDiffSummaries } from "./turnDiffSummaries.ts";
 import { ScrollToEndButton } from "./TimelineOverlays.tsx";
 import { ThreadFind } from "./ThreadFind.tsx";
 import { useTimelineFollow } from "./useTimelineFollow.ts";
+import {
+  computeInitialTailStartSeq,
+  expandTailStartSeq,
+  sliceTailLines,
+} from "./timelineTailWindow.ts";
+import { useTimelinePrependAnchor } from "./timelinePrependAnchor.ts";
+import {
+  computeEstimatedTimelineItemSize,
+  getTimelineRowSizeBucket,
+} from "./timelineItemSizeEstimate.ts";
 import { TurnForkMenu, type TurnForkMenuState } from "./TurnForkMenu.tsx";
 import {
   CheckpointRollbackDialog,
@@ -359,10 +369,54 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     [client, cwd, onRunShellCommand, threadId],
   );
 
-  // Lines project once per new line; a streamed delta only decodes the streaming items (perf budget: 5k tokens at
-  // 60fps, no task over 50 ms).
-  const projectedLines = useMemo(() => projectGoat2Lines(threadId, lines, childCards), [threadId, lines, childCards]);
-  const screenCellImages = cachedScreenCellImagesByToolItem(lines);
+  // Bottom-tail initial hydration window for long threads (200-300+ turns): keeps initial mount compact,
+  // while small/medium threads render all lines directly with zero slicing.
+  const [tailWindow, setTailWindow] = useState<{
+    readonly threadId: string;
+    readonly minVisibleSeq: number | null;
+    readonly hydratedNonEmpty: boolean;
+  }>(() => ({
+    threadId,
+    minVisibleSeq: computeInitialTailStartSeq(lines),
+    hydratedNonEmpty: lines.length > 0,
+  }));
+  let minVisibleSeq =
+    tailWindow.threadId === threadId ? tailWindow.minVisibleSeq : computeInitialTailStartSeq(lines);
+  if (tailWindow.threadId !== threadId) {
+    setTailWindow({ threadId, minVisibleSeq, hydratedNonEmpty: lines.length > 0 });
+  } else if (!tailWindow.hydratedNonEmpty && lines.length > 0) {
+    minVisibleSeq = computeInitialTailStartSeq(lines);
+    setTailWindow({ threadId, minVisibleSeq, hydratedNonEmpty: true });
+  }
+  const { visibleLines, hiddenLineCount, startIndex } = sliceTailLines(lines, minVisibleSeq);
+  const hasLocalOlder = hiddenLineCount > 0;
+  const firstVisibleSeq = visibleLines[0]?.seq ?? null;
+
+  // Lines project incrementally and reuse decoded item references across prepends/appends
+  // (keeping row keys and memoized row references 100% stable on "Load earlier").
+  const [projectedLinesState, setProjectedLinesState] = useState(() => ({
+    threadId,
+    lines,
+    minVisibleSeq,
+    childCards,
+    projected: projectGoat2Lines(threadId, visibleLines, childCards, {
+      ...(startIndex > 0 ? { hiddenPrefixLines: lines.slice(0, startIndex) } : {}),
+    }),
+  }));
+  let projectedLines = projectedLinesState.projected;
+  if (
+    projectedLinesState.threadId !== threadId ||
+    projectedLinesState.lines !== lines ||
+    projectedLinesState.minVisibleSeq !== minVisibleSeq ||
+    projectedLinesState.childCards !== childCards
+  ) {
+    projectedLines = projectGoat2Lines(threadId, visibleLines, childCards, {
+      previous: projectedLinesState.threadId === threadId ? projectedLinesState.projected : null,
+      ...(startIndex > 0 ? { hiddenPrefixLines: lines.slice(0, startIndex) } : {}),
+    });
+    setProjectedLinesState({ threadId, lines, minVisibleSeq, childCards, projected: projectedLines });
+  }
+  const screenCellImages = cachedScreenCellImagesByToolItem(visibleLines);
   const renderCuaOrHtmlRow =
     projectedLines.computerUseHistoryByAttachmentId.size > 0
       ? (row: Extract<MessagesTimelineRow, { kind: "html-render" }>) => {
@@ -470,14 +524,40 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   const {
     liveFollowEnabled,
     showScrollToEnd,
+    viewportRef,
     attachTimelineViewport,
     handleIsAtEndChange,
     handleToolOutputCollapsedAtEnd,
+    releaseFollow,
     scrollToEnd: handleScrollToEnd,
   } = useTimelineFollow({
     threadKey,
     listRef,
     pending,
+    isStreaming: isWorking || Object.keys(streaming).length > 0,
+  });
+
+  const { captureBeforeLoadEarlier } = useTimelinePrependAnchor({
+    threadKey,
+    firstVisibleSeq,
+    visibleLineCount: visibleLines.length,
+    listRef,
+    viewportRef,
+  });
+
+  const handleLoadEarlier = useStableCallback((throughEntryId?: string) => {
+    releaseFollow();
+    captureBeforeLoadEarlier();
+    if (hasLocalOlder) {
+      const nextMinVisibleSeq = throughEntryId ? null : expandTailStartSeq(lines, minVisibleSeq);
+      setTailWindow({
+        threadId,
+        minVisibleSeq: nextMinVisibleSeq,
+        hydratedNonEmpty: true,
+      });
+      return;
+    }
+    history?.onLoadOlder();
   });
 
   // Wave B-2: Turn Fork (`onForkFromRun`).
@@ -704,14 +784,21 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     optimisticMessages,
   });
   const latestRun = latestRunOf(projected.runs);
-  const historyControls: MessagesTimelineHistoryControls | undefined = history
-    ? { hasMoreHistory: history.hasOlder, loading: history.loading, error: history.error ?? null, onLoadEarlier: history.onLoadOlder }
-    : undefined;
+  const effectiveHasOlder = hasLocalOlder || Boolean(history?.hasOlder);
+  const historyControls: MessagesTimelineHistoryControls | undefined =
+    effectiveHasOlder || history
+      ? {
+          hasMoreHistory: effectiveHasOlder,
+          loading: hasLocalOlder ? false : Boolean(history?.loading),
+          error: hasLocalOlder ? null : (history?.error ?? null),
+          onLoadEarlier: handleLoadEarlier,
+        }
+      : undefined;
   const undecodable = projected.undecodable.length;
 
   const mergedConversationSubagents = useMemo(
-    () => extractConversationSubagents(lines, running, conversationSubagents),
-    [lines, running, conversationSubagents],
+    () => extractConversationSubagents(visibleLines, running, conversationSubagents),
+    [visibleLines, running, conversationSubagents],
   );
   const conversationLinkContext = useMemo<TimelineConversationLinkContextValue>(
     () => ({
@@ -736,7 +823,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
           data-bot-calm-timeline={variant === "bot" ? "" : undefined}
           className={variant === "bot" ? "goat-bot-prose relative flex min-h-0 min-w-0 flex-1 flex-col" : "relative flex min-h-0 min-w-0 flex-1 flex-col"}
         >
-          <ThreadFind enabled={enableFind} threadKey={threadKey} items={projected.visibleTurnItems} cwd={cwd} skills={skills} hasOlder={history?.hasOlder ?? false} loading={history?.loading ?? false} pageError={history?.error ?? null} onLoadOlder={history?.onLoadOlder ?? noop} connected={connected}>
+          <ThreadFind enabled={enableFind} threadKey={threadKey} items={projected.visibleTurnItems} cwd={cwd} skills={skills} hasOlder={effectiveHasOlder} loading={hasLocalOlder ? false : (history?.loading ?? false)} pageError={hasLocalOlder ? null : (history?.error ?? null)} onLoadOlder={effectiveHasOlder ? handleLoadEarlier : (history?.onLoadOlder ?? noop)} connected={connected}>
           {!parentThreadLink && forkedFromLink ? (
             <div data-forked-from-divider="" className="mx-auto w-full max-w-3xl px-5 pt-1 sm:pt-2">
               <TimelineSystemDivider
@@ -793,6 +880,8 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
             onToolOutputCollapsedAtEnd={handleToolOutputCollapsedAtEnd}
             onContentOverflowChange={setContentOverflows}
             historyControls={historyControls}
+            getRowItemType={getTimelineRowSizeBucket}
+            resolveEstimatedItemSize={computeEstimatedTimelineItemSize}
             {...(renderCuaOrHtmlRow ? { renderHtmlRender: renderCuaOrHtmlRow } : {})}
             {...(rowsFilter ? { rowsFilter } : {})}
             footer={

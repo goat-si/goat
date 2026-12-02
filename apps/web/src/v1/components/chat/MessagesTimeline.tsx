@@ -199,6 +199,10 @@ interface MessagesTimelineProps {
    * surface already shows, after deriveMessagesTimelineRows and before row stabilization. Keep it a stable reference.
    */
   rowsFilter?: (rows: MessagesTimelineRow[]) => MessagesTimelineRow[];
+  /** GOAT 2 adaptation (recorded in scripts/v1-lift.d/timeline_render.txt): size-bucketed itemType for LegendList pooling and per-bucket size averages. */
+  getRowItemType?: (row: MessagesTimelineRow, index: number) => string;
+  /** GOAT 2 adaptation (recorded in scripts/v1-lift.d/timeline_render.txt): outlier-resistant fallback estimatedItemSize computed from visible rows. */
+  resolveEstimatedItemSize?: (rows: ReadonlyArray<MessagesTimelineRow>) => number;
   listRef: React.RefObject<LegendListRef | null>;
   onScrollableNodeChange?: (node: HTMLElement | null) => void;
   timelineEntries: ReadonlyArray<TimelineEntry>;
@@ -297,6 +301,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
   onRetryCloudRun,
   footer = null,
   rowsFilter,
+  getRowItemType,
+  resolveEstimatedItemSize,
   onCancelWorktreeSetup,
   retryableWorkspacePreparationRunIds = EMPTY_RUN_IDS,
   onRetryWorkspacePreparation,
@@ -1345,9 +1351,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
               data={rows}
               extraData={listExtraData}
               keyExtractor={keyExtractor}
-              getItemType={getItemType}
+              getItemType={getRowItemType ?? getItemType}
               renderItem={renderItem}
-              estimatedItemSize={90}
+              estimatedItemSize={resolveEstimatedItemSize ? resolveEstimatedItemSize(rows) : 90}
               initialScrollAtEnd={
                 !findActive && citationRequest === null && rememberedPosition?.atEnd !== false
               }

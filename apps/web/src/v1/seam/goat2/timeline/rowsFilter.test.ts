@@ -21,9 +21,10 @@ function withoutAdaptation(source: string): string {
     return s.replace(from, to);
   };
   let s = cut(source, "  useLayoutEffect,\n  useMemo,\n", "  useLayoutEffect,\n");
-  s = cut(s, "  footer?: ReactNode;\n  /**\n   * GOAT 2 adaptation (P3-R for P3-A, recorded in scripts/v1-lift.d/timeline_render.txt): hides rows another GOAT 2\n   * surface already shows, after deriveMessagesTimelineRows and before row stabilization. Keep it a stable reference.\n   */\n  rowsFilter?: (rows: MessagesTimelineRow[]) => MessagesTimelineRow[];\n", "  footer?: ReactNode;\n");
-  s = cut(s, "  footer = null,\n  rowsFilter,\n", "  footer = null,\n");
+  s = cut(s, "  footer?: ReactNode;\n  /**\n   * GOAT 2 adaptation (P3-R for P3-A, recorded in scripts/v1-lift.d/timeline_render.txt): hides rows another GOAT 2\n   * surface already shows, after deriveMessagesTimelineRows and before row stabilization. Keep it a stable reference.\n   */\n  rowsFilter?: (rows: MessagesTimelineRow[]) => MessagesTimelineRow[];\n  /** GOAT 2 adaptation (recorded in scripts/v1-lift.d/timeline_render.txt): size-bucketed itemType for LegendList pooling and per-bucket size averages. */\n  getRowItemType?: (row: MessagesTimelineRow, index: number) => string;\n  /** GOAT 2 adaptation (recorded in scripts/v1-lift.d/timeline_render.txt): outlier-resistant fallback estimatedItemSize computed from visible rows. */\n  resolveEstimatedItemSize?: (rows: ReadonlyArray<MessagesTimelineRow>) => number;\n", "  footer?: ReactNode;\n");
+  s = cut(s, "  footer = null,\n  rowsFilter,\n  getRowItemType,\n  resolveEstimatedItemSize,\n", "  footer = null,\n");
   s = cut(s, "  const filteredRows = useMemo(() => (rowsFilter ? rowsFilter(rawRows) : rawRows), [rawRows, rowsFilter]);\n  const rows = useStableRows(filteredRows, listIdentityKey);\n", "  const rows = useStableRows(rawRows, listIdentityKey);\n");
+  s = cut(s, "              getItemType={getRowItemType ?? getItemType}\n              renderItem={renderItem}\n              estimatedItemSize={resolveEstimatedItemSize ? resolveEstimatedItemSize(rows) : 90}\n", "              getItemType={getItemType}\n              renderItem={renderItem}\n              estimatedItemSize={90}\n");
   return s;
 }
 

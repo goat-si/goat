@@ -159,11 +159,68 @@ function keyed(enc: Encoded, owners: ItemIdOwners, runId: string | null, key: st
   return e as unknown as Encoded;
 }
 
+/** Cached decoded projection entry for preserving item reference identity across prepends and appends. */
+export interface CachedProjectedItem {
+  readonly encoded: Encoded;
+  readonly item: OrchestrationV2ProjectedTurnItem;
+}
+
 /** The log lines' part of a projection: computed once per new line, reused by every streamed delta. */
 export interface ProjectedLines extends ProjectedThread {
   readonly nextOrdinal: number;
   /** Which run owns each item id (itemKeys.ts), for the live items drawn after the lines. */
   readonly itemOwners: ItemIdOwners;
+  /** Previously decoded items keyed by sourceItemId so prepends/appends preserve object references. */
+  readonly decodedById?: ReadonlyMap<string, CachedProjectedItem>;
+}
+
+export interface ProjectGoat2LinesOptions {
+  /** Prior projection of the same thread, used to reuse unchanged decoded items by reference. */
+  readonly previous?: ProjectedLines | null | undefined;
+  /** Older local lines currently hidden by bottom-tail windowing, used to keep reused item keys stable across prepends. */
+  readonly hiddenPrefixLines?: ReadonlyArray<LogLine> | undefined;
+}
+
+function encodedValuesEqual(a: unknown, b: unknown, depth = 0): boolean {
+  if (Object.is(a, b)) return true;
+  if (depth > 6 || a === null || b === null || typeof a !== "object" || typeof b !== "object") {
+    return false;
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (!encodedValuesEqual(a[i], b[i], depth + 1)) return false;
+    }
+    return true;
+  }
+  const recA = a as Record<string, unknown>;
+  const recB = b as Record<string, unknown>;
+  const keysA = Object.keys(recA);
+  const keysB = Object.keys(recB);
+  if (keysA.length !== keysB.length) return false;
+  for (let i = 0; i < keysA.length; i++) {
+    const k = keysA[i];
+    if (k === undefined || !Object.prototype.hasOwnProperty.call(recB, k)) return false;
+    if (!encodedValuesEqual(recA[k], recB[k], depth + 1)) return false;
+  }
+  return true;
+}
+
+function sameEncodedItem(a: Encoded, b: Encoded): boolean {
+  if (a === b) return true;
+  const recA = a as Record<string, unknown>;
+  const recB = b as Record<string, unknown>;
+  const keysA = Object.keys(recA);
+  const keysB = Object.keys(recB);
+  if (keysA.length !== keysB.length) return false;
+  for (let i = 0; i < keysA.length; i++) {
+    const k = keysA[i];
+    // Synthetic ordinal shifts when earlier turns prepend; semantic identity is unchanged.
+    if (k === undefined || k === "ordinal") continue;
+    if (!Object.prototype.hasOwnProperty.call(recB, k)) return false;
+    if (!encodedValuesEqual(recA[k], recB[k])) return false;
+  }
+  return true;
 }
 
 /** A whole thread: its lines, then the items still streaming. */
@@ -179,6 +236,7 @@ export function projectGoat2Lines(
   threadId: string,
   lines: ReadonlyArray<LogLine>,
   childCards?: ChildCardsById,
+  options?: ProjectGoat2LinesOptions,
 ): ProjectedLines {
   const input = { lines };
   const order: Encoded[] = [];
@@ -204,6 +262,13 @@ export function projectGoat2Lines(
   let activeRunStartedAt: string | null = null;
   let ordinal = 0;
   const owners = new ItemIdOwners();
+  if (options?.hiddenPrefixLines) {
+    for (const prefixLine of options.hiddenPrefixLines) {
+      if (prefixLine.type === "item.completed" && shownAsRow(prefixLine.item)) {
+        owners.claim(prefixLine.item.id, prefixLine.runId);
+      }
+    }
+  }
   // One quiet line per ask (structure/70): "Asked: <summary> · waiting", then the answer; answering is the dock's.
   // Computer Use requests stay in the Composer Dock while open and emit single-line chronological receipts once resolved.
   const cuaHistory = createComputerUseHistoryTracker();
@@ -472,11 +537,20 @@ export function projectGoat2Lines(
   }
   const visibleTurnItems: OrchestrationV2ProjectedTurnItem[] = [];
   const undecodable: { itemId: string; message: string }[] = [];
-  decodeInto(threadId, order, 0, visibleTurnItems, undecodable);
+  const decodedById = new Map<string, CachedProjectedItem>();
+  decodeInto(
+    threadId,
+    order,
+    0,
+    visibleTurnItems,
+    undecodable,
+    options?.previous?.decodedById,
+    decodedById,
+  );
   // Only the latest preparation failure, when the host says it can be retried (v1 workspacePreparationRetryRunIds,
   // turnItemPresentation.ts:20-44, keyed by the failure's run).
   const retryablePreparationRunIds = new Set(latestPreparation?.canRetry && latestPreparation.runId ? [latestPreparation.runId] : []);
-  return { visibleTurnItems, runs: [...runs.values()], activeRunId, activeRunStartedAt, undecodable, retryablePreparationRunIds, computerUseHistoryByAttachmentId, nextOrdinal: ordinal, itemOwners: owners };
+  return { visibleTurnItems, runs: [...runs.values()], activeRunId, activeRunStartedAt, undecodable, retryablePreparationRunIds, computerUseHistoryByAttachmentId, nextOrdinal: ordinal, itemOwners: owners, decodedById };
 }
 
 /** Streamed text for unfinished items, after the lines' items (decoded per delta; only these few items are new). */
@@ -524,10 +598,22 @@ function decodeInto(
   firstPosition: number,
   visibleTurnItems: OrchestrationV2ProjectedTurnItem[],
   undecodable: { itemId: string; message: string }[],
+  previousById?: ReadonlyMap<string, CachedProjectedItem>,
+  decodedOut?: Map<string, CachedProjectedItem>,
 ) {
   order.forEach((item, i) => {
+    const cached = previousById?.get(item.id);
+    if (cached && sameEncodedItem(cached.encoded, item)) {
+      visibleTurnItems.push(cached.item);
+      decodedOut?.set(item.id, cached);
+      return;
+    }
     const exit = decode({ position: firstPosition + i, visibility: "local", sourceThreadId: threadId, sourceItemId: item.id, item });
-    if (exit._tag === "Success") visibleTurnItems.push(exit.value);
-    else undecodable.push({ itemId: item.id, message: String(exit.cause) });
+    if (exit._tag === "Success") {
+      visibleTurnItems.push(exit.value);
+      decodedOut?.set(item.id, { encoded: item, item: exit.value });
+    } else {
+      undecodable.push({ itemId: item.id, message: String(exit.cause) });
+    }
   });
 }

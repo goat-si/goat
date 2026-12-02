@@ -655,3 +655,272 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       return none(state);
   }
 }
+
+type ThreadEventFrame = Extract<HostFrame, { type: "thread_event" }>;
+type TextAppendFrame = Extract<HostFrame, { type: "text_append" }>;
+
+/**
+ * Folds a contiguous burst of `thread_event` frames for one `(threadId, subId)` in O(N)
+ * instead of O(N^2) per-frame array copying, trimming at checkpoint boundaries once at the end.
+ */
+function applyThreadEventRun(state: HostState, frames: ReadonlyArray<ThreadEventFrame>): HostState {
+  const first = frames[0];
+  if (!first) return state;
+  const threadId = first.threadId;
+  const initialView = state.threads[threadId];
+  if (!initialView || initialView.subId !== first.subId) return state;
+
+  let lines = initialView.lines.slice();
+  let hasOlder = initialView.hasOlder;
+  let checkpointFold = initialView.checkpointFold;
+  let nativeAgents = initialView.nativeAgents;
+  let nativeAgentsTruncated = initialView.nativeAgentsTruncated;
+  let nativeAgentsFrom = initialView.nativeAgentsFrom;
+  let running = initialView.running;
+  let runningCopied = false;
+  let streaming = initialView.streaming;
+  let streamingCopied = false;
+  let streamKinds = initialView.streamKinds;
+  let streamKindsCopied = false;
+  let toolState = state;
+
+  for (let i = 0; i < frames.length; i++) {
+    const frame = frames[i];
+    if (!frame) continue;
+    const line = frame.line;
+    const wasEmpty = lines.length === 0;
+    const lateFinish = line.type === "run.finished" && newestRunStartedOf(lines, line.runId) !== line.runId;
+    const last = lines[lines.length - 1];
+    if (!last || line.seq > last.seq) {
+      lines.push(line);
+    } else {
+      lines = mergeLines(lines, [line]);
+    }
+
+    if (line.type === "checkpoint") {
+      if (wasEmpty) hasOlder = line.seq > 1;
+      checkpointFold = line.fold;
+      nativeAgents = line.fold.nativeAgents;
+      nativeAgentsTruncated = line.fold.nativeAgentsTruncated;
+      nativeAgentsFrom = line.fold.nativeAgentsFrom;
+    }
+
+    if (line.type === "item.completed") {
+      const runningItem = running[line.item.id];
+      if (runningItem !== undefined && (runningItem.runId ?? line.runId) === line.runId) {
+        if (!runningCopied) {
+          running = { ...running };
+          runningCopied = true;
+        }
+        delete running[line.item.id];
+      }
+      const finishesNewest = completesNewestRun(lines, line.runId);
+      if (streaming[line.item.id] !== undefined && finishesNewest) {
+        if (!streamingCopied) {
+          streaming = { ...streaming };
+          streamingCopied = true;
+        }
+        delete streaming[line.item.id];
+        if (streamKinds[line.item.id] !== undefined) {
+          if (!streamKindsCopied) {
+            streamKinds = { ...streamKinds };
+            streamKindsCopied = true;
+          }
+          delete streamKinds[line.item.id];
+        }
+      }
+      if (finishesNewest) {
+        toolState = outputPersisted(line)
+          ? dropToolOutput(toolState, threadId, line.item.id)
+          : finishToolOutput(toolState, threadId, line.runId, line.item.id);
+      }
+    }
+
+    if (line.type === "run.finished") {
+      if (hasKeys(running)) {
+        let removed = false;
+        const kept: Record<string, TurnItem> = {};
+        for (const id in running) {
+          const started = running[id];
+          if (!started) continue;
+          if (started.runId !== line.runId || reopenedNative(started, lines)) kept[id] = started;
+          else removed = true;
+        }
+        if (removed) {
+          running = kept;
+          runningCopied = true;
+        }
+      }
+      if (!lateFinish) {
+        if (hasKeys(streaming)) {
+          streaming = {};
+          streamingCopied = true;
+        }
+        if (hasKeys(streamKinds)) {
+          streamKinds = {};
+          streamKindsCopied = true;
+        }
+        toolState = finishToolOutput(toolState, threadId, line.runId);
+      }
+    }
+  }
+
+  const windowed =
+    initialView.loadedOlder || initialView.pageReqId !== null
+      ? { lines, trimmed: false }
+      : trimLiveLines(lines);
+
+  const nextView: ThreadView = {
+    ...initialView,
+    lines: windowed.lines,
+    hasOlder: windowed.trimmed ? true : hasOlder,
+    checkpointFold,
+    nativeAgents,
+    nativeAgentsTruncated,
+    nativeAgentsFrom,
+    running,
+    streaming,
+    streamKinds,
+  };
+  return {
+    ...toolState,
+    threads: { ...toolState.threads, [threadId]: nextView },
+  };
+}
+
+/** Folds a contiguous burst of non-tool-output `text_append` deltas for one `(threadId, subId)` into one commit. */
+function applyTextAppendRun(state: HostState, frames: ReadonlyArray<TextAppendFrame>): ApplyResult {
+  const first = frames[0];
+  if (!first) return { state, outgoing: [] };
+  const threadId = first.threadId;
+  const view = state.threads[threadId];
+  if (!view || view.subId !== first.subId) return { state, outgoing: [] };
+
+  let streaming = view.streaming;
+  let streamingChanged = false;
+  let streamKinds = view.streamKinds;
+  let streamKindsChanged = false;
+  const outgoing: ClientFrame[] = [];
+
+  for (let i = 0; i < frames.length; i++) {
+    const frame = frames[i];
+    if (!frame) continue;
+    const have = streaming[frame.itemId];
+    if (have === undefined && completedInNewestRun(view.lines, frame.itemId)) {
+      continue;
+    }
+    const next = appendStream(have === undefined ? null : { base: 0, text: have }, {
+      text: frame.text,
+      replace: frame.replace,
+      offset: frame.replace === true ? 0 : frame.offset,
+    });
+    if (next === "resync") {
+      outgoing.push({ type: "resync_item", subId: frame.subId, itemId: frame.itemId });
+      continue;
+    }
+    if (next === "same") continue;
+    if (!streamingChanged) {
+      streaming = { ...streaming };
+      streamingChanged = true;
+    }
+    streaming[frame.itemId] = next.text;
+    const existingKind = streamKinds[frame.itemId];
+    const desiredKind = existingKind ?? frame.streamKind ?? "assistant_text";
+    if (existingKind !== desiredKind) {
+      if (!streamKindsChanged) {
+        streamKinds = { ...streamKinds };
+        streamKindsChanged = true;
+      }
+      streamKinds[frame.itemId] = desiredKind;
+    }
+  }
+
+  if (!streamingChanged && !streamKindsChanged) {
+    return { state, outgoing };
+  }
+  return {
+    state: {
+      ...state,
+      threads: {
+        ...state.threads,
+        [threadId]: {
+          ...view,
+          streaming,
+          streamKinds,
+        },
+      },
+    },
+    outgoing,
+  };
+}
+
+/**
+ * Apply a batch of host frames in arrival order with a single O(N) fold per contiguous thread burst.
+ * Produces identical final `HostState` and `outgoing` frames as sequential `apply()` calls.
+ */
+export function applyBatch(state: HostState, frames: ReadonlyArray<HostFrame>): ApplyResult {
+  if (frames.length === 0) return { state, outgoing: [] };
+  if (frames.length === 1) {
+    const only = frames[0];
+    return only ? apply(state, only) : { state, outgoing: [] };
+  }
+
+  let current = state;
+  const outgoing: ClientFrame[] = [];
+  let i = 0;
+
+  while (i < frames.length) {
+    const frame = frames[i];
+    if (!frame) {
+      i += 1;
+      continue;
+    }
+
+    if (frame.type === "thread_event") {
+      let j = i + 1;
+      while (j < frames.length) {
+        const next = frames[j];
+        if (!next || next.type !== "thread_event" || next.threadId !== frame.threadId || next.subId !== frame.subId) {
+          break;
+        }
+        j += 1;
+      }
+      if (j - i > 1) {
+        current = applyThreadEventRun(current, frames.slice(i, j) as ThreadEventFrame[]);
+        i = j;
+        continue;
+      }
+    }
+
+    if (frame.type === "text_append" && !isToolOutputFrame(current, frame)) {
+      let j = i + 1;
+      while (j < frames.length) {
+        const next = frames[j];
+        if (
+          !next ||
+          next.type !== "text_append" ||
+          next.threadId !== frame.threadId ||
+          next.subId !== frame.subId ||
+          isToolOutputFrame(current, next)
+        ) {
+          break;
+        }
+        j += 1;
+      }
+      if (j - i > 1) {
+        const res = applyTextAppendRun(current, frames.slice(i, j) as TextAppendFrame[]);
+        current = res.state;
+        if (res.outgoing.length > 0) outgoing.push(...res.outgoing);
+        i = j;
+        continue;
+      }
+    }
+
+    const res = apply(current, frame);
+    current = res.state;
+    if (res.outgoing.length > 0) outgoing.push(...res.outgoing);
+    i += 1;
+  }
+
+  return { state: current, outgoing };
+}

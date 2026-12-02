@@ -462,28 +462,7 @@ impl ThreadStore for LaneAStore {
     }
 
     fn read_after(&self, id: &ThreadId, after: u64) -> StoreResult<Vec<LogLine>> {
-        let Some(head) = self.last_seq(id) else {
-            return Err(StoreError::ThreadMissing(id.to_string()));
-        };
-        let mut out: Vec<LogLine> = Vec::new();
-        let mut before = head + 1;
-        while before > after + 1 {
-            let page = self.store.read_page(id, before, PAGE)?;
-            // The oldest seq scanned, skipped lines included: a page of only lines this build
-            // skips still pages on.
-            let Some(first) = page.first_seq.filter(|f| *f < before) else {
-                break;
-            };
-            let mut lines: Vec<LogLine> =
-                page.lines.into_iter().filter(|l| l.seq > after).collect();
-            lines.append(&mut out);
-            out = lines;
-            if !page.has_more || first <= after + 1 {
-                break;
-            }
-            before = first;
-        }
-        Ok(out)
+        self.store.read_after(id, after)
     }
 
     fn read_page(
@@ -529,9 +508,7 @@ impl ThreadStore for LaneAStore {
     }
 
     fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>> {
-        self.latest_line(id, |l| {
-            matches!(l.event, LogEvent::Checkpoint(_)).then_some(l.seq)
-        })
+        self.store.latest_checkpoint_seq(id)
     }
 
     fn latest_run_started(&self, id: &ThreadId) -> StoreResult<Option<RunId>> {

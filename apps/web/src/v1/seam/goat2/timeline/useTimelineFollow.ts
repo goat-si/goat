@@ -20,21 +20,27 @@ import {
 
 export const SHOW_SCROLL_TO_END_DEBOUNCE_MS = 150;
 export const KEY_UP_RELEASE_GUARD_MS = 250;
+/** Max upward layout-reflow scrollTop drift tolerated during simultaneous streaming height growth. */
+const STREAMING_GROWTH_DRIFT_TOLERANCE_PX = 32;
 
 export interface UseTimelineFollowInput {
   readonly threadKey: string;
   readonly listRef: RefObject<LegendListRef | null>;
   /** Pending/optimistic user messages sent from the composer (outbox / starting). */
   readonly pending?: ReadonlyArray<{ readonly id: string }> | undefined;
+  /** True while the active turn is streaming or working (guards against tall streaming height jumps). */
+  readonly isStreaming?: boolean | undefined;
 }
 
 export interface UseTimelineFollowResult {
   readonly liveFollowEnabled: boolean;
   readonly isAtEnd: boolean;
   readonly showScrollToEnd: boolean;
+  readonly viewportRef: RefObject<TimelineViewport | null>;
   readonly attachTimelineViewport: (viewport: TimelineViewport) => () => void;
   readonly handleIsAtEndChange: (nextIsAtEnd: boolean) => void;
   readonly handleToolOutputCollapsedAtEnd: () => void;
+  readonly releaseFollow: () => void;
   readonly scrollToEnd: () => void;
 }
 
@@ -70,6 +76,11 @@ function samePendingIds(
 export function useTimelineFollow(input: UseTimelineFollowInput): UseTimelineFollowResult {
   const { threadKey, listRef, pending } = input;
   const viewportRef = useRef<TimelineViewport | null>(null);
+  const lastScrollMetricsRef = useRef<{
+    readonly scrollTop: number;
+    readonly scrollHeight: number;
+    readonly clientHeight: number;
+  } | null>(null);
   const keyUpGuardUntilRef = useRef(0);
   const deferredEndCheckTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -119,6 +130,7 @@ export function useTimelineFollow(input: UseTimelineFollowInput): UseTimelineFol
 
   if (followState.threadKey !== threadKey) {
     keyUpGuardUntilRef.current = 0;
+    lastScrollMetricsRef.current = null;
     setFollowState({ threadKey, follow });
   }
   if (isAtEndState.threadKey !== threadKey) {
@@ -197,6 +209,35 @@ export function useTimelineFollow(input: UseTimelineFollowInput): UseTimelineFol
     });
   });
 
+  const recordScrollMetrics = (scrollNode: HTMLElement | null | undefined, preserveGrowthBaseline = false) => {
+    if (!scrollNode) return;
+    const next = {
+      scrollTop: scrollNode.scrollTop,
+      scrollHeight: scrollNode.scrollHeight,
+      clientHeight: scrollNode.clientHeight,
+    };
+    if (preserveGrowthBaseline && followRef.current.mode === "following") {
+      const prev = lastScrollMetricsRef.current;
+      const prevAtEnd =
+        prev !== null &&
+        resolveTimelineIsAtEnd({
+          contentLength: prev.scrollHeight,
+          scroll: prev.scrollTop,
+          scrollLength: prev.clientHeight,
+        }) !== false;
+      const nextAtEnd =
+        resolveTimelineIsAtEnd({
+          contentLength: next.scrollHeight,
+          scroll: next.scrollTop,
+          scrollLength: next.clientHeight,
+        }) !== false;
+      if (prevAtEnd && !nextAtEnd && next.scrollHeight > prev.scrollHeight && next.scrollTop >= prev.scrollTop) {
+        return;
+      }
+    }
+    lastScrollMetricsRef.current = next;
+  };
+
   const handleViewportNavigation = useStableCallback(
     (viewport: TimelineViewport, navigation: TimelineNavigation) => {
       if (
@@ -206,19 +247,71 @@ export function useTimelineFollow(input: UseTimelineFollowInput): UseTimelineFol
         keyUpGuardUntilRef.current = 0;
       }
       const { scrollNode } = viewport;
-      const awayFromEnd = () =>
+      const prevMetrics = lastScrollMetricsRef.current;
+      const currentMetrics = {
+        scrollTop: scrollNode.scrollTop,
+        scrollHeight: scrollNode.scrollHeight,
+        clientHeight: scrollNode.clientHeight,
+      };
+      const heightGrowth = prevMetrics ? currentMetrics.scrollHeight - prevMetrics.scrollHeight : 0;
+      const wasWithinEndBandBeforeGrowth =
+        prevMetrics !== null &&
         resolveTimelineIsAtEnd({
-          contentLength: scrollNode.scrollHeight,
-          scroll: scrollNode.scrollTop,
-          scrollLength: scrollNode.clientHeight,
+          contentLength: prevMetrics.scrollHeight,
+          scroll: prevMetrics.scrollTop,
+          scrollLength: prevMetrics.clientHeight,
+        }) !== false;
+      const streamingGrowthShield =
+        followRef.current.mode === "following" &&
+        heightGrowth > 0 &&
+        wasWithinEndBandBeforeGrowth;
+
+      // During tall streaming growth (e.g. an 80px+ code block or markdown chunk arriving),
+      // virtualizer reflow can cause a minor upward scrollTop drift without any user gesture.
+      // Never break follow-pin for reflow drift while height is actively growing; still release
+      // immediately for genuine upward scrolling (static height or scroll jump past tolerance).
+      if (
+        navigation.source === "scroll" &&
+        streamingGrowthShield &&
+        prevMetrics !== null &&
+        prevMetrics.scrollTop - currentMetrics.scrollTop <=
+          Math.min(heightGrowth, STREAMING_GROWTH_DRIFT_TOLERANCE_PX)
+      ) {
+        recordScrollMetrics(scrollNode, true);
+        return;
+      }
+
+      const rawAwayFromEnd = () =>
+        resolveTimelineIsAtEnd({
+          contentLength: currentMetrics.scrollHeight,
+          scroll: currentMetrics.scrollTop,
+          scrollLength: currentMetrics.clientHeight,
         }) === false;
+
+      // While pinned at the bottom and content just jumped taller before the follow-pin caught up,
+      // non-upward interactions (downward key, non-scrollbar click) must not treat the un-caught-up
+      // growth gap as having scrolled away from the end.
+      const awayFromEnd = () => {
+        if (
+          streamingGrowthShield &&
+          prevMetrics !== null &&
+          currentMetrics.scrollTop >= prevMetrics.scrollTop &&
+          ((navigation.source === "key" && navigation.direction === "down") ||
+            (navigation.source === "pointer" && !navigation.onScrollbar))
+        ) {
+          return false;
+        }
+        return rawAwayFromEnd();
+      };
+
       const releases = navigationReleasesFollow(navigation, {
-        contentScrollsUp: () => scrollNode.scrollTop > 0,
+        contentScrollsUp: () => currentMetrics.scrollTop > 0,
         awayFromEnd,
       });
+      recordScrollMetrics(scrollNode, !releases);
       if (!releases) return;
       const wasFollowing = followRef.current.mode === "following";
-      const alreadyAwayFromEnd = awayFromEnd();
+      const alreadyAwayFromEnd = rawAwayFromEnd();
       if (navigation.source === "key" && navigation.direction === "up") {
         keyUpGuardUntilRef.current = Date.now() + KEY_UP_RELEASE_GUARD_MS;
       }
@@ -247,17 +340,22 @@ export function useTimelineFollow(input: UseTimelineFollowInput): UseTimelineFol
 
   const attachTimelineViewport = useStableCallback((viewport: TimelineViewport) => {
     viewportRef.current = viewport;
+    recordScrollMetrics(viewport.scrollNode);
     const unsubscribe = viewport.subscribe((navigation) => {
       handleViewportNavigation(viewport, navigation);
     });
     return () => {
       unsubscribe();
       clearDeferredEndCheck();
-      if (viewportRef.current === viewport) viewportRef.current = null;
+      if (viewportRef.current === viewport) {
+        viewportRef.current = null;
+        lastScrollMetricsRef.current = null;
+      }
     };
   });
 
   const handleIsAtEndChange = useStableCallback((nextIsAtEnd: boolean) => {
+    recordScrollMetrics(viewportRef.current?.scrollNode, !nextIsAtEnd);
     // Defer transient reachedEnd signals right after an upward scroll key (PageUp/ArrowUp/Home)
     // so streaming layout/resize jitter never snaps back, then re-verify once the guard expires.
     const remainingGuardMs = keyUpGuardUntilRef.current - Date.now();
@@ -267,6 +365,7 @@ export function useTimelineFollow(input: UseTimelineFollowInput): UseTimelineFol
         deferredEndCheckTimerRef.current = null;
         const scrollNode = viewportRef.current?.scrollNode;
         if (!scrollNode || followRef.current.mode !== "released") return;
+        recordScrollMetrics(scrollNode);
         const stillAtEnd = resolveTimelineIsAtEnd({
           contentLength: scrollNode.scrollHeight,
           scroll: scrollNode.scrollTop,
@@ -298,6 +397,19 @@ export function useTimelineFollow(input: UseTimelineFollowInput): UseTimelineFol
     handleIsAtEndChange(true);
   });
 
+  const releaseFollow = useStableCallback(() => {
+    if (followRef.current.mode !== "following") return;
+    if (viewportRef.current) {
+      viewportRef.current.navigate({ releasesFollow: true });
+      return;
+    }
+    const next = transitionTimelineFollow(followRef.current, { type: "navigated" });
+    followRef.current = next;
+    setFollowState((current) =>
+      current.threadKey === threadKey && next === current.follow ? current : { threadKey, follow: next },
+    );
+  });
+
   const scrollToEnd = useStableCallback(() => {
     keyUpGuardUntilRef.current = 0;
     clearDeferredEndCheck();
@@ -307,15 +419,18 @@ export function useTimelineFollow(input: UseTimelineFollowInput): UseTimelineFol
       current.threadKey === threadKey && current.isAtEnd ? current : { threadKey, isAtEnd: true },
     );
     listRef.current?.scrollToEnd({ animated: !prefersReducedMotion() });
+    recordScrollMetrics(viewportRef.current?.scrollNode);
   });
 
   return {
     liveFollowEnabled: follow.mode === "following",
     isAtEnd,
     showScrollToEnd,
+    viewportRef,
     attachTimelineViewport,
     handleIsAtEndChange,
     handleToolOutputCollapsedAtEnd,
+    releaseFollow,
     scrollToEnd,
   };
 }
