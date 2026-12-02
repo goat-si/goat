@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   SETTINGS_ABOUT_PATH,
+  SETTINGS_ACCOUNT_PATH,
   SETTINGS_APPEARANCE_PATH,
   SETTINGS_CHANNELS_PATH,
   SETTINGS_GENERAL_PATH,
@@ -169,6 +170,25 @@ describe("SettingsNav keyword search & Planned badge", () => {
       chBtn?.click();
     });
     expect(onOpen).toHaveBeenCalledWith(SETTINGS_CHANNELS_PATH);
+  });
+
+  it("includes live Account nav section in General and indexes account and sign-in search keywords", () => {
+    const onOpen = vi.fn();
+    const host = render(createElement(SettingsNav, { path: SETTINGS_GENERAL_PATH, onOpen }));
+
+    expect(settingsSection(SETTINGS_ACCOUNT_PATH)?.live).toBe(true);
+
+    const accountBtn = host.querySelector<HTMLButtonElement>(`[data-settings-section="${SETTINGS_ACCOUNT_PATH}"]`);
+    expect(accountBtn).not.toBeNull();
+    expect(accountBtn?.querySelector("[data-settings-planned]")).toBeNull();
+
+    expect(searchSettingsNav("account").some((i) => i.path === SETTINGS_ACCOUNT_PATH)).toBe(true);
+    expect(searchSettingsNav("sign in").some((i) => i.path === SETTINGS_ACCOUNT_PATH)).toBe(true);
+
+    act(() => {
+      accountBtn?.click();
+    });
+    expect(onOpen).toHaveBeenCalledWith(SETTINGS_ACCOUNT_PATH);
   });
 
   it("renders ChannelsSettingsMain as an honest read-only overview for Slack, Telegram, and Discord", () => {

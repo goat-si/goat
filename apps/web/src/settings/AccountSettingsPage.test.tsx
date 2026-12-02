@@ -1,0 +1,551 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { FleetMachine, FleetSnapshot, PhoneRow } from "@goat2/contracts-rs";
+import { HostClient } from "../host/client.ts";
+import { HostProvider } from "../host/HostProvider.tsx";
+import type { OutboxEntry } from "../host/outbox.ts";
+import type { ConnectionState, Transport } from "../host/transport.ts";
+import type { ClientFrame, HostFrame } from "../host/wire.ts";
+import { setWebLocaleForTest } from "../i18n/index.ts";
+import {
+  ACCOUNT_LOCAL_ONLY_STORAGE_KEY,
+  AccountSettingsMain,
+  AccountSettingsPage,
+  SETTINGS_ACCOUNT_PATH,
+  getAccountInitials,
+  openSafeExternalUrl,
+  readLocalOnlyPreference,
+  sanitizeAvatarUrl,
+  sanitizeExternalUrl,
+  writeLocalOnlyPreference,
+  type AccountProfile,
+  type AccountSettingsPageProps,
+} from "./AccountSettingsPage.tsx";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+class ScriptedTransport implements Transport {
+  state: ConnectionState = "connecting";
+  sent: ClientFrame[] = [];
+  private frames = new Set<(f: HostFrame) => void>();
+  private states = new Set<(s: ConnectionState) => void>();
+  send(f: ClientFrame) {
+    this.sent.push(f);
+  }
+  onFrame(cb: (f: HostFrame) => void) {
+    this.frames.add(cb);
+    return () => this.frames.delete(cb);
+  }
+  onState(cb: (s: ConnectionState) => void) {
+    this.states.add(cb);
+    return () => this.states.delete(cb);
+  }
+  close() {
+    this.setState("closed");
+  }
+  open() {
+    this.setState("open");
+  }
+  setState(next: ConnectionState) {
+    this.state = next;
+    for (const cb of this.states) cb(next);
+  }
+  emit(f: HostFrame) {
+    for (const cb of this.frames) cb(f);
+  }
+}
+
+const memoryOutbox = () => {
+  let entries: OutboxEntry[] = [];
+  return {
+    load: () => entries,
+    save: (next: OutboxEntry[]) => {
+      entries = next;
+    },
+  };
+};
+
+const cleanups: Array<() => void> = [];
+
+beforeEach(() => {
+  localStorage.clear();
+  setWebLocaleForTest("en");
+});
+
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0).reverse()) cleanup();
+  localStorage.clear();
+  document.body.innerHTML = "";
+  document.documentElement.lang = "en";
+  setWebLocaleForTest(null);
+  vi.restoreAllMocks();
+});
+
+function mountAccount(props: AccountSettingsPageProps = {}): {
+  readonly container: HTMLDivElement;
+  readonly rerender: (next: AccountSettingsPageProps) => void;
+} {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root: Root = createRoot(container);
+  cleanups.push(() => {
+    act(() => root.unmount());
+    container.remove();
+  });
+  act(() => {
+    root.render(<AccountSettingsMain {...props} />);
+  });
+  return {
+    container,
+    rerender: (next) => {
+      act(() => {
+        root.render(<AccountSettingsMain {...next} />);
+      });
+    },
+  };
+}
+
+function makeMachine(nodeId: string, name: string, state: FleetMachine["status"]["state"] = "online"): FleetMachine {
+  return {
+    status: {
+      machine: { nodeId, name },
+      state,
+      version: "2.1.0",
+    },
+    sample: null,
+  };
+}
+
+function makeProfile(overrides: Partial<AccountProfile> = {}): AccountProfile {
+  return {
+    accountId: "acct_01J9EXAMPLE",
+    displayName: "Ada Lovelace",
+    email: "ada@example.com",
+    avatarUrl: "https://example.com/avatar.png",
+    plan: {
+      name: "Pro",
+      entitlements: ["Remote sync", "Mobile pairing"],
+    },
+    ...overrides,
+  };
+}
+
+async function flush(): Promise<void> {
+  await act(async () => {
+    await Promise.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  });
+}
+
+describe("AccountSettingsPage helpers", () => {
+  it("exports canonical path and alias", () => {
+    expect(SETTINGS_ACCOUNT_PATH).toBe("/settings/account");
+    expect(AccountSettingsPage).toBe(AccountSettingsMain);
+  });
+
+  it("computes initials cleanly from display name or email", () => {
+    expect(getAccountInitials("Ada Lovelace")).toBe("AL");
+    expect(getAccountInitials("Ada")).toBe("AD");
+    expect(getAccountInitials("   ", "grace.hopper@example.com")).toBe("GH");
+    expect(getAccountInitials("", "linus@example.com")).toBe("LI");
+    expect(getAccountInitials("", null)).toBe("");
+  });
+
+  it("validates external and avatar URLs strictly", () => {
+    expect(sanitizeExternalUrl("https://example.com/auth")).toBe("https://example.com/auth");
+    expect(sanitizeExternalUrl("http://localhost:3000/login")).toBe("http://localhost:3000/login");
+    expect(sanitizeExternalUrl("javascript:alert(1)")).toBeNull();
+    expect(sanitizeExternalUrl("data:text/html,<script>1</script>")).toBeNull();
+    expect(sanitizeAvatarUrl("data:image/png;base64,AAAA")).toBe("data:image/png;base64,AAAA");
+    expect(sanitizeAvatarUrl("javascript:alert(1)")).toBeNull();
+
+    const opened: string[] = [];
+    expect(openSafeExternalUrl("javascript:alert(1)", (url) => opened.push(url))).toBe(false);
+    expect(openSafeExternalUrl("https://example.com/verify", (url) => opened.push(url))).toBe(true);
+    expect(opened).toEqual(["https://example.com/verify"]);
+  });
+
+  it("reads and writes local-only preference in localStorage", () => {
+    expect(readLocalOnlyPreference()).toBe(false);
+    writeLocalOnlyPreference(true);
+    expect(localStorage.getItem(ACCOUNT_LOCAL_ONLY_STORAGE_KEY)).toBe("true");
+    expect(readLocalOnlyPreference()).toBe(true);
+    writeLocalOnlyPreference(false);
+    expect(localStorage.getItem(ACCOUNT_LOCAL_ONLY_STORAGE_KEY)).toBeNull();
+    expect(readLocalOnlyPreference()).toBe(false);
+  });
+});
+
+describe("AccountSettingsPage states and interactions", () => {
+  it("renders signed-in profile, plan, entitlements, avatar error fallback, and sign-out flow", async () => {
+    let resolveSignOut: (() => void) | undefined;
+    const onSignOut = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveSignOut = resolve;
+        }),
+    );
+
+    const { container, rerender } = mountAccount({
+      session: { status: "signed_in", profile: makeProfile() },
+      linkedMachinesCount: 2,
+      onlineMachinesCount: 1,
+      linkedDevicesCount: 1,
+      onSignOut,
+    });
+
+    expect(container.querySelector('[data-settings-page="account"]')).not.toBeNull();
+    expect(container.textContent).toContain("Ada Lovelace");
+    expect(container.textContent).toContain("ada@example.com");
+    expect(container.querySelector("[data-account-id]")?.textContent).toBe("acct_01J9EXAMPLE");
+    expect(container.textContent).toContain("Signed in");
+    expect(container.textContent).toContain("Pro");
+    expect(container.querySelector("[data-account-entitlements]")?.textContent).toContain("Remote sync");
+    expect(container.querySelector("[data-account-entitlements]")?.textContent).toContain("Mobile pairing");
+    expect(container.querySelector("[data-account-machines-count]")?.textContent).toContain("2 machines");
+    expect(container.textContent).toContain("1 online right now");
+    expect(container.querySelector("[data-account-phones-count]")?.textContent).toContain("1 device");
+
+    // Avatar image falls back to initials circle on load error.
+    const avatarImg = container.querySelector<HTMLImageElement>("[data-account-avatar-image]");
+    expect(avatarImg).not.toBeNull();
+    act(() => {
+      avatarImg?.dispatchEvent(new Event("error"));
+    });
+    expect(container.querySelector("[data-account-avatar-image]")).toBeNull();
+    expect(container.querySelector("[data-account-avatar-fallback]")?.textContent).toBe("AL");
+
+    // Sign out disables while in-flight.
+    const signOutBtn = container.querySelector<HTMLButtonElement>("[data-account-sign-out]");
+    expect(signOutBtn).not.toBeNull();
+    expect(signOutBtn?.getAttribute("aria-label")).toContain("Ada Lovelace");
+    act(() => {
+      signOutBtn?.click();
+    });
+    expect(onSignOut).toHaveBeenCalledTimes(1);
+    expect(signOutBtn?.disabled).toBe(true);
+    expect(signOutBtn?.textContent).toContain("Signing out");
+
+    await act(async () => {
+      resolveSignOut?.();
+      await Promise.resolve();
+    });
+    expect(signOutBtn?.disabled).toBe(false);
+
+    // Rejecting sign-out displays an alert banner.
+    const failingSignOut = vi.fn().mockRejectedValue(new Error("Revoke failed"));
+    rerender({
+      session: { status: "signed_in", profile: makeProfile({ plan: null, avatarUrl: "javascript:alert(1)" }) },
+      onSignOut: failingSignOut,
+    });
+    // Unsafe avatar URL is blocked immediately and falls back to initials.
+    expect(container.querySelector("[data-account-avatar-image]")).toBeNull();
+    expect(container.querySelector("[data-account-avatar-fallback]")?.textContent).toBe("AL");
+    // Plan row is omitted when profile.plan is null.
+    expect(container.querySelector("[data-account-entitlements]")).toBeNull();
+
+    const signOutBtn2 = container.querySelector<HTMLButtonElement>("[data-account-sign-out]");
+    act(() => {
+      signOutBtn2?.click();
+    });
+    await flush();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("Revoke failed");
+
+    // Omits Sign Out button when onSignOut is not provided (zero dead buttons).
+    rerender({
+      session: { status: "signed_in", profile: makeProfile() },
+    });
+    expect(container.querySelector("[data-account-sign-out]")).toBeNull();
+  });
+
+  it("handles signed-out state, starting sign-in, and device-code handoff (copy, open safe URL, block javascript:, cancel)", async () => {
+    const onStartSignIn = vi.fn();
+    const onCancelSignIn = vi.fn();
+    const onOpenExternalUrl = vi.fn();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const { container, rerender } = mountAccount({
+      session: { status: "signed_out", localOnly: false, error: "Previous attempt expired" },
+      onStartSignIn,
+    });
+
+    expect(container.textContent).toContain("Not signed in");
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("Previous attempt expired");
+
+    const signInBtn = container.querySelector<HTMLButtonElement>("[data-account-sign-in]");
+    act(() => {
+      signInBtn?.click();
+    });
+    await flush();
+    expect(onStartSignIn).toHaveBeenCalledTimes(1);
+
+    // Transition to device_code signing_in handoff.
+    rerender({
+      session: {
+        status: "signing_in",
+        flow: {
+          mode: "device_code",
+          userCode: "GOAT-4821",
+          verificationUrl: "https://example.com/device",
+          expiresAt: "in 8 minutes",
+        },
+      },
+      onCancelSignIn,
+      onOpenExternalUrl,
+    });
+
+    expect(container.querySelector("[data-account-device-code]")?.textContent).toBe("GOAT-4821");
+    expect(container.textContent).toContain("Expires in 8 minutes");
+
+    // Copy code succeeds.
+    const copyBtn = container.querySelector<HTMLButtonElement>("[data-account-copy-code]");
+    act(() => {
+      copyBtn?.click();
+    });
+    await flush();
+    expect(writeText).toHaveBeenCalledWith("GOAT-4821");
+    expect(copyBtn?.textContent).toContain("Copied");
+
+    // Copy code failure displays inline alert.
+    writeText.mockRejectedValueOnce(new Error("denied"));
+    act(() => {
+      copyBtn?.click();
+    });
+    await flush();
+    expect(container.querySelector("[data-account-copy-error]")?.textContent).toContain("Could not copy");
+
+    // Safe verification URL opens via handler.
+    const openBtn = container.querySelector<HTMLButtonElement>("[data-account-open-browser]");
+    expect(openBtn).not.toBeNull();
+    act(() => {
+      openBtn?.click();
+    });
+    expect(onOpenExternalUrl).toHaveBeenCalledWith("https://example.com/device");
+
+    // Cancel sign-in invokes callback.
+    const cancelBtn = container.querySelector<HTMLButtonElement>("[data-account-cancel-sign-in]");
+    act(() => {
+      cancelBtn?.click();
+    });
+    await flush();
+    expect(onCancelSignIn).toHaveBeenCalledTimes(1);
+
+    // Unsafe javascript: verification URL is blocked (button omitted).
+    rerender({
+      session: {
+        status: "signing_in",
+        flow: {
+          mode: "browser",
+          verificationUrl: "javascript:alert(1)",
+        },
+      },
+      onOpenExternalUrl,
+    });
+    expect(container.querySelector("[data-account-open-browser]")).toBeNull();
+  });
+
+  it("persists local-only preference and supports switching back to sign-in", async () => {
+    const onContinueLocalOnly = vi.fn();
+    const onStartSignIn = vi.fn();
+    const { container, rerender } = mountAccount({
+      session: { status: "signed_out", localOnly: false },
+      onContinueLocalOnly,
+      onStartSignIn,
+    });
+
+    const localBtn = container.querySelector<HTMLButtonElement>("[data-account-continue-local]");
+    expect(localBtn).not.toBeNull();
+    act(() => {
+      localBtn?.click();
+    });
+    await flush();
+    expect(localStorage.getItem(ACCOUNT_LOCAL_ONLY_STORAGE_KEY)).toBe("true");
+    expect(onContinueLocalOnly).toHaveBeenCalledWith(true);
+
+    rerender({
+      session: { status: "signed_out", localOnly: true },
+      onContinueLocalOnly,
+      onStartSignIn,
+    });
+    expect(container.textContent).toContain("Using GOAT without an account");
+    expect(container.textContent).toContain("Active on this device");
+
+    const switchBtn = container.querySelector<HTMLButtonElement>("[data-account-switch-sign-in]");
+    expect(switchBtn).not.toBeNull();
+    act(() => {
+      switchBtn?.click();
+    });
+    await flush();
+    expect(onStartSignIn).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders loading, disconnected with retry + lastKnownProfile, and unavailable states", async () => {
+    const onRetry = vi.fn();
+    const { container, rerender } = mountAccount({
+      session: { status: "loading" },
+    });
+    expect(container.querySelector('[role="status"]')?.textContent).toContain("Checking account status");
+
+    rerender({
+      session: {
+        status: "disconnected",
+        lastKnownProfile: makeProfile({ displayName: "Grace Hopper", email: "grace@example.com" }),
+      },
+      onRetry,
+    });
+    expect(container.textContent).toContain("Host disconnected");
+    expect(container.querySelector("[data-account-last-known]")?.textContent).toContain("Grace Hopper");
+    const retryBtn = container.querySelector<HTMLButtonElement>("[data-account-retry]");
+    act(() => {
+      retryBtn?.click();
+    });
+    await flush();
+    expect(onRetry).toHaveBeenCalledTimes(1);
+
+    rerender({
+      session: { status: "unavailable", localOnly: false },
+    });
+    expect(container.textContent).toContain("Local host");
+    expect(container.textContent).toContain("does not expose account sign-in yet");
+  });
+
+  it("derives live connection status, fleet machine counts, and paired phone counts from HostProvider without fabricating metrics", async () => {
+    const transport = new ScriptedTransport();
+    const client = new HostClient(transport, { outbox: memoryOutbox(), cache: null, demo: null });
+    cleanups.push(() => client.close());
+
+    const onOpenMachines = vi.fn();
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root: Root = createRoot(container);
+    cleanups.push(() => {
+      act(() => root.unmount());
+      container.remove();
+    });
+
+    act(() => {
+      root.render(
+        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+          <AccountSettingsMain onOpenMachines={onOpenMachines} />
+        </HostProvider>,
+      );
+    });
+
+    // While connecting: loading status & honest waiting/unavailable counts (no fabricated numbers).
+    expect(container.querySelector('[role="status"]')).not.toBeNull();
+    expect(container.querySelector("[data-account-machines-count]")?.textContent).toContain(
+      "Waiting for host fleet status",
+    );
+    expect(container.querySelector("[data-account-phones-count]")?.textContent).toContain(
+      "Device pairing unavailable on this host",
+    );
+
+    // When closed: disconnected state.
+    act(() => {
+      transport.close();
+    });
+    await flush();
+    expect(container.textContent).toContain("Host disconnected");
+
+    // When open: unavailable (local host without auth adapter) + live fleet & phone subscriptions.
+    act(() => {
+      transport.open();
+    });
+    await flush();
+    expect(container.textContent).toContain("Local host");
+
+    const fleetSub = transport.sent
+      .filter((f): f is Extract<ClientFrame, { type: "subscribe_fleet" }> => f.type === "subscribe_fleet")
+      .at(-1);
+    expect(fleetSub).toBeDefined();
+    const fleetSnapshot: FleetSnapshot = {
+      machines: [
+        makeMachine("node-1", "Mac Studio", "online"),
+        makeMachine("node-2", "Linux Box", "offline"),
+        makeMachine("node-3", "Work Laptop", "online"),
+      ],
+    };
+    act(() => {
+      if (fleetSub) {
+        transport.emit({ type: "fleet", subId: fleetSub.subId, snapshot: fleetSnapshot });
+      }
+    });
+    expect(container.querySelector("[data-account-machines-count]")?.textContent).toContain("3 machines");
+    expect(container.textContent).toContain("2 online right now");
+
+    const statusSub = transport.sent
+      .filter(
+        (f): f is Extract<ClientFrame, { type: "subscribe_host_status" }> =>
+          f.type === "subscribe_host_status",
+      )
+      .at(-1);
+    expect(statusSub).toBeDefined();
+    const since = "2026-12-01T00:00:00.000Z";
+    act(() => {
+      if (statusSub) {
+        transport.emit({
+          type: "host_status",
+          subId: statusSub.subId,
+          pressure: { level: "ok", since, reasons: [], loadPerCore: 0.2, eventLoopDelayMs: null },
+          disk: { level: "ok", since, availableBytes: 80 * 2 ** 30, totalBytes: 256 * 2 ** 30 },
+          admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null },
+          phones: { max: 5 },
+        });
+      }
+    });
+
+    const phonesSub = transport.sent
+      .filter((f): f is Extract<ClientFrame, { type: "subscribe_phones" }> => f.type === "subscribe_phones")
+      .at(-1);
+    expect(phonesSub).toBeDefined();
+    const phoneRows: PhoneRow[] = [
+      { id: "ph-1", name: "Pixel", platform: "Android", pairedAt: since, connected: true },
+      { id: "ph-2", name: "iPhone", platform: "iOS", pairedAt: since, connected: false },
+    ];
+    act(() => {
+      if (phonesSub) {
+        transport.emit({ type: "phones", subId: phonesSub.subId, phones: phoneRows });
+      }
+    });
+    expect(container.querySelector("[data-account-phones-count]")?.textContent).toContain("2 devices");
+
+    // Manage machines button navigates via onOpenMachines.
+    const openMachinesBtn = container.querySelector<HTMLButtonElement>("[data-account-open-machines]");
+    expect(openMachinesBtn).not.toBeNull();
+    act(() => {
+      openMachinesBtn?.click();
+    });
+    expect(onOpenMachines).toHaveBeenCalledTimes(1);
+  });
+
+  it("localizes cleanly in Korean and keeps interactive buttons keyboard-focusable", () => {
+    setWebLocaleForTest("ko");
+    const { container } = mountAccount({
+      session: { status: "signed_in", profile: makeProfile() },
+      linkedMachinesCount: 1,
+      onlineMachinesCount: 1,
+      linkedDevicesCount: 1,
+      onSignOut: vi.fn(),
+      onOpenMachines: vi.fn(),
+    });
+
+    expect(container.querySelector("h1")?.textContent).toBe("계정");
+    expect(container.textContent).toContain("로그인됨");
+    expect(container.textContent).toContain("머신 1대");
+    expect(container.textContent).toContain("기기 1대");
+    expect(container.textContent).toContain("기기 관리");
+
+    const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>("button"));
+    expect(buttons.length).toBeGreaterThanOrEqual(2);
+    for (const button of buttons) {
+      expect(button.type).toBe("button");
+      expect(button.tabIndex).toBeGreaterThanOrEqual(0);
+    }
+  });
+});

@@ -406,7 +406,9 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
 [data-fleet-sidebar] button:focus-visible,
 [data-settings-page="machines"] button:focus-visible,
 [data-settings-page="machines"] summary:focus-visible,
-[data-settings-page="machines"] input:focus-visible {
+[data-settings-page="machines"] input:focus-visible,
+[data-settings-page="account"] :is(button, a, input):focus-visible,
+[data-onboarding-account] :is(button, a, input):focus-visible {
   outline: 2px solid var(--goat2-focus-ring);
   outline-offset: 2px;
 }

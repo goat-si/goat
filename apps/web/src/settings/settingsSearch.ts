@@ -4,6 +4,7 @@
 
 export type SettingsPagePath =
   | "/settings/general"
+  | "/settings/account"
   | "/settings/appearance"
   | "/settings/computer-use"
   | "/settings/permissions"

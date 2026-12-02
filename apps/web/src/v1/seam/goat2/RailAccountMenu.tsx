@@ -8,6 +8,7 @@ import type { FleetMachine } from "@goat2/contracts-rs";
 import type { HostClient } from "../../../host/client";
 import { useOptionalHostClient } from "../../../host/HostProvider";
 import type { ConnectionState } from "../../../host/transport";
+import { t as webT, useWebT, type WebLocale, type WebTranslationKey } from "../../../i18n/index.ts";
 import {
   InfoIcon,
   KeyboardIcon,
@@ -34,13 +35,10 @@ import { isMacPlatform } from "../../lib/utils";
 import { useTheme, type ThemeMode } from "../hooks/useTheme";
 import { V1Boundary } from "../V1Boundary";
 
+const ACCOUNT_SETTINGS_PATH = "/settings/account";
 const DEFAULT_SETTINGS_PATH = "/settings/general";
 const KEYBINDINGS_SETTINGS_PATH = "/settings/keybindings";
 const ABOUT_SETTINGS_PATH = "/settings/about";
-
-const DEFAULT_IDENTITY_NAME = "Local mode";
-const DEFAULT_IDENTITY_SUBTITLE = "Settings & preferences";
-const DEFAULT_HOST_NAME = "Local host";
 
 export type RailAccountConnectionTone = "connected" | "connecting" | "attention" | "offline";
 
@@ -65,13 +63,14 @@ export interface DeriveRailAccountIdentityInput {
   readonly identity?: RailAccountIdentity | null | undefined;
   readonly hostStatus: AccountHostStatus | null;
   readonly localMachine: FleetMachine | null;
+  readonly locale?: WebLocale | undefined;
 }
 
 const CONNECTION_DOT_CLASS: Record<RailAccountConnectionTone, string> = {
-  connected: "bg-emerald-500",
-  connecting: "bg-amber-500",
-  attention: "bg-amber-500",
-  offline: "bg-muted-foreground/50",
+  connected: "bg-[var(--goat2-status-ready)]",
+  connecting: "bg-[var(--goat2-status-warn)]",
+  attention: "bg-[var(--goat2-status-warn)]",
+  offline: "bg-[var(--goat2-status-idle)]",
 };
 
 const noopSubscribe = () => () => {};
@@ -151,6 +150,7 @@ function readCachedLocalMachine(client: HostClient): FleetMachine | null {
 export function deriveRailAccountIdentity(
   input: DeriveRailAccountIdentityInput,
 ): DerivedRailAccountIdentity {
+  const tr = (key: WebTranslationKey) => webT(key, undefined, input.locale);
   const explicitName = input.identity?.name?.trim() ?? "";
   const machineName = input.localMachine?.status.machine.name?.trim() ?? "";
   const name =
@@ -159,8 +159,8 @@ export function deriveRailAccountIdentity(
       : machineName.length > 0
         ? machineName
         : input.hostStatus !== null
-          ? DEFAULT_HOST_NAME
-          : DEFAULT_IDENTITY_NAME;
+          ? tr("rail.account.localHost")
+          : tr("rail.account.localMode");
 
   const explicitSubtitle = input.identity?.subtitle?.trim() ?? "";
   if (explicitSubtitle.length > 0) {
@@ -169,34 +169,38 @@ export function deriveRailAccountIdentity(
 
   const hostStatus = input.hostStatus;
   if (hostStatus === null) {
-    return { name, subtitle: DEFAULT_IDENTITY_SUBTITLE, connectionTone: null };
+    return { name, subtitle: tr("rail.account.settingsPreferences"), connectionTone: null };
   }
 
   if (hostStatus.connection === "open") {
     if (hostStatus.demo !== null) {
-      return { name, subtitle: "Demo · Connected", connectionTone: "connected" };
+      return { name, subtitle: tr("rail.account.statusDemoConnected"), connectionTone: "connected" };
     }
     const machineState = input.localMachine?.status.state;
     if (machineState === "blocked") {
-      return { name, subtitle: "Needs attention", connectionTone: "attention" };
+      return { name, subtitle: tr("rail.account.statusNeedsAttention"), connectionTone: "attention" };
     }
     if (machineState === "update_needed") {
-      return { name, subtitle: "Connected · Update available", connectionTone: "attention" };
+      return { name, subtitle: tr("rail.account.statusUpdateAvailable"), connectionTone: "attention" };
     }
-    return { name, subtitle: "Connected", connectionTone: "connected" };
+    return { name, subtitle: tr("rail.account.statusConnected"), connectionTone: "connected" };
   }
 
   if (hostStatus.connection === "connecting") {
     return {
       name,
-      subtitle: hostStatus.everConnected ? "Reconnecting…" : "Connecting…",
+      subtitle: hostStatus.everConnected
+        ? tr("rail.account.statusReconnecting")
+        : tr("rail.account.statusConnecting"),
       connectionTone: "connecting",
     };
   }
 
   return {
     name,
-    subtitle: hostStatus.everConnected ? "Disconnected" : "Offline",
+    subtitle: hostStatus.everConnected
+      ? tr("rail.account.statusDisconnected")
+      : tr("rail.account.statusOffline"),
     connectionTone: "offline",
   };
 }
@@ -217,12 +221,12 @@ export interface RailAccountMenuProps {
 
 const THEME_OPTIONS: ReadonlyArray<{
   readonly value: ThemeMode;
-  readonly label: string;
+  readonly labelKey: "rail.account.themeSystem" | "rail.account.themeLight" | "rail.account.themeDark";
   readonly icon: IconComponent;
 }> = [
-  { value: "system", label: "System", icon: MonitorIcon },
-  { value: "light", label: "Light", icon: SunIcon },
-  { value: "dark", label: "Dark", icon: MoonIcon },
+  { value: "system", labelKey: "rail.account.themeSystem", icon: MonitorIcon },
+  { value: "light", labelKey: "rail.account.themeLight", icon: SunIcon },
+  { value: "dark", labelKey: "rail.account.themeDark", icon: MoonIcon },
 ];
 
 function isThemeMode(value: unknown): value is ThemeMode {
@@ -243,6 +247,7 @@ export function RailAccountMenu({
   platform,
   onOpen,
 }: RailAccountMenuProps) {
+  const translate = useWebT();
   const { theme, resolvedTheme, setTheme } = useTheme();
   const [menuOpen, setMenuOpen] = useState(false);
   const client = useOptionalHostClient();
@@ -262,12 +267,16 @@ export function RailAccountMenu({
   const isMac = isEffectiveMacPlatform(platform);
   const settingsShortcut = isMac ? "⌘," : "Ctrl+,";
   const settingsAriaKeyShortcut = isMac ? "Meta+," : "Control+,";
+  const resolvedThemeLabel =
+    resolvedTheme === "dark"
+      ? translate("rail.account.themeDark")
+      : translate("rail.account.themeLight");
   const themeStatusLabel =
     theme === "system"
-      ? `Auto (${resolvedTheme === "dark" ? "Dark" : "Light"})`
+      ? translate("rail.account.themeAuto", { mode: resolvedThemeLabel })
       : theme === "dark"
-        ? "Dark"
-        : "Light";
+        ? translate("rail.account.themeDark")
+        : translate("rail.account.themeLight");
 
   return (
     <V1Boundary data-rail-account="" style={{ display: "contents" }}>
@@ -276,8 +285,7 @@ export function RailAccountMenu({
           render={
             <button
               type="button"
-              aria-label="Account and settings"
-              title="Account and settings"
+              aria-label={translate("rail.account.triggerAria")}
               data-active={active || undefined}
               aria-current={active ? "page" : undefined}
               className="flex size-[30px] shrink-0 cursor-pointer items-center justify-center rounded-lg hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-[active=true]:bg-accent data-popup-open:bg-accent"
@@ -329,12 +337,19 @@ export function RailAccountMenu({
 
           <MenuGroup>
             <MenuItem
+              data-rail-account-action="account"
+              onClick={() => onOpen(ACCOUNT_SETTINGS_PATH)}
+            >
+              <UserRoundIcon />
+              <span>{translate("rail.account.actionAccount")}</span>
+            </MenuItem>
+            <MenuItem
               data-rail-account-action="settings"
               aria-keyshortcuts={settingsAriaKeyShortcut}
               onClick={() => onOpen(primarySettingsPath)}
             >
               <SettingsIcon />
-              <span>Settings</span>
+              <span>{translate("rail.account.actionSettings")}</span>
               <MenuShortcut aria-hidden="true">{settingsShortcut}</MenuShortcut>
             </MenuItem>
             <MenuItem
@@ -342,7 +357,7 @@ export function RailAccountMenu({
               onClick={() => onOpen(KEYBINDINGS_SETTINGS_PATH)}
             >
               <KeyboardIcon />
-              <span>Keyboard shortcuts</span>
+              <span>{translate("rail.account.actionShortcuts")}</span>
             </MenuItem>
           </MenuGroup>
 
@@ -350,14 +365,14 @@ export function RailAccountMenu({
 
           <MenuGroup>
             <MenuGroupLabel className="flex items-center justify-between px-2 pt-1 pb-1 text-[11px] font-medium text-muted-foreground">
-              <span>Theme</span>
+              <span>{translate("rail.account.themeLabel")}</span>
               <span data-rail-account-theme-status="" className="font-normal text-muted-foreground">
                 {themeStatusLabel}
               </span>
             </MenuGroupLabel>
             <div className="px-1.5 pb-1">
               <MenuRadioGroup
-                aria-label="Theme"
+                aria-label={translate("rail.account.themeLabel")}
                 className="grid grid-cols-3 gap-0.5 rounded-md bg-foreground/[0.05] p-0.5 ring-1 ring-border/50 dark:bg-foreground/[0.06]"
                 value={theme}
                 onValueChange={(next) => {
@@ -372,11 +387,11 @@ export function RailAccountMenu({
                       value={option.value}
                       closeOnClick={false}
                       data-rail-account-theme={option.value}
-                      className="min-h-6 min-w-0 justify-center overflow-hidden rounded-[5px] px-1.5 py-1 text-xs font-medium text-muted-foreground transition-colors sm:min-h-6 sm:text-xs [&_svg]:mx-0 data-checked:bg-popover data-checked:text-foreground data-checked:shadow-xs data-checked:ring-1 data-checked:ring-border/70 dark:data-checked:bg-foreground/[0.14] dark:data-checked:ring-foreground/15 data-highlighted:bg-accent data-highlighted:text-accent-foreground data-highlighted:ring-1 data-highlighted:ring-ring/60 data-checked:data-highlighted:bg-popover data-checked:data-highlighted:ring-ring/60 dark:data-checked:data-highlighted:bg-foreground/[0.16] dark:data-checked:data-highlighted:ring-ring/70"
+                      className="min-h-6 min-w-0 justify-center overflow-hidden rounded-[5px] px-1.5 py-1 text-xs font-medium text-muted-foreground transition-colors sm:min-h-6 sm:text-xs [&_svg]:mx-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-checked:bg-popover data-checked:text-foreground data-checked:ring-1 data-checked:ring-border/70 dark:data-checked:bg-foreground/[0.14] dark:data-checked:ring-foreground/15 data-highlighted:bg-accent data-highlighted:text-accent-foreground data-highlighted:ring-1 data-highlighted:ring-ring/60 data-checked:data-highlighted:bg-popover data-checked:data-highlighted:ring-ring/60 dark:data-checked:data-highlighted:bg-foreground/[0.16] dark:data-checked:data-highlighted:ring-ring/70"
                     >
                       <span className="inline-flex w-full items-center justify-center gap-1 whitespace-nowrap">
                         <Icon className="size-3.5 shrink-0" />
-                        <span>{option.label}</span>
+                        <span>{translate(option.labelKey)}</span>
                       </span>
                     </MenuRadioItem>
                   );
@@ -390,7 +405,7 @@ export function RailAccountMenu({
               <MenuSeparator />
               <MenuItem
                 data-rail-account-build=""
-                aria-label={`About GOAT (${build})`}
+                aria-label={translate("rail.account.aboutAria", { build })}
                 onClick={() => onOpen(ABOUT_SETTINGS_PATH)}
                 className="text-xs text-muted-foreground sm:text-xs"
               >

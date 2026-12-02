@@ -41,6 +41,7 @@ import { RoutinesGlobalSettingsMain, RoutinesSettingsMain } from "./settings/Rou
 import { SettingsNav, settingsSection, settingsSectionDisplayLabel } from "./settings/SettingsNav.tsx";
 import { PlannedSettingsPage } from "./settings/PlannedSettingsPage.tsx";
 import { GeneralSettingsMain } from "./settings/GeneralSettingsPage.tsx";
+import { AccountSettingsMain, SETTINGS_ACCOUNT_PATH } from "./settings/AccountSettingsPage.tsx";
 import { AppearanceSettingsMain, SETTINGS_APPEARANCE_PATH } from "./settings/AppearanceSettingsPage.tsx";
 import { ComputerUseSettingsMain, SETTINGS_COMPUTER_USE_PATH } from "./settings/ComputerUseSettingsPage.tsx";
 import { DeveloperSettingsMain, SETTINGS_DEVELOPER_PATH } from "./settings/DeveloperSettingsPage.tsx";
@@ -817,6 +818,8 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
                 }}
               />
             } />
+        : ui.settingsPath === SETTINGS_ACCOUNT_PATH
+          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<AccountSettingsMain onOpenMachines={() => setUi({ settingsPath: SETTINGS_MACHINES_PATH, settingsSearch: {} })} />} />
         : ui.settingsPath === SETTINGS_APPEARANCE_PATH
           ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<AppearanceSettingsMain />} />
         : ui.settingsPath === SETTINGS_COMPUTER_USE_PATH

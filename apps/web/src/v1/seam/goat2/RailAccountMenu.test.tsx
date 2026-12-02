@@ -8,6 +8,7 @@ import { HostProvider } from "../../../host/HostProvider.tsx";
 import { memoryStorage } from "../../../host/outbox.ts";
 import type { ConnectionState, Transport } from "../../../host/transport.ts";
 import type { ClientFrame, HostFrame } from "../../../host/wire.ts";
+import { setWebLocaleForTest } from "../../../i18n/index.ts";
 import {
   THEME_STORAGE_KEY,
   __resetThemeStoreForTests,
@@ -86,8 +87,8 @@ function renderMenu(props: Partial<RailAccountMenuProps> = {}) {
   return { host, onOpen };
 }
 
-async function openMenu(host: HTMLElement) {
-  const trigger = host.querySelector<HTMLButtonElement>('button[aria-label="Account and settings"]')!;
+async function openMenu(host: HTMLElement, ariaLabel = "Account and settings") {
+  const trigger = host.querySelector<HTMLButtonElement>(`button[aria-label="${ariaLabel}"]`)!;
   await act(async () => {
     trigger.click();
     await Promise.resolve();
@@ -96,6 +97,8 @@ async function openMenu(host: HTMLElement) {
 }
 
 beforeEach(() => {
+  setWebLocaleForTest(null);
+  document.documentElement.lang = "en";
   localStorage.clear();
   __resetThemeStoreForTests();
   if (typeof globalThis.ResizeObserver === "undefined") {
@@ -110,6 +113,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup?.();
   cleanup = null;
+  setWebLocaleForTest(null);
+  document.documentElement.lang = "en";
   vi.restoreAllMocks();
   localStorage.clear();
   __resetThemeStoreForTests();
@@ -139,17 +144,30 @@ describe("RailAccountMenu (compact 5-row popover)", () => {
       "Settings & preferences",
     );
 
-    // 2. Compact menu structure: 3 menuitem actions + 3 menuitemradio theme controls; no 14-item Settings dump.
+    // 2. Compact menu structure: 4 menuitem actions (Account, Settings, Keyboard shortcuts, Build) + 3 menuitemradio theme controls; no 14-item Settings dump.
     const menuItems = popup!.querySelectorAll('[role="menuitem"]');
     const radioItems = popup!.querySelectorAll('[role="menuitemradio"]');
-    expect(menuItems.length).toBe(3);
+    expect(menuItems.length).toBe(4);
     expect(radioItems.length).toBe(3);
     expect(popup!.textContent).not.toContain("Providers");
     expect(popup!.textContent).not.toContain("Storage");
     expect(popup!.textContent).not.toContain("Developer");
 
+    // 2b. Account item opens /settings/account.
+    const accountItem = popup!.querySelector<HTMLElement>('[data-rail-account-action="account"]')!;
+    expect(accountItem).not.toBeNull();
+    expect(accountItem.textContent).toContain("Account");
+    await act(async () => {
+      accountItem.click();
+    });
+    expect(onOpen).toHaveBeenCalledWith("/settings/account");
+
+    // Re-open to verify Settings item.
+    await openMenu(host);
+    const reopenedPopup = document.body.querySelector<HTMLElement>('[data-slot="menu-popup"]')!;
+
     // 3. Settings item shows macOS shortcut hint (aria-hidden so accessible name stays "Settings") and opens /settings/general by default.
-    const settingsItem = popup!.querySelector<HTMLElement>('[data-rail-account-action="settings"]')!;
+    const settingsItem = reopenedPopup.querySelector<HTMLElement>('[data-rail-account-action="settings"]')!;
     expect(settingsItem.textContent).toContain("Settings");
     expect(settingsItem.getAttribute("aria-keyshortcuts")).toBe("Meta+,");
     const shortcutEl = settingsItem.querySelector('[data-slot="menu-shortcut"]');
@@ -227,7 +245,7 @@ describe("RailAccountMenu (compact 5-row popover)", () => {
       "Settings & preferences",
     );
     expect(popup.querySelector("[data-rail-account-build]")).toBeNull();
-    expect(popup.querySelectorAll('[role="menuitem"]').length).toBe(2);
+    expect(popup.querySelectorAll('[role="menuitem"]').length).toBe(3);
   });
 
   it("switches System / Light / Dark live through useTheme(), syncs html.dark & localStorage, and stays reactive to external Appearance changes", async () => {
@@ -699,5 +717,134 @@ describe("U-26: RailAccountMenu honest local account header", () => {
     expect(document.body.querySelector("[data-rail-account-name]")?.textContent).toBe("Owner Override");
     expect(document.body.querySelector("[data-rail-account-subtitle]")?.textContent).toBe("Custom status");
     expect(document.body.querySelector("[data-rail-account-connection]")).toBeNull();
+  });
+
+  it("uses semantic CSS token classes without raw Tailwind palette colors, border+shadow slop, raw hexes, or native title tooltip", async () => {
+    installMatchMediaMock(false);
+    const transport = new MockTransport("open");
+    const { host } = renderMenuWithHost(transport);
+
+    const trigger = await openMenu(host);
+    expect(trigger.getAttribute("title")).toBeNull();
+    expect(trigger.className).toContain("focus-visible:ring-2");
+    expect(trigger.className).toContain("focus-visible:ring-ring");
+
+    const dot = document.body.querySelector<HTMLElement>("[data-rail-account-connection]")!;
+    expect(dot.className).toContain("bg-[var(--goat2-status-ready)]");
+    expect(dot.className).not.toContain("bg-emerald-500");
+    expect(dot.className).not.toContain("bg-amber-500");
+    expect(dot.className).not.toMatch(/#[0-9a-fA-F]{3,8}/);
+
+    const popup = document.body.querySelector<HTMLElement>('[data-slot="menu-popup"]')!;
+    const radios = Array.from(popup.querySelectorAll<HTMLElement>('[role="menuitemradio"]'));
+    expect(radios.length).toBe(3);
+    for (const radio of radios) {
+      expect(radio.className).not.toContain("shadow-xs");
+      expect(radio.className).toContain("focus-visible:outline-none");
+      expect(radio.className).toContain("focus-visible:ring-2");
+      expect(radio.className).toContain("focus-visible:ring-ring");
+      expect(radio.className).not.toMatch(/#[0-9a-fA-F]{3,8}/);
+    }
+
+    // Verify connecting / offline tones use semantic warning/idle tokens.
+    const flushFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    await act(async () => {
+      transport.setState("connecting");
+      await flushFrame();
+    });
+    expect(
+      document.body.querySelector<HTMLElement>("[data-rail-account-connection]")?.className,
+    ).toContain("bg-[var(--goat2-status-warn)]");
+
+    await act(async () => {
+      transport.setState("closed");
+      await flushFrame();
+    });
+    expect(
+      document.body.querySelector<HTMLElement>("[data-rail-account-connection]")?.className,
+    ).toContain("bg-[var(--goat2-status-idle)]");
+  });
+
+  it("closes on Escape and restores focus management cleanly", async () => {
+    installMatchMediaMock(false);
+    const { host } = renderMenu();
+
+    const trigger = await openMenu(host);
+    await act(async () => {
+      trigger.focus();
+      await Promise.resolve();
+    });
+    expect(document.body.querySelector('[data-slot="menu-popup"]')).not.toBeNull();
+
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await Promise.resolve();
+    });
+    expect(document.body.querySelector('[data-slot="menu-popup"]')).toBeNull();
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("localizes identity derivation, trigger aria-label, actions, theme picker, and about row in Korean and English", async () => {
+    installMatchMediaMock(false);
+    expect(
+      deriveRailAccountIdentity({
+        hostStatus: null,
+        localMachine: null,
+        locale: "ko",
+      }),
+    ).toEqual({
+      name: "로컬 모드",
+      subtitle: "설정 및 환경설정",
+      connectionTone: null,
+    });
+    expect(
+      deriveRailAccountIdentity({
+        hostStatus: { connection: "open", everConnected: true, demo: null },
+        localMachine: null,
+        locale: "ko",
+      }),
+    ).toEqual({
+      name: "로컬 호스트",
+      subtitle: "연결됨",
+      connectionTone: "connected",
+    });
+    expect(
+      deriveRailAccountIdentity({
+        hostStatus: { connection: "open", everConnected: true, demo: "demo" },
+        localMachine: makeMockFleetMachine("mac-studio", "online"),
+        locale: "ko",
+      }),
+    ).toEqual({
+      name: "mac-studio",
+      subtitle: "데모 · 연결됨",
+      connectionTone: "connected",
+    });
+
+    setWebLocaleForTest("ko");
+    const onOpen = vi.fn();
+    const { host } = renderMenu({ onOpen, build: "b4fa7e2 · goat2" });
+
+    const trigger = await openMenu(host, "계정 및 설정");
+    expect(trigger.getAttribute("aria-label")).toBe("계정 및 설정");
+
+    const popup = document.body.querySelector<HTMLElement>('[data-slot="menu-popup"]')!;
+    expect(popup.querySelector("[data-rail-account-name]")?.textContent).toBe("로컬 모드");
+    expect(popup.querySelector("[data-rail-account-subtitle]")?.textContent).toBe("설정 및 환경설정");
+    expect(popup.querySelector('[data-rail-account-action="account"]')?.textContent).toContain("계정");
+    expect(popup.querySelector('[data-rail-account-action="settings"]')?.textContent).toContain("설정");
+    expect(popup.querySelector('[data-rail-account-action="shortcuts"]')?.textContent).toContain("단축키");
+    expect(popup.querySelector("[data-rail-account-theme-status]")?.textContent).toBe("자동 (라이트)");
+    expect(popup.querySelector('[data-rail-account-theme="system"]')?.textContent).toContain("시스템");
+    expect(popup.querySelector('[data-rail-account-theme="light"]')?.textContent).toContain("라이트");
+    expect(popup.querySelector('[data-rail-account-theme="dark"]')?.textContent).toContain("다크");
+    expect(popup.querySelector("[data-rail-account-build]")?.getAttribute("aria-label")).toBe(
+      "GOAT 정보 (b4fa7e2 · goat2)",
+    );
+
+    await act(async () => {
+      popup.querySelector<HTMLElement>('[data-rail-account-action="account"]')!.click();
+    });
+    expect(onOpen).toHaveBeenCalledWith("/settings/account");
   });
 });
