@@ -8,10 +8,7 @@ import {
 } from "@goat/client-runtime/state/runtime";
 import { useAtomValue } from "@effect/atom-react";
 import { parseThreadKey, threadKey } from "@goat/client-runtime/state/entities";
-import {
-  presentThreadShell,
-  type EnvironmentThreadShell,
-} from "@goat/client-runtime/state/models";
+import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import {
   createEnvironmentThreadDetailAtoms,
   createEnvironmentThreadShellAtoms,
@@ -24,16 +21,11 @@ import {
   createThreadEnvironmentAtoms,
   createThreadFamilyAtoms,
 } from "@goat/client-runtime/state/threads";
-import {
+import type {
   EnvironmentId,
-  MessageId,
-  ProjectId,
-  ProviderInstanceId,
+  OrchestrationV2ThreadDetailSnapshot,
   ThreadId,
-  type OrchestrationV2ThreadDetailSnapshot,
-  type OrchestrationV2ThreadShell,
 } from "@goat/contracts";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as SubscriptionRef from "effect/SubscriptionRef";
@@ -48,7 +40,6 @@ import {
 import { connectionAtomRuntime } from "../connection/runtime";
 import {
   defaultHotShellKvStore,
-  type HotShellCardSummary,
   type HotShellKvStore,
 } from "../persistence/hot-shell-store";
 import { channelEnvironment } from "./channels";
@@ -208,78 +199,9 @@ const steadyShells = createScopedSteadyShellAtoms({
  * Live connection/focus window capped at MAX_LIVE_MACHINES = 3 (1 focused + <= 2 pinned/recent).
  * Used strictly for live connection/focus scoping rather than truncating displayed threads.
  */
+export { hotShellSnapshotAtom } from "./shell";
 export const steadyLiveMachineIdsAtom = steadyShells.liveMachineIdsAtom;
 export const steadyShellsHoldingAtom = steadyShells.holdingAtom;
-
-const FALLBACK_HOT_SHELL_PROVIDER = ProviderInstanceId.make("cached");
-const FALLBACK_HOT_SHELL_MODEL = "cached";
-
-function synthesizeHotShellCardFallback(card: HotShellCardSummary): EnvironmentThreadShell {
-  if (
-    Object.prototype.hasOwnProperty.call(ShellState, "mapHotShellCardToThreadShell") &&
-    typeof ShellState.mapHotShellCardToThreadShell === "function"
-  ) {
-    return ShellState.mapHotShellCardToThreadShell(card);
-  }
-  const environmentId = EnvironmentId.make(card.environmentId);
-  const threadId = ThreadId.make(card.threadId);
-  const projectId = ProjectId.make(card.projectId);
-  const updatedAt = DateTime.makeUnsafe(
-    Number.isFinite(card.updatedAtMs) && card.updatedAtMs > 0 ? card.updatedAtMs : 0,
-  );
-  const status =
-    card.status === "waiting" ? "waiting" : card.status === "active" ? "running" : "idle";
-  const wireShell: OrchestrationV2ThreadShell = {
-    id: threadId,
-    projectId,
-    title: card.title,
-    providerInstanceId: FALLBACK_HOT_SHELL_PROVIDER,
-    modelSelection: {
-      instanceId: FALLBACK_HOT_SHELL_PROVIDER,
-      model: FALLBACK_HOT_SHELL_MODEL,
-    },
-    runtimeMode: "full-access",
-    interactionMode: "default",
-    branch: null,
-    worktreePath: null,
-    activeProviderThreadId: null,
-    lineage: {
-      rootThreadId: threadId,
-      parentThreadId: null,
-      relationshipToParent: null,
-    },
-    forkedFrom: null,
-    createdBy: "user",
-    creationSource: "mobile",
-    latestRunId: null,
-    activeRunId: null,
-    status,
-    activityRunStatus: status === "idle" ? null : status,
-    pendingRuntimeRequest: null,
-    latestVisibleMessage:
-      card.preview !== undefined && card.preview.length > 0
-        ? {
-            id: MessageId.make(`hot-shell:${card.threadId}`),
-            role: "assistant",
-            text: card.preview,
-            updatedAt,
-          }
-        : null,
-    latestUserMessageAt: updatedAt,
-    hasActionableProposedPlan: card.status === "waiting",
-    itemCount: 0,
-    visibleItemCount: 0,
-    createdAt: updatedAt,
-    updatedAt,
-    archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
-    pinnedAt: card.status === "pinned" ? updatedAt : null,
-    lastVisitedAt: null,
-    deletedAt: null,
-  };
-  return presentThreadShell(environmentId, wireShell);
-}
 
 const baseSteadyNavigationThreadShellsAtom = createEnvironmentThreadShellAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
@@ -290,7 +212,7 @@ const baseSteadyNavigationThreadShellsAtom = createEnvironmentThreadShellAtoms({
  * The threads that lists arrange across ALL enabled environments so cached threads from
  * machines 4..30 stay visible in Home, BotsTab, and Machine Pill filtering while live
  * anti-flicker steady-shell tracking stays scoped to MAX_LIVE_MACHINES. On Frame 0 before
- * live/L2 shells populate, falls back to synthesized rows from `hotShellSnapshotAtom.cards`.
+ * live/L2 shells populate, falls back to synthesized rows from `hotShellThreadShellsAtom`.
  */
 export const steadyNavigationThreadShellsAtom = Atom.make(
   (get): ReadonlyArray<EnvironmentThreadShell> => {
@@ -298,23 +220,11 @@ export const steadyNavigationThreadShellsAtom = Atom.make(
     if (shells.length > 0) {
       return shells;
     }
-    if (
-      Object.prototype.hasOwnProperty.call(ShellState, "hotShellThreadShellsAtom") &&
-      ShellState.hotShellThreadShellsAtom !== undefined
-    ) {
-      const cached = get(ShellState.hotShellThreadShellsAtom);
+    const cachedAtom = ShellState.hotShellThreadShellsAtom;
+    if (cachedAtom !== undefined) {
+      const cached = get(cachedAtom);
       if (cached.length > 0) {
         return cached;
-      }
-    } else if (
-      Object.prototype.hasOwnProperty.call(ShellState, "hotShellSnapshotAtom") &&
-      ShellState.hotShellSnapshotAtom !== undefined
-    ) {
-      const hotShell = get(ShellState.hotShellSnapshotAtom);
-      if (hotShell !== null && hotShell.cards.length > 0) {
-        return [...hotShell.cards]
-          .sort((left, right) => right.updatedAtMs - left.updatedAtMs)
-          .map(synthesizeHotShellCardFallback);
       }
     }
     return shells;

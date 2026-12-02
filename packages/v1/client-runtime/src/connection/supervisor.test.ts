@@ -255,6 +255,37 @@ describe("EnvironmentSupervisor", () => {
       }).pipe(Effect.provide(TestClock.layer())),
   );
 
+  it.effect("uses Full Jitter reconnect backoff (300ms..30s) and resets on network-changed when enabled", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        random: 0.5,
+        prepare: () => Effect.fail(transient()),
+      });
+      const supervisor = yield* EnvironmentSupervisor.make(TARGET_ENTRY, {
+        initiallyDesired: true,
+        useFullJitterReconnectBackoff: true,
+      }).pipe(Effect.provide(harness.dependencies));
+
+      yield* awaitState(supervisor.state, (state) => state.phase === "backoff");
+      const first = yield* SubscriptionRef.get(supervisor.state);
+      // Attempt 0: floor(0.5 * 300) = 150ms
+      expect(first.retryAt! - (yield* Clock.currentTimeMillis)).toBe(150);
+
+      yield* TestClock.adjust(150);
+      const second = yield* SubscriptionRef.get(supervisor.state);
+      // Attempt 1: floor(0.5 * 600) = 300ms
+      expect(second).toMatchObject({ phase: "backoff", attempt: 2 });
+      expect(second.retryAt! - (yield* Clock.currentTimeMillis)).toBe(300);
+
+      yield* harness.wake("network-changed");
+      yield* TestClock.adjust(0);
+      const reset = yield* SubscriptionRef.get(supervisor.state);
+      // Reset back to attempt 0: floor(0.5 * 300) = 150ms
+      expect(reset).toMatchObject({ phase: "backoff", attempt: 1 });
+      expect(reset.retryAt! - (yield* Clock.currentTimeMillis)).toBe(150);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
   it.effect("suspend cancels establishment without a failure and wake runs one replacement", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness({

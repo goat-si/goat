@@ -26,6 +26,7 @@ const mocks = vi.hoisted(() => ({
     unlistedApprovals: 0,
   },
   queue: [] as Array<Record<string, unknown>>,
+  errorsById: {} as Record<string, string>,
   savedConnectionsById: {} as Record<string, { readonly environmentLabel: string }>,
 }));
 
@@ -146,15 +147,20 @@ vi.mock("../../state/use-remote-environment-registry", () => ({
   }),
 }));
 vi.mock("../decisions/DecisionDurableCard", () => ({
-  DecisionDurableCard: (props: { item: { decision: { title: string } } }) => (
-    <div data-testid="decision-card">{props.item.decision.title}</div>
+  DecisionDurableCard: (props: {
+    item: { decision: { title: string } };
+    disabled?: boolean;
+  }) => (
+    <div data-testid="decision-card" data-disabled={String(Boolean(props.disabled))}>
+      {props.item.decision.title}
+    </div>
   ),
 }));
 vi.mock("../decisions/decisionInboxSideChat", () => ({
   useDecisionInboxSideChat: () => ({}),
 }));
 vi.mock("../decisions/useDecisionInbox", () => ({
-  useDecisionInboxSessionState: () => ({}),
+  useDecisionInboxSessionState: () => ({ errorsById: mocks.errorsById, busyById: {} }),
   useDecisionInbox: () => ({
     state: mocks.inboxState,
     queue: mocks.queue,
@@ -514,6 +520,60 @@ describe("InboxTabScreen 30-machine Grouped Inbox", () => {
     expect(mocks.onRespond).toHaveBeenCalledWith("req-1", "decline");
 
     act(() => root.unmount());
+    vi.useRealTimers();
+  });
+
+  it("disables auto-expanded next decision during undo window and shows errorsById on collapsed rows", () => {
+    vi.useFakeTimers();
+    mocks.summaryCount = 2;
+    mocks.errorsById = { "item-1": "Approval request expired on host." };
+    mocks.queue = [
+      {
+        id: "item-1",
+        kind: "approval",
+        ref: { environmentId: EnvironmentId.make("env-mac"), threadId: ThreadId.make("t-1") },
+        routing: { routedTo: "person", threadTitle: "Release bot" },
+        request: {
+          requestId: "req-1",
+          appName: "Allow deploy",
+          detail: "git push origin main",
+          requestKind: "command",
+        },
+      },
+      {
+        id: "item-2",
+        kind: "decision",
+        ref: { environmentId: EnvironmentId.make("env-mac"), threadId: ThreadId.make("t-2") },
+        routing: { routedTo: "person", threadTitle: "Planner" },
+        decision: { title: "Pick storage engine" },
+      },
+    ];
+
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    act(() => {
+      root.render(<InboxTabScreen onOpenAccountMenu={() => {}} />);
+    });
+
+    // Collapsed row 1 still surfaces its session error alert visibly.
+    expect(host.querySelector('[data-testid="inbox-inline-error-item-1"]')?.textContent).toBe(
+      "Approval request expired on host.",
+    );
+
+    // Expanding row 1 and staging Approve auto-expands decision row 2 while disabling its inputs
+    // until current advances to item-2 (prevents dropped/misrouted choices during undo window).
+    act(() => {
+      (host.querySelector('[data-testid="inbox-group-row-item-1"]') as HTMLButtonElement).click();
+    });
+    act(() => {
+      (host.querySelector('[data-testid="inbox-inline-approve-item-1"]') as HTMLButtonElement).click();
+    });
+    const nextDecisionCard = host.querySelector('[data-testid="decision-card"]');
+    expect(nextDecisionCard).not.toBeNull();
+    expect(nextDecisionCard?.getAttribute("data-disabled")).toBe("true");
+
+    act(() => root.unmount());
+    mocks.errorsById = {};
     vi.useRealTimers();
   });
 });

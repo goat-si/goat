@@ -1163,8 +1163,13 @@ function FocusedInboxContent(props: {
                           item.kind === "approval" &&
                           (item.request.responseCapability === undefined ||
                             item.request.responseCapability === "live");
-                        const itemResponding = responding && current?.id === item.id;
-                        const itemError = current?.id === item.id ? error : null;
+                        const awaitingSelection = current?.id !== item.id;
+                        const itemResponding =
+                          props.session?.busyById?.[item.id] === true ||
+                          (responding && current?.id === item.id);
+                        const itemError =
+                          props.session?.errorsById?.[item.id] ??
+                          (current?.id === item.id ? error : null);
 
                         return (
                           <View
@@ -1202,6 +1207,16 @@ function FocusedInboxContent(props: {
                                 tintColorClassName="accent-icon-muted"
                               />
                             </Pressable>
+
+                            {!isExpanded && itemError ? (
+                              <Text
+                                testID={`inbox-inline-error-${item.id}`}
+                                accessibilityRole="alert"
+                                className="px-4 pb-3 text-xs text-danger-foreground"
+                              >
+                                {itemError}
+                              </Text>
+                            ) : null}
 
                             {isExpanded ? (
                               <View
@@ -1318,10 +1333,14 @@ function FocusedInboxContent(props: {
                                     <DecisionDurableCard
                                       item={item}
                                       draft={current?.id === item.id ? decisionDraft : undefined}
-                                      disabled={!canOperateThread || paused}
+                                      disabled={!canOperateThread || paused || awaitingSelection}
                                       responding={itemResponding}
-                                      onChange={onChangeDecisionDraft}
-                                      onSubmit={(answer) => void onAnswerDecision(answer)}
+                                      onChange={(draft) => {
+                                        if (!awaitingSelection) onChangeDecisionDraft(draft);
+                                      }}
+                                      onSubmit={(answer) => {
+                                        if (!awaitingSelection) void onAnswerDecision(answer);
+                                      }}
                                     />
                                     {!canOperateThread && !paused ? (
                                       <Text className="text-xs text-foreground-muted">
@@ -1341,11 +1360,15 @@ function FocusedInboxContent(props: {
                                       }
                                       pendingUserInput={item.request}
                                       drafts={current?.id === item.id ? drafts : {}}
-                                      disabled={!canOperateThread || paused}
+                                      disabled={!canOperateThread || paused || awaitingSelection}
                                       respondingUserInputId={
                                         itemResponding ? item.request.requestId : null
                                       }
-                                      onSelectOption={onSelectOption}
+                                      onSelectOption={(requestId, questionId, value) => {
+                                        if (!awaitingSelection) {
+                                          onSelectOption(requestId, questionId, value);
+                                        }
+                                      }}
                                       renderCustomAnswer={(question, draft, disabled) => (
                                         <TextInput
                                           accessibilityLabel={question.question}
@@ -1358,13 +1381,15 @@ function FocusedInboxContent(props: {
                                               : undefined
                                           }
                                           placeholder={gt("Or type a custom answer")}
-                                          onChangeText={(value) =>
-                                            onChangeCustomAnswer(
-                                              item.request.requestId,
-                                              question.id,
-                                              value,
-                                            )
-                                          }
+                                          onChangeText={(value) => {
+                                            if (!awaitingSelection) {
+                                              onChangeCustomAnswer(
+                                                item.request.requestId,
+                                                question.id,
+                                                value,
+                                              );
+                                            }
+                                          }}
                                           className="min-h-[48px] rounded-2xl border border-input-border bg-input px-3.5 py-2.5 font-sans text-sm text-foreground"
                                         />
                                       )}
@@ -1376,16 +1401,18 @@ function FocusedInboxContent(props: {
                                           : gt("Submit answers")
                                       }
                                       fullWidth
-                                      tone={current?.id === item.id && answers ? "primary" : "secondary"}
+                                      tone={!awaitingSelection && answers ? "primary" : "secondary"}
                                       disabled={
                                         !canOperateThread ||
                                         paused ||
                                         itemResponding ||
-                                        current?.id !== item.id ||
+                                        awaitingSelection ||
                                         answers === null ||
                                         item.request.responseCapability === "not_resumable"
                                       }
-                                      onPress={() => void onSubmit()}
+                                      onPress={() => {
+                                        if (!awaitingSelection) void onSubmit();
+                                      }}
                                     />
                                     {!canOperateThread && !paused ? (
                                       <Text className="text-xs text-foreground-muted">

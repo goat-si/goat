@@ -102,6 +102,7 @@ import {
   writeHotShellSnapshotSync,
 } from "../persistence/hot-shell-store";
 import {
+  environmentShell,
   environmentShellSummaryAtom,
   hotShellCursorForEnvironment,
   hotShellEnvironmentsAtom,
@@ -413,6 +414,147 @@ describe("shell L1 hot-shell persistence and focus propagation", () => {
         persistedWireCursor: { epoch: "epoch-b", cardSeq: 19 },
       });
     } finally {
+      registry.dispose();
+    }
+  });
+
+  it("preserves Frame-0 cached cards and non-live machine counts when the first persist fires before shell snapshots load", () => {
+    const registry = AtomRegistry.make();
+    const envA = EnvironmentId.make("env-cached-a");
+    const envB = EnvironmentId.make("env-cached-b");
+    const entryA = {
+      target: new PrimaryConnectionTarget({
+        environmentId: envA,
+        label: "Mac Studio",
+        httpBaseUrl: "https://a.example.test",
+        wsBaseUrl: "wss://a.example.test",
+      }),
+      enabled: true,
+      profile: Option.none(),
+    };
+    const entryB = {
+      target: new PrimaryConnectionTarget({
+        environmentId: envB,
+        label: "Linux Rig",
+        httpBaseUrl: "https://b.example.test",
+        wsBaseUrl: "wss://b.example.test",
+      }),
+      enabled: true,
+      profile: Option.none(),
+    };
+
+    writeHotShellSnapshotSync({
+      schemaVersion: HOT_SHELL_SCHEMA_VERSION,
+      savedAt: 1_700_000_000_000,
+      lastRoute: "Home",
+      activeMachineId: String(envA),
+      machines: [
+        {
+          id: String(envA),
+          name: "Mac Studio",
+          status: "online",
+          route: "direct",
+          waiting: 2,
+          running: 1,
+          unread: 3,
+          lastActivityMs: 1_700_000_000_500,
+          summarySeq: 12,
+        },
+        {
+          id: String(envB),
+          name: "Linux Rig",
+          status: "sleeping",
+          route: "via-home",
+          waiting: 1,
+          running: 2,
+          unread: 1,
+          lastActivityMs: 1_700_000_000_300,
+          summarySeq: 7,
+        },
+      ],
+      cards: [
+        {
+          environmentId: String(envA),
+          threadId: "thread-a1",
+          projectId: "proj-a",
+          title: "Deploy check",
+          status: "waiting",
+          updatedAtMs: 1_700_000_000_500,
+        },
+        {
+          environmentId: String(envB),
+          threadId: "thread-b1",
+          projectId: "proj-b",
+          title: "Nightly build",
+          status: "active",
+          updatedAtMs: 1_700_000_000_300,
+        },
+      ],
+      pinnedBots: [],
+      inboxCounts: { needsYou: 3, unread: 4, pendingApprovals: 2 },
+      cursors: { [envA]: "12", [envB]: "7" },
+      composerDrafts: {},
+      outboxCount: 0,
+    });
+    refreshHotShellSnapshotAtom(registry);
+
+    // Catalog becomes ready BEFORE any shell snapshot loads (both are Option.none()).
+    const emptyShell: EnvironmentShellState = {
+      ...EMPTY_SHELL_STATE,
+      status: "synchronizing",
+      snapshot: Option.none(),
+      error: Option.none(),
+    };
+    registry.set(environmentShell.stateValueAtom(envA) as Atom.Writable<EnvironmentShellState>, emptyShell);
+    registry.set(environmentShell.stateValueAtom(envB) as Atom.Writable<EnvironmentShellState>, emptyShell);
+    registry.set(mocks.catalogAtom!, {
+      isReady: true,
+      entries: new Map([
+        [envA, entryA],
+        [envB, entryB],
+      ]),
+    });
+
+    let nowMs = 1_700_000_010_000;
+    const dispose = installHotShellPersistence(registry, {
+      throttleMs: 500,
+      now: () => nowMs,
+    });
+
+    try {
+      // Trigger the immediate catalog-ready persist while no shell snapshots exist yet.
+      registry.set(mocks.catalogAtom!, {
+        isReady: true,
+        entries: new Map([
+          [envA, entryA],
+          [envB, entryB],
+        ]),
+      });
+
+      const persisted = readHotShellSnapshotSync();
+      expect(persisted).not.toBeNull();
+      expect(persisted?.cards.map((card) => card.threadId)).toEqual(["thread-a1", "thread-b1"]);
+      expect(persisted?.machines.find((machine) => machine.id === String(envA))).toMatchObject({
+        waiting: 2,
+        running: 1,
+        unread: 3,
+      });
+      expect(persisted?.machines.find((machine) => machine.id === String(envB))).toMatchObject({
+        waiting: 1,
+        running: 2,
+        unread: 1,
+      });
+      expect(persisted?.inboxCounts).toEqual({
+        needsYou: 3,
+        unread: 4,
+        pendingApprovals: 2,
+      });
+      expect(registry.get(hotShellThreadShellsAtom).map((row) => row.id)).toEqual([
+        ThreadId.make("thread-a1"),
+        ThreadId.make("thread-b1"),
+      ]);
+    } finally {
+      dispose();
       registry.dispose();
     }
   });

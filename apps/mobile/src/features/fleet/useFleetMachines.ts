@@ -9,10 +9,9 @@ import type {
 } from "@goat/contracts";
 import { Atom } from "effect/reactivity";
 
-import {
-  readHotShellSnapshotSync,
-  type CompactMachineSummary,
-  type HotShellSnapshot,
+import type {
+  CompactMachineSummary,
+  HotShellSnapshot,
 } from "../../persistence/hot-shell-store";
 import { MAX_LIVE_MACHINES } from "../../state/steadyShells";
 import * as ThreadsState from "../../state/threads";
@@ -142,11 +141,18 @@ function normalizeBoundedLiveState(value: unknown): BoundedFleetLiveState {
   return { liveMachineIds, threads };
 }
 
-function safeReadHotShellSnapshot(): HotShellSnapshot | null {
+const EMPTY_HOT_SHELL_SNAPSHOT_ATOM = Atom.make<HotShellSnapshot | null>(null).pipe(
+  Atom.withLabel("mobile-fleet:empty-hot-shell-snapshot"),
+);
+
+function resolveHotShellSnapshotAtom(): Atom.Atom<HotShellSnapshot | null> {
   try {
-    return readHotShellSnapshotSync();
+    return (
+      (ThreadsState.hotShellSnapshotAtom as Atom.Atom<HotShellSnapshot | null> | undefined) ??
+      EMPTY_HOT_SHELL_SNAPSHOT_ATOM
+    );
   } catch {
-    return null;
+    return EMPTY_HOT_SHELL_SNAPSHOT_ATOM;
   }
 }
 
@@ -180,8 +186,10 @@ export function applyHotShellSummariesToNonLiveMachines(
     if (!cached) {
       return summary;
     }
-    const nextWaiting = Math.max(summary.waitingCount, cached.waiting);
-    const nextRunning = Math.max(summary.runningCount, cached.running);
+    // Live decisionInbox refs win whenever present; fall back to cached waiting count only when
+    // no live waiting refs exist yet for this non-live machine.
+    const nextWaiting = summary.waitingCount > 0 ? summary.waitingCount : cached.waiting;
+    const nextRunning = summary.runningCount > 0 ? summary.runningCount : cached.running;
     if (nextWaiting === summary.waitingCount && nextRunning === summary.runningCount) {
       return summary;
     }
@@ -244,6 +252,7 @@ export function useFleetMachines(
 ): ReadonlyArray<FleetMachineSummary> {
   const workspace = useWorkspaceState();
   const source = useFleetActivitySource();
+  const reactiveHotShellSnapshot = useAtomValue(resolveHotShellSnapshotAtom());
 
   const environments: ReadonlyArray<FleetEnvironmentInput> =
     options?.environments ??
@@ -270,7 +279,7 @@ export function useFleetMachines(
   const hotShellSnapshot =
     options?.hotShellSnapshot !== undefined
       ? options.hotShellSnapshot
-      : safeReadHotShellSnapshot();
+      : reactiveHotShellSnapshot;
 
   return applyHotShellSummariesToNonLiveMachines(baseSummaries, {
     liveMachineIds: liveMachineIdSet,

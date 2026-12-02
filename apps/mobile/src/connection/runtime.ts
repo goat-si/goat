@@ -325,6 +325,8 @@ const layerProvidedClientConnection = layerSnapshotLoader.pipe(
       providerCatalogDigests: true,
       // Keep cellular RRC radio idle: 1 keepalive @ 45s on Socket #1 (<= 2 frames/min).
       pingInterval: MOBILE_PING_INTERVAL,
+      // Use Full Jitter reconnect backoff (300ms..30s, reset after >=30s healthy uptime or network change).
+      useFullJitterReconnectBackoff: true,
       // Gate <= 2 active connections behind the hybrid socket switch until host fleet-summary mux lands.
       maxConcurrentConnections: resolveMobileMaxConcurrentConnections(
         MOBILE_HYBRID_SOCKET_CAP_ENABLED,
@@ -358,7 +360,10 @@ const dispatchMachineCommandFn = connectionAtomRuntime.fn<{
   readonly environmentId: EnvironmentId;
   readonly method: string;
   readonly payload: unknown;
-}>()((args) => dispatchGoat2MachineCommand(args.environmentId, args.method, args.payload));
+}>()(
+  (args) => dispatchGoat2MachineCommand(args.environmentId, args.method, args.payload),
+  { concurrent: true },
+);
 
 const syncActiveDemandFn = connectionAtomRuntime.fn<MobileDemandSyncInput>()((args) =>
   syncMobileRegistryDemandEffect(args, {

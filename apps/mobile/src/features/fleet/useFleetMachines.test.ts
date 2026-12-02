@@ -62,12 +62,19 @@ const mocks = vi.hoisted(() => {
       readonly connectionState: string;
       readonly isEnabled: boolean;
     }>,
+    hotShellSnapshotAtom: null as unknown as Atom.Writable<
+      import("../../persistence/hot-shell-store").HotShellSnapshot | null,
+      import("../../persistence/hot-shell-store").HotShellSnapshot | null
+    >,
   };
 });
 
 vi.mock("../../state/threads", async () => {
   const { Atom: EffectAtom } = await import("effect/reactivity");
   mocks.liveMachineIdsAtom = EffectAtom.make<ReadonlyArray<EnvironmentId>>([]);
+  mocks.hotShellSnapshotAtom = EffectAtom.make<
+    import("../../persistence/hot-shell-store").HotShellSnapshot | null
+  >(null);
   mocks.summaryAtom = EffectAtom.make<{
     readonly count: number;
     readonly refs: ReadonlyArray<{
@@ -89,6 +96,7 @@ vi.mock("../../state/threads", async () => {
     decisionInbox: {
       summaryAtom: mocks.summaryAtom,
     },
+    hotShellSnapshotAtom: mocks.hotShellSnapshotAtom,
     steadyLiveMachineIdsAtom: mocks.liveMachineIdsAtom,
     environmentThreadShells: {
       get threadShellsAtom() {
@@ -106,7 +114,6 @@ vi.mock("../../state/workspace", () => ({
 import {
   HOT_SHELL_SCHEMA_VERSION,
   resetHotShellStoreForTests,
-  writeHotShellSnapshotSync,
 } from "../../persistence/hot-shell-store";
 import { MAX_LIVE_MACHINES } from "../../state/steadyShells";
 import type { FleetMachineSummary } from "./fleetModel";
@@ -242,8 +249,8 @@ describe("useFleetMachines bounded fan-in", () => {
       refs: [{ environmentId: allIds[7]!, threadId: ThreadId.make("t-wait-8") }],
     });
 
-    // Hot-shell snapshot carries compact cached running/waiting summaries for non-live machines
-    writeHotShellSnapshotSync({
+    // Hot-shell snapshot atom carries compact cached running/waiting summaries for non-live machines
+    registry.set(mocks.hotShellSnapshotAtom, {
       schemaVersion: HOT_SHELL_SCHEMA_VERSION,
       savedAt: Date.now(),
       lastRoute: null,
@@ -310,6 +317,38 @@ describe("useFleetMachines bounded fan-in", () => {
     expect(byId.get("machine-06")?.waitingCount).toBe(1);
     // Non-live machine 8: waiting count from decisionInbox.summaryAtom
     expect(byId.get("machine-08")?.waitingCount).toBe(1);
+
+    // Updating hotShellSnapshotAtom reactively updates non-live counts without KV reads
+    act(() => {
+      registry.set(mocks.hotShellSnapshotAtom, {
+        schemaVersion: HOT_SHELL_SCHEMA_VERSION,
+        savedAt: Date.now(),
+        lastRoute: null,
+        activeMachineId: String(allIds[0]!),
+        machines: [
+          {
+            id: String(allIds[5]!),
+            name: "Host 6",
+            status: "sleeping",
+            route: "via-home",
+            waiting: 0,
+            running: 0,
+            unread: 0,
+            lastActivityMs: 0,
+            summarySeq: 2,
+          },
+        ],
+        cards: [],
+        pinnedBots: [],
+        inboxCounts: { needsYou: 1, unread: 0, pendingApprovals: 0 },
+        cursors: {},
+        composerDrafts: {},
+        outboxCount: 0,
+      });
+    });
+    const updatedById = new Map(renderedSummaries.map((m) => [String(m.environmentId), m]));
+    expect(updatedById.get("machine-06")?.runningCount).toBe(0);
+    expect(updatedById.get("machine-06")?.waitingCount).toBe(0);
 
     act(() => root.unmount());
   });

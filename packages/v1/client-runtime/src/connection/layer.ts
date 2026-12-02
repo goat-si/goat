@@ -80,6 +80,7 @@ export const watchDiscoveredCompatibility = Effect.fn("connection.watchDiscovere
 
 export interface ConnectionLayerOptions extends RpcSession.RpcSessionOptions {
   readonly maxConcurrentConnections?: number;
+  readonly useFullJitterReconnectBackoff?: boolean;
 }
 
 export function layerWithOptions(options: ConnectionLayerOptions) {
@@ -89,11 +90,14 @@ export function layerWithOptions(options: ConnectionLayerOptions) {
   const layerDriver = ConnectionDriver.layerWithOptions(options).pipe(
     Layer.provide(Layer.mergeAll(layerResolver, RpcSession.layer(options))),
   );
-  const layerRegistry = EnvironmentRegistry.layerWithOptions(
-    options.maxConcurrentConnections === undefined
+  const layerRegistry = EnvironmentRegistry.layerWithOptions({
+    ...(options.maxConcurrentConnections === undefined
       ? {}
-      : { maxConcurrentConnections: options.maxConcurrentConnections },
-  ).pipe(Layer.provide(layerDriver));
+      : { maxConcurrentConnections: options.maxConcurrentConnections }),
+    ...(options.useFullJitterReconnectBackoff === undefined
+      ? {}
+      : { useFullJitterReconnectBackoff: options.useFullJitterReconnectBackoff }),
+  }).pipe(Layer.provide(layerDriver));
   const layerOnboarding = ConnectionOnboarding.layer.pipe(Layer.provide(layerRegistry));
   const layerConnectionServices = Layer.mergeAll(
     layerRegistry,

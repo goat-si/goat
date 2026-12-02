@@ -98,14 +98,85 @@ vi.mock("../connection/catalog", async () => {
 });
 vi.mock("./shell", async () => {
   const { Atom } = await import("effect/reactivity");
+  const DateTime = await import("effect/DateTime");
+  const { presentThreadShell } = await import("@goat/client-runtime/state/models");
+  const {
+    EnvironmentId,
+    MessageId,
+    ProjectId,
+    ProviderInstanceId,
+    ThreadId,
+  } = await import("@goat/contracts");
+  const ensureHotShellAtom = () => {
+    if (!testRuntime.hotShellAtom) {
+      testRuntime.hotShellAtom = Atom.make<HotShellSnapshot | null>(null);
+    }
+    return testRuntime.hotShellAtom;
+  };
+  const hotShellThreadShellsAtom = Atom.make((get) => {
+    const snapshot = get(ensureHotShellAtom());
+    if (snapshot === null || snapshot.cards.length === 0) return [];
+    const provider = ProviderInstanceId.make("cached");
+    return [...snapshot.cards]
+      .sort((left, right) => right.updatedAtMs - left.updatedAtMs)
+      .map((card) => {
+        const updatedAt = DateTime.makeUnsafe(card.updatedAtMs);
+        const status =
+          card.status === "waiting" ? "waiting" : card.status === "active" ? "running" : "idle";
+        return presentThreadShell(EnvironmentId.make(card.environmentId), {
+          id: ThreadId.make(card.threadId),
+          projectId: ProjectId.make(card.projectId),
+          title: card.title,
+          providerInstanceId: provider,
+          modelSelection: { instanceId: provider, model: "cached" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          activeProviderThreadId: null,
+          lineage: {
+            rootThreadId: ThreadId.make(card.threadId),
+            parentThreadId: null,
+            relationshipToParent: null,
+          },
+          forkedFrom: null,
+          createdBy: "user",
+          creationSource: "mobile",
+          latestRunId: null,
+          activeRunId: null,
+          status,
+          activityRunStatus: status === "idle" ? null : status,
+          pendingRuntimeRequest: null,
+          latestVisibleMessage:
+            card.preview !== undefined && card.preview.length > 0
+              ? {
+                  id: MessageId.make(`hot-shell:${card.threadId}`),
+                  role: "assistant",
+                  text: card.preview,
+                  updatedAt,
+                }
+              : null,
+          latestUserMessageAt: updatedAt,
+          hasActionableProposedPlan: card.status === "waiting",
+          itemCount: 0,
+          visibleItemCount: 0,
+          createdAt: updatedAt,
+          updatedAt,
+          archivedAt: null,
+          settledOverride: null,
+          settledAt: null,
+          pinnedAt: card.status === "pinned" ? updatedAt : null,
+          lastVisitedAt: null,
+          deletedAt: null,
+        });
+      });
+  });
   return {
     environmentShell: {},
     get hotShellSnapshotAtom() {
-      if (!testRuntime.hotShellAtom) {
-        testRuntime.hotShellAtom = Atom.make<HotShellSnapshot | null>(null);
-      }
-      return testRuntime.hotShellAtom;
+      return ensureHotShellAtom();
     },
+    hotShellThreadShellsAtom,
   };
 });
 vi.mock("./presentation", () => ({ environmentPresentations: {} }));

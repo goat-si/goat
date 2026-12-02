@@ -46,6 +46,7 @@ import { safeErrorLogAttributes } from "../errors/safeLog.ts";
 import { NETWORK_BLOCKING_HINT } from "../errors/network.ts";
 import * as ConnectionWakeups from "./wakeups.ts";
 import { isLoopbackEntry, loopbackBudgetMs, retryDelayMs } from "./loopbackHost.ts";
+import { fullJitterBackoffMs } from "./reconnectBackoff.ts";
 import { admitAtOnce, type EstablishmentSlot } from "./establishmentGate.ts";
 import { SYNCHRONIZATION_TIMEOUT } from "./synchronization.ts";
 import {
@@ -133,6 +134,8 @@ export interface EnvironmentSupervisorOptions {
   readonly initiallyDesired?: boolean;
   /** Queues each connection setup for a shared slot; without one, setups start at once. */
   readonly establishmentSlot?: EstablishmentSlot | undefined;
+  /** Uses Full Jitter reconnect backoff (`random(0, min(30_000, 300 * 2^n))`) for remote targets. */
+  readonly useFullJitterReconnectBackoff?: boolean;
   readonly learnRoutes?: (input: {
     readonly activeRoute: ConnectionRoute;
     readonly reported: ReadonlyArray<ReportedEndpoint>;
@@ -1321,11 +1324,14 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       }
 
       const inWakeWindow = (yield* Clock.monotonicTimeNanos) < (yield* Ref.get(wakeRetryUntil));
+      const randomSample = yield* Random.next;
       const delayMs = Math.max(
         error.retryAfterMillis ?? 0,
         inWakeWindow
           ? WAKE_RETRY_DELAY_MS
-          : retryDelayMs(failureCount, yield* Random.next, loopback, outcome.established),
+          : options?.useFullJitterReconnectBackoff === true && !loopback
+            ? fullJitterBackoffMs(failureCount, () => randomSample)
+            : retryDelayMs(failureCount, randomSample, loopback, outcome.established),
       );
       if (!inWakeWindow) failureCount += 1;
       pendingRetry = Option.map(attemptSpan, (previousAttempt) => ({

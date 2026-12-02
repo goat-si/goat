@@ -392,12 +392,27 @@ export function buildHotShellSnapshotFromRegistry(
   const activeMachineId = registry.get(focusedMachineIdAtom);
   const enabledIds = [...enabledEnvironmentIds(catalog)].slice(0, HOT_SHELL_MAX_MACHINES);
 
+  const previousMachineById = new Map<string, CompactMachineSummary>();
+  for (const machine of previous?.machines ?? []) {
+    previousMachineById.set(machine.id, machine);
+  }
+  const previousCardsByEnv = new Map<string, Array<HotShellCardSummary>>();
+  for (const card of previous?.cards ?? []) {
+    const existing = previousCardsByEnv.get(card.environmentId);
+    if (existing) {
+      existing.push(card);
+    } else {
+      previousCardsByEnv.set(card.environmentId, [card]);
+    }
+  }
+
   const machines: Array<CompactMachineSummary> = [];
   const cards: Array<HotShellCardSummary> = [];
   const cursors: Record<string, string> = {};
   let totalNeedsYou = 0;
   let totalUnread = 0;
   let totalPendingApprovals = 0;
+  let hasAnyLoadedSnapshot = false;
 
   for (const environmentId of enabledIds) {
     const entry = catalog.entries.get(environmentId);
@@ -415,6 +430,7 @@ export function buildHotShellSnapshotFromRegistry(
     let summarySeq = 0;
 
     if (Option.isSome(shellState.snapshot)) {
+      hasAnyLoadedSnapshot = true;
       const snapshot = shellState.snapshot.value;
       summarySeq = snapshot.snapshotSequence;
       cursors[environmentId] = String(snapshot.snapshotSequence);
@@ -469,6 +485,23 @@ export function buildHotShellSnapshotFromRegistry(
         });
       }
     } else {
+      const envKey = String(environmentId);
+      const prevMachine = previousMachineById.get(envKey);
+      if (prevMachine !== undefined) {
+        waiting = prevMachine.waiting;
+        running = prevMachine.running;
+        unread = prevMachine.unread;
+        lastActivityMs = prevMachine.lastActivityMs;
+        summarySeq = prevMachine.summarySeq;
+        totalNeedsYou += prevMachine.waiting;
+        totalUnread += prevMachine.unread;
+      }
+      const prevCards = previousCardsByEnv.get(envKey);
+      if (prevCards !== undefined) {
+        for (const card of prevCards) {
+          cards.push(card);
+        }
+      }
       const persistedCursor = readPersistedShellWireCursorSync(environmentId);
       const fallbackCursor =
         persistedCursor !== null
@@ -526,7 +559,9 @@ export function buildHotShellSnapshotFromRegistry(
     inboxCounts: {
       needsYou: totalNeedsYou,
       unread: totalUnread,
-      pendingApprovals: totalPendingApprovals,
+      pendingApprovals: hasAnyLoadedSnapshot
+        ? totalPendingApprovals
+        : (previous?.inboxCounts.pendingApprovals ?? totalPendingApprovals),
     },
     cursors,
     composerDrafts,
@@ -666,10 +701,7 @@ export function installHotShellPersistence(
     const key = visible.map((machine) => `${machine.nodeId}:${machine.name}`).join("|");
     if (key === lastVisibleKey) return;
     lastVisibleKey = key;
-    if (
-      Object.prototype.hasOwnProperty.call(ConnectionRuntime, "setVisibleMobileMachines") &&
-      typeof ConnectionRuntime.setVisibleMobileMachines === "function"
-    ) {
+    if (typeof ConnectionRuntime.setVisibleMobileMachines === "function") {
       ConnectionRuntime.setVisibleMobileMachines(visible);
     }
   };

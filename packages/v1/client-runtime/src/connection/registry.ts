@@ -211,6 +211,7 @@ interface EnvironmentServiceScope {
 
 export interface EnvironmentRegistryOptions {
   readonly maxConcurrentConnections?: number;
+  readonly useFullJitterReconnectBackoff?: boolean;
 }
 
 /** @public */
@@ -343,6 +344,9 @@ export const makeWithOptions = (options: EnvironmentRegistryOptions = {}) =>
             // before an enabled, compatible environment starts connecting.
             initiallyDesired: entry.enabled && entry.unsupportedReason === undefined && demanded,
             establishmentSlot: establishmentSlot(entry),
+            ...(options.useFullJitterReconnectBackoff !== undefined
+              ? { useFullJitterReconnectBackoff: options.useFullJitterReconnectBackoff }
+              : {}),
             learnRoutes: (input) => learnRoutes({ environmentId, ...input }),
           }).pipe(
             Effect.provideService(Connectivity.Connectivity, connectivity),

@@ -35,7 +35,6 @@ import {
   environmentShell,
   hotShellSnapshotAtom,
   installHotShellPersistence,
-  refreshHotShellSnapshotAtom,
 } from "./state/shell";
 import { markInteractive } from "./lib/startupMetrics";
 import { OverlayPortalHost } from "./components/ui/OverlayPortal";
@@ -139,10 +138,9 @@ const SUBSCRIPTION_USAGE_DEFER_MS = 150;
 
 function SplashScreenCoordinator() {
   const { isReady } = useAppearancePreferences();
-  // Synchronous L1 hot-shell hydration (0 awaits) populates hotShellSnapshotAtom before first paint.
-  const [bootstrappedHotShell] = useState(() => refreshHotShellSnapshotAtom(appAtomRegistry));
+  // hotShellSnapshotAtom is synchronously initialized at module load via readHotShellSnapshotSync().
   const liveHotShell = useAtomValue(hotShellSnapshotAtom);
-  const hotShellReady = (liveHotShell ?? bootstrappedHotShell) !== null;
+  const hotShellReady = liveHotShell !== null;
   const homeRowsPending = useLaunchSplashHomeRowsPending();
   const [waitEnded, setWaitEnded] = useState(false);
   const hidden = useRef(false);
