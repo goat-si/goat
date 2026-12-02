@@ -7,6 +7,7 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use goat2_contracts::{MemorySemanticState, MemorySemanticStatus};
 use serde::{Deserialize, Serialize};
@@ -87,9 +88,11 @@ impl BekkoOnnxConfig {
     }
 }
 
-/// Pluggable ONNX inference session backend (an `ort` + `tokenizers` session) that the host attaches
-/// with `BekkoModelManager::set_inference_backend`. No backend ships in this build yet, so the
-/// embedder reports `FallbackFtsOnly` and hybrid search runs its Exact + FTS5 lanes.
+/// Pluggable ONNX inference session backend (such as [`OrtBekkoInferenceBackend`] when the
+/// `semantic-onnx` feature is enabled) attached via [`BekkoOnnxEmbedder::with_backend`],
+/// [`BekkoOnnxEmbedder::with_default_backend`], or `BekkoModelManager::set_inference_backend`.
+/// Without an attached backend, the embedder reports `FallbackFtsOnly` and hybrid search runs its
+/// Exact + FTS5 lanes.
 pub trait BekkoInferenceBackend: Send + Sync {
     /// Loads the verified ONNX model and `tokenizer.json`, returning estimated resident RAM bytes.
     fn load(&self, model_path: &Path, tokenizer_path: &Path) -> Result<u64, MemoryError>;
@@ -101,11 +104,28 @@ pub trait BekkoInferenceBackend: Send + Sync {
     fn embed_batch(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, MemoryError>;
 }
 
+#[cfg(feature = "semantic-onnx")]
+pub use crate::onnx_backend::OrtBekkoInferenceBackend;
+
+/// Returns the default compiled-in ONNX inference backend ([`OrtBekkoInferenceBackend`]) when the
+/// `semantic-onnx` feature is enabled, or `None` when built without ONNX Runtime support.
+pub fn default_onnx_backend() -> Option<Arc<dyn BekkoInferenceBackend>> {
+    #[cfg(feature = "semantic-onnx")]
+    {
+        Some(Arc::new(OrtBekkoInferenceBackend::new()))
+    }
+    #[cfg(not(feature = "semantic-onnx"))]
+    {
+        None
+    }
+}
+
 /// Local `bekko-embedding-v1-a8m` ONNX embedder managing artifact verification (model, tokenizer,
 /// and SHA-256), `prewarm()` / `unload()` lifecycle (`ReadyWarm` / `ReadyUnloaded`), and graceful
 /// Exact+FTS5 fallback (`Disabled` / `NotDownloaded` / `FallbackFtsOnly` / `Error`).
 ///
-/// The inference session itself is injected via [`BekkoOnnxEmbedder::with_backend`]; without one the
+/// The inference session itself is attached via [`BekkoOnnxEmbedder::with_backend`] or
+/// [`BekkoOnnxEmbedder::with_default_backend`]; without one ([`BekkoOnnxEmbedder::new`]) the
 /// embedder never reports `ReadyWarm`.
 #[derive(Clone)]
 pub struct BekkoOnnxEmbedder {
@@ -167,6 +187,15 @@ impl BekkoOnnxEmbedder {
         };
         embedder.refresh_status();
         embedder
+    }
+
+    /// Creates a new Bekko embedder wired to [`default_onnx_backend`] when the `semantic-onnx`
+    /// feature is enabled, or falls back to [`Self::new`] (`FallbackFtsOnly`) when built without it.
+    pub fn with_default_backend(config: BekkoOnnxConfig) -> Self {
+        match default_onnx_backend() {
+            Some(backend) => Self::with_backend(config, backend),
+            None => Self::new(config),
+        }
     }
 
     pub fn config(&self) -> &BekkoOnnxConfig {
@@ -818,6 +847,103 @@ impl VectorIndex {
         }
     }
 
+    /// Builds an in-memory [`VectorIndex`] from `chunks` WITHOUT writing to disk yet.
+    ///
+    /// Invokes `embed_batch` once per 16-chunk micro-batch (allowing callers to release locks
+    /// between batches) and checks `cancel` before every batch and before returning.
+    /// Call [`MemoryStore::commit_rebuilt_vector_index`] under the store lock to verify the
+    /// snapshot `mutation_epoch`, persist atomically to disk, and install the index.
+    pub fn build_in_memory_batched<F>(
+        root: &Path,
+        model_id: &str,
+        model_sha256: &str,
+        dimension: usize,
+        chunks: &[MemoryChunk],
+        cancel: Option<&AtomicBool>,
+        mut embed_batch: F,
+    ) -> Result<Self, MemoryError>
+    where
+        F: FnMut(&[String]) -> Result<Vec<Vec<f32>>, MemoryError>,
+    {
+        const VECTOR_EMBED_BATCH_SIZE: usize = 16;
+
+        if dimension == 0 {
+            return Err(MemoryError::IndexUnavailable(
+                "embedder returned zero dimension".to_owned(),
+            ));
+        }
+
+        let mut entries = Vec::with_capacity(chunks.len());
+        let mut vectors = Vec::with_capacity(chunks.len().saturating_mul(dimension));
+
+        for chunk_batch in chunks.chunks(VECTOR_EMBED_BATCH_SIZE) {
+            if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                return Err(MemoryError::IndexUnavailable(
+                    "vector index rebuild cancelled".to_owned(),
+                ));
+            }
+            let texts: Vec<String> = chunk_batch.iter().map(|c| c.text.clone()).collect();
+            let raw_vecs = embed_batch(&texts)?;
+            if raw_vecs.len() != chunk_batch.len() {
+                return Err(MemoryError::IndexUnavailable(format!(
+                    "embedder returned {} vectors for {} chunks",
+                    raw_vecs.len(),
+                    chunk_batch.len()
+                )));
+            }
+
+            for (chunk, mut vec) in chunk_batch.iter().zip(raw_vecs) {
+                if vec.len() != dimension {
+                    return Err(MemoryError::IndexUnavailable(format!(
+                        "embedder vector dimension mismatch: expected {dimension}, got {}",
+                        vec.len()
+                    )));
+                }
+                l2_normalize(&mut vec);
+                let (quantized, scale) = quantize_i8(&vec);
+                let offset = vectors.len() as u64;
+                vectors.extend_from_slice(&quantized);
+                entries.push(entry_from_chunk(chunk, offset, scale));
+            }
+        }
+
+        if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            return Err(MemoryError::IndexUnavailable(
+                "vector index rebuild cancelled".to_owned(),
+            ));
+        }
+
+        let meta = VectorIndexMeta {
+            format_version: VECTOR_INDEX_FORMAT_VERSION,
+            model_id: model_id.to_owned(),
+            model_sha256: model_sha256.to_owned(),
+            chunker_version: CHUNKER_VERSION,
+            dimension,
+            entries,
+        };
+
+        let bin_rel = Path::new(INDEX_DIR).join(VECTOR_INDEX_BIN_FILE);
+        let meta_rel = Path::new(INDEX_DIR).join(VECTOR_INDEX_META_FILE);
+        Ok(Self {
+            root: root.to_path_buf(),
+            bin_path: root.join(&bin_rel),
+            meta_path: root.join(&meta_rel),
+            meta: Some(meta),
+            vectors,
+        })
+    }
+
+    /// Atomically persists an in-memory built [`VectorIndex`] to `.index/bekko-vectors.{bin,meta.json}`.
+    /// Must be called under the owning `MemoryStore` lock after verifying `mutation_epoch`.
+    pub fn commit_to_disk(&self) -> Result<(), MemoryError> {
+        let Some(meta) = self.meta.as_ref() else {
+            return Err(MemoryError::IndexUnavailable(
+                "cannot commit empty vector index".to_owned(),
+            ));
+        };
+        self.persist_atomic(meta, &self.vectors)
+    }
+
     /// Rebuilds `.index/bekko-vectors.{bin,meta.json}` from scratch for `chunks` using `embedder`.
     pub fn rebuild(
         &mut self,
@@ -831,55 +957,19 @@ impl VectorIndex {
                 embedder.semantic_state()
             )));
         }
-        let dim = embedder.dimension();
-        if dim == 0 {
-            return Err(MemoryError::IndexUnavailable(
-                "embedder returned zero dimension".to_owned(),
-            ));
-        }
-
-        let mut entries = Vec::with_capacity(chunks.len());
-        let mut vectors = Vec::with_capacity(chunks.len().saturating_mul(dim));
-
-        if !chunks.is_empty() {
-            let texts: Vec<String> = chunks.iter().map(|c| c.text.clone()).collect();
-            let raw_vecs = embedder.embed(&texts)?;
-            if raw_vecs.len() != chunks.len() {
-                return Err(MemoryError::IndexUnavailable(format!(
-                    "embedder returned {} vectors for {} chunks",
-                    raw_vecs.len(),
-                    chunks.len()
-                )));
-            }
-
-            for (chunk, mut vec) in chunks.iter().zip(raw_vecs) {
-                if vec.len() != dim {
-                    return Err(MemoryError::IndexUnavailable(format!(
-                        "embedder vector dimension mismatch: expected {dim}, got {}",
-                        vec.len()
-                    )));
-                }
-                l2_normalize(&mut vec);
-                let (quantized, scale) = quantize_i8(&vec);
-                let offset = vectors.len() as u64;
-                vectors.extend_from_slice(&quantized);
-                entries.push(entry_from_chunk(chunk, offset, scale));
-            }
-        }
-
-        let meta = VectorIndexMeta {
-            format_version: VECTOR_INDEX_FORMAT_VERSION,
-            model_id: embedder.model_id().to_owned(),
-            model_sha256: embedder.model_sha256().to_owned(),
-            chunker_version: CHUNKER_VERSION,
-            dimension: dim,
-            entries,
-        };
-
-        self.persist_atomic(&meta, &vectors)?;
-        let count = meta.entries.len() as u32;
-        self.meta = Some(meta);
-        self.vectors = vectors;
+        let built = Self::build_in_memory_batched(
+            &self.root,
+            embedder.model_id(),
+            embedder.model_sha256(),
+            embedder.dimension(),
+            chunks,
+            None,
+            |texts| embedder.embed(texts),
+        )?;
+        built.commit_to_disk()?;
+        let count = built.meta.as_ref().map_or(0, |m| m.entries.len() as u32);
+        self.meta = built.meta;
+        self.vectors = built.vectors;
         Ok(count)
     }
 

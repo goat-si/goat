@@ -88,6 +88,7 @@ pub(crate) trait KeyDomain: Sync {
 
 /// The domains sharing the file besides the MCP keys themselves: one line per domain.
 static DOMAINS: &[&dyn KeyDomain] = &[
+    &crate::core::command_receipts::DOMAIN,
     &super::key_domains::merge_back::DOMAIN,
     &super::key_domains::operation_cancel::DOMAIN,
 ];

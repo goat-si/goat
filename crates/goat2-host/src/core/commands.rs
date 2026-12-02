@@ -114,6 +114,8 @@ fn same_sent_attachments(sent: &[ChatAttachment], logged: &[ChatAttachment]) -> 
 pub struct DedupeCache {
     entries: HashMap<String, (u64, DedupeEntry)>,
     order: VecDeque<(String, u64)>,
+    reads: HashMap<String, DedupeEntry>,
+    read_order: VecDeque<String>,
     seq: u64,
     capacity: usize,
 }
@@ -127,12 +129,17 @@ impl DedupeCache {
         Self {
             entries: HashMap::new(),
             order: VecDeque::new(),
+            reads: HashMap::new(),
+            read_order: VecDeque::new(),
             seq: 0,
             capacity,
         }
     }
 
     pub fn get(&mut self, key: &str) -> Option<DedupeEntry> {
+        if let Some(entry) = self.reads.get(key) {
+            return Some(entry.clone());
+        }
         let (entry_seq, entry) = self.entries.get_mut(key)?;
         self.seq = self.seq.wrapping_add(1);
         *entry_seq = self.seq;
@@ -158,12 +165,32 @@ impl DedupeCache {
         if self.capacity == 0 {
             return;
         }
+        if self.reads.remove(&key).is_some() {
+            self.read_order.retain(|k| k != &key);
+        }
         self.seq = self.seq.wrapping_add(1);
         let seq = self.seq;
         self.entries.insert(key.clone(), (seq, entry));
         self.order.push_back((key, seq));
         self.evict_overflow();
         self.compact_order();
+    }
+
+    fn insert_read(&mut self, key: String, entry: DedupeEntry) {
+        if self.capacity == 0 {
+            return;
+        }
+        if !self.reads.contains_key(&key) {
+            while self.reads.len() >= self.capacity {
+                if let Some(old) = self.read_order.pop_front() {
+                    self.reads.remove(&old);
+                } else {
+                    break;
+                }
+            }
+            self.read_order.push_back(key.clone());
+        }
+        self.reads.insert(key, entry);
     }
 
     pub fn insert_if_absent(&mut self, key: String, entry: DedupeEntry) {
@@ -331,6 +358,87 @@ fn passing_refusal(executed: &Executed) -> bool {
     matches!(executed, Err(refused) if refused.passing)
 }
 
+#[inline(never)]
+fn box_record_command_receipt<'a>(
+    host: &'a Host,
+    key: &'a str,
+    args: &'a Value,
+    reply: Result<&'a CommandValue, &'a crate::api::CommandError>,
+    best_effort: bool,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ()>> + Send + 'a>> {
+    Box::pin(async move {
+        let key_host = host.clone();
+        let keys = match tokio::task::spawn_blocking(move || key_host.keys()).await {
+            Ok(keys) => keys,
+            Err(_) => return if best_effort { Ok(()) } else { Err(()) },
+        };
+        match super::command_receipts::record_parts(&keys, key, args, reply).await {
+            Ok(()) => Ok(()),
+            Err(()) if best_effort => Ok(()),
+            Err(()) => Err(()),
+        }
+    })
+}
+
+#[inline(never)]
+fn box_find_command_receipt<'a>(
+    host: &'a Host,
+    key: &'a str,
+    args: &'a Value,
+    best_effort: bool,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Box<CommandReply>>> + Send + 'a>> {
+    Box::pin(find_command_receipt(host, key, args, best_effort))
+}
+
+async fn find_command_receipt(
+    host: &Host,
+    key: &str,
+    args: &Value,
+    best_effort: bool,
+) -> Option<Box<CommandReply>> {
+    if host.inner.dedupe.lock().expect("dedupe").get(key).is_some() {
+        return None;
+    }
+    let key_host = host.clone();
+    let Ok(keys) = tokio::task::spawn_blocking(move || key_host.keys()).await else {
+        return if best_effort {
+            None
+        } else {
+            Some(Box::new(Err(command_error(
+                Reason::NotAvailable,
+                "command receipt store unavailable",
+            ))))
+        };
+    };
+    match super::command_receipts::lookup(&keys, key, args).await {
+        Ok(None) => None,
+        Ok(Some(super::command_receipts::Found::Conflict)) => Some(Box::new(Err(command_error(
+            Reason::IdempotencyConflict,
+            "clientRequestId was already used with different arguments",
+        )))),
+        Ok(Some(super::command_receipts::Found::Replay(reply))) => {
+            host.inner.dedupe.lock().expect("dedupe").insert(
+                key.to_owned(),
+                DedupeEntry {
+                    args: Some(args.clone()),
+                    rebuilt: None,
+                    reply: (*reply).clone(),
+                    rerun: false,
+                },
+            );
+            Some(Box::new(reply.map(|mut value| {
+                value.deduped = Some(true);
+                value
+            })))
+        }
+        Err(()) if best_effort => None,
+        Err(()) => Some(Box::new(Err(command_error(
+            Reason::NotAvailable,
+            "command receipt store unavailable",
+        )))),
+    }
+}
+
 /// Keep a command's reply under its clientRequestId and answer it. A refusal of a passing
 /// condition only reserves the key with its arguments ([passing_refusal]): a repeat with the same
 /// arguments runs again, one with other arguments is a conflict. Only a new key may evict, so a
@@ -356,15 +464,33 @@ fn remember(
         reply.clone()
     };
     let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
-    dedupe.insert(
-        key,
-        DedupeEntry {
-            args: Some(args),
-            rebuilt: None,
-            reply: cached,
-            rerun,
-        },
-    );
+    let entry = DedupeEntry {
+        args: Some(args),
+        rebuilt: None,
+        reply: cached,
+        rerun,
+    };
+    if read_only
+        && matches!(
+            entry
+                .args
+                .as_ref()
+                .and_then(|a| a.get("type"))
+                .and_then(Value::as_str),
+            Some(
+                "get_turn_item"
+                    | "create_asset_url"
+                    | "browse_directory"
+                    | "list_bot_notes"
+                    | "search_acp_registry"
+                    | "computer_use_permissions"
+            )
+        )
+    {
+        dedupe.insert_read(key, entry);
+    } else {
+        dedupe.insert(key, entry);
+    }
     reply
 }
 
@@ -1165,6 +1291,15 @@ async fn handle_merge_back_inner(
     }
     let mut guard = host.inner.command_lock.lock().await;
     let args = dedupe_args(&frame);
+    let durable = super::command_receipts::is_durable_receipt_command(&frame);
+    // Stop must remain usable even if the durable key store is unavailable (fall back to memory
+    // DedupeCache instead of disabling the Stop button).
+    let receipt_best_effort = matches!(frame, Command::StopThread { .. });
+    if durable
+        && let Some(reply) = box_find_command_receipt(host, &key, &args, receipt_best_effort).await
+    {
+        return *reply;
+    }
     if matches!(frame, Command::ForkThread { .. }) {
         loop {
             let claim = host
@@ -1219,8 +1354,18 @@ async fn handle_merge_back_inner(
         let executed = execute(host, frame, arrived, conn_id, conn_alive.as_ref()).await;
         let rerun = passing_refusal(&executed)
             || matches!(&executed, Err(refused) if refused.reconcile_fork);
-        let reply = executed.map_err(|refused| refused.error);
+        let mut reply = executed.map_err(|refused| refused.error);
         let _guard = host.inner.command_lock.lock().await;
+        if !rerun
+            && box_record_command_receipt(host, &key, &args, reply.as_ref(), false)
+                .await
+                .is_err()
+        {
+            reply = Err(command_error(
+                Reason::UnknownOutcome,
+                "command completed but its receipt could not be stored",
+            ));
+        }
         {
             let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
             dedupe.insert(
@@ -1449,7 +1594,13 @@ async fn handle_merge_back_inner(
     // fence means it never stops a later run.
     let read_only = matches!(
         frame,
-        Command::GetTurnItem { .. } | Command::CreateAssetUrl { .. } | Command::StopAgents { .. }
+        Command::GetTurnItem { .. }
+            | Command::CreateAssetUrl { .. }
+            | Command::StopAgents { .. }
+            | Command::BrowseDirectory { .. }
+            | Command::ListBotNotes { .. }
+            | Command::SearchAcpRegistry { .. }
+            | Command::ComputerUsePermissions { .. }
     );
     // MCP thread.send_attachments: the person's send_input arm, with the calling run checked by the
     // thread's actor when it admits the input (see [send_with_attachments]).
@@ -1462,6 +1613,26 @@ async fn handle_merge_back_inner(
     let _guard = match guard {
         Some(guard) => guard,
         None => host.inner.command_lock.lock().await,
+    };
+    let executed = if durable && !passing_refusal(&executed) {
+        let reply_ref = match &executed {
+            Ok(v) => Ok(v),
+            Err(r) => Err(&r.error),
+        };
+        if box_record_command_receipt(host, &key, &args, reply_ref, receipt_best_effort)
+            .await
+            .is_err()
+        {
+            Err(command_error(
+                Reason::UnknownOutcome,
+                "command completed but its receipt could not be stored",
+            )
+            .into())
+        } else {
+            executed
+        }
+    } else {
+        executed
     };
     let reply = remember(host, key.clone(), args, executed, pathless_cache, read_only);
     finish.answer(reply.clone());
@@ -2118,6 +2289,17 @@ async fn merge_back(host: &Host, frame: Command, caller_run: Option<CallerRun>) 
     let keys = tokio::task::spawn_blocking(move || key_host.keys())
         .await
         .map_err(|_| Refused::from(unknown()))?;
+    receipt::reconcile_retry(
+        &keys,
+        host.inner.store.clone(),
+        client_request_id.clone(),
+        thread_id.to_string(),
+        target_thread_id.to_string(),
+        run_id.as_ref().map(ToString::to_string),
+        crate::thread_actions::now_ms(),
+    )
+    .await
+    .map_err(|_| Refused::from(unknown()))?;
     let reserved = match receipt::reserve(
         &keys,
         client_request_id.clone(),
@@ -6384,7 +6566,7 @@ impl WsHost for Host {
             Some(entry) if entry.rerun && entry.args.as_ref() == Some(&args) => Ok(()),
             Some(_) => conflict(),
             None => {
-                dedupe.insert(
+                dedupe.insert_read(
                     client_request_id.to_owned(),
                     DedupeEntry {
                         args: Some(args),
@@ -7215,7 +7397,7 @@ mod dedupe_tests {
     }
 
     #[tokio::test]
-    async fn merge_back_shutdown_bounded_admitting_reopens_unknown() {
+    async fn merge_back_shutdown_bounded_admitting_reconciles_after_restart() {
         Box::pin(merge_test("bounded")).await;
     }
 
@@ -7720,17 +7902,13 @@ mod dedupe_tests {
                 )
                 .unwrap();
                 reopened.start(&[]).await.unwrap();
-                assert_eq!(
-                    reopened
-                        .command(frame(Some("finished")))
-                        .await
-                        .unwrap_err()
-                        .reason,
-                    "unknown_outcome"
-                );
+                let retry = reopened.command(frame(Some("finished"))).await.unwrap();
+                let replay = reopened.command(frame(Some("finished"))).await.unwrap();
+                assert_eq!(retry.input_id, replay.input_id);
+                assert_eq!(replay.deduped, Some(true));
                 assert_eq!(store.read_after(&target, 0).unwrap().iter().filter(|line| matches!(
                     &line.event, LogEvent::InputAccepted(input) if input.kind == Some(InputKind::MergeBack)
-                )).count(), 0);
+                )).count(), 1);
                 reopened.shutdown().await;
                 return;
             } else if case == "shutdown" {

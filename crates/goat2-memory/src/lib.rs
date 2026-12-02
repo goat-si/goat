@@ -15,6 +15,8 @@ pub mod hlc;
 pub mod index;
 pub mod io;
 pub mod lww;
+#[cfg(feature = "semantic-onnx")]
+pub mod onnx_backend;
 pub mod paths;
 pub mod search;
 pub mod secrets;
@@ -310,6 +312,7 @@ pub struct MemoryStore {
     index: MemoryIndex,
     vector_index: VectorIndex,
     sync_db: SyncDb,
+    mutation_epoch: u64,
 }
 
 impl MemoryStore {
@@ -348,7 +351,18 @@ impl MemoryStore {
             index,
             vector_index,
             sync_db,
+            mutation_epoch: 0,
         })
+    }
+
+    /// Monotonic counter bumped on every content/path/forget mutation so unlocked vector rebuilds
+    /// cannot commit stale pre-forget/pre-edit snapshots.
+    pub fn mutation_epoch(&self) -> u64 {
+        self.mutation_epoch
+    }
+
+    fn bump_mutation_epoch(&mut self) {
+        self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
     }
 
     pub fn root(&self) -> &Path {
@@ -844,6 +858,7 @@ impl MemoryStore {
             bytes: new_bytes as u64,
             content: content.clone(),
         })?;
+        self.bump_mutation_epoch();
         if self.vector_index.is_available() {
             let _ = self.vector_index.remove_path(&info.path);
         }
@@ -937,6 +952,7 @@ impl MemoryStore {
 
         let _ = atomic_remove(&self.root, Path::new(&info.path))?;
         self.index.remove_doc(&info.path)?;
+        self.bump_mutation_epoch();
         if self.vector_index.is_available() {
             let _ = self.vector_index.remove_path(&info.path);
         }
@@ -1012,6 +1028,7 @@ impl MemoryStore {
         if !info.writable_by_edit {
             return Ok(None);
         }
+        self.bump_mutation_epoch();
         let slug_page_id = path_to_slug(&info.path);
         let page_id =
             content.map_or_else(|| slug_page_id.clone(), |c| page_id_for_doc(&info.path, c));
@@ -1409,6 +1426,7 @@ impl MemoryStore {
                     bytes: normalized.len() as u64,
                     content: normalized.clone(),
                 })?;
+                self.bump_mutation_epoch();
                 if self.vector_index.is_available() {
                     let _ = self.vector_index.remove_path(&info.path);
                 }
@@ -1447,6 +1465,7 @@ impl MemoryStore {
             } else {
                 let _ = atomic_remove(&self.root, Path::new(&info.path))?;
                 self.index.remove_doc(&info.path)?;
+                self.bump_mutation_epoch();
                 if self.vector_index.is_available() {
                     let _ = self.vector_index.remove_path(&info.path);
                 }
@@ -1695,6 +1714,7 @@ impl MemoryStore {
         )?;
 
         // Re-index the virtual merged view for this date.
+        self.bump_mutation_epoch();
         self.reindex_episodic_date(date)?;
 
         // Emit AppendEpisodic sync op.
@@ -1729,6 +1749,7 @@ impl MemoryStore {
                 reason: "episodic append must target a Markdown episodic shard".to_owned(),
             });
         }
+        self.bump_mutation_epoch();
         if info.path.starts_with("episodic/") {
             if let Some(date) = episodic_date_from_path(&info.path).map(str::to_owned) {
                 self.reindex_episodic_date(&date)?;
@@ -1910,6 +1931,7 @@ impl MemoryStore {
         )?;
 
         // 3. Update `.index/fts.sqlite` and `.index/bekko-vectors.*` immediately
+        self.bump_mutation_epoch();
         for removed in &file_outcome.removed_files {
             self.index.remove_doc(removed)?;
             if self.vector_index.is_available() {
@@ -2098,14 +2120,37 @@ impl MemoryStore {
         })
     }
 
-    /// Rebuilds the delete-safe `.index/bekko-vectors.{bin,meta.json}` semantic index from all
-    /// Markdown documents using `embedder`. Returns the number of indexed chunks.
-    pub fn rebuild_vector_index(&mut self, embedder: &dyn Embedder) -> Result<u32, MemoryError> {
+    /// Snapshots all searchable Markdown chunks for unlocked out-of-band semantic embedding.
+    pub fn collect_vector_chunks(&self) -> Result<Vec<crate::chunker::MemoryChunk>, MemoryError> {
         let searchable = self.load_searchable_docs()?;
         let mut all_chunks = Vec::new();
         for doc in &searchable {
             all_chunks.extend(chunk_markdown_doc(&doc.path, doc.kind, &doc.content));
         }
+        Ok(all_chunks)
+    }
+
+    /// Commits an in-memory built [`VectorIndex`] to disk and installs it ONLY if no store
+    /// mutation (`forget`, `write`, `remove`, `revert`, `sync`, etc.) happened since
+    /// `expected_epoch`. Returns `Ok(None)` without touching disk or memory if superseded.
+    pub fn commit_rebuilt_vector_index(
+        &mut self,
+        expected_epoch: u64,
+        index: VectorIndex,
+    ) -> Result<Option<u32>, MemoryError> {
+        if self.mutation_epoch != expected_epoch {
+            return Ok(None);
+        }
+        index.commit_to_disk()?;
+        let count = index.chunk_count();
+        self.vector_index = index;
+        Ok(Some(count))
+    }
+
+    /// Rebuilds the delete-safe `.index/bekko-vectors.{bin,meta.json}` semantic index from all
+    /// Markdown documents using `embedder`. Returns the number of indexed chunks.
+    pub fn rebuild_vector_index(&mut self, embedder: &dyn Embedder) -> Result<u32, MemoryError> {
+        let all_chunks = self.collect_vector_chunks()?;
         self.vector_index.rebuild(&all_chunks, embedder)
     }
 
@@ -2514,12 +2559,16 @@ impl MemoryStore {
         origin: &str,
         sha: &str,
     ) -> Result<(), MemoryError> {
+        self.bump_mutation_epoch();
         if deleted {
             let _ = atomic_remove(&self.root, Path::new(&info.path))?;
             self.index.remove_doc(&info.path)?;
         } else {
             atomic_write(&self.root, Path::new(&info.path), body.as_bytes())?;
             self.reindex_regular_file(&info.path)?;
+        }
+        if self.vector_index.is_available() {
+            let _ = self.vector_index.remove_path(&info.path);
         }
         self.sync_db.set_lww(&LwwRecord {
             path: info.path.clone(),
@@ -2643,6 +2692,7 @@ impl MemoryStore {
         ts_ms: u64,
     ) -> Result<(), MemoryError> {
         // 1. Merge and enforce any new forget tombstones first.
+        self.bump_mutation_epoch();
         let newly_added = merge_forgotten_lines(&self.root, forgotten_lines)?;
         for ts in &newly_added {
             let stamp = ts.hlc.zip(ts.origin.clone());

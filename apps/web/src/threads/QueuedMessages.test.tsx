@@ -1,0 +1,51 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, expect, it, vi } from "vitest";
+import type { QueuedInput } from "@goat2/contracts-rs";
+import { QueuedMessages } from "./QueuedMessages.tsx";
+import { setWebLocaleForTest } from "../i18n/index.ts";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+const child: QueuedInput = { inputId: "child", text: "Child result", mode: "followup", source: { kind: "child", threadId: "child-thread" } };
+const human: QueuedInput = { inputId: "human", text: "Human message", mode: "followup", source: { kind: "user" } };
+const container = document.createElement("div");
+const root = createRoot(container);
+afterEach(() => { act(() => root.render(null)); setWebLocaleForTest(null); });
+
+it("protects child rows and shows the waiting hint when a child wake is queued", () => {
+  const run = vi.fn();
+  act(() => root.render(<QueuedMessages queued={[human]} threadId="t" running run={run} edit={() => {}} />));
+  expect(container.textContent).not.toContain("Runs after child task results");
+  act(() => root.render(<QueuedMessages queued={[human, child, { ...human, inputId: "later" }]} threadId="t" running run={run} edit={() => {}} />));
+  expect(container.textContent?.match(/Runs after child task results/g)).toHaveLength(2);
+  const childRow = [...container.querySelectorAll("div")].find((node) => node.textContent === "Child result");
+  expect(childRow?.querySelector('[role="button"], button')).toBeNull();
+  expect(container.querySelectorAll('[aria-label="Delete queued message"]')).toHaveLength(2);
+  act(() => {
+    setWebLocaleForTest("ko");
+    root.render(<QueuedMessages queued={[human, child]} threadId="t" running run={run} edit={() => {}} />);
+  });
+  expect(container.textContent).toContain("하위 작업 결과 처리 후 실행");
+});
+
+it("leaves a refused steer queued until the user clicks next turn", async () => {
+  const run = vi.fn().mockResolvedValueOnce({ ok: false, error: { reason: "steer_refused" } }).mockResolvedValueOnce({ ok: true });
+  act(() => root.render(<QueuedMessages queued={[human]} threadId="t" running run={run} edit={() => {}} />));
+  await act(async () => { (container.querySelector('[aria-label="Steer now"]') as HTMLElement).click(); });
+  expect(container.textContent).toContain("The active run may be stopping; this message stays queued.");
+  expect(run).toHaveBeenCalledTimes(1);
+  const next = [...container.querySelectorAll("button")].find((button) => button.textContent === "Send on next turn");
+  expect(next).toBeDefined();
+  await act(async () => { next!.click(); });
+  expect(run).toHaveBeenLastCalledWith({ type: "resume_queue", threadId: "t" });
+});
+
+it("offers Send now on the first human row when a child wake leads a stopped queue", async () => {
+  const run = vi.fn().mockResolvedValue({ ok: true });
+  act(() => root.render(<QueuedMessages queued={[child, human]} threadId="t" running={false} run={run} edit={() => {}} />));
+  const sendNow = container.querySelector('[aria-label="Send now (the queue resumes from the first message)"]') as HTMLElement | null;
+  expect(sendNow).not.toBeNull();
+  await act(async () => { sendNow!.click(); });
+  expect(run).toHaveBeenCalledWith({ type: "resume_queue", threadId: "t" });
+});

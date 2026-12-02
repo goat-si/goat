@@ -113,6 +113,37 @@ function createPathPort(): WorkspacePathSearchPort {
 }
 
 describe("GOAT 2 Unified $ / @ Composer Screen Integration (G37 + D-2026-12-01-Q)", () => {
+  it("sends the current text when Enter follows a trigger query change before the menu rerenders", () => {
+    let editorHandle: ComposerEditorHandle | null = null;
+    const submitted: string[] = [];
+
+    function Harness() {
+      const [value, setValue] = useState("");
+      const ref = useRef<ComposerEditorHandle | null>(null);
+      const triggers = useComposerTriggers({
+        cwd: "/repo", threadId: "t-race", sideChatAvailable: false, canFork: false,
+        editorRef: ref,
+        composerSkillsOverride: DEFAULT_FAKE_COMPOSER_SKILLS as ReadonlyArray<ComposerSkillEntry>,
+      });
+      return createElement(ComposerPromptEditor, {
+        ref: (instance) => { ref.current = instance; editorHandle = instance; },
+        value, placeholder: "Ask anything", sendShortcut: "enter", richTextEnabled: true,
+        onChange: setValue,
+        onSubmit: () => submitted.push(ref.current?.getValue() ?? ""),
+        onTriggerEvent: triggers.onTriggerEvent, onEditorKeyDown: triggers.onEditorKeyDown,
+      });
+    }
+
+    act(() => root.render(createElement(Harness)));
+    typeText(editorHandle, "$cxc");
+    const textbox = hostEl.querySelector<HTMLElement>('[role="textbox"]')!;
+    act(() => {
+      editorHandle!.insertText("-unmatched-query");
+      textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    expect(submitted).toEqual(["$cxc-unmatched-query"]);
+  });
+
   it("$cxc -> cxc-loop · Antigravity (ungated by driver), shadowed hint, @cx -> Skills chip, @vsc -> VS Code app chip, @pr 123 -> nested Chrome window, @ㅁㅁ -> 메모", async () => {
     let editorHandle: ComposerEditorHandle | null = null;
     let latestValue = "";

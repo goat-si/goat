@@ -990,6 +990,7 @@ async fn start_inner(
     if let Some(after) = auto_settle_after_from_env()? {
         opts.auto_settle_after = after;
     }
+    opts.memory_auto_download = memory_auto_download_from_env(real_engine);
     // P3-U: the real computer use engine behind screen.app on macOS (the driver beside
     // goat2-host; approvals through the thread's needs-you requests). The fake engine's hosts
     // (tests) keep none, so app calls there answer computer_use_unavailable as before.
@@ -2324,6 +2325,39 @@ fn max_runs_from_env() -> Result<Option<usize>, String> {
     parse_max_runs(std::env::var("GOAT2_MAX_RUNS").ok().as_deref())
 }
 
+fn memory_auto_download_from_env(real_engine: bool) -> bool {
+    parse_memory_auto_download(
+        real_engine,
+        std::env::var("GOAT2_MEMORY_AUTO_DOWNLOAD").ok().as_deref(),
+        std::env::var("GOAT2_OFFLINE").ok().as_deref(),
+    )
+}
+
+fn parse_memory_auto_download(
+    real_engine: bool,
+    explicit: Option<&str>,
+    offline: Option<&str>,
+) -> bool {
+    if let Some(val) = explicit {
+        let normalized = val.trim().to_ascii_lowercase();
+        if matches!(normalized.as_str(), "0" | "false" | "off" | "no") {
+            return false;
+        }
+        if matches!(normalized.as_str(), "1" | "true" | "on" | "yes") {
+            return true;
+        }
+    }
+    if let Some(val) = offline
+        && matches!(
+            val.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes"
+        )
+    {
+        return false;
+    }
+    real_engine
+}
+
 fn parse_max_runs(value: Option<&str>) -> Result<Option<usize>, String> {
     let max = goat2_contracts::limits::MAX_CONCURRENT_RUNS;
     match value.map(str::trim) {
@@ -2460,6 +2494,25 @@ mod tests {
         assert!(parse_max_runs(Some("5")).is_err());
         assert!(parse_max_runs(Some("65")).is_err());
         assert!(parse_max_runs(Some("two")).is_err());
+    }
+
+    #[test]
+    fn memory_auto_download_gates_on_real_engine_and_explicit_env_overrides() {
+        // Default: fake/test engines never auto-download; real production hosts do.
+        assert!(!super::parse_memory_auto_download(false, None, None));
+        assert!(super::parse_memory_auto_download(true, None, None));
+        // Offline env disables auto-download even on real production hosts.
+        assert!(!super::parse_memory_auto_download(true, None, Some("1")));
+        assert!(!super::parse_memory_auto_download(true, None, Some("true")));
+        // Explicit GOAT2_MEMORY_AUTO_DOWNLOAD overrides defaults.
+        assert!(!super::parse_memory_auto_download(true, Some("0"), None));
+        assert!(!super::parse_memory_auto_download(true, Some("off"), None));
+        assert!(super::parse_memory_auto_download(false, Some("1"), None));
+        assert!(super::parse_memory_auto_download(
+            false,
+            Some("true"),
+            Some("1")
+        ));
     }
 
     #[test]
