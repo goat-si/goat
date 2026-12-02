@@ -1,4 +1,4 @@
-import { V1WorktreeCleanupPreviewPanel } from "@v1/surfaces";
+import { V1WorktreeCleanupPreviewPanel } from "@v1/surfaces/settings";
 
 /** Mount inside Settings > Storage's cleanup section.
  * Give that section id="storage-cleanup" so Review scrolls to it.

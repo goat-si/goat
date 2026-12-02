@@ -6,7 +6,7 @@
 import { useId, useState } from "react";
 import type { ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
 import { useRightPanelStore } from "../../../rightPanelStore";
-import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel";
+import { rightPanelThreadRef } from "../rightPanel/rightPanelActions";
 import { useCloseThreadDetails } from "../details/V1ThreadDetailsPopover";
 import { useOptionalHostClient } from "../../../../host/HostProvider";
 import { useWebT } from "../../../../i18n/index.ts";

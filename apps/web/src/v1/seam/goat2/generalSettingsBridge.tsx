@@ -22,7 +22,7 @@ import {
 } from "../../components/ui/select";
 import { Switch } from "../../components/ui/switch";
 import { updateClientSettings, useClientSettings } from "../hooks/useSettings";
-import type { GeneralClientSettings } from "./surfaces.types";
+import type { GeneralClientSettings } from "./surfaces-settings.types";
 
 export const DEFAULT_GENERAL_CLIENT_SETTINGS: GeneralClientSettings = {
   mathRenderingEnabled: DEFAULT_CLIENT_SETTINGS.mathRenderingEnabled,

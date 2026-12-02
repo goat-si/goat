@@ -12,7 +12,7 @@ import {
   V1SettingsSelect,
   V1SettingsSwitch,
   type GeneralClientSettings,
-} from "@v1/surfaces";
+} from "@v1/surfaces/settings";
 import { isImeComposingEvent } from "../../ui-state/ime.ts";
 
 const BROWSER_LINK_TARGET_OPTIONS: ReadonlyArray<{

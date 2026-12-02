@@ -7,6 +7,10 @@
     ".": {
       "types": "./src/index.ts",
       "import": "./src/index.ts"
+    },
+    "./gallery": {
+      "types": "./src/FaceGallery.tsx",
+      "import": "./src/FaceGallery.tsx"
     }
   },
   "scripts": {

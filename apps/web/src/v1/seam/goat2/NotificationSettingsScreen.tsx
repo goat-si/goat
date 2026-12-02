@@ -33,7 +33,7 @@ import { Button } from "../../components/ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../components/ui/select";
 import { ensureNotificationModeSynced } from "./notifications";
 import { FallbackToastProviders } from "./V1AppRootOverlay";
-import type * as Api from "./surfaces.types.ts";
+import type * as Api from "./surfaces-settings.types.ts";
 
 type Props = import("react").ComponentProps<typeof Api.NotificationSettingsScreen>;
 type ThreadAlerts = Props["threadAlerts"];

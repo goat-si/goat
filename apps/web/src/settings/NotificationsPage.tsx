@@ -1,7 +1,8 @@
 // Settings › Notifications (P5-N): v1's notification rows (seam goat2/NotificationSettingsScreen.tsx) inside the v1
 // boundary, wired to GOAT 2's notification preferences (notifications/prefs.ts).
 import { useLayoutEffect, useState, useSyncExternalStore } from "react";
-import { NotificationSettingsScreen, setV1Location, V1Boundary } from "@v1/surfaces";
+import { setV1Location, V1Boundary } from "@v1/surfaces";
+import { NotificationSettingsScreen } from "@v1/surfaces/settings";
 import { useClient } from "../host/HostProvider.tsx";
 import { notificationPrefs } from "../notifications/prefs.ts";
 

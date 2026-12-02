@@ -2,14 +2,13 @@
 // controls (GeneralSettingsScreen) with modular client-local sections (Reading & accessibility, Diff,
 // Sidebar & navigation, Links & browser, Side-chat confirmation, Related settings) and in-page search.
 import { useLayoutEffect, type ReactNode } from "react";
+import { setV1Location, V1Boundary } from "@v1/surfaces";
 import {
   GeneralSettingsScreen,
-  setV1Location,
-  V1Boundary,
   V1SettingsRow,
   V1SettingsSection,
   V1SettingsSwitch,
-} from "@v1/surfaces";
+} from "@v1/surfaces/settings";
 import { useWebT } from "../i18n/index.ts";
 import {
   isMenuBarResidencySupported,

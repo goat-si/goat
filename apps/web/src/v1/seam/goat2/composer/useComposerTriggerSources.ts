@@ -57,7 +57,7 @@ import {
   subscribeMentionUsageStore,
 } from "../../../../composer/mentionUsageStore.ts";
 import { useHostSettingsFeed } from "../hostSettingsFeed.ts";
-import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel.tsx";
+import { rightPanelThreadRef } from "../rightPanel/rightPanelActions.ts";
 import { basenameForChipPath } from "./composerChipNodes.tsx";
 import {
   buildUnifiedAtMentionItems,

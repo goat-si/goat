@@ -1,7 +1,8 @@
 // Settings › Developer (#6D): live client & host diagnostics inside the [data-v1] boundary,
 // fed exclusively from live GOAT 2 host selectors, host context, projects feed, and provider entries.
 import { useLayoutEffect, useMemo } from "react";
-import { DeveloperSettingsScreen, setV1Location, V1Boundary, type DeveloperDiagnosticsData } from "@v1/surfaces";
+import { setV1Location, V1Boundary } from "@v1/surfaces";
+import { DeveloperSettingsScreen, type DeveloperDiagnosticsData } from "@v1/surfaces/settings";
 import { useHostContext, useHostSelector } from "../host/HostProvider.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";

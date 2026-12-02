@@ -1,7 +1,8 @@
 // Usage mode (P6-U #6E + Wave A-3): opens from RailUsage, Cmd+U / Ctrl+U, or CommandPalette "Open usage".
 // Mounts V1UsageScreen inside a V1Boundary over live W4-1 ProviderUsage + CLI usage ledger + hostState.cards[*].contextUsage.
 import { useCallback, useEffect, type ReactNode } from "react";
-import { setV1Location, V1Boundary, V1UsageScreen } from "@v1/surfaces";
+import { setV1Location, V1Boundary } from "@v1/surfaces";
+import { V1UsageScreen } from "@v1/surfaces/usage";
 import * as P from "../paper/parts.tsx";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
 import type { ThreadCard } from "../host/wire.ts";

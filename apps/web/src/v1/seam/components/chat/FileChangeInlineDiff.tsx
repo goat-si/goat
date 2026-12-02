@@ -8,21 +8,18 @@ import type { OrchestrationV2ProjectedTurnItem, RunId, ScopedThreadRef } from "@
 import {
   extractFilePatch,
   fileChangeTargetPaths,
+  findPatchFile,
   INLINE_DIFF_MAX_LINES,
   inlineDiffLineCount,
+  resolveFileDiffPath,
 } from "@goat/client-runtime/work-log/file-change-diff";
 import { turnItemDetailRevision } from "@goat/client-runtime/work-log/item-detail";
 import { workspaceRelativeFilePath } from "@goat/shared/path";
 import type { FileDiffMetadata } from "@pierre/diffs";
+import { parsePatchFiles } from "@pierre/diffs/utils/parsePatchFiles";
 import { Component, lazy, memo, Suspense, useEffect, useState, type ErrorInfo, type ReactNode } from "react";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import type { DiffPanelSourceItem, OpenTurnDiff } from "../../diffPanelStore.ts";
-import {
-  findPatchFile,
-  getDiffLineStat,
-  getRenderablePatch,
-  resolveFileDiffPath,
-} from "../../../lib/diffRendering.ts";
 import { useClientSettings } from "../../hooks/useSettings.ts";
 import { useTurnItemDetail } from "../../state/queries.ts";
 import { InlineButton } from "../../../components/ui/button.tsx";
@@ -39,12 +36,44 @@ function InlineDiffNote({ children }: { readonly children: ReactNode }) {
 const parsedPatchCache = new Map<string, ReadonlyArray<FileDiffMetadata>>();
 const PARSED_PATCH_CACHE_SIZE = 16;
 
+function fnv1a32(input: string, seed = 0x811c9dc5, multiplier = 0x01000193): number {
+  let hash = seed >>> 0;
+  for (let index = 0; index < input.length; index += 1) {
+    hash ^= input.charCodeAt(index);
+    hash = Math.imul(hash, multiplier) >>> 0;
+  }
+  return hash >>> 0;
+}
+
+function getDiffLineStat(files: ReadonlyArray<FileDiffMetadata>): { additions: number; deletions: number } {
+  let additions = 0;
+  let deletions = 0;
+  for (const file of files) {
+    for (const hunk of file.hunks) {
+      additions += hunk.additionLines;
+      deletions += hunk.deletionLines;
+    }
+  }
+  return { additions, deletions };
+}
+
 function parsePatch(patch: string, scope: string): ReadonlyArray<FileDiffMetadata> {
   const key = `${scope}\u0000${patch}`;
   const cached = parsedPatchCache.get(key);
   if (cached !== undefined) return cached;
-  const renderable = getRenderablePatch(patch, scope);
-  const files = renderable?.kind === "files" ? renderable.files : [];
+  let files: ReadonlyArray<FileDiffMetadata> = [];
+  if (patch.trim()) {
+    try {
+      const primary = fnv1a32(patch).toString(36);
+      const secondary = fnv1a32(patch, 0x9e3779b9, 0x85ebca6b).toString(36);
+      const parsedPatches = parsePatchFiles(patch, {
+        cacheKeyPrefix: `${scope}:${patch.length}:${primary}:${secondary}`,
+      });
+      files = parsedPatches.flatMap((parsedPatch) => parsedPatch.files);
+    } catch {
+      files = [];
+    }
+  }
   parsedPatchCache.set(key, files);
   const oldest = parsedPatchCache.keys().next().value;
   if (parsedPatchCache.size > PARSED_PATCH_CACHE_SIZE && oldest !== undefined) {

@@ -52,6 +52,55 @@ export default defineConfig({
           asset.originalFileNames.some((path) => /[/\\]pdfjs-dist[/\\]wasm[/\\]/.test(path))
             ? `assets/pdfjs-${pdfjsPkg.version}/[name][extname]`
             : "assets/[name]-[hash][extname]",
+        codeSplitting: {
+          groups: [
+            {
+              name: "vendor-react",
+              priority: 100,
+              test: /[/\\]node_modules[/\\](?:react|react-dom|scheduler|use-sync-external-store)[/\\]/,
+            },
+            {
+              name: "vendor-effect",
+              priority: 95,
+              test: /[/\\]node_modules[/\\](?:effect|@effect[/\\][^/\\]+)[/\\]/,
+            },
+            {
+              name: "vendor-base-ui",
+              priority: 90,
+              test: /[/\\]node_modules[/\\](?:@base-ui[/\\][^/\\]+|@floating-ui[/\\][^/\\]+|tabbable)[/\\]/,
+            },
+            {
+              name: "vendor-editor",
+              priority: 85,
+              test: /[/\\]node_modules[/\\](?:@tiptap[/\\][^/\\]+|prosemirror-[^/\\]+)[/\\]/,
+            },
+            {
+              name: "vendor-markdown",
+              priority: 80,
+              test: /[/\\]node_modules[/\\](?:react-markdown|remark-[^/\\]+|rehype-[^/\\]+|unified|mdast-[^/\\]+|hast-[^/\\]+|micromark[^/\\]*|parse5[^/\\]*|dompurify|unbash)[/\\]/,
+            },
+            {
+              name: "vendor-ui-utils",
+              priority: 75,
+              test: /[/\\]node_modules[/\\](?:@legendapp[/\\][^/\\]+|@dnd-kit[/\\][^/\\]+|zustand|gt-react|tailwind-merge|class-variance-authority)[/\\]/,
+            },
+            {
+              name: "v1-contracts",
+              priority: 70,
+              test: /[/\\]src[/\\]v1[/\\]packages[/\\]contracts[/\\]/,
+            },
+            {
+              name: "v1-icons",
+              priority: 60,
+              test: /[/\\]src[/\\]v1[/\\]components[/\\](?:solar[/\\]|Icons\.tsx$)/,
+            },
+            {
+              name: "i18n-locales",
+              priority: 55,
+              test: /[/\\]src[/\\]i18n[/\\]translations[/\\]/,
+            },
+          ],
+        },
       },
     },
   },

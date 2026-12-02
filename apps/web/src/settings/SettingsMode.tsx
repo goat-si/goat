@@ -30,4 +30,7 @@ export const SETTINGS_DEVELOPER_PATH = "/settings/developer";
 export const SETTINGS_ABOUT_PATH = "/settings/about";
 export const SETTINGS_SECRETS_PATH = "/settings/secrets";
 export const SETTINGS_ROUTINES_PATH = "/settings/routines";
+export const SETTINGS_MACHINES_PATH = "/settings/machines";
+export const SETTINGS_NOTIFICATIONS_PATH = "/settings/notifications";
+export const SETTINGS_PERMISSIONS_PATH = "/settings/permissions";
 

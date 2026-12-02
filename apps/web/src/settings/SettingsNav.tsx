@@ -3,7 +3,8 @@
 // the sections in the boards' groups. Icons are v1's Solar glyphs (components/settings/SettingsSidebarNav.tsx
 // SETTINGS_SECTION_ICONS, lifted under src/v1). Non-live sections carry a subtle Planned badge.
 import { useEffect, useRef, useState, type ComponentType, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { scrollToSettingsTarget, setV1Location } from "@v1/surfaces";
+import { setV1Location } from "@v1/surfaces";
+import { scrollToSettingsTarget } from "@v1/surfaces/settings";
 import {
   ArchiveIcon, BellIcon, BlocksIcon, BotIcon, BrainIcon, CalendarClockIcon, CodeIcon, FolderIcon, GitBranchIcon, HardDriveIcon, InfoIcon, KeyboardIcon, LockIcon, MessageCircleIcon, MessagesSquareIcon, MonitorIcon, PaletteIcon, ServerIcon, Settings2Icon, SnapShotIcon, UserRoundIcon, XIcon,
 } from "../v1/components/solar/index.tsx";

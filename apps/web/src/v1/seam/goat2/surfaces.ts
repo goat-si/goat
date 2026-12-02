@@ -1,16 +1,20 @@
-// @v1/surfaces: every lifted v1 surface GOAT 2 mounts, typed against surfaces.types.ts (see there). Also the typecheck
-// entry of tsconfig.v1.json, so the v1 provider screens are checked even before a GOAT 2 frame mounts them.
+// @v1/surfaces: cold-path lifted v1 surfaces GOAT 2 mounts, typed against surfaces.types.ts (see there).
+// Non-cold-path screens (Settings, Fleet, Usage, Inbox, Right Panel, Terminal Drawer, Fixture) live in lazy
+// subpath barrels (@v1/surfaces/settings, /fleet, /usage, /inbox, /right-panel, /terminal, /fixture) so they
+// stay out of the main entry chunk.
 import type * as Api from "./surfaces.types.ts";
 export { useComposerAttachmentUploads } from "./useComposerAttachmentUploads.ts";
 import { toastManager } from "../../components/ui/toast";
-import { projectGroupTitleNeedsUpdate } from "../../components/settings/ProjectSettingsPanel.logic";
 import { copyThreadReference } from "../lib/copyThreadReference";
-import { hasFavoriteEditorBridge as hasFavoriteEditorBridgeFn, openPathInFavoriteEditor as openPathInFavoriteEditorFn } from "../editorPreferences";
+import {
+  hasFavoriteEditorBridge as hasFavoriteEditorBridgeFn,
+  openPathInFavoriteEditor as openPathInFavoriteEditorFn,
+} from "../editorPreferences";
 import { readLocalApi } from "../localApi";
 import { threadLinkMarkdown } from "./sidebar/threadMenu.ts";
-export const projectTitleNeedsUpdate: typeof Api.projectTitleNeedsUpdate = (title, custom, next, edited) => projectGroupTitleNeedsUpdate([{ title, hasCustomTitle: custom }], next, edited);
-export const projectSettingsToast: typeof Api.projectSettingsToast = (type, title, description) => { toastManager.add({ type, title, ...(description ? { description } : {}) }); };
-export const shortcutActionToast: typeof Api.shortcutActionToast = (type, title, description) => { toastManager.add({ type, title, ...(description ? { description } : {}) }); };
+export const shortcutActionToast: typeof Api.shortcutActionToast = (type, title, description) => {
+  toastManager.add({ type, title, ...(description ? { description } : {}) });
+};
 export const copyThreadReferenceMarkdown: typeof Api.copyThreadReferenceMarkdown = (card) => {
   const safeCard = card.title.trim().length > 0 ? card : { ...card, title: "Thread" };
   return copyThreadReference({
@@ -35,12 +39,8 @@ export const openExternalUrl: typeof Api.openExternalUrl = async (url) => {
   }
 };
 import { V1Boundary as Boundary } from "../V1Boundary.tsx";
-import { V1Fixture as Fixture } from "../fixture/V1Fixture.tsx";
 import { setGoat2Location, setGoat2Navigator } from "../npm/tanstack-react-router";
 import { installProviderPort as installPort, type ProviderPort } from "./providerPort";
-import { AppearanceSettingsScreen as AppearanceScreen } from "./AppearanceSettingsScreen";
-import { DeveloperSettingsScreen as DeveloperScreen } from "./DeveloperSettingsScreen";
-import { ShortcutsSettingsScreen as ShortcutsScreen } from "./ShortcutsSettingsScreen";
 import {
   isDefaultKeybindingCommand as isDefaultKeybindingCommandFn,
   resolveCommandForKeyboardEvent as resolveKeybindingCommandFn,
@@ -52,28 +52,21 @@ import {
   onOpenCommandPalette as onOpenCommandPaletteBus,
   openCommandPalette as openCommandPaletteBus,
 } from "../../commandPaletteBus";
-import { GeneralSettingsScreen as GeneralScreen } from "./GeneralSettingsScreen";
-import {
-  DEFAULT_GENERAL_CLIENT_SETTINGS as GENERAL_CLIENT_DEFAULTS,
-  isValidBrowserSearchUrlTemplate as isValidBrowserSearchUrlTemplateFn,
-  scrollToSettingsTarget as scrollToSettingsTargetFn,
-  updateGeneralClientSettings as updateGeneralClientSettingsFn,
-  useGeneralClientSettings as useGeneralClientSettingsFn,
-  useV1DiffHideTestFiles as useV1DiffHideTestFilesFn,
-  V1SettingResetButton as SettingsResetButtonComp,
-  V1SettingsButton as SettingsButtonComp,
-  V1SettingsInput as SettingsInputComp,
-  V1SettingsRow as SettingsRowComp,
-  V1SettingsSection as SettingsSectionComp,
-  V1SettingsSelect as SettingsSelectComp,
-  V1SettingsSwitch as SettingsSwitchComp,
-} from "./generalSettingsBridge.tsx";
-import { SkillsMcpSettingsScreen as SkillsMcpScreen } from "./SkillsMcpSettingsScreen";
-import { StorageSettingsScreen as StorageScreen } from "./StorageSettingsScreen";
 import { V1ThreadTimeline as ThreadTimeline } from "./timeline/V1ThreadTimeline.tsx";
 export { openThreadFindForId } from "./timeline/openThreadFind.ts";
-import { V1ThreadProjectScripts as ThreadProjectScripts, V1ThreadTerminal as ThreadTerminal, useThreadTerminalDrawer as useTerminalDrawer } from "./V1ThreadTerminal.tsx";
-import { closeThreadRightPanelTab as closeRightPanelTab, openThreadPullRequest as openPrTab, openThreadPullRequestsList as openPrListTab, toggleThreadDiffPanel as toggleDiffPanel, toggleThreadRightPanel as toggleRightPanel, V1ThreadRightPanel as ThreadRightPanel, useThreadRightPanel as useRightPanel } from "./rightPanel/V1ThreadRightPanel.tsx";
+import {
+  useThreadTerminalDrawer as useTerminalDrawer,
+  V1ThreadTerminalController as ThreadTerminalController,
+} from "./terminal/terminalDrawerState.tsx";
+import {
+  closeThreadRightPanelTab as closeRightPanelTab,
+  openThreadPullRequest as openPrTab,
+  openThreadPullRequestsList as openPrListTab,
+  toggleThreadDiffPanel as toggleDiffPanel,
+  toggleThreadRightPanel as toggleRightPanel,
+  useRetainRightPanelThread as useRetainRightPanelThreadHook,
+  useThreadRightPanel as useRightPanel,
+} from "./rightPanel/rightPanelActions.ts";
 import { V1AgentsDetailsSection as AgentsDetailsSection } from "./agents/V1AgentsDetailsSection.tsx";
 import { Goat2BrowserHost as BrowserHost } from "./browser/Goat2BrowserHost.tsx";
 import { useV1RequestDock as useRequestDock } from "./dock/useRequestDock.tsx";
@@ -82,7 +75,10 @@ import { ProjectAvatar as Avatar } from "./ProjectAvatar.tsx";
 import { prepareThreadShells as prepareShells } from "./sidebar/cardShell.ts";
 import { RailAccountMenu as AccountMenu } from "./RailAccountMenu.tsx";
 import { ThreadHeaderBreadcrumb as HeaderBreadcrumb } from "./ThreadHeaderBreadcrumb.tsx";
-import { ThreadTitlebarControls as TitlebarControls, useThreadSidebarWidth as useSidebarWidth } from "./ThreadSidebarTopBar.tsx";
+import {
+  ThreadTitlebarControls as TitlebarControls,
+  useThreadSidebarWidth as useSidebarWidth,
+} from "./ThreadSidebarTopBar.tsx";
 import {
   useSidebarActivityShortcutLabel as useSidebarActivityShortcutLabelHook,
   useSidebarActivityToggle as useSidebarActivityToggleHook,
@@ -99,7 +95,11 @@ import {
 } from "./sidebar/railPrefs.ts";
 import { ThreadSidebarList as SidebarList } from "./sidebar/ThreadSidebarList.tsx";
 import { ThreadSidebarHeader as SidebarHeader } from "./sidebar/ThreadSidebarHeader.tsx";
-import { NewThreadHero as Hero, useNewThreadTarget as useNewTarget, usePublishHostProjects as usePublishProjects } from "./NewThreadHero.tsx";
+import {
+  NewThreadHero as Hero,
+  useNewThreadTarget as useNewTarget,
+  usePublishHostProjects as usePublishProjects,
+} from "./NewThreadHero.tsx";
 import { V1ThreadComposer as ThreadComposer } from "./composer/V1ThreadComposer.tsx";
 import { ComposerPromptEditor } from "./composer/ComposerPromptEditor.tsx";
 import { createThreadChipAttrs } from "./composer/composerChipNodes.tsx";
@@ -112,19 +112,26 @@ import {
 import { useThreadComposerState } from "./composer/useThreadComposerState.ts";
 import { useComposerTriggers } from "./composer/useComposerTriggers.ts";
 import { V1BotFaceForCards as BotFaceForCards, BotFaceDrawing } from "./face/BotFaceV1.tsx";
-import { InboxScreen, useInboxSummary } from "./inbox/InboxScreen.tsx";
+import { useInboxSummary } from "./inbox/useInboxSummary.ts";
 import { setGoat2InboxSource as setInboxSource, installGoat2InboxPort as installInboxPort } from "./inbox/source.ts";
-import { V1SideChatCloseConfirm as SideChatCloseConfirm, V1SideChatSurface as SideChatSurface, V1SideChatToggle as SideChatToggle } from "./sideChat/V1SideChatSurface.tsx";
+import {
+  V1SideChatCloseConfirm as SideChatCloseConfirm,
+  V1SideChatSurface as SideChatSurface,
+  V1SideChatToggle as SideChatToggle,
+} from "./sideChat/V1SideChatSurface.tsx";
 import * as SideChat from "./sideChat/sideChatPort.ts";
-import { joinReviewComments, messageWithReviewComments, removeReviewComments, ReviewCommentChips, reviewCommentsSummary, splitReviewComments, useThreadReviewComments } from "./changes/threadReviewComments.tsx";
+import {
+  joinReviewComments,
+  messageWithReviewComments,
+  removeReviewComments,
+  ReviewCommentChips,
+  reviewCommentsSummary,
+  splitReviewComments,
+  useThreadReviewComments,
+} from "./changes/threadReviewComments.tsx";
 import type { ReviewCommentContext } from "../../reviewCommentContext";
 import { V1BotMarkdown as BotMarkdown } from "./BotMarkdown.tsx";
-import { QRCodeSvg } from "../../components/ui/qr-code";
 import { v1Notifications as notificationKit } from "./notifications.ts";
-import { NotificationSettingsScreen as NotificationScreen } from "./NotificationSettingsScreen.tsx";
-import { AboutSettingsScreen as AboutScreen } from "./AboutSettingsScreen.tsx";
-import { FleetScreen, FleetSidebar } from "./fleet/FleetScreen.tsx";
-import { V1UsageScreen as UsageScreen } from "./usage/V1UsageScreen.tsx";
 import { V1ProviderSubagentRow as ProviderSubagentRow } from "./agents/V1ProviderSubagentRow.tsx";
 import { V1AgentInlineRow as AgentInlineRow, V1AgentProviderIcon as AgentProviderIcon } from "./agents/V1AgentInlineRow.tsx";
 import { V1AgentTimeLabel as AgentTimeLabel } from "./agents/V1AgentTimeLabel.tsx";
@@ -151,7 +158,6 @@ export const V1ProviderSubagentRow: typeof Api.V1ProviderSubagentRow = ProviderS
 export const V1AgentInlineRow: typeof Api.V1AgentInlineRow = AgentInlineRow;
 export const V1AgentProviderIcon: typeof Api.V1AgentProviderIcon = AgentProviderIcon;
 export const V1AgentTimeLabel: typeof Api.V1AgentTimeLabel = AgentTimeLabel;
-export const V1Fixture: typeof Api.V1Fixture = Fixture;
 export const GoatWordmark: typeof Api.GoatWordmark = Wordmark;
 export const ProjectAvatar: typeof Api.ProjectAvatar = Avatar;
 export const prepareThreadShells: typeof Api.prepareThreadShells = prepareShells;
@@ -159,7 +165,8 @@ export const RailAccountMenu: typeof Api.RailAccountMenu = AccountMenu;
 export const ThreadHeaderBreadcrumb: typeof Api.ThreadHeaderBreadcrumb = HeaderBreadcrumb;
 export const ThreadTitlebarControls: typeof Api.ThreadTitlebarControls = TitlebarControls;
 export const useSidebarActivityToggle: typeof Api.useSidebarActivityToggle = useSidebarActivityToggleHook;
-export const useSidebarActivityShortcutLabel: typeof Api.useSidebarActivityShortcutLabel = useSidebarActivityShortcutLabelHook;
+export const useSidebarActivityShortcutLabel: typeof Api.useSidebarActivityShortcutLabel =
+  useSidebarActivityShortcutLabelHook;
 export const useThreadSidebarWidth: typeof Api.useThreadSidebarWidth = useSidebarWidth;
 export const SidebarResizeHandle: typeof Api.SidebarResizeHandle = ResizeHandle;
 export const RailMorePopover: typeof Api.RailMorePopover = MorePopover;
@@ -194,7 +201,6 @@ export const useV1ThreadComposerState: typeof Api.useV1ThreadComposerState = use
 export const useV1ComposerTriggers: typeof Api.useV1ComposerTriggers = useComposerTriggers;
 export const V1BotFace: typeof Api.V1BotFace = BotFaceForCards;
 export const V1BotFaceAt: typeof Api.V1BotFaceAt = BotFaceDrawing;
-export const V1InboxScreen: typeof Api.V1InboxScreen = InboxScreen;
 export const V1BotMarkdown: typeof Api.V1BotMarkdown = BotMarkdown;
 export const useV1InboxSummary: typeof Api.useV1InboxSummary = useInboxSummary;
 export const setGoat2InboxSource: typeof Api.setGoat2InboxSource = setInboxSource;
@@ -219,19 +225,10 @@ export const reviewComments: typeof Api.reviewComments = {
   summary: reviewCommentsSummary,
 };
 export const v1Notifications: typeof Api.v1Notifications = notificationKit;
-export const NotificationSettingsScreen: typeof Api.NotificationSettingsScreen = NotificationScreen;
-export const AboutSettingsScreen: typeof Api.AboutSettingsScreen = AboutScreen;
-export const V1FleetScreen: typeof Api.V1FleetScreen = FleetScreen;
-export const V1FleetSidebar: typeof Api.V1FleetSidebar = FleetSidebar;
-export const V1UsageScreen: typeof Api.V1UsageScreen = UsageScreen;
-export const V1QRCodeSvg: typeof Api.V1QRCodeSvg = QRCodeSvg;
 
 // The host's entries are validated where they enter v1 (toServerProvider decodes with v1's ServerProvider schema),
 // so the boundary accepts the plain GOAT 2 shape.
 export const installProviderPort: typeof Api.installProviderPort = (port) => installPort(port as ProviderPort | null);
-export const AppearanceSettingsScreen: typeof Api.AppearanceSettingsScreen = AppearanceScreen;
-export const DeveloperSettingsScreen: typeof Api.DeveloperSettingsScreen = DeveloperScreen;
-export const ShortcutsSettingsScreen: typeof Api.ShortcutsSettingsScreen = ShortcutsScreen;
 export const resolveKeybindingCommand: typeof Api.resolveKeybindingCommand = (event, context) =>
   resolveKeybindingCommandFn(
     {
@@ -260,29 +257,12 @@ export const onOpenCommandPalette: typeof Api.onOpenCommandPalette = (listener) 
   });
 export const initializeAppearance: typeof Api.initializeAppearance = initializeAppearanceFn;
 export const V1I18n: typeof Api.V1I18n = I18n;
-export const DEFAULT_GENERAL_CLIENT_SETTINGS: typeof Api.DEFAULT_GENERAL_CLIENT_SETTINGS = GENERAL_CLIENT_DEFAULTS;
-export const useGeneralClientSettings: typeof Api.useGeneralClientSettings = useGeneralClientSettingsFn;
-export const updateGeneralClientSettings: typeof Api.updateGeneralClientSettings = updateGeneralClientSettingsFn;
-export const useV1DiffHideTestFiles: typeof Api.useV1DiffHideTestFiles = useV1DiffHideTestFilesFn;
-export const isValidBrowserSearchUrlTemplate: typeof Api.isValidBrowserSearchUrlTemplate = isValidBrowserSearchUrlTemplateFn;
-export const scrollToSettingsTarget: typeof Api.scrollToSettingsTarget = scrollToSettingsTargetFn;
-export const V1SettingsSection: typeof Api.V1SettingsSection = SettingsSectionComp;
-export const V1SettingsRow: typeof Api.V1SettingsRow = SettingsRowComp;
-export const V1SettingResetButton: typeof Api.V1SettingResetButton = SettingsResetButtonComp;
-export const V1SettingsSwitch: typeof Api.V1SettingsSwitch = SettingsSwitchComp;
-export const V1SettingsSelect: typeof Api.V1SettingsSelect = SettingsSelectComp;
-export const V1SettingsInput: typeof Api.V1SettingsInput = SettingsInputComp;
-export const V1SettingsButton: typeof Api.V1SettingsButton = SettingsButtonComp;
-export const GeneralSettingsScreen: typeof Api.GeneralSettingsScreen = GeneralScreen;
-export const SkillsMcpSettingsScreen: typeof Api.SkillsMcpSettingsScreen = SkillsMcpScreen;
-export const StorageSettingsScreen: typeof Api.StorageSettingsScreen = StorageScreen;
 export const V1ThreadTimeline: typeof Api.V1ThreadTimeline = ThreadTimeline;
-export const V1ThreadTerminal: typeof Api.V1ThreadTerminal = ThreadTerminal;
-export const V1ThreadProjectScripts: typeof Api.V1ThreadProjectScripts = ThreadProjectScripts;
 export const useThreadTerminalDrawer: typeof Api.useThreadTerminalDrawer = useTerminalDrawer;
-export const V1ThreadRightPanel: typeof Api.V1ThreadRightPanel = ThreadRightPanel;
+export const V1ThreadTerminalController: typeof Api.V1ThreadTerminalController = ThreadTerminalController;
 export const V1ThreadDetailsPopover: typeof Api.V1ThreadDetailsPopover = ThreadDetailsPopover;
 export const useThreadRightPanel: typeof Api.useThreadRightPanel = useRightPanel;
+export const useRetainRightPanelThread: typeof Api.useRetainRightPanelThread = useRetainRightPanelThreadHook;
 export const toggleThreadRightPanel: typeof Api.toggleThreadRightPanel = toggleRightPanel;
 export const toggleThreadDiffPanel: typeof Api.toggleThreadDiffPanel = toggleDiffPanel;
 export const closeThreadRightPanelTab: typeof Api.closeThreadRightPanelTab = closeRightPanelTab;
@@ -298,25 +278,23 @@ export const setV1Location: typeof Api.setV1Location = (location) => {
 export const setV1Navigator: typeof Api.setV1Navigator = (navigate) =>
   setGoat2Navigator((options) => {
     const search =
-      typeof options.search === "function" ? options.search(current.search) : options.search ?? (options.to ? {} : current.search);
+      typeof options.search === "function"
+        ? options.search(current.search)
+        : (options.search ?? (options.to ? {} : current.search));
     navigate({ pathname: options.to ?? current.pathname, hash: options.hash ?? "", search });
   });
 
-// v1 WorktreeCleanupNotice and WorktreeCleanupPreviewPanel @ 916b5ccc1b2.
+// v1 WorktreeCleanupNotice (app-root mount; preview panel & storage sections live in @v1/surfaces/settings).
 export { installCleanupPort, installStorageCleanupSettingsWrite } from "./worktreeCleanup";
 export { connectSnoozeSettings } from "./generalSnoozePrefs";
 export { installWorkspaceRestorePort } from "./workspaceRestore";
 export { WorkspaceRestoreBanner } from "./WorkspaceRestoreBanner";
 export { ThreadWorkspaceBanner } from "../../components/chat/ThreadWorkspaceBanner";
 export { useThreadWorkspaceStatus, workspaceUnavailable } from "../../components/chat/useThreadWorkspaceStatus";
-export { Goat2WorktreeCleanupPreviewPanel as V1WorktreeCleanupPreviewPanel } from "./worktreeCleanup";
 export { WorktreeCleanupNotice as V1WorktreeCleanupNotice } from "../../components/WorktreeCleanupNotice";
-export { V1WorktreeSettingsSection } from "./WorktreeSettingsSection";
 
 export { installDiskUsagePort } from "./diskUsage";
-export { V1DiskUsageSection } from "./DiskUsageSection";
 export { DiskPressureNotificationCoordinator as V1DiskPressureNotificationCoordinator } from "../../components/DiskPressureNotificationCoordinator";
-export { V1WorktreeTableSection } from "./WorktreeTableSection";
 
 // P3-G / S12: Forge GitActionsControl, Thread PR chip, and Pull Requests panel tabs.
 export { installForgePort, useForgeCapability } from "./forge/forgePort.ts";
@@ -341,5 +319,6 @@ export const hasActiveComputerUseStrip: typeof Api.hasActiveComputerUseStrip = h
 export const ComputerUseStatusPill: typeof Api.ComputerUseStatusPill = ComputerUseStatusPillComp;
 export const ComputerUseEscStopNotice: typeof Api.ComputerUseEscStopNotice = ComputerUseEscStopNoticeComp;
 export const ComputerUseApprovalReceipt: typeof Api.ComputerUseApprovalReceipt = ComputerUseApprovalReceiptComp;
-export const ComputerUseEscStopHistoryLine: typeof Api.ComputerUseEscStopHistoryLine = ComputerUseEscStopHistoryLineComp;
+export const ComputerUseEscStopHistoryLine: typeof Api.ComputerUseEscStopHistoryLine =
+  ComputerUseEscStopHistoryLineComp;
 export const useEscEmergencyStop: typeof Api.useEscEmergencyStop = useEscEmergencyStopFn;

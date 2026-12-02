@@ -26,10 +26,13 @@ const surfacesMocks = vi.hoisted(() => ({
 
 vi.mock("@v1/surfaces", () => ({
   confirmDialog: surfacesMocks.confirmDialog,
-  projectSettingsToast: surfacesMocks.projectSettingsToast,
-  projectTitleNeedsUpdate: surfacesMocks.projectTitleNeedsUpdate,
   hasFavoriteEditorBridge: surfacesMocks.hasFavoriteEditorBridge,
   openPathInFavoriteEditor: surfacesMocks.openPathInFavoriteEditor,
+}));
+
+vi.mock("@v1/surfaces/settings", () => ({
+  projectSettingsToast: surfacesMocks.projectSettingsToast,
+  projectTitleNeedsUpdate: surfacesMocks.projectTitleNeedsUpdate,
 }));
 
 function resetSurfaceMocks(): void {

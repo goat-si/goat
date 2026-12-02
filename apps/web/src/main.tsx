@@ -23,7 +23,7 @@ if (scene === "12P-1") host.client.sendMessage({ botId: "reviewer", threadId: "t
 const rootEl = document.getElementById("root")!;
 if (new URLSearchParams(location.search).has("v1fixture")) {
   // CSS scoping / portal fixture for e2e/v1fixture.spec.ts.
-  void import("@v1/surfaces").then(({ V1Fixture }) => createRoot(rootEl).render(<V1Fixture />));
+  void import("@v1/surfaces/fixture").then(({ V1Fixture }) => createRoot(rootEl).render(<V1Fixture />));
 } else {
   createRoot(rootEl).render(
     <StrictMode>

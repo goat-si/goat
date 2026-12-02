@@ -20,7 +20,7 @@ import {
 } from "../../../components/threadActionMenu.logic.ts";
 import { toastManager } from "../../../components/ui/toast.tsx";
 import { showContextMenuFallback } from "../../../contextMenuFallback.ts";
-import { requestCustomSnooze } from "../../../components/CustomSnoozeDialog.tsx";
+import { requestCustomSnooze } from "./lazyCustomSnooze.tsx";
 import type { SidebarProjectSnapshot } from "../../../sidebarProjectGrouping.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { setNewThreadWorkspace, targetNewThread } from "../newThreadDraft.ts";

@@ -2,7 +2,8 @@
 // [data-v1] boundary, mounting P5-U2's exported DiskUsageSection, WorktreeSettingsSection,
 // WorktreeTableSection, and WorktreeCleanupPreviewPanel.
 import { useLayoutEffect } from "react";
-import { setV1Location, StorageSettingsScreen, V1Boundary } from "@v1/surfaces";
+import { setV1Location, V1Boundary } from "@v1/surfaces";
+import { StorageSettingsScreen } from "@v1/surfaces/settings";
 import { SETTINGS_PROVIDERS_PATH, SETTINGS_STORAGE_PATH } from "./SettingsMode.tsx";
 import { DiskUsageSection } from "./storage/DiskUsageSection.tsx";
 import { WorktreeCleanupPreviewPanel } from "./storage/WorktreeCleanupPreviewPanel.tsx";

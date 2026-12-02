@@ -19,7 +19,7 @@ import { ChevronLeftIcon } from "../../components/solar";
 import { WorkspacePageContainer } from "../../components/WorkspacePageContainer";
 import { Button } from "../../components/ui/button";
 import { readGoat2BuildStamp, type Goat2BuildStamp } from "../branding";
-import type { AboutUpdateInstallPolicy, AboutUpdateStatusProps } from "./surfaces.types.ts";
+import type { AboutUpdateInstallPolicy, AboutUpdateStatusProps } from "./surfaces-settings.types.ts";
 import { FallbackToastProviders } from "./V1AppRootOverlay";
 
 const INSTALL_POLICY_OPTIONS: ReadonlyArray<{

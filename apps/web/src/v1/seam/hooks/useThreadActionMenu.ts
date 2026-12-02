@@ -12,7 +12,7 @@ import {
   threadConfirmationPrompt,
   type ThreadConfirmationAction,
 } from "../../../threads/threadConfirmations.ts";
-import { requestCustomSnooze } from "../../components/CustomSnoozeDialog";
+import { requestCustomSnooze } from "../goat2/sidebar/lazyCustomSnooze.tsx";
 import {
   threadActionRequiresOperate,
   type ThreadActionMenuId,

@@ -2,15 +2,16 @@
 // (origin/dev 916b5ccc: Sidebar Activity view, ChatHeader, MessagesTimeline, TimelineWorkGroupRows, WorkLog,
 // TurnFoldLabel, ChatComposer/ComposerSurface, QueuedRunsControl), so the generated parts carry v1's
 // resolved look; this file maps GOAT 2 data onto them.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { openThreadFindForId } from "@v1/surfaces";
 import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
+import { RouteSuspenseFallback } from "../components/RouteSuspenseFallback.tsx";
 import { RAIL_WIDTH, SharedTitlebarControls, TITLEBAR_CONTROLS_LEFT, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
 import { useClient, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
-import { confirmDialog, createV1ThreadChipInsertion, getThreadConfirmations, hasActiveComputerUseStrip, isConfirmDialogActive, reviewComments as lineComments, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, openCommandPalette, openThreadPullRequest, resetNewThreadWorkspace, sideChat, SidebarResizeHandle, ThreadComputerUseStrip, ThreadSidebarHeader, ThreadHeaderBreadcrumb, ThreadSidebarList, toggleThreadDiffPanel, useComposerAttachmentUploads, useFollowUpBehavior, useNewThreadTarget, prepareThreadShells, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, useV1ComposerTriggers, useV1ThreadComposerState, V1AgentsDetailsSection, V1Boundary, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1GitActionsControl, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadDetailsPopover, V1ThreadPrChip, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
+import { confirmDialog, createV1ThreadChipInsertion, getThreadConfirmations, hasActiveComputerUseStrip, isConfirmDialogActive, reviewComments as lineComments, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, openCommandPalette, openThreadPullRequest, resetNewThreadWorkspace, sideChat, SidebarResizeHandle, ThreadComputerUseStrip, ThreadSidebarHeader, ThreadHeaderBreadcrumb, ThreadSidebarList, toggleThreadDiffPanel, useComposerAttachmentUploads, useFollowUpBehavior, useNewThreadTarget, prepareThreadShells, useRetainRightPanelThread, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, useV1ComposerTriggers, useV1ThreadComposerState, V1AgentsDetailsSection, V1Boundary, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1GitActionsControl, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadDetailsPopover, V1ThreadPrChip, V1ThreadTerminalController, V1ThreadTimeline, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
 import type { AgentCursorPhase, ChatAttachmentInput, RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
@@ -56,6 +57,13 @@ import { INITIAL_COMPUTER_USE_STATE, type HostClient } from "../host/client.ts";
 import { pushSidebarUndo } from "../v1/seam/components/sidebar/sidebarUndoStore.ts";
 import { ChildThreadApprovals } from "../v1/seam/goat2/composer/ChildThreadApprovals.tsx";
 import { ComposerTasksBadge } from "../v1/seam/goat2/composer/ComposerTasksBadge.tsx";
+
+const LazyV1ThreadRightPanel = lazy(() =>
+  import("@v1/surfaces/right-panel").then((m) => ({ default: m.V1ThreadRightPanel })),
+);
+const LazyV1ThreadTerminal = lazy(() =>
+  import("@v1/surfaces/terminal").then((m) => ({ default: m.V1ThreadTerminal })),
+);
 
 function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevision, onOpenThread, onOpenAgent }: {
   threadId: string; client: HostClient; selectedAgentKey: string | undefined;
@@ -363,6 +371,9 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   const hostProjects = useHostProjects();
   // P3-W: v1's right panel for the open thread (tab list per thread, kept on this device by v1's rightPanelStore).
   const rightPanel = useThreadRightPanel(ui.threadId);
+  useRetainRightPanelThread(ui.threadId);
+  const [rightPanelEverOpened, setRightPanelEverOpened] = useState(false);
+  if (rightPanel.open && !rightPanelEverOpened) setRightPanelEverOpened(true);
   const panelAgents = useAgents(client, ui.threadId);
   const nativePlace = ui.nativeAgent?.parentThreadId === ui.threadId ? ui.nativeAgent : null;
   const nativeAgent = nativePlace ? panelAgents.entries.find(entry => entry.key === nativePlace.key && entry.origin === "provider_native") : undefined;
@@ -384,6 +395,8 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   // P3-T: the header's terminal button is v1's "Toggle terminal drawer" (PanelLayoutControls) on the drawer state the
   // mod+j binding toggles (V1ThreadTerminal), with v1's shortcut label.
   const terminalDrawer = useThreadTerminalDrawer(selected?.id ?? null, selected?.engine.cwd ?? null);
+  const [terminalEverOpened, setTerminalEverOpened] = useState(false);
+  if (terminalDrawer.open && !terminalEverOpened) setTerminalEverOpened(true);
   const [workspaceRow, setWorkspaceRow] = useState<HTMLDivElement | null>(null);
   // G34: the open thread's composer area, measured by the terminal drawer for its height cap (v1 composerReservedHeight).
   const [composerArea, setComposerArea] = useState<HTMLDivElement | null>(null);
@@ -598,18 +611,22 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       rowRef={setWorkspaceRow} panelInline={panelInline} chatAway={panelInline && rightPanel.maximized}
       rightPanel={<V1Boundary data-right-panel-column="" style={{ display: "flex", flex: panelInline && rightPanel.maximized ? "1 1 0%" : "none", height: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>
         <div data-sidebar-state={inlineSidebarOpen ? "expanded" : "collapsed"} style={{ display: "contents" }}>
-        <V1ThreadRightPanel threadId={ui.threadId} cwd={selected?.engine.cwd ?? null} container={workspaceRow} onOpenThread={open}
-          agentsCount={panelAgents.counts.total}
-          agentsSurface={ui.threadId === null ? undefined : (key, revision) => <AgentsPanel key={ui.threadId!} threadId={ui.threadId!} client={client} selectedAgentKey={key} selectionRevision={revision} onOpenThread={open} onOpenAgent={openAgent} />}
-          onAsk={threadComposer ? (page) => threadComposer.insert(askText(page)) : undefined}
-          // A side chat tab's page (P3-T; v1 ChatView.tsx:3236-3242): nothing when the thread offers no side chat.
-          sideChat={sideChatAvailable ? (id: string) => (
-            <V1SideChatSurface key={id} parent={selected} threadId={id} cards={snap.cards}
-              renderThread={(sideId, empty) => <ThreadColumn key={sideId} card={snap.cards[sideId] ?? null} cards={snap.cards} onStarted={open} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} sideChatOf={selected} empty={empty} />} />
-          ) : null}
-          onCloseSideChats={sideChats.closeSideChats} onOpenSideChatThread={open}
-          onNewSideChat={sideChatAvailable ? () => { sideChats.newSideChat({ focus: true }); } : undefined}
-          newSideChatShortcut={sideChat.newSideChatShortcutLabel} sideChatParent={sideChatAvailable ? { card: selected, cards: snap.cards } : null} />
+        {rightPanel.open || rightPanelEverOpened ? (
+          <Suspense fallback={rightPanel.open ? <RouteSuspenseFallback variant="panel" /> : null}>
+            <LazyV1ThreadRightPanel threadId={ui.threadId} cwd={selected?.engine.cwd ?? null} container={workspaceRow} onOpenThread={open}
+              agentsCount={panelAgents.counts.total}
+              agentsSurface={ui.threadId === null ? undefined : (key, revision) => <AgentsPanel key={ui.threadId!} threadId={ui.threadId!} client={client} selectedAgentKey={key} selectionRevision={revision} onOpenThread={open} onOpenAgent={openAgent} />}
+              onAsk={threadComposer ? (page) => threadComposer.insert(askText(page)) : undefined}
+              // A side chat tab's page (P3-T; v1 ChatView.tsx:3236-3242): nothing when the thread offers no side chat.
+              sideChat={sideChatAvailable ? (id: string) => (
+                <V1SideChatSurface key={id} parent={selected} threadId={id} cards={snap.cards}
+                  renderThread={(sideId, empty) => <ThreadColumn key={sideId} card={snap.cards[sideId] ?? null} cards={snap.cards} onStarted={open} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} sideChatOf={selected} empty={empty} />} />
+              ) : null}
+              onCloseSideChats={sideChats.closeSideChats} onOpenSideChatThread={open}
+              onNewSideChat={sideChatAvailable ? () => { sideChats.newSideChat({ focus: true }); } : undefined}
+              newSideChatShortcut={sideChat.newSideChatShortcutLabel} sideChatParent={sideChatAvailable ? { card: selected, cards: snap.cards } : null} />
+          </Suspense>
+        ) : null}
         <V1SideChatCloseConfirm />
         </div>
       </V1Boundary>}
@@ -682,7 +699,12 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           }, notice: sideChats.notice === null ? null : { text: sideChats.notice, dismiss: sideChats.dismissNotice } } : {})} />}
         </div>
         {nativePlace && <div style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column" }}>{nativeAgent ? <NativeAgentView key={nativeAgent.key} initial={nativeAgent} client={client} providers={providers ?? []} onParent={() => setUi({ nativeAgent: null })} /> : <div role="status">{nativeHistoryError ?? (panelAgents.complete ? "Agent activity is unavailable" : "Loading agent activity…")}</div>}</div>}
-        <V1ThreadTerminal threadId={selected?.id ?? null} cwd={selected?.engine.cwd ?? null} composerArea={composerArea} />
+        <V1ThreadTerminalController threadId={selected?.id ?? null} cwd={selected?.engine.cwd ?? null} />
+        {terminalDrawer.open || terminalEverOpened ? (
+          <Suspense fallback={terminalDrawer.open ? <RouteSuspenseFallback variant="drawer" /> : null}>
+            <LazyV1ThreadTerminal threadId={selected?.id ?? null} cwd={selected?.engine.cwd ?? null} composerArea={composerArea} skipController />
+          </Suspense>
+        ) : null}
       </div>} />
   );
 }

@@ -9,7 +9,7 @@ import {
   V1SettingsSection,
   V1SettingsSelect,
   type GeneralClientSettings,
-} from "@v1/surfaces";
+} from "@v1/surfaces/settings";
 
 const PROJECT_GROUPING_OPTIONS: ReadonlyArray<{
   readonly value: GeneralClientSettings["sidebarProjectGroupingMode"];

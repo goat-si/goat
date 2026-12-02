@@ -2,7 +2,7 @@
 import type { Project } from "@goat2/contracts-rs";
 import type { UiState } from "./uiState.ts";
 import { SETTINGS_GENERAL_PATH, SETTINGS_PROJECTS_PATH } from "../settings/SettingsMode.tsx";
-import { SETTINGS_MACHINES_PATH } from "../settings/MachinesSettingsPage.tsx";
+import { SETTINGS_MACHINES_PATH } from "../settings/SettingsMode.tsx";
 
 export interface V1NavigationTarget {
   readonly pathname: string;

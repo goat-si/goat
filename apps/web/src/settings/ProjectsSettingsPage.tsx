@@ -17,9 +17,11 @@ import {
   confirmDialog,
   hasFavoriteEditorBridge,
   openPathInFavoriteEditor,
+} from "@v1/surfaces";
+import {
   projectSettingsToast,
   projectTitleNeedsUpdate,
-} from "@v1/surfaces";
+} from "@v1/surfaces/settings";
 import { AddProjectCard } from "./projects/AddProjectCard.tsx";
 import { ProjectCheckoutsCard } from "./projects/ProjectCheckoutsCard.tsx";
 import { ProjectIconBadge, ProjectIconEditorRow } from "./projects/ProjectIconBadge.tsx";

@@ -8,7 +8,7 @@ import {
   V1SettingsSection,
   V1SettingsSelect,
   V1SettingsSwitch,
-} from "@v1/surfaces";
+} from "@v1/surfaces/settings";
 
 const SCREEN_READER_ANNOUNCEMENT_OPTIONS: ReadonlyArray<{
   readonly value: "status" | "messages" | "everything";

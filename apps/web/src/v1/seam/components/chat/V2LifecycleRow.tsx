@@ -63,7 +63,7 @@ import { formatShortTimestamp } from "../../../timestampFormat";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server.ts";
 import { environmentThreadDetails } from "../../state/threads.ts";
 import { useRightPanelStore } from "../../../rightPanelStore.ts";
-import { rightPanelThreadRef } from "../../goat2/rightPanel/V1ThreadRightPanel.tsx";
+import { rightPanelThreadRef } from "../../goat2/rightPanel/rightPanelActions.ts";
 import { useTimelineConversationLink } from "../../goat2/timeline/threadContext.ts";
 
 export type { HandoffTimelineRun } from "@goat/client-runtime/handoff";

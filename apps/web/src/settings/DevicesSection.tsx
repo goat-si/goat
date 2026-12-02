@@ -3,7 +3,8 @@
 // listed with Remove and Revoke all others. The QR text carries the invite secret and stays in local state only.
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { PhoneInvite, PhoneRow } from "@goat2/contracts-rs";
-import { confirmDialog, V1QRCodeSvg } from "@v1/surfaces";
+import { confirmDialog } from "@v1/surfaces";
+import { V1QRCodeSvg } from "@v1/surfaces/settings";
 import { useClient } from "../host/HostProvider.tsx";
 import { PAIRING_OUTCOME as OUTCOME, phoneCommandMessage as message, type PhonePairing, type PhonesFeed } from "../host/phones.ts";
 import type { CommandResult } from "../host/wire.ts";

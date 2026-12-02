@@ -43,7 +43,7 @@ import { cardEnvironmentId, cardShell, projectFolderOf, type Goat2SidebarCard } 
 import { foldLaunchedThreadsByFamily, shownLaunchChildrenWithAttention } from "./launchFoldFamilies.ts";
 import { InThreadSidebar } from "./inThreadSidebar.ts";
 import { showContextMenuFallback } from "../../../contextMenuFallback.ts";
-import { CustomSnoozeDialogHost } from "../../../components/CustomSnoozeDialog.tsx";
+import { CustomSnoozeDialogHost } from "./lazyCustomSnooze.tsx";
 import { useClientSettings } from "../../hooks/useSettings.ts";
 import { useNavigate } from "../../npm/tanstack-react-router";
 import { delegatedChildMenuItems, openSidebarThreadMenu, stopDelegatedChildThread } from "./threadMenu.ts";

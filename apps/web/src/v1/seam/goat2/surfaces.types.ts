@@ -6,8 +6,6 @@ import type { ComponentType, HTMLAttributes, KeyboardEvent as ReactKeyboardEvent
 export type ComposerUploadItem = { id: string; type: "image" | "file"; name: string; mimeType: string; sizeBytes: number; previewUrl?: string; status: "uploading" | "ready" | "failed"; progress?: number; reason?: string; retryable?: boolean };
 export type ComposerUploads = { available: boolean; add: (files: File[]) => void; remove: (id: string) => void; retry: (id: string) => void; clearSent: (sentAttachmentIds?: ReadonlyArray<string>) => void; items: ComposerUploadItem[]; attachments: import("@goat2/contracts-rs").ChatAttachmentInput[]; pending: boolean; hasFailed: boolean };
 export declare function useComposerAttachmentUploads(input: { threadId: string | null }): ComposerUploads;
-export declare function projectTitleNeedsUpdate(title: string, custom: boolean, next: string, edited: boolean): boolean;
-export declare function projectSettingsToast(type: "error" | "warning", title: string, description?: string): void;
 export declare function shortcutActionToast(type: "success" | "error", title: string, description?: string): void;
 /** Copies active thread reference markdown via threadLinkMarkdown + copyThreadReference with v1 toast feedback (W8-4). */
 export declare function copyThreadReferenceMarkdown(card: import("@goat2/contracts-rs").ThreadCard): Promise<void>;
@@ -48,8 +46,6 @@ export declare function getThreadConfirmations(): {
   readonly confirmThreadArchive: boolean;
   readonly confirmThreadDelete: boolean;
 };
-/** ?v1fixture: CSS scoping and portal-root check (e2e/v1fixture.spec.ts). */
-export declare const V1Fixture: ComponentType;
 /** v1's GOAT mark (components/GoatWordmark.tsx): a currentColor svg, sized by width/height; needs no [data-v1] boundary. */
 export declare const GoatWordmark: ComponentType<SVGProps<SVGSVGElement>>;
 /** v1's project icon without a favicon (ProjectFavicon fallback: ProjectMonogram from the project name). */
@@ -350,54 +346,6 @@ export interface ProviderPortShape {
 /** Installs (or with null removes) the port the lifted provider screens read through. */
 export declare const installProviderPort: (port: ProviderPortShape | null) => void;
 
-/** Settings > Appearance (Wave 6-W3, Part 6): reactive theme mode, contrast, diff colors, typography, and motion. */
-export declare const AppearanceSettingsScreen: ComponentType;
-
-/** Settings > Developer (#6D): live client & host diagnostics backed by GOAT 2 host selectors, build info, and provider probes. */
-export interface DeveloperDiagnosticsData {
-  readonly transportState: "open" | "connecting" | "closed";
-  readonly demoMode: boolean;
-  readonly desktop: boolean;
-  readonly everConnected: boolean;
-  readonly disconnectCount: number;
-  readonly outboxLength: number;
-  readonly fromCache: boolean;
-  readonly cardsCaughtUp: boolean;
-  readonly build: {
-    readonly commit: string;
-    readonly branch: string;
-    readonly builtAt: string;
-    readonly dirty?: boolean | undefined;
-  } | null;
-  readonly store: {
-    readonly threads: number;
-    readonly activeRunningThreads: number;
-    readonly needsYouThreads: number;
-    readonly queuedThreads: number;
-    readonly failedThreads: number;
-    readonly bots: number;
-    readonly projects: number;
-    readonly projectsAvailable: boolean;
-  };
-  readonly providers: ReadonlyArray<{
-    readonly driver: string;
-    readonly enabled: boolean;
-    readonly installed: boolean;
-    readonly probeStatus: "ready" | "warning" | "error" | "disabled";
-    readonly authStatus: "authenticated" | "unauthenticated" | "unknown" | (string & {});
-  }> | null;
-  readonly providersUnavailable: boolean;
-  readonly sessionUptimeMs?: number | undefined;
-  readonly capturedAt?: string | undefined;
-}
-export interface DeveloperSettingsScreenProps {
-  readonly data: DeveloperDiagnosticsData;
-  readonly onSnapshotCopied?: (json: string) => void;
-}
-export declare const DeveloperSettingsScreen: ComponentType<DeveloperSettingsScreenProps>;
-
-/** Settings > Shortcuts (W6-W4): Verbatim GOAT 1 KeybindingsSettingsPanel backed by local custom overrides. */
-export declare const ShortcutsSettingsScreen: ComponentType;
 /** Resolves a keyboard event against the live merged keybindings (defaults + local custom overrides). */
 export declare function resolveKeybindingCommand(
   event: {
@@ -450,136 +398,12 @@ export declare function initializeAppearance(): void;
  * Mounted once at the app root; every V1Boundary also carries it. */
 export declare const V1I18n: ComponentType<{ readonly children: ReactNode }>;
 
-/** Subset of live client-local settings read/written by Settings > General modular sections. */
-export interface GeneralClientSettings {
-  readonly mathRenderingEnabled: boolean;
-  readonly screenReaderAnnouncements: "status" | "messages" | "everything";
-  readonly panelAnimationDurationMs: number;
-  readonly diffLayout: "stacked" | "split";
-  readonly diffFilesCollapsed: boolean;
-  readonly diffIgnoreWhitespace: boolean;
-  readonly sidebarProjectGroupingMode: "repository" | "repository_path" | "separate";
-  readonly sidebarProjectSortOrder: "updated_at" | "created_at" | "manual";
-  readonly sidebarThreadSortOrder: "updated_at" | "created_at";
-  readonly browserLinkTarget: "system" | "app";
-  readonly browserSearchEngine: "duckduckgo" | "google" | "bing" | "brave" | "kagi" | "ecosia" | "custom";
-  readonly browserCustomSearchUrl: string;
-  readonly browserDefaultZoomFactor: number;
-  readonly browserDefaultAppearance: "system" | "light" | "dark";
-  readonly browserRecordingFrameRate: 30 | 60;
-  readonly browserRecordingShowKeyPresses: boolean;
-  readonly browserRecordingShowMousePresses: boolean;
-}
-
-export declare const DEFAULT_GENERAL_CLIENT_SETTINGS: GeneralClientSettings;
-export declare function useGeneralClientSettings(): GeneralClientSettings;
-export declare function updateGeneralClientSettings(patch: Partial<GeneralClientSettings>): Promise<boolean>;
-export declare function useV1DiffHideTestFiles(): readonly [boolean, (next: boolean) => void];
-export declare function isValidBrowserSearchUrlTemplate(template: string): boolean;
-export declare function scrollToSettingsTarget(targetId: string, options?: { readonly highlight?: boolean }): boolean;
-
-/** Lifted v1 settings layout & form primitives for GOAT 2 settings sections inside V1Boundary. */
-export declare const V1SettingsSection: ComponentType<{
-  readonly id?: string;
-  readonly title: string;
-  readonly className?: string;
-  readonly children: ReactNode;
-}>;
-export declare const V1SettingsRow: ComponentType<{
-  readonly id?: string;
-  readonly title: ReactNode;
-  readonly description?: ReactNode;
-  readonly status?: ReactNode;
-  readonly resetAction?: ReactNode;
-  readonly control?: ReactNode;
-  readonly className?: string;
-  readonly children?: ReactNode;
-}>;
-export declare const V1SettingResetButton: ComponentType<{
-  readonly label: string;
-  readonly tooltip?: string;
-  readonly disabled?: boolean;
-  readonly onClick: () => void;
-}>;
-export declare const V1SettingsSwitch: ComponentType<{
-  readonly checked: boolean;
-  readonly disabled?: boolean;
-  readonly ariaLabel: string;
-  readonly onCheckedChange: (checked: boolean) => void;
-}>;
-export declare const V1SettingsSelect: ComponentType<{
-  readonly value: string;
-  readonly options: ReadonlyArray<{ readonly value: string; readonly label: string }>;
-  readonly ariaLabel: string;
-  readonly disabled?: boolean;
-  readonly className?: string;
-  readonly onValueChange: (value: string) => void;
-}>;
-export declare const V1SettingsInput: ComponentType<{
-  readonly value: string;
-  readonly placeholder?: string;
-  readonly ariaLabel: string;
-  readonly disabled?: boolean;
-  readonly className?: string;
-  readonly onChange: (value: string) => void;
-  readonly onBlur?: (value: string) => void;
-  readonly onKeyDown?: (event: ReactKeyboardEvent<HTMLInputElement>) => void;
-}>;
-export declare const V1SettingsButton: ComponentType<{
-  readonly variant?: "outline" | "ghost-muted";
-  readonly size?: "sm" | "compact";
-  readonly disabled?: boolean;
-  readonly ariaLabel?: string;
-  readonly className?: string;
-  readonly onClick: () => void;
-  readonly children: ReactNode;
-}>;
-
-/** Settings > General: host general settings, client display/composer/snooze preferences, and unified ModelChip text-generation picker. */
-export declare const GeneralSettingsScreen: ComponentType<{
-  readonly renderModelPicker?: (props: {
-    readonly selection: {
-      readonly instanceId: string;
-      readonly model: string;
-      readonly options?: ReadonlyArray<{ readonly id: string; readonly value: string | boolean }> | null;
-    };
-    readonly disabled: boolean;
-    readonly onChange: (next: {
-      readonly instanceId: string;
-      readonly model: string;
-      readonly options?: ReadonlyArray<{ readonly id: string; readonly value: string | boolean }> | null;
-    }) => void;
-  }) => ReactNode;
-  readonly topSlot?: ReactNode;
-  readonly afterGeneralSlot?: ReactNode;
-  readonly confirmationsExtraRows?: ReactNode;
-  readonly afterConfirmationsSlot?: ReactNode;
-}>;
-
-/** Settings > Skills & MCP (W4-3): AgentToolsSettings, external McpServersSettings, and GlobalSkillsSettings. */
-export declare const SkillsMcpSettingsScreen: ComponentType;
-
 /** Where the GOAT 2 frame is, for v1 code that reads its router location (settings paths, ?instanceId=). */
 export interface V1Location { readonly pathname: string; readonly hash?: string; readonly search?: Readonly<Record<string, unknown>> }
 export declare const setV1Location: (location: V1Location) => void;
 /** How v1 code moves: the GOAT 2 frame receives the resolved target (v1 useNavigate / Link). */
 export declare const setV1Navigator: (navigate: (to: Required<V1Location>) => void) => void;
 
-/**
- * A GOAT 2 thread drawn by v1's own MessagesTimeline (lane F, wp7): the thread's log lines and streaming text become v1
- * projected turn items; every row, markdown included, is v1's.
- */
-export declare const V1ThreadTerminal: ComponentType<{ threadId: string | null; cwd: string | null; composerArea?: HTMLElement | null }>;
-/**
- * v1's ProjectScriptsControl for the thread's project (P3-T project scripts): Run <script> with the script menu, or
- * "Add project script" without scripts; a run opens a new drawer terminal and types the command into it. Draws nothing
- * for a thread outside a project. displayMode "panel" is v1's ≡ details row (P3-W), "toolbar" v1's header actions.
- */
-export declare const V1ThreadProjectScripts: ComponentType<{
-  threadId: string | null;
-  cwd: string | null;
-  displayMode?: "toolbar" | "panel";
-}>;
 /** The header's "Toggle terminal drawer" (v1 PanelLayoutControls, P3-T): the thread's drawer open state in v1's
  * terminalUiStateStore, the same one the mod+j binding toggles, and v1's shortcut label. Unavailable without a workspace. */
 export declare function useThreadTerminalDrawer(threadId: string | null, cwd: string | null): {
@@ -588,6 +412,11 @@ export declare function useThreadTerminalDrawer(threadId: string | null, cwd: st
   readonly shortcutLabel: string | null;
   readonly toggle: () => void;
 };
+/** Eager lightweight controller for terminal.toggle (mod+j), host wiring, project-script shortcuts, and script run errors. */
+export declare const V1ThreadTerminalController: ComponentType<{
+  readonly threadId: string | null;
+  readonly cwd: string | null;
+}>;
 
 /**
  * One side chat tab (P3-T, PRD part3/side-chat.md; v1 components/sideChat/SideChatSurface.tsx without its header): the
@@ -638,39 +467,12 @@ export declare const sideChat: {
   /** A side chat's unsent text by side thread id (null for a main thread), kept while its tab is not shown; empty removes it. */
   readonly useSideChatDraft: (threadId: string | null) => readonly [string, (update: string | ((current: string) => string)) => void];
 };
-/** P3-W: v1's right panel tab frame for a thread (seam goat2/rightPanel/V1ThreadRightPanel.tsx): Chrome-style tabs,
- * "+" menu, "Open a surface", full view and collapse; inline beside the chat column, a sheet below 980px. Render it
- * inside a V1Boundary as the workspace row's last column. */
-export declare const V1ThreadRightPanel: ComponentType<{
-  readonly threadId: string | null;
-  /** The thread's workspace folder (terminal and files need one, as v1's active project). */
-  readonly cwd: string | null;
-  /** The row the panel shares with the chat column; caps the panel width (v1 workspaceLayoutElement). */
-  readonly container: HTMLElement | null;
-  /** The page of a side chat tab, by side thread id (P3-T's V1SideChatSurface); null when the thread offers no side chat. */
-  readonly sideChat?: ((threadId: string) => ReactNode) | null;
-  /** P3-T: closing side chat tabs archives their side chats (sideChat.useSideChats closeSideChats). */
-  readonly onCloseSideChats?: (threadIds: readonly string[]) => void;
-  /** P3-T: opens a side chat as a full thread (the tab menu's "Open as a full thread", P3-W). */
-  readonly onOpenSideChatThread?: (threadId: string) => void;
-  /** P3-W: the "+" menu's "New side chat" (P3-T's newSideChat); absent when the thread offers no side chat. */
-  readonly onNewSideChat?: (() => void) | undefined;
-  readonly newSideChatShortcut?: string | undefined;
-  /** P3-W: the parent thread's card and the cards its shell reads, for a side chat tab's tooltip "Side N · <title> · <status>". */
-  readonly sideChatParent?: {
-    readonly card: import("@goat2/contracts-rs").ThreadCard;
-    readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
-  } | null | undefined;
-  /** P3-B: Ask in a Browser tab hands its page here (the thread's composer). Absent: no composer, Ask is hidden. */
-  readonly onAsk?: ((page: { readonly url: string; readonly title: string }) => void) | undefined;
-  readonly onOpenThread?: ((threadId: string) => void) | undefined;
-  readonly agentsCount?: number | undefined;
-  readonly agentsSurface?: ((selectedAgentKey: string | undefined, selectionRevision: number | undefined) => ReactNode) | undefined;
-}>;
 /** P3-B: the app-root host of built-in browser tabs (v1 ElectronBrowserHost's role; seam goat2/browser/
  * Goat2BrowserHost.tsx). Mount once inside a V1Boundary; renders nothing outside the desktop app. A tab's <webview>
  * starts only once its Browser tab has been shown in this app session. */
 export declare const Goat2BrowserHost: ComponentType;
+/** Retains the viewed thread key for Goat2BrowserHost auto-reveal even before lazy V1ThreadRightPanel mounts. */
+export declare function useRetainRightPanelThread(threadId: string | null): void;
 /** The thread's right panel state from v1's rightPanelStore and its toggles (v1 useRightPanelActions.ts). */
 export declare function useThreadRightPanel(threadId: string | null): {
   readonly open: boolean;
@@ -1120,11 +922,8 @@ export declare function useV1ThreadComposerState(input: {
   readonly deleteStashEntry: (entry: V1PromptStashEntry) => void;
 };
 
-/** The needs-you inbox from v1 (lane F, gap G6; structure/71): v1's DecisionInbox page, its sidebar row, the summary count. */
 /** A bot's answer drawn by v1's ChatMarkdown, as the thread timeline draws an assistant message (gap G8); brings its own [data-v1] boundary. */
 export declare const V1BotMarkdown: ComponentType<{ readonly text: string; readonly streaming?: boolean; readonly streamingId?: string }>;
-/** The inbox list; an item opens its thread (where the dock answers it, structure/70). */
-export declare const V1InboxScreen: ComponentType<{ readonly onOpenThread: (threadId: string) => void }>;
 export declare function useV1InboxSummary(): { readonly count: number; readonly total: number };
 /** What the inbox reads from the host (seam goat2/inbox/source.ts); the workspace's InboxBridge publishes it. */
 export declare function setGoat2InboxSource(source: {
@@ -1230,31 +1029,6 @@ export declare const v1Notifications: {
   /** v1 createLiveRegion (hooks/useLiveRegion.ts): a polite live region written straight to the DOM. */
   createLiveRegion(): { attach(node: HTMLElement | null): void; announce(text: string): void; clear(): void };
 };
-export type AboutUpdateInstallPolicy = "restart-when-idle" | "install-on-quit" | "paused";
-export interface AboutUpdateStatusProps {
-  readonly description: string;
-  readonly actionLabel: string | null;
-  readonly busy: boolean;
-  readonly onAction?: () => void;
-  readonly installPolicy?: AboutUpdateInstallPolicy;
-  readonly installPolicyDisabled?: boolean;
-  readonly onInstallPolicyChange?: (policy: AboutUpdateInstallPolicy) => void;
-}
-export declare const AboutSettingsScreen: ComponentType<{
-  readonly updateStatus?: AboutUpdateStatusProps;
-}>;
-/** Settings › Notifications (P5-N): v1's Notifications section (SettingsPanels.tsx:818-835: the Thread notifications
- * row, NotificationSettings.tsx) with GOAT 2's results choice, and v1's Bot alerts section (GoatBotAlertSettings.tsx)
- * for this computer. */
-export declare const NotificationSettingsScreen: ComponentType<{
-  readonly threadAlerts: "needs_you" | "needs_you_and_results";
-  readonly onThreadAlertsChange: (value: "needs_you" | "needs_you_and_results") => void;
-  readonly botAlerts: "needs_you" | "needs_you_and_results" | "off";
-  readonly onBotAlertsChange: (value: "needs_you" | "needs_you_and_results" | "off") => void;
-  /** A status line under the bot alerts row (a save that failed). */
-  readonly botAlertsStatus: string | null;
-  readonly botAlertsSaving: boolean;
-}>;
 /** P3-D: one diff line comment from the Changes tab, waiting for its thread's next message (opaque to GOAT 2 code). */
 export interface V1ReviewComment {
   readonly id: string;
@@ -1278,55 +1052,6 @@ export declare const reviewComments: {
   readonly summary: (message: string) => string;
 };
 
-/** Fleet: the header, Table | Analysis tabs, FleetGraph and the Machines table, over the host's fleet feed. */
-export type V1FleetTab = "table" | "analysis";
-export declare const V1FleetScreen: ComponentType<{
-  readonly snapshot: import("@goat2/contracts-rs").FleetSnapshot | null;
-  readonly unavailable: string | null;
-  readonly live: boolean;
-  readonly tab: V1FleetTab;
-  readonly onTab: (tab: V1FleetTab) => void;
-  readonly selectedMachineId: string | null;
-  readonly onSelectMachine: (machineId: string | null) => void;
-  /** A machine row's "Settings…": Settings › Machines on that machine. */
-  readonly onOpenSettings: (machineId: string) => void;
-  /** Optional host cordon toggle callback. */
-  readonly onCordonMachine?: ((machineId: string, cordoned: boolean) => void) | undefined;
-  /** Optional host drain toggle callback. */
-  readonly onDrainMachine?: ((machineId: string, draining: boolean) => void) | undefined;
-  /** The host's security alerts (identity alerts), drawn above the graph and under the Analysis header. */
-  readonly alerts?: ReactNode;
-}>;
-/** The Machines sidebar beside Fleet: search, Overview, This machine, Your machines, Machine settings…. */
-/** v1's QR renderer (components/ui/qr-code.tsx, vendored Nayuki encoder): Settings › Machines' Pair a device. */
-export declare const V1QRCodeSvg: ComponentType<{ readonly value: string; readonly size?: number; readonly level?: "L" | "M" | "Q" | "H"; readonly marginSize?: number; readonly title?: string }>;
-export declare const V1FleetSidebar: ComponentType<{
-  readonly snapshot: import("@goat2/contracts-rs").FleetSnapshot | null;
-  readonly live: boolean;
-  readonly unavailable?: string | null;
-  readonly selectedMachineId: string | null;
-  readonly onSelectMachine: (machineId: string | null) => void;
-  readonly onOpenSettings: () => void;
-}>;
-
-/** P6-U (#6E) + Wave A-3: Live Usage Dashboard over GOAT 2 W4-1 ProviderUsage + local CLI usage ledger + active thread token snapshots. */
-export declare const V1UsageScreen: ComponentType<{
-  readonly entries: ReadonlyArray<import("@goat2/contracts-rs").ServerProviderEntry> | null;
-  readonly providersRefused: string | null;
-  readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
-  readonly onRefreshProviders: () => Promise<void>;
-  readonly onOpenThread: (threadId: string) => void;
-  readonly onOpenProviderSettings?: (instanceId?: string) => void;
-  readonly usageLedger?: import("@goat2/usage-model").UsageLedgerSnapshot | null;
-  readonly onRefreshUsage?: () => Promise<void>;
-  readonly now?: number;
-}>;
-/** Settings › Storage (Neon W8): v1 storage sections + mounted P5-U2 disk usage, worktree rules, and cleanup preview. */
-export declare const StorageSettingsScreen: ComponentType<{
-  readonly diskUsageSection?: ReactNode;
-  readonly renderWorktreeSection?: (leadingRow: ReactNode) => ReactNode;
-  readonly previewPanel?: ReactNode;
-}>;
 /** Worktree cleanup adapter for the lifted v1 notice and storage panel. */
 export interface CleanupPortShape {
   readonly watch: (cb: (feed: { readonly ready: boolean; readonly report: import("../../../host/wire.ts").StorageCleanupReport | null }) => void) => () => void;
@@ -1342,13 +1067,9 @@ export declare function installWorkspaceRestorePort(port: {
 } | null): void;
 export declare const WorkspaceRestoreBanner: ComponentType<{ threadId: string; worktreePath: string; runKey: string }>;
 export declare const V1WorktreeCleanupNotice: ComponentType;
-export declare const V1WorktreeCleanupPreviewPanel: ComponentType;
-export declare const V1WorktreeSettingsSection: ComponentType<{ readonly leadingRow?: ReactNode }>;
 
 export declare function installDiskUsagePort(port: { watch: (cb: (status: import("../../../host/hostStatus").HostStatus | null) => void) => () => void } | null): void;
-export declare const V1DiskUsageSection: ComponentType;
 export declare const V1DiskPressureNotificationCoordinator: ComponentType;
-export declare const V1WorktreeTableSection: ComponentType;
 
 // P3-G / S12: Forge GitActionsControl, Thread PR chip, and Pull Requests right-panel tab openers.
 export declare function useForgeCapability(client: import("../../../host/client.ts").HostClient | null): boolean;

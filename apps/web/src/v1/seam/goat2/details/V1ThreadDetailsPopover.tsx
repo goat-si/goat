@@ -28,9 +28,9 @@ import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "../environment";
 import { useResolvedKeybindings } from "../keybindingsStore";
 import { GOAT2_SCRATCH_PROJECT_ID } from "../newThreadDraft";
 import { GOAT2_SCRIPTS_UNAVAILABLE } from "../NewThreadCanvas";
-import { openThreadPullRequest, rightPanelThreadRef, useThreadRightPanel } from "../rightPanel/V1ThreadRightPanel";
+import { openThreadPullRequest, rightPanelThreadRef, useThreadRightPanel } from "../rightPanel/rightPanelActions";
 import { ThreadProjectScriptsControl } from "../terminal/projectScripts";
-import { useThreadTerminalDrawer } from "../V1ThreadTerminal";
+import { useThreadTerminalDrawer } from "../terminal/terminalDrawerState";
 import { ComputerUseAppsSection } from "./ComputerUseAppsSection";
 
 const noop = () => {};

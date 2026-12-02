@@ -1,4 +1,5 @@
-import { V1Boundary, V1WorktreeTableSection } from "@v1/surfaces";
+import { V1Boundary } from "@v1/surfaces";
+import { V1WorktreeTableSection } from "@v1/surfaces/settings";
 
 /** Mount inside HostProvider on the machine's Storage page.
  * Loads the worktree inventory on mount and supports manual refresh.

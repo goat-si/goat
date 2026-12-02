@@ -9,7 +9,7 @@ import {
   type SnoozePreset,
 } from "@goat/client-runtime/state/thread-settled";
 
-import { requestCustomSnooze } from "../../../components/CustomSnoozeDialog";
+import { requestCustomSnooze } from "../../goat2/sidebar/lazyCustomSnooze.tsx";
 import { ClockIcon } from "../../../components/solar";
 import {
   Menu,

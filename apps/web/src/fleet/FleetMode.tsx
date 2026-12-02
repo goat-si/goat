@@ -2,14 +2,15 @@
 // v1-boundary surfaces over the host's fleet feed.
 import type { ReactNode } from "react";
 import * as P from "../paper/parts.tsx";
-import { V1Boundary, V1FleetScreen, V1FleetSidebar } from "@v1/surfaces";
+import { V1Boundary } from "@v1/surfaces";
+import { V1FleetScreen, V1FleetSidebar } from "@v1/surfaces/fleet";
 import type { UiState, UiStore } from "../ui-state/uiState.ts";
 import { useFleetFeed } from "./useFleetFeed.ts";
 import { IdentityAlertList, identityAlerts, useMachineActions } from "./machineActions.tsx";
 import { useMachineInterest } from "../host/HostProvider.tsx";
 import { useMemo, useState } from "react";
 
-import { SETTINGS_MACHINES_PATH } from "../settings/MachinesSettingsPage.tsx";
+import { SETTINGS_MACHINES_PATH } from "../settings/SettingsMode.tsx";
 
 export function FleetMode(props: { readonly ui: UiState; readonly setUi: UiStore["set"]; readonly top: ReactNode; readonly rail: ReactNode; readonly sidebarOpen?: boolean; readonly wrapSidebar?: (content: ReactNode) => ReactNode; readonly onDismissOverlay?: (() => void) | undefined }) {
   const { ui, setUi, onDismissOverlay } = props;

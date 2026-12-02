@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Project, WorktreeInventoryRow } from "@goat2/contracts-rs";
 import { useClient } from "../../host/HostProvider.tsx";
 import { INK, MUTED, text } from "../../providers/ui.tsx";
-import { projectSettingsToast } from "@v1/surfaces";
+import { projectSettingsToast } from "@v1/surfaces/settings";
 import {
   CARD_STYLE,
   CardHeader,

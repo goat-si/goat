@@ -1,5 +1,6 @@
 import { useLayoutEffect } from "react";
-import { AboutSettingsScreen, setV1Location, V1Boundary } from "@v1/surfaces";
+import { setV1Location, V1Boundary } from "@v1/surfaces";
+import { AboutSettingsScreen } from "@v1/surfaces/settings";
 import { useDesktopUpdates } from "../desktop/desktopUpdates.ts";
 import { SETTINGS_ABOUT_PATH, SETTINGS_PROVIDERS_PATH } from "./SettingsMode.tsx";
 

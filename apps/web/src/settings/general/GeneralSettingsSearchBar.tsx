@@ -1,7 +1,7 @@
 // In-page search and section quick-jump card for Settings › General.
 // Filters General page rows and other Settings pages using the shared keyword index.
 import { useRef, useState, type KeyboardEvent } from "react";
-import { scrollToSettingsTarget } from "@v1/surfaces";
+import { scrollToSettingsTarget } from "@v1/surfaces/settings";
 import { isImeComposingEvent } from "../../ui-state/ime.ts";
 import {
   GENERAL_SECTION_ANCHORS,

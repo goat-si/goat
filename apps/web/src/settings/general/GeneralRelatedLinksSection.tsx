@@ -1,10 +1,10 @@
 // Settings › General: read-only Forge capability status and real navigation links to related settings pages.
+import { useForgeCapability } from "@v1/surfaces";
 import {
-  useForgeCapability,
   V1SettingsButton,
   V1SettingsRow,
   V1SettingsSection,
-} from "@v1/surfaces";
+} from "@v1/surfaces/settings";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
 import type { SettingsPagePath } from "../settingsSearch.ts";
 import { useWebT } from "../../i18n/index.ts";

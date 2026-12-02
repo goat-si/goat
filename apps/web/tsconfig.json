@@ -1,10 +1,24 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    "jsx": "react-jsx", "lib": ["ESNext", "DOM", "DOM.Iterable"], "module": "ESNext", "moduleResolution": "Bundler", "types": ["vite/client"],
-    "paths": { "@v1/surfaces": ["./src/v1/seam/goat2/surfaces.types.ts"], "@goat/contracts/legacyT3Names": ["./src/v1/packages/contracts/src/legacyT3Names.ts"] }
+    "jsx": "react-jsx",
+    "lib": ["ESNext", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "types": ["vite/client"],
+    "paths": {
+      "@v1/surfaces": ["./src/v1/seam/goat2/surfaces.types.ts"],
+      "@v1/surfaces/settings": ["./src/v1/seam/goat2/surfaces-settings.types.ts"],
+      "@v1/surfaces/fleet": ["./src/v1/seam/goat2/surfaces-fleet.types.ts"],
+      "@v1/surfaces/usage": ["./src/v1/seam/goat2/surfaces-usage.types.ts"],
+      "@v1/surfaces/inbox": ["./src/v1/seam/goat2/surfaces-inbox.types.ts"],
+      "@v1/surfaces/right-panel": ["./src/v1/seam/goat2/surfaces-right-panel.types.ts"],
+      "@v1/surfaces/terminal": ["./src/v1/seam/goat2/surfaces-terminal.types.ts"],
+      "@v1/surfaces/fixture": ["./src/v1/seam/goat2/surfaces-fixture.types.ts"],
+      "@goat/contracts/legacyT3Names": ["./src/v1/packages/contracts/src/legacyT3Names.ts"]
+    }
   },
   "include": ["src", "vite.config.ts"],
-  "//": "src/v1 is the byte-identical v1 lift and needs v1's compiler options: GOAT 2 code reaches it only through @v1/surfaces, typed here by surfaces.types.ts; tsconfig.v1.json checks the implementation against those types (devlog 070)",
+  "//": "src/v1 is the byte-identical v1 lift and needs v1's compiler options: GOAT 2 code reaches it only through @v1/surfaces (and its lazy subpaths), typed here by surfaces*.types.ts; tsconfig.v1.json checks the implementation against those types (devlog 070)",
   "exclude": ["src/v1"]
 }

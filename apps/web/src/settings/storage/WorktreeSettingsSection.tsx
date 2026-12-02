@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { V1WorktreeSettingsSection } from "@v1/surfaces";
+import { V1WorktreeSettingsSection } from "@v1/surfaces/settings";
 
 /** Mount inside a HostProvider on the machine's Storage settings page.
  * Renders once the host settings feed is live.

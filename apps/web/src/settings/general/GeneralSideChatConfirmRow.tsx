@@ -1,6 +1,6 @@
 // Settings › General: localStorage-backed confirmation toggle for closing side chat tabs.
 import { useSyncExternalStore } from "react";
-import { V1SettingResetButton, V1SettingsRow, V1SettingsSwitch } from "@v1/surfaces";
+import { V1SettingResetButton, V1SettingsRow, V1SettingsSwitch } from "@v1/surfaces/settings";
 import { useWebT } from "../../i18n/index.ts";
 
 export const SIDE_CHAT_CLOSE_WITHOUT_ASKING_KEY = "goat2:side-chat:close-without-asking";

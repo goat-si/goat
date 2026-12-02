@@ -13,7 +13,7 @@ const mocks = vi.hoisted(() => ({
   projectSettingsToast: vi.fn(),
 }));
 
-vi.mock("@v1/surfaces", () => ({
+vi.mock("@v1/surfaces/settings", () => ({
   projectSettingsToast: mocks.projectSettingsToast,
 }));
 

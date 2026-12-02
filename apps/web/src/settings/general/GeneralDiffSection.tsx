@@ -9,7 +9,7 @@ import {
   V1SettingsSection,
   V1SettingsSelect,
   V1SettingsSwitch,
-} from "@v1/surfaces";
+} from "@v1/surfaces/settings";
 
 const DIFF_LAYOUT_OPTIONS: ReadonlyArray<{
   readonly value: "stacked" | "split";

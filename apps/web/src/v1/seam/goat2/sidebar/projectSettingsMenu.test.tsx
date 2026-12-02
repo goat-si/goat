@@ -237,7 +237,13 @@ describe("W8-5b: sidebar thread menu 'project-settings' wired to live Settings â
       settingsSearch: { projectId: "proj-beta" },
     });
 
-    const projectsPage = container.querySelector('[data-settings-page="projects"]');
+    let projectsPage = container.querySelector('[data-settings-page="projects"]');
+    for (let attempt = 0; attempt < 50 && projectsPage === null; attempt += 1) {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      });
+      projectsPage = container.querySelector('[data-settings-page="projects"]');
+    }
     expect(projectsPage).not.toBeNull();
     const projectSelect = projectsPage!.querySelector<HTMLSelectElement>('select[aria-label="Project"]');
     expect(projectSelect?.value).toBe("proj-beta");

@@ -2,9 +2,8 @@
 // Connects per-thread right-panel surfaces (Browser, Terminal, Files, Changes, Pull Requests,
 // Side Chat, Agents) to rightPanelStore, wires per-profile browser tab creation, and anchors
 // the bottom-left SpacesChip inside the panel surface area (keeping the top tab strip clean).
-import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopedThreadKey } from "@goat/client-runtime/environment";
 import { formatFilePathForClipboard } from "@goat/client-runtime/media-actions";
-import { ThreadId, type ScopedThreadRef } from "@goat/contracts";
 import { resolvePathLinkTarget } from "@goat/shared/fileLinks";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { PreviewSessionSnapshot } from "@goat/contracts";
@@ -33,10 +32,8 @@ import {
 } from "../../../components/rightPanelSurfaceAvailability";
 import { PanelLayoutControls } from "../../../components/chat/PanelLayoutControls";
 import { usePreviewPanelInlineSize } from "../../../hooks/usePreviewPanelInlineSize";
-import { useMediaQuery } from "../../../hooks/useMediaQuery";
 import { useStableCallback } from "../../../hooks/useStableCallback";
 import { usePanelAnimationSettings, usePanelPresence } from "../../../panelAnimations";
-import { RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY } from "../../../rightPanelLayout";
 import {
   selectThreadRightPanelState,
   useRightPanelStore,
@@ -44,17 +41,26 @@ import {
 } from "../../../rightPanelStore";
 import type { ShortcutMatchContext } from "../../../keybindings";
 import { shortcutLabelForCommand } from "../../../keybindings";
-import { focusActivePanelTerminal, focusTerminal, getTerminalFocusOwner } from "../../../lib/terminalFocus";
+import { focusTerminal, getTerminalFocusOwner } from "../../../lib/terminalFocus";
 import { randomUUID } from "../../../lib/utils";
 import { isElectron } from "../../../env";
 import { Planned } from "../../../../planned/Planned.tsx";
 import { PLANNED, type PlannedId } from "../../../../planned/registry.ts";
-import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { cardShell } from "../sidebar/cardShell";
 import { sideChatParentStatus } from "../../../components/sideChat/sideChat.logic";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { useSideChatUnread } from "./sideChatUnread";
-import { retainViewedRightPanelThread } from "./viewedRightPanelThreads";
+import {
+  closeThreadRightPanelTab,
+  openThreadPullRequest,
+  openThreadPullRequestsList,
+  registerThreadSurfaceCloser,
+  rightPanelThreadRef,
+  toggleThreadDiffPanel,
+  toggleThreadRightPanel,
+  useRetainRightPanelThread,
+  useThreadRightPanel,
+} from "./rightPanelActions";
 import {
   listArchivedSideChatThreads,
   sideChatAutoSummary,
@@ -72,7 +78,7 @@ import { goat2RuntimeTabId } from "../browser/Goat2BrowserHost";
 import { PersistentThreadTerminalPanel } from "../../components/PersistentThreadTerminals";
 import { terminalLabelsOf, useThreadTerminals } from "../../state/threadTerminals";
 import { AppAtomRegistryProvider } from "../../../rpc/atomRegistry";
-import { useThreadTerminalDrawer } from "../V1ThreadTerminal";
+import { useThreadTerminalDrawer } from "../terminal/terminalDrawerState";
 import { useResolvedKeybindings } from "../keybindingsStore";
 import { useTerminalContextInserter } from "../terminal/terminalContextInsert";
 import { terminalSurfaceCloses } from "../terminal/terminalSurfaceClose";
@@ -87,10 +93,16 @@ import { V1PullRequestsSurface } from "../forge/V1PullRequestsSurface";
 import { V1PullRequestDetailSurface } from "../forge/V1PullRequestDetailSurface";
 import { SpacesChip } from "../preview/SpacesChip";
 
-/** The thread whose panel this is; the new-thread page keeps its own panel (v1 keeps one for its draft thread too). */
-export function rightPanelThreadRef(threadId: string | null): ScopedThreadRef {
-  return scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId ?? "goat2-new-thread"));
-}
+export {
+  closeThreadRightPanelTab,
+  openThreadPullRequest,
+  openThreadPullRequestsList,
+  registerThreadSurfaceCloser,
+  rightPanelThreadRef,
+  toggleThreadDiffPanel,
+  toggleThreadRightPanel,
+  useThreadRightPanel,
+};
 
 const NO_PENDING: ReadonlySet<string> = new Set();
 /** Live v1 launcher surfaces (excludes the unimplemented device stub; pull requests appear when host forge capability is active). */
@@ -232,114 +244,10 @@ function useOptionalSideChatSummaries(
   return useSyncExternalStore(client ? client.subscribe : NOOP_SUBSCRIBE, read);
 }
 
-export function useThreadRightPanel(threadId: string | null) {
-  const ref = useMemo(() => rightPanelThreadRef(threadId), [threadId]);
-  // Booleans only: the thread view (ThreadMode) uses this hook, and a tab opening or closing must not re-render it.
-  const open = useRightPanelStore((s) => selectThreadRightPanelState(s.byThreadKey, ref).isOpen);
-  const savedMaximized = useRightPanelStore((s) => selectThreadRightPanelState(s.byThreadKey, ref).maximized === true);
-  const sheet = useMediaQuery(RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY) && !savedMaximized;
-  const maximized = open && savedMaximized;
-  // v1 useRightPanelActions.ts:170-184, 222-231, 248-252.
-  const close = useStableCallback(() => {
-    const store = useRightPanelStore.getState();
-    store.setMaximized(ref, false);
-    store.close(ref);
-  });
-  const toggle = useStableCallback(() => {
-    if (open) close();
-    else {
-      useRightPanelStore.getState().toggleVisibility(ref);
-      focusActivePanelTerminal(ref);
-    }
-  });
-  const toggleMaximized = useStableCallback(() => {
-    if (!open) return;
-    useRightPanelStore.getState().setMaximized(ref, !maximized);
-  });
-  const openAgents = useStableCallback((selectedAgentKey?: string) => {
-    if (threadId !== null) useRightPanelStore.getState().openAgents(ref, selectedAgentKey);
-  });
-  return { ref, open, maximized, sheet, close, toggle, toggleMaximized, openAgents };
-}
-
-/** Imperative right-panel toggles for app-level daily keyboard shortcuts (Cmd+Alt+B / Cmd+\, Cmd+D, Cmd+W). */
-export function toggleThreadRightPanel(threadId: string | null): void {
-  const ref = rightPanelThreadRef(threadId);
-  const store = useRightPanelStore.getState();
-  const state = selectThreadRightPanelState(store.byThreadKey, ref);
-  if (state.isOpen) {
-    store.setMaximized(ref, false);
-    store.close(ref);
-  } else {
-    store.toggleVisibility(ref);
-    focusActivePanelTerminal(ref);
-  }
-}
-
-export function toggleThreadDiffPanel(threadId: string | null): void {
-  useRightPanelStore.getState().toggle(rightPanelThreadRef(threadId), "diff");
-}
-
-/** Opens the thread's Pull Requests list tab in the right panel (S12 / P3-G). */
-export function openThreadPullRequestsList(threadId: string | null): void {
-  useRightPanelStore.getState().open(rightPanelThreadRef(threadId), "pull-requests");
-}
-
-/** Opens a specific Pull Request detail tab in the right panel (S12 / P3-G). */
-export function openThreadPullRequest(threadId: string | null, summary: PullRequestSummary): void {
-  useRightPanelStore.getState().openPullRequest(rightPanelThreadRef(threadId), {
-    projectId: "forge",
-    host: summary.host,
-    repository: summary.repository,
-    number: summary.number,
-    url: summary.url,
-  });
-}
-
-type ThreadSurfaceCloser = (surface: RightPanelSurface) => void;
-const threadSurfaceClosers = new Map<string, ThreadSurfaceCloser>();
-
-/** Registers the mounted right panel's surface closer (terminalSurfaceCloses) for imperative Cmd+W closes. */
-export function registerThreadSurfaceCloser(ref: ScopedThreadRef, closer: ThreadSurfaceCloser): () => void {
-  const key = scopedThreadKey(ref);
-  threadSurfaceClosers.set(key, closer);
-  return () => {
-    if (threadSurfaceClosers.get(key) === closer) threadSurfaceClosers.delete(key);
-  };
-}
-
-/** Closes the active non-side-chat tab in the thread's right panel (or closes an empty open panel). Side-chat tabs
- * return false so ThreadMode's sideChat close flow (with close confirmation + archive) handles them. Terminal tabs
- * route through the registered terminalSurfaceCloses handler so close confirmation and host PTY termination run. */
-export function closeThreadRightPanelTab(threadId: string | null): boolean {
-  const ref = rightPanelThreadRef(threadId);
-  const store = useRightPanelStore.getState();
-  const state = selectThreadRightPanelState(store.byThreadKey, ref);
-  if (!state.isOpen) return false;
-  const active = state.surfaces.find((surface) => surface.id === state.activeSurfaceId) ?? null;
-  if (active?.kind === "side-chat") return false;
-  if (active) {
-    const registered = threadSurfaceClosers.get(scopedThreadKey(ref));
-    if (registered) {
-      registered(active);
-      return true;
-    }
-    // Never drop a terminal tab directly without its terminalSurfaceCloses handler (which confirms and sends
-    // terminal_close to the host); still return true so Cmd+W prevents closing the app window.
-    if (active.kind === "terminal") return true;
-    store.closeSurface(ref, active.id);
-    return true;
-  }
-  store.setMaximized(ref, false);
-  store.close(ref);
-  return true;
-}
-
 export function V1ThreadRightPanel(props: V1ThreadRightPanelProps) {
   const panel = useThreadRightPanel(props.threadId);
   const panelKey = scopedThreadKey(panel.ref);
-  // ratchet-allow react-effect-hooks -- tracks the currently viewed thread so Goat2BrowserHost auto-reveals agent tabs only for the active thread
-  useEffect(() => retainViewedRightPanelThread(panelKey), [panelKey]);
+  useRetainRightPanelThread(props.threadId);
   const { active: animationsActive, durationMs } = usePanelAnimationSettings();
   // v1 ChatView.tsx:996-1003,4115: the panel stays mounted only while open and for its close animation, so a closed
   // panel keeps no tab row, resize observers or surface mounted.
