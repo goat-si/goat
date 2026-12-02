@@ -2,6 +2,8 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { DesktopSnapShotEvent, DesktopSnapShotState } from "../env.d.ts";
+import { getSnapShotUiState, resetSnapShotStoreForTest } from "./snapShot.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import {
   ACTIVE_LOCAL_RUNS_POWER_KEY,
@@ -336,5 +338,55 @@ describe("useDesktopBridges", () => {
     expect(await startDesktopFileDrag("/Users/jun/repo/file.txt")).toBe(false);
     expect(await pickDesktopFolder()).toBeNull();
     expect(getDesktopPathForFile(file)).toBeNull();
+  });
+
+  it("subscribes to onSnapShotEvent, hydrates getSnapShotState, and unsubscribes on unmount", async () => {
+    resetSnapShotStoreForTest();
+    let eventListener: ((event: DesktopSnapShotEvent) => void) | null = null;
+    const unsubscribe = vi.fn();
+    const initialState: DesktopSnapShotState = {
+      supported: true,
+      platform: "darwin",
+      unsupportedReason: null,
+      screenRecordingStatus: "granted",
+      accessibilityGranted: true,
+      shortcutRegistered: true,
+      shortcutError: null,
+      capturing: false,
+      settings: {
+        enabled: true,
+        shortcut: "CommandOrControl+Shift+2",
+        includeAccessibility: true,
+        defaultMode: "interactive",
+        playSound: true,
+      },
+    };
+    const getSnapShotState = vi.fn().mockResolvedValue(initialState);
+    (window as { goat2Desktop?: Goat2DesktopBridge }).goat2Desktop = {
+      platform: "darwin",
+      getSnapShotState,
+      onSnapShotEvent: (listener) => {
+        eventListener = listener;
+        return unsubscribe;
+      },
+    };
+
+    const mounted = mountHook({ cards: {}, rows: [], activeThreadId: null, setUi: vi.fn() });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(getSnapShotState).toHaveBeenCalledTimes(1);
+    expect(getSnapShotUiState().state?.shortcutRegistered).toBe(true);
+    expect(eventListener).not.toBeNull();
+
+    act(() => {
+      eventListener?.({ type: "capturing", source: "shortcut", mode: "interactive" });
+    });
+    expect(getSnapShotUiState().status).toBe("capturing");
+
+    mounted.unmount();
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    resetSnapShotStoreForTest();
   });
 });

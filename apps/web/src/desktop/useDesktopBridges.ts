@@ -6,6 +6,7 @@
 import { useEffect, useRef } from "react";
 import type { ThreadCard } from "../host/wire.ts";
 import type { UiState } from "../ui-state/uiState.ts";
+import { handleIncomingSnapShotEvent, refreshSnapShotState } from "./snapShot.ts";
 
 import type { Goat2DesktopBridge as DesktopBridge, DesktopPowerSaveBlockMode } from "../env.d.ts";
 export type { DesktopThreadDeepLink } from "../env.d.ts";
@@ -374,6 +375,17 @@ export function useDesktopBridges(options: UseDesktopBridgesOptions): void {
         }
       });
       cleanups.push(unsubscribe);
+    }
+
+    if (bridge.onSnapShotEvent) {
+      const unsubscribe = bridge.onSnapShotEvent((event) => {
+        handleIncomingSnapShotEvent(event);
+      });
+      cleanups.push(unsubscribe);
+    }
+
+    if (bridge.getSnapShotState) {
+      void refreshSnapShotState(bridge);
     }
 
     return () => {

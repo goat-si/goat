@@ -50,6 +50,7 @@ import { SETTINGS_VOICE_PATH, VoiceSettingsMain } from "./settings/VoiceSettings
 import { SETTINGS_KEYBINDINGS_PATH, ShortcutsSettingsMain } from "./settings/ShortcutsSettingsPage.tsx";
 import { SETTINGS_STORAGE_PATH, StorageSettingsMain } from "./settings/StorageSettingsPage.tsx";
 import { MemorySettingsMain, SETTINGS_MEMORY_PATH } from "./settings/MemorySettingsPage.tsx";
+import { SETTINGS_SNAP_SHOT_PATH, SnapShotSettingsMain } from "./settings/SnapShotSettingsPage.tsx";
 import { AboutSettingsMain, SETTINGS_ABOUT_PATH } from "./settings/AboutSettingsPage.tsx";
 import { ThreadNotifications } from "./notifications/ThreadNotifications.tsx";
 import { connectAppearanceHost, connectSnoozeSettings, createV1ThreadChipInsertion, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, isGoat2RailCustomized, openCommandPalette, openThreadPullRequestsList, RailAccountMenu, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, SkillsMcpSettingsScreen, toggleThreadRightPanel, useComposerAttachmentUploads, useFollowUpBehavior, useForgeCapability, usePublishHostProjects, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
@@ -69,6 +70,7 @@ import { setProvidersOpener } from "./providers/navigation.ts";
 import { BotSettingsMain } from "./providers/BotSettings.tsx";
 import { followUpModeOf, followUpSendButtonLabels } from "./host/followUpMode.ts";
 import { useDesktopBridges } from "./desktop/useDesktopBridges.ts";
+import { appendSnapShotContextToMessage } from "./desktop/snapShot.ts";
 import { startTrayMenuFeed } from "./desktop/trayMenuFeed.ts";
 import { t as webTForLocale, useWebLocale, useWebT } from "./i18n/index.ts";
 
@@ -881,6 +883,8 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
           ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<StorageSettingsMain hash={settingsHash} />} />
         : ui.settingsPath === SETTINGS_MEMORY_PATH
           ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<MemorySettingsMain onOpenThread={(threadId) => setUi({ mode: "threads", threadId })} />} />
+        : ui.settingsPath === SETTINGS_SNAP_SHOT_PATH
+          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<SnapShotSettingsMain />} />
         : ui.settingsPath === SETTINGS_DEVELOPER_PATH
           ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<DeveloperSettingsMain />} />
         : (ui.settingsPath ?? SETTINGS_PROVIDERS_PATH) === SETTINGS_PROVIDERS_PATH
@@ -1180,14 +1184,15 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings }: { bot: B
     if (uploads.pending || uploads.hasFailed) return;
     const expanded = composer.buildSubmitPayload(snapshot.text).trim();
     const sentAttachments = uploads.attachments;
+    const outgoingText = appendSnapShotContextToMessage(expanded, uploads.items);
     // While a model change is pending the message stays in the composer (sending would race the change); an open
     // approval is declined only when the message really goes out.
-    if ((!expanded && sentAttachments.length === 0) || modelChangePending(bot.threadId)) return;
-    if (!(await dock.beforeSend(expanded))) return;
+    if ((!outgoingText && sentAttachments.length === 0) || modelChangePending(bot.threadId)) return;
+    if (!(await dock.beforeSend(outgoingText))) return;
     if (modelChangePending(bot.threadId)) return;
     client.sendMessage(
       bot.threadId ? { threadId: bot.threadId, botId: bot.botId } : { botId: bot.botId },
-      expanded,
+      outgoingText,
       followUpModeOf(bot.card, {
         followUpBehavior,
         running,

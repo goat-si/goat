@@ -19,6 +19,7 @@ import type { ThreadCard, TurnItem } from "../host/wire.ts";
 import { cardsSettled, FENCED_TEXT, preparationFailed, type TranscriptEntry, type WorkStep } from "../host/store.ts";
 import { plannedProps } from "../planned/Planned.tsx";
 import { SETTINGS_COMPUTER_USE_PATH, SETTINGS_PROJECTS_PATH } from "../settings/SettingsMode.tsx";
+import { appendSnapShotContextToMessage } from "../desktop/snapShot.ts";
 import type { UiState } from "../ui-state/uiState.ts";
 import { replaceNextPlace } from "../ui-state/history.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
@@ -1091,8 +1092,9 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
     if (card) {
       // P3-D: the thread's line comments ride after the text (v1 legacy send); only those sent are cleared.
       const sentComments = reviewComments;
+      const outgoingText = appendSnapShotContextToMessage(lineComments.messageWith(text, sentComments), uploads.items);
       // Text typed while the approval was being declined stays; failed sends preserve draft + largePastes.
-      if (await followUp(card, lineComments.messageWith(text, sentComments), { ...options, ...(sentAttachments.length > 0 ? { attachments: sentAttachments } : {}) })) {
+      if (await followUp(card, outgoingText, { ...options, ...(sentAttachments.length > 0 ? { attachments: sentAttachments } : {}) })) {
         if (text) composer.recordSent(text);
         composer.clearAfterSend(snapshot.text, snapshot.largePastes);
         if (sentAttachments.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id));
@@ -1106,8 +1108,9 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
     // The model must be one an enabled provider lists now (startableSelection); otherwise say why and keep the text.
     const startable = startableSelection(newSelection, providerEntries, providersRefused);
     if (!startable.ok) { setError(startable.reason); return; }
+    const outgoingText = appendSnapShotContextToMessage(text, uploads.items);
     const title = (text || sentAttachments[0]?.name || "Attachment").slice(0, 80);
-    const r = await run({ type: "start_thread", kind: "user", title, modelSelection: selectionToSend(startable.selection, providerEntries ?? []), runtimeMode: newRuntimeMode, text, ...(sentAttachments.length > 0 ? { attachments: [...sentAttachments] } : {}), ...(newTarget.cwd ? { cwd: newTarget.cwd } : {}), ...(newTarget.projectId ? { projectId: newTarget.projectId } : {}), ...(newTarget.workspaceStrategy ? { workspaceStrategy: newTarget.workspaceStrategy } : {}) });
+    const r = await run({ type: "start_thread", kind: "user", title, modelSelection: selectionToSend(startable.selection, providerEntries ?? []), runtimeMode: newRuntimeMode, text: outgoingText, ...(sentAttachments.length > 0 ? { attachments: [...sentAttachments] } : {}), ...(newTarget.cwd ? { cwd: newTarget.cwd } : {}), ...(newTarget.projectId ? { projectId: newTarget.projectId } : {}), ...(newTarget.workspaceStrategy ? { workspaceStrategy: newTarget.workspaceStrategy } : {}) });
     // Clear persisted __new_thread__ draft on success even if the user switched away while start_thread was in flight.
     if (r.ok && r.value?.threadId) {
       if (text) composer.recordSent(text);

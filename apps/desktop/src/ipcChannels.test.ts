@@ -19,7 +19,7 @@ it("keeps sandboxed preload channels and main handlers in sync", () => {
   for (const match of updaterIpc.matchAll(/(?:ipcMain\.handle|target\.send)\(\s*IPC_CHANNELS\.([A-Z_]+)/gu)) {
     if (match[1]) used.add(match[1]);
   }
-  for (const match of snapshotIpc.matchAll(/ipcMain\.handle\(\s*IPC_CHANNELS\.([A-Z_]+)/gu)) {
+  for (const match of snapshotIpc.matchAll(/(?:ipcMain\.handle|target\.send)\(\s*IPC_CHANNELS\.([A-Z_]+)/gu)) {
     if (match[1]) used.add(match[1]);
   }
   assert.match(helper, /IPC_CHANNELS\.MAC_PERMISSION_HELPER/u);

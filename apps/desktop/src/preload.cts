@@ -34,7 +34,13 @@ import type {
 import type { UpdateActionResult } from "./updates/DesktopUpdates.ts";
 import type { DesktopUpdateChannel } from "./updates/updateChannels.ts";
 import type { DesktopUpdateState } from "./updates/updateMachine.ts";
-import type { MacSnapShotIpcResult, MacSnapShotOptions } from "./snapShot/index.ts";
+import type {
+  DesktopSnapShotEvent,
+  DesktopSnapShotSettingsPatch,
+  DesktopSnapShotState,
+  MacSnapShotIpcResult,
+  MacSnapShotOptions,
+} from "./snapShot/index.ts";
 
 interface Goat2Build {
   readonly commit: string;
@@ -398,6 +404,116 @@ function isDesktopUpdateStatePayload(value: unknown): value is DesktopUpdateStat
   return true;
 }
 
+function isSnapShotMode(value: unknown): boolean {
+  return value === "interactive" || value === "window" || value === "display" || value === "rect";
+}
+
+function isSnapShotAccessStatus(value: unknown): boolean {
+  return (
+    value === "granted" ||
+    value === "denied" ||
+    value === "restricted" ||
+    value === "not-determined" ||
+    value === "unknown"
+  );
+}
+
+function isSnapShotErrorCode(value: unknown): boolean {
+  return (
+    value === "UNSUPPORTED_PLATFORM" ||
+    value === "SCREEN_RECORDING_PERMISSION_DENIED" ||
+    value === "CAPTURE_CANCELLED" ||
+    value === "CAPTURE_TIMEOUT" ||
+    value === "CAPTURE_FAILED" ||
+    value === "CAPTURE_EMPTY" ||
+    value === "CAPTURE_INVALID_PNG" ||
+    value === "INVALID_OPTIONS" ||
+    value === "MODE_NOT_ALLOWED" ||
+    value === "CAPTURE_BUSY"
+  );
+}
+
+function isSnapShotTriggerSource(value: unknown): boolean {
+  return value === "shortcut" || value === "composer";
+}
+
+function isSnapShotContextPayload(value: unknown): boolean {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const c = value as Record<string, unknown>;
+  if (typeof c["capturedAt"] !== "string") return false;
+  if (c["appName"] !== undefined && typeof c["appName"] !== "string") return false;
+  if (c["windowTitle"] !== undefined && typeof c["windowTitle"] !== "string") return false;
+  if (c["bundleId"] !== undefined && typeof c["bundleId"] !== "string") return false;
+  if (c["accessibilitySummary"] !== undefined && typeof c["accessibilitySummary"] !== "string") return false;
+  return true;
+}
+
+function isSnapShotStatePayload(value: unknown): value is DesktopSnapShotState {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const s = value as Record<string, unknown>;
+  if (
+    typeof s["supported"] !== "boolean" ||
+    typeof s["platform"] !== "string" ||
+    (s["unsupportedReason"] !== null && typeof s["unsupportedReason"] !== "string") ||
+    !isSnapShotAccessStatus(s["screenRecordingStatus"]) ||
+    typeof s["accessibilityGranted"] !== "boolean" ||
+    typeof s["shortcutRegistered"] !== "boolean" ||
+    (s["shortcutError"] !== null && typeof s["shortcutError"] !== "string") ||
+    typeof s["capturing"] !== "boolean"
+  ) {
+    return false;
+  }
+  const settings = s["settings"];
+  if (typeof settings !== "object" || settings === null || Array.isArray(settings)) return false;
+  const cfg = settings as Record<string, unknown>;
+  return (
+    typeof cfg["enabled"] === "boolean" &&
+    typeof cfg["shortcut"] === "string" &&
+    typeof cfg["includeAccessibility"] === "boolean" &&
+    (cfg["defaultMode"] === "interactive" || cfg["defaultMode"] === "window") &&
+    typeof cfg["playSound"] === "boolean"
+  );
+}
+
+function isDesktopSnapShotEventPayload(value: unknown): value is DesktopSnapShotEvent {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const e = value as Record<string, unknown>;
+  if (e["type"] === "capturing") {
+    return isSnapShotTriggerSource(e["source"]) && isSnapShotMode(e["mode"]);
+  }
+  if (e["type"] === "cancelled") {
+    return isSnapShotTriggerSource(e["source"]);
+  }
+  if (e["type"] === "error") {
+    return (
+      isSnapShotTriggerSource(e["source"]) &&
+      isSnapShotErrorCode(e["code"]) &&
+      typeof e["message"] === "string" &&
+      (e["accessStatus"] === undefined || isSnapShotAccessStatus(e["accessStatus"]))
+    );
+  }
+  if (e["type"] === "state") {
+    return isSnapShotStatePayload(e["state"]);
+  }
+  if (e["type"] === "captured") {
+    if (!isSnapShotTriggerSource(e["source"])) return false;
+    const result = e["result"];
+    if (typeof result !== "object" || result === null || Array.isArray(result)) return false;
+    const r = result as Record<string, unknown>;
+    return (
+      r["ok"] === true &&
+      r["mimeType"] === "image/png" &&
+      isSnapShotMode(r["mode"]) &&
+      typeof r["byteLength"] === "number" &&
+      Number.isFinite(r["byteLength"]) &&
+      r["byteLength"] >= 0 &&
+      typeof r["base64"] === "string" &&
+      (r["context"] === undefined || isSnapShotContextPayload(r["context"]))
+    );
+  }
+  return false;
+}
+
 const trustedDesktopApi = Object.freeze({
   openPermissionGuide: (pane: string, target?: PermissionGuideTargetInput): Promise<boolean> => {
     if (pane !== "accessibility" && pane !== "screen-recording") return Promise.resolve(false);
@@ -504,6 +620,23 @@ const trustedDesktopApi = Object.freeze({
     ipcRenderer.invoke("goat2:update-install"),
   captureMacSnapShot: (options: MacSnapShotOptions): Promise<MacSnapShotIpcResult> =>
     ipcRenderer.invoke("goat2:mac-snapshot-capture", options),
+  getSnapShotState: (): Promise<DesktopSnapShotState> =>
+    ipcRenderer.invoke("goat2:snapshot-get-state"),
+  updateSnapShotSettings: (patch: DesktopSnapShotSettingsPatch): Promise<DesktopSnapShotState> =>
+    ipcRenderer.invoke("goat2:snapshot-update-settings", patch),
+  onSnapShotEvent: (listener: (event: DesktopSnapShotEvent) => void): (() => void) => {
+    const wrappedListener = (_event: Electron.IpcRendererEvent, payload: unknown) => {
+      if (!isDesktopSnapShotEventPayload(payload)) return;
+      listener(payload);
+    };
+    ipcRenderer.on("goat2:snapshot-event", wrappedListener);
+    let unsubscribed = false;
+    return () => {
+      if (unsubscribed) return;
+      unsubscribed = true;
+      ipcRenderer.removeListener("goat2:snapshot-event", wrappedListener);
+    };
+  },
   onUpdateState: (listener: (state: DesktopUpdateState) => void): (() => void) => {
     const wrappedListener = (_event: Electron.IpcRendererEvent, payload: unknown) => {
       if (!isDesktopUpdateStatePayload(payload)) return;

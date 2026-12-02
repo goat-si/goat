@@ -1,0 +1,182 @@
+// Composer SnapShot button, active-composer delivery target, and live capture feedback strip (S4-08).
+// Uses useSyncExternalStore + React 19 ref cleanup with zero useEffect/useMemo/useCallback hooks.
+import { useRef } from "react";
+import {
+  captureDesktopSnapShot,
+  dismissSnapShotFeedback,
+  formatSnapShotShortcutLabel,
+  getDesktopSnapShotPlatformInfo,
+  openSnapShotPermissionSettings,
+  registerActiveSnapShotComposer,
+  useSnapShotUiState,
+  type SnapShotCaptureSuccess,
+} from "../../../../desktop/snapShot.ts";
+import { CircleAlertIcon, SnapShotIcon, XIcon } from "../../../components/solar";
+import { Button } from "../../../components/ui/button";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
+import { cn } from "../../../lib/utils";
+
+export function ComposerSnapShotDeliveryTarget(props: {
+  readonly onCaptured: (result: SnapShotCaptureSuccess) => void;
+}) {
+  const latestRef = useRef(props.onCaptured);
+  latestRef.current = props.onCaptured;
+  const mountRef = useRef((el: HTMLSpanElement | null) => {
+    if (!el) return;
+    return registerActiveSnapShotComposer((result) => latestRef.current(result));
+  });
+  return <span ref={mountRef.current} data-snapshot-delivery-target="true" hidden />;
+}
+
+export function ComposerSnapShotButton(props: {
+  readonly canAttach: boolean;
+  readonly onCaptured: (result: SnapShotCaptureSuccess) => void;
+  readonly focusComposer: () => void;
+}) {
+  const ui = useSnapShotUiState();
+  const platform = getDesktopSnapShotPlatformInfo();
+  const capturing = ui.status === "capturing" || ui.state?.capturing === true;
+  const disabledBySettings = platform.supported && ui.state?.settings.enabled === false;
+  const shortcutHint =
+    platform.supported && ui.state?.settings.enabled && ui.state.settings.shortcut
+      ? formatSnapShotShortcutLabel(ui.state.settings.shortcut, platform.isMac)
+      : "";
+
+  const tooltipText = capturing
+    ? "Capturing snapshot… Press Esc to cancel"
+    : !platform.supported
+      ? (platform.unsupportedReason ?? "Snapshots are currently supported on macOS")
+      : disabledBySettings
+        ? "SnapShots are disabled in Settings"
+        : shortcutHint
+          ? `Take snapshot (${shortcutHint})`
+          : "Take snapshot";
+
+  const handleClick = () => {
+    if (capturing) return;
+    void captureDesktopSnapShot({ includeContext: true }).then((result) => {
+      if (result.ok) {
+        props.onCaptured(result);
+        props.focusComposer();
+      }
+    });
+  };
+
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            data-composer-snapshot-button="true"
+            data-snapshot-capturing={capturing ? "true" : undefined}
+            data-snapshot-supported={platform.supported ? "true" : "false"}
+            disabled={!props.canAttach || capturing}
+            onPointerDown={(event) => event.preventDefault()}
+            onClick={handleClick}
+            aria-label={capturing ? "Capturing snapshot" : "Take snapshot"}
+            aria-busy={capturing || undefined}
+            className={cn(
+              capturing && "animate-pulse text-primary",
+              !platform.supported && "opacity-70",
+            )}
+          />
+        }
+      >
+        <SnapShotIcon />
+      </TooltipTrigger>
+      <TooltipPopup>{tooltipText}</TooltipPopup>
+    </Tooltip>
+  );
+}
+
+export function ComposerSnapShotFeedbackBanner(props: {
+  readonly onCaptured?: (result: SnapShotCaptureSuccess) => void;
+  readonly focusComposer?: () => void;
+}) {
+  const ui = useSnapShotUiState();
+  if (ui.status === "idle" || !ui.feedbackMessage) return null;
+
+  const platform = getDesktopSnapShotPlatformInfo();
+  const isError = ui.status === "error";
+  const isCapturing = ui.status === "capturing";
+  const isPermissionError = ui.errorCode === "SCREEN_RECORDING_PERMISSION_DENIED";
+  const canRetry =
+    isError &&
+    platform.supported &&
+    ui.errorCode !== "UNSUPPORTED_PLATFORM" &&
+    ui.errorCode !== "CAPTURE_BUSY";
+
+  const handleRetry = () => {
+    void captureDesktopSnapShot({ includeContext: true }).then((result) => {
+      if (result.ok) {
+        props.onCaptured?.(result);
+        props.focusComposer?.();
+      }
+    });
+  };
+
+  return (
+    <div
+      role={isError ? "alert" : "status"}
+      data-composer-snapshot-feedback={ui.status}
+      data-snapshot-error-code={ui.errorCode ?? undefined}
+      className={cn(
+        "mb-2 flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs",
+        isError
+          ? "border-destructive/35 bg-destructive/10 text-destructive"
+          : isCapturing
+            ? "border-primary/35 bg-primary/10 text-foreground"
+            : "border-border/80 bg-muted/45 text-secondary-label",
+      )}
+    >
+      <div className="flex min-w-0 items-center gap-1.5">
+        {isError ? (
+          <CircleAlertIcon className="size-3.5 shrink-0" aria-hidden="true" />
+        ) : (
+          <SnapShotIcon
+            className={cn("size-3.5 shrink-0", isCapturing && "animate-pulse text-primary")}
+            aria-hidden="true"
+          />
+        )}
+        <span className="truncate">{ui.feedbackMessage}</span>
+      </div>
+      <div className="flex shrink-0 items-center gap-1.5">
+        {isPermissionError ? (
+          <button
+            type="button"
+            data-snapshot-open-settings="screen-recording"
+            onClick={() => void openSnapShotPermissionSettings("screen-recording")}
+            className="cursor-pointer rounded px-1.5 py-0.5 font-medium underline underline-offset-2 hover:opacity-85 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          >
+            Open Screen Recording Settings
+          </button>
+        ) : null}
+        {canRetry ? (
+          <button
+            type="button"
+            data-snapshot-retry="true"
+            onClick={handleRetry}
+            className="cursor-pointer rounded px-1.5 py-0.5 font-medium underline underline-offset-2 hover:opacity-85 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          >
+            Retry
+          </button>
+        ) : null}
+        {!isCapturing ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            data-snapshot-dismiss="true"
+            aria-label="Dismiss snapshot status"
+            onClick={dismissSnapShotFeedback}
+          >
+            <XIcon className="size-3" />
+          </Button>
+        ) : null}
+      </div>
+    </div>
+  );
+}

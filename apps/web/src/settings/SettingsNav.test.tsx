@@ -11,6 +11,7 @@ import {
   SETTINGS_MEMORY_PATH,
   SETTINGS_ROUTINES_PATH,
   SETTINGS_SECRETS_PATH,
+  SETTINGS_SNAP_SHOT_PATH,
   SETTINGS_SOURCE_CONTROL_PATH,
   SETTINGS_VOICE_PATH,
 } from "./SettingsMode.tsx";
@@ -114,20 +115,23 @@ describe("SettingsNav keyword search & Planned badge", () => {
     expect(input.value).toBe("");
   });
 
-  it("shows empty status when no setting matches and keeps Memory live while badging Snapshots as Planned", () => {
+  it("shows empty status when no setting matches and keeps Memory and Snapshots live without Planned badges", () => {
     const onOpen = vi.fn();
     const host = render(createElement(SettingsNav, { path: SETTINGS_GENERAL_PATH, onOpen }));
 
     expect(settingsSection(SETTINGS_MEMORY_PATH)?.live).toBe(true);
-    expect(settingsSection("/settings/snap-shot")?.live).toBe(false);
+    expect(settingsSection(SETTINGS_SNAP_SHOT_PATH)?.live).toBe(true);
 
     const memoryBtn = host.querySelector<HTMLButtonElement>(`[data-settings-section="${SETTINGS_MEMORY_PATH}"]`);
     expect(memoryBtn).not.toBeNull();
     expect(memoryBtn?.querySelector("[data-settings-planned]")).toBeNull();
 
-    const snapshotBtn = host.querySelector<HTMLButtonElement>('[data-settings-section="/settings/snap-shot"]');
+    const snapshotBtn = host.querySelector<HTMLButtonElement>(`[data-settings-section="${SETTINGS_SNAP_SHOT_PATH}"]`);
     expect(snapshotBtn).not.toBeNull();
-    expect(snapshotBtn?.querySelector("[data-settings-planned]")?.textContent).toBe("Planned");
+    expect(snapshotBtn?.querySelector("[data-settings-planned]")).toBeNull();
+
+    expect(searchSettingsNav("snapshot").some((i) => i.path === SETTINGS_SNAP_SHOT_PATH)).toBe(true);
+    expect(searchSettingsNav("screenshot").some((i) => i.path === SETTINGS_SNAP_SHOT_PATH)).toBe(true);
 
     const input = host.querySelector<HTMLInputElement>('input[aria-label="Search settings"]')!;
     act(() => {

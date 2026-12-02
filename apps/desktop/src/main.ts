@@ -148,6 +148,7 @@ import { createHostRunningWorkAdapter } from "./updates/HostRunningWorkPort.ts";
 import {
   installMacSnapShotIpc,
   normalizeScreenRecordingAccessStatus,
+  readMacActiveWindowContext,
 } from "./snapShot/index.ts";
 
 /** Shown in the menu, About and the title bar. */
@@ -986,9 +987,28 @@ const desktopUpdaterBackend = createDesktopUpdaterBackend({
   quitApp: () => app.quit(),
   log,
 });
-installMacSnapShotIpc({
+const checkMacAccessibilityAccess = (): boolean =>
+  process.platform === "darwin" && systemPreferences.isTrustedAccessibilityClient(false);
+const macSnapShotIpc = installMacSnapShotIpc({
   ipcMain,
   isTrustedInvoke: trustedInvoke,
+  globalShortcut,
+  settingsFilePath: join(app.getPath("userData"), "snapshot-settings.json"),
+  getBroadcastTargets: () =>
+    liveAppWindows()
+      .filter((win) => isAppUrl(win.webContents.getURL()))
+      .map((win) => win.webContents),
+  revealMainWindow: () => activateTrayWindow(),
+  checkAccessibilityAccess: checkMacAccessibilityAccess,
+  readActiveWindowContext: ({ includeAccessibility }) =>
+    readMacActiveWindowContext(
+      { includeAccessibility },
+      {
+        platform: process.platform,
+        checkAccessibilityAccess: checkMacAccessibilityAccess,
+      },
+    ),
+  log,
   deps: {
     platform: process.platform,
     checkScreenRecordingAccess: () =>
@@ -1500,6 +1520,7 @@ if (!app.requestSingleInstanceLock()) {
       runMainContentsCommand,
     });
     desktopUpdaterBackend.configure();
+    macSnapShotIpc.syncShortcut();
     const queuedStartupUrls = pendingOpenUrls.splice(0);
     handleOpenUrl = openIncomingUrl;
     handleOpenFile = deliverOpenFile;
@@ -1531,6 +1552,7 @@ app.on("will-quit", (event) => {
   cuaSafetyBridge.dispose();
   powerGuard.releaseAll();
   permissionDock.destroy();
+  macSnapShotIpc.dispose();
   localPreviewProtocol.revokeAll();
   if (previewClosedForQuit) {
     desktopUpdaterBackend.dispose();
