@@ -574,9 +574,14 @@ async fn read_capped_line<R: AsyncBufRead + Unpin>(
         .map_err(|_| "claude probe stdout was not UTF-8".to_string())
 }
 
+enum UsageProbeError {
+    TimedOut,
+    Failed,
+}
+
 struct ControlProbeResult {
     init: Option<Value>,
-    usage: Option<Result<Value, String>>,
+    usage: Option<Result<Value, UsageProbeError>>,
 }
 
 /// Short-lived stdio control probe: `initialize` (to read live `models` and `account`) and, when
@@ -613,10 +618,10 @@ async fn probe_control_initialize_and_usage(
 
     let child = match command.spawn() {
         Ok(child) => child,
-        Err(error) => {
+        Err(_) => {
             return ControlProbeResult {
                 init: None,
-                usage: include_usage.then(|| Err(error.to_string())),
+                usage: include_usage.then_some(Err(UsageProbeError::Failed)),
             };
         }
     };
@@ -625,7 +630,7 @@ async fn probe_control_initialize_and_usage(
         guard.cleanup().await;
         return ControlProbeResult {
             init: None,
-            usage: include_usage.then(|| Err("claude probe stdin unavailable".to_string())),
+            usage: include_usage.then_some(Err(UsageProbeError::Failed)),
         };
     };
     let Some(stdout) = guard.child.stdout.take() else {
@@ -633,7 +638,7 @@ async fn probe_control_initialize_and_usage(
         guard.cleanup().await;
         return ControlProbeResult {
             init: None,
-            usage: include_usage.then(|| Err("claude probe stdout unavailable".to_string())),
+            usage: include_usage.then_some(Err(UsageProbeError::Failed)),
         };
     };
 
@@ -722,8 +727,9 @@ async fn probe_control_initialize_and_usage(
         };
 
         match tokio::time::timeout(timeout, exchange).await {
-            Ok(result) => result,
-            Err(_) => Err("claude control probe timed out".to_string()),
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(_)) => Err(UsageProbeError::Failed),
+            Err(_) => Err(UsageProbeError::TimedOut),
         }
     };
     drop(stdin);
@@ -732,7 +738,7 @@ async fn probe_control_initialize_and_usage(
     let usage = if include_usage {
         match outcome {
             Ok(Some(value)) => Some(Ok(value)),
-            Ok(None) => Some(Err("claude get_usage returned no payload".to_string())),
+            Ok(None) => Some(Err(UsageProbeError::Failed)),
             Err(err) => Some(Err(err)),
         }
     } else {
@@ -886,10 +892,14 @@ pub(crate) async fn probe_with_usage_budget(
                 }
             }
             other => {
-                let detail = if matches!(&other, Some(Err(err)) if err.contains("timed out")) {
-                    Some("Claude rate-limits check timed out".to_owned())
-                } else {
-                    Some("Claude rate-limits check failed or timed out".to_owned())
+                let detail = match other {
+                    Some(Err(UsageProbeError::TimedOut)) => {
+                        Some("Claude rate-limits check timed out".to_owned())
+                    }
+                    Some(Err(UsageProbeError::Failed)) | None => {
+                        Some("Claude rate-limits check failed".to_owned())
+                    }
+                    Some(Ok(_)) => unreachable!(),
                 };
                 (
                     ProbeUsageUpdate::Snapshot(unavailable_usage_snapshot(
@@ -1114,7 +1124,7 @@ for line in sys.stdin:
                 );
                 assert_eq!(
                     snap.status_detail.as_deref(),
-                    Some("Claude rate-limits check failed or timed out")
+                    Some("Claude rate-limits check failed")
                 );
                 assert!(snap.windows.is_empty());
             }

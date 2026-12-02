@@ -213,16 +213,31 @@ crate::open_enum! {
 /// [`ProviderWireUsage::status_detail`].
 pub const MAX_USAGE_STATUS_DETAIL_CHARS: usize = 256;
 
+fn is_hidden_format_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+    )
+}
+
 /// Normalize and bound a usage status detail string for safe single-line display.
 ///
-/// Replaces control characters with spaces, collapses whitespace runs into single ASCII spaces,
-/// trims, drops empty strings, and truncates strings longer than
-/// [`MAX_USAGE_STATUS_DETAIL_CHARS`] to `MAX_USAGE_STATUS_DETAIL_CHARS - 1` characters plus `'…'`.
+/// Strips bidi/zero-width format characters, replaces control characters with spaces, collapses
+/// whitespace runs into single ASCII spaces, trims, drops empty strings, and truncates strings
+/// longer than [`MAX_USAGE_STATUS_DETAIL_CHARS`] to `MAX_USAGE_STATUS_DETAIL_CHARS - 1` characters
+/// plus `'…'`.
 pub fn sanitize_usage_status_detail(raw: Option<String>) -> Option<String> {
     let raw = raw?;
     let mut out = String::with_capacity(raw.len().min(MAX_USAGE_STATUS_DETAIL_CHARS));
     let mut pending_space = false;
     for c in raw.chars() {
+        if is_hidden_format_char(c) {
+            continue;
+        }
         if c.is_control() || c.is_whitespace() {
             if !out.is_empty() {
                 pending_space = true;
@@ -243,6 +258,8 @@ pub fn sanitize_usage_status_detail(raw: Option<String>) -> Option<String> {
             .chars()
             .take(MAX_USAGE_STATUS_DETAIL_CHARS - 1)
             .collect();
+        let trimmed_len = truncated.trim_end().len();
+        truncated.truncate(trimmed_len);
         truncated.push('…');
         return Some(truncated);
     }

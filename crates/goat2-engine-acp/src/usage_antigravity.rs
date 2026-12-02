@@ -308,7 +308,7 @@ pub async fn probe_antigravity_usage(
     if runtime.managed {
         return unavailable(
             instance_id,
-            "Managed ACP server does not support /usage; install the agy CLI.",
+            "Managed ACP server does not support /usage; install the agy CLI",
         );
     }
     let (_, env) = crate::probe::support::command_environments(&command);
@@ -326,7 +326,7 @@ pub async fn probe_antigravity_usage(
         UsageRun::UnsupportedVersion(version) => {
             unavailable(instance_id, unsupported_version_detail(version))
         }
-        UsageRun::Failed => unavailable(instance_id, "agy -p /usage failed or timed out"),
+        UsageRun::Failed => unavailable(instance_id, "agy usage check failed or timed out"),
     }
 }
 

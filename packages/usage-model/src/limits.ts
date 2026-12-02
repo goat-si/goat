@@ -119,9 +119,10 @@ export function conciseDetail(raw: string | undefined, maxLength = 96): string |
   if (typeof raw !== "string") return null;
   const normalized = raw.replace(/\s+/g, " ").trim();
   if (normalized.length === 0) return null;
-  if (normalized.length <= maxLength) return normalized;
+  const chars = Array.from(normalized);
+  if (chars.length <= maxLength) return normalized;
   if (maxLength <= 1) return "…";
-  return `${normalized.slice(0, maxLength - 1).trimEnd()}…`;
+  return `${chars.slice(0, maxLength - 1).join("").trimEnd()}…`;
 }
 
 export function signInDetail(probeMessage: string | undefined): string | null {
@@ -327,7 +328,7 @@ export function buildQuotaView(
         message = `Native quota skipped for custom endpoint (${endpoint}).`;
       } else if (entry.probe.auth.status === "unknown") {
         const probeMsg = entry.probe.message?.trim() || "";
-        detail = probeMsg ? conciseDetail(probeMsg) : "not signed in";
+        detail = probeMsg ? conciseDetail(probeMsg) : "sign-in not confirmed";
         message = probeMsg || "Sign in or check provider status to see limits.";
       } else {
         detail = null;

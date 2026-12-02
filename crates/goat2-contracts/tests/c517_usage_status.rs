@@ -85,10 +85,18 @@ fn usage_status_detail_roundtrips_is_absent_only_and_sanitizes_on_wire() {
     assert!(detail.ends_with('…'));
     assert!(!detail.chars().any(char::is_control));
 
-    // Direct helper check for exact boundary (256 chars stays untruncated).
+    // Direct helper check for exact boundary (256 chars stays untruncated) and bidi/zero-width stripping.
     let exact = "a".repeat(MAX_USAGE_STATUS_DETAIL_CHARS);
     assert_eq!(
         sanitize_usage_status_detail(Some(exact.clone())),
         Some(exact)
+    );
+    assert_eq!(
+        sanitize_usage_status_detail(Some("safe\u{202E}bidi\u{200B}text\u{FEFF}".into())),
+        Some("safebiditext".into())
+    );
+    assert_eq!(
+        sanitize_usage_status_detail(Some("\u{202E}\u{200B}\u{FEFF}".into())),
+        None
     );
 }

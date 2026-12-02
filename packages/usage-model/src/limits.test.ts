@@ -653,7 +653,7 @@ describe("buildQuotaView", () => {
     });
     expect(byId.get("claude-unknown-empty")).toMatchObject({
       reason: "no_reading",
-      detail: "not signed in",
+      detail: "sign-in not confirmed",
       message: "Sign in or check provider status to see limits.",
     });
     expect(byId.get("grok-normal")).toMatchObject({
@@ -672,6 +672,11 @@ describe("conciseDetail and signInDetail", () => {
     expect(conciseDetail("abcdefghij", 10)).toBe("abcdefghij");
     expect(conciseDetail("abcdefghijk", 10)).toBe("abcdefghi…");
     expect(conciseDetail("hello world extra", 12)).toBe("hello world…");
+    // Astral / surrogate-pair characters must never be split into lone surrogates.
+    const emojis = "🔒".repeat(12);
+    const truncatedEmojis = conciseDetail(emojis, 10);
+    expect(truncatedEmojis).toBe(`${"🔒".repeat(9)}…`);
+    expect(Array.from(truncatedEmojis ?? "")).toHaveLength(10);
   });
 
   it("distinguishes specific sign-in failure diagnostics from generic login prompts", () => {
