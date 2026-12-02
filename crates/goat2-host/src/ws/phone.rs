@@ -866,8 +866,34 @@ pub fn phone_frame_allowed(frame: &ClientFrame) -> bool {
         | ClientFrame::GetThreadWorkspaceStatus { .. }
         | ClientFrame::RestoreThreadWorkspace { .. }
         | ClientFrame::McpAppRequest { .. }
+        | ClientFrame::ListScheduledTasks { .. }
+        | ClientFrame::RunScheduledTask { .. }
         // Allowed: emergency computer-use stop from a paired phone (resume stays desktop-only)
         | ClientFrame::StopComputerUse { .. } => true,
+
+        // Allowed on phone socket ONLY when toggling `enabled` and leaving every other mutable
+        // field omitted. Destructure every field explicitly (no `..`) so any newly added field
+        // requires an explicit security decision before compiling.
+        ClientFrame::UpdateScheduledTask {
+            req_id: _,
+            client_request_id: _,
+            scheduled_task_id: _,
+            title,
+            prompt,
+            schedule,
+            notification_policy,
+            enabled,
+            bound_thread_id,
+            fresh_session,
+        } => {
+            enabled.is_some()
+                && title.is_none()
+                && prompt.is_none()
+                && schedule.is_none()
+                && notification_policy.is_none()
+                && bound_thread_id.is_none()
+                && fresh_session.is_none()
+        }
 
         // Denied: desktop screen relay
         ClientFrame::DesktopScreenAttach { .. }
@@ -931,12 +957,10 @@ pub fn phone_frame_allowed(frame: &ClientFrame) -> bool {
         | ClientFrame::GitDeleteBranch { .. }
         // Denied: checkpoint file revert/undo (no phone consumer yet; rewrites workspace files)
         | ClientFrame::RevertCheckpoint { .. }
-        // Denied: host-local scheduled task management (no phone consumer yet)
-        | ClientFrame::ListScheduledTasks { .. }
+        // Denied: desktop-only scheduled task creation and permanent deletion (paired phones may
+        // list, pause/resume via enabled-only update, and run-now)
         | ClientFrame::CreateScheduledTask { .. }
-        | ClientFrame::UpdateScheduledTask { .. }
         | ClientFrame::DeleteScheduledTask { .. }
-        | ClientFrame::RunScheduledTask { .. }
         // Denied: permanent bot deletion (destructive removal of bot profile, notes, routines,
         // and session thread is local-UI-only; mobile uses reversible archive_bot / restore_bot)
         | ClientFrame::DeleteBot { .. }
@@ -1247,6 +1271,143 @@ mod tests {
                 "reqId": "sec-4",
                 "clientRequestId": "cid-sec-4",
                 "id": "sec_0123456789abcdef0123456789abcdef"
+            }),
+        ];
+        for sample in denied_samples {
+            let frame: ClientFrame = serde_json::from_value(sample.clone())
+                .unwrap_or_else(|e| panic!("failed to decode denied sample {sample}: {e}"));
+            assert!(!phone_frame_allowed(&frame), "expected denied for {sample}");
+        }
+    }
+
+    #[test]
+    fn phone_frame_policy_allows_operational_scheduled_tasks_and_denies_mutations() {
+        let allowed_samples = [
+            json!({
+                "type": "list_scheduled_tasks",
+                "reqId": "r-list-1",
+                "clientRequestId": "c-list-1"
+            }),
+            json!({
+                "type": "list_scheduled_tasks",
+                "reqId": "r-list-2",
+                "clientRequestId": "c-list-2",
+                "projectId": "proj-1"
+            }),
+            json!({
+                "type": "run_scheduled_task",
+                "reqId": "r-run-1",
+                "clientRequestId": "c-run-1",
+                "scheduledTaskId": "task-1"
+            }),
+            json!({
+                "type": "update_scheduled_task",
+                "reqId": "r-upd-1",
+                "clientRequestId": "c-upd-1",
+                "scheduledTaskId": "task-1",
+                "enabled": true
+            }),
+            json!({
+                "type": "update_scheduled_task",
+                "reqId": "r-upd-2",
+                "clientRequestId": "c-upd-2",
+                "scheduledTaskId": "task-1",
+                "enabled": false
+            }),
+        ];
+        for sample in allowed_samples {
+            let frame: ClientFrame = serde_json::from_value(sample.clone())
+                .unwrap_or_else(|e| panic!("failed to decode allowed sample {sample}: {e}"));
+            assert!(phone_frame_allowed(&frame), "expected allowed for {sample}");
+        }
+
+        let denied_samples = [
+            // Create and delete remain strictly desktop-only
+            json!({
+                "type": "create_scheduled_task",
+                "reqId": "r-create-1",
+                "clientRequestId": "c-create-1",
+                "title": "Morning check",
+                "prompt": "Check build status",
+                "schedule": { "type": "interval", "everyMs": 60_000 }
+            }),
+            json!({
+                "type": "delete_scheduled_task",
+                "reqId": "r-del-1",
+                "clientRequestId": "c-del-1",
+                "scheduledTaskId": "task-1"
+            }),
+            // Update without `enabled` is denied
+            json!({
+                "type": "update_scheduled_task",
+                "reqId": "r-upd-noop",
+                "clientRequestId": "c-upd-noop",
+                "scheduledTaskId": "task-1"
+            }),
+            // Update with `enabled` plus ANY other mutable field is denied
+            json!({
+                "type": "update_scheduled_task",
+                "reqId": "r-upd-title",
+                "clientRequestId": "c-upd-title",
+                "scheduledTaskId": "task-1",
+                "enabled": false,
+                "title": "Renamed from phone"
+            }),
+            json!({
+                "type": "update_scheduled_task",
+                "reqId": "r-upd-prompt",
+                "clientRequestId": "c-upd-prompt",
+                "scheduledTaskId": "task-1",
+                "enabled": false,
+                "prompt": "Altered prompt"
+            }),
+            json!({
+                "type": "update_scheduled_task",
+                "reqId": "r-upd-schedule",
+                "clientRequestId": "c-upd-schedule",
+                "scheduledTaskId": "task-1",
+                "enabled": false,
+                "schedule": { "type": "interval", "everyMs": 120_000 }
+            }),
+            json!({
+                "type": "update_scheduled_task",
+                "reqId": "r-upd-notify",
+                "clientRequestId": "c-upd-notify",
+                "scheduledTaskId": "task-1",
+                "enabled": false,
+                "notificationPolicy": "failed_runs_only"
+            }),
+            json!({
+                "type": "update_scheduled_task",
+                "reqId": "r-upd-bound",
+                "clientRequestId": "c-upd-bound",
+                "scheduledTaskId": "task-1",
+                "enabled": false,
+                "boundThreadId": "th-1"
+            }),
+            json!({
+                "type": "update_scheduled_task",
+                "reqId": "r-upd-unbind",
+                "clientRequestId": "c-upd-unbind",
+                "scheduledTaskId": "task-1",
+                "enabled": false,
+                "boundThreadId": null
+            }),
+            json!({
+                "type": "update_scheduled_task",
+                "reqId": "r-upd-fresh-false",
+                "clientRequestId": "c-upd-fresh-false",
+                "scheduledTaskId": "task-1",
+                "enabled": false,
+                "freshSession": false
+            }),
+            json!({
+                "type": "update_scheduled_task",
+                "reqId": "r-upd-fresh-true",
+                "clientRequestId": "c-upd-fresh-true",
+                "scheduledTaskId": "task-1",
+                "enabled": true,
+                "freshSession": true
             }),
         ];
         for sample in denied_samples {

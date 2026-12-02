@@ -2,17 +2,29 @@ package penbridge
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/goat-si/goat/apps/pen/mobile"
 )
 
-// pen/mobile words a 4401 refusal as text only (mobile.go explain); the bridge marks it with RefusedCode so Swift and
-// Kotlin can reject with that code, and leaves every other open error as it was.
+type fakeCloseErr struct {
+	code int
+	msg  string
+}
+
+func (e fakeCloseErr) Error() string  { return e.msg }
+func (e fakeCloseErr) CloseCode() int { return e.code }
+
+// pen/mobile reports 4401 refusals and 4430 relay cap exhaustion with structured close codes and text; the bridge
+// marks them with RefusedCode / OverCapCode so Swift and Kotlin can reject with those codes while preserving the
+// underlying close code and error chain.
 func TestRefusedOpenCarriesCode(t *testing.T) {
 	mobileRefusal := errors.New("the node refused this phone (4401): the invite is spent, expired or cancelled, or this phone is not listed")
 	got := classifyOpen(mobileRefusal)
-	if !strings.HasPrefix(got.Error(), RefusedCode+": ") || !errors.Is(got, mobileRefusal) {
-		t.Fatalf("refusal = %q, want %s prefix wrapping the original", got, RefusedCode)
+	if !strings.HasPrefix(got.Error(), RefusedCode+": ") || !errors.Is(got, mobileRefusal) || CloseCodeOf(got) != 4401 {
+		t.Fatalf("refusal = %q (code=%d), want %s prefix wrapping the original with code 4401", got, CloseCodeOf(got), RefusedCode)
 	}
 	for _, other := range []error{errors.New("the node is offline (4404)"), errors.New("dial: refused this phone (4401) later in text")} {
 		if got := classifyOpen(other); got != other {
@@ -25,9 +37,42 @@ func TestRefusedOpenCarriesCode(t *testing.T) {
 }
 
 func TestOverCapOpenCarriesCode(t *testing.T) {
-	overCap := errors.New("ERR_PEN_OVER_CAP: relay metered allowance reached (4430): reconnect after backoff or use a control session")
-	got := classifyOpen(overCap)
-	if !strings.HasPrefix(got.Error(), OverCapCode+": ") || !errors.Is(got, overCap) {
-		t.Fatalf("overcap = %q, want %s prefix wrapping the original", got, OverCapCode)
+	cases := []struct {
+		name string
+		err  error
+	}{
+		{
+			name: "prefixed OverCapError message without double prefix",
+			err:  errors.New("ERR_PEN_OVER_CAP: relay metered allowance reached (4430): reconnect after backoff or use a control session"),
+		},
+		{
+			name: "sentinel ErrRelayOverCap",
+			err:  fmt.Errorf("wrapped: %w", mobile.ErrRelayOverCap),
+		},
+		{
+			name: "typed close code 4430",
+			err:  fakeCloseErr{code: 4430, msg: "relay closed 4430"},
+		},
+		{
+			name: "explained 4430 text",
+			err:  errors.New("the account monthly metered relay cap is reached (4430): metered sessions are blocked while the control channel stays available"),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := classifyOpen(tc.err)
+			if !strings.HasPrefix(got.Error(), OverCapCode+": ") {
+				t.Fatalf("classifyOpen = %q, want prefix %q", got.Error(), OverCapCode+": ")
+			}
+			if strings.HasPrefix(got.Error(), OverCapCode+": "+OverCapCode+": ") {
+				t.Fatalf("classifyOpen double-prefixed error: %q", got.Error())
+			}
+			if !errors.Is(got, tc.err) {
+				t.Fatalf("classifyOpen did not wrap original error")
+			}
+			if CloseCodeOf(got) != mobile.CloseCodeOverCap || CloseCodeOf(got) != 4430 {
+				t.Fatalf("CloseCodeOf = %d, want 4430", CloseCodeOf(got))
+			}
+		})
 	}
 }

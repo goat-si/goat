@@ -322,3 +322,89 @@ func TestOverCap4430ClassificationAndStreamError(t *testing.T) {
 		t.Fatalf("Recv error = %T (%v), want *OverCapError(4430)", err, err)
 	}
 }
+
+func TestExplainPreservesCloseCodesAndHandlesOverCap4430(t *testing.T) {
+	t.Run("over cap 4430", func(t *testing.T) {
+		raw := &relay.CloseError{Code: wire.CodeOverCap}
+		got := explain(raw)
+		if relay.CodeOf(got) != wire.CodeOverCap {
+			t.Fatalf("relay.CodeOf(explain(4430)) = %d, want %d", relay.CodeOf(got), wire.CodeOverCap)
+		}
+		if RelayCloseCode(got) != CloseCodeOverCap || CloseCodeOverCap != 4430 {
+			t.Fatalf("RelayCloseCode(explain(4430)) = %d, want 4430", RelayCloseCode(got))
+		}
+		if !errors.Is(got, ErrRelayOverCap) || !IsOverCap(got) {
+			t.Fatalf("explain(4430) does not match ErrRelayOverCap / IsOverCap: %v", got)
+		}
+		msg := got.Error()
+		if !strings.HasPrefix(msg, OverCapErrorCode+": ") || !strings.Contains(msg, "4430") || !strings.Contains(msg, "control") {
+			t.Fatalf("explain(4430) message = %q, want clear 4430 + control session explanation", msg)
+		}
+	})
+
+	t.Run("not admitted 4401 preserves code and sentinel", func(t *testing.T) {
+		raw := &relay.CloseError{Code: wire.CodeNotAdmitted}
+		got := explain(raw)
+		if relay.CodeOf(got) != wire.CodeNotAdmitted || RelayCloseCode(got) != CloseCodeNotAdmitted {
+			t.Fatalf("code mismatch: relay=%d exported=%d", relay.CodeOf(got), RelayCloseCode(got))
+		}
+		if !errors.Is(got, ErrNotAdmitted) {
+			t.Fatalf("explain(4401) does not match ErrNotAdmitted: %v", got)
+		}
+		if !strings.HasPrefix(got.Error(), "the node refused this phone (4401)") {
+			t.Fatalf("unexpected 4401 message: %q", got.Error())
+		}
+	})
+
+	t.Run("offline 4404 preserves code and sentinel", func(t *testing.T) {
+		raw := &relay.CloseError{Code: wire.CodeOffline}
+		got := explain(raw)
+		if relay.CodeOf(got) != wire.CodeOffline || RelayCloseCode(got) != CloseCodeOffline {
+			t.Fatalf("code mismatch: relay=%d exported=%d", relay.CodeOf(got), RelayCloseCode(got))
+		}
+		if !errors.Is(got, ErrNodeOffline) {
+			t.Fatalf("explain(4404) does not match ErrNodeOffline: %v", got)
+		}
+		if got.Error() != "the node is offline (4404)" {
+			t.Fatalf("unexpected 4404 message: %q", got.Error())
+		}
+	})
+
+	t.Run("dial returning 4430 from relay propagates structured error", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		rs := relaytest.New()
+		defer rs.Close()
+		nodeIdent, err := ident.Generate(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		up := relay.NewUplink(rs.URL, nodeIdent)
+		go up.Run(ctx)
+		if err := rs.WaitOnline(ctx, nodeIdent.NodeID()); err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			conn, err := up.Accept(ctx)
+			if err != nil {
+				return
+			}
+			_ = conn.Close(wire.CodeOverCap)
+		}()
+		node, err := NewNode(nodeIdent.NodeID(), ident.B64.EncodeToString(nodeIdent.NoisePub), rs.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		phone, err := NewIdentity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = Dial(phone, node, "goat2", 5000)
+		if err == nil {
+			t.Fatal("expected Dial to fail with 4430")
+		}
+		if RelayCloseCode(err) != 4430 || relay.CodeOf(err) != wire.CodeOverCap || !errors.Is(err, ErrRelayOverCap) || !IsOverCap(err) {
+			t.Fatalf("Dial 4430 error = %v (code=%d), want structured 4430 OverCapError/ErrRelayOverCap", err, RelayCloseCode(err))
+		}
+	})
+}

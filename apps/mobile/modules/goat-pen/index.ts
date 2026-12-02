@@ -2,6 +2,18 @@ import { requireNativeModule } from "expo";
 
 export type SocketPurpose = "machine" | "pairing";
 
+export const ERR_PEN_REFUSED = "ERR_PEN_REFUSED";
+export const ERR_PEN_OVER_CAP = "ERR_PEN_OVER_CAP";
+export const ERR_PEN_OPEN = "ERR_PEN_OPEN";
+
+export const PEN_CLOSE_CODE_NOT_ADMITTED = 4401;
+export const PEN_CLOSE_CODE_OFFLINE = 4404;
+export const PEN_CLOSE_CODE_OVER_CAP = 4430;
+
+export type AccountRoomNetworkState = "wifi" | "cellular" | "offline" | "background" | "foreground";
+export type PushPlatform = "ios" | "android";
+export type PushEnvironment = "production" | "sandbox";
+
 export interface NodeOptions {
   noiseKey: string;
   requestId: string;
@@ -45,12 +57,148 @@ export interface UploadResult {
 export interface SocketMessage { socketId: string; text: string }
 export interface SocketMessages { socketId: string; texts: ReadonlyArray<string> }
 export interface SocketClose { socketId: string; code: number; reason: string; clean: boolean; error?: string }
+
+export interface NodePresence {
+  nodeId: string;
+  name?: string;
+  online: boolean;
+  lastSeenMs: number;
+  relay?: string;
+  metaJson?: string;
+}
+export interface AccountRoomPresenceSnapshot {
+  accountId: string;
+  nodes: NodePresence[];
+}
+export interface AccountRoomPresenceEvent {
+  roomId: string;
+  snapshotJson: string;
+  snapshot?: AccountRoomPresenceSnapshot;
+}
+export interface AccountRoomStateEvent {
+  roomId: string;
+  state: string;
+}
+export interface AccountRoomErrorEvent {
+  roomId: string;
+  message: string;
+}
+export interface SubscribeAccountRoomOptions {
+  noiseKey: string;
+  accountId: string;
+  roomKey: string;
+  relayUrl: string;
+  entitlement?: string;
+}
+
+export interface RegisterPushDeviceOptions {
+  noiseKey: string;
+  baseUrl: string;
+  accountId: string;
+  deviceId: string;
+  platform: PushPlatform;
+  pushToken: string;
+  environment?: PushEnvironment;
+  timeoutMs?: number;
+}
+export interface PushRegistrationResult {
+  deviceId: string;
+  statusCode: number;
+  registered: boolean;
+  registeredAtMs: number;
+}
+export interface UnregisterPushDeviceOptions {
+  noiseKey: string;
+  baseUrl: string;
+  accountId: string;
+  deviceId: string;
+  timeoutMs?: number;
+}
+export interface SilentBadgeSyncInput {
+  accountId: string;
+  unreadCount: number;
+  needsYouCount: number;
+  seq: number;
+  sentAtMs: number;
+}
+export interface SilentBadgeSync extends SilentBadgeSyncInput {
+  totalCount: number;
+  silent: boolean;
+}
+
+export interface SleepIngressHandle {
+  handleId: string;
+  publicKey: string;
+  privateKey: string;
+}
+export interface RestoredSleepIngressHandle {
+  handleId: string;
+  publicKey: string;
+}
+export interface SleepDrainResult {
+  items: string[];
+  rejectedCount: number;
+  lastError: string;
+}
+export interface SleepRelayPulledItem {
+  id: string;
+  payload: string;
+  senderPub: string;
+  envelopeDigest: string;
+}
+export type SleepRelayItem = SleepRelayPulledItem;
+export interface SleepRelayPullResult {
+  items: SleepRelayPulledItem[];
+  rejectedIds: string[];
+  rejectedCount: number;
+  lastError: string;
+  nextCursor: string;
+  hasMore: boolean;
+  ackedCount: number;
+  ackError: string;
+}
+export interface SleepPostResult {
+  envelopeId: string;
+  statusCode: number;
+  queuedAtMs: number;
+}
+export interface PullSleepIngressOptions {
+  handleId: string;
+  noiseKey: string;
+  baseUrl: string;
+  accountId: string;
+  deviceId: string;
+  cursor?: string;
+  limit?: number;
+  autoAck?: boolean;
+  timeoutMs?: number;
+}
+export interface AckSleepIngressOptions {
+  noiseKey: string;
+  baseUrl: string;
+  accountId: string;
+  deviceId: string;
+  ackIds: string[];
+  timeoutMs?: number;
+}
+export interface PostSealedSleepEnvelopeOptions {
+  noiseKey: string;
+  baseUrl: string;
+  accountId: string;
+  deviceId: string;
+  envelope: string;
+  timeoutMs?: number;
+}
+
 type Subscription = { remove(): void };
 interface NativeSocketOptions extends NodeOptions { path: string }
+interface NativeAccountRoomPresenceEvent { roomId: string; snapshotJson: string }
+
 interface NativePen {
   allowedRelays(): Promise<string[]>;
   newIdentity(): Promise<{noiseKey: string; noisePub: string}>;
   noisePubFromKey(noiseKey: string): Promise<string>;
+  signPubFromKey(noiseKey: string): Promise<string>;
   cancelOpen(requestId: string): Promise<void>;
   pair(options: PairOptions): Promise<{pairingId: string; code: string; sas: string; handshakeHash: string}>;
   pairRequest(id: string, method: string, path: string, body: string, timeoutMs: number): Promise<{status: number; body: string}>;
@@ -60,26 +208,142 @@ interface NativePen {
   closeSocket(id: string, code: number, reason: string): Promise<void>;
   fetchToSink(options: FetchToSinkOptions): Promise<FetchToSinkResult>;
   upload(options: UploadOptions): Promise<UploadResult>;
+  subscribeAccountRoom(options: SubscribeAccountRoomOptions): Promise<string>;
+  publishAccountRoomPresence(roomId: string, nodeId: string, name: string, online: boolean, relay: string): Promise<void>;
+  updateAccountRoomNetworkState(roomId: string, state: AccountRoomNetworkState): Promise<void>;
+  accountRoomSnapshot(roomId: string): Promise<string>;
+  stopAccountRoom(roomId: string): Promise<void>;
+  registerPushDevice(options: Required<Pick<RegisterPushDeviceOptions, "noiseKey" | "baseUrl" | "accountId" | "deviceId" | "platform" | "pushToken" | "timeoutMs">> & { environment: string }): Promise<PushRegistrationResult>;
+  unregisterPushDevice(options: Required<UnregisterPushDeviceOptions>): Promise<void>;
+  encodeSilentBadgeSync(options: SilentBadgeSyncInput): Promise<string>;
+  decodeSilentBadgeSync(rawJson: string): Promise<SilentBadgeSync>;
+  createSleepIngress(maxDepth: number, maxPayload: number): Promise<SleepIngressHandle>;
+  restoreSleepIngress(privateKey: string, maxDepth: number, maxPayload: number): Promise<RestoredSleepIngressHandle>;
+  addSleepIngressTrustedSender(handleId: string, ed25519Pub: string): Promise<void>;
+  setSleepIngressRequireAuth(handleId: string, require: boolean): Promise<void>;
+  enqueueSleepIngressEnvelope(handleId: string, envelope: string): Promise<void>;
+  openSleepIngressEnvelope(handleId: string, envelope: string): Promise<string>;
+  drainSleepIngress(handleId: string): Promise<string>;
+  pullSleepIngressFromRelay(options: { handleId: string; noiseKey: string; baseUrl: string; accountId: string; deviceId: string; cursor: string; limit: number; autoAck: boolean; timeoutMs: number }): Promise<string>;
+  ackSleepIngressRelay(options: { noiseKey: string; baseUrl: string; accountId: string; deviceId: string; ackIdsCsv: string; timeoutMs: number }): Promise<void>;
+  postSealedSleepEnvelope(options: { noiseKey: string; baseUrl: string; accountId: string; deviceId: string; envelope: string; timeoutMs: number }): Promise<string>;
+  sealSleepEnvelope(recipientPub: string, plaintext: string): Promise<string>;
+  sealSleepEnvelopeSigned(recipientPub: string, noiseKey: string, plaintext: string): Promise<string>;
+  stopSleepIngress(handleId: string): Promise<void>;
   addListener(event: "onSocketMessage", listener: (value: SocketMessage) => void): Subscription;
   addListener(event: "onSocketMessages", listener: (value: SocketMessages) => void): Subscription;
   addListener(event: "onSocketClose", listener: (value: SocketClose) => void): Subscription;
+  addListener(event: "onAccountRoomPresence", listener: (value: NativeAccountRoomPresenceEvent) => void): Subscription;
+  addListener(event: "onAccountRoomState", listener: (value: AccountRoomStateEvent) => void): Subscription;
+  addListener(event: "onAccountRoomError", listener: (value: AccountRoomErrorEvent) => void): Subscription;
 }
 const native = requireNativeModule<NativePen>("GoatPen");
+
+const VALID_ACCOUNT_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
+const VALID_DEVICE_ID = /^[A-Za-z0-9_.-]{1,128}$/;
+const VALID_ENVELOPE_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
+const VALID_B64URL = /^[A-Za-z0-9_-]+$/;
+const VALID_NETWORK_STATES = new Set<AccountRoomNetworkState>(["wifi", "cellular", "offline", "background", "foreground"]);
+
 function checkKey(value: string, bytes: number): void {
-  if (typeof value !== "string" || !/^[A-Za-z0-9_-]+$/.test(value) || value.length !== Math.ceil(bytes * 8 / 6)) throw new TypeError("invalid base64url key");
+  if (typeof value !== "string" || !VALID_B64URL.test(value) || value.length !== Math.ceil(bytes * 8 / 6)) throw new TypeError("invalid base64url key");
   // The unused bits of the final base64 digit must be zero.
   const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  const lastChar = value.charAt(value.length - 1);
   const remainder = bytes % 3;
-  if ((remainder === 1 && (alphabet.indexOf(value[value.length - 1]!) & 15) !== 0) || (remainder === 2 && (alphabet.indexOf(value[value.length - 1]!) & 3) !== 0)) throw new TypeError("noncanonical base64url key");
+  if ((remainder === 1 && (alphabet.indexOf(lastChar) & 15) !== 0) || (remainder === 2 && (alphabet.indexOf(lastChar) & 3) !== 0)) throw new TypeError("noncanonical base64url key");
+}
+function checkBase64Url(value: string, label: string, allowEmpty = false): void {
+  if (typeof value !== "string") throw new TypeError(`${label} must be a base64url string`);
+  if (value.length === 0) {
+    if (!allowEmpty) throw new TypeError(`${label} must be non-empty base64url`);
+    return;
+  }
+  if (!VALID_B64URL.test(value) || value.length % 4 === 1) throw new TypeError(`invalid base64url ${label}`);
+}
+function checkAccountId(accountId: string): void {
+  if (typeof accountId !== "string" || !VALID_ACCOUNT_ID.test(accountId) || accountId.includes("..")) throw new TypeError("invalid accountId");
+}
+function checkDeviceId(deviceId: string): void {
+  if (typeof deviceId !== "string" || !VALID_DEVICE_ID.test(deviceId) || deviceId.includes("..")) throw new TypeError("invalid deviceId");
+}
+function checkTimeout(timeoutMs: number | undefined, fallback = 15000): number {
+  const resolved = timeoutMs ?? fallback;
+  if (!Number.isInteger(resolved) || resolved < 1 || resolved > 120000) throw new RangeError("timeoutMs must be 1..120000");
+  return resolved;
+}
+function checkHttpBaseUrl(baseUrl: string, label: string): void {
+  if (typeof baseUrl !== "string" || baseUrl.trim() === "") throw new TypeError(`${label} is required`);
+  let parsed: URL;
+  try {
+    parsed = new URL(baseUrl.trim());
+  } catch {
+    throw new TypeError(`invalid ${label}`);
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new TypeError(`${label} must use https (or http for loopback)`);
+  }
+  if (parsed.protocol === "http:") {
+    const host = parsed.hostname.toLowerCase();
+    const isLoopback = host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
+    if (!isLoopback) throw new TypeError(`plain http ${label} is only allowed for loopback hosts`);
+  }
 }
 function checkNode(options: NodeOptions): void {
   checkKey(options.noiseKey, 32); checkKey(options.noisePub, 32);
   if (!Array.isArray(options.relays) || options.relays.length === 0 || options.relays.some((relay) => typeof relay !== "string" || relay.trim() === "" || relay.includes("\n"))) throw new TypeError("at least one relay is required");
-  if (!Number.isInteger(options.timeoutMs) || options.timeoutMs < 1 || options.timeoutMs > 120000) throw new RangeError("timeoutMs must be 1..120000");
+  checkTimeout(options.timeoutMs);
   if (!options.nodeId || !options.service) throw new TypeError("nodeId and service are required");
 }
+
+function readErrorProps(error: unknown): { code?: string | number; message?: string } {
+  if (typeof error !== "object" || error === null) return {};
+  const record = error as { code?: unknown; message?: unknown; error?: unknown };
+  const code = typeof record.code === "string" || typeof record.code === "number" ? record.code : undefined;
+  const message = typeof record.message === "string" ? record.message : typeof record.error === "string" ? record.error : undefined;
+  return { code, message };
+}
+
+export function isPenRefusedError(error: unknown): boolean {
+  const { code, message } = readErrorProps(error);
+  return (
+    code === ERR_PEN_REFUSED ||
+    code === PEN_CLOSE_CODE_NOT_ADMITTED ||
+    (typeof message === "string" &&
+      (message.startsWith(`${ERR_PEN_REFUSED}: `) ||
+        message.includes("closed:4401") ||
+        message.includes("closed 4401")))
+  );
+}
+
+export function isPenOverCapError(error: unknown): boolean {
+  const { code, message } = readErrorProps(error);
+  return (
+    code === ERR_PEN_OVER_CAP ||
+    code === PEN_CLOSE_CODE_OVER_CAP ||
+    (typeof message === "string" &&
+      (message.startsWith(`${ERR_PEN_OVER_CAP}: `) ||
+        message.includes("closed:4430") ||
+        message.includes("closed 4430")))
+  );
+}
+
+export function getPenErrorCloseCode(error: unknown): number | null {
+  if (isPenOverCapError(error)) return PEN_CLOSE_CODE_OVER_CAP;
+  if (isPenRefusedError(error)) return PEN_CLOSE_CODE_NOT_ADMITTED;
+  const { code, message } = readErrorProps(error);
+  if (code === PEN_CLOSE_CODE_OFFLINE) return PEN_CLOSE_CODE_OFFLINE;
+  if (typeof message === "string") {
+    if (message.includes("(4430)") || message.includes("closed:4430") || message.includes("closed 4430")) return PEN_CLOSE_CODE_OVER_CAP;
+    if (message.includes("(4401)") || message.includes("closed:4401") || message.includes("closed 4401")) return PEN_CLOSE_CODE_NOT_ADMITTED;
+    if (message.includes("(4404)") || message.includes("closed:4404") || message.includes("closed 4404")) return PEN_CLOSE_CODE_OFFLINE;
+  }
+  return null;
+}
+
 export const newIdentity = () => native.newIdentity();
 export function noisePubFromKey(noiseKey: string) { checkKey(noiseKey, 32); return native.noisePubFromKey(noiseKey); }
+export function signPubFromKey(noiseKey: string) { checkKey(noiseKey, 32); return native.signPubFromKey(noiseKey); }
 export const MAX_ACTIVE_SOCKETS = 2;
 export const MAX_PAIRING_SOCKETS = 1;
 export const MAX_QUEUED_CHARS = 8 * 1024 * 1024;
@@ -134,7 +398,7 @@ export function cancelOpen(requestId: string) {
 export function allowedRelays() { return native.allowedRelays(); }
 export function pair(options: PairOptions) { checkNode(options); checkKey(options.inviteSecret, 32); return open(options.requestId, () => native.pair(options)); }
 export function pairRequest(id: string, method: "GET" | "POST", path: string, body: string, timeoutMs: number) {
-  if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120000) throw new RangeError("timeoutMs must be 1..120000");
+  checkTimeout(timeoutMs);
   if (!path.startsWith("/") || path.startsWith("//")) throw new TypeError("invalid path");
   return native.pairRequest(id, method, path, body, timeoutMs);
 }
@@ -447,4 +711,330 @@ export function onSocketClose(id: string, listener: (event: SocketClose) => void
   listeners.add(listener);
   flushClose(id);
   return { remove() { listeners.delete(listener); if (!listeners.size) closeListeners.delete(id); } };
+}
+
+// Account Room event routing with bounded early-event buffering per roomId.
+const MAX_PENDING_ROOM_EVENTS = 64;
+const MAX_STOPPED_ROOMS = 1024;
+const activeAccountRooms = new Set<string>();
+const stoppedAccountRooms = new Set<string>();
+const roomPresenceListeners = new Map<string, Set<(event: AccountRoomPresenceEvent) => void>>();
+const roomStateListeners = new Map<string, Set<(event: AccountRoomStateEvent) => void>>();
+const roomErrorListeners = new Map<string, Set<(event: AccountRoomErrorEvent) => void>>();
+const pendingRoomPresence = new Map<string, AccountRoomPresenceEvent[]>();
+const pendingRoomStates = new Map<string, AccountRoomStateEvent[]>();
+const pendingRoomErrors = new Map<string, AccountRoomErrorEvent[]>();
+
+function markAccountRoomStopped(roomId: string): void {
+  activeAccountRooms.delete(roomId);
+  if (stoppedAccountRooms.size >= MAX_STOPPED_ROOMS) {
+    const oldest = stoppedAccountRooms.values().next();
+    if (!oldest.done) stoppedAccountRooms.delete(oldest.value);
+  }
+  stoppedAccountRooms.add(roomId);
+}
+
+function pushBounded<T>(store: Map<string, T[]>, id: string, event: T): void {
+  const queue = store.get(id) ?? [];
+  if (queue.length >= MAX_PENDING_ROOM_EVENTS) queue.shift();
+  queue.push(event);
+  store.set(id, queue);
+}
+
+function tryParseSnapshot(snapshotJson: string): AccountRoomPresenceSnapshot | undefined {
+  try {
+    const parsed = JSON.parse(snapshotJson) as AccountRoomPresenceSnapshot;
+    if (parsed && typeof parsed.accountId === "string" && Array.isArray(parsed.nodes)) {
+      return parsed;
+    }
+  } catch {
+    // Preserve raw snapshotJson even if parsing fails.
+  }
+  return undefined;
+}
+
+native.addListener("onAccountRoomPresence", (raw) => {
+  if (stoppedAccountRooms.has(raw.roomId)) return;
+  const event: AccountRoomPresenceEvent = {
+    roomId: raw.roomId,
+    snapshotJson: raw.snapshotJson,
+    snapshot: tryParseSnapshot(raw.snapshotJson),
+  };
+  const listeners = roomPresenceListeners.get(raw.roomId);
+  if (listeners?.size) {
+    listeners.forEach((listener) => listener(event));
+    return;
+  }
+  pushBounded(pendingRoomPresence, raw.roomId, event);
+});
+
+native.addListener("onAccountRoomState", (event) => {
+  if (stoppedAccountRooms.has(event.roomId)) return;
+  const listeners = roomStateListeners.get(event.roomId);
+  if (listeners?.size) {
+    listeners.forEach((listener) => listener(event));
+    return;
+  }
+  pushBounded(pendingRoomStates, event.roomId, event);
+});
+
+native.addListener("onAccountRoomError", (event) => {
+  if (stoppedAccountRooms.has(event.roomId)) return;
+  const listeners = roomErrorListeners.get(event.roomId);
+  if (listeners?.size) {
+    listeners.forEach((listener) => listener(event));
+    return;
+  }
+  pushBounded(pendingRoomErrors, event.roomId, event);
+});
+
+export function onAccountRoomPresence(roomId: string, listener: (event: AccountRoomPresenceEvent) => void): Subscription {
+  let listeners = roomPresenceListeners.get(roomId);
+  if (!listeners) roomPresenceListeners.set(roomId, listeners = new Set());
+  listeners.add(listener);
+  const queued = pendingRoomPresence.get(roomId) ?? [];
+  pendingRoomPresence.delete(roomId);
+  for (const event of queued) listener(event);
+  return { remove() { listeners.delete(listener); if (!listeners.size) roomPresenceListeners.delete(roomId); } };
+}
+
+export function onAccountRoomState(roomId: string, listener: (event: AccountRoomStateEvent) => void): Subscription {
+  let listeners = roomStateListeners.get(roomId);
+  if (!listeners) roomStateListeners.set(roomId, listeners = new Set());
+  listeners.add(listener);
+  const queued = pendingRoomStates.get(roomId) ?? [];
+  pendingRoomStates.delete(roomId);
+  for (const event of queued) listener(event);
+  return { remove() { listeners.delete(listener); if (!listeners.size) roomStateListeners.delete(roomId); } };
+}
+
+export function onAccountRoomError(roomId: string, listener: (event: AccountRoomErrorEvent) => void): Subscription {
+  let listeners = roomErrorListeners.get(roomId);
+  if (!listeners) roomErrorListeners.set(roomId, listeners = new Set());
+  listeners.add(listener);
+  const queued = pendingRoomErrors.get(roomId) ?? [];
+  pendingRoomErrors.delete(roomId);
+  for (const event of queued) listener(event);
+  return { remove() { listeners.delete(listener); if (!listeners.size) roomErrorListeners.delete(roomId); } };
+}
+
+export function subscribeAccountRoom(options: SubscribeAccountRoomOptions): Promise<string> {
+  checkKey(options.noiseKey, 32);
+  checkAccountId(options.accountId);
+  checkKey(options.roomKey, 32);
+  if (typeof options.relayUrl !== "string" || options.relayUrl.trim() === "") throw new TypeError("relayUrl is required");
+  return native.subscribeAccountRoom({
+    noiseKey: options.noiseKey,
+    accountId: options.accountId,
+    roomKey: options.roomKey,
+    relayUrl: options.relayUrl.trim(),
+    ...(options.entitlement ? { entitlement: options.entitlement } : {}),
+  }).then((roomId) => {
+    stoppedAccountRooms.delete(roomId);
+    activeAccountRooms.add(roomId);
+    return roomId;
+  });
+}
+
+export function publishAccountRoomPresence(roomId: string, nodeId: string, name: string, online: boolean, relay: string): Promise<void> {
+  if (!roomId || !nodeId) throw new TypeError("roomId and nodeId are required");
+  return native.publishAccountRoomPresence(roomId, nodeId, name, online, relay);
+}
+
+export function updateAccountRoomNetworkState(roomId: string, state: AccountRoomNetworkState): Promise<void> {
+  if (!roomId) throw new TypeError("roomId is required");
+  if (!VALID_NETWORK_STATES.has(state)) throw new TypeError(`invalid account room network state: ${String(state)}`);
+  return native.updateAccountRoomNetworkState(roomId, state);
+}
+
+export function accountRoomSnapshot(roomId: string): Promise<AccountRoomPresenceSnapshot> {
+  if (!roomId) throw new TypeError("roomId is required");
+  return native.accountRoomSnapshot(roomId).then((raw) => tryParseSnapshot(raw) ?? { accountId: "", nodes: [] });
+}
+
+export function stopAccountRoom(roomId: string): Promise<void> {
+  if (!roomId) throw new TypeError("roomId is required");
+  markAccountRoomStopped(roomId);
+  pendingRoomPresence.delete(roomId);
+  pendingRoomStates.delete(roomId);
+  pendingRoomErrors.delete(roomId);
+  roomPresenceListeners.delete(roomId);
+  roomStateListeners.delete(roomId);
+  roomErrorListeners.delete(roomId);
+  return native.stopAccountRoom(roomId);
+}
+
+// Push Device Registration & Silent Badge Sync
+export function registerPushDevice(options: RegisterPushDeviceOptions): Promise<PushRegistrationResult> {
+  checkKey(options.noiseKey, 32);
+  checkHttpBaseUrl(options.baseUrl, "push baseUrl");
+  checkAccountId(options.accountId);
+  checkDeviceId(options.deviceId);
+  if (options.platform !== "ios" && options.platform !== "android") throw new TypeError("platform must be ios or android");
+  if (typeof options.pushToken !== "string" || options.pushToken.length === 0 || options.pushToken.length > 512) throw new TypeError("invalid pushToken");
+  const environment = options.environment ?? "production";
+  if (environment !== "production" && environment !== "sandbox") throw new TypeError("environment must be production or sandbox");
+  const timeoutMs = checkTimeout(options.timeoutMs);
+  return native.registerPushDevice({
+    noiseKey: options.noiseKey,
+    baseUrl: options.baseUrl.trim(),
+    accountId: options.accountId,
+    deviceId: options.deviceId,
+    platform: options.platform,
+    pushToken: options.pushToken,
+    environment,
+    timeoutMs,
+  });
+}
+
+export function unregisterPushDevice(options: UnregisterPushDeviceOptions): Promise<void> {
+  checkKey(options.noiseKey, 32);
+  checkHttpBaseUrl(options.baseUrl, "push baseUrl");
+  checkAccountId(options.accountId);
+  checkDeviceId(options.deviceId);
+  const timeoutMs = checkTimeout(options.timeoutMs);
+  return native.unregisterPushDevice({
+    noiseKey: options.noiseKey,
+    baseUrl: options.baseUrl.trim(),
+    accountId: options.accountId,
+    deviceId: options.deviceId,
+    timeoutMs,
+  });
+}
+
+export function encodeSilentBadgeSync(input: SilentBadgeSyncInput): Promise<string> {
+  checkAccountId(input.accountId);
+  if (!Number.isInteger(input.unreadCount) || input.unreadCount < 0 || input.unreadCount > 1000000) throw new RangeError("unreadCount out of range");
+  if (!Number.isInteger(input.needsYouCount) || input.needsYouCount < 0 || input.needsYouCount > 1000000) throw new RangeError("needsYouCount out of range");
+  if (!Number.isInteger(input.seq) || input.seq < 0) throw new RangeError("seq must be non-negative integer");
+  if (!Number.isInteger(input.sentAtMs) || input.sentAtMs <= 0) throw new RangeError("sentAtMs must be positive integer");
+  return native.encodeSilentBadgeSync(input);
+}
+
+export function decodeSilentBadgeSync(rawJson: string): Promise<SilentBadgeSync> {
+  if (typeof rawJson !== "string" || rawJson.length === 0 || utf8Length(rawJson) > 4096) throw new RangeError("silent badge sync payload size out of bounds");
+  return native.decodeSilentBadgeSync(rawJson);
+}
+
+// Sleep Ingress (P-256 + Relay-Hosted Sealed Queue)
+export function createSleepIngress(maxDepth = 64, maxPayload = 16384): Promise<SleepIngressHandle> {
+  if (!Number.isInteger(maxDepth) || maxDepth < 1 || maxDepth > 256) throw new RangeError("maxDepth must be 1..256");
+  if (!Number.isInteger(maxPayload) || maxPayload < 1 || maxPayload > 65536) throw new RangeError("maxPayload must be 1..65536");
+  return native.createSleepIngress(maxDepth, maxPayload);
+}
+
+export function restoreSleepIngress(privateKey: string, maxDepth = 64, maxPayload = 16384): Promise<RestoredSleepIngressHandle> {
+  checkKey(privateKey, 32);
+  if (!Number.isInteger(maxDepth) || maxDepth < 1 || maxDepth > 256) throw new RangeError("maxDepth must be 1..256");
+  if (!Number.isInteger(maxPayload) || maxPayload < 1 || maxPayload > 65536) throw new RangeError("maxPayload must be 1..65536");
+  return native.restoreSleepIngress(privateKey, maxDepth, maxPayload);
+}
+
+export function addSleepIngressTrustedSender(handleId: string, ed25519Pub: string): Promise<void> {
+  if (!handleId) throw new TypeError("handleId is required");
+  checkKey(ed25519Pub, 32);
+  return native.addSleepIngressTrustedSender(handleId, ed25519Pub);
+}
+
+export function setSleepIngressRequireAuth(handleId: string, require: boolean): Promise<void> {
+  if (!handleId) throw new TypeError("handleId is required");
+  return native.setSleepIngressRequireAuth(handleId, require);
+}
+
+export function enqueueSleepIngressEnvelope(handleId: string, envelope: string): Promise<void> {
+  if (!handleId) throw new TypeError("handleId is required");
+  checkBase64Url(envelope, "envelope");
+  return native.enqueueSleepIngressEnvelope(handleId, envelope);
+}
+
+export function openSleepIngressEnvelope(handleId: string, envelope: string): Promise<string> {
+  if (!handleId) throw new TypeError("handleId is required");
+  checkBase64Url(envelope, "envelope");
+  return native.openSleepIngressEnvelope(handleId, envelope);
+}
+
+export function drainSleepIngress(handleId: string): Promise<SleepDrainResult> {
+  if (!handleId) throw new TypeError("handleId is required");
+  return native.drainSleepIngress(handleId).then((raw) => JSON.parse(raw) as SleepDrainResult);
+}
+
+export function pullSleepIngressFromRelay(options: PullSleepIngressOptions): Promise<SleepRelayPullResult> {
+  if (!options.handleId) throw new TypeError("handleId is required");
+  checkKey(options.noiseKey, 32);
+  checkHttpBaseUrl(options.baseUrl, "sleep ingress baseUrl");
+  checkAccountId(options.accountId);
+  checkDeviceId(options.deviceId);
+  const limit = options.limit ?? 64;
+  if (!Number.isInteger(limit) || limit < 1 || limit > 256) throw new RangeError("limit must be 1..256");
+  const timeoutMs = checkTimeout(options.timeoutMs);
+  return native.pullSleepIngressFromRelay({
+    handleId: options.handleId,
+    noiseKey: options.noiseKey,
+    baseUrl: options.baseUrl.trim(),
+    accountId: options.accountId,
+    deviceId: options.deviceId,
+    cursor: options.cursor ?? "",
+    limit,
+    autoAck: options.autoAck ?? false,
+    timeoutMs,
+  }).then((raw) => JSON.parse(raw) as SleepRelayPullResult);
+}
+
+export function ackSleepIngressRelay(options: AckSleepIngressOptions): Promise<void> {
+  checkKey(options.noiseKey, 32);
+  checkHttpBaseUrl(options.baseUrl, "sleep ingress baseUrl");
+  checkAccountId(options.accountId);
+  checkDeviceId(options.deviceId);
+  if (!Array.isArray(options.ackIds) || options.ackIds.length === 0 || options.ackIds.length > 256) {
+    throw new RangeError("ackIds must contain 1..256 envelope ids");
+  }
+  for (const id of options.ackIds) {
+    if (typeof id !== "string" || !VALID_ENVELOPE_ID.test(id) || id.includes("..")) {
+      throw new TypeError(`invalid sleep envelope id: ${String(id)}`);
+    }
+  }
+  const timeoutMs = checkTimeout(options.timeoutMs);
+  return native.ackSleepIngressRelay({
+    noiseKey: options.noiseKey,
+    baseUrl: options.baseUrl.trim(),
+    accountId: options.accountId,
+    deviceId: options.deviceId,
+    ackIdsCsv: options.ackIds.join(","),
+    timeoutMs,
+  });
+}
+
+export function postSealedSleepEnvelope(options: PostSealedSleepEnvelopeOptions): Promise<SleepPostResult> {
+  checkKey(options.noiseKey, 32);
+  checkHttpBaseUrl(options.baseUrl, "sleep ingress baseUrl");
+  checkAccountId(options.accountId);
+  checkDeviceId(options.deviceId);
+  checkBase64Url(options.envelope, "envelope");
+  const timeoutMs = checkTimeout(options.timeoutMs);
+  return native.postSealedSleepEnvelope({
+    noiseKey: options.noiseKey,
+    baseUrl: options.baseUrl.trim(),
+    accountId: options.accountId,
+    deviceId: options.deviceId,
+    envelope: options.envelope,
+    timeoutMs,
+  }).then((raw) => JSON.parse(raw) as SleepPostResult);
+}
+
+export function sealSleepEnvelope(recipientPub: string, plaintext: string): Promise<string> {
+  checkKey(recipientPub, 65);
+  checkBase64Url(plaintext, "plaintext", true);
+  return native.sealSleepEnvelope(recipientPub, plaintext);
+}
+
+export function sealSleepEnvelopeSigned(recipientPub: string, noiseKey: string, plaintext: string): Promise<string> {
+  checkKey(recipientPub, 65);
+  checkKey(noiseKey, 32);
+  checkBase64Url(plaintext, "plaintext", true);
+  return native.sealSleepEnvelopeSigned(recipientPub, noiseKey, plaintext);
+}
+
+export function stopSleepIngress(handleId: string): Promise<void> {
+  if (!handleId) throw new TypeError("handleId is required");
+  return native.stopSleepIngress(handleId);
 }

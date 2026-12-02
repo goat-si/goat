@@ -402,3 +402,87 @@ func TestLocalCloseReportsCleanCodeAndReason(t *testing.T) {
 		t.Fatal("peer Read remained blocked after local Close")
 	}
 }
+
+type relayErrorStream struct {
+	io.ReadWriteCloser
+	mu      sync.Mutex
+	readErr error
+}
+
+func (r *relayErrorStream) setReadErr(err error) {
+	r.mu.Lock()
+	r.readErr = err
+	r.mu.Unlock()
+}
+
+func (r *relayErrorStream) Read(p []byte) (int, error) {
+	n, err := r.ReadWriteCloser.Read(p)
+	if err != nil {
+		r.mu.Lock()
+		injected := r.readErr
+		r.mu.Unlock()
+		if injected != nil {
+			return 0, injected
+		}
+	}
+	return n, err
+}
+
+func TestMidStreamRelayOverCap4430ReportsClosed4430(t *testing.T) {
+	client, server := net.Pipe()
+	wrapped := &relayErrorStream{ReadWriteCloser: client}
+	listener := &pipeListener{conn: server, done: make(chan struct{})}
+	accepted := make(chan *websocket.Conn, 1)
+	failures := make(chan error, 1)
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			failures <- err
+			return
+		}
+		accepted <- c
+	})}
+	go srv.Serve(listener)
+	sock, err := openSocket(context.Background(), wrapped, "node-id", "/ws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var peer *websocket.Conn
+	select {
+	case peer = <-accepted:
+	case err = <-failures:
+		t.Fatal(err)
+	}
+	defer func() {
+		client.Close()
+		server.Close()
+		listener.Close()
+		srv.Close()
+	}()
+
+	// Prove the socket is already open and exchanging traffic before 4430 arrives.
+	writeDone := make(chan error, 1)
+	go func() { writeDone <- peer.Write(context.Background(), websocket.MessageText, []byte("before-cap")) }()
+	got, err := sock.RecvText()
+	if err != nil || got != "before-cap" {
+		t.Fatalf("initial RecvText = %q, err=%v", got, err)
+	}
+	if err := <-writeDone; err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate the relay terminating the underlying Pen stream mid-session with close code 4430.
+	wrapped.setReadErr(fakeCloseErr{code: 4430, msg: "closed 4430"})
+	_ = server.Close()
+
+	_, err = sock.RecvText()
+	if err == nil {
+		t.Fatal("expected RecvText to fail with closed:4430")
+	}
+	if err.Error() != "closed:4430:ERR_PEN_OVER_CAP" {
+		t.Fatalf("RecvText error = %q, want closed:4430:ERR_PEN_OVER_CAP", err.Error())
+	}
+	if CloseCodeOf(err) != 4430 {
+		t.Fatalf("CloseCodeOf(err) = %d, want 4430", CloseCodeOf(err))
+	}
+}

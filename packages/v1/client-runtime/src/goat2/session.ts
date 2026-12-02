@@ -40,6 +40,7 @@ import { registerGoat2HandoffMethods } from "./handoffMethods.ts";
 import { registerGoat2MediaMethods } from "./mediaMethods.ts";
 import { registerGoat2PrMethods } from "./prMethods.ts";
 import { registerGoat2ProjectMethods } from "./projectMethods.ts";
+import { registerGoat2ScheduledTaskMethods } from "./scheduledTasksMethods.ts";
 import { registerGoat2Methods } from "./shellMethod.ts";
 import { subscribeGoat2ProviderUpdates } from "./providersConfig.ts";
 import { registerGoat2SearchMethods } from "./searchMethods.ts";
@@ -414,6 +415,7 @@ export const goat2Methods: Record<
   registerGoat2HandoffMethods(),
   registerGoat2PrMethods(),
   registerGoat2ProjectMethods(),
+  registerGoat2ScheduledTaskMethods(),
 );
 
 export const makeGoat2RpcSession = (
