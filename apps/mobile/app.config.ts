@@ -227,10 +227,28 @@ const sharingPlugin: NonNullable<ExpoConfig["plugins"]>[number] = [
   },
 ];
 
+const microphoneUsageDescription = {
+  en: "Allow GOAT to use your microphone for voice input.",
+  de: "Erlaube GOAT, dein Mikrofon für die Spracheingabe zu verwenden.",
+  es: "Permite que GOAT use tu micrófono para la entrada de voz.",
+  fr: "Autorisez GOAT à utiliser votre microphone pour la saisie vocale.",
+  ja: "GOAT に音声入力用のマイクの使用を許可します。",
+  ko: "GOAT가 음성 입력에 마이크를 사용하도록 허용합니다.",
+  "pt-BR": "Permita que o GOAT use seu microfone para entrada de voz.",
+  ru: "Разрешите GOAT использовать микрофон для голосового ввода.",
+  zh: "允许 GOAT 使用麦克风进行语音输入。",
+} as const;
+
 const config: ExpoConfig = {
   name: variant.appName,
   slug: "goat",
   platforms: ["ios", "android"],
+  locales: Object.fromEntries(
+    Object.entries(microphoneUsageDescription).map(([locale, message]) => [
+      locale,
+      { ios: { NSMicrophoneUsageDescription: message } },
+    ]),
+  ),
   scheme: variant.scheme,
   version: repoEnv.GOAT_MOBILE_VERSION ?? "2.1.0",
   runtimeVersion: {
@@ -352,7 +370,7 @@ const config: ExpoConfig = {
     [
       "expo-audio",
       {
-        microphonePermission: "Allow GOAT to use your microphone for voice input.",
+        microphonePermission: microphoneUsageDescription.en,
         recordAudioAndroid: false,
         enableBackgroundPlayback: false,
         enableBackgroundRecording: false,
