@@ -1361,6 +1361,9 @@ impl ScopedForgeBackend for MockScopedBackend {
             match op {
                 ForgeOperation::PullRequestSummary => Ok(ForgeRead::Summary(detail.summary)),
                 ForgeOperation::PullRequestDetail => Ok(ForgeRead::Detail(detail)),
+                ForgeOperation::PullRequestActivity => {
+                    Err(Box::new(goat2_host::forge::ForgeError::Unavailable) as ForgeBackendError)
+                }
                 ForgeOperation::ProviderStatus => {
                     Ok(ForgeRead::Providers(vec![ProtoProviderStatus {
                         kind: "github".into(),

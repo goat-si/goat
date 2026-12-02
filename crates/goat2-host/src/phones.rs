@@ -736,6 +736,38 @@ impl Phones {
         })
     }
 
+    /// cancel_phone_invite (R-E's Cancel, and leaving the pairing dialog): the live invite stops pairing at once and
+    /// every pairing still waiting on it ends as expired. It ends here first, so this host refuses a pairing on it
+    /// even when the Pen node cannot be told (fails toward revoking); then the node forgets it (service.invite.cancel).
+    /// An id that is not the live invite (expired, replaced or cancelled already) changes nothing and succeeds.
+    /// The host is the authority (as in GOAT 1, penPhonePairing.ts:323-325): when the node does not take the cancel the
+    /// invite is still dead here, so that is logged and the cancel succeeds; the node drops the invite at its expiry.
+    pub async fn cancel_invite(self: &Arc<Self>, invite: &str) -> Result<(), InviteError> {
+        let _change = self.change.lock().await;
+        let live = self
+            .pairing
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .invite
+            .as_ref()
+            .is_some_and(|i| i.id == invite);
+        if !live {
+            return Ok(());
+        }
+        self.expire_invite(invite);
+        let registration = self
+            .registration
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        if let Some(registration) = registration
+            && let Err(err) = registration.cancel_invite(invite).await
+        {
+            tracing::warn!(%invite, ?err, "the Pen node did not take the invite cancel; it is refused here and expires at the node");
+        }
+        Ok(())
+    }
+
     fn expire_invite(&self, invite: &str) {
         let ended: Vec<String> = {
             let mut state = self.pairing.lock().unwrap_or_else(|p| p.into_inner());

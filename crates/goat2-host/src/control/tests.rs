@@ -2916,6 +2916,17 @@ async fn provider_diagnosis_and_addable_list_project_real_snapshots() {
         missing["diagnoses"][0]["checks"][0]["reason"],
         "instance_missing"
     );
+    let unknown = ok_val(
+        diagnose(
+            &host,
+            ProviderDiagnoseArgs {
+                driver: Some("unknown".into()),
+                ..Default::default()
+            },
+        )
+        .await,
+    );
+    assert_eq!(unknown["diagnoses"], json!([]));
     // v1's host and cwd selectors are not offered: the args refuse them at decode.
     for extra in [
         serde_json::json!({"host": "remote"}),
@@ -2923,5 +2934,50 @@ async fn provider_diagnosis_and_addable_list_project_real_snapshots() {
     ] {
         assert!(serde_json::from_value::<ProviderDiagnoseArgs>(extra).is_err());
     }
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn provider_diagnosis_returns_when_probe_hangs() {
+    use crate::api::ProviderDiagnoseArgs;
+    use crate::control::provider_diagnosis::diagnose;
+
+    let (host, codex, _dir) = make_host(sample_probe(None, vec![])).await;
+    let before = codex.probes();
+    let hold = codex.hold_probes();
+    let running_host = host.clone();
+    let task = tokio::spawn(async move {
+        diagnose(
+            &running_host,
+            ProviderDiagnoseArgs {
+                instance_id: Some("codex".into()),
+                ..Default::default()
+            },
+        )
+        .await
+    });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while codex.probes() == before {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("probe started");
+    let result = tokio::time::timeout(
+        crate::providers::REFRESH_ANSWER_WITHIN + Duration::from_secs(2),
+        task,
+    )
+    .await
+    .expect("diagnosis must answer within the refresh bound")
+    .unwrap();
+    let result = ok_val(result);
+    assert!(
+        result["diagnoses"][0]["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|check| check["reason"] == "timed_out")
+    );
+    hold.release();
     host.shutdown().await;
 }

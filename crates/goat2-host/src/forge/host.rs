@@ -140,6 +140,8 @@ pub enum ForgeHostError {
     Unavailable(String),
     #[error("{0}")]
     Busy(String),
+    #[error("forge rate limit reached")]
+    RateLimited { retry_at: Option<u64> },
     #[error("{0}")]
     Timeout(String),
     #[error("{0}")]
@@ -173,7 +175,8 @@ impl From<ForgeError> for ForgeHostError {
         match value {
             ForgeError::NotFound => Self::NotFound(value.to_string()),
             ForgeError::Unavailable => Self::Unavailable(value.to_string()),
-            ForgeError::Busy | ForgeError::RateLimited { .. } => Self::Busy(value.to_string()),
+            ForgeError::Busy => Self::Busy(value.to_string()),
+            ForgeError::RateLimited { retry_at } => Self::RateLimited { retry_at },
             ForgeError::Timeout => Self::Timeout(value.to_string()),
             ForgeError::PayloadTooLarge => Self::InvalidRequest(value.to_string()),
             ForgeError::SurfaceClosed
@@ -893,6 +896,51 @@ impl ForgeHost {
             Ok(ForgeRead::Providers(list)) => Ok(list.into_iter().map(Into::into).collect()),
             Ok(_) => Err(ForgeHostError::Failed(
                 "unexpected forge provider response".to_owned(),
+            )),
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    /// Read one PR summary or full detail + checks through `ForgeService` (scoped or fake).
+    pub async fn pull_request_activity(
+        &self,
+        cwd: PathBuf,
+        pr: goat2_contracts::PullRequestRef,
+    ) -> Result<super::protocol::PullRequestActivity, ForgeHostError> {
+        if !cwd.is_absolute() {
+            return Err(ForgeHostError::InvalidRequest(
+                "cwd must be an absolute path.".to_owned(),
+            ));
+        }
+        let service = self.service.as_ref().ok_or_else(|| {
+            ForgeHostError::Unavailable("forge service is not configured on this host".to_owned())
+        })?;
+        let request = PullRequestRef {
+            cwd,
+            host: pr.host,
+            repository: pr.repository,
+            number: pr.number,
+        };
+        let operation = ForgeOperation::PullRequestActivity;
+        let read = if service.is_scoped() {
+            let (source, _) = self.resolve_credential_source(Some(&request.host))?;
+            service
+                .read_fresh_scoped(
+                    request,
+                    ExecutionContext {
+                        execution: LOCAL_EXECUTION_CONTEXT.to_owned(),
+                        operation,
+                    },
+                    source,
+                )
+                .await
+        } else {
+            service.read_fresh(request, operation).await
+        };
+        match read {
+            Ok(ForgeRead::Activity(activity)) => Ok(activity),
+            Ok(_) => Err(ForgeHostError::Failed(
+                "unexpected forge activity response".to_owned(),
             )),
             Err(err) => Err(err.into()),
         }

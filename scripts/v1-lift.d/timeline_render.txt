@@ -1,7 +1,7 @@
 # lane P3-R (goat2_timeline_render): timeline additions on lane F's lift (docs/lanes/PART3.md P3-R)
 apps/web/src/components/settings/ToolCallVisibilityRow.tsx
-# GOAT 2 adaptation (P3-R for P3-A, 2026-11-30): optional rowsFilter prop applied after row derivation (DECISIONS 2026-11-29: GOAT 2 rules as small recorded changes on the lifted file)
-adapted:apps/web/src/components/chat/MessagesTimeline.tsx b7ceaa10d140f3586ea928eb096ad28752d913efa36910b2815d81e9f85384f4
+# GOAT 2 adaptations: rowsFilter after derivation, and changed files inside the opened turn fold (owner 2026-12-02).
+adapted:apps/web/src/components/chat/MessagesTimeline.tsx 8bd6a11e89cee40940335b937df6f40ef3e72af3c4307864ba545cb390eab655
 # GOAT 2 adaptation (lane F, owner P1 2026-12-01): a failed output read renders through seam OutputLoadError (v1's red line, or a calm muted line for output an older run never kept); one import + one line each, outputPanels.test.ts
 adapted:apps/web/src/components/chat/V2ItemInspector.tsx adb8f59bc812ef65f57ed4f21d1c8ebfaf6a33a40fe02c9de6982f57c31dbd6c
 adapted:apps/web/src/components/chat/CommandOutputPanel.tsx c8e0bef88ba3a44419b2ee488056ea324db8107119c82631fc201ee7e6f31cd2

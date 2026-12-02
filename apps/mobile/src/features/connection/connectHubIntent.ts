@@ -16,17 +16,17 @@ export function resolveConnectHubIntent(input: {
 }
 
 const HUB_SCAN_HINT =
-  "Scan the QR code from your hub: Settings → Connections → Show phone QR, or goat pair --tailscale.";
+  "In GOAT Desktop, open Settings → Machines → Devices, select Pair a device, then scan the QR code.";
 
 export const CONNECT_HUB_COPY = {
-  hub: { title: "Connect hub", scanHint: HUB_SCAN_HINT },
+  hub: { title: "Pair a machine", scanHint: HUB_SCAN_HINT },
   "change-hub": {
-    title: "Change hub",
-    scanHint: `${HUB_SCAN_HINT} Your current hub is removed from this phone after the new one connects.`,
+    title: "Change machine",
+    scanHint: `${HUB_SCAN_HINT} Your current machine is removed from this phone after the new one connects.`,
   },
   "add-server": {
-    title: "Add another server",
-    scanHint: "Scan a pairing QR code from another GOAT server.",
+    title: "Pair another machine",
+    scanHint: HUB_SCAN_HINT,
   },
   "add-route": {
     title: "Add route",

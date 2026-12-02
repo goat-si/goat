@@ -717,7 +717,7 @@
     "path": "thread.turn_diff",
     "name": "goat_thread_turn_diff",
     "summary": "Read the code changes between two turns of a thread",
-    "description": "Read the unified diff of a thread's workspace between two turn checkpoints, as the app's diff panel does. Cut at 256 KiB; truncated says when.",
+    "description": "Read the unified diff of a thread's workspace between two turn checkpoints, as the app's diff panel does. The caller's result budget can cut the diff; truncated says when.",
     "effect": "read",
     "requires": "either",
     "inputSchema": {
@@ -1396,7 +1396,7 @@
     "path": "html.render",
     "name": "html_render",
     "summary": "Render HTML",
-    "description": "Show a finished HTML page (chart, table, diagram, mockup) inline in this thread, above your final reply; call it before writing that reply, and do not announce or restate the page there. Viewport-based heights are refused; let content set the height. Retry with the same clientRequestId to avoid publishing another page.",
+    "description": "Show a finished HTML page (chart, table, diagram, mockup) inline in this thread, above your final reply; call it before writing that reply, and do not announce or restate the page there. Preview it with goat_html_preview first. Viewport-based heights are refused; let content set the height. Retry with the same clientRequestId to avoid publishing another page.",
     "effect": "write",
     "capability": "none",
     "capabilityReason": "Renders into the calling thread only.",

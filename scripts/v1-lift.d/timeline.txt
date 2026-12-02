@@ -9,7 +9,7 @@ apps/web/src/components/chat/TimelineRowParts.tsx
 apps/web/src/components/chat/TimelineToolActivityIcon.tsx
 apps/web/src/components/chat/selectionClick.ts
 apps/web/src/components/chat/timelineRowContext.ts
-apps/web/src/components/chat/MessagesTimeline.logic.ts
+adapted:apps/web/src/components/chat/MessagesTimeline.logic.ts 5984fa8bdef172531af00574f54d7a792de4a1df159c322b1e2148f9a9f09ef4  # GOAT 2 (owner 2026-12-03, L5 a0364d2e17c, review APPROVE 5a1c255bc): turn-diff summary rides on the Worked-for fold row (turnDiffSummary) instead of assistant message rows (assistantTurnDiffSummary); row-change check updated
 apps/web/src/components/ui/button.tsx
 apps/web/src/components/ui/spinner.tsx
 apps/web/src/components/ui/popover.tsx
@@ -129,7 +129,7 @@ apps/web/src/projectIdentity.ts
 apps/web/src/projectIconColors.ts
 # wp7 (owner 2026-11-29 direction: the whole thread view from v1): MessagesTimeline and its message rows
 apps/web/src/components/chat/MessagesTimeline.tsx
-apps/web/src/components/chat/TimelineAssistantRows.tsx
+adapted:apps/web/src/components/chat/TimelineAssistantRows.tsx a25e9fe6305e7c8fa4b4f90afc3250fe5fb50ba6cff1502571b845975147de74  # GOAT 2 (owner 2026-12-03, L5 a0364d2e17c): no changed-files card under assistant messages; the card renders in the finished turn fold
 apps/web/src/components/chat/TimelineUserMessageRow.tsx
 apps/web/src/components/chat/TimelineUserMessageRow.logic.ts
 apps/web/src/components/chat/MessageCopyButton.tsx
@@ -168,3 +168,6 @@ apps/web/src/components/chat/threadFindPosition.ts
 apps/web/src/components/chat/TimelineV2EventRow.tsx
 packages/client-runtime/src/state/threadWorkflows.ts
 apps/web/src/hooks/useIncrementalTimelineEntries.ts
+# L5 a0364d2e17c (owner 2026-12-03 changed-files card, review APPROVE 5a1c255bc): transitive lifts with recorded adaptations
+adapted:apps/web/src/sessionRevert.ts dbca92a31abcccc2f7d9d75122f7fa5e99da8fa0b85dcb24583b89aa36c54ea1  # GOAT 2: revert mapping skips unresolved summaries (checkpointTurnCount -1); type narrowed for optional stats
+adapted:apps/web/src/types.ts e07d89f3adbe81cae5ee6f45aa141640102e9c7d2175d102262f82fbfb9d16b8  # GOAT 2: TurnDiffFileChange/turn totals additions and deletions optional so unknown stats stay unknown (no fabricated zeros)

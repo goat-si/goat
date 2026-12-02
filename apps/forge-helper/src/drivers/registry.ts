@@ -178,6 +178,12 @@ export function createV1Driver(settings: V1Settings, overrides?: RegistryOverrid
       if (signal.aborted) throw new ForgeError("cancelled");
       return adapter.getPullRequestDetail(key, context.credential!, signal);
     },
+    async getPullRequestActivity(key, signal, context) {
+      const adapter = await select(context.credential?.provider, signal);
+      if (signal.aborted) throw new ForgeError("cancelled");
+      if (!adapter.getPullRequestActivity) throw new ForgeError("unavailable");
+      return adapter.getPullRequestActivity(key, context.credential!, signal);
+    },
     async getProviderStatus(request, signal) {
       if (signal.aborted) throw new ForgeError("cancelled");
       const { definitions } = await wait(initialize(), signal);

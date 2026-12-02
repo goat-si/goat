@@ -2024,7 +2024,7 @@ mod tests {
         )
         .await
         .expect("turn_receipt command");
-        assert_eq!(wire_receipt.memory_turn_receipt, Some(receipt));
+        assert_eq!(wire_receipt.memory_turn_receipt, Some(Box::new(receipt)));
     }
 
     #[tokio::test]

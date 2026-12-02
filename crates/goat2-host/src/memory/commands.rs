@@ -341,12 +341,14 @@ pub async fn dream_pending(service: &MemoryService) -> CommandReply {
         .pending_l1_approval()
         .map_err(map_cmd_err)?;
     Ok(CommandValue {
-        memory_dream_pending: pending.map(|pending| goat2_contracts::MemoryDreamPendingApproval {
-            run_id: pending.run_id,
-            at: pending.at,
-            base_sha256: pending.base_sha256,
-            proposed_content: pending.proposed_content,
-            unified_diff: pending.unified_diff,
+        memory_dream_pending: pending.map(|pending| {
+            Box::new(goat2_contracts::MemoryDreamPendingApproval {
+                run_id: pending.run_id,
+                at: pending.at,
+                base_sha256: pending.base_sha256,
+                proposed_content: pending.proposed_content,
+                unified_diff: pending.unified_diff,
+            })
         }),
         ..CommandValue::default()
     })
@@ -397,7 +399,7 @@ pub async fn turn_receipt(
     turn_id: String,
 ) -> CommandReply {
     Ok(CommandValue {
-        memory_turn_receipt: service.turn_receipt(&thread_id, &turn_id),
+        memory_turn_receipt: service.turn_receipt(&thread_id, &turn_id).map(Box::new),
         ..CommandValue::default()
     })
 }

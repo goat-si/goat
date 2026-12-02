@@ -17,6 +17,7 @@ pub mod mcp_ops;
 mod mcp_terminal;
 #[cfg(all(test, unix))]
 mod mcp_terminal_tests;
+pub(crate) mod pr_watch;
 pub(crate) mod queue_policy;
 pub mod sched;
 pub(crate) mod secret_ledger;
@@ -768,6 +769,7 @@ pub(crate) struct Inner {
     pub checkpoints: Arc<crate::checkpoint::CheckpointService>,
     /// Forge, PR, and local Git actions coordinator (lane P3-G).
     pub forge: Arc<crate::forge::host::ForgeHost>,
+    pub(crate) pr_watch_lock: tokio::sync::Mutex<()>,
     /// Files a thread keeps for its frames and the URLs that serve them (P3-R).
     pub assets: Arc<crate::assets::AssetService>,
     /// Attachment uploads (C5-36): upload records, the PUT and send_input's resolution.
@@ -1307,6 +1309,7 @@ impl Host {
                 cursor_phases,
                 checkpoints,
                 forge,
+                pr_watch_lock: tokio::sync::Mutex::new(()),
                 assets,
                 uploads,
                 html_renders: Default::default(),
@@ -1704,6 +1707,7 @@ impl Host {
         self.start_memory_v2_subsystems();
         self.inner.usage_ledger.start_background();
         self.inner.scheduled_tasks.start_background(self);
+        pr_watch::start(self);
         self.spawn_memory_sync_trigger_loop();
         self.spawn_stray_scan_loop();
         let host = self.clone();

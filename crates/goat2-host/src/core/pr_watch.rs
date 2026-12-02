@@ -1,0 +1,1072 @@
+//! Persistent pull request watches. Polling and wake wording are ported from GOAT 1's
+//! PullRequestWatchReactor.ts and pullRequestWatch.ts at aff016ec4486.
+use super::{
+    Host,
+    actor::{Msg, NewInput},
+    commands,
+};
+use crate::forge::protocol::{PullRequestActivity, PullRequestRemark};
+use goat2_contracts::{
+    InputMode, InputSource, PullRequestCheck, PullRequestCheckStatus, PullRequestDetail,
+    PullRequestMergeability, PullRequestRef, PullRequestState, ThreadId,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+const INTERVAL: Duration = Duration::from_secs(120);
+const READ_FAILURE_LIMIT: u32 = 8;
+const FILE: &str = "pr-watches.json";
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+struct Cursor {
+    head: Option<String>,
+    checks: Option<Vec<String>>,
+    remarks_through: String,
+    remark_ids: BTreeSet<String>,
+    state: PullRequestState,
+    mergeability: Option<PullRequestMergeability>,
+    conflicting: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Pending {
+    id: String,
+    text: String,
+    cursor: Cursor,
+    ended: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Watch {
+    generation: String,
+    thread_id: ThreadId,
+    cwd: PathBuf,
+    pr: PullRequestRef,
+    url: String,
+    cursor: Cursor,
+    pending: Option<Pending>,
+    failures: u32,
+    retry_at_ms: i64,
+    #[serde(default)]
+    comment_wakes: u32,
+    #[serde(default)]
+    checks_waiting_since_ms: Option<i64>,
+    #[serde(default)]
+    no_checks_reported: bool,
+    #[serde(default)]
+    delivered_wakes: Vec<String>,
+}
+
+fn read(path: &Path) -> std::io::Result<Vec<Watch>> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(std::io::Error::other),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+fn save(path: &Path, watches: &[Watch]) -> std::io::Result<()> {
+    std::fs::create_dir_all(
+        path.parent()
+            .ok_or_else(|| std::io::Error::other("invalid watch path"))?,
+    )?;
+    let tmp = path.with_extension(format!("json.tmp.{}", crate::util::new_id("w")));
+    let data = serde_json::to_vec(watches).map_err(std::io::Error::other)?;
+    std::fs::write(&tmp, data)?;
+    if let Err(error) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(tmp);
+        return Err(error);
+    }
+    Ok(())
+}
+fn path(host: &Host) -> PathBuf {
+    host.options().data_dir.join(FILE)
+}
+fn same(w: &Watch, thread: &ThreadId, pr: &PullRequestRef) -> bool {
+    &w.thread_id == thread
+        && w.pr.number == pr.number
+        && w.pr.host.eq_ignore_ascii_case(&pr.host)
+        && w.pr.repository.eq_ignore_ascii_case(&pr.repository)
+}
+
+// GOAT 1 PullRequestWatchReactor.ts:571-575 ends settled watches before reading.
+pub(crate) fn eligible(card: Option<&goat2_contracts::ThreadCard>) -> bool {
+    card.is_some_and(|card| {
+        card.archived_at.is_none()
+            && card.settled_at.is_none()
+            && card.settled_override != Some(goat2_contracts::SettledOverride::Settled)
+    })
+}
+
+async fn remove_generation(host: &Host, generation: &str) -> std::io::Result<()> {
+    let _lock = host.inner.pr_watch_lock.lock().await;
+    let mut watches = read(&path(host))?;
+    let before = watches.len();
+    watches.retain(|w| w.generation != generation);
+    if watches.len() != before {
+        save(&path(host), &watches)?;
+    }
+    Ok(())
+}
+
+fn wake_ids(w: &Watch) -> Vec<String> {
+    w.delivered_wakes
+        .iter()
+        .cloned()
+        .chain(w.pending.iter().map(|p| p.id.clone()))
+        .collect()
+}
+
+// Caller holds pr_watch_lock across admission, so unwatch cannot race the check.
+pub(crate) fn pending_wake(host: &Host, thread: &ThreadId, id: &str) -> std::io::Result<bool> {
+    Ok(read(&path(host))?
+        .iter()
+        .any(|w| &w.thread_id == thread && w.pending.as_ref().is_some_and(|p| p.id == id)))
+}
+
+pub(crate) async fn end_thread(host: &Host, thread: &ThreadId) -> std::io::Result<Vec<String>> {
+    let _lock = host.inner.pr_watch_lock.lock().await;
+    let mut watches = read(&path(host))?;
+    let before = watches.len();
+    let ids = watches
+        .iter()
+        .filter(|w| &w.thread_id == thread)
+        .flat_map(wake_ids)
+        .collect();
+    watches.retain(|w| &w.thread_id != thread);
+    if watches.len() != before {
+        save(&path(host), &watches)?;
+    }
+    Ok(ids)
+}
+
+fn timestamp(remark: &PullRequestRemark) -> &str {
+    remark.edited_at.as_deref().unwrap_or(&remark.created_at)
+}
+fn time(value: &str) -> Result<chrono::DateTime<chrono::FixedOffset>, String> {
+    chrono::DateTime::parse_from_rfc3339(value)
+        .map_err(|_| "forge returned an invalid remark timestamp".to_owned())
+}
+fn gate(checks: Option<&Vec<PullRequestCheck>>) -> Option<Vec<String>> {
+    let checks = checks?;
+    if checks.is_empty() || checks.iter().any(|c| c.placeholder == Some(true)) {
+        return None;
+    }
+    let required = checks.iter().any(|c| c.required == Some(true));
+    let gate: Vec<_> = checks
+        .iter()
+        .filter(|c| !required || c.required == Some(true))
+        .collect();
+    if gate.iter().any(|c| {
+        matches!(
+            c.status,
+            PullRequestCheckStatus::Pending
+                | PullRequestCheckStatus::ActionRequired
+                | PullRequestCheckStatus::Unknown(_)
+        )
+    }) {
+        return None;
+    }
+    let mut values: Vec<String> = gate
+        .iter()
+        .map(|c| {
+            format!(
+                "{}\u{0}{}\u{0}{}",
+                c.name,
+                c.url.as_deref().unwrap_or(""),
+                serde_json::to_value(&c.status)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_owned))
+                    .unwrap_or_default()
+            )
+        })
+        .collect();
+    values.sort();
+    Some(values)
+}
+fn complete(activity: &PullRequestActivity) -> Result<(), String> {
+    if activity.comments_truncated || activity.review_threads_truncated {
+        return Err("forge activity is incomplete; no watch cursor was advanced".to_owned());
+    }
+    for remark in &activity.comments {
+        time(timestamp(remark))?;
+    }
+    Ok(())
+}
+fn cursor(
+    detail: &PullRequestDetail,
+    activity: Option<&PullRequestActivity>,
+    old: Option<&Cursor>,
+) -> Result<Cursor, String> {
+    let mut through = old
+        .map(|c| c.remarks_through.clone())
+        .unwrap_or_else(crate::util::now_rfc3339);
+    let mut ids = old.map(|c| c.remark_ids.clone()).unwrap_or_default();
+    if let Some(activity) = activity {
+        complete(activity)?;
+        for remark in &activity.comments {
+            let at = timestamp(remark);
+            let ordering = time(at)?.cmp(&time(&through)?);
+            if ordering.is_gt() {
+                through = at.to_owned();
+                ids.clear();
+            }
+            if ordering.is_ge() {
+                ids.insert(remark.id.clone());
+            }
+        }
+    } else if old.is_none() {
+        return Err("a complete activity baseline is required".to_owned());
+    }
+    let checks_incomplete = detail
+        .checks
+        .as_ref()
+        .is_none_or(|checks| checks.iter().any(|c| c.placeholder == Some(true)));
+    let checks = match detail.checks.as_ref() {
+        None => old
+            .map(|c| c.checks.clone())
+            .ok_or("forge did not report check data")?,
+        Some(checks) if checks.iter().any(|c| c.placeholder == Some(true)) => old
+            .map(|c| c.checks.clone())
+            .ok_or("forge check data is incomplete")?,
+        Some(checks) => gate(Some(checks)),
+    };
+    Ok(Cursor {
+        head: if checks_incomplete {
+            old.and_then(|c| c.head.clone())
+        } else {
+            detail.head_sha.clone()
+        },
+        checks,
+        remarks_through: through,
+        remark_ids: ids,
+        state: detail.summary.state.clone(),
+        mergeability: detail.summary.mergeability.clone(),
+        conflicting: match detail.summary.mergeability {
+            Some(PullRequestMergeability::Conflicting) => true,
+            Some(PullRequestMergeability::Mergeable) => false,
+            _ => old.is_some_and(|c| c.conflicting),
+        },
+    })
+}
+async fn snapshot(
+    host: &Host,
+    cwd: &Path,
+    pr: &PullRequestRef,
+) -> Result<(PullRequestDetail, PullRequestActivity), String> {
+    let (_, detail) = host
+        .forge()
+        .pull_request_get(cwd.to_owned(), pr.clone(), true, true)
+        .await
+        .map_err(|e| e.to_string())?;
+    let detail = detail.ok_or_else(|| "forge returned no pull request detail".to_owned())?;
+    let activity = host
+        .forge()
+        .pull_request_activity(cwd.to_owned(), pr.clone())
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok((detail, activity))
+}
+
+pub(crate) async fn watching(
+    host: &Host,
+    thread: &ThreadId,
+    pr: &PullRequestRef,
+) -> std::io::Result<bool> {
+    let _lock = host.inner.pr_watch_lock.lock().await;
+    Ok(read(&path(host))?.iter().any(|w| same(w, thread, pr)))
+}
+pub(crate) async fn register(
+    host: &Host,
+    caller: &crate::api::Caller,
+    thread: ThreadId,
+    cwd: PathBuf,
+    pr: PullRequestRef,
+    url: String,
+) -> Result<bool, String> {
+    {
+        let _lock = host.inner.pr_watch_lock.lock().await;
+        if !eligible(host.inner.store.card(&thread).as_ref()) {
+            return Err(format!(
+                "Thread {thread} is settled or archived and cannot watch pull requests."
+            ));
+        }
+        if read(&path(host))
+            .map_err(|e| e.to_string())?
+            .iter()
+            .any(|w| same(w, &thread, &pr))
+        {
+            return Ok(true);
+        }
+    }
+    let (detail, activity) = snapshot(host, &cwd, &pr).await?;
+    if detail.summary.state != PullRequestState::Open {
+        return Err("Only open pull requests can be watched".to_owned());
+    }
+    let cursor = cursor(&detail, Some(&activity), None)?;
+    // Lock order: the caller's fence first, then pr_watch_lock. The actor awaits pr_watch_lock in
+    // end_thread (Stop/Organize/settle) while thread_stop holds a caller's fence across another
+    // actor's Stop, so taking pr_watch_lock first and then a fence can deadlock the host.
+    let _fence = host
+        .fence(caller)
+        .await
+        .map_err(|_| "calling run ended while starting the watch".to_owned())?;
+    let _lock = host.inner.pr_watch_lock.lock().await;
+    if !eligible(host.inner.store.card(&thread).as_ref()) {
+        return Err(format!(
+            "Thread {thread} is settled or archived and cannot watch pull requests."
+        ));
+    }
+    if host
+        .runtime_of(&caller.thread_id)
+        .is_some_and(|runtime| runtime.stopping)
+    {
+        return Err("calling run is stopping; the watch was not started".to_owned());
+    }
+    let mut watches = read(&path(host)).map_err(|e| e.to_string())?;
+    if watches.iter().any(|w| same(w, &thread, &pr)) {
+        return Ok(true);
+    }
+    let checks_waiting_since_ms = detail
+        .checks
+        .as_ref()
+        .filter(|c| c.is_empty())
+        .map(|_| chrono::Utc::now().timestamp_millis());
+    watches.push(Watch {
+        generation: crate::util::new_id("pr-watch"),
+        thread_id: thread,
+        cwd,
+        pr,
+        url,
+        cursor,
+        pending: None,
+        failures: 0,
+        retry_at_ms: 0,
+        comment_wakes: 0,
+        checks_waiting_since_ms,
+        no_checks_reported: checks_waiting_since_ms.is_none(),
+        delivered_wakes: Vec::new(),
+    });
+    save(&path(host), &watches).map_err(|e| e.to_string())?;
+    Ok(false)
+}
+pub(crate) async fn unregister(
+    host: &Host,
+    caller: &crate::api::Caller,
+    thread: &ThreadId,
+    pr: Option<&PullRequestRef>,
+) -> std::io::Result<bool> {
+    // Lock order: fence first, then pr_watch_lock (see register).
+    let _fence = host
+        .fence(caller)
+        .await
+        .map_err(|_| std::io::Error::other("calling run ended while stopping the watch"))?;
+    let _lock = host.inner.pr_watch_lock.lock().await;
+    let mut watches = read(&path(host))?;
+    let before = watches.len();
+    let ids: Vec<String> = watches
+        .iter()
+        .filter(|w| &w.thread_id == thread && pr.is_none_or(|pr| same(w, thread, pr)))
+        .flat_map(wake_ids)
+        .collect();
+    watches.retain(|w| &w.thread_id != thread || pr.is_some_and(|pr| !same(w, thread, pr)));
+    if before != watches.len() {
+        save(&path(host), &watches)?;
+    }
+    drop(_lock);
+    drop(_fence);
+    if !ids.is_empty() {
+        commands::ask(host, thread, |tx| Msg::CancelWatchWakes(ids, tx))
+            .await
+            .map_err(|e| std::io::Error::other(e.message))?;
+    }
+    Ok(before != watches.len())
+}
+fn changes(
+    w: &Watch,
+    detail: &PullRequestDetail,
+    activity: Option<&PullRequestActivity>,
+    next: &Cursor,
+) -> Result<Vec<String>, String> {
+    let mut lines = Vec::new();
+    if next.checks.is_some() && (next.head != w.cursor.head || next.checks != w.cursor.checks) {
+        let commit = next
+            .head
+            .as_ref()
+            .map(|sha| format!(" on {}", sha.chars().take(7).collect::<String>()))
+            .unwrap_or_default();
+        let checks = detail
+            .checks
+            .as_ref()
+            .expect("checks represented by cursor");
+        let required = checks.iter().any(|c| c.required == Some(true));
+        let selected: Vec<_> = checks
+            .iter()
+            .filter(|c| !required || c.required == Some(true))
+            .collect();
+        let failed: Vec<_> = selected
+            .iter()
+            .filter(|c| {
+                matches!(
+                    c.status,
+                    PullRequestCheckStatus::Failure | PullRequestCheckStatus::Cancelled
+                )
+            })
+            .collect();
+        if failed.is_empty() {
+            lines.push(format!(
+                "- All {} {}{} passed{}.",
+                selected.len(),
+                if required { "required " } else { "" },
+                if selected.len() == 1 {
+                    "check"
+                } else {
+                    "checks"
+                },
+                commit
+            ));
+        } else {
+            lines.push(format!("- Checks failed{commit}:"));
+            lines.extend(failed.iter().map(|c| {
+                format!(
+                    "  - {}{}",
+                    c.name,
+                    c.url.as_ref().map(|u| format!(" {u}")).unwrap_or_default()
+                )
+            }));
+        }
+    }
+    let through = time(&w.cursor.remarks_through)?;
+    let fresh: Vec<_> = activity
+        .map(|activity| {
+            activity
+                .comments
+                .iter()
+                .filter(|r| {
+                    let Ok(at) = time(timestamp(r)) else {
+                        return false;
+                    };
+                    (at > through || (at == through && !w.cursor.remark_ids.contains(&r.id)))
+                        && r.author.as_ref().is_none_or(|a| {
+                            // GOAT 1 pullRequestWatch.ts:81-93 ignores bots by default.
+                            !a.login.eq_ignore_ascii_case(&activity.viewer)
+                                && a.is_bot != Some(true)
+                                && !a.login.to_ascii_lowercase().ends_with("[bot]")
+                        })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if !fresh.is_empty() {
+        lines.push(format!(
+            "- {} new {}:",
+            fresh.len(),
+            if fresh.len() == 1 {
+                "comment"
+            } else {
+                "comments"
+            }
+        ));
+        lines.extend(fresh.iter().map(|r| {
+            format!(
+                "  - {}: {}{}",
+                r.author
+                    .as_ref()
+                    .map(|a| a.login.as_str())
+                    .unwrap_or("someone"),
+                if r.body.trim().is_empty() {
+                    r.review_state.as_deref().unwrap_or("reviewed").to_owned()
+                } else {
+                    r.body.chars().take(300).collect()
+                },
+                r.url.as_ref().map(|u| format!(" {u}")).unwrap_or_default()
+            )
+        }));
+    }
+    if next.conflicting && !w.cursor.conflicting {
+        lines.push(format!(
+            "- The branch now conflicts with {}.",
+            detail.summary.base_branch
+        ));
+    }
+    Ok(lines)
+}
+async fn deliver(host: &Host, w: &Watch, pending: &Pending) -> Result<(), String> {
+    let store = host.store().clone();
+    let thread = w.thread_id.clone();
+    let wake_id = pending.id.clone();
+    let already_accepted = tokio::task::spawn_blocking(move || {
+        store.read_after(&thread, 0).map(|lines| lines.iter().any(|line| {
+            matches!(&line.event, goat2_contracts::LogEvent::InputAccepted(input) if input.client_request_id == wake_id)
+        }))
+    }).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+    if already_accepted {
+        return Ok(());
+    }
+    let input = NewInput {
+        caller_run: None,
+        from: InputSource::System,
+        created_by: None,
+        sender_thread_id: None,
+        creation_source: None,
+        text: pending.text.clone(),
+        attachments: Vec::new(),
+        mode: Some(InputMode::Followup),
+        client_request_id: pending.id.clone(),
+        kind: None,
+        source: None,
+        request_hash: None,
+        target_boundary: None,
+    };
+    commands::ask(host, &w.thread_id, |tx| Msg::Wake(input, tx))
+        .await
+        .map_err(|e| e.message)?;
+    Ok(())
+}
+async fn apply(
+    host: &Host,
+    original: &Watch,
+    detail: Option<PullRequestDetail>,
+    activity: Option<PullRequestActivity>,
+) -> Result<(), String> {
+    let _lock = host.inner.pr_watch_lock.lock().await;
+    let mut watches = read(&path(host)).map_err(|e| e.to_string())?;
+    let Some(index) = watches
+        .iter()
+        .position(|w| w.generation == original.generation)
+    else {
+        return Ok(());
+    };
+    let complete_read = activity.is_some();
+    if watches[index].pending.is_none() {
+        let detail = detail.ok_or("missing detail")?;
+        let terminal = matches!(
+            detail.summary.state,
+            PullRequestState::Merged | PullRequestState::Closed
+        );
+        let next = if terminal {
+            let mut next = watches[index].cursor.clone();
+            next.state = detail.summary.state.clone();
+            next.mergeability = detail.summary.mergeability.clone();
+            next
+        } else {
+            cursor(&detail, activity.as_ref(), Some(&watches[index].cursor))?
+        };
+        let mut lines = if terminal {
+            Vec::new()
+        } else {
+            changes(&watches[index], &detail, activity.as_ref(), &next)?
+        };
+        // GOAT 1 pullRequestWatch.ts:251-273,521-523 reports a head with no checks once.
+        if !terminal
+            && let Some(checks) = detail.checks.as_ref()
+            && !checks.iter().any(|check| check.placeholder == Some(true))
+        {
+            let w = &mut watches[index];
+            if next.head != w.cursor.head {
+                w.checks_waiting_since_ms = None;
+                w.no_checks_reported = false;
+            }
+            if checks.is_empty() {
+                let now = chrono::Utc::now().timestamp_millis();
+                let since = *w.checks_waiting_since_ms.get_or_insert(now);
+                if !w.no_checks_reported && now.saturating_sub(since) >= 15 * 60_000 {
+                    let commit = next
+                        .head
+                        .as_ref()
+                        .map(|sha| format!(" on {}", sha.chars().take(7).collect::<String>()))
+                        .unwrap_or_default();
+                    lines.push(format!("- No checks have reported{commit} after {} minutes. None may be configured to run on this change.", (now - since) / 60_000));
+                    w.no_checks_reported = true;
+                }
+            } else {
+                w.checks_waiting_since_ms = None;
+                w.no_checks_reported = true;
+            }
+        }
+        // GOAT 1 pullRequestWatch.ts:350-352,380: progress resets the comment loop limit.
+        let comments_only = lines
+            .first()
+            .is_some_and(|line| line.starts_with("- ") && line.contains(" new comment"))
+            && !lines.iter().any(|line| {
+                line.starts_with("- The branch")
+                    || line.starts_with("- All ")
+                    || line.starts_with("- Checks")
+            });
+        if next.head != watches[index].cursor.head || (!lines.is_empty() && !comments_only) {
+            watches[index].comment_wakes = 0;
+        }
+        if comments_only {
+            watches[index].comment_wakes = watches[index].comment_wakes.saturating_add(1);
+        }
+        let exhausted = comments_only && watches[index].comment_wakes >= 10;
+        let text = if terminal {
+            format!(
+                "Pull request #{} ({}) was {}, so GOAT stopped watching it.",
+                watches[index].pr.number,
+                watches[index].url,
+                if detail.summary.state == PullRequestState::Merged {
+                    "merged"
+                } else {
+                    "closed"
+                }
+            )
+        } else if !lines.is_empty() {
+            format!(
+                "Update on pull request #{} ({}), which GOAT is watching for you:\n{}\n\n{}",
+                watches[index].pr.number,
+                watches[index].url,
+                lines.join("\n"),
+                if exhausted {
+                    "GOAT stopped watching after 10 comment-only updates in a row. Call goat_pull_request_watch to watch it again."
+                } else {
+                    "Look into each item and act on it as your task requires. This PR stays linked and watched, so do not link, watch, or list it again. End your turn when you are done, and GOAT wakes you on the next change. When you hand the work back to the user, call goat_pull_request_unwatch first so the thread returns to their inbox."
+                }
+            )
+        } else {
+            watches[index].cursor = next;
+            if complete_read {
+                watches[index].failures = 0;
+                watches[index].retry_at_ms = 0;
+            }
+            save(&path(host), &watches).map_err(|e| e.to_string())?;
+            return Ok(());
+        };
+        // Persist a fresh ID with the pending wake; replay after a crash keeps that same ID.
+        let id = format!("pr-watch:{}", crate::util::new_id("wake"));
+        watches[index].pending = Some(Pending {
+            id,
+            text,
+            cursor: next,
+            ended: terminal || exhausted,
+        });
+        save(&path(host), &watches).map_err(|e| e.to_string())?;
+    }
+    let pending = watches[index].pending.clone().expect("pending just set");
+    let delivery_watch = watches[index].clone();
+    drop(_lock);
+    if let Err(error) = deliver(host, &delivery_watch, &pending).await {
+        if !eligible(host.inner.store.card(&original.thread_id).as_ref()) {
+            remove_generation(host, &original.generation)
+                .await
+                .map_err(|e| e.to_string())?;
+            return Ok(());
+        }
+        return Err(error);
+    }
+    let _lock = host.inner.pr_watch_lock.lock().await;
+    let mut watches = read(&path(host)).map_err(|e| e.to_string())?;
+    let Some(index) = watches.iter().position(|w| {
+        w.generation == original.generation
+            && w.pending.as_ref().is_some_and(|p| p.id == pending.id)
+    }) else {
+        return Ok(());
+    };
+    if pending.ended {
+        watches.remove(index);
+    } else {
+        watches[index].cursor = pending.cursor;
+        watches[index].pending = None;
+        watches[index].delivered_wakes.push(pending.id);
+        if complete_read {
+            watches[index].failures = 0;
+            watches[index].retry_at_ms = 0;
+        }
+    }
+    save(&path(host), &watches).map_err(|e| e.to_string())?;
+    Ok(())
+}
+#[derive(Debug)]
+enum PollError {
+    Read(String),
+    RateLimited(Option<u64>),
+    Delivery(String),
+}
+
+impl From<crate::forge::host::ForgeHostError> for PollError {
+    fn from(error: crate::forge::host::ForgeHostError) -> Self {
+        match error {
+            crate::forge::host::ForgeHostError::RateLimited { retry_at } => {
+                Self::RateLimited(retry_at)
+            }
+            other => Self::Read(other.to_string()),
+        }
+    }
+}
+
+async fn poll_one(host: &Host, w: Watch) -> Result<(), PollError> {
+    if w.pending.is_some() {
+        return apply(host, &w, None, None)
+            .await
+            .map_err(PollError::Delivery);
+    }
+    let (_, detail) = host
+        .forge()
+        .pull_request_get(w.cwd.clone(), w.pr.clone(), true, true)
+        .await
+        .map_err(PollError::from)?;
+    let detail =
+        detail.ok_or_else(|| PollError::Read("forge returned no pull request detail".into()))?;
+    if matches!(
+        detail.summary.state,
+        PullRequestState::Merged | PullRequestState::Closed
+    ) {
+        return apply(host, &w, Some(detail), None)
+            .await
+            .map_err(PollError::Delivery);
+    }
+    let activity = host
+        .forge()
+        .pull_request_activity(w.cwd.clone(), w.pr.clone())
+        .await
+        .map_err(PollError::from)
+        .and_then(|activity| {
+            complete(&activity).map_err(PollError::Read)?;
+            Ok(activity)
+        });
+    match activity {
+        Ok(activity) => apply(host, &w, Some(detail), Some(activity))
+            .await
+            .map_err(PollError::Delivery),
+        Err(error) => {
+            apply(host, &w, Some(detail), None)
+                .await
+                .map_err(PollError::Delivery)?;
+            Err(error)
+        }
+    }
+}
+pub(crate) async fn sweep(host: &Host) -> Result<(), String> {
+    let watches = {
+        let _lock = host.inner.pr_watch_lock.lock().await;
+        read(&path(host)).map_err(|e| e.to_string())?
+    };
+    let mut failed = false;
+    for watch in watches {
+        if !eligible(host.inner.store.card(&watch.thread_id).as_ref()) {
+            remove_generation(host, &watch.generation)
+                .await
+                .map_err(|e| e.to_string())?;
+            continue;
+        }
+        if watch.retry_at_ms > chrono::Utc::now().timestamp_millis() {
+            continue;
+        }
+        if let Err(error) = poll_one(host, watch.clone()).await {
+            failed = true;
+            tracing::warn!(thread = %watch.thread_id, error = ?error, "pull request watch poll failed");
+            let _lock = host.inner.pr_watch_lock.lock().await;
+            let mut watches = read(&path(host)).map_err(|e| e.to_string())?;
+            if let Some(w) = watches
+                .iter_mut()
+                .find(|w| w.generation == watch.generation)
+            {
+                let now = chrono::Utc::now().timestamp_millis();
+                match error {
+                    PollError::RateLimited(retry_at) => {
+                        w.retry_at_ms = retry_at
+                            .and_then(|at| i64::try_from(at).ok())
+                            .unwrap_or(now + 120_000)
+                            .max(now + 120_000);
+                    }
+                    PollError::Read(ref message) => {
+                        tracing::debug!(%message, "pull request watch read failed");
+                        w.failures = w.failures.saturating_add(1);
+                        let delay = (120_000_i64 * 2_i64.pow(w.failures.saturating_sub(1).min(4)))
+                            .min(1_800_000);
+                        w.retry_at_ms = now + delay;
+                        if w.failures >= READ_FAILURE_LIMIT && w.pending.is_none() {
+                            w.pending = Some(Pending {
+                                id: format!("pr-watch:{}", crate::util::new_id("wake")),
+                                text: format!(
+                                    "GOAT stopped watching pull request #{} ({}) because it failed to read it from the host 8 times in a row. Check it yourself, and call goat_pull_request_watch only if it is still open.",
+                                    w.pr.number, w.url
+                                ),
+                                cursor: w.cursor.clone(),
+                                ended: true,
+                            });
+                            w.retry_at_ms = 0;
+                        }
+                    }
+                    PollError::Delivery(ref message) => {
+                        tracing::debug!(%message, "pull request watch delivery failed");
+                    }
+                }
+                save(&path(host), &watches).map_err(|e| e.to_string())?;
+            }
+            drop(_lock);
+            if matches!(error, PollError::Read(_)) {
+                let current = {
+                    let _lock = host.inner.pr_watch_lock.lock().await;
+                    read(&path(host))
+                        .map_err(|e| e.to_string())?
+                        .into_iter()
+                        .find(|w| {
+                            w.generation == watch.generation
+                                && w.pending.as_ref().is_some_and(|p| p.ended)
+                        })
+                };
+                if let Some(current) = current {
+                    apply(host, &current, None, None).await?;
+                }
+            }
+        }
+    }
+    if failed {
+        Err("one or more pull request watch reads failed".to_owned())
+    } else {
+        Ok(())
+    }
+}
+pub(crate) fn start(host: &Host) {
+    let weak = std::sync::Arc::downgrade(&host.inner);
+    let task = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(INTERVAL);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            interval.tick().await;
+            let Some(inner) = weak.upgrade() else {
+                break;
+            };
+            if let Err(error) = sweep(&Host { inner }).await {
+                tracing::warn!(%error, "pull request watch sweep failed");
+            }
+        }
+    });
+    host.track(&task);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn detail(status: &str) -> PullRequestDetail {
+        serde_json::from_value(json!({
+            "summary": { "host":"github.com", "repository":"acme/repo", "number":7,
+                "url":"https://github.com/acme/repo/pull/7", "state":"open", "title":"example",
+                "headBranch":"work", "baseBranch":"main", "isDraft":false, "updatedAt":null, "syncedAt":"now" },
+            "headSha":"abc", "checks":[{"name":"test", "status":status, "description":null, "url":null, "required":true}]
+        })).unwrap()
+    }
+    fn activity() -> PullRequestActivity {
+        serde_json::from_value(json!({"comments":[], "commentsTruncated":false, "reviewThreadsTruncated":false, "viewer":"agent", "checkRuns":[]})).unwrap()
+    }
+    fn watch() -> Watch {
+        Watch {
+            generation: "generation".into(),
+            thread_id: ThreadId::new("thread"),
+            cwd: PathBuf::from("/repo"),
+            pr: PullRequestRef {
+                host: "github.com".into(),
+                repository: "acme/repo".into(),
+                number: 7.try_into().unwrap(),
+            },
+            url: "https://github.com/acme/repo/pull/7".into(),
+            cursor: Cursor {
+                head: Some("abc".into()),
+                checks: None,
+                remarks_through: "2026-01-01T00:00:00Z".into(),
+                remark_ids: BTreeSet::new(),
+                state: PullRequestState::Open,
+                mergeability: None,
+                conflicting: false,
+            },
+            pending: None,
+            failures: 0,
+            retry_at_ms: 0,
+            comment_wakes: 0,
+            checks_waiting_since_ms: None,
+            no_checks_reported: false,
+            delivered_wakes: Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn unregister_waiting_for_caller_fence_does_not_block_actor_stop() {
+        use crate::api::Caller;
+        use crate::core::HostOptions;
+        use crate::core::commands::{NewThread, create_thread};
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::{LaneAStore, ThreadStore};
+        use goat2_contracts::{ModelSelection, RunId, RuntimeMode, ThreadKind};
+        use std::{future::poll_fn, sync::Arc, task::Poll};
+        use tokio::time::timeout;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store: Arc<dyn ThreadStore> = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
+        let opts = HostOptions::new(
+            dir.path().to_path_buf(),
+            1,
+            "ui-token".into(),
+            dir.path().display().to_string(),
+        );
+        let host = Host::open(
+            opts,
+            store,
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        let new_thread = |title: &str| {
+            create_thread(
+                &host,
+                None,
+                NewThread {
+                    project_id: None,
+                    kind: ThreadKind::User,
+                    side_chat_of: None,
+                    title: title.into(),
+                    bot_id: None,
+                    parent: None,
+                    launched_by: None,
+                    engine: goat2_contracts::EngineConfig {
+                        provider_instance_id: "codex".into(),
+                        model_selection: ModelSelection {
+                            instance_id: "codex".into(),
+                            model: "gpt-5.3-codex".into(),
+                            options: None,
+                        },
+                        runtime_mode: RuntimeMode::ApprovalRequired,
+                        cwd: dir.path().display().to_string(),
+                    },
+                },
+            )
+            .unwrap()
+            .id
+        };
+        let a = new_thread("caller A");
+        let b = new_thread("thread B");
+        let run_id = RunId::new("active-run");
+        host.runtime_update(&a, |rt| rt.active_run = Some(run_id.clone()));
+        let caller = Caller {
+            process_generation: 1,
+            thread_id: a.clone(),
+            run_id,
+            kind: ThreadKind::User,
+        };
+        let mut a_watch = watch();
+        a_watch.thread_id = a.clone();
+        let mut b_watch = watch();
+        b_watch.thread_id = b.clone();
+        save(&path(&host), &[a_watch, b_watch]).unwrap();
+
+        let fence = host.fence(&caller).await.unwrap();
+        let (parked_tx, parked_rx) = tokio::sync::oneshot::channel();
+        let task_host = host.clone();
+        let task_a = a.clone();
+        let unregister_task = tokio::spawn(async move {
+            let mut future = Box::pin(unregister(&task_host, &caller, &task_a, None));
+            // A single poll runs unregister until it actually waits on the held fence.
+            let first = poll_fn(|cx| Poll::Ready(future.as_mut().poll(cx))).await;
+            assert!(first.is_pending(), "unregister unexpectedly completed");
+            parked_tx.send(()).unwrap();
+            future.await
+        });
+        timeout(Duration::from_secs(10), parked_rx)
+            .await
+            .expect("unregister was not polled")
+            .expect("unregister task failed before parking");
+        assert!(
+            host.inner.pr_watch_lock.try_lock().is_ok(),
+            "unregister holds pr_watch_lock while waiting for the caller fence"
+        );
+        let (reply, stopped) = tokio::sync::oneshot::channel();
+        host.actor(&b)
+            .unwrap()
+            .send(Msg::Stop {
+                hold: false,
+                reply: Some(reply),
+            })
+            .unwrap();
+        timeout(Duration::from_secs(10), stopped)
+            .await
+            .expect("stopping thread B blocked behind unregister")
+            .unwrap()
+            .unwrap();
+        let remaining = read(&path(&host)).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].thread_id, a);
+        drop(fence);
+        assert!(
+            timeout(Duration::from_secs(10), unregister_task)
+                .await
+                .expect("unregister did not finish after releasing the fence")
+                .unwrap()
+                .unwrap()
+        );
+        assert!(read(&path(&host)).unwrap().is_empty());
+    }
+    #[test]
+    fn cursor_preserves_boundaries_and_rejects_partial_activity() {
+        let w = watch();
+        let mut a = activity();
+        a.comments = serde_json::from_value(json!([
+            {"id":"own", "kind":"issue-comment", "author":{"login":"agent", "name":null, "avatarUrl":null}, "body":"mine", "createdAt":"2026-01-01T00:00:01Z", "editedAt":null, "url":null, "path":null, "reviewState":null},
+            {"id":"review", "kind":"review", "author":{"login":"reviewer", "name":null, "avatarUrl":null}, "body":"", "createdAt":"2026-01-01T00:00:01Z", "editedAt":null, "url":null, "path":null, "reviewState":"APPROVED"}
+        ])).unwrap();
+        let next = cursor(&detail("success"), Some(&a), Some(&w.cursor)).unwrap();
+        assert_eq!(next.remark_ids.len(), 2);
+        let lines = changes(&w, &detail("success"), Some(&a), &next)
+            .unwrap()
+            .join("\n");
+        assert!(lines.contains("All 1 required check passed"));
+        assert!(lines.contains("reviewer: APPROVED"));
+        assert!(!lines.contains("agent: mine"));
+        let mut updated = w.clone();
+        updated.cursor = next;
+        let unchanged = cursor(&detail("success"), Some(&a), Some(&updated.cursor)).unwrap();
+        assert!(
+            changes(&updated, &detail("success"), Some(&a), &unchanged)
+                .unwrap()
+                .is_empty()
+        );
+        a.review_threads_truncated = true;
+        assert!(cursor(&detail("success"), Some(&a), Some(&updated.cursor)).is_err());
+    }
+
+    #[test]
+    fn bot_remarks_are_ignored_but_advance_the_cursor() {
+        let mut w = watch();
+        w.cursor.checks = gate(detail("success").checks.as_ref());
+        let mut a = activity();
+        a.comments = serde_json::from_value(json!([
+            {"id":"typed", "kind":"issue-comment", "author":{"login":"machine", "isBot":true, "name":null, "avatarUrl":null}, "body":"typed", "createdAt":"2026-01-01T00:00:01Z", "editedAt":null, "url":null, "path":null, "reviewState":null},
+            {"id":"suffix", "kind":"issue-comment", "author":{"login":"robot[BOT]", "name":null, "avatarUrl":null}, "body":"suffix", "createdAt":"2026-01-01T00:00:02Z", "editedAt":null, "url":null, "path":null, "reviewState":null}
+        ])).unwrap();
+        let next = cursor(&detail("success"), Some(&a), Some(&w.cursor)).unwrap();
+        assert!(
+            changes(&w, &detail("success"), Some(&a), &next)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(next.remarks_through, "2026-01-01T00:00:02Z");
+        assert!(next.remark_ids.contains("suffix"));
+    }
+
+    #[test]
+    fn recorded_github_bot_activity_is_filtered_after_helper_normalization() {
+        // The helper driver test verifies this exact output against recorded GitHub responses.
+        let activity: PullRequestActivity = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../apps/forge-helper/test/fixtures/pr-watch/github-normalized.json"
+        )))
+        .unwrap();
+        let mut w = watch();
+        w.cursor.checks = gate(detail("success").checks.as_ref());
+        for kind in ["issue-comment", "review-comment", "review"] {
+            assert!(activity.comments.iter().any(
+                |r| r.kind == kind && r.author.as_ref().is_some_and(|a| a.is_bot == Some(true))
+            ));
+        }
+        let next = cursor(&detail("success"), Some(&activity), Some(&w.cursor)).unwrap();
+        assert!(
+            changes(&w, &detail("success"), Some(&activity), &next)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(next.remark_ids.len(), 1);
+    }
+}

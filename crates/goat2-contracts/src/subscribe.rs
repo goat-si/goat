@@ -4817,10 +4817,12 @@ pub struct CommandValue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub memory_dream_cancelled: Option<bool>,
+    // Boxed like the other struct payloads here: `CommandValue` is held by value in many debug
+    // async frames on the command path, so every inline byte costs stack ~180 times over.
     /// Result of `memory_dream_pending`: the staged proposal, or absent when none is pending.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub memory_dream_pending: Option<crate::MemoryDreamPendingApproval>,
+    pub memory_dream_pending: Option<Box<crate::MemoryDreamPendingApproval>>,
     /// Result of `memory_dream_resolve`: whether a pending proposal was resolved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -4828,7 +4830,7 @@ pub struct CommandValue {
     /// Result of `memory_turn_receipt`: the receipt, or absent when none was recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub memory_turn_receipt: Option<crate::TurnMemoryReceipt>,
+    pub memory_turn_receipt: Option<Box<crate::TurnMemoryReceipt>>,
     /// Result of `memory_list_history_runs`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

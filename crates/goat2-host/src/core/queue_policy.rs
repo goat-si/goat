@@ -61,23 +61,24 @@ pub(super) fn reorder(pending: &[QueuedInput], moved: &[InputId]) -> Result<(), 
     }
     let before: Vec<_> = pending
         .iter()
-        .filter(|q| child(q))
-        .map(|q| &q.input_id)
+        .enumerate()
+        .filter(|(_, q)| child(q))
+        .map(|(i, q)| (i, &q.input_id))
         .collect();
     let after: Vec<_> = result
         .iter()
-        .filter(|q| child(q))
-        .map(|q| &q.input_id)
+        .enumerate()
+        .filter(|(_, q)| child(q))
+        .map(|(i, q)| (i, &q.input_id))
         .collect();
     if before != after {
         return Err(Refusal::new(
             Reason::NotAllowed,
-            "child-completion wakes must stay in order ahead of ordinary inputs",
+            "child-completion wakes cannot be moved or reordered",
         ));
     }
-    // An ordinary input that was already behind a child-completion wake cannot move ahead of it.
-    // Ordinary inputs that were queued before a child wake arrived may still be reordered among
-    // themselves without moving ahead of any child wake that already preceded them.
+    // Ordinary inputs cannot cross a child-completion wake in either direction (including
+    // swaps across a child that leave the child's numeric index unchanged).
     for (ci, c) in pending.iter().enumerate() {
         if !child(c) {
             continue;
@@ -85,16 +86,16 @@ pub(super) fn reorder(pending: &[QueuedInput], moved: &[InputId]) -> Result<(), 
         let Some(new_ci) = result.iter().position(|q| q.input_id == c.input_id) else {
             continue;
         };
-        for o in &pending[ci + 1..] {
+        for (oi, o) in pending.iter().enumerate() {
             if child(o) {
                 continue;
             }
             if let Some(new_oi) = result.iter().position(|q| q.input_id == o.input_id)
-                && new_oi < new_ci
+                && (oi < ci) != (new_oi < new_ci)
             {
                 return Err(Refusal::new(
                     Reason::NotAllowed,
-                    "child-completion wakes must stay in order ahead of ordinary inputs",
+                    "child-completion wakes cannot be moved or reordered",
                 ));
             }
         }
@@ -237,8 +238,10 @@ mod tests {
         assert!(reorder(&queue, &ids(&[c.clone(), d.clone(), b.clone(), a.clone()])).is_ok());
         assert!(reorder(&queue, &ids(&[d.clone(), c.clone(), a.clone(), b.clone()])).is_err());
         assert!(reorder(&queue, &ids(&[a.clone(), c.clone(), d.clone(), b.clone()])).is_err());
-        // Ordinary messages queued before a child wake arrived may still be reordered among
-        // themselves (P2-1), while ordinary messages behind a child wake cannot jump ahead of it.
+        // [h, c] -> [c, h] and [c, h] -> [h, c] are both refused (child wakes never move).
+        assert!(reorder(&[a.clone(), c.clone()], &ids(&[c.clone(), a.clone()])).is_err());
+        assert!(reorder(&[c.clone(), a.clone()], &ids(&[a.clone(), c.clone()])).is_err());
+        // Legitimate human-only reorder [h1, h2, c] -> [h2, h1, c] (full or partial) is allowed.
         let arrived_before_child = [a.clone(), b.clone(), c.clone()];
         assert!(
             reorder(
@@ -247,8 +250,14 @@ mod tests {
             )
             .is_ok()
         );
+        assert!(reorder(&arrived_before_child, &ids(&[b.clone(), a.clone()])).is_ok());
+        // Implicit moves of a child wake across human items (full or partial) are refused.
         let mixed = [a.clone(), c.clone(), b.clone()];
         assert!(reorder(&mixed, &ids(&[b.clone(), a.clone(), c.clone()])).is_err());
+        assert!(reorder(&mixed, &ids(&[b.clone(), c.clone(), a.clone()])).is_err());
+        assert!(reorder(&mixed, &ids(&[b.clone(), a.clone()])).is_err());
+        assert!(reorder(&queue, &ids(&[b.clone(), a.clone()])).is_err());
+        assert!(reorder(&[a.clone(), c.clone()], &ids(std::slice::from_ref(&c))).is_err());
         assert!(reorder(&[a.clone(), b.clone()], &ids(&[b, a])).is_ok());
     }
 

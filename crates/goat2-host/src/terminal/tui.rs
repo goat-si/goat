@@ -174,7 +174,13 @@ mod unix {
             let path =
                 std::env::var_os(LAUNCH_SOCKET).ok_or(io::Error::other("missing launch socket"))?;
             let mut stream = std::os::unix::net::UnixStream::connect(path)?;
-            stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
+            // macOS answers EINVAL to SO_RCVTIMEO once the relay has already written and closed;
+            // the read below then returns at once, so the timeout is not needed in that case.
+            if let Err(err) = stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))
+                && err.kind() != io::ErrorKind::InvalidInput
+            {
+                return Err(err);
+            }
             let mut bytes = Vec::new();
             stream.read_to_end(&mut bytes)?;
             let payload: Payload = serde_json::from_slice(&bytes)?;

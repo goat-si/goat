@@ -1418,7 +1418,8 @@ func (c *SleepIngressClient) Pull(id *Identity, q *SleepIngressQueue, cursor str
 	return q.PullFromRelay(id, c.baseURL, c.accountID, c.deviceID, cursor, limit, autoAck, c.timeoutMs)
 }
 
-// Ack acknowledges comma-separated envelope IDs on the relay-hosted sealed queue.
+// Ack returns an explicit error because the legacy unbound ACK is unsupported.
+// Use SleepIngressQueue.AckRelay (queue-bound ACK v2) with delivered digests instead.
 func (c *SleepIngressClient) Ack(id *Identity, ackIDsCSV string) error {
 	if c == nil {
 		return errors.New("mobile: nil sleep ingress client")

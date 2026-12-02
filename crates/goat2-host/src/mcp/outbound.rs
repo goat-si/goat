@@ -75,6 +75,34 @@ fn utf8_prefix(s: &str, max_bytes: usize) -> &str {
     &s[..end]
 }
 
+/// Preserve the turn range while fitting the serialized envelope to the caller's cap.
+pub(super) fn clip_turn_diff(result: &mut SurfaceResult, max_bytes: usize) {
+    if serde_json::to_vec(&*result).is_ok_and(|bytes| bytes.len() <= max_bytes) {
+        return;
+    }
+    let SurfaceResult::Ok { value, meta, .. } = result else {
+        return;
+    };
+    let Some(diff) = value.get("diff").and_then(Value::as_str).map(str::to_owned) else {
+        return;
+    };
+    value["truncated"] = json!(true);
+    // Size the actual JSON, including escaped characters and the surface envelope.
+    let mut low = 0;
+    let mut high = diff.len();
+    while low < high {
+        let mid = low + (high - low).div_ceil(2);
+        value["diff"] = json!(utf8_prefix(&diff, mid));
+        let envelope = json!({"status":"ok", "value":value, "meta":meta});
+        if envelope.to_string().len() <= max_bytes {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    value["diff"] = json!(utf8_prefix(&diff, low));
+}
+
 fn collect_paging_metadata(
     value: &Value,
     from_result: Option<Map<String, Value>>,

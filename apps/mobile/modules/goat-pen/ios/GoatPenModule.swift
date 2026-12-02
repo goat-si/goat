@@ -128,9 +128,11 @@ public class GoatPenModule: Module {
   }
 
   private func node(_ options: [String: Any]) throws -> (MobileIdentity, MobileNode, String, Int) {
+    // a JS number arrives as a Double or NSNumber, never a Swift Int: timeoutMs goes through intOption
     guard let secret = options["noiseKey"] as? String, let nodeId = options["nodeId"] as? String,
       let noise = options["noisePub"] as? String, let relays = options["relays"] as? [String],
-      let service = options["service"] as? String, let timeout = options["timeoutMs"] as? Int else { throw failed() }
+      let service = options["service"] as? String else { throw failed("missing Pen node option") }
+    let timeout = try intOption(options, "timeoutMs")
     let identity = try makeIdentity(decodeKey(secret))
     var error: NSError?
     guard let target = MobileNewNode(nodeId, noise, relays.joined(separator: "\n"), &error) else { throw error ?? failed() }
