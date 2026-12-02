@@ -63,6 +63,7 @@ import {
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import { useSelectedThreadDetailState } from "../../state/use-thread-detail";
 import { useThreadSelection } from "../../state/use-thread-selection";
+import { isRemoteMachineThread } from "../fleet/threadMachine";
 import { GitActionProgressOverlay } from "./GitActionProgressOverlay";
 import {
   buildTerminalMenuSessions,
@@ -339,6 +340,8 @@ function ThreadRouteContent(
     hasPendingCreation: selectedThreadCreation !== null,
   });
   const { selectedThreadCwd } = useSelectedThreadWorktree();
+  // Terminal, files and project scripts address the paired host, never the remote machine that owns the thread.
+  const remoteThread = selectedThread !== null && isRemoteMachineThread(selectedThread);
   const composer = useThreadComposerState();
   const gitState = useSelectedThreadGitState({ enabled: auxiliaryQueriesEnabled });
   const gitActions = useSelectedThreadGitActions({ enabled: auxiliaryQueriesEnabled });
@@ -490,7 +493,7 @@ function ThreadRouteContent(
   const usesNativeHeaderGlass = NATIVE_LIQUID_GLASS_SUPPORTED;
   const headerSubtitle = [
     selectedThreadProject?.title ?? null,
-    selectedEnvironmentConnection?.environmentLabel ?? null,
+    selectedThread?.source?.remoteMachine?.name ?? selectedEnvironmentConnection?.environmentLabel ?? null,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -832,10 +835,12 @@ function ThreadRouteContent(
     gitStatus: gitStatus.data,
     gitOperationLabel: gitState.gitOperationLabel,
     canOpenTerminal:
-      Boolean(selectedThreadProject?.workspaceRoot) && (canReadTerminal || canOperateTerminal),
+      !remoteThread &&
+      Boolean(selectedThreadProject?.workspaceRoot) &&
+      (canReadTerminal || canOperateTerminal),
     canOperateTerminal,
-    canOpenFiles: Boolean(selectedThreadProject?.workspaceRoot),
-    projectScripts: selectedThreadProject
+    canOpenFiles: !remoteThread && Boolean(selectedThreadProject?.workspaceRoot),
+    projectScripts: selectedThreadProject && !remoteThread
       ? resolveProjectScripts(
           routeEnvironmentRuntime?.serverConfig?.settings ?? DEFAULT_SERVER_SETTINGS,
           selectedThreadProject,
