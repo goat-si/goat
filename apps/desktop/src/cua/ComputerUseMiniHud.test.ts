@@ -831,3 +831,20 @@ describe("ComputerUseMiniHud window lifecycle, non-focus-stealing, and IPC", () 
     hud.destroy();
   });
 });
+
+
+it("desktop startup ignores a stored enabled Mini-HUD preference and never constructs the HUD", () => {
+  const source = readFileSync(new URL("../main.ts", import.meta.url), "utf8");
+  const dir = mkdtempSync(join(homedir(), ".goat-mini-hud-test-"));
+  try {
+    const pref = join(dir, "cua-mini-hud-pref.json");
+    writeMiniHudEnabledPref(pref, true);
+    assert.equal(readMiniHudEnabledPref(pref), true);
+    // These checks cover the production entry point rather than the unused, separately tested class.
+    assert.doesNotMatch(source, /new\s+ComputerUseMiniHud\s*\(/);
+    assert.doesNotMatch(source, /readMiniHudEnabledPref\s*\(/);
+    assert.match(source, /onState:\s*\(\)\s*=>\s*\{\}/);
+    assert.match(source, /CUA_MINI_HUD_GET_ENABLED,\s*\(\)\s*=>\s*false/);
+    assert.match(source, /CUA_MINI_HUD_SET_ENABLED,\s*\(\)\s*=>\s*false/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
