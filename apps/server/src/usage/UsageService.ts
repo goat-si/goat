@@ -169,7 +169,7 @@ export const make = Effect.gen(function* () {
         const parsed = parseRateTable(document);
         return parsed.size > 0 ? { document, parsed } : null;
       }),
-      Effect.timeout(10_000),
+      Effect.timeout(4_000),
       Effect.catchCause(() => Effect.succeed(null)),
     );
 
@@ -492,6 +492,8 @@ export const make = Effect.gen(function* () {
           ),
         );
 
+  const lastScanReaderDirs = new Map<string, readonly ScannedDir[]>();
+
   const collectDirs = Effect.fn("UsageService.collectDirs")(function* (
     { dirs, pending }: Effect.Success<ReturnType<typeof resolveTranscriptDirs>>,
     windowStartMs: number,
@@ -500,43 +502,52 @@ export const make = Effect.gen(function* () {
     awaitRefresh: boolean,
     fromMemory: boolean,
   ) {
-    const scans = Effect.forEach(
-      scanReaders,
-      ({ driver, reader }) =>
-        usageInstances(driver, settings).pipe(
-          Effect.flatMap((instances) =>
-            reader.scan({
-              instances,
-              settings,
-              windowStartMs,
-              retentionCutoffMs,
-              withHistoryPruneGuard: historyPruneGuard(settings.usageHistoryRetentionDays),
-              awaitRefresh,
-            }),
-          ),
-          Effect.flatMap((sources) =>
-            Effect.forEach(sources, ({ volumeId, ...source }) =>
-              Effect.map(
-                volumeId === undefined
-                  ? Effect.all({
-                      volumeId: Effect.promise(() => readDirectoryVolumeId(source.dir)),
-                      physical: physicalSourceIdentity(source.dir),
-                    })
-                  : Effect.succeed({ volumeId, physical: {} }),
-                (identity): ScannedDir => ({
-                  ...source,
-                  files: source.files?.map((file) => ({ ...file, malformedRecords: [] })) ?? null,
-                  provider: reader.provider,
-                  volumeId: identity.volumeId,
-                  ...identity.physical,
+    // Provisional memory reads reuse cached scan-reader results instead of running sync SQLite scans.
+    const scans: Effect.Effect<readonly (readonly ScannedDir[])[]> = fromMemory
+      ? Effect.sync(() => [[...lastScanReaderDirs.values()].flat()])
+      : Effect.forEach(
+          scanReaders,
+          ({ driver, reader }) =>
+            usageInstances(driver, settings).pipe(
+              Effect.flatMap((instances) =>
+                reader.scan({
+                  instances,
+                  settings,
+                  windowStartMs,
+                  retentionCutoffMs,
+                  withHistoryPruneGuard: historyPruneGuard(settings.usageHistoryRetentionDays),
+                  awaitRefresh,
                 }),
               ),
+              Effect.flatMap((sources) =>
+                Effect.forEach(sources, ({ volumeId, ...source }) =>
+                  Effect.map(
+                    volumeId === undefined
+                      ? Effect.all({
+                          volumeId: Effect.promise(() => readDirectoryVolumeId(source.dir)),
+                          physical: physicalSourceIdentity(source.dir),
+                        })
+                      : Effect.succeed({ volumeId, physical: {} }),
+                    (identity): ScannedDir => ({
+                      ...source,
+                      files:
+                        source.files?.map((file) => ({ ...file, malformedRecords: [] })) ?? null,
+                      provider: reader.provider,
+                      volumeId: identity.volumeId,
+                      ...identity.physical,
+                    }),
+                  ),
+                ),
+              ),
+              Effect.tap((resolvedDirs) =>
+                Effect.sync(() => {
+                  lastScanReaderDirs.set(reader.provider, resolvedDirs);
+                }),
+              ),
+              Effect.provideContext(readerContext),
             ),
-          ),
-          Effect.provideContext(readerContext),
-        ),
-      { concurrency: "unbounded" },
-    );
+          { concurrency: "unbounded" },
+        );
 
     // Scan independent sources together, directories sequentially to bound open files; keep order, since the first copy decides a duplicate's bucket.
     const [transcripts, scanDirs] = yield* Effect.all(
@@ -616,7 +627,17 @@ export const make = Effect.gen(function* () {
         );
       const [, scanned] = yield* Effect.all(
         [
-          fromMemory ? loadSavedRates : provisional ? ensureRates(false) : Effect.void,
+          provisional
+            ? loadSavedRates.pipe(
+                Effect.andThen(
+                  Effect.suspend(() =>
+                    ratesFetchedAtMs === null
+                      ? Effect.forkIn(serviceScope)(ensureRates(false))
+                      : Effect.void,
+                  ),
+                ),
+              )
+            : Effect.void,
           collectDirs(
             resolved,
             windowStartMs,
@@ -865,9 +886,7 @@ export const make = Effect.gen(function* () {
                   .join(" ")
               : sourceMessage,
           ...(action ? { action } : {}),
-          ...(refreshing || (fromMemory && counted.has(index) && transcriptFormats.has(provider))
-            ? { refreshing: true }
-            : {}),
+          ...(refreshing || (fromMemory && counted.has(index)) ? { refreshing: true } : {}),
         };
       },
     );

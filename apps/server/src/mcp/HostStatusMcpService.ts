@@ -66,6 +66,8 @@ import {
  * is one, stands in.
  */
 export const HOST_STATUS_REMOTE_TIMEOUT_MS = 10_000;
+/** Interactive UI wait cap per remote host; background read still finishes up to HOST_STATUS_REMOTE_TIMEOUT_MS. */
+export const HOST_STATUS_CLIENT_REMOTE_WAIT_MS = 2_000;
 
 /** How long a shared read answers from a host's last ok status instead of asking it again. */
 const REMOTE_STATUS_FRESH_MS = 30_000;
@@ -97,6 +99,7 @@ export interface HostStatusMcpServiceShape {
        * pressure, health): they join one read per host and reuse an answer under 30 s old.
        */
       readonly shared?: true;
+      readonly remoteWaitMs?: number;
     },
   ) => Effect.Effect<GoatHostStatusResult, OrchestratorMcpFailure>;
   /**
@@ -375,6 +378,7 @@ const make = Effect.gen(function* () {
     includeRepositories: boolean,
     requireReady: boolean,
     shared: boolean,
+    remoteWaitMs = HOST_STATUS_REMOTE_TIMEOUT_MS,
   ) {
     const plainShared = shared && !includeRepositories && !requireReady;
     if (plainShared) {
@@ -434,14 +438,12 @@ const make = Effect.gen(function* () {
         return deferred;
       }),
     );
-    const answer = yield* Deferred.await(pending).pipe(
-      Effect.timeoutOption(HOST_STATUS_REMOTE_TIMEOUT_MS),
-    );
+    const answer = yield* Deferred.await(pending).pipe(Effect.timeoutOption(remoteWaitMs));
     if (Option.isSome(answer)) return answer.value;
     const current = yield* Ref.get(known);
     return unreachableHostStatus(
       host,
-      `${host} did not answer within ${HOST_STATUS_REMOTE_TIMEOUT_MS / 1000}s.`,
+      `${host} did not answer within ${remoteWaitMs / 1000}s.`,
       current.get(host),
     );
   });
@@ -486,6 +488,7 @@ const make = Effect.gen(function* () {
           ],
         };
       const aliases = [...(yield* dispatch.connectedHosts)].toSorted();
+      const remoteWaitMs = options?.remoteWaitMs ?? HOST_STATUS_REMOTE_TIMEOUT_MS;
       const [local, remote] = yield* Effect.all(
         [
           localEntry(input.repositories),
@@ -499,8 +502,9 @@ const make = Effect.gen(function* () {
                 input.repositories === true,
                 options?.requireReady === true,
                 options?.shared === true,
+                remoteWaitMs,
               ),
-            { concurrency: 4 },
+            { concurrency: options?.remoteWaitMs === undefined ? 4 : 12 },
           ),
         ],
         { concurrency: "unbounded" },
@@ -532,6 +536,7 @@ const make = Effect.gen(function* () {
     };
     return yield* read(scope, client.reachHosts && client.local !== true ? {} : { local: true }, {
       shared: true,
+      remoteWaitMs: HOST_STATUS_CLIENT_REMOTE_WAIT_MS,
     });
   });
 
