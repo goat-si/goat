@@ -426,4 +426,70 @@ describe("ProjectFilePicker", () => {
     }
     expect(searchMock).not.toHaveBeenCalled();
   });
+
+  it("reactively switches to remote unavailable state and discards in-flight search when remote card arrives in hostClient after mount", async () => {
+    let resolveInFlight: ((res: SearchEntriesResponse) => void) | null = null;
+    const searchMock = vi.fn(
+      () =>
+        new Promise<SearchEntriesResponse>((resolve) => {
+          resolveInFlight = resolve;
+        }),
+    );
+    const listeners = new Set<() => void>();
+    let cards: Record<string, unknown> = {};
+    const reactiveClient = {
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      getSnapshot: () => ({ state: { cards } }),
+      workspaceSearchEntries: searchMock,
+      setDocumentHidden: () => {},
+    } as unknown as HostClient;
+
+    installPalettePort(
+      makePalettePort({
+        cwd: "/remote/workspace",
+        activeThreadId: "t-late-remote",
+        cards: () => ({}),
+      }),
+    );
+
+    renderPicker(reactiveClient);
+    await flushMicrotasks();
+    expect(container.querySelector("[data-remote-file-picker-unavailable]")).toBeNull();
+
+    // Remote card arrives in hostClient after mount and notifies subscribers.
+    cards = {
+      "t-late-remote": {
+        id: "t-late-remote",
+        engine: { cwd: "/remote/workspace" },
+        machine: { nodeId: "peer-late", name: "Late Build Box" },
+      },
+    };
+    act(() => {
+      for (const listener of listeners) listener();
+    });
+
+    const notice = container.querySelector<HTMLElement>("[data-remote-file-picker-unavailable]");
+    expect(notice).not.toBeNull();
+    expect(notice?.textContent).toContain("Late Build Box");
+    const input = container.querySelector<HTMLInputElement>("input[aria-label='Search files']");
+    expect(input?.disabled).toBe(true);
+
+    // Late resolution from the pre-arrival in-flight search must be discarded.
+    await act(async () => {
+      resolveInFlight?.({
+        ok: true,
+        value: {
+          workspaceSearchEntries: {
+            entries: [{ path: "LOCAL_LEAK.txt", kind: "file" }],
+            truncated: false,
+          },
+        },
+      });
+      await Promise.resolve();
+    });
+    expect(container.textContent).not.toContain("LOCAL_LEAK.txt");
+  });
 });

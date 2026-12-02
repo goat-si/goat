@@ -3004,6 +3004,13 @@ async fn blocked_hosts_refuse_idp_payment_and_malformed_origins_at_answer_consum
         for rendered in [format!("{err:?}"), format!("{err}")] {
             assert!(!rendered.contains(canary_secret));
         }
+        // F8: Answer-path blocked-host error uses human-facing copy (never tells a person to call handoff.create).
+        let display = format!("{err}");
+        assert!(
+            !display.contains("handoff.create"),
+            "answer-path copy must be human-facing, got: {display}"
+        );
+        assert_eq!(display, super::requests::HUMAN_BLOCKED_HOST_MESSAGE);
         // Declining a blocked card remains allowed so pending UI cards can be dismissed.
         h.answer(SecretRequestAnswer::Decline).await.unwrap();
     }
@@ -3161,4 +3168,166 @@ async fn blocked_hosts_refuse_idp_payment_and_malformed_origins_at_answer_consum
         legacy_err.blocked_host.as_ref().unwrap().category,
         BlockedHostCategory::PaymentCheckout
     );
+    // failure_message for BLOCKED_HOST_CODE uses human-facing copy.
+    assert_eq!(
+        super::requests::failure_message(&Reason::Unknown(BLOCKED_HOST_CODE.to_owned())),
+        super::requests::HUMAN_BLOCKED_HOST_MESSAGE
+    );
+}
+
+#[tokio::test]
+async fn use_secret_reserves_preserves_ref_on_none_delivery_and_enforces_policy() {
+    let canary = "SECRET_RESERVE_CANARY_8821";
+    let h = Harness::new(Options {
+        site_origin: Some(ORIGIN),
+        ..Options::default()
+    });
+    h.answer(save(canary)).await.unwrap();
+    let secret_ref = h.saved_ref().unwrap();
+    let me = thread();
+
+    // 1. Blocked origin and mismatched origin fail closed without invoking fill or consuming ref.
+    let err = h
+        .service
+        .use_secret(
+            target(&secret_ref, &me, "https://accounts.google.com"),
+            |_| done(LoginDelivery::Complete),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.reason().map(|r| r.as_str()),
+        Some(super::BLOCKED_HOST_CODE)
+    );
+
+    let err = h
+        .service
+        .use_secret(target(&secret_ref, &me, "https://other.test"), |_| {
+            done(LoginDelivery::Complete)
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.reason(), Some(&Reason::OriginMismatch));
+
+    // 2. Pre-send failure (LoginDelivery::None) releases the reservation so the ref stays usable.
+    let seen = Arc::new(Mutex::new(String::new()));
+    let seen_clone = seen.clone();
+    let delivery = h
+        .service
+        .use_secret(target(&secret_ref, &me, ORIGIN), move |val| async move {
+            *seen_clone.lock().unwrap() = val.expose().to_owned();
+            Ok::<_, ()>(LoginDelivery::None)
+        })
+        .await
+        .unwrap();
+    assert_eq!(delivery, LoginDelivery::None);
+    assert_eq!(*seen.lock().unwrap(), canary);
+
+    // 3. While in flight, a concurrent use_secret or consume_for_origin is refused (RefUnavailable).
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let entered_c = entered.clone();
+    let release_c = release.clone();
+    let first_fut =
+        h.service
+            .use_secret(target(&secret_ref, &me, ORIGIN), move |_val| async move {
+                entered_c.notify_one();
+                release_c.notified().await;
+                Ok::<_, ()>(LoginDelivery::Complete)
+            });
+    let second_fut = async {
+        entered.notified().await;
+        let concurrent_err = h
+            .service
+            .use_secret(target(&secret_ref, &me, ORIGIN), |_| {
+                done(LoginDelivery::Complete)
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(concurrent_err.reason(), Some(&Reason::RefUnavailable));
+        let concurrent_consume = h
+            .service
+            .consume_for_origin(&secret_ref, &me, ORIGIN)
+            .await
+            .unwrap_err();
+        assert_eq!(concurrent_consume.reason, Reason::RefUnavailable);
+        release.notify_one();
+    };
+    let (first_res, ()) = tokio::join!(first_fut, second_fut);
+    assert_eq!(first_res.unwrap(), LoginDelivery::Complete);
+
+    // 4. After Complete delivery, the ref is consumed and cannot be reused.
+    let reused = h
+        .service
+        .use_secret(target(&secret_ref, &me, ORIGIN), |_| {
+            done(LoginDelivery::Complete)
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(reused.reason(), Some(&Reason::RefUnavailable));
+
+    // 5. Partial and Uncertain deliveries also consume the ref fail-closed.
+    for delivery_kind in [LoginDelivery::Partial, LoginDelivery::Uncertain] {
+        let h2 = Harness::new(Options {
+            site_origin: Some(ORIGIN),
+            ..Options::default()
+        });
+        h2.answer(save(canary)).await.unwrap();
+        let r = h2.saved_ref().unwrap();
+        let out = h2
+            .service
+            .use_secret(target(&r, &me, ORIGIN), |_| done(delivery_kind))
+            .await
+            .unwrap();
+        assert_eq!(out, delivery_kind);
+        let after = h2
+            .service
+            .use_secret(target(&r, &me, ORIGIN), |_| done(LoginDelivery::Complete))
+            .await
+            .unwrap_err();
+        assert_eq!(after.reason(), Some(&Reason::RefUnavailable));
+    }
+
+    // 6. Rejects LoginRef, CardRef, and non-origin secrets (OriginRequired) without burning them.
+    let h_login = Harness::new(login_options());
+    h_login
+        .answer(login("alice", "pass1234", None))
+        .await
+        .unwrap();
+    let login_ref = h_login.saved_ref().unwrap();
+    let login_err = h_login
+        .service
+        .use_secret(target(&login_ref, &me, ORIGIN), |_| {
+            done(LoginDelivery::Complete)
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(login_err.reason(), Some(&Reason::LoginRef));
+
+    let h_card = Harness::new(card_options());
+    h_card.answer(card_answer("123")).await.unwrap();
+    let card_ref = h_card.saved_ref().unwrap();
+    let card_err = h_card
+        .service
+        .use_secret(target(&card_ref, &me, ORIGIN), |_| {
+            done(LoginDelivery::Complete)
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(card_err.reason(), Some(&Reason::CardRef));
+
+    let h_no_origin = Harness::new(Options {
+        site_origin: None,
+        ..Options::default()
+    });
+    h_no_origin.answer(save(canary)).await.unwrap();
+    let plain_ref = h_no_origin.saved_ref().unwrap();
+    let origin_req = h_no_origin
+        .service
+        .use_secret(target(&plain_ref, &me, ORIGIN), |_| {
+            done(LoginDelivery::Complete)
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(origin_req.reason(), Some(&Reason::OriginRequired));
 }

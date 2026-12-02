@@ -176,6 +176,10 @@ impl From<Reason> for SecretRequestError {
     }
 }
 
+/// Human-facing copy shown on the secret-request answer surface when an origin is on the
+/// immutable human-only host blocklist.
+pub const HUMAN_BLOCKED_HOST_MESSAGE: &str = "This site is protected as human-only. Sign in or complete checkout directly in your browser instead of saving this credential for automation.";
+
 /// v1 `SECRET_REQUEST_FAILURE_MESSAGES` (`secretRequest.ts:63-91`), verbatim; v1's
 /// `goatCallText("handoff.create")` reads `goat_handoff_create`.
 pub fn failure_message(reason: &Reason) -> &'static str {
@@ -216,9 +220,7 @@ pub fn failure_message(reason: &Reason) -> &'static str {
             "That secretRef is for a sign-in page. Use it with goat_preview_fill_secret on that site."
         }
         Reason::TooShortForSignIn => "A sign-in password needs at least 4 characters.",
-        Reason::Unknown(code) if code == BLOCKED_HOST_CODE => {
-            "This origin is human-only and cannot be automated. Pause and hand off to the user via handoff.create."
-        }
+        Reason::Unknown(code) if code == BLOCKED_HOST_CODE => HUMAN_BLOCKED_HOST_MESSAGE,
         Reason::Unknown(_) => "The secret request failed.",
     }
 }
@@ -482,6 +484,7 @@ impl std::fmt::Debug for StoredSecret {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reserved {
+    Secret,
     Login,
     Card,
     Code,
@@ -692,11 +695,14 @@ impl SecretRequests {
         }
         // Fail closed before storing or resolving any secret for an IdP, payment/checkout, or
         // malformed origin. Declines remain allowed so a stale/blocked card can be dismissed.
+        // Use human-facing copy on the answer path instead of agent handoff instructions.
         if !matches!(answer, SecretRequestAnswer::Decline)
             && let Some(origin) = item.site_origin.as_deref()
         {
-            enforce_url_allowed(origin, BlockedActionKind::SecretFill)
-                .map_err(SecretRequestError::blocked_host)?;
+            enforce_url_allowed(origin, BlockedActionKind::SecretFill).map_err(|mut signal| {
+                signal.reason = HUMAN_BLOCKED_HOST_MESSAGE.to_owned();
+                SecretRequestError::blocked_host(signal)
+            })?;
         }
         let card = match &answer {
             SecretRequestAnswer::SaveCard {
@@ -994,6 +1000,9 @@ impl SecretRequests {
             .and_then(|bytes| serde_json::from_slice::<StoredSecret>(&bytes).ok())
             .filter(|stored| stored.scope == scope && stored.unconfirmed.is_none())
             .ok_or(Reason::RefUnavailable)?;
+        if stored.login_in_flight == Some(true) {
+            return Err(Reason::RefUnavailable.into());
+        }
         if !for_code && stored.login_consumed == Some(true) {
             return Err(Reason::RefUnavailable.into());
         }
@@ -1043,6 +1052,28 @@ impl SecretRequests {
             tracing::warn!(error_tag = error.kind(), "Could not update a secret ref");
             Reason::StoreFailed.into()
         })
+    }
+
+    /// Reserve-then-commit fill for a plain origin-bound secret (`tab_fill_secret`): hands the
+    /// value to `fill` and spends the ref only when delivery is `Complete`, `Partial`, or
+    /// `Uncertain`; a pre-send failure (`LoginDelivery::None`) releases the reservation so the
+    /// ref remains usable.
+    pub async fn use_secret<F, Fut, E>(
+        &self,
+        target: FillTarget<'_>,
+        fill: F,
+    ) -> Result<LoginDelivery, UseError<E>>
+    where
+        F: FnOnce(SecretValue) -> Fut,
+        Fut: Future<Output = Result<LoginDelivery, E>>,
+    {
+        self.use_reserved(
+            target,
+            Reserved::Secret,
+            |stored| Some(SecretValue(stored.value.clone())),
+            fill,
+        )
+        .await
     }
 
     /// v1 `useLogin` (:530-533): hands the login item to `fill`, and spends it by what the fill
@@ -1141,23 +1172,53 @@ impl SecretRequests {
         let (stored, item) = {
             let _guard = self.lock();
             let stored = self.read_ref(target.secret_ref, &scope, kind == Reserved::Code)?;
-            let owner = match kind {
-                Reserved::Card => stored.card_thread_id.as_deref(),
-                Reserved::Login | Reserved::Code => stored.login_thread_id.as_deref(),
-            };
-            if owner != Some(target.thread_id.as_str())
-                || stored.login_in_flight == Some(true)
-                || (kind == Reserved::Login && stored.login_consumed == Some(true))
-                || (kind == Reserved::Code && stored.code_setup.is_none())
-            {
+            match kind {
+                Reserved::Secret => {
+                    if stored.card_thread_id.is_some() {
+                        return Err(SecretRequestError::new(Reason::CardRef).into());
+                    }
+                    if stored.login_thread_id.is_some() {
+                        return Err(SecretRequestError::new(Reason::LoginRef).into());
+                    }
+                    if stored.code_setup.is_some() {
+                        return Err(SecretRequestError::new(Reason::RefUnavailable).into());
+                    }
+                }
+                Reserved::Card => {
+                    if stored.card_thread_id.as_deref() != Some(target.thread_id.as_str()) {
+                        return Err(SecretRequestError::new(Reason::RefUnavailable).into());
+                    }
+                }
+                Reserved::Login => {
+                    if stored.login_thread_id.as_deref() != Some(target.thread_id.as_str())
+                        || stored.login_consumed == Some(true)
+                    {
+                        return Err(SecretRequestError::new(Reason::RefUnavailable).into());
+                    }
+                }
+                Reserved::Code => {
+                    if stored.login_thread_id.as_deref() != Some(target.thread_id.as_str())
+                        || stored.code_setup.is_none()
+                    {
+                        return Err(SecretRequestError::new(Reason::RefUnavailable).into());
+                    }
+                }
+            }
+            if stored.login_in_flight == Some(true) {
                 return Err(SecretRequestError::new(Reason::RefUnavailable).into());
             }
             if let Some(saved) = stored.origin.as_deref() {
                 enforce_url_allowed(saved, BlockedActionKind::SecretFill)
                     .map_err(SecretRequestError::blocked_host)?;
             }
-            if stored.origin.as_deref() != Some(target.origin) {
-                return Err(SecretRequestError::new(Reason::OriginMismatch).into());
+            match stored.origin.as_deref() {
+                None if kind == Reserved::Secret => {
+                    return Err(SecretRequestError::new(Reason::OriginRequired).into());
+                }
+                Some(saved) if saved == target.origin => {}
+                _ => {
+                    return Err(SecretRequestError::new(Reason::OriginMismatch).into());
+                }
             }
             if kind == Reserved::Code
                 && (self.now)()

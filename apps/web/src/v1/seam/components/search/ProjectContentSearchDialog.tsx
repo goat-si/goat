@@ -5,6 +5,7 @@ import {
   useEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
@@ -31,10 +32,12 @@ const SEARCH_DEBOUNCE_MS = 150;
 const SEARCH_LIMIT = 200;
 const MAX_LINE_PREVIEW_LENGTH = 240;
 const MAX_QUERY_LENGTH = 256;
+const noSubscribe = () => () => {};
 
 function resolveActiveThreadCwd(
   port: PaletteHostPort | null,
-  hostClient: HostClient | null,
+  hostRemoteMachine: MachineRef | null,
+  hostCardCwd: string | null,
 ): {
   readonly activeThreadId: string | null;
   readonly cwd: string | null;
@@ -45,16 +48,36 @@ function resolveActiveThreadCwd(
     return { activeThreadId: null, cwd: null, remoteMachine: null };
   }
   const portCard = port.cards()?.[activeThreadId];
-  const hostCard =
-    portCard ??
-    (hostClient && typeof hostClient.getSnapshot === "function"
-      ? hostClient.getSnapshot().state.cards[activeThreadId]
-      : undefined);
-  const remoteMachine = hostCard?.machine ?? null;
+  const remoteMachine = hostRemoteMachine ?? portCard?.machine ?? null;
   const direct = port.cwd?.trim();
   if (direct) return { activeThreadId, cwd: direct, remoteMachine };
-  const cardCwd = hostCard?.engine.cwd?.trim();
+  const cardCwd = portCard?.engine.cwd?.trim() || hostCardCwd;
   return { activeThreadId, cwd: cardCwd || null, remoteMachine };
+}
+
+function useReactiveHostCardFields(
+  hostClient: HostClient | null,
+  threadId: string | null,
+): { readonly remoteMachine: MachineRef | null; readonly cardCwd: string | null } {
+  const subscribe =
+    hostClient && typeof hostClient.subscribe === "function" ? hostClient.subscribe : noSubscribe;
+  const remoteMachine = useSyncExternalStore(
+    subscribe,
+    () =>
+      hostClient && typeof hostClient.getSnapshot === "function" && threadId !== null
+        ? (hostClient.getSnapshot()?.state?.cards?.[threadId]?.machine ?? null)
+        : null,
+    () => null,
+  );
+  const cardCwd = useSyncExternalStore(
+    subscribe,
+    () =>
+      hostClient && typeof hostClient.getSnapshot === "function" && threadId !== null
+        ? (hostClient.getSnapshot()?.state?.cards?.[threadId]?.engine?.cwd?.trim() || null)
+        : null,
+    () => null,
+  );
+  return { remoteMachine, cardCwd };
 }
 
 function renderHighlightedLine(
@@ -130,7 +153,12 @@ export function ProjectContentSearchDialog(props: {
   const webT = useWebT();
   const port = usePalettePort();
   const hostClient = useOptionalHostClient();
-  const { activeThreadId, cwd, remoteMachine } = resolveActiveThreadCwd(port, hostClient);
+  const hostFields = useReactiveHostCardFields(hostClient, port?.activeThreadId ?? null);
+  const { activeThreadId, cwd, remoteMachine } = resolveActiveThreadCwd(
+    port,
+    hostFields.remoteMachine,
+    hostFields.cardCwd,
+  );
   const isRemote = remoteMachine !== null;
   const remoteMachineName = remoteMachine
     ? (remoteMachine.name.trim() || remoteMachine.nodeId.trim() || webT("remote.fallbackMachine"))

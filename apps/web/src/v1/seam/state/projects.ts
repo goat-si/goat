@@ -22,6 +22,7 @@ import type {
   ProjectListEntriesInput,
   ProjectReadFileInput,
   ProjectSearchEntriesInput,
+  ProjectSearchEntriesResult,
   ProjectWriteFileInput,
   ProjectWriteFileResult,
 } from "@goat/contracts";
@@ -132,8 +133,17 @@ const hostFilesNotYet = Atom.make(
   ),
 );
 
+const searchEntriesUnsupportedEnvironment = Atom.make(
+  AsyncResult.failure<ProjectSearchEntriesResult, Error>(
+    Cause.fail(new Error("Workspace search is unavailable for remote environments.")),
+  ),
+);
+
 export const projectEnvironment = {
-  searchEntries: (target: Target<ProjectSearchEntriesInput>) => searchEntriesFamily(JSON.stringify(target.input)),
+  searchEntries: (target: Target<ProjectSearchEntriesInput>) =>
+    target.environmentId === GOAT2_ENVIRONMENT_ID
+      ? searchEntriesFamily(JSON.stringify(target.input))
+      : searchEntriesUnsupportedEnvironment,
   readFile: (target: Target<ProjectReadFileInput>) => readFileFamily(JSON.stringify(target.input)),
   listEntries: (target: Target<ProjectListEntriesInput>) => listEntriesFamily(JSON.stringify(target.input)),
   optimisticFile: (target: { readonly environmentId: EnvironmentId; readonly cwd: string; readonly relativePath: string }) =>

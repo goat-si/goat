@@ -353,7 +353,18 @@ function PresentRightPanel(
   const store = useRightPanelStore.getState;
   const hasWorkspace = props.cwd !== null && props.cwd !== "";
   const client = useOptionalHostClient();
+  const remoteMachine = useSyncExternalStore(
+    client && typeof client.subscribe === "function" ? client.subscribe : NOOP_SUBSCRIBE,
+    () =>
+      client !== null && typeof client.getSnapshot === "function" && props.threadId !== null
+        ? (client.getSnapshot().state.cards[props.threadId]?.machine ?? null)
+        : null,
+    () => null,
+  );
+  const isRemote = remoteMachine !== null;
+  const hasLocalWorkspace = hasWorkspace && !isRemote;
   const { port: forgePort, enabled: forgeEnabled, version: forgeVersion } = useForgePort(client);
+  const localForgeEnabled = forgeEnabled && !isRemote;
   const linkedPrScope = `${props.threadId ?? ""}\u0000${props.cwd ?? ""}`;
   const [linkedPrEntry, setLinkedPrEntry] = useState<{
     readonly scope: string;
@@ -362,7 +373,7 @@ function PresentRightPanel(
   const linkedPr = linkedPrEntry.scope === linkedPrScope ? linkedPrEntry.pr : null;
   // ratchet-allow react-effect-hooks -- resolves thread-linked PR for launcher availability only while right panel is open and forge capability is active
   useEffect(() => {
-    if (!forgeEnabled || !open || props.threadId === null) {
+    if (!localForgeEnabled || !open || props.threadId === null) {
       setLinkedPrEntry({ scope: linkedPrScope, pr: null });
       return;
     }
@@ -381,10 +392,11 @@ function PresentRightPanel(
     return () => {
       cancelled = true;
     };
-  }, [forgeEnabled, open, props.threadId, props.cwd, linkedPrScope, forgeVersion, forgePort]);
+  }, [localForgeEnabled, open, props.threadId, props.cwd, linkedPrScope, forgeVersion, forgePort]);
   // The thread's terminal registry, for "+" -> Terminal: a new tab gets a host terminal, never a made-up id.
   // Its summaries also name the terminal tabs, as the drawer names its rows (v1 ChatView.tsx:902-910, 4138).
-  const { registry: terminals, state: terminalState } = useThreadTerminals(client, hasWorkspace ? props.threadId : null);
+  // Never list or open local terminals for a remote thread (which carries the remote machine's cwd).
+  const { registry: terminals, state: terminalState } = useThreadTerminals(client, hasLocalWorkspace ? props.threadId : null);
   const terminalLabels = useMemo(() => terminalLabelsOf(terminalState.summaries), [terminalState.summaries]);
   const terminalDrawer = useThreadTerminalDrawer(props.threadId, props.cwd);
   const keybindings = useResolvedKeybindings();
@@ -576,7 +588,7 @@ function PresentRightPanel(
       surfaces={state.surfaces}
       onAsk={props.onAsk}
     />
-  ) : (activeSurface.kind === "files" || activeSurface.kind === "file") && hasWorkspace ? (
+  ) : (activeSurface.kind === "files" || activeSurface.kind === "file") && hasLocalWorkspace ? (
     // P3-F / Wave 2C: the Files tab (or a file tab opened via MarkdownFileLink) shows the file viewer on the left
     // and the tree on the right edge.
     <V1FilesSurface
@@ -593,12 +605,12 @@ function PresentRightPanel(
           }
         : {})}
     />
-  ) : activeSurface.kind === "diff" && props.threadId !== null ? (
+  ) : activeSurface.kind === "diff" && !isRemote && props.threadId !== null ? (
     // P3-D: the Changes tab (seam goat2/changes/V1ChangesSurface.tsx).
     <div data-right-panel="diff" className="flex min-h-0 flex-1 flex-col">
       <V1ChangesSurface threadId={props.threadId} cwd={props.cwd} visible={open} />
     </div>
-  ) : forgeEnabled && activeSurface.kind === "pull-requests" ? (
+  ) : localForgeEnabled && activeSurface.kind === "pull-requests" ? (
     // P3-G / S12: the Pull Requests list tab (gated on host forge capability).
     <V1PullRequestsSurface
       key={`${scopedThreadKey(ref)}:${props.cwd ?? ""}`}
@@ -614,7 +626,7 @@ function PresentRightPanel(
           url: summary.url,
         })}
     />
-  ) : forgeEnabled && activeSurface.kind === "pull-request" ? (
+  ) : localForgeEnabled && activeSurface.kind === "pull-request" ? (
     // P3-G / S12: the Pull Request detail tab (Summary / Guide / Timeline / Code, gated on host forge capability).
     <V1PullRequestDetailSurface
       key={`${scopedThreadKey(ref)}:${activeSurface.id}:${props.cwd ?? ""}`}
@@ -634,7 +646,7 @@ function PresentRightPanel(
         else if (tab === "code") store().setPullRequestDetailTab(ref, activeSurface.id, "code");
       }}
       onBackToList={() => store().open(ref, "pull-requests")}
-      onOpenDiffTab={hasWorkspace ? () => store().open(ref, "diff") : undefined}
+      onOpenDiffTab={hasLocalWorkspace ? () => store().open(ref, "diff") : undefined}
     />
   ) : (
     <PlannedSurface surface={activeSurface} />
@@ -653,7 +665,7 @@ function PresentRightPanel(
   };
   const indexOf = (surface: RightPanelSurface) => state.surfaces.findIndex((entry) => entry.id === surface.id);
   const addTerminal = () => {
-    if (!terminals || !props.cwd) return;
+    if (isRemote || !terminals || !props.cwd) return;
     void terminals.launch(props.cwd, "panel", ({ terminalId }) => {
       store().openTerminal(ref, terminalId);
       focusTerminal(ref, terminalId);
@@ -759,10 +771,14 @@ function PresentRightPanel(
       onAddBrowser={() => store().openBrowser(ref, null)}
       onAddBrowserInProfile={addBrowserInProfile}
       onAddTerminal={addTerminal}
-      onAddDiff={() => store().open(ref, "diff")}
-      onAddFiles={() => store().open(ref, "files")}
+      onAddDiff={() => {
+        if (!isRemote) store().open(ref, "diff");
+      }}
+      onAddFiles={() => {
+        if (!isRemote) store().open(ref, "files");
+      }}
       onAddPullRequest={() => {
-        if (!linkedPr) return;
+        if (!linkedPr || isRemote) return;
         store().openPullRequest(ref, {
           projectId: "forge",
           host: linkedPr.host,
@@ -771,7 +787,9 @@ function PresentRightPanel(
           url: linkedPr.url,
         });
       }}
-      onAddPullRequests={() => store().open(ref, "pull-requests")}
+      onAddPullRequests={() => {
+        if (!isRemote) store().open(ref, "pull-requests");
+      }}
       onAddDevice={() => store().open(ref, "device")}
       onAddSideChat={props.onNewSideChat}
       addSideChatShortcut={props.newSideChatShortcut}
@@ -779,14 +797,14 @@ function PresentRightPanel(
       sideChatParentTitle={sideChatParentLabel(props.sideChatParent)}
       sideChatSummariesByThreadId={sideChatSummariesByThreadId}
       browserAvailable
-      terminalAvailable={hasWorkspace && terminals !== null}
-      diffAvailable={hasWorkspace}
-      filesAvailable={hasWorkspace}
-      pullRequestAvailable={forgeEnabled && linkedPr !== null}
-      pullRequestsAvailable={forgeEnabled}
+      terminalAvailable={hasLocalWorkspace && terminals !== null}
+      diffAvailable={hasLocalWorkspace}
+      filesAvailable={hasLocalWorkspace}
+      pullRequestAvailable={localForgeEnabled && linkedPr !== null}
+      pullRequestsAvailable={localForgeEnabled}
       deviceAvailable={false}
       offeredSurfaces={offeredRightPanelSurfaces({
-        forgeEnabled,
+        forgeEnabled: localForgeEnabled,
         hasLinkedPr: linkedPr !== null,
       })}
       bottomOverlay={

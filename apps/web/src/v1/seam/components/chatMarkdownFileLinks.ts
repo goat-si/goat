@@ -16,6 +16,7 @@ import type {
   ProjectSearchEntriesResult,
 } from "@goat/contracts";
 
+import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment.ts";
 import { searchWorkspaceEntries } from "../goat2/files/hostFiles.ts";
 
 export interface ChatFileLinkProject {
@@ -76,6 +77,10 @@ async function queryWorkspaceFiles(
     } catch {
       return null;
     }
+  }
+
+  if (input.environmentId !== GOAT2_ENVIRONMENT_ID) {
+    return null;
   }
 
   try {

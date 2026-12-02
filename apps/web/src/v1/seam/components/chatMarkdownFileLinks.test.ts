@@ -282,4 +282,43 @@ describe("projectEnvironment.searchEntries + findChatFileLinkMatch", () => {
     ).toBeNull();
     expect(workspaceSearchEntries).not.toHaveBeenCalled();
   });
+
+  it("returns null without querying local workspaceSearchEntries when environmentId is remote", async () => {
+    const { client, workspaceSearchEntries } = makeFakeHostClient([
+      { path: "src/App.tsx", kind: "file" },
+    ]);
+    setGoat2FilesClient(client);
+    const remoteEnvId = EnvironmentId.make("remote-peer-build");
+
+    const match = await findChatFileLinkMatch({
+      workspaceRelativePath: "src/App.tsx",
+      cwd: "/remote/workspace",
+      environmentId: remoteEnvId,
+    });
+
+    expect(match).toBeNull();
+    expect(workspaceSearchEntries).not.toHaveBeenCalled();
+
+    const atomResult = await new Promise<AsyncResult.AsyncResult<ProjectSearchEntriesResult, Error>>(
+      (resolve) => {
+        const atom = projectEnvironment.searchEntries({
+          environmentId: remoteEnvId,
+          input: { cwd: "/remote/workspace", query: "App.tsx", limit: 20, kind: "file" },
+        });
+        const current = appAtomRegistry.get(atom);
+        if (current._tag !== "Initial") {
+          resolve(current);
+          return;
+        }
+        const unsubscribe = appAtomRegistry.subscribe(atom, (next) => {
+          if (next._tag !== "Initial") {
+            unsubscribe();
+            resolve(next);
+          }
+        });
+      },
+    );
+    expect(atomResult._tag).toBe("Failure");
+    expect(workspaceSearchEntries).not.toHaveBeenCalled();
+  });
 });

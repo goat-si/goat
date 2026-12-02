@@ -328,6 +328,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     client ? () => client.getSnapshot().state.cards[threadId] ?? null : READ_NULL_CARD,
     READ_NULL_CARD,
   );
+  const isRemote = card?.machine != null;
   const connected = useSyncExternalStore(
     client ? client.subscribe : NO_SUBSCRIBE,
     client ? () => client.getSnapshot().connection === "open" : READ_FALSE,
@@ -335,7 +336,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   );
 
   // v1 ChatView.tsx:3481 / useChatTerminalActions.ts:308-315: run fenced shell blocks in a drawer terminal.
-  const canRunShell = onRunShellCommand !== undefined || (client !== null && Boolean(cwd) && !stopped);
+  const canRunShell = onRunShellCommand !== undefined || (client !== null && Boolean(cwd) && !stopped && !isRemote);
   const runShellCommand = useCallback(
     (command: string) => {
       if (onRunShellCommand) {
@@ -777,7 +778,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
             isRevertingCheckpoint={isRevertingCheckpoint}
             onImageExpand={setExpandedImage}
             activeThreadEnvironmentId={GOAT2_ENVIRONMENT_ID}
-            markdownCwd={cwd}
+            markdownCwd={isRemote ? undefined : cwd}
             resolvedTheme={resolvedTheme}
             timestampFormat={timestampFormat}
             workspaceRoot={cwd}

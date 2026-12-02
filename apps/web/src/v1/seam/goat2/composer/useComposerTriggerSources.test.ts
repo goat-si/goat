@@ -27,8 +27,12 @@ import {
   buildThreadMentionItems,
   rankWorkspaceEntries,
   slashCommandItemsForPromptPosition,
+  useComposerTriggerSources,
+  type ComposerTriggerSourcesResult,
   type ProviderSkillSourceKind,
 } from "./useComposerTriggerSources.ts";
+import type { HostClient, HostSnapshot } from "../../../../host/client.ts";
+import { HostProvider } from "../../../../host/HostProvider.tsx";
 import { foldSearchText, scoreProviderSkillMultiToken } from "./composerTriggerSearch.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -857,5 +861,127 @@ describe("ComposerTriggerMenu + useComposerTriggers DOM parity (badges, /skill:<
       "skill-harness-group:codex",
       "skill:catalog:codex:wrangler",
     ]);
+  });
+
+  it("never calls local workspaceSearchEntries for @ file trigger on remote threads while local threads still search", async () => {
+    vi.useFakeTimers();
+    __resetComposerTriggerCachesForTests();
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      const listeners = new Set<() => void>();
+      let cards: Record<string, ThreadCard> = {
+        "t-remote": {
+          id: "t-remote",
+          title: "Remote thread",
+          engine: { cwd: "/remote/workspace" },
+          machine: { nodeId: "peer-build", name: "Build Server" },
+        } as unknown as ThreadCard,
+        "t-local": {
+          id: "t-local",
+          title: "Local thread",
+          engine: { cwd: "/local/workspace" },
+          machine: null,
+        } as unknown as ThreadCard,
+      };
+      const workspaceSearchEntries = vi.fn(async () => ({
+        ok: true,
+        value: {
+          workspaceSearchEntries: {
+            entries: [{ path: "src/App.tsx", kind: "file" as const }],
+            truncated: false,
+          },
+        },
+      }));
+      const fakeClient = {
+        subscribe: (listener: () => void) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+        getSnapshot: () =>
+          ({
+            connection: "open",
+            state: { cards },
+          }) as unknown as HostSnapshot,
+        workspaceSearchEntries,
+        watchSettings: () => () => {},
+        setDocumentHidden: () => {},
+      } as unknown as HostClient;
+
+      let latest: ComposerTriggerSourcesResult | null = null;
+      function Harness(props: { readonly threadId: string; readonly cwd: string }) {
+        latest = useComposerTriggerSources({
+          trigger: { kind: "path", query: "App", rangeStart: 0, rangeEnd: 4 },
+          cwd: props.cwd,
+          threadId: props.threadId,
+          sideChatAvailable: false,
+          canFork: false,
+          globalSkillsOverride: [],
+          composerSkillsOverride: [],
+          computerUseTargetsOverride: null,
+        });
+        return null;
+      }
+
+      // 1. Remote thread: never calls workspaceSearchEntries, returns no file entries, not loading.
+      act(() => {
+        root.render(
+          createElement(HostProvider, {
+            value: { client: fakeClient, now: () => new Date(), desktop: false, build: null },
+            children: createElement(Harness, { threadId: "t-remote", cwd: "/remote/workspace" }),
+          }),
+        );
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(200);
+        await Promise.resolve();
+      });
+      expect(workspaceSearchEntries).not.toHaveBeenCalled();
+      expect(latest?.isLoading).toBe(false);
+      expect(latest?.items.filter((i) => i.kind === "path")).toEqual([]);
+
+      // 2. Local thread: calls workspaceSearchEntries and surfaces matching files.
+      act(() => {
+        root.render(
+          createElement(HostProvider, {
+            value: { client: fakeClient, now: () => new Date(), desktop: false, build: null },
+            children: createElement(Harness, { threadId: "t-local", cwd: "/local/workspace" }),
+          }),
+        );
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(200);
+        await Promise.resolve();
+      });
+      expect(workspaceSearchEntries).toHaveBeenCalledTimes(1);
+      expect(workspaceSearchEntries).toHaveBeenCalledWith(
+        expect.objectContaining({ cwd: "/local/workspace", query: "App" }),
+      );
+      expect(latest?.items.some((i) => i.kind === "path" && i.path === "src/App.tsx")).toBe(true);
+
+      // 3. Reactive update: if card flips to remote in hostClient, file entries clear immediately.
+      cards = {
+        ...cards,
+        "t-local": {
+          ...cards["t-local"]!,
+          machine: { nodeId: "peer-late", name: "Late Peer" },
+        } as unknown as ThreadCard,
+      };
+      act(() => {
+        for (const listener of listeners) listener();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(200);
+        await Promise.resolve();
+      });
+      expect(latest?.items.filter((i) => i.kind === "path")).toEqual([]);
+      expect(latest?.isLoading).toBe(false);
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      __resetComposerTriggerCachesForTests();
+      vi.useRealTimers();
+    }
   });
 });

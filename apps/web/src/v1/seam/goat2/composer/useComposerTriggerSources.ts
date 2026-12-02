@@ -586,6 +586,7 @@ export function buildPullRequestItems(
 }
 
 const EMPTY_CARDS: Readonly<Record<string, ThreadCard>> = {};
+const EMPTY_PATH_ENTRIES: ReadonlyArray<WorkspacePathEntry> = [];
 const NOOP_SUBSCRIBE = () => () => {};
 
 function useOptionalHostCards(
@@ -593,11 +594,14 @@ function useOptionalHostCards(
 ): Readonly<Record<string, ThreadCard>> {
   const client = useOptionalHostClient();
   const subscribe = useMemo(
-    () => (client && !override ? client.subscribe : NOOP_SUBSCRIBE),
+    () => (client && !override && typeof client.subscribe === "function" ? client.subscribe : NOOP_SUBSCRIBE),
     [client, override],
   );
   const getSnapshot = useMemo(
-    () => (client && !override ? () => client.getSnapshot().state.cards : () => EMPTY_CARDS),
+    () =>
+      client && !override && typeof client.getSnapshot === "function"
+        ? () => client.getSnapshot().state.cards
+        : () => EMPTY_CARDS,
     [client, override],
   );
   const live = useSyncExternalStore(subscribe, getSnapshot, () => EMPTY_CARDS);
@@ -725,15 +729,28 @@ export function useComposerTriggerSources(
     (state) => state.byThreadKey[threadBrowserKey]?.tabs,
   );
 
+  const remoteMachine = useSyncExternalStore(
+    client && typeof client.subscribe === "function" ? client.subscribe : NOOP_SUBSCRIBE,
+    () =>
+      client !== null && typeof client.getSnapshot === "function" && threadId !== null
+        ? (client.getSnapshot().state.cards[threadId]?.machine ?? null)
+        : null,
+    () => null,
+  );
+  const isRemote =
+    remoteMachine !== null ||
+    (threadId !== null && (cards[threadId]?.machine ?? null) !== null);
+
   // Default host-backed search port wired to client.workspaceSearchEntries.
+  // Never search the local host's filesystem when the active thread runs on a remote machine.
   const defaultPort = useMemo<WorkspacePathSearchPort | null>(() => {
-    if (!client || typeof client.workspaceSearchEntries !== "function") return null;
+    if (isRemote || !client || typeof client.workspaceSearchEntries !== "function") return null;
     return createHostWorkspacePathSearchPort((searchInput) =>
       client.workspaceSearchEntries(searchInput),
     );
-  }, [client]);
+  }, [client, isRemote]);
 
-  const activePort = pathSearchPort ?? defaultPort;
+  const activePort = isRemote ? null : (pathSearchPort ?? defaultPort);
 
   // `@` workspace files/folders async search state (debounced + cancellable).
   const [pathEntries, setPathEntries] = useState<ReadonlyArray<WorkspacePathEntry>>([]);
@@ -747,7 +764,7 @@ export function useComposerTriggerSources(
   const pathQuery = shouldSearchFiles ? (parsedAtQuery?.query ?? "") : "";
 
   useEffect(() => {
-    if (!shouldSearchFiles || !cwd || !activePort) {
+    if (isRemote || !shouldSearchFiles || !cwd || !activePort) {
       setPathEntries([]);
       setPathLoading(false);
       return;
@@ -781,7 +798,7 @@ export function useComposerTriggerSources(
       clearTimeout(timer);
       controller.abort();
     };
-  }, [shouldSearchFiles, cwd, pathQuery, activePort]);
+  }, [isRemote, shouldSearchFiles, cwd, pathQuery, activePort]);
 
   const needsSkills =
     trigger?.kind === "skill" ||
@@ -853,7 +870,7 @@ export function useComposerTriggerSources(
           rawQuery: trigger.query,
           cwd,
           threadId,
-          pathEntries,
+          pathEntries: isRemote ? EMPTY_PATH_ENTRIES : pathEntries,
           browserTabs,
           cards,
           providers,
@@ -904,6 +921,7 @@ export function useComposerTriggerSources(
   }, [
     trigger,
     cwd,
+    isRemote,
     pathEntries,
     browserTabs,
     cards,
@@ -936,7 +954,7 @@ export function useComposerTriggerSources(
       : needsComputerUseTargets && computerUseFeed.loading;
 
   const isLoading =
-    (shouldSearchFiles && pathLoading) || (needsSkills && skillsLoading) || cuaLoading;
+    (!isRemote && shouldSearchFiles && pathLoading) || (needsSkills && skillsLoading) || cuaLoading;
 
   const emptyMessage = defaultEmptyMessage(
     trigger?.kind ?? null,

@@ -1,6 +1,6 @@
 // Seam (G20) for v1 apps/web/src/components/files/ProjectFilePicker.tsx @916b5ccc1b2:
 // Live workspace file quick-picker (Cmd+P) backed by host workspace_search_entries.
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { ThreadId, type ProjectEntry } from "@goat/contracts";
 import type { MachineRef } from "@goat2/contracts-rs";
@@ -19,10 +19,12 @@ import { usePalettePort, type PaletteHostPort } from "../../goat2/palette/palett
 const SEARCH_DEBOUNCE_MS = 120;
 const SEARCH_LIMIT = 80;
 const MAX_QUERY_LENGTH = 256;
+const noSubscribe = () => () => {};
 
 function resolveActiveThreadCwd(
   port: PaletteHostPort | null,
-  hostClient: HostClient | null,
+  hostRemoteMachine: MachineRef | null,
+  hostCardCwd: string | null,
 ): {
   readonly activeThreadId: string | null;
   readonly cwd: string | null;
@@ -33,16 +35,36 @@ function resolveActiveThreadCwd(
     return { activeThreadId: null, cwd: null, remoteMachine: null };
   }
   const portCard = port.cards()?.[activeThreadId];
-  const hostCard =
-    portCard ??
-    (hostClient && typeof hostClient.getSnapshot === "function"
-      ? hostClient.getSnapshot().state.cards[activeThreadId]
-      : undefined);
-  const remoteMachine = hostCard?.machine ?? null;
+  const remoteMachine = hostRemoteMachine ?? portCard?.machine ?? null;
   const direct = port.cwd?.trim();
   if (direct) return { activeThreadId, cwd: direct, remoteMachine };
-  const cardCwd = hostCard?.engine.cwd?.trim();
+  const cardCwd = portCard?.engine.cwd?.trim() || hostCardCwd;
   return { activeThreadId, cwd: cardCwd || null, remoteMachine };
+}
+
+function useReactiveHostCardFields(
+  hostClient: HostClient | null,
+  threadId: string | null,
+): { readonly remoteMachine: MachineRef | null; readonly cardCwd: string | null } {
+  const subscribe =
+    hostClient && typeof hostClient.subscribe === "function" ? hostClient.subscribe : noSubscribe;
+  const remoteMachine = useSyncExternalStore(
+    subscribe,
+    () =>
+      hostClient && typeof hostClient.getSnapshot === "function" && threadId !== null
+        ? (hostClient.getSnapshot()?.state?.cards?.[threadId]?.machine ?? null)
+        : null,
+    () => null,
+  );
+  const cardCwd = useSyncExternalStore(
+    subscribe,
+    () =>
+      hostClient && typeof hostClient.getSnapshot === "function" && threadId !== null
+        ? (hostClient.getSnapshot()?.state?.cards?.[threadId]?.engine?.cwd?.trim() || null)
+        : null,
+    () => null,
+  );
+  return { remoteMachine, cardCwd };
 }
 
 function splitEntryPath(entryPath: string): { readonly fileName: string; readonly dirPath: string } {
@@ -61,7 +83,12 @@ export function ProjectFilePicker(props: { readonly setOpen: (open: boolean) => 
   const webT = useWebT();
   const port = usePalettePort();
   const hostClient = useOptionalHostClient();
-  const { activeThreadId, cwd, remoteMachine } = resolveActiveThreadCwd(port, hostClient);
+  const hostFields = useReactiveHostCardFields(hostClient, port?.activeThreadId ?? null);
+  const { activeThreadId, cwd, remoteMachine } = resolveActiveThreadCwd(
+    port,
+    hostFields.remoteMachine,
+    hostFields.cardCwd,
+  );
   const isRemote = remoteMachine !== null;
   const remoteMachineName = remoteMachine
     ? (remoteMachine.name.trim() || remoteMachine.nodeId.trim() || webT("remote.fallbackMachine"))

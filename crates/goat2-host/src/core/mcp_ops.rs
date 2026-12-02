@@ -5382,6 +5382,18 @@ impl McpHost for Host {
                 }
             },
         };
+        if let Some(ref o) = origin
+            && let Err(signal) = crate::secrets::enforce_url_allowed(
+                o,
+                crate::secrets::BlockedActionKind::SecretFill,
+            )
+        {
+            return err(
+                ErrorCode::PermissionDenied,
+                crate::secrets::BLOCKED_HOST_CODE,
+                &signal.reason,
+            );
+        }
         if matches!(
             args.kind,
             Some(SecretRequestKindKnown::Login | SecretRequestKindKnown::Card)
@@ -7691,13 +7703,13 @@ mod handoff_tests {
                 &caller,
                 RequestSecretInput {
                     kind: Some(SecretRequestKindKnown::Login),
-                    label: "GitHub sign-in".into(),
+                    label: "App sign-in".into(),
                     reason: "Sign in to check release status.".into(),
                     placeholder: None,
                     delivery: None,
-                    origin: Some("https://github.com/login?next=/org".into()),
+                    origin: Some("https://app.example.com/login?next=/org".into()),
                     timeout_ms: Some(120_000),
-                    client_request_id: Some("gh-login-1".into()),
+                    client_request_id: Some("app-login-1".into()),
                     wait: Some(false),
                 },
             )
@@ -7705,7 +7717,7 @@ mod handoff_tests {
         let handoff_id = match created {
             SurfaceResult::NeedsHuman { handoff, next } => {
                 assert_eq!(handoff.kind, "secret");
-                assert_eq!(handoff.title, "GitHub sign-in");
+                assert_eq!(handoff.title, "App sign-in");
                 assert_eq!(handoff.state, "open");
                 assert_eq!(handoff.target_path, "handoff.create");
                 assert!(handoff.expires_at.is_some());
@@ -7725,7 +7737,10 @@ mod handoff_tests {
         assert_eq!(opened.request_id.as_str(), handoff_id);
         assert_eq!(opened.kind, RequestKind::Secret);
         let secret = opened.secret.as_ref().expect("secret metadata present");
-        assert_eq!(secret.site_origin.as_deref(), Some("https://github.com"));
+        assert_eq!(
+            secret.site_origin.as_deref(),
+            Some("https://app.example.com")
+        );
 
         // Repeating with the same clientRequestId and matching args returns the same open request
         // without duplicating.
@@ -7734,13 +7749,13 @@ mod handoff_tests {
                 &caller,
                 RequestSecretInput {
                     kind: Some(SecretRequestKindKnown::Login),
-                    label: "GitHub sign-in".into(),
+                    label: "App sign-in".into(),
                     reason: "Sign in to check release status.".into(),
                     placeholder: None,
                     delivery: None,
-                    origin: Some("https://github.com".into()),
+                    origin: Some("https://app.example.com".into()),
                     timeout_ms: Some(120_000),
-                    client_request_id: Some("gh-login-1".into()),
+                    client_request_id: Some("app-login-1".into()),
                     wait: Some(false),
                 },
             )
@@ -7772,9 +7787,9 @@ mod handoff_tests {
                     reason: "Sign in to check release status.".into(),
                     placeholder: None,
                     delivery: None,
-                    origin: Some("https://github.com".into()),
+                    origin: Some("https://app.example.com".into()),
                     timeout_ms: Some(120_000),
-                    client_request_id: Some("gh-login-1".into()),
+                    client_request_id: Some("app-login-1".into()),
                     wait: Some(false),
                 },
             )
@@ -7901,13 +7916,13 @@ mod handoff_tests {
                 &caller,
                 RequestSecretInput {
                     kind: None,
-                    label: "GitHub sign-in".into(),
+                    label: "App sign-in".into(),
                     reason: "Sign in to check release status.".into(),
                     placeholder: None,
                     delivery: None,
                     origin: None,
                     timeout_ms: None,
-                    client_request_id: Some("gh-login-1".into()),
+                    client_request_id: Some("app-login-1".into()),
                     wait: Some(false),
                 },
             )
@@ -7927,13 +7942,13 @@ mod handoff_tests {
                 &caller,
                 RequestSecretInput {
                     kind: Some(SecretRequestKindKnown::Login),
-                    label: "GitHub sign-in".into(),
+                    label: "App sign-in".into(),
                     reason: "Sign in to check release status.".into(),
                     placeholder: None,
                     delivery: None,
-                    origin: Some("https://github.com/login".into()),
+                    origin: Some("https://app.example.com/login".into()),
                     timeout_ms: None,
-                    client_request_id: Some("gh-login-1".into()),
+                    client_request_id: Some("app-login-1".into()),
                     wait: Some(false),
                 },
             )
@@ -7952,6 +7967,69 @@ mod handoff_tests {
             LogEvent::RequestResolved(r)
                 if r.request_id.as_str() == handoff_id && r.outcome == RequestOutcome::Withdrawn
         )));
+    }
+
+    #[tokio::test]
+    async fn handoff_create_refuses_blocked_idp_and_payment_origins_without_opening_card() {
+        let (_dir, host, thread_id, caller) = test_host();
+
+        for (idx, blocked_origin) in [
+            "https://accounts.google.com/o/oauth2/auth",
+            "https://checkout.stripe.com/c/pay",
+            "HTTPS://PAY.NAVER.COM:443/order",
+            "https://github.com/login",
+            "https://github.com/org/repo",
+            "https://acme.okta.com/login",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let res = host
+                .handoff_create(
+                    &caller,
+                    RequestSecretInput {
+                        kind: Some(SecretRequestKindKnown::Login),
+                        label: "Blocked site sign-in".into(),
+                        reason: "Attempted secret handoff on blocked origin.".into(),
+                        placeholder: None,
+                        delivery: None,
+                        origin: Some(blocked_origin.into()),
+                        timeout_ms: Some(60_000),
+                        client_request_id: Some(format!("blocked-{idx}")),
+                        wait: Some(false),
+                    },
+                )
+                .await;
+            match res {
+                SurfaceResult::Error { error } => {
+                    assert_eq!(
+                        error.code,
+                        ErrorCode::PermissionDenied,
+                        "origin={blocked_origin}"
+                    );
+                    assert_eq!(
+                        error.reason,
+                        crate::secrets::BLOCKED_HOST_CODE,
+                        "origin={blocked_origin}"
+                    );
+                    assert!(
+                        error.message.contains("handoff.create"),
+                        "agent-facing copy expected for origin={blocked_origin}: {}",
+                        error.message
+                    );
+                }
+                other => panic!(
+                    "expected PermissionDenied/blocked_host for {blocked_origin}, got {other:?}"
+                ),
+            }
+        }
+
+        // Zero secret-request cards were opened or persisted in the thread fold.
+        let fold = host.inner.store.fold(&thread_id).unwrap();
+        assert!(
+            fold.open_requests.is_empty(),
+            "blocked origins must never open a secret-request card"
+        );
     }
 
     #[tokio::test]

@@ -504,4 +504,78 @@ describe("ProjectContentSearchDialog", () => {
     expect(searchMock).not.toHaveBeenCalled();
     expect(container.textContent).not.toContain("LOCAL_LEAK");
   });
+
+  it("reactively switches to remote unavailable state and cancels pending search when remote card arrives in hostClient after mount", async () => {
+    const searchMock = vi.fn(async (): Promise<SearchContentsResponse> => ({
+      ok: true,
+      value: {
+        workspaceSearchContents: {
+          matches: [
+            {
+              path: "src/local.ts",
+              lineNumber: 1,
+              lineContent: "LOCAL_LEAK",
+              matchRanges: [{ start: 0, end: 10 }],
+            },
+          ],
+          truncated: false,
+        },
+      },
+    }));
+    const listeners = new Set<() => void>();
+    let cards: Record<string, unknown> = {};
+    const reactiveClient = {
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      getSnapshot: () => ({ state: { cards } }),
+      workspaceSearchContents: searchMock,
+      setDocumentHidden: () => {},
+    } as unknown as HostClient;
+
+    installPalettePort(
+      makePalettePort({
+        cwd: "/remote/workspace",
+        activeThreadId: "t-late-remote",
+        cards: () => ({}),
+      }),
+    );
+
+    renderDialog(reactiveClient);
+    const input = container.querySelector<HTMLInputElement>(
+      "input[aria-label='Search workspace contents']",
+    );
+    expect(input).not.toBeNull();
+    expect(input?.disabled).toBe(false);
+
+    // User types while debounce timer is pending, before remote card arrives.
+    if (input) {
+      act(() => setInputValue(input, "LOCAL_LEAK"));
+    }
+
+    // Remote card arrives before debounce fires -> cancels timer and disables search.
+    cards = {
+      "t-late-remote": {
+        id: "t-late-remote",
+        engine: { cwd: "/remote/workspace" },
+        machine: { nodeId: "peer-late", name: "Late Build Box" },
+      },
+    };
+    act(() => {
+      for (const listener of listeners) listener();
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    await flushMicrotasks();
+
+    expect(searchMock).not.toHaveBeenCalled();
+    const notice = container.querySelector<HTMLElement>("[data-remote-content-search-unavailable]");
+    expect(notice).not.toBeNull();
+    expect(notice?.textContent).toContain("Late Build Box");
+    expect(input?.disabled).toBe(true);
+    expect(container.textContent).not.toContain("LOCAL_LEAK");
+  });
 });
