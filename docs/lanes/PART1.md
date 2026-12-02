@@ -112,8 +112,10 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
      merge that broke it.
   4. One review round by default. P0 blocks. P1/P2 are judged by the lane: fix them when they break normal use or
      are cheap, otherwise list them in the merge message. P3 and below are ignored.
-  5. GitHub Actions: formatting, compile, clippy, typecheck, ratchets, Pen and hygiene must stay green. The Rust,
-     web, desktop and mobile test steps report without failing the run until they are green on goat2 again.
+  5. GitHub Actions: formatting, compile/clippy, typecheck, ratchets, Pen, hygiene, and all four test suites (Rust,
+     web, desktop, mobile) fail their CI jobs when red (no `continue-on-error` muting). Independent post-test
+     diagnostics in `Web & Desktop` still report while preserving job failure, and obsolete `goat2` push runs cancel
+     in favor of the latest tip.
   6. After the push the lane reports the squash SHA (origin.report or thread.report_result) and ends.
   7. **Warm landing desk (mac-studio).** One standing thread on mac-studio keeps the warm Cargo target and lands
      hand-offs one at a time in the same fast mode: squash onto the live tip, diff-scoped gate, push, with parallel
