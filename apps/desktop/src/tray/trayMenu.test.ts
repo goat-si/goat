@@ -246,3 +246,17 @@ describe("trayLabel", () => {
     expect(trayLabel("   ")).toBe("Untitled thread");
   });
 });
+
+it("translates tray actions and preserves project or thread names that resemble menu items", () => {
+  const items = template({
+    locale: "zh",
+    menu: { attention: [], running: [thread("a", "New Thread")], pinned: [] },
+  });
+  expect(items.map((item) => item.label).filter(Boolean)).toEqual([
+    "打开 GOAT",
+    "新建线程",
+    "运行中",
+    "New Thread",
+    "退出 GOAT",
+  ]);
+});

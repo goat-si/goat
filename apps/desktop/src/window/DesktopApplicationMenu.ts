@@ -1,3 +1,4 @@
+import { nativeText, type NativeLocale } from "../i18n/nativeMessages.ts";
 import * as DesktopBackendPool from "../backend/DesktopBackendPool.ts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -29,7 +30,7 @@ export class DesktopApplicationMenuActionError extends Schema.TaggedError<Deskto
 export class DesktopApplicationMenu extends Context.Service<
   DesktopApplicationMenu,
   {
-    readonly configure: Effect.Effect<void>;
+    readonly configure: (locale: NativeLocale) => Effect.Effect<void>;
   }
 >()("@goat/desktop/window/DesktopApplicationMenu") {}
 
@@ -184,7 +185,7 @@ export const make = Effect.gen(function* () {
     );
   };
 
-  const configure = Effect.gen(function* () {
+  const configure = Effect.fn("desktop.menu.configure")(function* (locale: NativeLocale) {
     const checkForUpdatesClick = () => {
       runMenuEffect("check-for-updates", handleCheckForUpdatesMenuClick);
     };
@@ -218,35 +219,35 @@ export const make = Effect.gen(function* () {
       template.push({
         label: environment.displayName,
         submenu: [
-          { role: "about", label: `About ${environment.displayName}` },
+          { role: "about", label: nativeText(locale, "About {app}", environment.displayName) },
           {
-            label: "Check for Updates...",
+            label: nativeText(locale, "Check for Updates..."),
             click: checkForUpdatesClick,
           },
           { type: "separator" },
           {
-            label: "Settings...",
+            label: nativeText(locale, "Settings..."),
             accelerator: "CmdOrCtrl+,",
             click: settingsClick,
           },
           { type: "separator" },
           { role: "services" },
           { type: "separator" },
-          { role: "hide", label: `Hide ${environment.displayName}` },
+          { role: "hide", label: nativeText(locale, "Hide {app}", environment.displayName) },
           { role: "hideOthers" },
           { role: "unhide" },
           { type: "separator" },
-          { role: "quit", label: `Quit ${environment.displayName}` },
+          { role: "quit", label: nativeText(locale, "Quit {app}", environment.displayName) },
         ],
       });
     }
 
     template.push(
       {
-        label: "File",
+        label: nativeText(locale, "File"),
         submenu: [
           {
-            label: "Server recovery...",
+            label: nativeText(locale, "Server recovery..."),
             click: () =>
               runMenuEffect(
                 "server-recovery",
@@ -263,14 +264,14 @@ export const make = Effect.gen(function* () {
             ? []
             : [
                 {
-                  label: "Settings...",
+                  label: nativeText(locale, "Settings..."),
                   accelerator: "CmdOrCtrl+,",
                   click: settingsClick,
                 },
                 { type: "separator" as const },
               ]),
           {
-            label: "Close Developer Tools",
+            label: nativeText(locale, "Close Developer Tools"),
             accelerator: "CmdOrCtrl+W",
             visible: false,
             click: () => {
@@ -282,12 +283,15 @@ export const make = Effect.gen(function* () {
           },
           // Cmd/Ctrl+W belongs to the renderer's tab close; it must never close the window.
           environment.platform === "darwin"
-            ? { label: "Close Window", click: (_item, window) => window?.close() }
+            ? {
+                label: nativeText(locale, "Close Window"),
+                click: (_item, window) => window?.close(),
+              }
             : { role: "quit" },
         ],
       },
       {
-        label: "Edit",
+        label: nativeText(locale, "Edit"),
         submenu: [
           { role: "undo" },
           { role: "redo" },
@@ -296,7 +300,7 @@ export const make = Effect.gen(function* () {
           { role: "copy" },
           { role: "paste" },
           {
-            label: "Paste as Text",
+            label: nativeText(locale, "Paste as Text"),
             accelerator: "CmdOrCtrl+Shift+V",
             click: pasteAsTextClick,
           },
@@ -307,7 +311,7 @@ export const make = Effect.gen(function* () {
             ? [
                 { type: "separator" as const },
                 {
-                  label: "Speech",
+                  label: nativeText(locale, "Speech"),
                   submenu: [{ role: "startSpeaking" as const }, { role: "stopSpeaking" as const }],
                 },
               ]
@@ -315,30 +319,42 @@ export const make = Effect.gen(function* () {
         ],
       },
       {
-        label: "View",
+        label: nativeText(locale, "View"),
         submenu: [
           {
-            label: "Let GOAT Use a Browser Tab…",
+            label: nativeText(locale, "Let GOAT Use a Browser Tab…"),
             click: () => runMenuEffect("browser.claim", dispatchMenuAction("browser.claim")),
           },
           { type: "separator" },
           /* Native reload/DevTools/zoom roles target focused guests; these commands must target the app. */
-          { label: "Reload", accelerator: "CmdOrCtrl+R", click: mainContentsClick("reload") },
           {
-            label: "Force Reload",
+            label: nativeText(locale, "Reload"),
+            accelerator: "CmdOrCtrl+R",
+            click: mainContentsClick("reload"),
+          },
+          {
+            label: nativeText(locale, "Force Reload"),
             accelerator: "Shift+CmdOrCtrl+R",
             click: mainContentsClick("forceReload"),
           },
           {
-            label: "Toggle Developer Tools",
+            label: nativeText(locale, "Toggle Developer Tools"),
             accelerator: environment.platform === "darwin" ? "Alt+Command+I" : "Ctrl+Shift+I",
             click: mainContentsClick("toggleDevTools"),
           },
           { type: "separator" },
-          { label: "Actual Size", accelerator: "CmdOrCtrl+0", click: zoomClick("reset") },
-          { label: "Zoom In", accelerator: "CmdOrCtrl+=", click: zoomClick("in") },
           {
-            label: "Zoom In",
+            label: nativeText(locale, "Actual Size"),
+            accelerator: "CmdOrCtrl+0",
+            click: zoomClick("reset"),
+          },
+          {
+            label: nativeText(locale, "Zoom In"),
+            accelerator: "CmdOrCtrl+=",
+            click: zoomClick("in"),
+          },
+          {
+            label: nativeText(locale, "Zoom In"),
             accelerator: "CmdOrCtrl+Plus",
             visible: false,
             click: zoomClick("in"),
@@ -346,29 +362,33 @@ export const make = Effect.gen(function* () {
           ...(environment.platform === "darwin"
             ? [
                 {
-                  label: "Zoom In",
+                  label: nativeText(locale, "Zoom In"),
                   accelerator: "CmdOrCtrl+Shift+=",
                   visible: false,
                   click: zoomClick("in"),
                 },
               ]
             : []),
-          { label: "Zoom Out", accelerator: "CmdOrCtrl+-", click: zoomClick("out") },
+          {
+            label: nativeText(locale, "Zoom Out"),
+            accelerator: "CmdOrCtrl+-",
+            click: zoomClick("out"),
+          },
           // Keypad codes do not match number-row accelerators.
           {
-            label: "Actual Size",
+            label: nativeText(locale, "Actual Size"),
             accelerator: "CmdOrCtrl+num0",
             visible: false,
             click: zoomClick("reset"),
           },
           {
-            label: "Zoom In",
+            label: nativeText(locale, "Zoom In"),
             accelerator: "CmdOrCtrl+numadd",
             visible: false,
             click: zoomClick("in"),
           },
           {
-            label: "Zoom Out",
+            label: nativeText(locale, "Zoom Out"),
             accelerator: "CmdOrCtrl+numsub",
             visible: false,
             click: zoomClick("out"),
@@ -392,7 +412,7 @@ export const make = Effect.gen(function* () {
         role: "help",
         submenu: [
           {
-            label: "Check for Updates...",
+            label: nativeText(locale, "Check for Updates..."),
             click: checkForUpdatesClick,
           },
         ],
@@ -400,7 +420,7 @@ export const make = Effect.gen(function* () {
     );
 
     yield* electronMenu.setApplicationMenu(template);
-  }).pipe(Effect.withSpan("desktop.menu.configure"));
+  });
 
   return DesktopApplicationMenu.of({
     configure,
