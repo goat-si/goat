@@ -45,6 +45,7 @@ fn typed_requests_round_trip_and_known_ops_stay_closed() {
         json!({"op":"observe","tabRef":tab(),"limits":{"elements":100,"totalChars":5000}}),
         json!({"op":"logs","tabRef":tab(),"since":12}),
         json!({"op":"receipt","requestId":ID}),
+        json!({"op":"fill_secret","tabRef":tab(),"target":{"kind":"selector","selector":"input[type=password]"},"origin":"https://example.com","text":"val"}),
     ] {
         let value = json!({"type":"screen_tab_request","id":ID,"threadKey":"env-1:thread-1","budgetMs":5000,"deadlineAtMs":1800000000000u64,"request":request});
         let frame: HostFrame = serde_json::from_value(value.clone()).unwrap();
@@ -56,6 +57,8 @@ fn typed_requests_round_trip_and_known_ops_stay_closed() {
         json!({"op":"history","tabRef":tab(),"direction":"sideways"}),
         json!({"op":"open","url":"x".repeat(8193)}),
         json!({"op":"close","tabRef":{"threadId":"t","tabId":"a","generation":9007199254740992u64}}),
+        json!({"op":"fill_secret","tabRef":tab(),"target":{"kind":"selector","selector":"#pw"},"text":"val"}),
+        json!({"op":"fill_secret","tabRef":tab(),"target":{"kind":"selector","selector":"#pw"},"origin":"https://example.com","text":"val","extra":1}),
     ] {
         let value = json!({"type":"screen_tab_request","id":ID,"threadKey":"env-1:thread-1","budgetMs":5000,"deadlineAtMs":1800000000000u64,"request":request});
         assert!(serde_json::from_value::<HostFrame>(value).is_err());

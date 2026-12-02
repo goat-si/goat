@@ -245,5 +245,141 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
         clearTimeout(timer);
       }
     },
+
+    async fillSecretField(
+      tabId: string,
+      target: { readonly origin: string; readonly backendNodeId: number },
+      value: string,
+    ): Promise<"ok" | "origin_mismatch" | "field_mismatch" | "devtools_open" | "unavailable" | null> {
+      const found = await sessionFor(tabId);
+      if (found === null || typeof found === "string") return found;
+      if (!target.origin || target.origin === "null") return "origin_mismatch";
+      let objectId: string | undefined;
+      let dispatchStarted = false;
+      try {
+        const resolved = (await found.send("DOM.resolveNode", { backendNodeId: target.backendNodeId })) as {
+          object?: { objectId?: string };
+        };
+        objectId = resolved.object?.objectId;
+        if (!objectId) return "field_mismatch";
+
+        const verifyFn = `function(expectedOrigin) {
+          if (typeof window === "undefined" || window.location.origin !== expectedOrigin) return "origin_mismatch";
+          if (window !== window.top) return "field_mismatch";
+          if (!this || this.ownerDocument !== document || this.isConnected === false) return "field_mismatch";
+          const tag = typeof this.tagName === "string" ? this.tagName.toUpperCase() : "";
+          if (tag === "IFRAME") return "field_mismatch";
+          if (tag === "INPUT") {
+            if (this.disabled === true || this.readOnly === true) return "field_mismatch";
+            const inputType = typeof this.type === "string" ? this.type.toLowerCase() : "text";
+            if (
+              inputType === "file" ||
+              inputType === "hidden" ||
+              inputType === "submit" ||
+              inputType === "button" ||
+              inputType === "reset" ||
+              inputType === "image" ||
+              inputType === "checkbox" ||
+              inputType === "radio"
+            ) {
+              return "field_mismatch";
+            }
+            return "input";
+          }
+          if (tag === "SELECT") {
+            if (this.disabled === true) return "field_mismatch";
+            return "select";
+          }
+          return "field_mismatch";
+        }`;
+        const verified = (await found.send("Runtime.callFunctionOn", {
+          objectId,
+          functionDeclaration: verifyFn,
+          arguments: [{ value: target.origin }],
+          returnByValue: true,
+        })) as { result?: { value?: unknown }; exceptionDetails?: unknown };
+        if (verified.exceptionDetails !== undefined) return "unavailable";
+        const controlKind = verified.result?.value;
+        if (controlKind === "origin_mismatch") return "origin_mismatch";
+        if (controlKind !== "input" && controlKind !== "select") return "field_mismatch";
+
+        await found.send("DOM.focus", { backendNodeId: target.backendNodeId });
+
+        const activeFn = `function(expectedOrigin) {
+          if (typeof window === "undefined" || window.location.origin !== expectedOrigin) return "origin_mismatch";
+          if (window !== window.top) return "field_mismatch";
+          if (!this || this.ownerDocument !== document || document.activeElement !== this) return "field_mismatch";
+          return "ok";
+        }`;
+        const activeCheck = (await found.send("Runtime.callFunctionOn", {
+          objectId,
+          functionDeclaration: activeFn,
+          arguments: [{ value: target.origin }],
+          returnByValue: true,
+        })) as { result?: { value?: unknown }; exceptionDetails?: unknown };
+        if (activeCheck.exceptionDetails !== undefined) return "unavailable";
+        const activeOutcome = activeCheck.result?.value;
+        if (activeOutcome === "origin_mismatch") return "origin_mismatch";
+        if (activeOutcome !== "ok") return "field_mismatch";
+
+        if (controlKind === "select") {
+          const selectFn = `function(expectedOrigin, targetValue) {
+            if (typeof window === "undefined" || window.location.origin !== expectedOrigin) return "origin_mismatch";
+            if (window !== window.top) return "field_mismatch";
+            const tag = this && typeof this.tagName === "string" ? this.tagName.toUpperCase() : "";
+            if (!this || this.ownerDocument !== document || document.activeElement !== this || tag !== "SELECT" || this.disabled === true) {
+              return "field_mismatch";
+            }
+            const options = Array.from(this.options || []);
+            const match = options.find((opt) => {
+              if (!opt || opt.disabled === true) return false;
+              if (opt.value === targetValue) return true;
+              const label = (opt.label || opt.textContent || "").trim();
+              return label === targetValue;
+            });
+            if (!match) return "field_mismatch";
+            match.selected = true;
+            this.value = match.value;
+            this.dispatchEvent(new Event("input", { bubbles: true }));
+            this.dispatchEvent(new Event("change", { bubbles: true }));
+            return "ok";
+          }`;
+          const selectRes = (await found.send("Runtime.callFunctionOn", {
+            objectId,
+            functionDeclaration: selectFn,
+            arguments: [{ value: target.origin }, { value }],
+            returnByValue: true,
+          })) as { result?: { value?: unknown }; exceptionDetails?: unknown };
+          if (selectRes.exceptionDetails !== undefined) return "unavailable";
+          const selectOutcome = selectRes.result?.value;
+          if (selectOutcome === "ok") return "ok";
+          if (selectOutcome === "origin_mismatch") return "origin_mismatch";
+          return "field_mismatch";
+        }
+
+        dispatchStarted = true;
+        await found.send("Input.dispatchKeyEvent", {
+          type: "rawKeyDown",
+          key: "a",
+          commands: ["selectAll"],
+        });
+        await found.send("Input.dispatchKeyEvent", {
+          type: "rawKeyDown",
+          key: "Backspace",
+          commands: ["deleteBackward"],
+        });
+        if (value.length > 0) {
+          await found.send("Input.insertText", { text: value });
+        }
+        return "ok";
+      } catch {
+        if (dispatchStarted) throw new Error("fillSecret dispatch failed");
+        return mapSessionError(found);
+      } finally {
+        if (objectId) {
+          await found.send("Runtime.releaseObject", { objectId }).catch(() => undefined);
+        }
+      }
+    },
   };
 }

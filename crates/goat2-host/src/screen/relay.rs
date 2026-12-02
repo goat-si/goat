@@ -387,6 +387,7 @@ fn request_tab(request: &ScreenTabRequest) -> Option<&ScreenTabRef> {
         | ScreenTabRequest::PressKey { tab_ref, .. }
         | ScreenTabRequest::Scroll { tab_ref, .. }
         | ScreenTabRequest::SetValue { tab_ref, .. }
+        | ScreenTabRequest::FillSecret { tab_ref, .. }
         | ScreenTabRequest::Drag { tab_ref, .. }
         | ScreenTabRequest::SelectText { tab_ref, .. }
         | ScreenTabRequest::VerifyState { tab_ref, .. }

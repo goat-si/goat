@@ -768,6 +768,14 @@ pub enum ScreenTabRequest {
         target: ScreenTabTarget,
         text: ScreenRelayText,
     },
+    /// Fill a verified secret field via desktop DOM.focus (never coordinate-clicked) and
+    /// register the value in desktop masking memory.
+    FillSecret {
+        tab_ref: ScreenTabRef,
+        target: ScreenTabTarget,
+        origin: ScreenRelayUrl,
+        text: ScreenRelayText,
+    },
     /// Drag from one target to another.
     Drag {
         tab_ref: ScreenTabRef,
@@ -944,7 +952,7 @@ pub enum ScreenTabRequest {
     Unknown(ScreenTabRequestUnknown),
 }
 
-const KNOWN_OPS: [&str; 29] = [
+const KNOWN_OPS: [&str; 30] = [
     "open",
     "close",
     "navigate",
@@ -958,6 +966,7 @@ const KNOWN_OPS: [&str; 29] = [
     "press_key",
     "scroll",
     "set_value",
+    "fill_secret",
     "drag",
     "select_text",
     "verify_state",
@@ -1303,6 +1312,7 @@ mod tests {
             json!({"op":"press_key","tabRef":tab(),"key":"Enter","modifiers":["meta","alt"]}),
             json!({"op":"scroll","tabRef":tab(),"target":target_point(),"deltaX":0,"deltaY":300}),
             json!({"op":"set_value","tabRef":tab(),"target":target_selector(),"text":""}),
+            json!({"op":"fill_secret","tabRef":tab(),"target":target_selector(),"origin":"https://example.com","text":"secret"}),
             json!({"op":"drag","tabRef":tab(),"from":target_ref(),"to":target_point()}),
             json!({"op":"select_text","tabRef":tab(),"target":target_ref(),"text":"foo","occurrence":1,"prefix":"pre","suffix":"suf","selection":"cursor_after"}),
             json!({"op":"verify_state","tabRef":tab(),"condition":{"text":"ready","loadState":"loaded","enabled":true}}),

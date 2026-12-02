@@ -41,6 +41,7 @@ export const EFFECTING_OPS: ReadonlySet<string> = new Set([
   "dialog",
   "upload",
   "evaluate",
+  "fill_secret",
 ]);
 
 export const READ_OPS: ReadonlySet<string> = new Set([
@@ -962,6 +963,17 @@ export async function serveExtendedTabOp(input: {
         }
         await new Promise((resolve) => setTimeout(resolve, Math.min(100, left)));
       }
+    }
+    case "fill_secret": {
+      const target = parseTarget(request["target"]);
+      const origin = request["origin"];
+      const text = request["text"];
+      if (!target || target.kind === "point" || typeof origin !== "string" || origin.length === 0 || typeof text !== "string") {
+        return refused("params_not_allowed");
+      }
+      const node = await resolveTargetNode(port, tabRef, target);
+      if ("kind" in node) return node;
+      return receiptToOutcome(await port.fillSecret(id, tabRef, { origin, backendNodeId: node.backendNodeId }, text, { deadlineAt: deadline }));
     }
     case "evaluate": {
       const expression = request["expression"];

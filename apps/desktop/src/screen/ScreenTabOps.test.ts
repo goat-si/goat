@@ -833,6 +833,7 @@ test("throw-after-dispatch maps effecting new ops to unknown/lost_channel and re
     selectText: boom,
     uploadFiles: boom,
     evaluate: boom,
+    fillSecret: boom,
   } as unknown as Parameters<typeof serveRequest>[0];
   const ref: AgentTabRef = { threadId: THREAD, tabId: "tab-1", generation: 1 };
   const now = () => 0;
@@ -854,6 +855,7 @@ test("throw-after-dispatch maps effecting new ops to unknown/lost_channel and re
     { op: "claim", tabRef: ref },
     { op: "keep", tabRef: ref },
     { op: "evaluate", tabRef: ref, expression: "1" },
+    { op: "fill_secret", tabRef: ref, target: { kind: "ref", elementRef: { backendNodeId: 1 } }, origin: "https://a.test", text: "s" },
   ]) {
     assert.deepEqual(await serveRequest(throwingPort, reqId(1), op, deadline, now), { kind: "unknown", reason: "lost_channel" }, op.op);
   }

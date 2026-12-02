@@ -21,7 +21,7 @@
 // of LOG_BUFFER entries: console text from primitive arguments (objects only as their CDP description), exception
 // text, failed requests and HTTP >= 400 responses with method / status / URL. logs(ref, since) finalizes (URLs
 // scrubbed, masked) and admits through the thread's delivery session.
-// Not yet (refused method_not_allowed until their slice): capture / fillSecret / requestHandoff (I4).
+// Not yet (refused method_not_allowed until their slice): requestHandoff (I4).
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
 import { normalizePreviewUrl } from "../previewUrl.ts";
 import { isSensitiveField, redactText, REDACTION_REPLACEMENT } from "@goat2/secret-redaction";
@@ -146,6 +146,19 @@ export interface AutomationTabSource {
     expression: string,
     timeoutMs: number,
   ): Promise<{ readonly value: unknown } | "devtools_open" | "unavailable" | "expired" | null>;
+  fillSecretField?(
+    runtimeTabId: string,
+    target: { readonly origin: string; readonly backendNodeId: number },
+    value: string,
+  ): Promise<"ok" | "origin_mismatch" | "field_mismatch" | "devtools_open" | "unavailable" | null>;
+}
+
+class PreDispatchRefusalError extends Error {
+  readonly refusal: AutomationRefusal;
+  constructor(refusalValue: AutomationRefusal) {
+    super(refusalValue.reason);
+    this.refusal = refusalValue;
+  }
 }
 
 /** The scoped thread key's parts, or null (the same split as the web's parseScopedThreadKey). */
@@ -445,6 +458,7 @@ export function createAutomationPorts(deps: {
         return threadLedger().settle(requestId, { kind: "dispatched", requestId, ref, at: now() });
       } catch (error) {
         if (error instanceof DispatchExpiredError) return expired();
+        if (error instanceof PreDispatchRefusalError) return threadLedger().settle(requestId, error.refusal);
         return threadLedger().settle(requestId, { kind: "unknown", requestId, ref, at: now(), reason: "lost_channel" });
       }
     };
@@ -700,8 +714,68 @@ export function createAutomationPorts(deps: {
         return { ...logs, delivery };
       },
       ...actions,
-      async fillSecret() {
-        return notYet("fillSecret()");
+      async fillSecret(requestId, ref, target, value, options) {
+        const checked = live(ref);
+        if ("kind" in checked) return checked;
+        if (
+          typeof target.origin !== "string" ||
+          target.origin.length === 0 ||
+          target.origin === "null" ||
+          !Number.isSafeInteger(target.backendNodeId) ||
+          target.backendNodeId <= 0 ||
+          typeof value !== "string"
+        ) {
+          return refusal("params_not_allowed", "fillSecret requires a valid origin, element, and string value.");
+        }
+        const liveUrl = checked.state.navStatus.kind === "Idle" ? checked.tab.url : checked.state.navStatus.url;
+        if (liveUrl) {
+          let liveOrigin: string | null = null;
+          try {
+            const parsed = new URL(liveUrl).origin;
+            liveOrigin = parsed && parsed !== "null" ? parsed : null;
+          } catch {
+            liveOrigin = null;
+          }
+          if (liveOrigin !== target.origin) {
+            return refusal("origin_mismatch", "The tab origin does not match the secret target origin.");
+          }
+        }
+        if (!deps.tabs.fillSecretField) {
+          return refusal("unavailable", "Secret filling is not wired on this desktop build.");
+        }
+        const fillSecretField = deps.tabs.fillSecretField;
+        return effect(
+          requestId,
+          `fillSecret:${ref.tabId}:${target.origin}:${target.backendNodeId}`,
+          ref,
+          async () => {
+            if (!sessions.remember(threadKey, [value])) {
+              throw new PreDispatchRefusalError(
+                refusal("redaction_history_lost", "The masking memory for this thread exceeded its bounds."),
+              );
+            }
+            const status = await fillSecretField(ref.tabId, target, value);
+            if (status === "ok") return;
+            if (status === "origin_mismatch") {
+              throw new PreDispatchRefusalError(
+                refusal("origin_mismatch", "The page origin does not match the secret target origin."),
+              );
+            }
+            if (status === "field_mismatch") {
+              throw new PreDispatchRefusalError(
+                refusal("field_mismatch", "The target element cannot receive the secret value."),
+              );
+            }
+            if (status === "devtools_open") {
+              throw new PreDispatchRefusalError(refusal("devtools_open", "DevTools holds this tab's debugger."));
+            }
+            if (status === null) {
+              throw new PreDispatchRefusalError(refusal("tab_closed", `Tab ${ref.tabId} has no live page.`));
+            }
+            throw new PreDispatchRefusalError(refusal("unavailable", "The secret could not be filled; try again."));
+          },
+          options?.deadlineAt,
+        );
       },
       async requestHandoff() {
         return notYet("requestHandoff()");

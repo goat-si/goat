@@ -312,6 +312,7 @@ export interface AutomationPort {
     ref: AgentTabRef,
     target: { readonly origin: string; readonly backendNodeId: number },
     value: string,
+    options?: { readonly deadlineAt?: number },
   ): Promise<AutomationReceipt>;
   /** Asks the person to take the tab (sign-in, a decision): a needs-you dock ask; the result arrives as state events. */
   requestHandoff(requestId: string, ref: AgentTabRef, ask: { readonly reason: string }): Promise<AutomationReceipt>;

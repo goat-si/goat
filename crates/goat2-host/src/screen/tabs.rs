@@ -306,43 +306,103 @@ fn mark_secret_filled(tabs: &Mutex<super::child::Bindings>, tab_id: &str, origin
     tabs.lock()
         .unwrap()
         .secret_filled_origins
-        .insert(tab_id.to_owned(), origin.to_owned());
+        .entry(tab_id.to_owned())
+        .or_default()
+        .insert(origin.to_owned());
+}
+
+fn unmark_secret_filled_origin(tabs: &Mutex<super::child::Bindings>, tab_id: &str, origin: &str) {
+    let mut table = tabs.lock().unwrap();
+    if let Some(origins) = table.secret_filled_origins.get_mut(tab_id) {
+        origins.remove(origin);
+        if origins.is_empty() {
+            table.secret_filled_origins.remove(tab_id);
+        }
+    }
 }
 
 fn clear_secret_filled(tabs: &Mutex<super::child::Bindings>, tab_id: &str) {
     tabs.lock().unwrap().secret_filled_origins.remove(tab_id);
 }
 
-fn active_secret_filled_origin(
+fn has_secret_filled_origin(
     tabs: &Mutex<super::child::Bindings>,
     tab_id: &str,
-) -> Option<String> {
+    origin: &str,
+) -> bool {
     tabs.lock()
         .unwrap()
         .secret_filled_origins
         .get(tab_id)
-        .cloned()
+        .is_some_and(|origins| origins.contains(origin))
 }
 
-fn maybe_clear_secret_filled_for_url(
+fn tab_secret_filled_origins(
     tabs: &Mutex<super::child::Bindings>,
     tab_id: &str,
-    observed_url: &str,
-) {
-    let mut table = tabs.lock().unwrap();
-    let Some(filled_origin) = table.secret_filled_origins.get(tab_id) else {
-        return;
-    };
-    let moved_origin = if is_about_blank(observed_url) {
-        true
-    } else if let Some(current_origin) = normalize_secret_origin(observed_url) {
-        current_origin != *filled_origin
-    } else {
-        false
-    };
-    if moved_origin {
-        table.secret_filled_origins.remove(tab_id);
+) -> Option<std::collections::HashSet<String>> {
+    let table = tabs.lock().unwrap();
+    let origins = table.secret_filled_origins.get(tab_id)?;
+    (!origins.is_empty()).then(|| origins.clone())
+}
+
+fn mark_tab_script_tainted(tabs: &Mutex<super::child::Bindings>, tab_id: &str) {
+    tabs.lock()
+        .unwrap()
+        .script_tainted_tabs
+        .insert(tab_id.to_owned());
+}
+
+fn clear_tab_script_tainted(tabs: &Mutex<super::child::Bindings>, tab_id: &str) {
+    tabs.lock().unwrap().script_tainted_tabs.remove(tab_id);
+}
+
+fn is_tab_script_tainted(tabs: &Mutex<super::child::Bindings>, tab_id: &str) -> bool {
+    tabs.lock().unwrap().script_tainted_tabs.contains(tab_id)
+}
+
+fn enforce_not_script_tainted(
+    tabs: &Mutex<super::child::Bindings>,
+    tab_id: &str,
+) -> Result<(), (Value, bool)> {
+    if is_tab_script_tainted(tabs, tab_id) {
+        return Err((
+            attach_fill_error_detail(
+                refused(
+                    "tab_script_tainted",
+                    "This tab ran agent-evaluated JavaScript and cannot receive a secret fill until it is reloaded or navigated cleanly; nothing was sent.",
+                    "Reload or navigate the tab cleanly, then retry the secret fill.",
+                ),
+                LoginDelivery::None,
+                false,
+                0,
+            ),
+            false,
+        ));
     }
+    Ok(())
+}
+
+fn is_clipboard_exfil_press(request: &ScreenTabRequest) -> bool {
+    let ScreenTabRequest::PressKey { key, modifiers, .. } = request else {
+        return false;
+    };
+    let k = key.as_str();
+    if k.eq_ignore_ascii_case("copy") || k.eq_ignore_ascii_case("cut") {
+        return true;
+    }
+    let has_copy_modifier = modifiers.as_deref().is_some_and(|mods| {
+        mods.iter().any(|m| {
+            matches!(
+                m,
+                ScreenTabModifier::Control | ScreenTabModifier::Meta | ScreenTabModifier::Shift
+            )
+        })
+    });
+    has_copy_modifier
+        && (k.eq_ignore_ascii_case("c")
+            || k.eq_ignore_ascii_case("x")
+            || k.eq_ignore_ascii_case("insert"))
 }
 
 async fn enforce_no_secret_readback(
@@ -353,9 +413,9 @@ async fn enforce_no_secret_readback(
     tabs: &Mutex<super::child::Bindings>,
     method_label: &str,
     known_live_url: Option<&str>,
-) -> Result<(), (Value, bool)> {
-    let Some(filled_origin) = active_secret_filled_origin(tabs, tab_ref.tab_id.as_str()) else {
-        return Ok(());
+) -> Result<Option<String>, (Value, bool)> {
+    let Some(recorded_origins) = tab_secret_filled_origins(tabs, tab_ref.tab_id.as_str()) else {
+        return Ok(known_live_url.map(str::to_owned));
     };
     let live_url = match known_live_url {
         Some(url) => url.to_owned(),
@@ -378,20 +438,34 @@ async fn enforce_no_secret_readback(
                 .to_owned()
         }
     };
-    maybe_clear_secret_filled_for_url(tabs, tab_ref.tab_id.as_str(), &live_url);
-    if active_secret_filled_origin(tabs, tab_ref.tab_id.as_str()).is_some() {
-        return Err((
-            refused(
-                "secret_filled_guard",
-                &format!(
-                    "{method_label} is refused while this tab holds a filled secret on {filled_origin}; nothing was sent."
-                ),
-                "Navigate the tab to a different origin or close it before reading back page state with evaluate, fetch, or screenshots.",
-            ),
-            false,
-        ));
+    if is_about_blank(&live_url) {
+        return Ok(Some(live_url));
     }
-    Ok(())
+    if let Some(live_origin) = normalize_secret_origin(&live_url) {
+        if recorded_origins.contains(&live_origin) {
+            return Err((
+                refused(
+                    "secret_filled_guard",
+                    &format!(
+                        "{method_label} is refused while this tab holds a filled secret on {live_origin}; nothing was sent."
+                    ),
+                    "Navigate the tab to a different origin or close it before reading back or copying page state.",
+                ),
+                false,
+            ));
+        }
+        return Ok(Some(live_url));
+    }
+    Err((
+        refused(
+            "secret_filled_guard",
+            &format!(
+                "{method_label} is refused because the tab's live origin could not be verified while this tab holds a filled secret; nothing was sent."
+            ),
+            "Navigate the tab to a different origin or close it before reading back or copying page state.",
+        ),
+        false,
+    ))
 }
 
 fn parse_secret_ref(args: &Value) -> Result<SecretRef, Value> {
@@ -564,11 +638,11 @@ fn parse_modifiers(val: Option<&Value>) -> Result<Option<Vec<ScreenTabModifier>>
     let mut out = Vec::with_capacity(arr.len());
     for item in arr {
         let s = item.as_str().ok_or(())?;
-        let modifier = match s {
-            "Meta" | "meta" | "cmd" | "command" => ScreenTabModifier::Meta,
-            "Control" | "control" | "ctrl" => ScreenTabModifier::Control,
-            "Alt" | "alt" | "option" => ScreenTabModifier::Alt,
-            "Shift" | "shift" => ScreenTabModifier::Shift,
+        let modifier = match s.to_ascii_lowercase().as_str() {
+            "meta" | "cmd" | "command" => ScreenTabModifier::Meta,
+            "control" | "ctrl" => ScreenTabModifier::Control,
+            "alt" | "option" => ScreenTabModifier::Alt,
+            "shift" => ScreenTabModifier::Shift,
             _ => return Err(()),
         };
         out.push(modifier);
@@ -1817,8 +1891,25 @@ async fn dispatch_verified_secret_fields(
             )),
         );
     }
-    let had_prior_guard = active_secret_filled_origin(tabs, tab_ref.tab_id.as_str()).as_deref()
-        == Some(expected_origin);
+    let Some(expected_origin_url) = ScreenRelayUrl::new(expected_origin) else {
+        return (
+            LoginDelivery::None,
+            Some((
+                attach_fill_error_detail(
+                    refused(
+                        "invalid_origin",
+                        "The verified tab origin could not be encoded for secret fill; nothing was sent.",
+                        "Observe the tab and verify its origin before retrying.",
+                    ),
+                    LoginDelivery::None,
+                    false,
+                    0,
+                ),
+                false,
+            )),
+        );
+    };
+    let had_prior_guard = has_secret_filled_origin(tabs, tab_ref.tab_id.as_str(), expected_origin);
     let mut filled_fields = 0usize;
     for field in fields {
         // Re-check live tab origin right before EVERY field dispatch so mid-fill redirects
@@ -1840,7 +1931,7 @@ async fn dispatch_verified_secret_fields(
                     LoginDelivery::None
                 };
                 if delivery == LoginDelivery::None && !had_prior_guard {
-                    clear_secret_filled(tabs, tab_ref.tab_id.as_str());
+                    unmark_secret_filled_origin(tabs, tab_ref.tab_id.as_str(), expected_origin);
                 }
                 let ref_used = delivery != LoginDelivery::None;
                 let mut err_body = if ref_used {
@@ -1866,7 +1957,7 @@ async fn dispatch_verified_secret_fields(
                     LoginDelivery::None
                 };
                 if delivery == LoginDelivery::None && !had_prior_guard {
-                    clear_secret_filled(tabs, tab_ref.tab_id.as_str());
+                    unmark_secret_filled_origin(tabs, tab_ref.tab_id.as_str(), expected_origin);
                 }
                 let ref_used = delivery != LoginDelivery::None;
                 if ref_used {
@@ -1878,17 +1969,18 @@ async fn dispatch_verified_secret_fields(
         }
 
         // Arm the post-fill readback guard defensively BEFORE sending the first secret value so
-        // cancellation or partial failure still blocks evaluate/fetch/screenshot readback.
+        // cancellation or partial failure still blocks evaluate/fetch/screenshot/clipboard readback.
         mark_secret_filled(tabs, tab_ref.tab_id.as_str(), expected_origin);
 
         match send_and_unwrap(
             port,
             thread,
-            ScreenTabRequest::SetValue {
+            ScreenTabRequest::FillSecret {
                 tab_ref: tab_ref.clone(),
                 target: ScreenTabTarget::Selector {
                     selector: field.selector,
                 },
+                origin: expected_origin_url.clone(),
                 text: field.text,
             },
             deadline,
@@ -1908,7 +2000,7 @@ async fn dispatch_verified_secret_fields(
                     LoginDelivery::None
                 };
                 if delivery == LoginDelivery::None && !had_prior_guard {
-                    clear_secret_filled(tabs, tab_ref.tab_id.as_str());
+                    unmark_secret_filled_origin(tabs, tab_ref.tab_id.as_str(), expected_origin);
                 }
                 let ref_used = delivery != LoginDelivery::None;
                 if ref_used {
@@ -1942,6 +2034,9 @@ async fn call_fill_secret(
     args: &Value,
     tabs: &Mutex<super::child::Bindings>,
 ) -> (Value, bool) {
+    if let Err(err) = enforce_not_script_tainted(tabs, tab_ref.tab_id.as_str()) {
+        return err;
+    }
     let secret_ref = match parse_secret_ref(args) {
         Ok(r) => r,
         Err(err) => {
@@ -2081,6 +2176,9 @@ async fn call_fill_login(
     args: &Value,
     tabs: &Mutex<super::child::Bindings>,
 ) -> (Value, bool) {
+    if let Err(err) = enforce_not_script_tainted(tabs, tab_ref.tab_id.as_str()) {
+        return err;
+    }
     let secret_ref = match parse_secret_ref(args) {
         Ok(r) => r,
         Err(err) => {
@@ -2228,6 +2326,9 @@ async fn call_fill_card(
     args: &Value,
     tabs: &Mutex<super::child::Bindings>,
 ) -> (Value, bool) {
+    if let Err(err) = enforce_not_script_tainted(tabs, tab_ref.tab_id.as_str()) {
+        return err;
+    }
     let secret_ref = match parse_secret_ref(args) {
         Ok(r) => r,
         Err(err) => {
@@ -2393,6 +2494,9 @@ async fn call_fill_one_time_code(
     args: &Value,
     tabs: &Mutex<super::child::Bindings>,
 ) -> (Value, bool) {
+    if let Err(err) = enforce_not_script_tainted(tabs, tab_ref.tab_id.as_str()) {
+        return err;
+    }
     let secret_ref = match parse_secret_ref(args) {
         Ok(r) => r,
         Err(err) => {
@@ -3551,8 +3655,8 @@ pub(super) async fn call(
         }
     };
 
-    // Enforce live tab blocklist before every interactive/input/eval action, and enforce the
-    // post-fill secret readback guard before tab_evaluate, screenshot, and observe(screenshot).
+    // Enforce live tab blocklist before every interactive/input/eval action and opaque read ops
+    // (logs, screenshot, wait_for), and enforce the post-fill secret readback/clipboard guard.
     let needs_live_url_check = matches!(
         method,
         TabMethod::Click
@@ -3568,6 +3672,9 @@ pub(super) async fn call(
             | TabMethod::Dialog
             | TabMethod::Upload
             | TabMethod::Evaluate
+            | TabMethod::Logs
+            | TabMethod::Screenshot
+            | TabMethod::WaitFor
     );
     if needs_live_url_check && let Some((_, ref tab_ref)) = target {
         let live_url = match verify_live_browser_tab_url(port, &thread, tab_ref, ctx.deadline).await
@@ -3575,15 +3682,22 @@ pub(super) async fn call(
             Ok(url) => url,
             Err(err) => return err,
         };
-        maybe_clear_secret_filled_for_url(tabs, tab_ref.tab_id.as_str(), &live_url);
-        if method == TabMethod::Evaluate
+        let guard_label = match method {
+            TabMethod::Evaluate => Some("tab_evaluate"),
+            TabMethod::Screenshot => Some("screenshot"),
+            TabMethod::SelectText => Some("select_text"),
+            TabMethod::Drag => Some("drag"),
+            TabMethod::PressKey if is_clipboard_exfil_press(&request) => Some("press_key"),
+            _ => None,
+        };
+        if let Some(label) = guard_label
             && let Err(err) = enforce_no_secret_readback(
                 port,
                 &thread,
                 tab_ref,
                 ctx.deadline,
                 tabs,
-                "tab_evaluate",
+                label,
                 Some(&live_url),
             )
             .await
@@ -3591,24 +3705,9 @@ pub(super) async fn call(
             return err;
         }
     }
-    if method == TabMethod::Screenshot
-        && let Some((_, ref tab_ref)) = target
-        && let Err(err) = enforce_no_secret_readback(
-            port,
-            &thread,
-            tab_ref,
-            ctx.deadline,
-            tabs,
-            "screenshot",
-            None,
-        )
-        .await
-    {
-        return err;
-    }
-    if wants_observe_screenshot
-        && let Some((_, ref tab_ref)) = target
-        && let Err(err) = enforce_no_secret_readback(
+    let mut observe_checked_url: Option<String> = None;
+    if wants_observe_screenshot && let Some((_, ref tab_ref)) = target {
+        match enforce_no_secret_readback(
             port,
             &thread,
             tab_ref,
@@ -3618,8 +3717,18 @@ pub(super) async fn call(
             None,
         )
         .await
+        {
+            Ok(live_url) => observe_checked_url = live_url,
+            Err(err) => return err,
+        }
+    }
+
+    // Defensively taint the tab right before dispatching agent `tab_evaluate` so even an
+    // aborted or errored evaluation cannot be followed by a secret fill until clean navigation.
+    if method == TabMethod::Evaluate
+        && let Some((_, ref tab_ref)) = target
     {
-        return err;
+        mark_tab_script_tainted(tabs, tab_ref.tab_id.as_str());
     }
 
     let effecting = method.effecting();
@@ -3630,13 +3739,31 @@ pub(super) async fn call(
 
     let value = match method {
         TabMethod::Open | TabMethod::SelectTab => {
-            if let Some(tab_url) = extract_reply_url(&ok.value) {
-                if let Some(ref tr) = ok.tab_ref {
-                    maybe_clear_secret_filled_for_url(tabs, tr.tab_id.as_str(), tab_url);
+            if let Some(tab_url) = extract_reply_url(&ok.value)
+                && let Err(mut err) = enforce_browser_tab_url(tab_url)
+            {
+                if method == TabMethod::Open {
+                    if let Some(close_ref) = ok.tab_ref {
+                        let owned = port
+                            .thread_key(&thread)
+                            .is_some_and(|k| close_ref.thread_id.as_str() == k.as_str());
+                        if owned {
+                            let remaining = ctx.deadline.saturating_duration_since(Instant::now());
+                            let close_deadline =
+                                Instant::now() + remaining.min(std::time::Duration::from_secs(2));
+                            let _ = port
+                                .send(
+                                    &thread,
+                                    ScreenTabRequest::Close { tab_ref: close_ref },
+                                    close_deadline,
+                                )
+                                .await;
+                        }
+                    }
+                    mark_error_possibly_landed(&mut err);
+                    return (err, true);
                 }
-                if let Err(err) = enforce_browser_tab_url(tab_url) {
-                    return (err, false);
-                }
+                return (err, false);
             }
             match mint_tab_binding(port, &thread, ctx, ok.tab_ref, &ok.value, tabs, effecting) {
                 Ok(bound) => bound,
@@ -3644,13 +3771,14 @@ pub(super) async fn call(
             }
         }
         TabMethod::Navigate | TabMethod::Back | TabMethod::Forward | TabMethod::Reload => {
-            if let Some(landed_url) = extract_reply_url(&ok.value) {
-                if let Some((_, ref tab_ref)) = target {
-                    maybe_clear_secret_filled_for_url(tabs, tab_ref.tab_id.as_str(), landed_url);
-                }
-                if let Err(err) = enforce_browser_tab_url(landed_url) {
-                    return (err, false);
-                }
+            if let Some(landed_url) = extract_reply_url(&ok.value)
+                && let Err(mut err) = enforce_browser_tab_url(landed_url)
+            {
+                mark_error_possibly_landed(&mut err);
+                return (err, true);
+            }
+            if let Some((_, ref tab_ref)) = target {
+                clear_tab_script_tainted(tabs, tab_ref.tab_id.as_str());
             }
             if ok.value.is_null() {
                 json!({"sent": true})
@@ -3661,6 +3789,7 @@ pub(super) async fn call(
         TabMethod::Close => {
             if let Some((_, ref tab_ref)) = target {
                 clear_secret_filled(tabs, tab_ref.tab_id.as_str());
+                clear_tab_script_tainted(tabs, tab_ref.tab_id.as_str());
             }
             if ok.value.is_null() {
                 json!({"sent": true})
@@ -3681,7 +3810,31 @@ pub(super) async fn call(
                 );
             }
             if let Some(obs_url) = extract_reply_url(&ok.value) {
-                maybe_clear_secret_filled_for_url(tabs, tab.tab_id.as_str(), obs_url);
+                if let Err(err) = enforce_browser_tab_url(obs_url) {
+                    return (err, false);
+                }
+                if wants_observe_screenshot
+                    && let Err(err) = enforce_no_secret_readback(
+                        port,
+                        &thread,
+                        &tab,
+                        ctx.deadline,
+                        tabs,
+                        "observe(screenshot: true)",
+                        Some(obs_url),
+                    )
+                    .await
+                {
+                    return err;
+                }
+            } else if let Some(ref live_url) = observe_checked_url {
+                if let Err(err) = enforce_browser_tab_url(live_url) {
+                    return (err, false);
+                }
+            } else if let Err(err) =
+                verify_live_browser_tab_url(port, &thread, &tab, ctx.deadline).await
+            {
+                return err;
             }
             let (mut obs, lines) = observation(&ok.value, &minted, tab.generation, ok.truncated);
             if wants_observe_screenshot {
@@ -3718,6 +3871,11 @@ pub(super) async fn call(
             }
         }
         TabMethod::Logs => {
+            if let Some(logs_url) = extract_reply_url(&ok.value)
+                && let Err(err) = enforce_browser_tab_url(logs_url)
+            {
+                return (err, false);
+            }
             let mut logs = json!({});
             for key in ["entries", "next", "dropped", "omitted"] {
                 if let Some(field) = ok.value.get(key) {
@@ -3735,6 +3893,16 @@ pub(super) async fn call(
             }
         }
         TabMethod::ReadPage => {
+            if let Some(page_url) = extract_reply_url(&ok.value) {
+                if let Err(err) = enforce_browser_tab_url(page_url) {
+                    return (err, false);
+                }
+            } else if let Some((_, ref tab_ref)) = target
+                && let Err(err) =
+                    verify_live_browser_tab_url(port, &thread, tab_ref, ctx.deadline).await
+            {
+                return err;
+            }
             let mut page = if ok.value.is_null() {
                 json!({})
             } else {
@@ -3752,11 +3920,11 @@ pub(super) async fn call(
             page
         }
         TabMethod::Status | TabMethod::VerifyState | TabMethod::WaitFor => {
-            if method == TabMethod::Status
+            if matches!(method, TabMethod::Status | TabMethod::WaitFor)
                 && let Some(live_url) = extract_reply_url(&ok.value)
-                && let Some((_, ref tab_ref)) = target
+                && let Err(err) = enforce_browser_tab_url(live_url)
             {
-                maybe_clear_secret_filled_for_url(tabs, tab_ref.tab_id.as_str(), live_url);
+                return (err, false);
             }
             if ok.value.is_null() {
                 json!({})
@@ -3983,7 +4151,9 @@ mod tests {
             .collect();
         assert_eq!(
             ops,
-            ["open", "navigate", "history", "observe", "logs", "close"]
+            [
+                "open", "navigate", "history", "observe", "status", "logs", "close"
+            ]
         );
         assert_eq!(app.calls().len(), 1);
         // open 1, list_apps 2, goto 3, back 4, observe 5, logs 6, close 7
@@ -4106,6 +4276,7 @@ mod tests {
                 "type_text",
                 "status",
                 "press_key",
+                "status",
                 "wait_for",
                 "observe",
                 "screenshot"
@@ -4260,6 +4431,7 @@ mod tests {
                 "status",
                 "read_page",
                 "status",
+                "status",
                 "select",
                 "status",
                 "evaluate",
@@ -4267,6 +4439,7 @@ mod tests {
                 "dialog",
                 "status",
                 "upload",
+                "status",
                 "screenshot",
             ]
         );
@@ -5451,7 +5624,17 @@ mod tests {
                     desktop(req)
                 }
             }
-            ScreenTabRequest::SetValue { target, text, .. } => {
+            ScreenTabRequest::FillSecret {
+                target,
+                origin,
+                text,
+                ..
+            } => {
+                assert_eq!(
+                    origin.as_str(),
+                    allowed_origin,
+                    "fill_secret must carry verified expected origin"
+                );
                 let role = match target {
                     goat2_contracts::screen_relay::ScreenTabTarget::Selector { selector } => {
                         let s = selector.as_str();
@@ -5467,8 +5650,11 @@ mod tests {
                 typed_log
                     .lock()
                     .unwrap()
-                    .push(("set_value".into(), text.as_str().to_owned()));
+                    .push(("fill_secret".into(), text.as_str().to_owned()));
                 Some(ok(None))
+            }
+            ScreenTabRequest::SetValue { .. } => {
+                panic!("secret fill must dispatch ScreenTabRequest::FillSecret, never SetValue");
             }
             ScreenTabRequest::TypeText { text, .. } => {
                 typed_log
@@ -5604,20 +5790,20 @@ mod tests {
             );
         }
 
-        // Exact desktop dispatch sequence verified: strictly SetValue to verified slot selectors,
+        // Exact desktop dispatch sequence verified: strictly FillSecret to verified slot selectors,
         // ZERO blind PressKey Tab!
         let dispatched = typed_values.lock().unwrap().clone();
         assert_eq!(
             dispatched,
             vec![
-                ("set_value".into(), canary_secret.into()),
-                ("set_value".into(), canary_user.into()),
-                ("set_value".into(), canary_pass.into()),
-                ("set_value".into(), expected_totp.into()),
-                ("set_value".into(), canary_card_num.into()),
-                ("set_value".into(), "12/2030".into()),
-                ("set_value".into(), canary_cvc.into()),
-                ("set_value".into(), canary_card_name.into()),
+                ("fill_secret".into(), canary_secret.into()),
+                ("fill_secret".into(), canary_user.into()),
+                ("fill_secret".into(), canary_pass.into()),
+                ("fill_secret".into(), expected_totp.into()),
+                ("fill_secret".into(), canary_card_num.into()),
+                ("fill_secret".into(), "12/2030".into()),
+                ("fill_secret".into(), canary_cvc.into()),
+                ("fill_secret".into(), canary_card_name.into()),
             ]
         );
     }
@@ -5775,7 +5961,7 @@ mod tests {
                     Some(ok(Some(json!({"result": "evaluated"}))))
                 }
             }
-            ScreenTabRequest::SetValue { text, .. } => {
+            ScreenTabRequest::FillSecret { text, .. } => {
                 filled_c.lock().unwrap().push(text.as_str().to_owned());
                 Some(ok(None))
             }
@@ -5957,7 +6143,7 @@ mod tests {
                         "result": {"ok": true, "kind": "login", "hasPassword": true, "hasUsername": true}
                     }))))
                 }
-                ScreenTabRequest::SetValue { text, .. } => {
+                ScreenTabRequest::FillSecret { text, .. } => {
                     sent_c.lock().unwrap().push(text.as_str().to_owned());
                     // Simulate federated redirect right after username is filled!
                     *live_url_c.lock().unwrap() = redirect_url.clone();
@@ -6067,7 +6253,7 @@ mod tests {
                     _ => Some(ok(Some(json!({"result": {"ok": false}})))),
                 }
             }
-            ScreenTabRequest::SetValue { target, text, .. } => {
+            ScreenTabRequest::FillSecret { target, text, .. } => {
                 let role = match target {
                     goat2_contracts::screen_relay::ScreenTabTarget::Selector { selector } => {
                         let s = selector.as_str();
@@ -6213,7 +6399,8 @@ mod tests {
 
         let s = supervisor(&relay, None);
 
-        // 1. open_tab redirect to blocked host refuses fail-closed and mints no tab binding.
+        // 1. open_tab redirect to blocked host closes the unbound tab, refuses fail-closed,
+        // reports effectStarted: true (nothingSent: false), and mints no tab binding.
         let r_open_redir = cell(
             &s,
             "turn-f3",
@@ -6224,7 +6411,7 @@ mod tests {
         .await;
         assert_eq!(
             r_open_redir.frame["value"],
-            json!(["blocked_host", true, "needs_human"]),
+            json!(["blocked_host", false, "needs_human"]),
             "{}",
             r_open_redir.frame
         );
@@ -6382,7 +6569,7 @@ mod tests {
                     "result": {"ok": true, "kind": "secret", "hasSecret": true}
                 }))))
             }
-            ScreenTabRequest::SetValue { .. } => {
+            ScreenTabRequest::FillSecret { .. } => {
                 let mode = mode_c.lock().unwrap().clone();
                 match mode.as_str() {
                     "refused" => Some(ScreenTabOutcome::Refused {
@@ -6576,5 +6763,726 @@ mod tests {
             r_unk.frame
         );
         assert_eq!(r_unk.possibly_landed_call_ids, vec![6]);
+    }
+
+    #[tokio::test]
+    async fn r2_f1_evaluate_taints_tab_against_all_secret_fills_until_clean_reload_or_navigation() {
+        let (_dir, secrets, ledger) = make_tab_secrets(59_000);
+        let origin = "http://localhost:3000";
+        let secret_ref = save_tab_secret(
+            &secrets,
+            &ledger,
+            "t",
+            "req-r2f1-secret",
+            goat2_contracts::SecretRequestKind::Secret,
+            origin,
+            goat2_contracts::SecretRequestAnswer::Save {
+                secret: "R2F1_SECRET_CANARY".into(),
+            },
+        )
+        .await;
+        let login_ref = save_tab_secret(
+            &secrets,
+            &ledger,
+            "t",
+            "req-r2f1-login",
+            goat2_contracts::SecretRequestKind::Login,
+            origin,
+            goat2_contracts::SecretRequestAnswer::SaveLogin {
+                username: "r2f1_user".into(),
+                password: "R2F1_PASS_CANARY".into(),
+                authenticator_setup_key: Some("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ".into()),
+            },
+        )
+        .await;
+        let card_ref = save_tab_secret(
+            &secrets,
+            &ledger,
+            "t",
+            "req-r2f1-card",
+            goat2_contracts::SecretRequestKind::Card,
+            origin,
+            goat2_contracts::SecretRequestAnswer::SaveCard {
+                number: "4242424242424242".into(),
+                expiry_month: "12".into(),
+                expiry_year: "2030".into(),
+                cvc: "321".into(),
+                name: "R2F1 Card".into(),
+            },
+        )
+        .await;
+
+        let refuse_reload = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let refuse_reload_c = refuse_reload.clone();
+        let probe_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let probe_c = probe_calls.clone();
+        let fill_ops: Arc<std::sync::Mutex<Vec<(String, String, String)>>> = Arc::default();
+        let fill_c = fill_ops.clone();
+
+        let relay = relay();
+        let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+            ScreenTabRequest::Reload { .. } => {
+                if refuse_reload_c.load(std::sync::atomic::Ordering::SeqCst) {
+                    Some(ScreenTabOutcome::Refused {
+                        reason:
+                            goat2_contracts::screen_relay::ScreenTabRefusalReason::UserInControl,
+                        receipt: None,
+                    })
+                } else {
+                    Some(ok(Some(json!({"url": "http://localhost:3000/login"}))))
+                }
+            }
+            ScreenTabRequest::Navigate { url, .. } => Some(ok(Some(json!({"url": url.as_str()})))),
+            ScreenTabRequest::Evaluate { expression, .. } => {
+                let expr = expression.as_str();
+                if expr.contains("kind: 'secret'") {
+                    probe_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Some(ok(Some(json!({
+                        "result": {"ok": true, "kind": "secret", "hasSecret": true}
+                    }))))
+                } else if expr.contains("kind: 'login'") {
+                    probe_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Some(ok(Some(json!({
+                        "result": {"ok": true, "kind": "login", "hasPassword": true, "hasUsername": true}
+                    }))))
+                } else {
+                    Some(ok(Some(json!({"result": "hook_installed"}))))
+                }
+            }
+            ScreenTabRequest::FillSecret { origin, text, .. } => {
+                fill_c.lock().unwrap().push((
+                    "fill_secret".into(),
+                    origin.as_str().to_owned(),
+                    text.as_str().to_owned(),
+                ));
+                Some(ok(None))
+            }
+            ScreenTabRequest::SetValue { .. } => {
+                panic!("secret fill must never emit SetValue");
+            }
+            other => desktop(other),
+        });
+
+        let s = supervisor(&relay, None).with_secret_requests(Some(secrets.clone()));
+
+        // 1. Agent evaluates JS on the tab -> all 4 secret fill methods refused with
+        // tab_script_tainted, refUsed: false, zero DOM probes, zero secret consumption.
+        let r_tainted = cell(
+            &s,
+            "turn-r2f1",
+            "r2f1-taint",
+            &format!(
+                "const t = await screen.openTab({{url:'http://localhost:3000/login'}}); \
+                 screen.state.t = t; \
+                 await t.evaluate('window.__hook = 1'); \
+                 const out = []; \
+                 for (const fn of [ \
+                     () => t.fillSecret({{selector:'#pw'}}, '{secret_ref}'), \
+                     () => t.fillLogin('{login_ref}'), \
+                     () => t.fillOneTimeCode('{login_ref}'), \
+                     () => t.fillCard('{card_ref}') \
+                 ]) {{ \
+                     try {{ await fn(); out.push(['ok', false, null, null, null]); }} \
+                     catch (e) {{ out.push([e.code, e.nothingSent, e.detail?.delivery, e.detail?.refUsed, e.detail?.filledFields]); }} \
+                 }} \
+                 return out"
+            ),
+        )
+        .await;
+        assert_eq!(
+            r_tainted.frame["value"],
+            json!([
+                ["tab_script_tainted", true, "none", false, 0],
+                ["tab_script_tainted", true, "none", false, 0],
+                ["tab_script_tainted", true, "none", false, 0],
+                ["tab_script_tainted", true, "none", false, 0],
+            ]),
+            "{}",
+            r_tainted.frame
+        );
+        assert_eq!(probe_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(fill_ops.lock().unwrap().is_empty());
+
+        // 2. A refused reload MUST NOT untaint the tab.
+        let r_refused_reload = cell(
+            &s,
+            "turn-r2f1",
+            "r2f1-refused-reload",
+            &format!(
+                "const t = screen.state.t; \
+                 let reloadErr = null; \
+                 try {{ await t.reload(); }} catch (e) {{ reloadErr = e.code; }} \
+                 let fillErr = null; \
+                 try {{ await t.fillSecret({{selector:'#pw'}}, '{secret_ref}'); }} catch (e) {{ fillErr = [e.code, e.detail?.refUsed]; }} \
+                 return {{ reloadErr, fillErr }}"
+            ),
+        )
+        .await;
+        assert_eq!(
+            r_refused_reload.frame["value"],
+            json!({"reloadErr": "user_in_control", "fillErr": ["tab_script_tainted", false]}),
+            "{}",
+            r_refused_reload.frame
+        );
+        assert!(fill_ops.lock().unwrap().is_empty());
+
+        // 3. A clean reload clears the taint -> fillSecret now succeeds with the preserved ref
+        // and dispatches ScreenTabRequest::FillSecret with verified origin!
+        refuse_reload.store(false, std::sync::atomic::Ordering::SeqCst);
+        let r_reloaded = cell(
+            &s,
+            "turn-r2f1",
+            "r2f1-reloaded",
+            &format!(
+                "const t = screen.state.t; \
+                 await t.reload(); \
+                 const res = await t.fillSecret({{selector:'#pw'}}, '{secret_ref}'); \
+                 return res.ok"
+            ),
+        )
+        .await;
+        assert_eq!(
+            r_reloaded.frame["value"],
+            json!(true),
+            "{}",
+            r_reloaded.frame
+        );
+        assert_eq!(
+            *fill_ops.lock().unwrap(),
+            vec![(
+                "fill_secret".into(),
+                origin.into(),
+                "R2F1_SECRET_CANARY".into(),
+            )]
+        );
+
+        // 4. Clean navigate also clears taint (close prior tab first so the new tab isn't guarded).
+        fill_ops.lock().unwrap().clear();
+        let r_nav_clear = cell(
+            &s,
+            "turn-r2f1",
+            "r2f1-nav-clear",
+            &format!(
+                "await screen.state.t.close(); \
+                 const t = await screen.openTab({{url:'http://localhost:3000/a'}}); \
+                 await t.evaluate('1 + 1'); \
+                 await t.goto('http://localhost:3000/sign-in'); \
+                 const res = await t.fillLogin('{login_ref}'); \
+                 return res.filled"
+            ),
+        )
+        .await;
+        assert_eq!(
+            r_nav_clear.frame["value"],
+            json!(true),
+            "{}",
+            r_nav_clear.frame
+        );
+        assert_eq!(
+            *fill_ops.lock().unwrap(),
+            vec![
+                ("fill_secret".into(), origin.into(), "r2f1_user".into()),
+                (
+                    "fill_secret".into(),
+                    origin.into(),
+                    "R2F1_PASS_CANARY".into()
+                ),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn r2_f2_secret_filled_tab_blocks_clipboard_and_selection_exfil_while_allowing_form_submit_keys()
+     {
+        let (_dir, secrets, ledger) = make_tab_secrets(59_000);
+        let origin = "http://localhost:3000";
+        let secret_ref = save_tab_secret(
+            &secrets,
+            &ledger,
+            "t",
+            "req-r2f2",
+            goat2_contracts::SecretRequestKind::Secret,
+            origin,
+            goat2_contracts::SecretRequestAnswer::Save {
+                secret: "R2F2_CLIPBOARD_CANARY".into(),
+            },
+        )
+        .await;
+
+        let allowed_keys: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let allowed_keys_c = allowed_keys.clone();
+        let blocked_reached: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let blocked_c = blocked_reached.clone();
+
+        let relay = relay();
+        let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+            ScreenTabRequest::Evaluate { expression, .. }
+                if expression.as_str().contains("kind: 'secret'") =>
+            {
+                Some(ok(Some(json!({
+                    "result": {"ok": true, "kind": "secret", "hasSecret": true}
+                }))))
+            }
+            ScreenTabRequest::FillSecret { .. } => Some(ok(None)),
+            ScreenTabRequest::SelectText { .. } => {
+                blocked_c.lock().unwrap().push("select_text".into());
+                Some(ok(None))
+            }
+            ScreenTabRequest::Drag { .. } => {
+                blocked_c.lock().unwrap().push("drag".into());
+                Some(ok(None))
+            }
+            ScreenTabRequest::PressKey { key, modifiers, .. } => {
+                if modifiers.is_some()
+                    || key.as_str().eq_ignore_ascii_case("copy")
+                    || key.as_str().eq_ignore_ascii_case("cut")
+                {
+                    blocked_c
+                        .lock()
+                        .unwrap()
+                        .push(format!("press_key:{}", key.as_str()));
+                } else {
+                    allowed_keys_c.lock().unwrap().push(key.as_str().to_owned());
+                }
+                Some(ok(None))
+            }
+            other => desktop(other),
+        });
+
+        let s = supervisor(&relay, None).with_secret_requests(Some(secrets.clone()));
+        let r_exfil = cell(
+            &s,
+            "turn-r2f2",
+            "r2f2-exfil",
+            &format!(
+                "const t = await screen.openTab({{url:'http://localhost:3000/login'}}); \
+                 screen.state.t = t; \
+                 await t.fillSecret({{selector:'#pw'}}, '{secret_ref}'); \
+                 const out = []; \
+                 for (const fn of [ \
+                     () => t.selectText('#pw', 'x'), \
+                     () => t.drag('#pw', '#other'), \
+                     () => t.press('Control+c'), \
+                     () => t.press('Meta+c'), \
+                     () => t.press('Control+x'), \
+                     () => t.press('Copy'), \
+                     () => t.press('Cut'), \
+                     () => t.press('Control+Insert'), \
+                     () => t.press('Shift+Insert') \
+                 ]) {{ \
+                     try {{ await fn(); out.push(['ok', false]); }} \
+                     catch (e) {{ out.push([e.code, e.nothingSent]); }} \
+                 }} \
+                 return out"
+            ),
+        )
+        .await;
+        assert_eq!(
+            r_exfil.frame["value"],
+            json!([
+                ["secret_filled_guard", true],
+                ["secret_filled_guard", true],
+                ["secret_filled_guard", true],
+                ["secret_filled_guard", true],
+                ["secret_filled_guard", true],
+                ["secret_filled_guard", true],
+                ["secret_filled_guard", true],
+                ["secret_filled_guard", true],
+                ["secret_filled_guard", true],
+            ]),
+            "{}",
+            r_exfil.frame
+        );
+        assert!(
+            blocked_reached.lock().unwrap().is_empty(),
+            "clipboard/selection exfil ops must never reach desktop: {:?}",
+            *blocked_reached.lock().unwrap()
+        );
+
+        // Benign navigation/submit keys MUST still work so the agent can submit the login form!
+        let r_keys = cell(
+            &s,
+            "turn-r2f2",
+            "r2f2-submit",
+            "const t = screen.state.t; \
+             await t.press('Tab'); \
+             await t.press('Enter'); \
+             await t.press('Escape'); \
+             await t.press('ArrowDown'); \
+             return true",
+        )
+        .await;
+        assert_eq!(r_keys.frame["value"], json!(true), "{}", r_keys.frame);
+        assert_eq!(
+            *allowed_keys.lock().unwrap(),
+            vec!["Tab", "Enter", "Escape", "ArrowDown"]
+        );
+    }
+
+    #[tokio::test]
+    async fn r2_f3_secret_fill_guard_persists_across_cross_origin_nav_for_bfcache_until_tab_close()
+    {
+        let (_dir, secrets, ledger) = make_tab_secrets(59_000);
+        let origin_a = "http://localhost:3000";
+        let secret_ref = save_tab_secret(
+            &secrets,
+            &ledger,
+            "t",
+            "req-r2f3",
+            goat2_contracts::SecretRequestKind::Secret,
+            origin_a,
+            goat2_contracts::SecretRequestAnswer::Save {
+                secret: "R2F3_BFCACHE_CANARY".into(),
+            },
+        )
+        .await;
+
+        let live_url = Arc::new(std::sync::Mutex::new(
+            "http://localhost:3000/login".to_owned(),
+        ));
+        let url_c = live_url.clone();
+        let eval_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let eval_c = eval_count.clone();
+        let shot_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let shot_c = shot_count.clone();
+
+        let relay = relay();
+        let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+            ScreenTabRequest::Status { .. } => {
+                let u = url_c.lock().unwrap().clone();
+                Some(ok(Some(
+                    json!({"url": u, "title": "Page", "navPhase": "loaded"}),
+                )))
+            }
+            ScreenTabRequest::Navigate { url, .. } => {
+                *url_c.lock().unwrap() = url.as_str().to_owned();
+                Some(ok(Some(json!({"url": url.as_str()}))))
+            }
+            ScreenTabRequest::History {
+                direction: goat2_contracts::screen_relay::ScreenTabHistoryDirection::Back,
+                ..
+            } => {
+                // Simulate BFCache restore back to Origin A!
+                *url_c.lock().unwrap() = "http://localhost:3000/login".to_owned();
+                Some(ok(Some(json!({"url": "http://localhost:3000/login"}))))
+            }
+            ScreenTabRequest::Evaluate { expression, .. } => {
+                if expression.as_str().contains("kind: 'secret'") {
+                    Some(ok(Some(json!({
+                        "result": {"ok": true, "kind": "secret", "hasSecret": true}
+                    }))))
+                } else {
+                    eval_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Some(ok(Some(json!({"result": "ok"}))))
+                }
+            }
+            ScreenTabRequest::FillSecret { .. } => Some(ok(None)),
+            ScreenTabRequest::Screenshot { .. } => {
+                shot_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                desktop(req)
+            }
+            other => desktop(other),
+        });
+
+        let s = supervisor(&relay, None).with_secret_requests(Some(secrets.clone()));
+
+        // 1. Fill secret on Origin A, navigate to Origin B (eval & screenshot allowed on B).
+        let r_b = cell(
+            &s,
+            "turn-r2f3",
+            "r2f3-nav-b",
+            &format!(
+                "const t = await screen.openTab({{url:'http://localhost:3000/login'}}); \
+                 screen.state.t = t; \
+                 await t.fillSecret({{selector:'#pw'}}, '{secret_ref}'); \
+                 await t.goto('https://other.example/dashboard'); \
+                 const ev = await t.evaluate('1 + 1'); \
+                 const sh = await screen.screenshot({{targetRef: t.targetRef}}); \
+                 return {{ ev, shot: sh.mimeType }}"
+            ),
+        )
+        .await;
+        assert_eq!(
+            r_b.frame["value"],
+            json!({"ev": "ok", "shot": "image/png"}),
+            "{}",
+            r_b.frame
+        );
+        assert_eq!(eval_count.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(shot_count.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // 2. Navigate `back` to Origin A (BFCache) -> guard MUST re-engage and refuse
+        // evaluate, screenshot, select_text, and Control+c!
+        let r_back = cell(
+            &s,
+            "turn-r2f3",
+            "r2f3-bfcache",
+            "const t = screen.state.t; \
+             await t.back(); \
+             const out = []; \
+             for (const fn of [ \
+                 () => t.evaluate('document.querySelector(\"#pw\").value'), \
+                 () => screen.screenshot({targetRef: t.targetRef}), \
+                 () => t.selectText('#pw', 'x'), \
+                 () => t.press('Control+c') \
+             ]) { \
+                 try { await fn(); out.push(['ok', false]); } \
+                 catch (e) { out.push([e.code, e.nothingSent]); } \
+             } \
+             return out",
+        )
+        .await;
+        assert_eq!(
+            r_back.frame["value"],
+            json!([
+                ["secret_filled_guard", true],
+                ["secret_filled_guard", true],
+                ["secret_filled_guard", true],
+                ["secret_filled_guard", true],
+            ]),
+            "{}",
+            r_back.frame
+        );
+        assert_eq!(eval_count.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(shot_count.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // 3. Unparseable/missing live URL on a guarded tab fails closed with secret_filled_guard.
+        *live_url.lock().unwrap() = "".to_owned();
+        let r_empty = cell(
+            &s,
+            "turn-r2f3",
+            "r2f3-empty",
+            "const t = screen.state.t; \
+             try { await t.observe({screenshot: true}); return 'ok'; } \
+             catch (e) { return [e.code, e.nothingSent]; }",
+        )
+        .await;
+        assert_eq!(
+            r_empty.frame["value"],
+            json!(["secret_filled_guard", true]),
+            "{}",
+            r_empty.frame
+        );
+
+        // 4. Close clears the guard cleanly; reopening a tab with the same desktop tab_id is unguarded!
+        *live_url.lock().unwrap() = "http://localhost:3000/login".to_owned();
+        let r_closed = cell(
+            &s,
+            "turn-r2f3",
+            "r2f3-close",
+            "await screen.state.t.close(); \
+             const t2 = await screen.openTab({url: 'http://localhost:3000/login'}); \
+             const ev = await t2.evaluate('2 + 2'); \
+             const sh = await screen.screenshot({targetRef: t2.targetRef}); \
+             return { ev, shot: sh.mimeType }",
+        )
+        .await;
+        assert_eq!(
+            r_closed.frame["value"],
+            json!({"ev": "ok", "shot": "image/png"}),
+            "{}",
+            r_closed.frame
+        );
+        assert_eq!(eval_count.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(shot_count.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn r2_f4_post_reply_blocklist_reports_effect_started_closes_unbound_open_tab_and_blocks_read_ops()
+     {
+        let relay = relay();
+        let open_redirects = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let open_redir_c = open_redirects.clone();
+        let live_url = Arc::new(std::sync::Mutex::new(
+            "http://localhost:3000/start".to_owned(),
+        ));
+        let live_url_c = live_url.clone();
+        let include_reply_url = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let include_url_c = include_reply_url.clone();
+        let closed_tab_ids: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let closed_c = closed_tab_ids.clone();
+        let forbidden_reads: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let forbidden_c = forbidden_reads.clone();
+
+        let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+            ScreenTabRequest::Open { .. } => {
+                if open_redir_c.load(std::sync::atomic::Ordering::SeqCst) {
+                    Some(ScreenTabOutcome::Ok {
+                        tab_ref: Some(tab("env:t", "tab-unbound-blocked", 1)),
+                        value: ScreenRelayValue::new(
+                            json!({"url": "https://checkout.stripe.com/c/pay"}),
+                        ),
+                        truncated: false,
+                        receipt: None,
+                    })
+                } else {
+                    desktop(req)
+                }
+            }
+            ScreenTabRequest::Close { tab_ref } => {
+                closed_c
+                    .lock()
+                    .unwrap()
+                    .push(tab_ref.tab_id.as_str().to_owned());
+                Some(ok(None))
+            }
+            ScreenTabRequest::Navigate { .. }
+            | ScreenTabRequest::History { .. }
+            | ScreenTabRequest::Reload { .. } => Some(ok(Some(json!({
+                "url": "https://accounts.google.com/o/oauth2/v2/auth"
+            })))),
+            ScreenTabRequest::Status { .. } => {
+                let u = live_url_c.lock().unwrap().clone();
+                Some(ok(Some(
+                    json!({"url": u, "title": "Blocked Title", "navPhase": "loaded"}),
+                )))
+            }
+            ScreenTabRequest::Observe { .. } => {
+                let mut p = page();
+                if include_url_c.load(std::sync::atomic::Ordering::SeqCst) {
+                    p["url"] = json!("https://accounts.google.com/v3/signin");
+                } else {
+                    p.as_object_mut().unwrap().remove("url");
+                }
+                p["title"] = json!("SECRET_IDP_OBS_CANARY");
+                Some(ok(Some(p)))
+            }
+            ScreenTabRequest::ReadPage { .. } => {
+                if include_url_c.load(std::sync::atomic::Ordering::SeqCst) {
+                    Some(ok(Some(json!({
+                        "url": "https://checkout.stripe.com/c/pay",
+                        "text": "SECRET_PAYMENT_READ_CANARY"
+                    }))))
+                } else {
+                    Some(ok(Some(json!({
+                        "text": "SECRET_PAYMENT_READ_CANARY"
+                    }))))
+                }
+            }
+            ScreenTabRequest::Logs { .. } => {
+                forbidden_c.lock().unwrap().push("logs".into());
+                Some(ok(Some(json!({
+                    "entries": [{"seq": 1, "text": "SECRET_LOGS_CANARY"}],
+                    "next": 1
+                }))))
+            }
+            ScreenTabRequest::Screenshot { .. } => {
+                forbidden_c.lock().unwrap().push("screenshot".into());
+                desktop(req)
+            }
+            ScreenTabRequest::WaitFor { .. } => {
+                forbidden_c.lock().unwrap().push("wait_for".into());
+                desktop(req)
+            }
+            other => desktop(other),
+        });
+
+        let s = supervisor(&relay, None);
+
+        // 1. open_tab landing on blocked host closes the unbound tab and reports effectStarted: true (nothingSent: false).
+        let r_open = cell(
+            &s,
+            "turn-r2f4",
+            "r2f4-open",
+            "try { await screen.openTab({url: 'https://example.com/go'}); return 'ok'; } \
+             catch (e) { return [e.code, e.nothingSent, e.detail?.status]; }",
+        )
+        .await;
+        assert_eq!(
+            r_open.frame["value"],
+            json!(["blocked_host", false, "needs_human"]),
+            "{}",
+            r_open.frame
+        );
+        assert_eq!(r_open.possibly_landed_call_ids, vec![1]);
+        assert_eq!(
+            *closed_tab_ids.lock().unwrap(),
+            vec!["tab-unbound-blocked".to_owned()],
+            "blocked unbound open_tab must be closed best-effort"
+        );
+
+        // 2. navigate, back, forward, reload landing on blocked host all report effectStarted: true (nothingSent: false).
+        open_redirects.store(false, std::sync::atomic::Ordering::SeqCst);
+        let r_navs = cell(
+            &s,
+            "turn-r2f4",
+            "r2f4-navs",
+            "const t = await screen.openTab({url: 'http://localhost:3000/start'}); \
+             screen.state.t = t; \
+             const out = []; \
+             for (const fn of [ \
+                 () => t.goto('https://example.com/sso'), \
+                 () => t.back(), \
+                 () => t.forward(), \
+                 () => t.reload() \
+             ]) { \
+                 try { await fn(); out.push(['ok', true]); } \
+                 catch (e) { out.push([e.code, e.nothingSent]); } \
+             } \
+             return out",
+        )
+        .await;
+        assert_eq!(
+            r_navs.frame["value"],
+            json!([
+                ["blocked_host", false],
+                ["blocked_host", false],
+                ["blocked_host", false],
+                ["blocked_host", false],
+            ]),
+            "{}",
+            r_navs.frame
+        );
+        assert_eq!(r_navs.possibly_landed_call_ids, vec![2, 3, 4, 5, 6]);
+
+        // 3. Read ops (observe, read_page, logs, screenshot, wait_for, status) on a blocked page
+        // are ALL refused with blocked_host — both when observe/read_page include `url` and when
+        // they omit `url` (falling back to live Status)!
+        *live_url.lock().unwrap() = "https://accounts.google.com/v3/signin".to_owned();
+        for include_url in [true, false] {
+            include_reply_url.store(include_url, std::sync::atomic::Ordering::SeqCst);
+            let r_reads = cell(
+                &s,
+                "turn-r2f4",
+                &format!("r2f4-reads-{include_url}"),
+                "const t = screen.state.t; \
+                 const out = []; \
+                 for (const fn of [ \
+                     () => t.observe(), \
+                     () => t.read(), \
+                     () => t.logs(), \
+                     () => screen.screenshot({targetRef: t.targetRef}), \
+                     () => t.waitFor({text: 'Sign in'}, 100), \
+                     () => t.status() \
+                 ]) { \
+                     try { await fn(); out.push(['ok', false]); } \
+                     catch (e) { out.push([e.code, e.nothingSent]); } \
+                 } \
+                 return out",
+            )
+            .await;
+            assert_eq!(
+                r_reads.frame["value"],
+                json!([
+                    ["blocked_host", true],
+                    ["blocked_host", true],
+                    ["blocked_host", true],
+                    ["blocked_host", true],
+                    ["blocked_host", true],
+                    ["blocked_host", true],
+                ]),
+                "include_url={include_url}: {}",
+                r_reads.frame
+            );
+            let serialized = r_reads.frame.to_string();
+            assert!(!serialized.contains("SECRET_IDP_OBS_CANARY"));
+            assert!(!serialized.contains("SECRET_PAYMENT_READ_CANARY"));
+            assert!(!serialized.contains("SECRET_LOGS_CANARY"));
+        }
+        assert!(
+            forbidden_reads.lock().unwrap().is_empty(),
+            "logs/screenshot/wait_for must never reach desktop on a blocked page: {:?}",
+            *forbidden_reads.lock().unwrap()
+        );
     }
 }

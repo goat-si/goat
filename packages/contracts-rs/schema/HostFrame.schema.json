@@ -10606,6 +10606,36 @@
         },
         {
           "additionalProperties": false,
+          "description": "Fill a verified secret field via desktop DOM.focus (never coordinate-clicked) and\nregister the value in desktop masking memory.",
+          "properties": {
+            "op": {
+              "const": "fill_secret",
+              "type": "string"
+            },
+            "origin": {
+              "$ref": "#/$defs/ScreenRelayUrl"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            },
+            "target": {
+              "$ref": "#/$defs/ScreenTabTarget"
+            },
+            "text": {
+              "$ref": "#/$defs/ScreenRelayText"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef",
+            "target",
+            "origin",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Drag from one target to another.",
           "properties": {
             "from": {
@@ -11008,6 +11038,7 @@
               "press_key",
               "scroll",
               "set_value",
+              "fill_secret",
               "drag",
               "select_text",
               "verify_state",

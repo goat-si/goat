@@ -6,7 +6,7 @@
 // scroll-to-bottom pill (ScrollToEndButton), and optional calm bot presentation (`variant="bot"` for BotChat).
 import { use, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { LegendListRef } from "@legendapp/list/react";
-import { MessageId, RunId, ThreadId, type AssistantCitation, type OrchestrationV2ProjectedTurnItem, type OrchestrationV2RunStatus } from "@goat/contracts";
+import { EnvironmentId, MessageId, RunId, ThreadId, type AssistantCitation, type OrchestrationV2ProjectedTurnItem, type OrchestrationV2RunStatus } from "@goat/contracts";
 import type { ForkWorktreeOptions, ThreadCard } from "@goat2/contracts-rs";
 import type { InlineSkill } from "../../../packages/shared/src/inlineSkills.ts";
 import type { ChatMessage } from "../../../types.ts";
@@ -329,6 +329,10 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     READ_NULL_CARD,
   );
   const isRemote = card?.machine != null;
+  const activeThreadEnvironmentId =
+    typeof card?.machine?.nodeId === "string" && card.machine.nodeId.trim().length > 0
+      ? EnvironmentId.make(card.machine.nodeId)
+      : GOAT2_ENVIRONMENT_ID;
   const connected = useSyncExternalStore(
     client ? client.subscribe : NO_SUBSCRIBE,
     client ? () => client.getSnapshot().connection === "open" : READ_FALSE,
@@ -777,11 +781,11 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
             onRevertToTurnCount={handleRevertToTurnCount}
             isRevertingCheckpoint={isRevertingCheckpoint}
             onImageExpand={setExpandedImage}
-            activeThreadEnvironmentId={GOAT2_ENVIRONMENT_ID}
+            activeThreadEnvironmentId={activeThreadEnvironmentId}
             markdownCwd={isRemote ? undefined : cwd}
             resolvedTheme={resolvedTheme}
             timestampFormat={timestampFormat}
-            workspaceRoot={cwd}
+            workspaceRoot={isRemote ? undefined : cwd}
             anchorMessageId={null}
             onAnchorReady={noop}
             onAnchorSizeChanged={noop}

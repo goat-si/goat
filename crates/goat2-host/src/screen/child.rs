@@ -35,9 +35,14 @@ pub(super) struct Bindings {
     refs: std::collections::HashMap<String, StoredRef>,
     /// Tab targetRefs minted this turn ([super::tabs]).
     pub(super) tabs: std::collections::HashMap<String, super::tabs::StoredTab>,
-    /// Active post-fill secret readback guards keyed by desktop `tab_id` -> filled origin.
-    /// Persists across turn resets until the tab closes or proves navigation to another origin.
-    pub(super) secret_filled_origins: std::collections::HashMap<String, String>,
+    /// Active post-fill secret readback guards keyed by desktop `tab_id` -> set of filled origins.
+    /// Persists across turn resets and cross-origin navigations (protecting against BFCache
+    /// history-back restoration) until the tab closes.
+    pub(super) secret_filled_origins:
+        std::collections::HashMap<String, std::collections::HashSet<String>>,
+    /// Desktop `tab_id`s on which the agent invoked `tab_evaluate`. Persists across turn resets
+    /// until the tab cleanly navigates, reloads, or closes.
+    pub(super) script_tainted_tabs: std::collections::HashSet<String>,
 }
 
 /// A host-minted app targetRef. The host is the only validator: a cell ref is accepted when
