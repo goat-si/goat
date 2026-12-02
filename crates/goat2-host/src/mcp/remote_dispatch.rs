@@ -163,6 +163,16 @@ pub fn precheck_thread_launch(
 /// Pre-reservation validation & depth check for `task.create`.
 #[allow(clippy::result_large_err)]
 pub fn precheck_task_create(caller: &Caller, args: &TaskCreateArgs) -> Result<(), SurfaceResult> {
+    if args.mode == Some(StartMode::Wait)
+        && crate::mcp::code_run::current_active_code_cell().is_some()
+    {
+        return Err(SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "wait_forbidden",
+            "mode 'wait' is forbidden for task.create inside an active goat_run code cell; use mode 'async' and let GOAT wake you.",
+            false,
+        ));
+    }
     if caller.kind == ThreadKind::Worker {
         return Err(SurfaceResult::err(
             ErrorCode::PermissionDenied,

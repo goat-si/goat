@@ -42,6 +42,8 @@ struct CodeModeMockHost {
     plan_mode: AtomicBool,
     attached_approvals: std::sync::Mutex<Vec<(String, goat2_contracts::CodeCellApprovalMeta)>>,
     recorded_items: std::sync::Mutex<Vec<(String, goat2_contracts::ScreenRunStatus)>>,
+    code_cell_notifications: std::sync::Mutex<Vec<(String, u32, String)>>,
+    code_cell_notify_signal: Arc<tokio::sync::Notify>,
     progress_updates: std::sync::Mutex<Vec<RecordedProgress>>,
     finished_progress: std::sync::Mutex<Vec<RecordedProgress>>,
 }
@@ -190,6 +192,8 @@ impl CodeModeMockHost {
             plan_mode: AtomicBool::new(false),
             attached_approvals: std::sync::Mutex::new(Vec::new()),
             recorded_items: std::sync::Mutex::new(Vec::new()),
+            code_cell_notifications: std::sync::Mutex::new(Vec::new()),
+            code_cell_notify_signal: Arc::new(tokio::sync::Notify::new()),
             progress_updates: std::sync::Mutex::new(Vec::new()),
             finished_progress: std::sync::Mutex::new(Vec::new()),
         })
@@ -324,6 +328,21 @@ impl McpHost for CodeModeMockHost {
             .lock()
             .unwrap()
             .push((title, inner_calls, total));
+    }
+
+    async fn emit_code_cell_notify(
+        &self,
+        _caller: &api::Caller,
+        cell_id: &str,
+        seq: u32,
+        message: &str,
+    ) {
+        self.code_cell_notifications.lock().unwrap().push((
+            cell_id.to_owned(),
+            seq,
+            message.to_owned(),
+        ));
+        self.code_cell_notify_signal.notify_one();
     }
 
     async fn authorize_control_write(
@@ -742,6 +761,20 @@ async fn spawn_mcp_server(app: Router) -> (String, tokio::task::JoinHandle<()>) 
         let _ = axum::serve(listener, app).await;
     });
     (format!("http://127.0.0.1:{port}/mcp"), handle)
+}
+
+async fn code_run_over_mcp(url: &str, wrapped: bool, args: Value) -> Value {
+    if wrapped {
+        call(
+            url,
+            "claude",
+            "goat_call",
+            json!({"path":"code.run", "args":args}),
+        )
+        .await
+    } else {
+        call(url, "claude", "goat_run", args).await
+    }
 }
 
 async fn post_mcp(client: &reqwest::Client, url: &str, token: &str, body: Value) -> Value {
@@ -1217,6 +1250,7 @@ fn acp_8kib_truncation_preserves_handoff_and_cell_abort() {
                 args_summary: Some(huge_args),
             },
             possibly_landed_call_ids: vec![4],
+            truncated: Vec::new(),
         })),
     };
 
@@ -2259,4 +2293,669 @@ fn plan_mode_key_and_launch_args_folding_cases() {
         "default",
     ])));
     assert!(!launch_args_is_plan_mode(&to_vec(&[])));
+}
+
+#[tokio::test]
+async fn code_run_kv_persists_across_poison_reset_and_isolates_threads() {
+    let host = CodeModeMockHost::new();
+    let svc = host.service();
+    let claude_grant = host.grant("claude").unwrap();
+    let other_grant = host.grant("antigravity").unwrap();
+    let breaker = crate::mcp::circuit_breaker::McpCircuitBreaker::default();
+
+    // Cell 1: store an object and explicit `null`, then trigger a deadline poison.
+    let cell1 = r#"
+await goat.store("plan", { step: 2, items: ["a", "b"] });
+await goat.store("explicitNull", null);
+while (true) {}
+"#;
+    let res1 = svc
+        .call(
+            &breaker,
+            claude_grant.clone(),
+            "code.run",
+            json!({
+                "code": cell1,
+                "limits": { "cellWallMs": 500 }
+            }),
+        )
+        .await;
+    let SurfaceResult::Ok { value: v1, .. } = res1 else {
+        panic!("expected Ok poisoned frame, got {res1:?}");
+    };
+    assert_eq!(v1["status"], "deadline", "{v1}");
+    assert_eq!(v1["poisoned"], true, "{v1}");
+
+    // Cell 2: fresh cell (no lineageId, reset: true) loads both keys, checks missing key is
+    // `undefined`, and verifies delete returns true once then false.
+    let cell2 = r#"
+const plan = await goat.load("plan");
+const nullVal = await goat.load("explicitNull");
+const missing = await goat.load("missing_key");
+const del1 = await goat.delete("plan");
+const del2 = await goat.delete("plan");
+const afterDel = await goat.load("plan");
+return {
+  plan,
+  nullVal,
+  nullIsStrictNull: nullVal === null,
+  missingIsUndefined: missing === undefined,
+  del1,
+  del2,
+  afterDelIsUndefined: afterDel === undefined,
+};
+"#;
+    let res2 = svc
+        .call(
+            &breaker,
+            claude_grant,
+            "code.run",
+            json!({ "code": cell2, "reset": true }),
+        )
+        .await;
+    let SurfaceResult::Ok { value: v2, .. } = res2 else {
+        panic!("expected Ok on cell 2, got {res2:?}");
+    };
+    assert_eq!(v2["status"], "completed", "{v2}");
+    assert_eq!(
+        v2["value"]["plan"],
+        json!({ "step": 2, "items": ["a", "b"] })
+    );
+    assert_eq!(v2["value"]["nullVal"], Value::Null);
+    assert_eq!(v2["value"]["nullIsStrictNull"], true);
+    assert_eq!(v2["value"]["missingIsUndefined"], true);
+    assert_eq!(v2["value"]["del1"], true);
+    assert_eq!(v2["value"]["del2"], false);
+    assert_eq!(v2["value"]["afterDelIsUndefined"], true);
+
+    // Cell 3: another thread MUST NOT see `thr_claude`'s keys.
+    let cell3 = r#"
+const seen = await goat.load("explicitNull");
+return { isUndefined: seen === undefined };
+"#;
+    let res3 = svc
+        .call(&breaker, other_grant, "code.run", json!({ "code": cell3 }))
+        .await;
+    let SurfaceResult::Ok { value: v3, .. } = res3 else {
+        panic!("expected Ok on cell 3, got {res3:?}");
+    };
+    assert_eq!(v3["status"], "completed", "{v3}");
+    assert_eq!(v3["value"]["isUndefined"], true, "{v3}");
+}
+
+#[tokio::test]
+async fn code_run_kv_enforces_entry_value_and_key_limits() {
+    let host = CodeModeMockHost::new();
+    let svc = host.service();
+    let claude_grant = host.grant("claude").unwrap();
+    let other_grant = host.grant("antigravity").unwrap();
+    let breaker = crate::mcp::circuit_breaker::McpCircuitBreaker::default();
+
+    // Cell 1: verify invalid keys and >16 KiB value rejections, then store 40 entries.
+    let cell1 = r#"
+async function catchErr(fn) {
+  try {
+    await fn();
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, code: e.code, reason: e.reason };
+  }
+}
+const emptyKey = await catchErr(() => goat.store("", 1));
+const ctrlKey = await catchErr(() => goat.store("bad\nkey", 1));
+const longKey = await catchErr(() => goat.store("k".repeat(129), 1));
+const bigVal = await catchErr(() => goat.store("big", "x".repeat(17 * 1024)));
+for (let i = 0; i < 40; i++) {
+  await goat.store("k_" + i, i);
+}
+return { emptyKey, ctrlKey, longKey, bigVal };
+"#;
+    let SurfaceResult::Ok { value: v1, .. } = svc
+        .call(
+            &breaker,
+            claude_grant.clone(),
+            "code.run",
+            json!({ "code": cell1 }),
+        )
+        .await
+    else {
+        panic!("cell 1 failed");
+    };
+    assert_eq!(v1["status"], "completed", "{v1}");
+    assert_eq!(v1["value"]["emptyKey"]["code"], "invalid_argument", "{v1}");
+    assert_eq!(v1["value"]["ctrlKey"]["code"], "invalid_argument", "{v1}");
+    assert_eq!(v1["value"]["longKey"]["code"], "invalid_argument", "{v1}");
+    assert_eq!(v1["value"]["bigVal"]["code"], "kv_limit", "{v1}");
+    assert_eq!(
+        v1["value"]["bigVal"]["reason"], "kv_value_too_large",
+        "{v1}"
+    );
+
+    // Cell 2: store 24 more entries (reaching 64 total), verify overwrite succeeds, then 65th fails.
+    let cell2 = r#"
+for (let i = 40; i < 64; i++) {
+  await goat.store("k_" + i, i);
+}
+await goat.store("k_0", "overwritten");
+const updated = await goat.load("k_0");
+let overflow = null;
+try {
+  await goat.store("k_64", 64);
+} catch (e) {
+  overflow = { code: e.code, reason: e.reason };
+}
+return { updated, overflow };
+"#;
+    let SurfaceResult::Ok { value: v2, .. } = svc
+        .call(&breaker, claude_grant, "code.run", json!({ "code": cell2 }))
+        .await
+    else {
+        panic!("cell 2 failed");
+    };
+    assert_eq!(v2["status"], "completed", "{v2}");
+    assert_eq!(v2["value"]["updated"], "overwritten", "{v2}");
+    assert_eq!(v2["value"]["overflow"]["code"], "kv_limit", "{v2}");
+    assert_eq!(v2["value"]["overflow"]["reason"], "kv_entry_limit", "{v2}");
+
+    // Cell 3 (separate thread): verify 128 KiB per-thread total byte limit.
+    let cell3 = r#"
+const chunk = "a".repeat(16 * 1024 - 16);
+for (let i = 0; i < 8; i++) {
+  await goat.store("b_" + i, chunk);
+}
+let bytesOverflow = null;
+try {
+  await goat.store("b_overflow", chunk);
+} catch (e) {
+  bytesOverflow = { code: e.code, reason: e.reason };
+}
+return { bytesOverflow };
+"#;
+    let SurfaceResult::Ok { value: v3, .. } = svc
+        .call(&breaker, other_grant, "code.run", json!({ "code": cell3 }))
+        .await
+    else {
+        panic!("cell 3 failed");
+    };
+    assert_eq!(v3["status"], "completed", "{v3}");
+    assert_eq!(v3["value"]["bytesOverflow"]["code"], "kv_limit", "{v3}");
+    assert_eq!(
+        v3["value"]["bytesOverflow"]["reason"], "kv_bytes_limit",
+        "{v3}"
+    );
+}
+
+#[tokio::test]
+async fn code_run_notify_streams_mid_cell_before_completion_and_redacts_secrets() {
+    let host = CodeModeMockHost::new();
+    host.provider_update_delay_ms.store(400, Ordering::SeqCst);
+    let svc = host.service();
+    let grant = host.grant("claude").unwrap();
+    let breaker = crate::mcp::circuit_breaker::McpCircuitBreaker::default();
+
+    let script = r#"
+goat.notify("phase 1: ghp_1234567890abcdef1234567890abcdef1234");
+const upd = await goat.call("provider.update", { instanceId: "claude", codeMode: "auto" });
+return { ok: true, upd };
+"#;
+
+    let svc_task = svc.clone();
+    let grant_task = grant.clone();
+    let breaker_task = breaker.clone();
+    let handle = tokio::spawn(async move {
+        svc_task
+            .call(
+                &breaker_task,
+                grant_task,
+                "code.run",
+                json!({ "code": script }),
+            )
+            .await
+    });
+
+    // Wait for the mid-cell notification to arrive BEFORE the 400 ms `provider.update` finishes.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while host.code_cell_notifications.lock().unwrap().is_empty() {
+            host.code_cell_notify_signal.notified().await;
+        }
+    })
+    .await
+    .expect("timed out waiting for mid-cell notification");
+
+    assert!(
+        !handle.is_finished(),
+        "notification must arrive while cell is still blocked on provider.update"
+    );
+    assert_eq!(
+        host.provider_update_calls.load(Ordering::SeqCst),
+        0,
+        "provider.update must still be in flight when mid-cell notification arrives"
+    );
+    {
+        let notes = host.code_cell_notifications.lock().unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].1, 1);
+        assert!(notes[0].2.contains("phase 1:"), "got {:?}", notes[0].2);
+        assert!(
+            !notes[0]
+                .2
+                .contains("ghp_1234567890abcdef1234567890abcdef1234"),
+            "secret token must be redacted from mid-cell notification: {:?}",
+            notes[0].2
+        );
+    }
+
+    let res = handle.await.expect("cell task joined");
+    let SurfaceResult::Ok { value, .. } = res else {
+        panic!("expected Ok, got {res:?}");
+    };
+    assert_eq!(value["status"], "completed", "{value}");
+    let notes_json = value["notifications"]
+        .as_array()
+        .expect("notifications array present");
+    assert_eq!(notes_json.len(), 1);
+    assert!(
+        !notes_json[0]
+            .as_str()
+            .unwrap()
+            .contains("ghp_1234567890abcdef1234567890abcdef1234"),
+        "returned notifications must be redacted: {value}"
+    );
+
+    // Cap at 32 notifications sets `"notifications"` in `truncated`, while the echoed fallback
+    // tail stays bounded (<= 8 entries) so it never crowds out `value`.
+    host.provider_update_delay_ms.store(0, Ordering::SeqCst);
+    host.code_cell_notifications.lock().unwrap().clear();
+    let cap_script = r#"
+for (let i = 0; i < 40; i++) {
+  goat.notify("step " + i);
+}
+return "done";
+"#;
+    let SurfaceResult::Ok { value: v_cap, .. } = svc
+        .call(
+            &breaker,
+            grant.clone(),
+            "code.run",
+            json!({ "code": cap_script }),
+        )
+        .await
+    else {
+        panic!("cap cell failed");
+    };
+    assert_eq!(v_cap["status"], "completed", "{v_cap}");
+    assert_eq!(
+        host.code_cell_notifications.lock().unwrap().len(),
+        32,
+        "host must receive exactly 32 notifications before capping"
+    );
+    let echoed = v_cap["notifications"].as_array().unwrap();
+    assert_eq!(echoed.len(), 8, "echoed tail must cap at 8: {v_cap}");
+    assert_eq!(echoed.first().unwrap(), "step 24", "{v_cap}");
+    assert_eq!(echoed.last().unwrap(), "step 31", "{v_cap}");
+    let truncated = v_cap["truncated"]
+        .as_array()
+        .expect("truncated array present");
+    assert!(
+        truncated.iter().any(|v| v == "notifications"),
+        "expected 'notifications' in truncated flags: {v_cap}"
+    );
+
+    // Regression (P1-1): a secret crossing the 1024-byte display boundary must be redacted in full
+    // BEFORE host truncation so no unredacted prefix leaks; >8 KiB messages are dropped intact.
+    host.code_cell_notifications.lock().unwrap().clear();
+    let boundary_script = r#"
+goat.notify("a".repeat(1000) + " ghp_1234567890abcdef1234567890abcdef1234");
+goat.notify("b".repeat(9000));
+return "ok";
+"#;
+    let SurfaceResult::Ok { value: v_bound, .. } = svc
+        .call(
+            &breaker,
+            grant,
+            "code.run",
+            json!({ "code": boundary_script }),
+        )
+        .await
+    else {
+        panic!("boundary cell failed");
+    };
+    assert_eq!(v_bound["status"], "completed", "{v_bound}");
+    let bound_notes = host.code_cell_notifications.lock().unwrap().clone();
+    assert_eq!(
+        bound_notes.len(),
+        1,
+        "only the <=8KiB notification should be delivered; >8KiB dropped intact: {bound_notes:?}"
+    );
+    let delivered_msg = &bound_notes[0].2;
+    assert!(
+        delivered_msg.len() <= 1024,
+        "host must truncate after redaction to <=1024 B: len={}",
+        delivered_msg.len()
+    );
+    assert!(
+        !delivered_msg.contains("ghp_"),
+        "secret prefix crossing 1024 B boundary must NEVER leak unredacted: {delivered_msg:?}"
+    );
+    let bound_trunc = v_bound["truncated"]
+        .as_array()
+        .expect("oversized 9KiB notify must flag notifications truncation");
+    assert!(
+        bound_trunc.iter().any(|v| v == "notifications"),
+        "{v_bound}"
+    );
+}
+
+#[tokio::test]
+async fn code_run_host_side_rejects_task_create_and_thread_start_mode_wait_inside_active_code_cell()
+{
+    let host = CodeModeMockHost::new();
+    let svc = host.service();
+    let grant = host.grant("claude").unwrap();
+    let caller = host.caller(&grant).await.unwrap();
+    let breaker = crate::mcp::circuit_breaker::McpCircuitBreaker::default();
+
+    let wait_task_args: api::TaskCreateArgs =
+        serde_json::from_value(json!({ "task": "x", "mode": "wait" })).unwrap();
+
+    let active = api::ActiveCodeCellCall {
+        cell_id: "cell_host_guard".to_owned(),
+        lineage_id: "lin_host_guard".to_owned(),
+        step_index: 0,
+        path: "task.create".to_owned(),
+        fingerprint: "fp_host_guard".to_owned(),
+        call_line: Some(1),
+        args_summary: None,
+        completed_steps: Vec::new(),
+        redacted_script: Arc::new(String::new()),
+    };
+
+    // Bypass `goat_prelude.js` and `child.rs` completely by entering `ACTIVE_CODE_CELL_CALL`
+    // directly: Service::call AND remote_dispatch::precheck_task_create MUST reject mode:"wait"!
+    code_run::ACTIVE_CODE_CELL_CALL
+        .scope(active, async {
+            let task_res = svc
+                .call(
+                    &breaker,
+                    grant.clone(),
+                    "task.create",
+                    json!({ "task": "x", "mode": "wait" }),
+                )
+                .await;
+            match task_res {
+                SurfaceResult::Error { error } => {
+                    assert_eq!(error.code, ErrorCode::InvalidRequest, "{error:?}");
+                    assert_eq!(error.reason, "wait_forbidden", "{error:?}");
+                }
+                other => panic!("expected wait_forbidden for task.create, got {other:?}"),
+            }
+
+            let start_res = svc
+                .call(
+                    &breaker,
+                    grant.clone(),
+                    "thread.start",
+                    json!({ "task": "x", "mode": "wait" }),
+                )
+                .await;
+            match start_res {
+                SurfaceResult::Error { error } => {
+                    assert_eq!(error.code, ErrorCode::InvalidRequest, "{error:?}");
+                    assert_eq!(error.reason, "wait_forbidden", "{error:?}");
+                }
+                other => panic!("expected wait_forbidden for thread.start, got {other:?}"),
+            }
+
+            let wait_res = svc
+                .call(
+                    &breaker,
+                    grant.clone(),
+                    "thread.wait",
+                    json!({ "threadId": "thr_child_1" }),
+                )
+                .await;
+            match wait_res {
+                SurfaceResult::Error { error } => {
+                    assert_eq!(error.code, ErrorCode::InvalidRequest, "{error:?}");
+                    assert_eq!(error.reason, "wait_forbidden", "{error:?}");
+                }
+                other => panic!("expected wait_forbidden for thread.wait, got {other:?}"),
+            }
+
+            let precheck_res = remote_dispatch::precheck_task_create(&caller, &wait_task_args);
+            match precheck_res {
+                Err(SurfaceResult::Error { error }) => {
+                    assert_eq!(error.code, ErrorCode::InvalidRequest, "{error:?}");
+                    assert_eq!(error.reason, "wait_forbidden", "{error:?}");
+                }
+                other => {
+                    panic!("expected wait_forbidden from precheck_task_create, got {other:?}")
+                }
+            }
+        })
+        .await;
+
+    assert_eq!(host.task_create_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(host.thread_start_calls.load(Ordering::SeqCst), 0);
+
+    // Outside `ACTIVE_CODE_CELL_CALL`, normal calls with mode:"wait" are NOT blocked by this guard.
+    assert!(remote_dispatch::precheck_task_create(&caller, &wait_task_args).is_ok());
+    let ok_task = svc
+        .call(
+            &breaker,
+            grant.clone(),
+            "task.create",
+            json!({ "task": "x", "mode": "wait" }),
+        )
+        .await;
+    assert!(
+        matches!(ok_task, SurfaceResult::Ok { .. }),
+        "expected task.create outside code cell to succeed, got {ok_task:?}"
+    );
+    let ok_start = svc
+        .call(
+            &breaker,
+            grant,
+            "thread.start",
+            json!({ "task": "x", "mode": "wait" }),
+        )
+        .await;
+    assert!(
+        matches!(ok_start, SurfaceResult::Ok { .. }),
+        "expected thread.start outside code cell to succeed, got {ok_start:?}"
+    );
+    assert_eq!(host.task_create_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(host.thread_start_calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn code_run_direct_and_wrapped_mcp_serialize_notification_tail_and_truncation() {
+    let host = CodeModeMockHost::new();
+    let app = router_with_challenge_store(
+        host.clone(),
+        Arc::new(crate::http_guard::McpChallengeStore::new()),
+        false,
+    );
+    let (url, server) = spawn_mcp_server(app).await;
+    for wrapped in [false, true] {
+        let result = code_run_over_mcp(
+            &url,
+            wrapped,
+            json!({"code": r#"
+for (let i = 0; i < 12; i++) goat.notify("phase " + i);
+return {answer: 42};
+"#}),
+        )
+        .await;
+        assert_eq!(result["status"], "ok", "wrapped={wrapped}: {result}");
+        assert_eq!(
+            result["value"]["status"], "completed",
+            "wrapped={wrapped}: {result}"
+        );
+        assert_eq!(result["value"]["value"]["answer"], 42);
+        assert_eq!(
+            result["value"]["notifications"],
+            json!([
+                "phase 4", "phase 5", "phase 6", "phase 7", "phase 8", "phase 9", "phase 10",
+                "phase 11"
+            ])
+        );
+        assert!(
+            result["value"]["truncated"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|x| x == "notifications")
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn code_run_direct_and_wrapped_mcp_serialize_needs_human_notification_truncation() {
+    let host = CodeModeMockHost::new();
+    host.require_approval_for_update
+        .store(true, Ordering::SeqCst);
+    let app = router_with_challenge_store(
+        host.clone(),
+        Arc::new(crate::http_guard::McpChallengeStore::new()),
+        false,
+    );
+    let (url, server) = spawn_mcp_server(app).await;
+    for wrapped in [false, true] {
+        let result = code_run_over_mcp(
+            &url,
+            wrapped,
+            json!({"code": r#"
+for (let i = 0; i < 40; i++) goat.notify("phase " + i);
+await goat.call("provider.update", {instanceId: "claude", codeMode: "off"});
+"#}),
+        )
+        .await;
+        assert_eq!(
+            result["status"], "needs_human",
+            "wrapped={wrapped}: {result}"
+        );
+        assert_eq!(
+            result["cellAbort"]["blockedCall"]["path"],
+            "provider.update"
+        );
+        assert!(
+            result["cellAbort"]["truncated"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|x| x == "notifications"),
+            "wrapped={wrapped}: {result}"
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn code_run_direct_and_wrapped_mcp_serialize_unknown_outcome_notification_truncation() {
+    let host = CodeModeMockHost::new();
+    let app = router_with_challenge_store(
+        host.clone(),
+        Arc::new(crate::http_guard::McpChallengeStore::new()),
+        false,
+    );
+    let (url, server) = spawn_mcp_server(app).await;
+    for wrapped in [false, true] {
+        let lineage = if wrapped {
+            "lin_notify_wrapped"
+        } else {
+            "lin_notify_direct"
+        };
+        let args = json!({"limit":3});
+        host.journals.create_lineage("thr_claude", lineage);
+        host.journals
+            .record_unknown_outcome(
+                "thr_claude",
+                lineage,
+                0,
+                "thread.list",
+                crate::screen::journal::step_fingerprint("thread.list", &args),
+                crate::screen::journal::step_key(lineage, 0),
+            )
+            .unwrap();
+        let result = code_run_over_mcp(
+            &url,
+            wrapped,
+            json!({"lineageId":lineage,"code":r#"
+for (let i = 0; i < 40; i++) goat.notify("phase " + i);
+await goat.call("thread.list", {limit: 3});
+"#}),
+        )
+        .await;
+        assert_eq!(result["status"], "error", "wrapped={wrapped}: {result}");
+        assert_eq!(result["error"]["reason"], "unknown_outcome");
+        assert!(
+            result["error"]["details"]["truncated"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|x| x == "notifications"),
+            "wrapped={wrapped}: {result}"
+        );
+    }
+    assert_eq!(host.thread_list_calls.load(Ordering::SeqCst), 0);
+    server.abort();
+}
+
+#[tokio::test]
+async fn code_run_plan_mode_kv_lineage_replays_without_reapplying_mutations() {
+    let host = CodeModeMockHost::new();
+    host.plan_mode.store(true, Ordering::SeqCst);
+    let svc = host.service();
+    let grant = host.grant("claude").unwrap();
+    let breaker = crate::mcp::circuit_breaker::McpCircuitBreaker::default();
+    let script = r#"await goat.store("key", "first"); return await goat.load("key");"#;
+    let first = svc
+        .call(&breaker, grant.clone(), "code.run", json!({"code":script}))
+        .await;
+    let SurfaceResult::Ok { value, .. } = first else {
+        panic!("first cell: {first:?}")
+    };
+    assert_eq!(value["value"], "first", "{value}");
+    let lineage = value["lineageId"].as_str().unwrap().to_owned();
+    let changed = svc
+        .call(
+            &breaker,
+            grant.clone(),
+            "code.run",
+            json!({"code":r#"await goat.store("key", "second"); return await goat.load("key");"#}),
+        )
+        .await;
+    let SurfaceResult::Ok { value, .. } = changed else {
+        panic!("change cell: {changed:?}")
+    };
+    assert_eq!(value["value"], "second", "{value}");
+    let replay = svc
+        .call(
+            &breaker,
+            grant.clone(),
+            "code.run",
+            json!({"code":script,"lineageId":lineage}),
+        )
+        .await;
+    let SurfaceResult::Ok { value, .. } = replay else {
+        panic!("replay cell: {replay:?}")
+    };
+    assert_eq!(value["value"], "first", "{value}");
+    let after = svc
+        .call(
+            &breaker,
+            grant,
+            "code.run",
+            json!({"code":r#"return await goat.load("key");"#}),
+        )
+        .await;
+    let SurfaceResult::Ok { value, .. } = after else {
+        panic!("read cell: {after:?}")
+    };
+    assert_eq!(
+        value["value"], "second",
+        "replay must not reapply the store: {value}"
+    );
 }

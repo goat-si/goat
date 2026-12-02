@@ -1377,8 +1377,20 @@ impl Host {
             .and_then(|c| c.workspace)
             .and_then(|w| w.worktree_path)
             .is_some();
+        if let Err(error) = self.inner.cell_journals.begin_thread_delete(id.as_str()) {
+            self.retire_actor(id, &actor);
+            return Err(Refusal::new(
+                Reason::Internal,
+                format!("could not fence thread cell state: {error}"),
+            ));
+        }
         let (seq, result) = self.delete_published(id);
         self.retire_actor(id, &actor);
+        let cleanup = if self.inner.store.card(id).is_some() {
+            self.inner.cell_journals.unfence_thread(id.as_str())
+        } else {
+            self.inner.cell_journals.purge_fenced_thread(id.as_str())
+        };
         if seq.is_some() || result.is_ok() {
             self.inner.project_scripts.stop_all_for_thread(id).await;
             self.forget_thread(id);
@@ -1400,6 +1412,12 @@ impl Host {
             {
                 self.inner.storage_cleanup.request_sweep();
             }
+        }
+        if let Err(error) = cleanup {
+            return Err(Refusal::new(
+                Reason::Internal,
+                format!("thread cell-state cleanup pending: {error}"),
+            ));
         }
         match (seq, result) {
             (_, Ok(())) => Ok(()),
@@ -1559,8 +1577,31 @@ impl Host {
 
         // The deleted actor still holds the id (and refuses everything) through the store delete,
         // so a concurrent command never spawns a replacement for a card that still exists.
+        if let Err(error) = self.inner.cell_journals.begin_thread_delete(id.as_str()) {
+            self.retire_actor(id, &actor);
+            let rollback_snapshot = receipt.snapshot_dir.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                let _guard = RECEIPTS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+                if let Ok(mut receipts) = read_delete_receipts(&data_dir) {
+                    receipts.retain(|r| r.receipt_id != receipt_id);
+                    if write_delete_receipts(&data_dir, &receipts).is_ok() {
+                        remove_snapshot_safely(&data_dir, &rollback_snapshot);
+                    }
+                }
+            })
+            .await;
+            return Err(Refusal::new(
+                Reason::Internal,
+                format!("could not fence thread cell state: {error}"),
+            ));
+        }
         let (seq, result) = self.delete_published(id);
         self.retire_actor(id, &actor);
+        let cleanup = if self.inner.store.card(id).is_some() {
+            self.inner.cell_journals.unfence_thread(id.as_str())
+        } else {
+            self.inner.cell_journals.purge_fenced_thread(id.as_str())
+        };
         // The host's other state for the thread goes only once its card is gone; after a failed
         // delete the thread is still there, and a fresh actor may already be using it.
         if seq.is_some() || result.is_ok() {
@@ -1584,6 +1625,12 @@ impl Host {
             {
                 self.inner.storage_cleanup.request_sweep();
             }
+        }
+        if let Err(error) = cleanup {
+            return Err(Refusal::new(
+                Reason::Internal,
+                format!("thread cell-state cleanup pending: {error}"),
+            ));
         }
         match (seq, result) {
             (_, Ok(())) => Ok(receipt),
@@ -1709,6 +1756,25 @@ impl Host {
             )));
         }
 
+        self.inner
+            .cell_journals
+            .fence_thread(receipt.thread_id.as_str())
+            .map_err(|e| {
+                Refusal::new(
+                    Reason::Internal,
+                    format!("could not fence thread cell state for restore: {e}"),
+                )
+            })?;
+        self.inner
+            .cell_journals
+            .purge_fenced_thread(receipt.thread_id.as_str())
+            .map_err(|e| {
+                Refusal::new(
+                    Reason::Internal,
+                    format!("thread cell-state cleanup pending: {e}"),
+                )
+            })?;
+
         // Enforce strict path containment inside <data_dir>/deleted-threads/ before reading any file.
         let snapshot_dir = validate_snapshot_dir(data_dir, &receipt.snapshot_dir).map_err(|err| {
             Refusal::new(
@@ -1819,6 +1885,16 @@ impl Host {
                 format!("Thread restored but failed to update delete receipt: {err}"),
             )
         })?;
+
+        self.inner
+            .cell_journals
+            .unfence_thread(receipt.thread_id.as_str())
+            .map_err(|e| {
+                Refusal::new(
+                    Reason::Internal,
+                    format!("thread restored but cell state remains fenced: {e}"),
+                )
+            })?;
 
         Ok(restored_card)
     }

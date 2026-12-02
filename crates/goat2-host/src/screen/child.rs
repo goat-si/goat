@@ -931,6 +931,9 @@ impl ScreenChild {
         let mut per_tool_counts: HashMap<String, u32> = HashMap::new();
         let mut cell_task_count: u32 = 0;
         let mut next_step_index: u32 = 0;
+        let mut notify_count = 0u32;
+        let mut notify_bytes = 0usize;
+        let mut notifications_truncated = false;
 
         // The cell's effective reply limits: its own lowering-only request, else the contract
         // defaults (the request was validated against the ceilings on the way in).
@@ -1052,7 +1055,7 @@ impl ScreenChild {
                         Err(_) => return Err(ChildError::Protocol),
                     },
                     Event::Frame(frame_res) => {
-                        let frame = frame_res?;
+                        let mut frame = frame_res?;
                         if frame["cellId"] != cell_id {
                             read_set.abort_all();
                             if let Some(w) = write_inflight.take() {
@@ -1062,6 +1065,9 @@ impl ScreenChild {
                         }
                         match frame["t"].as_str() {
                             Some("result") => {
+                                if notifications_truncated {
+                                    frame["notificationsTruncated"] = json!(true);
+                                }
                                 read_set.abort_all();
                                 if let Some(w) = write_inflight.take() {
                                     w.handle.abort();
@@ -1080,6 +1086,36 @@ impl ScreenChild {
                                     unknown_outcome: None,
                                     poisoned,
                                 });
+                            }
+                            Some("notify")
+                                if frame["runId"] == run_id && frame["turnId"] == turn_id =>
+                            {
+                                if mode == super::goat_port::CellMode::Code
+                                    && let Some(ctx) = code_ctx.as_ref()
+                                {
+                                    let seq = frame["seq"].as_u64().ok_or(ChildError::Protocol)?;
+                                    if seq != u64::from(notify_count) + 1 {
+                                        return Err(ChildError::Protocol);
+                                    }
+                                    notify_count += 1;
+                                    let raw =
+                                        frame["message"].as_str().ok_or(ChildError::Protocol)?;
+                                    let redacted = ctx.port.redact_text(raw);
+                                    let message =
+                                        super::journal::truncate_utf8_bytes(&redacted, 1024);
+                                    if redacted.len() > message.len() {
+                                        notifications_truncated = true;
+                                    }
+                                    if notify_count > 32
+                                        || message.len() > 16 * 1024usize - notify_bytes
+                                    {
+                                        notifications_truncated = true;
+                                    } else if !message.is_empty() {
+                                        notify_bytes += message.len();
+                                        ctx.port.notify(notify_count, message).await;
+                                    }
+                                }
+                                continue;
                             }
                             Some("call")
                                 if frame["callId"].as_u64().is_some()
@@ -1101,6 +1137,122 @@ impl ScreenChild {
                                 }
 
                                 let method_name = frame["method"].as_str().unwrap_or_default();
+
+                                if matches!(method_name, "goat.store" | "goat.load" | "goat.delete")
+                                {
+                                    let Some(ctx) = code_ctx
+                                        .as_ref()
+                                        .filter(|_| mode == super::goat_port::CellMode::Code)
+                                    else {
+                                        send_frame(input, &json!({"t":"reply","cellId":cell_id,"callId":id,"error":{"code":"unavailable","message":"Code Mode host bridge is not attached.","effectStarted":false}})).await?;
+                                        continue;
+                                    };
+                                    if frame["parallel"] == true && method_name != "goat.load" {
+                                        send_frame(input, &json!({"t":"reply","cellId":cell_id,"callId":id,"error":{"code":"parallel_read_only","message":"goat.parallel only allows read-only tools.","effectStarted":false}})).await?;
+                                        continue;
+                                    }
+                                    let args = frame["args"]
+                                        .as_array()
+                                        .and_then(|a| a.first())
+                                        .cloned()
+                                        .unwrap_or(Value::Null);
+                                    let step = next_step_index;
+                                    next_step_index = next_step_index.saturating_add(1);
+                                    let mut decision = ctx.journal.kv_execute_step(
+                                        thread,
+                                        &ctx.lineage_id,
+                                        step,
+                                        method_name,
+                                        &args,
+                                    );
+                                    if decision.as_ref().is_err_and(|err| err.effect_started) {
+                                        landed.lock().unwrap().insert(id);
+                                        ctx.journal
+                                            .record_unknown_outcome(
+                                                thread,
+                                                &ctx.lineage_id,
+                                                step,
+                                                method_name,
+                                                super::journal::step_fingerprint(
+                                                    method_name,
+                                                    &args,
+                                                ),
+                                                super::journal::step_key(&ctx.lineage_id, step),
+                                            )
+                                            .map_err(|_| ChildError::Protocol)?;
+                                        decision =
+                                            Ok(super::journal::ReplayDecision::UnknownOutcome {
+                                                step_index: step,
+                                                path: method_name.to_owned(),
+                                            });
+                                    }
+                                    if let Ok(super::journal::ReplayDecision::UnknownOutcome {
+                                        step_index,
+                                        path,
+                                    }) = &decision
+                                    {
+                                        read_set.abort_all();
+                                        write_queue.clear();
+                                        if let Some(w) = write_inflight.take() {
+                                            w.handle.abort();
+                                        }
+                                        let _ = send_frame(input, &json!({"t":"abort","cellId":cell_id,"callId":id,"reason":"unknown_outcome"})).await;
+                                        let mut abort_frame = timeout(NEEDS_HUMAN_ABORT_WAIT, async {
+                                            loop {
+                                                let f = read_frame_cancel_safe(output, &mut read_buf).await?;
+                                                if f["cellId"] == cell_id && f["t"] == "result" { return Ok::<Value, ChildError>(f); }
+                                            }
+                                        }).await.ok().and_then(Result::ok).unwrap_or_else(|| json!({"t":"result","cellId":cell_id,"status":"aborted","console":[]}));
+                                        if notifications_truncated {
+                                            abort_frame["notificationsTruncated"] = json!(true);
+                                        }
+                                        return Ok(ChildRunOutput {
+                                            frame: abort_frame,
+                                            needs_human: None,
+                                            unknown_outcome: Some((*step_index, path.clone())),
+                                            poisoned: true,
+                                        });
+                                    }
+                                    let reply = match decision {
+                                        Ok(super::journal::ReplayDecision::ReplayHit {
+                                            result,
+                                            ..
+                                        }) => {
+                                            if serde_json::to_vec(&result).map_or(true, |v| {
+                                                v.len().saturating_add(RESULT_WRAPPER_BYTES)
+                                                    > code_limits.return_bytes as usize
+                                            }) {
+                                                json!({"error":{"code":"reply_too_large","reason":"reply_too_large","message":"The KV reply exceeded the cell return limit.","retryable":false,"effectStarted":false}})
+                                            } else {
+                                                json!({"result":{"v":result}})
+                                            }
+                                        }
+                                        Ok(
+                                            super::journal::ReplayDecision::IdempotencyConflict {
+                                                ..
+                                            },
+                                        ) => {
+                                            json!({"error":{"code":"idempotency_conflict","message":"KV step conflicts with the recorded journal.","effectStarted":false}})
+                                        }
+                                        Ok(super::journal::ReplayDecision::UnknownOutcome {
+                                            ..
+                                        }) => {
+                                            json!({"error":{"code":"unknown_outcome","message":"KV step has an unknown outcome.","effectStarted":true}})
+                                        }
+                                        Ok(super::journal::ReplayDecision::Execute { .. }) => {
+                                            return Err(ChildError::Protocol);
+                                        }
+                                        Err(err) => {
+                                            json!({"error":{"code":err.code,"reason":err.reason,"message":err.message,"retryable":false,"effectStarted":err.effect_started}})
+                                        }
+                                    };
+                                    let mut reply = reply;
+                                    reply["t"] = json!("reply");
+                                    reply["cellId"] = json!(cell_id);
+                                    reply["callId"] = json!(id);
+                                    send_frame(input, &reply).await?;
+                                    continue;
+                                }
 
                                 // Universal Code Mode (`goat.call`, `goat.describe`, `goat.task`).
                                 if let Some(mut parsed) = parse_goat_call(method_name, &frame) {
@@ -1285,7 +1437,7 @@ impl ScreenChild {
                                                 }),
                                             )
                                             .await;
-                                            let abort_frame =
+                                            let mut abort_frame =
                                                 timeout(NEEDS_HUMAN_ABORT_WAIT, async {
                                                     loop {
                                                         let f = read_frame_cancel_safe(
@@ -1311,6 +1463,9 @@ impl ScreenChild {
                                                         "console": []
                                                     })
                                                 });
+                                            if notifications_truncated {
+                                                abort_frame["notificationsTruncated"] = json!(true);
+                                            }
                                             return Ok(ChildRunOutput {
                                                 frame: abort_frame,
                                                 needs_human: None,
@@ -1994,7 +2149,7 @@ impl ScreenChild {
                                 }),
                             )
                             .await;
-                            let abort_frame = timeout(NEEDS_HUMAN_ABORT_WAIT, async {
+                            let mut abort_frame = timeout(NEEDS_HUMAN_ABORT_WAIT, async {
                                 loop {
                                     let f = read_frame_cancel_safe(output, &mut read_buf).await?;
                                     if f["cellId"] == cell_id && f["t"] == "result" {
@@ -2013,6 +2168,9 @@ impl ScreenChild {
                                     "console": []
                                 })
                             });
+                            if notifications_truncated {
+                                abort_frame["notificationsTruncated"] = json!(true);
+                            }
 
                             // 3. If a write was ALREADY in flight when a concurrent read triggered
                             //    `NeedsHuman`, NEVER abort it blindly: await it bounded by the

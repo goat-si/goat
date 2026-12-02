@@ -2,6 +2,8 @@
 // Runs in the trusted prelude realm alongside prelude.js and installs a frozen
 // `globalThis.goat` object that is exposed into the guest realm before KEEP_DECLARATIONS.
 
+const KV_MAX_KEY_BYTES = 128;
+const KV_MAX_VALUE_BYTES = 16 * 1024;
 const __GOAT_MAX_PARALLEL = 32;
 
 const __goatForbiddenPaths = new Set([
@@ -275,6 +277,64 @@ const __goatTaskImpl = async (args, callLine) => {
   return __goatSend('goat.task', 'task.create', argsJson, false, callLine);
 };
 
+const __goatValidateKvKey = (key) => {
+  if (
+    typeof key !== 'string' ||
+    key.length === 0 ||
+    __bytes(key) > KV_MAX_KEY_BYTES ||
+    /[\x00-\x1f\x7f]/.test(key)
+  ) {
+    throw __goatInvalid(
+      'KV key must be a non-empty string up to 128 UTF-8 bytes without control characters.',
+    );
+  }
+  return key;
+};
+
+const __goatStoreImpl = async (key, value, callLine) => {
+  __goatValidateKvKey(key);
+  if (value === undefined) {
+    throw __goatInvalid(
+      'goat.store value must be JSON-serializable; use goat.delete(key) to remove.',
+    );
+  }
+  let valJson;
+  try {
+    valJson = __safeStringify(value);
+  } catch (error) {
+    throw __goatInvalid(
+      'goat.store value must be plain JSON data: ' +
+        (error && error.message ? error.message : String(error)),
+    );
+  }
+  if (typeof valJson !== 'string') {
+    throw __goatInvalid(
+      'goat.store value must be JSON-serializable; use goat.delete(key) to remove.',
+    );
+  }
+  if (__bytes(valJson) > KV_MAX_VALUE_BYTES) {
+    throw new GoatError('kv_limit', 'goat.store value exceeds 16 KiB limit.', false, {
+      reason: 'kv_value_too_large',
+      retryable: false,
+    });
+  }
+  const argsJson = '[' + '{"key":' + __jsonStringify(key) + ',"value":' + valJson + '}]';
+  await __goatSend('goat.store', 'goat.store', argsJson, false, callLine);
+  return undefined;
+};
+
+const __goatLoadImpl = async (key, callLine) => {
+  __goatValidateKvKey(key);
+  const reply = await __goatSend('goat.load', 'goat.load', __jsonStringify([{ key }]), false, callLine);
+  return reply && reply.found === true ? reply.value : undefined;
+};
+
+const __goatDeleteImpl = async (key, callLine) => {
+  __goatValidateKvKey(key);
+  const reply = await __goatSend('goat.delete', 'goat.delete', __jsonStringify([{ key }]), false, callLine);
+  return Boolean(reply && reply.deleted);
+};
+
 const __goatApi = Object.freeze({
   call: Object.freeze(function call(path, args) {
     const callLine = __goatCaptureLine();
@@ -291,6 +351,29 @@ const __goatApi = Object.freeze({
   task: Object.freeze(function task(args) {
     const callLine = __goatCaptureLine();
     return __publicResult(__goatTaskImpl(args, callLine));
+  }),
+  store: Object.freeze(function store(key, value) {
+    const callLine = __goatCaptureLine();
+    return __publicResult(__goatStoreImpl(key, value, callLine));
+  }),
+  load: Object.freeze(function load(key) {
+    const callLine = __goatCaptureLine();
+    return __publicResult(__goatLoadImpl(key, callLine));
+  }),
+  delete: Object.freeze(function del(key) {
+    const callLine = __goatCaptureLine();
+    return __publicResult(__goatDeleteImpl(key, callLine));
+  }),
+  notify: Object.freeze(function notify(message) {
+    if (typeof message !== 'string' || message.trim().length === 0) {
+      throw __goatInvalid('goat.notify expects a non-empty string message.');
+    }
+    try {
+      __goatNotify(message);
+    } catch (err) {
+      throw __goatError(err);
+    }
+    return undefined;
   }),
 });
 

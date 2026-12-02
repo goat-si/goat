@@ -961,6 +961,194 @@ mod promote_and_delete_receipt_tests {
         tid
     }
 
+    fn seed_cell_state(host: &crate::core::Host, id: &ThreadId) {
+        let journal = &host.inner.cell_journals;
+        assert!(matches!(
+            journal
+                .kv_execute_step(
+                    id.as_str(),
+                    "lin",
+                    0,
+                    "goat.store",
+                    &serde_json::json!({"key":"k","value":{"kept":true}})
+                )
+                .unwrap(),
+            crate::screen::journal::ReplayDecision::ReplayHit { .. }
+        ));
+        journal.pin_for_request(id.as_str(), "lin", "approval", None);
+    }
+
+    fn cell_value(host: &crate::core::Host, id: &ThreadId) -> serde_json::Value {
+        match host
+            .inner
+            .cell_journals
+            .kv_execute_step(
+                id.as_str(),
+                "fresh",
+                0,
+                "goat.load",
+                &serde_json::json!({"key":"k"}),
+            )
+            .unwrap()
+        {
+            crate::screen::journal::ReplayDecision::ReplayHit { result, .. } => result,
+            decision => panic!("unexpected KV decision: {decision:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn published_delete_failure_unfences_and_keeps_live_kv_and_replay() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let root = tmp.path().join("repo");
+        let wt = tmp.path().join("wt");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&wt).unwrap();
+        let host = open_host(&data, &root).await;
+        let id = create_worktree_thread(
+            &host,
+            "thr-failed-delete-cell-state",
+            &root,
+            &wt,
+            "feat/cell",
+        );
+        seed_cell_state(&host, &id);
+        crate::core::Host::fail_next_published_delete(&id);
+        let error = host.delete_thread_hard(&id).await.unwrap_err();
+        assert!(error.message.contains("injected published delete failure"));
+        assert!(host.inner.store.card(&id).is_some());
+        assert!(
+            !host
+                .inner
+                .cell_journals
+                .fenced_threads()
+                .unwrap()
+                .contains(&id.as_str().to_owned())
+        );
+        assert!(host.inner.cell_journals.has_lineage(id.as_str(), "lin"));
+        assert_eq!(
+            cell_value(&host, &id),
+            serde_json::json!({"found":true,"value":{"kept":true}})
+        );
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn successful_host_delete_purges_kv_and_pinned_replay() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let root = tmp.path().join("repo");
+        let wt = tmp.path().join("wt");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&wt).unwrap();
+        let host = open_host(&data, &root).await;
+        let id = create_worktree_thread(&host, "thr-purge-cell-state", &root, &wt, "feat/cell");
+        seed_cell_state(&host, &id);
+        host.delete_thread_hard(&id).await.unwrap();
+        assert!(host.inner.store.card(&id).is_none());
+        assert!(
+            host.inner
+                .cell_journals
+                .fenced_threads()
+                .unwrap()
+                .contains(&id.as_str().to_owned())
+        );
+        let db = rusqlite::Connection::open(data.join("code_cell_journals.sqlite")).unwrap();
+        for table in [
+            "code_cell_kv",
+            "code_cell_steps",
+            "code_cell_pins",
+            "code_cell_journals",
+        ] {
+            let count: i64 = db
+                .query_row(
+                    &format!("SELECT COUNT(*) FROM {table} WHERE thread_id=?1"),
+                    [id.as_str()],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 0, "{table}");
+        }
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn failed_host_purge_and_restore_keep_fence_until_restore_succeeds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let root = tmp.path().join("repo");
+        let wt = tmp.path().join("wt");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&wt).unwrap();
+        let host = open_host(&data, &root).await;
+        let id = create_worktree_thread(
+            &host,
+            "thr-restore-pending-cell-state",
+            &root,
+            &wt,
+            "feat/cell",
+        );
+        seed_cell_state(&host, &id);
+        let db = rusqlite::Connection::open(data.join("code_cell_journals.sqlite")).unwrap();
+        db.execute_batch("CREATE TRIGGER test_fail_purge BEFORE DELETE ON code_cell_kv BEGIN SELECT RAISE(ABORT, 'injected purge failure'); END;").unwrap();
+        let error = host.delete_thread_with_receipt(&id).await.unwrap_err();
+        assert!(error.message.contains("cleanup pending"));
+        assert!(host.inner.store.card(&id).is_none());
+        let receipt = host
+            .list_delete_receipts()
+            .unwrap()
+            .into_iter()
+            .find(|receipt| receipt.thread_id == id)
+            .unwrap();
+        let error = host
+            .restore_deleted_thread(&receipt.receipt_id)
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("cleanup pending"));
+        assert!(host.inner.store.card(&id).is_none());
+        assert!(
+            host.inner
+                .cell_journals
+                .fenced_threads()
+                .unwrap()
+                .contains(&id.as_str().to_owned())
+        );
+        db.execute_batch("DROP TRIGGER test_fail_purge").unwrap();
+        let bundle = std::path::Path::new(&receipt.snapshot_dir).join("restore-bundle.json");
+        let original = std::fs::read(&bundle).unwrap();
+        std::fs::write(&bundle, b"invalid json").unwrap();
+        assert!(
+            host.restore_deleted_thread(&receipt.receipt_id)
+                .await
+                .is_err()
+        );
+        assert!(host.inner.store.card(&id).is_none());
+        assert!(
+            host.inner
+                .cell_journals
+                .fenced_threads()
+                .unwrap()
+                .contains(&id.as_str().to_owned())
+        );
+        std::fs::write(&bundle, original).unwrap();
+        let restored = host
+            .restore_deleted_thread(&receipt.receipt_id)
+            .await
+            .unwrap();
+        assert_eq!(restored.id, id);
+        assert!(
+            !host
+                .inner
+                .cell_journals
+                .fenced_threads()
+                .unwrap()
+                .contains(&id.as_str().to_owned())
+        );
+        assert!(!host.inner.cell_journals.has_lineage(id.as_str(), "lin"));
+        assert_eq!(cell_value(&host, &id), serde_json::json!({"found":false}));
+        host.shutdown().await;
+    }
+
     #[test]
     fn validate_promote_card_refuses_archived_running_missing_and_option_like_branches() {
         let mut c = card();

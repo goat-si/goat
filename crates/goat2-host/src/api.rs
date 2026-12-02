@@ -2275,6 +2275,15 @@ pub trait McpHost: Send + Sync + 'static {
         _meta: goat2_contracts::CodeCellApprovalMeta,
     ) {
     }
+    /// Receive a redacted and bounded Code Mode notification.
+    async fn emit_code_cell_notify(
+        &self,
+        _caller: &Caller,
+        _cell_id: &str,
+        _seq: u32,
+        _message: &str,
+    ) {
+    }
     /// Record live inner-call progress for an in-flight `goat_run` cell and rebroadcast any
     /// matching running timeline row.
     async fn update_code_run_progress(

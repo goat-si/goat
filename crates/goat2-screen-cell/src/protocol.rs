@@ -9,8 +9,6 @@ use rquickjs::{
     promise::{PromiseHookType, PromiseState},
 };
 use serde_json::{Value as Json, json};
-#[cfg(not(unix))]
-use std::io::Write;
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
@@ -19,11 +17,24 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+#[cfg(any(not(unix), test))]
+use std::{
+    collections::VecDeque,
+    io::Write,
+    sync::{Arc, Condvar, Mutex},
+};
+
 const FRAME: usize = PROTOCOL_FRAME_BYTES;
 const MAX_BINDINGS: usize = 4096;
 const MAX_BINDING_BYTES: usize = 2048;
 const MAX_GOAT_CALLS_PER_TOOL: usize = 16;
 const MAX_GOAT_TASKS_PER_CELL: usize = 4;
+const KV_MAX_KEY_BYTES: usize = 128;
+const KV_MAX_VALUE_BYTES: usize = 16 * 1024;
+const MAX_NOTIFY_PER_CELL: u32 = 32;
+// Send messages intact for host redaction before display truncation.
+const MAX_NOTIFY_WIRE_BYTES: usize = 8 * 1024;
+const MAX_NOTIFY_WIRE_TOTAL_BYTES: usize = 64 * 1024;
 const PRELUDE: &str = include_str!("prelude.js");
 const GOAT_PRELUDE: &str = include_str!("goat_prelude.js");
 const NOTES: &str = include_str!("notes.js");
@@ -46,8 +57,216 @@ fn prepare_stdout() -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(any(not(unix), test))]
+struct OutputState {
+    queue: VecDeque<(u64, Vec<u8>)>,
+    enqueued_seq: u64,
+    flushed_seq: u64,
+    error: Option<io::ErrorKind>,
+    closed: bool,
+}
+
+/// Non-blocking deadline-aware framed writer backed by a dedicated writer thread and bounded
+/// queue. Used on Windows (where stdout pipes cannot be `poll()`ed) and unit-tested cross-platform.
+#[cfg(any(not(unix), test))]
+struct ChannelOutput {
+    state: Arc<(Mutex<OutputState>, Condvar)>,
+    capacity: usize,
+}
+
+#[cfg(any(not(unix), test))]
+impl ChannelOutput {
+    const MAX_PENDING_FRAMES: usize = 16;
+
+    fn from_writer<W: Write + Send + 'static>(mut writer: W) -> Self {
+        let state = Arc::new((
+            Mutex::new(OutputState {
+                queue: VecDeque::new(),
+                enqueued_seq: 0,
+                flushed_seq: 0,
+                error: None,
+                closed: false,
+            }),
+            Condvar::new(),
+        ));
+        let worker_state = Arc::clone(&state);
+        std::thread::spawn(move || {
+            let (lock, cvar) = &*worker_state;
+            loop {
+                let item = {
+                    let mut guard = match lock.lock() {
+                        Ok(g) => g,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                    loop {
+                        if let Some(item) = guard.queue.pop_front() {
+                            cvar.notify_all();
+                            break Some(item);
+                        }
+                        if guard.closed {
+                            break None;
+                        }
+                        guard = match cvar.wait(guard) {
+                            Ok(g) => g,
+                            Err(poisoned) => poisoned.into_inner(),
+                        };
+                    }
+                };
+                let Some((seq, bytes)) = item else {
+                    break;
+                };
+                let write_res = writer.write_all(&bytes).and_then(|()| writer.flush());
+                let mut guard = match lock.lock() {
+                    Ok(g) => g,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                match write_res {
+                    Ok(()) => {
+                        guard.flushed_seq = seq;
+                        cvar.notify_all();
+                    }
+                    Err(err) => {
+                        guard.error = Some(err.kind());
+                        guard.closed = true;
+                        guard.queue.clear();
+                        cvar.notify_all();
+                        break;
+                    }
+                }
+            }
+        });
+        Self {
+            state,
+            capacity: Self::MAX_PENDING_FRAMES,
+        }
+    }
+
+    fn send(&self, data: Vec<u8>, until: Option<Instant>) -> io::Result<()> {
+        if let Some(end) = until
+            && end <= Instant::now()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "output deadline exceeded",
+            ));
+        }
+        let (lock, cvar) = &*self.state;
+        let mut guard = match lock.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let check_status = |state: &OutputState| -> io::Result<()> {
+            if let Some(kind) = state.error {
+                return Err(io::Error::new(kind, "stdout write failed"));
+            }
+            if state.closed {
+                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "stdout closed"));
+            }
+            Ok(())
+        };
+        check_status(&guard)?;
+
+        while guard.queue.len() >= self.capacity {
+            match until {
+                Some(end) => {
+                    let remaining = end.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        return Err(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "output deadline exceeded",
+                        ));
+                    }
+                    let (next_guard, wait_res) = match cvar.wait_timeout(guard, remaining) {
+                        Ok(res) => res,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                    guard = next_guard;
+                    check_status(&guard)?;
+                    if wait_res.timed_out() && guard.queue.len() >= self.capacity {
+                        return Err(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "output deadline exceeded",
+                        ));
+                    }
+                }
+                None => {
+                    guard = match cvar.wait(guard) {
+                        Ok(g) => g,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                    check_status(&guard)?;
+                }
+            }
+        }
+
+        guard.enqueued_seq = guard.enqueued_seq.saturating_add(1);
+        let seq = guard.enqueued_seq;
+        guard.queue.push_back((seq, data));
+        cvar.notify_all();
+
+        while guard.flushed_seq < seq {
+            check_status(&guard)?;
+            match until {
+                Some(end) => {
+                    let remaining = end.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        return Err(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "output deadline exceeded",
+                        ));
+                    }
+                    let (next_guard, wait_res) = match cvar.wait_timeout(guard, remaining) {
+                        Ok(res) => res,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                    guard = next_guard;
+                    if guard.flushed_seq >= seq {
+                        break;
+                    }
+                    check_status(&guard)?;
+                    if wait_res.timed_out() {
+                        return Err(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "output deadline exceeded",
+                        ));
+                    }
+                }
+                None => {
+                    guard = match cvar.wait(guard) {
+                        Ok(g) => g,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(any(not(unix), test))]
+impl Drop for ChannelOutput {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.state;
+        let mut guard = match lock.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.closed = true;
+        cvar.notify_all();
+    }
+}
+
+#[cfg(not(unix))]
+static STDOUT_OUTPUT: std::sync::OnceLock<ChannelOutput> = std::sync::OnceLock::new();
+
+#[cfg(not(unix))]
+fn stdout_output() -> &'static ChannelOutput {
+    STDOUT_OUTPUT.get_or_init(|| ChannelOutput::from_writer(io::stdout()))
+}
+
 #[cfg(not(unix))]
 fn prepare_stdout() -> io::Result<()> {
+    let _ = stdout_output();
     Ok(())
 }
 
@@ -123,9 +342,8 @@ fn send(value: &Json) -> io::Result<()> {
     }
     #[cfg(not(unix))]
     {
-        let mut out = io::stdout().lock();
-        out.write_all(&data)?;
-        out.flush()
+        let deadline = OUTPUT_DEADLINE.with(Cell::get);
+        stdout_output().send(data, deadline)
     }
 }
 
@@ -456,6 +674,7 @@ struct Bridge {
     run: String,
     turn: String,
     cell: String,
+    mode: CellMode,
     deadline_ms: u64,
     next_id: u64,
     count: usize,
@@ -476,6 +695,9 @@ struct Bridge {
     console: Vec<String>,
     console_bytes: usize,
     console_truncated: bool,
+    notify_count: u32,
+    notify_bytes: usize,
+    notifications_truncated: bool,
 }
 struct Group {
     expected: Vec<(String, String, Option<u64>)>,
@@ -627,6 +849,10 @@ fn is_task_goat_path(path: &str) -> bool {
     )
 }
 
+fn is_valid_kv_key(key: &str) -> bool {
+    !key.is_empty() && key.len() <= KV_MAX_KEY_BYTES && !key.bytes().any(|b| b <= 0x1f || b == 0x7f)
+}
+
 struct Engine {
     dispatch: Option<Persistent<Function<'static>>>,
     receipt: Option<Persistent<Function<'static>>>,
@@ -736,6 +962,7 @@ impl Engine {
             run: String::new(),
             turn: String::new(),
             cell: String::new(),
+            mode: CellMode::Screen,
             deadline_ms: 0,
             next_id,
             count: 0,
@@ -756,6 +983,9 @@ impl Engine {
             console: vec![],
             console_bytes: 0,
             console_truncated: false,
+            notify_count: 0,
+            notify_bytes: 0,
+            notifications_truncated: false,
         }));
         let (dispatch, receipt, screen, console, goat, scope) = trusted.with(|ctx| -> rquickjs::Result<_> {
             strip_dangerous_globals(&ctx)?;
@@ -785,17 +1015,22 @@ impl Engine {
                 if b.aborted.get() {
                     return Err(throw_json_error(&ctx, r#"{"code":"aborted","reason":"aborted","message":"Cell aborted by host.","retryable":false,"effectStarted":false}"#));
                 }
-                if !matches!(method.as_str(), "goat.call" | "goat.describe" | "goat.task") || is_forbidden_goat_path(&path) {
+                let is_kv = matches!(method.as_str(), "goat.store" | "goat.load" | "goat.delete");
+                if is_kv {
+                    if path != method {
+                        return Err(throw_json_error(&ctx, r#"{"code":"invalid_argument","reason":"invalid_argument","message":"Invalid goat KV call target.","retryable":false,"effectStarted":false}"#));
+                    }
+                } else if !matches!(method.as_str(), "goat.call" | "goat.describe" | "goat.task") || is_forbidden_goat_path(&path) {
                     return Err(throw_json_error(&ctx, r#"{"code":"invalid_argument","reason":"invalid_argument","message":"Invalid goat call target.","retryable":false,"effectStarted":false}"#));
                 }
                 let args=args.unwrap_or_else(||"[{}]".into());
                 if b.count>=b.limits.calls || b.pending_places()>=b.limits.pending || args.len()>b.limits.args {
                     return Err(throw_json_error(&ctx, r#"{"code":"call_limit","reason":"call_limit","message":"The code cell call limit was reached.","retryable":false,"effectStarted":false}"#));
                 }
-                if b.tool_counts.get(&path).copied().unwrap_or(0) >= MAX_GOAT_CALLS_PER_TOOL {
+                if !is_kv && b.tool_counts.get(&path).copied().unwrap_or(0) >= MAX_GOAT_CALLS_PER_TOOL {
                     return Err(throw_json_error(&ctx, r#"{"code":"call_limit","reason":"tool_call_limit","message":"Per-tool call limit (16) reached for this cell.","retryable":false,"effectStarted":false}"#));
                 }
-                let is_task = method == "goat.task" || is_task_goat_path(&path);
+                let is_task = !is_kv && (method == "goat.task" || is_task_goat_path(&path));
                 let data: Json = serde_json::from_str(&args)
                     .map_err(|_| throw_json_error(&ctx, r#"{"code":"invalid_argument","reason":"invalid_argument","message":"Invalid goat arguments.","retryable":false,"effectStarted":false}"#))?;
                 let Some(arg_obj) = data
@@ -805,6 +1040,22 @@ impl Engine {
                 else {
                     return Err(throw_json_error(&ctx, r#"{"code":"invalid_argument","reason":"invalid_argument","message":"Goat arguments must be a single object.","retryable":false,"effectStarted":false}"#));
                 };
+                if is_kv {
+                    let Some(key) = arg_obj.get("key").and_then(Json::as_str) else {
+                        return Err(throw_json_error(&ctx, r#"{"code":"invalid_argument","reason":"invalid_argument","message":"KV key must be a non-empty string up to 128 UTF-8 bytes without control characters.","retryable":false,"effectStarted":false}"#));
+                    };
+                    if !is_valid_kv_key(key) {
+                        return Err(throw_json_error(&ctx, r#"{"code":"invalid_argument","reason":"invalid_argument","message":"KV key must be a non-empty string up to 128 UTF-8 bytes without control characters.","retryable":false,"effectStarted":false}"#));
+                    }
+                    if method == "goat.store" {
+                        let Some(val) = arg_obj.get("value") else {
+                            return Err(throw_json_error(&ctx, r#"{"code":"invalid_argument","reason":"invalid_argument","message":"goat.store requires a JSON value.","retryable":false,"effectStarted":false}"#));
+                        };
+                        if serde_json::to_vec(val).map(|v| v.len()).unwrap_or(usize::MAX) > KV_MAX_VALUE_BYTES {
+                            return Err(throw_json_error(&ctx, r#"{"code":"kv_limit","reason":"kv_value_too_large","message":"goat.store value exceeds 16 KiB limit.","retryable":false,"effectStarted":false}"#));
+                        }
+                    }
+                }
                 if is_task
                     && arg_obj
                         .get("mode")
@@ -821,7 +1072,9 @@ impl Engine {
                 }
                 b.next_id += 1;
                 b.count += 1;
-                *b.tool_counts.entry(path.clone()).or_insert(0) += 1;
+                if !is_kv {
+                    *b.tool_counts.entry(path.clone()).or_insert(0) += 1;
+                }
                 if is_task {
                     b.task_count += 1;
                 }
@@ -849,6 +1102,40 @@ impl Engine {
                 }
                 b.pending.insert(id, Pending { method, place: id, binding: None });
                 Ok(id)
+            })?;
+            let b=bridge.clone();
+            let goat_notify=Function::new(ctx.clone(), move |ctx: Ctx<'_>, message: String| {
+                let mut b=b.borrow_mut();
+                if b.aborted.get() {
+                    return Err(throw_json_error(&ctx, r#"{"code":"aborted","reason":"aborted","message":"Cell aborted by host.","retryable":false,"effectStarted":false}"#));
+                }
+                if b.mode != CellMode::Code {
+                    return Err(throw_json_error(&ctx, r#"{"code":"invalid_argument","reason":"code_mode_only","message":"goat.notify is only available in Code Mode cells.","retryable":false,"effectStarted":false}"#));
+                }
+                // Never truncate before host redaction: drop oversized messages intact so a
+                // secret crossing the 1024-byte display boundary can never be split and leaked.
+                if message.len() > MAX_NOTIFY_WIRE_BYTES
+                    || b.notify_count >= MAX_NOTIFY_PER_CELL
+                    || message.len() > MAX_NOTIFY_WIRE_TOTAL_BYTES.saturating_sub(b.notify_bytes)
+                {
+                    b.notifications_truncated = true;
+                    return Ok(());
+                }
+                b.notify_count += 1;
+                b.notify_bytes += message.len();
+                let frame = json!({
+                    "t": "notify",
+                    "runId": b.run,
+                    "turnId": b.turn,
+                    "cellId": b.cell,
+                    "seq": b.notify_count,
+                    "message": message,
+                });
+                if send(&frame).is_err() {
+                    b.output_failed = true;
+                    return Err(Exception::throw_message(&ctx, "host output failed"));
+                }
+                Ok(())
             })?;
             let b=bridge.clone();
             let goat_can_batch=Function::new(ctx.clone(), move |ctx: Ctx<'_>, paths: Vec<String>, arg_lens: Vec<usize>| -> rquickjs::Result<()> {
@@ -913,8 +1200,8 @@ impl Engine {
                 args.len() <= b.limits.args && b.limits.calls.saturating_sub(b.count) >= 2
             })?;
             let guest = Array::new(ctx.clone())?; guest.set(0, guest_object.restore(&ctx)?)?; guest.set(1, guest_array.restore(&ctx)?)?; guest.set(2, guest_state.restore(&ctx)?)?; guest.set(3, guest_promise.restore(&ctx)?)?; guest.set(4, guest_error.restore(&ctx)?)?;
-            let native_fns = Array::new(ctx.clone())?; native_fns.set(0, host)?; native_fns.set(1, goat_host)?; native_fns.set(2, goat_can_batch)?;
-            let install:Function=ctx.eval(format!("(__natives,__log,__hostGroup,__platform,__bytes,__guest,__inputFits) => {{ const __native = __natives[0], __goatNative = __natives[1], __goatCanBatch = __natives[2]; const __guestObjectPrototype = __guest[0], __guestArrayPrototype = __guest[1], __guestState = __guest[2], __guestPromise = __guest[3], __guestError = __guest[4]; const pending = new Map(); const receipts = new WeakMap(); const partials = new WeakMap(); const __rememberPartial = Function.prototype.call.bind(WeakMap.prototype.set, partials); const __readPartial = Function.prototype.call.bind(WeakMap.prototype.get, partials); const __rememberReceipt = Function.prototype.call.bind(WeakMap.prototype.set, receipts); const __readReceipt = Function.prototype.call.bind(WeakMap.prototype.get, receipts); const __host = (method,args,key) => {{ const id=__native(method,args,key); return new Promise((resolve,reject)=>pending.set(id,[resolve,reject])); }}; const __goatHost = (method,path,args,parallel,callLine) => {{ const id=__goatNative(method,path,args,parallel,callLine); return new Promise((resolve,reject)=>pending.set(id,[resolve,reject])); }}; {NOTES}\n{PRELUDE}\n{GOAT_PRELUDE}\n return [(id,ok,payload,bindingKey) => {{ const pair=pending.get(id); if(pair) {{ pending.delete(id); if (ok) pair[0]({{payload,bindingKey,callId:id}}); else pair[1]({{payload,callId:id}}); }} }}, (error) => {{ const partial = __readPartial(error); return partial === undefined ? __readReceipt(error) : 'partial:' + partial; }}]; }}"))?; let platform = if cfg!(target_os = "macos") { "darwin" } else { std::env::consts::OS }; let functions: Array=install.call((native_fns,log,group,platform,bytes,guest,input_fits))?; let dispatch: Function=functions.get(0)?; let receipt: Function=functions.get(1)?;
+            let native_fns = Array::new(ctx.clone())?; native_fns.set(0, host)?; native_fns.set(1, goat_host)?; native_fns.set(2, goat_can_batch)?; native_fns.set(3, goat_notify)?;
+            let install:Function=ctx.eval(format!("(__natives,__log,__hostGroup,__platform,__bytes,__guest,__inputFits) => {{ const __native = __natives[0], __goatNative = __natives[1], __goatCanBatch = __natives[2], __goatNotify = __natives[3]; const __guestObjectPrototype = __guest[0], __guestArrayPrototype = __guest[1], __guestState = __guest[2], __guestPromise = __guest[3], __guestError = __guest[4]; const pending = new Map(); const receipts = new WeakMap(); const partials = new WeakMap(); const __rememberPartial = Function.prototype.call.bind(WeakMap.prototype.set, partials); const __readPartial = Function.prototype.call.bind(WeakMap.prototype.get, partials); const __rememberReceipt = Function.prototype.call.bind(WeakMap.prototype.set, receipts); const __readReceipt = Function.prototype.call.bind(WeakMap.prototype.get, receipts); const __host = (method,args,key) => {{ const id=__native(method,args,key); return new Promise((resolve,reject)=>pending.set(id,[resolve,reject])); }}; const __goatHost = (method,path,args,parallel,callLine) => {{ const id=__goatNative(method,path,args,parallel,callLine); return new Promise((resolve,reject)=>pending.set(id,[resolve,reject])); }}; {NOTES}\n{PRELUDE}\n{GOAT_PRELUDE}\n return [(id,ok,payload,bindingKey) => {{ const pair=pending.get(id); if(pair) {{ pending.delete(id); if (ok) pair[0]({{payload,bindingKey,callId:id}}); else pair[1]({{payload,callId:id}}); }} }}, (error) => {{ const partial = __readPartial(error); return partial === undefined ? __readReceipt(error) : 'partial:' + partial; }}]; }}"))?; let platform = if cfg!(target_os = "macos") { "darwin" } else { std::env::consts::OS }; let functions: Array=install.call((native_fns,log,group,platform,bytes,guest,input_fits))?; let dispatch: Function=functions.get(0)?; let receipt: Function=functions.get(1)?;
             let screen: Value = ctx.globals().get("screen")?;
             let console: Value = ctx.globals().get("console")?;
             let goat: Value = ctx.globals().get("goat")?;
@@ -1240,6 +1527,7 @@ fn evaluate(
         b.run = frame["runId"].as_str().unwrap_or("").into();
         b.turn = frame["turnId"].as_str().unwrap_or("").into();
         b.cell = id.into();
+        b.mode = CellMode::parse(frame.get("mode")).unwrap_or(CellMode::Screen);
         b.deadline_ms = frame["deadlineMs"]
             .as_u64()
             .unwrap_or(0)
@@ -1257,6 +1545,9 @@ fn evaluate(
         b.console.clear();
         b.console_bytes = 0;
         b.console_truncated = false;
+        b.notify_count = 0;
+        b.notify_bytes = 0;
+        b.notifications_truncated = false;
     }
     // GOAT v1 runs every cell as an async function body (ScreenCellScope.ts plainCell, called by
     // ScreenRunChild.ts startCell @ 916b5ccc1b2): return gives the cell's value, await works, and
@@ -1504,7 +1795,7 @@ fn evaluate(
         engine.tracked.borrow_mut().clear();
         let mut b = engine.bridge.borrow_mut();
         let unawaited: Vec<u64> = b.pending.keys().copied().collect();
-        let aborted_result = json!({
+        let mut aborted_result = json!({
             "t": "result",
             "cellId": id,
             "status": "aborted",
@@ -1520,6 +1811,9 @@ fn evaluate(
             "hostErrorsTruncated": b.host_errors_truncated,
             "hostErrorsMayHaveLanded": b.host_errors_may_have_landed,
         });
+        if b.notifications_truncated {
+            aborted_result["notificationsTruncated"] = json!(true);
+        }
         b.pending.clear();
         return aborted_result;
     }
@@ -1586,6 +1880,9 @@ fn evaluate(
     result["hostErrors"] = json!(b.host_errors);
     result["hostErrorsTruncated"] = json!(b.host_errors_truncated);
     result["hostErrorsMayHaveLanded"] = json!(b.host_errors_may_have_landed);
+    if b.notifications_truncated {
+        result["notificationsTruncated"] = json!(true);
+    }
     b.pending.clear();
     result
 }
@@ -2181,5 +2478,240 @@ mod tests {
         }
         assert!(!is_task_goat_path("thread.read"));
         assert!(!is_task_goat_path("task.list"));
+    }
+
+    #[test]
+    fn kv_key_validation_enforces_utf8_bounds() {
+        assert!(is_valid_kv_key("a"));
+        assert!(is_valid_kv_key(&"k".repeat(KV_MAX_KEY_BYTES)));
+        assert!(is_valid_kv_key(&"é".repeat(KV_MAX_KEY_BYTES / 2)));
+        assert!(!is_valid_kv_key(""));
+        assert!(!is_valid_kv_key(&"k".repeat(KV_MAX_KEY_BYTES + 1)));
+        assert!(!is_valid_kv_key(&"é".repeat(KV_MAX_KEY_BYTES / 2 + 1)));
+        assert!(!is_valid_kv_key("bad\0key"));
+        assert!(!is_valid_kv_key("bad\nkey"));
+        assert!(!is_valid_kv_key("bad\x1fkey"));
+        assert!(!is_valid_kv_key("bad\x7fkey"));
+    }
+
+    struct SharedBufferWriter {
+        buf: Arc<Mutex<Vec<u8>>>,
+        flushes: Arc<Mutex<usize>>,
+    }
+
+    impl Write for SharedBufferWriter {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            self.buf.lock().unwrap().extend_from_slice(data);
+            Ok(data.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            *self.flushes.lock().unwrap() += 1;
+            Ok(())
+        }
+    }
+
+    struct GateWriter {
+        gate: Arc<(Mutex<(bool, bool)>, Condvar)>,
+        written: Arc<Mutex<Vec<u8>>>,
+    }
+
+    impl Write for GateWriter {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            let (lock, cvar) = &*self.gate;
+            let mut guard = lock.lock().unwrap();
+            guard.0 = true; // entered write
+            cvar.notify_all();
+            while !guard.1 {
+                guard = cvar.wait(guard).unwrap();
+            }
+            drop(guard);
+            self.written.lock().unwrap().extend_from_slice(data);
+            Ok(data.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct BrokenPipeWriter;
+
+    impl Write for BrokenPipeWriter {
+        fn write(&mut self, _data: &[u8]) -> io::Result<usize> {
+            Err(io::Error::new(io::ErrorKind::BrokenPipe, "pipe closed"))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn channel_output_writes_in_order_and_flushes() {
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let flushes = Arc::new(Mutex::new(0usize));
+        let output = ChannelOutput::from_writer(SharedBufferWriter {
+            buf: Arc::clone(&buf),
+            flushes: Arc::clone(&flushes),
+        });
+        for i in 0..5 {
+            let line = format!("{{\"seq\":{i}}}\n").into_bytes();
+            output
+                .send(line, Some(Instant::now() + Duration::from_secs(2)))
+                .unwrap();
+        }
+        let written = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+        assert_eq!(
+            written,
+            "{\"seq\":0}\n{\"seq\":1}\n{\"seq\":2}\n{\"seq\":3}\n{\"seq\":4}\n"
+        );
+        assert_eq!(*flushes.lock().unwrap(), 5);
+    }
+
+    #[test]
+    fn channel_output_respects_deadline_when_writer_blocks() {
+        let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let output = ChannelOutput::from_writer(GateWriter {
+            gate: Arc::clone(&gate),
+            written: Arc::clone(&written),
+        });
+        let start = Instant::now();
+        let err = output
+            .send(
+                b"blocked\n".to_vec(),
+                Some(Instant::now() + Duration::from_millis(30)),
+            )
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(start.elapsed() >= Duration::from_millis(20));
+
+        // Release gate so background writer exits cleanly when dropped.
+        let (lock, cvar) = &*gate;
+        lock.lock().unwrap().1 = true;
+        cvar.notify_all();
+    }
+
+    #[test]
+    fn channel_output_expired_deadline_fails_immediately_without_enqueuing() {
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let flushes = Arc::new(Mutex::new(0usize));
+        let output = ChannelOutput::from_writer(SharedBufferWriter {
+            buf: Arc::clone(&buf),
+            flushes: Arc::clone(&flushes),
+        });
+        let err = output
+            .send(
+                b"late\n".to_vec(),
+                Some(
+                    Instant::now()
+                        .checked_sub(Duration::from_millis(1))
+                        .unwrap_or_else(Instant::now),
+                ),
+            )
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(output.state.0.lock().unwrap().enqueued_seq, 0);
+        assert!(buf.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn channel_output_propagates_broken_pipe() {
+        let output = ChannelOutput::from_writer(BrokenPipeWriter);
+        let err1 = output
+            .send(
+                b"first\n".to_vec(),
+                Some(Instant::now() + Duration::from_secs(2)),
+            )
+            .unwrap_err();
+        assert_eq!(err1.kind(), io::ErrorKind::BrokenPipe);
+
+        let err2 = output
+            .send(
+                b"second\n".to_vec(),
+                Some(Instant::now() + Duration::from_secs(2)),
+            )
+            .unwrap_err();
+        assert_eq!(err2.kind(), io::ErrorKind::BrokenPipe);
+    }
+
+    #[test]
+    fn channel_output_bounded_queue_prevents_unbounded_growth() {
+        let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let output = ChannelOutput::from_writer(GateWriter {
+            gate: Arc::clone(&gate),
+            written: Arc::clone(&written),
+        });
+
+        // First frame enters the blocked writer thread.
+        let err = output
+            .send(
+                b"f0\n".to_vec(),
+                Some(Instant::now() + Duration::from_millis(25)),
+            )
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        {
+            let (lock, cvar) = &*gate;
+            let mut guard = lock.lock().unwrap();
+            while !guard.0 {
+                guard = cvar.wait(guard).unwrap();
+            }
+        }
+
+        // Fill the bounded queue up to MAX_PENDING_FRAMES.
+        for i in 0..ChannelOutput::MAX_PENDING_FRAMES {
+            let err = output
+                .send(
+                    format!("q{i}\n").into_bytes(),
+                    Some(Instant::now() + Duration::from_millis(5)),
+                )
+                .unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        }
+        {
+            let guard = output.state.0.lock().unwrap();
+            assert_eq!(guard.queue.len(), ChannelOutput::MAX_PENDING_FRAMES);
+            assert_eq!(
+                guard.enqueued_seq,
+                (ChannelOutput::MAX_PENDING_FRAMES + 1) as u64
+            );
+        }
+
+        // Next frame must time out waiting for queue space without growing the queue.
+        let err = output
+            .send(
+                b"overflow\n".to_vec(),
+                Some(Instant::now() + Duration::from_millis(25)),
+            )
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        {
+            let guard = output.state.0.lock().unwrap();
+            assert_eq!(guard.queue.len(), ChannelOutput::MAX_PENDING_FRAMES);
+            assert_eq!(
+                guard.enqueued_seq,
+                (ChannelOutput::MAX_PENDING_FRAMES + 1) as u64
+            );
+        }
+
+        // Unblock writer and confirm queued frames flush and subsequent sends succeed.
+        {
+            let (lock, cvar) = &*gate;
+            lock.lock().unwrap().1 = true;
+            cvar.notify_all();
+        }
+        output
+            .send(
+                b"final\n".to_vec(),
+                Some(Instant::now() + Duration::from_secs(2)),
+            )
+            .unwrap();
+        let all = String::from_utf8(written.lock().unwrap().clone()).unwrap();
+        assert!(all.starts_with("f0\nq0\n"), "{all}");
+        assert!(all.ends_with("final\n"), "{all}");
+        assert!(!all.contains("overflow"), "{all}");
     }
 }
