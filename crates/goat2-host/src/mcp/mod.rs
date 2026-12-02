@@ -2326,13 +2326,25 @@ impl Service {
             Ok(c) => c,
             Err(err) => return err.into(),
         };
-        if self.host.is_plan_mode(&caller).await && !plan_mode_allows_path(path, e) {
+        // Two Plan detectors: the card-level one (`is_plan_mode`) also drives child Plan
+        // inheritance, so only the child-delegation paths (which refuse escalation with
+        // `interaction_mode_escalation_denied`) pass for it. Every other non-read path is fenced
+        // for either detector; the broader host-authoritative one (`caller_in_plan_mode`:
+        // unknown runtime mode, provider launch args) is not known to inheritance at all.
+        let plan_card = self.host.is_plan_mode(&caller).await;
+        if plan_card && !plan_mode_allows_path(path, e) {
             return crate::core::plan_mode_read_only_error(path);
         }
-        if path != "code.run"
+        let plan_delegation = plan_card
+            && matches!(
+                path,
+                "thread.start" | "task.create" | "thread.launch" | "thread.fork"
+            );
+        if !plan_delegation
+            && path != "code.run"
             && path != "surface.call"
             && e["effect"].as_str() != Some("read")
-            && self.host.caller_in_plan_mode(&caller).await
+            && (plan_card || self.host.caller_in_plan_mode(&caller).await)
         {
             return SurfaceResult::err(
                 ErrorCode::PermissionDenied,

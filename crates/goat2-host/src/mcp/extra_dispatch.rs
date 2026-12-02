@@ -7634,16 +7634,25 @@ mod tests {
             "goat_run CUA approval must disallow AcceptForSession option: {decisions:?}"
         );
 
-        // Even if a legacy/malicious client resolves the request with AcceptForSession,
-        // it must NEVER escalate to session-wide AlwaysAllow or authorize the call.
-        resolve_approval(
-            &host,
-            &tid,
-            &h0.handoff_id,
-            RequestOutcome::AcceptForSession,
-            "cua-sess-esc",
-        )
-        .await;
+        // Even if a legacy/malicious client resolves the request with AcceptForSession, the
+        // host refuses the outcome for a code-cell card; it must NEVER escalate to session-wide
+        // AlwaysAllow or authorize the call.
+        let escalation = host
+            .command(ClientFrame::ResolveRequest {
+                req_id: "req-cua-sess-esc".to_owned(),
+                client_request_id: "ckey-cua-sess-esc".to_owned(),
+                thread_id: tid.clone(),
+                request_id: RequestId::new(&h0.handoff_id),
+                outcome: RequestOutcome::AcceptForSession,
+                text: None,
+                answers: None,
+                option_id: None,
+            })
+            .await;
+        assert!(
+            escalation.is_err(),
+            "AcceptForSession on a goat_run code-cell approval must be refused, got {escalation:?}"
+        );
         assert!(
             desk.always_allowed_apps(&tid).unwrap().is_empty(),
             "goat_run CUA approval must never populate always_allowed_apps"
@@ -7674,9 +7683,11 @@ mod tests {
                 },
             )
             .await;
+        // The refused outcome leaves the card open, so the retry still needs a person (the
+        // still-open card or a fresh one); it is never authorized.
         assert!(
-            matches!(retry, SurfaceResult::NeedsHuman { ref handoff, .. } if handoff.handoff_id != h0.handoff_id),
-            "disallowed AcceptForSession must force a fresh approval attempt, got {retry:?}"
+            matches!(retry, SurfaceResult::NeedsHuman { ref handoff, .. } if handoff.kind == "approval"),
+            "disallowed AcceptForSession must leave the call needing approval, got {retry:?}"
         );
     }
 
