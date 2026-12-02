@@ -1,0 +1,49 @@
+import { expect, test, type Page } from "@playwright/test";
+
+async function openThread(page: Page) {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?fake=1NEM-1");
+  await page.getByTestId("sidebar-settled-shelf-toggle").click();
+  await page.locator('[data-sidebar-row="goat2-local:t-copy"][data-testid=sidebar-row-card]').click();
+  await expect(page.locator('[data-timeline="t-copy"]')).toBeVisible();
+}
+
+async function dropFolder(page: Page, path: string | null) {
+  await page.evaluate((nativePath) => {
+    const bridge = window.goat2Desktop ?? {};
+    window.goat2Desktop = { ...bridge, getPathForFile: () => nativePath ?? "" } as typeof window.goat2Desktop;
+    const folder = new File([], "My folder");
+    const transfer = {
+      types: ["Files"], files: [folder],
+      items: [{ kind: "file", getAsFile: () => folder, webkitGetAsEntry: () => ({ isDirectory: true }) }],
+      dropEffect: "none",
+    };
+    const target = document.querySelector('[data-chat-column] [data-chat-composer-surface]');
+    if (!target) throw new Error("Composer surface missing");
+    const event = new Event("drop", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "dataTransfer", { value: transfer });
+    target.dispatchEvent(event);
+  }, path);
+}
+
+test("dropping a folder inserts its native path as a workspace mention", async ({ page }, testInfo) => {
+  await openThread(page);
+  await dropFolder(page, "/home/user/projects/My folder");
+  const chip = page.locator('[data-chat-column] [data-composer-chip="mention"]');
+  await expect(chip).toContainText("My folder");
+  await expect(chip).toHaveAttribute("data-composer-chip-source", "[My folder](/home/user/projects/My%20folder)");
+  await page.screenshot({ path: testInfo.outputPath("folder-chip.png") });
+  await page.locator('[data-chat-column] [role="textbox"][aria-label="Message"]').press("Enter");
+  await expect(page.locator('[data-timeline="t-copy"]')).toContainText("My folder");
+  await expect.poll(() => page.evaluate(() => {
+    const fake = (window as Window & { __goat2Fake: { world: { threads: Record<string, { lines: Array<{ type: string; text?: string }> }> } } }).__goat2Fake;
+    return fake.world.threads["t-copy"]!.lines.some((line) => line.type === "input.accepted" && line.text?.includes("[My folder](/home/user/projects/My%20folder)"));
+  })).toBe(true);
+});
+
+test("dropping a folder without a native path reports an error", async ({ page }) => {
+  await openThread(page);
+  await dropFolder(page, null);
+  await expect(page.getByText('Couldn\'t get the path of "My folder"')).toBeVisible();
+  await expect(page.locator('[data-chat-column] [data-composer-chip="mention"]')).toHaveCount(0);
+});

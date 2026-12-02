@@ -12,7 +12,7 @@ import { MemoryEditor, type MemoryEditConflict } from "./MemoryEditor.tsx";
 import { MemoryFileTree } from "./MemoryFileTree.tsx";
 import { MemoryFileView } from "./MemoryFileView.tsx";
 import { MemorySearchPanel, type MemorySearchBotOption } from "./MemorySearchPanel.tsx";
-import { MEMORY_FULL_BANNER, type MemoryOverviewScopeFilter } from "./memoryViewModel.ts";
+import { type MemoryOverviewScopeFilter } from "./memoryViewModel.ts";
 
 export interface MemoryOverviewTabProps {
   readonly status: MemoryStatusSnapshot;
@@ -152,7 +152,7 @@ export function MemoryOverviewTab({
             ...text(12, "var(--goat2-danger, #D83A3A)", 500),
           }}
         >
-          {MEMORY_FULL_BANNER}
+          {webT("settings.memory.storage.fullBanner")}
         </div>
       ) : null}
 

@@ -100,11 +100,11 @@ export type DelegatedChildMenuId = "open" | "stop" | "archive";
 /** Context menu items for an open delegated subagent row (v1 Sidebar.tsx:2374-2402). */
 export function delegatedChildMenuItems(
   shell: EnvironmentThreadShell,
-  options: { readonly isStopping?: boolean } = {},
+  options: { readonly isStopping?: boolean; readonly canStop?: boolean } = {},
 ): ReadonlyArray<ContextMenuItem<DelegatedChildMenuId>> {
   return [
     { id: "open", label: "Open" },
-    ...(canStopSidebarDelegatedChild(shell)
+    ...((options.canStop ?? canStopSidebarDelegatedChild(shell))
       ? [{ id: "stop" as const, label: "Stop", disabled: options.isStopping === true }]
       : []),
     ...(isSidebarDelegatedChildThread(shell)

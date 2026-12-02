@@ -146,6 +146,14 @@ function localizedDiagnosticMessage(
   }
 }
 
+async function runWithCleanup(action: () => Promise<void>, cleanup: () => void) {
+  try {
+    await action();
+  } finally {
+    cleanup();
+  }
+}
+
 function ScreenCellThumbnailTile(props: {
   readonly environmentId: EnvironmentId;
   readonly image: ScreenCellImage;
@@ -226,35 +234,40 @@ function ScreenCellThumbnailTile(props: {
       overrideUri: null,
       attempt: nextAttempt,
     });
-    try {
-      const refreshed = await refreshAssetUrl();
-      const validRefreshed = sanitizeScreenCellImageUri(refreshed);
-      setTileState((prev) =>
-        prev.attachmentId === targetAttachmentId
-          ? {
-              attachmentId: targetAttachmentId,
-              imageError: validRefreshed === null,
-              retrying: false,
-              overrideUri: validRefreshed,
-              attempt: nextAttempt,
-            }
-          : prev,
-      );
-    } catch {
-      setTileState((prev) =>
-        prev.attachmentId === targetAttachmentId
-          ? {
-              attachmentId: targetAttachmentId,
-              imageError: true,
-              retrying: false,
-              overrideUri: null,
-              attempt: nextAttempt,
-            }
-          : prev,
-      );
-    } finally {
-      retryInFlight.current = false;
-    }
+    await runWithCleanup(
+      async () => {
+        try {
+          const refreshed = await refreshAssetUrl();
+          const validRefreshed = sanitizeScreenCellImageUri(refreshed);
+          setTileState((prev) =>
+            prev.attachmentId === targetAttachmentId
+              ? {
+                  attachmentId: targetAttachmentId,
+                  imageError: validRefreshed === null,
+                  retrying: false,
+                  overrideUri: validRefreshed,
+                  attempt: nextAttempt,
+                }
+              : prev,
+          );
+        } catch {
+          setTileState((prev) =>
+            prev.attachmentId === targetAttachmentId
+              ? {
+                  attachmentId: targetAttachmentId,
+                  imageError: true,
+                  retrying: false,
+                  overrideUri: null,
+                  attempt: nextAttempt,
+                }
+              : prev,
+          );
+        }
+      },
+      () => {
+        retryInFlight.current = false;
+      },
+    );
   };
 
   if (isLoading) {

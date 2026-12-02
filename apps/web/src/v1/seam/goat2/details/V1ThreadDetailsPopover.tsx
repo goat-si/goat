@@ -1,3 +1,4 @@
+import { PreviewSessionStack } from "../preview-sessions/PreviewSessionStack.tsx";
 // Started-thread adaptation of v1 ChatView.tsx:1016-1026, ThreadDetailsPanel.tsx:159-278 and
 // ThreadDetailsCard.tsx @7514fe58d14. The header toggle and canvas card share v1's handle, anchor,
 // presentation and rightPanelStore visibility; the lifted card owns layout, density and motion.
@@ -192,6 +193,7 @@ export function V1StartedThreadCanvas({ threadId, card, agents, children }: Star
   const { anchor, handle, onPresentationChange } = useStartedThreadDetails();
   return <V1Boundary data-started-thread-canvas="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0 }}>
     <ChatCanvas composerOverlayElement={null}>
+      <PreviewSessionStack onOpenThread={(id) => window.dispatchEvent(new CustomEvent("goat2-open-find-thread", { detail: id }))} />
       {children}
       <ThreadDetailsCard threadRef={startedThreadRef(threadId)} anchor={anchor} handle={handle} onPresentationChange={onPresentationChange}>
         {(density) => <ThreadDetailsCloseContext value={() => closeStartedThreadPopover(threadId)}>

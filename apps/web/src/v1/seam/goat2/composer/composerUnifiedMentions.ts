@@ -6,6 +6,7 @@ import type {
   ServerProviderModel,
   ThreadCard,
 } from "@goat2/contracts-rs";
+import type { PaletteThreadSearchMatch } from "../palette/search.ts";
 import type {
   ComposerSkillEntry,
   ComputerUseTargets,
@@ -202,6 +203,7 @@ export interface BuildUnifiedAtMentionItemsInput {
   readonly pathEntries: ReadonlyArray<{ readonly path: string; readonly kind: "file" | "directory" }>;
   readonly browserTabs: Readonly<Record<string, Goat2BrowserTab>> | null | undefined;
   readonly cards: Readonly<Record<string, ThreadCard>> | null | undefined;
+  readonly searchedThreads?: ReadonlyArray<PaletteThreadSearchMatch> | undefined;
   readonly providers: ReadonlyArray<ServerProviderEntry> | null | undefined;
   readonly catalogSkills: ReadonlyArray<ComposerSkillEntry> | null | undefined;
   readonly globalSkills: ReadonlyArray<GlobalSkillEntry>;
@@ -499,6 +501,28 @@ export function buildUnifiedAtMentionItems(
         data: { itemType: "thread", item: threadItem },
       });
     }
+  }
+
+  // Cards remain authoritative for duplicates and their existing ranking and exclusions.
+  const seenThreads = new Set(Object.keys(input.cards ?? {}));
+  for (const match of input.searchedThreads ?? []) {
+    if (seenThreads.has(match.threadId) || match.threadId === input.threadId || match.archived || match.source !== "title") continue;
+    seenThreads.add(match.threadId);
+    const title = match.title.trim() || match.threadId;
+    const threadItem: UnifiedThreadItem = {
+      id: `thread:${match.threadId}`, kind: "thread", category: "Threads",
+      threadId: match.threadId, title, label: title, description: "Thread",
+    };
+    const updatedMs = Date.parse(match.updatedAt);
+    const activeProjectId = input.threadId ? input.cards?.[input.threadId]?.projectId : null;
+    candidates.push({
+      id: threadItem.id, kind: "thread", primary: title,
+      secondary: [{ text: match.threadId, weight: SECONDARY_WEIGHT_PATH_OR_URL }],
+      label: title,
+      state: { threadInCurrentProject: Boolean(activeProjectId && match.projectId === activeProjectId) },
+      usage: Number.isFinite(updatedMs) ? { lastUsedAt: updatedMs } : undefined,
+      data: { itemType: "thread", item: threadItem },
+    });
   }
 
   // 5. Models (enabled, non-disabled probe, non-legacy, >= 2 query chars)

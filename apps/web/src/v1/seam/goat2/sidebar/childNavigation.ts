@@ -70,3 +70,9 @@ const STATUS_LABEL: Readonly<Record<string, string>> = { running: "Working", que
 export function childRowStatus(card: Pick<Goat2SidebarCard, "fenced" | "status">): string {
   return card.fenced ? "Failed" : STATUS_LABEL[card.status] ?? card.status;
 }
+
+/** GOAT 2 can stop queued work as well as active and blocked task children. */
+export function canStopTaskChild(card: Goat2SidebarCard): boolean {
+  return card.parent != null && card.fenced == null && card.workspace?.preparation !== "failed" &&
+    (card.status === "running" || card.status === "queued" || card.status === "needs_you");
+}

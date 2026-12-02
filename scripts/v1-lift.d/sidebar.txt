@@ -3,7 +3,7 @@ apps/web/src/components/sidebar/HistoryNavigationButtons.tsx
 apps/web/src/navigationHistory.ts
 apps/web/src/components/threadSidebarWidth.ts
 # docs/structure/72 thread sidebar (owner 2026-11-29: v1 two-line rows, launch fold, priority ranks, settled shelf, motion)
-adapted:apps/web/src/components/sidebar/SidebarThreadRow.tsx ca1911fd8da50c3b4cd50cf4c857df50de0054509e2983160cc14a05c7d3b76d  # GOAT 2: two-line row shows the snooze wake label (owner decision:04058a1b)
+adapted:apps/web/src/components/sidebar/SidebarThreadRow.tsx a6f0b04ff9534cc81402f37379de65b66e559b89cb063cf60a76b249f7b9a7bd  # GOAT 2: two-line row shows the snooze wake label (owner decision:04058a1b); L1 S4/S4b (owner request): three optional slots on top of ca1911fd: launchToggle (chevron button that alone expands the child list; v1 toggled from a SidebarLaunchGroup summary row), relationshipStatus (right-aligned child status in the status slot), relationshipAction (child Stop button; v1 drew Open/Stop on the single open subagent row, Sidebar.tsx:2981,3011, SidebarThreadRow.tsx:529-537)
 apps/web/src/components/sidebar/SidebarLaunchGroup.tsx
 apps/web/src/components/sidebar/settledLaunchShelf.ts
 apps/web/src/components/Sidebar.motion.ts

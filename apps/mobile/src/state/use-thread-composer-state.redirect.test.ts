@@ -186,6 +186,7 @@ vi.mock("./thread-composer-error", () => ({
 }));
 
 import { useThreadComposerState } from "./use-thread-composer-state";
+import { applyThreadEvent, emptyThreadState, projectGoat2Thread } from "../../../../packages/v1/client-runtime/src/goat2/threadProjection.ts";
 
 beforeEach(() => {
   state.grantedEnvironments = new Set(["primary"]);
@@ -216,6 +217,37 @@ beforeEach(() => {
   state.feedback.mockResolvedValue(AsyncResult.success({ feedbackId: "feedback" }));
   state.setRuntimeMode.mockResolvedValue(AsyncResult.success(undefined));
   state.grantedEnvironments.add("secondary");
+});
+
+describe("GOAT 2 running composer", () => {
+  function projection(mode: "steer" | "followup" | "collect") {
+    let thread = emptyThreadState("thread");
+    const apply = (line: Parameters<typeof applyThreadEvent>[1]["line"]) => {
+      thread = applyThreadEvent(thread, { type: "thread_event", subId: "s", threadId: "thread", line });
+    };
+    apply({ v: 1, seq: 1, at: "2026-09-05T00:00:00Z", type: "thread.created", kind: mode === "steer" ? "human" : "bot", title: "Thread", projectId: "project", botId: null, parent: null, engine: { providerInstanceId: "codex", modelSelection: { instanceId: "codex", model: "gpt-5.4" }, runtimeMode: "full-access", cwd: "/repo" }, followUpMode: mode });
+    apply({ v: 1, seq: 2, at: "2026-09-05T00:00:00Z", type: "run.started", runId: "run", inputIds: [], generation: 1, engineRef: null });
+    return projectGoat2Thread(thread, { environmentId: "secondary" });
+  }
+
+  it.each([["steer", undefined, "steer"], ["steer", "queue", "queue"], ["followup", undefined, "queue"], ["followup", "steer", "steer"]] as const)(
+    "uses %s card mode and %s override for %s delivery",
+    async (mode, override, expected) => {
+      state.pendingRequests = { approvals: [], userInputs: [] };
+      state.projection = projection(mode);
+      const composer = useThreadComposerState();
+      expect(composer.canSteerActiveTurn).toBe(true);
+      await composer.onSendMessage(override);
+      expect(state.enqueue).toHaveBeenCalledWith(expect.objectContaining({ dispatchMode: expected }));
+    },
+  );
+
+  it("leaves a collect-mode default to the host adapter", async () => {
+    state.pendingRequests = { approvals: [], userInputs: [] };
+    state.projection = projection("collect");
+    await useThreadComposerState().onSendMessage();
+    expect(state.enqueue).toHaveBeenCalledWith(expect.not.objectContaining({ dispatchMode: expect.anything() }));
+  });
 });
 
 // goat#3687: a message sent while an approval is pending redirects the agent by declining the

@@ -1,7 +1,7 @@
 // Live & client-local data sources for GOAT 2 composer triggers (@ / # / $ / /, W5-S2 + Web-S1/S2/S3 + U-23a).
 // - @ Files & folders: pluggable WorkspacePathSearchPort backed by host `workspace_search_entries` RPC
 // - @ Open browser tabs: client-local useGoat2BrowserTabsStore for the active thread key
-// - @ Threads: client-local HostClient cards (excluding active thread, bots, archived, side chats)
+// - @ Threads: loaded cards plus host title search for older threads
 // - @ Models: live provider entries (enabled && probe.status !== "disabled" && !m.isLegacy, >= 2 query chars)
 // - $ Skills & / Slash commands: shared reactive globalSkillsFeed + composerSkillSlashSources.ts
 // - # Pull requests: pluggable source slot with honest empty state until P3-G WS frames land
@@ -57,6 +57,7 @@ import {
   subscribeMentionUsageStore,
 } from "../../../../composer/mentionUsageStore.ts";
 import { useHostSettingsFeed } from "../hostSettingsFeed.ts";
+import { resolveHostThreadSearcher, usePaletteRemoteThreadSearch } from "../palette/search.ts";
 import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel.tsx";
 import { basenameForChipPath } from "./composerChipNodes.tsx";
 import {
@@ -643,6 +644,7 @@ export interface ComposerTriggerSourcesResult {
   readonly items: ReadonlyArray<ComposerTriggerItem>;
   readonly isLoading: boolean;
   readonly emptyMessage: string;
+  readonly errorText?: string | undefined;
 }
 
 function defaultEmptyMessage(
@@ -746,6 +748,16 @@ export function useComposerTriggerSources(
 
   const isPathTrigger = trigger?.kind === "path";
   const parsedAtQuery = isPathTrigger ? parseMentionQuery(trigger.query) : null;
+  const threadQuery = parsedAtQuery?.query.trim() ?? "";
+  const searcher = useMemo(() => resolveHostThreadSearcher(client), [client]);
+  const threadSearch = usePaletteRemoteThreadSearch({
+    query: threadQuery,
+    // The host title index requires at least two Unicode characters.
+    active: isPathTrigger && Array.from(threadQuery).length >= 2 && (parsedAtQuery?.prefix === null || parsedAtQuery?.prefix === "thread"),
+    connected: client !== null,
+    searcher,
+    titlesOnly: true,
+  });
   const shouldSearchFiles =
     isPathTrigger &&
     (parsedAtQuery?.prefix === null || parsedAtQuery?.prefix === "file");
@@ -861,6 +873,7 @@ export function useComposerTriggerSources(
           pathEntries,
           browserTabs,
           cards,
+          searchedThreads: threadSearch.settledQuery === threadQuery ? threadSearch.matches : [],
           providers,
           catalogSkills: effectiveCatalogSkills,
           globalSkills: effectiveGlobalSkills,
@@ -912,6 +925,8 @@ export function useComposerTriggerSources(
     pathEntries,
     browserTabs,
     cards,
+    threadSearch,
+    threadQuery,
     threadId,
     providers,
     effectiveCatalogSkills,
@@ -941,7 +956,7 @@ export function useComposerTriggerSources(
       : needsComputerUseTargets && computerUseFeed.loading;
 
   const isLoading =
-    (shouldSearchFiles && pathLoading) || (needsSkills && skillsLoading) || cuaLoading;
+    (shouldSearchFiles && pathLoading) || (needsSkills && skillsLoading) || cuaLoading || threadSearch.loading;
 
   const emptyMessage = defaultEmptyMessage(
     trigger?.kind ?? null,
@@ -950,5 +965,5 @@ export function useComposerTriggerSources(
     showSkillsInSlashMenu,
   );
 
-  return { items, isLoading, emptyMessage };
+  return { items, isLoading, emptyMessage, errorText: threadSearch.failed ? "Couldn't search threads." : undefined };
 }

@@ -32,6 +32,7 @@ import {
   type Goat2ShellBaseline,
 } from "./shellMethod.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
+import { getGoat2ThreadFollowUpMode } from "./threadRegistry.ts";
 
 const at = "2026-11-01T00:00:00Z";
 const hostWithSnapshot = () => makeHostDouble({ subscriptions: {
@@ -53,6 +54,7 @@ describe("GOAT 2 shell stream", () => {
       const items = yield* Queue.unbounded<import("@goat/contracts").OrchestrationV2ShellStreamItem>();
       const fiber = yield* Effect.forkChild(Stream.runForEach(subscribeGoat2Shell(wire, { afterSequence: 999 }), item => Queue.offer(items, item)));
       const initial = yield* Queue.take(items); const synchronized = yield* Queue.take(items);
+      const followUpMode = getGoat2ThreadFollowUpMode(wire, "one");
       const sub = host.sent.find(f => f.type === "subscribe_cards");
       if (!sub || sub.type !== "subscribe_cards") throw new Error("missing cards subscription");
       host.push({ type: "card_changed", subId: sub.subId, card: { ...card("one"), cardSeq: 1, fenced: { at, reason: "write_failed" } } });
@@ -66,10 +68,11 @@ describe("GOAT 2 shell stream", () => {
       host.push({ type: "cards_caught_up", subId: sub.subId, cursor: { epoch: "new", cardSeq: 1 } });
       const rebuilt = yield* Queue.take(items); const resync = yield* Queue.take(items);
       yield* Fiber.interrupt(fiber);
-      return { initial, synchronized, republish, archive, removal, rebuilt, resync, sent: host.sent };
+      return { initial, synchronized, followUpMode, republish, archive, removal, rebuilt, resync, sent: host.sent };
     })).pipe(Effect.timeout("10 seconds")));
     expect(result.initial).toMatchObject({ kind: "snapshot", snapshot: { projects: expect.arrayContaining([expect.objectContaining({ id: "real" })]), threads: [expect.objectContaining({ pendingRuntimeRequest: expect.objectContaining({ id: "request" }) })] } });
     expect(result.synchronized.kind).toBe("synchronized");
+    expect(result.followUpMode).toBe("steer");
     expect(result.sent.find(f => f.type === "subscribe_cards")).toMatchObject({ after: null });
     expect(result.republish).toMatchObject({ kind: "thread.updated", thread: { status: "interrupted" } });
     expect((result.republish as { sequence: number }).sequence).toBeGreaterThan((result.initial as { snapshot: { snapshotSequence: number } }).snapshot.snapshotSequence);

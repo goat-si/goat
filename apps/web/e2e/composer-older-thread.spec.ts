@@ -1,0 +1,26 @@
+import { expect, test } from "@playwright/test";
+import type { FakeHost } from "../src/host/fakeHost.ts";
+
+test("mentions a thread that is in host search but not the loaded cards", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?fake=1NEM-1");
+  await page.getByTestId("sidebar-settled-shelf-toggle").click();
+  await page.locator('[data-sidebar-row="goat2-local:t-copy"][data-testid=sidebar-row-card]').click();
+  await expect(page.locator('[data-timeline="t-copy"]')).toBeVisible();
+  // Add an index-only thread after the card subscription has caught up.
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: FakeHost }).__goat2Fake;
+    const original = fake.world.threads["t-copy"]!;
+    fake.world.threads["t-older-index-only"] = {
+      ...original,
+      card: { ...original.card, id: "t-older-index-only", title: "Obsidian archive investigation" },
+    };
+  });
+  const input = page.locator('[data-chat-column] [role="textbox"][aria-label="Message"]');
+  await input.fill("@obsidian");
+  const older = page.locator('[data-composer-item-id="thread:t-older-index-only"]');
+  await expect(older).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("mention.png") });
+  await older.click();
+  await expect(input).toContainText("Obsidian archive investigation");
+});

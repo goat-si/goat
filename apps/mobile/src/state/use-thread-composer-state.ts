@@ -13,6 +13,7 @@ import { AuthOrchestrationOperateScope } from "@goat/contracts";
 import { readEnvironmentScope } from "./session";
 import { useAtomValue } from "@effect/atom-react";
 import { threadRuntimeIsActive } from "@goat/client-runtime/state/shell";
+import { getGoat2ProjectionFollowUpMode } from "@goat/client-runtime/goat2/thread-confirmation";
 import type { ThreadCheckpointSummary } from "@goat/client-runtime/state/thread-checkpoints";
 import {
   runStopRequested,
@@ -388,8 +389,12 @@ export function useThreadComposerState() {
     run: selectedThreadProjection?.projection.runs.find((run) => run.id === activeRunId),
     messages: selectedThreadMessages,
   });
+  const goat2FollowUpMode = getGoat2ProjectionFollowUpMode(
+    selectedThreadProjection?.projection, selectedThreadShell?.environmentId, selectedThreadShell?.id,
+  );
+  const goat2Running = goat2FollowUpMode !== undefined && selectedThreadActivityRun?.status === "running";
   const canSteerActiveTurn =
-    queueWorkflow?.canPromoteToSteer === true &&
+    (queueWorkflow?.canPromoteToSteer === true || goat2Running) &&
     !compactionBlocksSteer &&
     !runStopRequested(selectedThreadProjection?.projection, activeRunId);
   // A stop or a restart holds the queue, completion wakes included, until it
@@ -719,12 +724,18 @@ export function useThreadComposerState() {
 
     // Resolve at send time because outbox delivery may be delayed.
     // An approval redirect must steer the waiting turn instead of queueing behind it.
-    const activeTurnDefault = beforeDispatch !== undefined ? "steer" : followUpBehavior;
-    const followUpAction = resolveComposerDispatchMode({
-      running: activeThreadBusy && canSteerActiveTurn,
-      alternateModifier: followUpOverride !== undefined && followUpOverride !== activeTurnDefault,
-      activeTurnDefault,
-    });
+    const activeTurnDefault = beforeDispatch !== undefined
+      ? "steer"
+      : goat2FollowUpMode === "followup" ? "queue" : followUpBehavior;
+    const followUpAction =
+      goat2FollowUpMode === "collect" && followUpOverride === undefined && beforeDispatch === undefined
+        ? "auto"
+        : resolveComposerDispatchMode({
+            running: activeThreadBusy && (canSteerActiveTurn || goat2Running),
+            canSteer: canSteerActiveTurn,
+            alternateModifier: followUpOverride !== undefined && followUpOverride !== activeTurnDefault,
+            activeTurnDefault,
+          });
     const setupRunning = [selectedThreadActivityRun?.status, selectedThreadRuntime?.status].some(
       (status) => status === "preparing" || status === "starting",
     );

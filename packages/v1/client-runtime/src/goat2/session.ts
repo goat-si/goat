@@ -38,6 +38,7 @@ import { registerGoat2BotMethods } from "./botMethods.ts";
 import { registerGoat2GitMethods } from "./gitMethods.ts";
 import { registerGoat2HandoffMethods } from "./handoffMethods.ts";
 import { registerGoat2MediaMethods } from "./mediaMethods.ts";
+import { registerGoat2MemoryMethods } from "./memoryMethods.ts";
 import { registerGoat2PrMethods } from "./prMethods.ts";
 import { registerGoat2ProjectMethods } from "./projectMethods.ts";
 import { registerGoat2ScheduledTaskMethods } from "./scheduledTasksMethods.ts";
@@ -377,7 +378,7 @@ export const registerGoat2ComputerUseMethods = () => ({
     resumeGoat2ComputerUse(wire, (input ?? {}) as ResumeGoat2ComputerUseInput).pipe(Effect.as({})),
 });
 
-export const registerGoat2MemoryMethods = () => ({
+export const registerGoat2MemoryLibraryMethods = () => ({
   [GOAT2_MEMORY_STATUS_METHOD]: (wire: Wire, input: unknown) =>
     readGoat2MemoryStatus(wire, (input ?? {}) as Goat2MemoryStatusInput),
   [GOAT2_MEMORY_LIST_FILES_METHOD]: (wire: Wire, input: unknown) =>
@@ -404,7 +405,7 @@ export const goat2Methods: Record<
   registerGoat2Methods(),
   registerGoat2MachineMethods(),
   registerGoat2ComputerUseMethods(),
-  registerGoat2MemoryMethods(),
+  registerGoat2MemoryLibraryMethods(),
   registerGoat2UsageMethods(),
   registerGoat2WorkspaceMethods(),
   registerGoat2TerminalMethods(),
@@ -412,6 +413,7 @@ export const goat2Methods: Record<
   registerGoat2SearchMethods(),
   registerGoat2BotMethods(),
   registerGoat2MediaMethods(),
+  registerGoat2MemoryMethods(),
   registerGoat2HandoffMethods(),
   registerGoat2PrMethods(),
   registerGoat2ProjectMethods(),

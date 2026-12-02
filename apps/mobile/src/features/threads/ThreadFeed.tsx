@@ -2331,6 +2331,7 @@ export const ThreadFeed = memo(function ThreadFeed({
       }
     },
   };
+  const markdownStyles = useMarkdownStyles(theme);
   const renderMarkdownImage: MarkdownImageRenderer = (image) => {
     const media = resolveMarkdownMediaPreview(image.href, {
       environmentId: props.environmentId,
@@ -2438,7 +2439,6 @@ export const ThreadFeed = memo(function ThreadFeed({
       />
     ) : null;
   };
-  const markdownStyles = useMarkdownStyles(theme);
   const renderReasoning = (text: string) => (
     <AssistantMarkdownContent
       markdown={text}

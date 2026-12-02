@@ -602,6 +602,17 @@ pub struct MemoryDreamReport {
     pub bounded: bool,
 }
 
+/// A staged MEMORY.md dreaming update awaiting a person's review.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryDreamPendingApproval {
+    pub run_id: String,
+    pub at: String,
+    pub base_sha256: String,
+    pub proposed_content: String,
+    pub unified_diff: String,
+}
+
 /// Kind of memory interaction recorded for a turn receipt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "snake_case")]

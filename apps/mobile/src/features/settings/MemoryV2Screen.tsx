@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@goat/contracts";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Modal, Pressable, View } from "react-native";
 
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
@@ -12,6 +12,7 @@ import { SettingsActionRow } from "./components/SettingsActionRow";
 import { SettingsRow } from "./components/SettingsRow";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
+import { useFormattingLocale, useGT } from "../../i18n/I18nProvider";
 
 export type MemoryV2Tab = "overview" | "history" | "configure";
 export type MemoryV2Scope = "all" | "shared" | `bot:${string}`;
@@ -38,6 +39,7 @@ export interface MemoryV2FileItem {
   readonly currentFacts: readonly string[];
   readonly historyEntries: readonly string[];
   readonly historyVersionCount: number;
+  readonly contentLoaded?: boolean;
 }
 
 export interface MemoryV2SearchHit {
@@ -131,6 +133,8 @@ export interface MemoryV2Snapshot {
   readonly files: readonly MemoryV2FileItem[];
   readonly historyRuns: readonly MemoryV2HistoryRun[];
   readonly bots: readonly MemoryV2BotConfig[];
+  /** False when the host has no phone-safe bot-configuration projection. */
+  readonly botConfigurationAvailable?: boolean;
   readonly effectivePromptSlots: readonly MemoryV2EffectivePromptSlot[];
 }
 
@@ -155,6 +159,7 @@ export interface MemoryV2Actions {
   readonly onCompact?: () => Promise<number> | number;
   readonly onRemoveFile?: (path: string) => Promise<void> | void;
   readonly onPermanentForgetFile?: (path: string) => Promise<void> | void;
+  readonly onLoadFileHistory?: (path: string) => Promise<MemoryV2FileItem>;
   readonly onRevertRun?: (runId: string) => Promise<MemoryV2RevertFeedback> | MemoryV2RevertFeedback;
 }
 
@@ -231,12 +236,16 @@ export function formatMemoryBytes(bytes: number): string {
   return `${mb >= 10 ? Math.round(mb) : mb.toFixed(1)} MB`;
 }
 
-export function formatMemoryDateLabel(value: string | null): string {
-  if (!value) return "Never";
+export function formatMemoryDateLabel(
+  value: string | null,
+  neverLabel = "Never",
+  locale = "en-US",
+): string {
+  if (!value) return neverLabel;
   const parsed = new Date(value);
   return Number.isNaN(parsed.getTime())
     ? value
-    : parsed.toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+    : parsed.toLocaleString(locale, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
 function fileMatchesScope(file: MemoryV2FileItem, scope: MemoryV2Scope): boolean {
@@ -318,13 +327,14 @@ export function parseAccessibleDiffLines(
 export function groupHistoryRunsByDay(
   runs: readonly MemoryV2HistoryRun[],
   filter: "all" | MemoryV2HistoryRunKind,
+  locale = "en-US",
 ): readonly { readonly dayLabel: string; readonly runs: readonly MemoryV2HistoryRun[] }[] {
   const buckets = new Map<string, MemoryV2HistoryRun[]>();
   for (const run of filter === "all" ? runs : runs.filter((entry) => entry.kind === filter)) {
     const parsed = new Date(run.at);
     const dayLabel = Number.isNaN(parsed.getTime())
       ? run.at
-      : parsed.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+      : parsed.toLocaleDateString(locale, { month: "short", day: "numeric", year: "numeric" });
     const list = buckets.get(dayLabel);
     if (list) list.push(run);
     else buckets.set(dayLabel, [run]);
@@ -362,7 +372,7 @@ export function buildDefaultMemoryV2Snapshot(deviceLabel: string, memoryEnabled:
     semantic: {
       enabled: false,
       state: "not_downloaded",
-      modelLabel: "Bekko a8m · MIT",
+      modelLabel: "",
       downloadPercent: null,
       indexedSections: 0,
       ramBytes: 0,
@@ -403,7 +413,7 @@ function FilterChip({ label, selected, onPress }: { readonly label: string; read
       accessibilityRole="button"
       accessibilityState={{ selected }}
       onPress={onPress}
-      className={selected ? "rounded-full border border-foreground bg-foreground px-3 py-1.5" : "rounded-full border border-border bg-grouped-card px-3 py-1.5"}
+      className={selected ? "min-h-11 min-w-11 items-center justify-center rounded-full border border-foreground bg-foreground px-3 py-1.5" : "min-h-11 min-w-11 items-center justify-center rounded-full border border-border bg-grouped-card px-3 py-1.5"}
     >
       <Text textRole="footnote" className={selected ? "font-goat-medium text-screen" : "font-goat-medium text-foreground"}>
         {label}
@@ -437,36 +447,37 @@ function TabularStatRow({ label, value }: { readonly label: string; readonly val
 }
 
 // Kept outside the component: the React Compiler cannot compile conditionals inside try blocks.
-function compactNotice(freed: number): string {
-  return freed > 0 ? `Compacted memory, freed ${formatMemoryBytes(freed)}` : "Compacted memory, already compact";
+function compactNotice(freed: number, freedNotice: string, alreadyCompactNotice: string): string {
+  return freed > 0 ? freedNotice : alreadyCompactNotice;
 }
 
 export function MemoryV2Screen({ environmentId, initialTab = "overview", snapshot: providedSnapshot, actions }: MemoryV2ScreenProps) {
+  const gt = useGT();
   const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const { savedConnectionsById } = useSavedRemoteConnections();
   const deviceLabel =
     providedSnapshot?.deviceLabel ??
     savedConnectionsById[environmentId]?.environmentLabel ??
     config?.environment.label ??
-    "GOAT 2 host";
+    gt("This device");
 
   if (!providedSnapshot) {
     return (
       <ScreenScrollView contentInsetAdjustmentBehavior="automatic">
         <View className="gap-4 px-4 py-4">
           <View className="gap-1">
-            <Text textRole="title" className="font-goat-semibold text-foreground">{`Memory · ${deviceLabel}`}</Text>
+            <Text textRole="title" className="font-goat-semibold text-foreground">{gt("Memory · {device}", { device: deviceLabel })}</Text>
             <Text textRole="footnote" className="text-foreground-muted">
-              Plain Markdown files that GOAT remembers across conversations.
+              {gt("Plain Markdown files that GOAT remembers across conversations.")}
             </Text>
           </View>
-          <SettingsSection title="Not available on mobile yet">
+          <SettingsSection title={gt("Memory is unavailable")}>
             <View className="gap-2 px-4 py-3">
               <Text textRole="body" className="text-foreground">
-                Live Memory v2 sync is not connected on mobile for this GOAT 2 host yet.
+                {gt("This device did not provide a memory snapshot.")}
               </Text>
               <Text textRole="footnote" className="text-foreground-muted">
-                Manage Memory files, recent changes, dreaming, and semantic search from GOAT 2 Desktop or Web.
+                {gt("Reconnect the device and try again.")}
               </Text>
             </View>
           </SettingsSection>
@@ -496,6 +507,8 @@ function MemoryV2ConnectedScreen({
   readonly deviceLabel: string;
   readonly actions: MemoryV2Actions | null;
 }) {
+  const gt = useGT();
+  const formattingLocale = useFormattingLocale();
   const [activeTab, setActiveTab] = useState<MemoryV2Tab>(initialTab);
   const [scope, setScope] = useState<MemoryV2Scope>("all");
   const [searchDraft, setSearchDraft] = useState("");
@@ -512,6 +525,62 @@ function MemoryV2ConnectedScreen({
   const [revertedRunIds, setRevertedRunIds] = useState<readonly string[]>([]);
   const [overrides, setOverrides] = useState<ConfigOverrides>({});
 
+  const dateLabel = (value: string | null) => formatMemoryDateLabel(value, gt("Never"), formattingLocale);
+  const enabledLabel = (value: boolean) => value ? gt("On") : gt("Off");
+  const tabOptions: readonly { readonly value: MemoryV2Tab; readonly label: string }[] = [
+    { value: "overview", label: gt("Overview") },
+    { value: "history", label: gt("History") },
+    { value: "configure", label: gt("Configure") },
+  ];
+  const retentionOptions: readonly { readonly value: MemoryV2EpisodicRetention; readonly label: string }[] = [
+    { value: "never", label: gt("Never") },
+    { value: "30d", label: gt("30 days") },
+    { value: "90d", label: gt("90 days") },
+  ];
+  const groupLabels: Readonly<Record<MemoryV2FileGroup, string>> = {
+    core: gt("Core"), conflicts: gt("Conflicts"), projects: gt("Projects"), machines: gt("Machines"),
+    companies: gt("Companies"), people: gt("People"), concepts: gt("Concepts"), sites: gt("Sites"),
+    agent: gt("Agent"), bots: gt("Bots"), episodic: gt("Recent notes"), threads: gt("Threads"), other: gt("Other"),
+  };
+  const historyFilters: readonly { readonly id: "all" | MemoryV2HistoryRunKind; readonly label: string }[] = [
+    { id: "all", label: gt("All") },
+    { id: "dreaming", label: gt("Dreaming") },
+    { id: "extraction", label: gt("Extraction") },
+    { id: "edit", label: gt("Edits") },
+    { id: "revert", label: gt("Reverts") },
+  ];
+  const historyKindLabels: Readonly<Record<MemoryV2HistoryRunKind, string>> = {
+    dreaming: gt("Dreaming"), extraction: gt("Extraction"), edit: gt("Edit"), remove: gt("Remove"), revert: gt("Revert"),
+  };
+  const dreamStages: Readonly<Record<MemoryV2DreamStage, string>> = {
+    collect: gt("Collect"), consolidate: gt("Consolidate"), gate: gt("Gate"), commit: gt("Commit"),
+  };
+  const semanticStatusLabel = (() => {
+    const semantic = baseSnapshot.semantic;
+    switch (semantic.state) {
+      case "disabled": return gt("Disabled (keyword search active)");
+      case "not_downloaded": return gt("Not downloaded (keyword fallback)");
+      case "downloading": return semantic.downloadPercent !== null
+        ? gt("Downloading {percent}%", { percent: semantic.downloadPercent })
+        : gt("Downloading model...");
+      case "ready_warm": return gt("Ready (Warm, {size})", { size: formatMemoryBytes(semantic.ramBytes) });
+      case "ready_unloaded": return gt("Ready (Idle, loads on demand)");
+      case "fallback_fts_only": return gt("Keyword fallback active");
+      case "error": return semantic.error ? gt("Error: {message}", { message: semantic.error }) : gt("Download error");
+    }
+  })();
+  const promptReason = (reason: string) => {
+    if (reason === "missing") return gt("Not loaded");
+    if (reason === "empty") return gt("Empty");
+    if (reason === "unverified") return gt("Not verified");
+    if (reason === "read_error") return gt("Could not read this file");
+    if (reason === "excluded_shared_memory") return gt("Shared account memory is excluded for this bot.");
+    if (reason === "Shared account memory excluded for this bot.") return gt("Shared account memory excluded for this bot.");
+    if (reason === "Loaded only on bot threads for the active bot.") return gt("Loaded only on bot threads for the active bot.");
+    if (reason === "Filing guide only; never injected on normal turns.") return gt("Filing guide only; never injected on normal turns.");
+    return reason;
+  };
+
   const memoryEnabled = overrides.memoryEnabled ?? baseSnapshot.memoryEnabled;
   const retention = overrides.retention ?? baseSnapshot.episodicRetention;
   const requireL1Approval = overrides.requireL1Approval ?? baseSnapshot.dreamRequireL1Approval;
@@ -523,20 +592,47 @@ function MemoryV2ConnectedScreen({
   const visibleFiles = baseSnapshot.files.filter((file) => !removedPaths.includes(file.path));
   const groupedSections = groupMemoryV2Files(visibleFiles, scope);
   const searchHits = filterMemoryV2Search(visibleFiles, submittedQuery, scope);
-  const selectedFile = visibleFiles.find((file) => file.path === selectedPath) ?? visibleFiles[0] ?? null;
+  const selectedFileBase = visibleFiles.find((file) => file.path === selectedPath) ?? visibleFiles[0] ?? null;
+  const [historyFile, setHistoryFile] = useState<MemoryV2FileItem | null>(null);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [historyRetry, setHistoryRetry] = useState(0);
+  const selectedFileKey = selectedFileBase ? `${selectedFileBase.path}:${selectedFileBase.updatedAt}` : null;
+  // oxlint-disable-next-line goat/react-effect-budget -- Load history only for the selected file and ignore stale replies after selection or connection changes.
+  useEffect(() => {
+    setHistoryFile(null);
+    setHistoryError(null);
+    if (!selectedFileKey || !selectedFileBase || !actions?.onLoadFileHistory) return;
+    const path = selectedFileBase.path;
+    let active = true;
+    void actions.onLoadFileHistory(path).then((file) => {
+      if (active) {
+        setHistoryFile(file);
+        setHistoryError(null);
+      }
+    }).catch((error: unknown) => {
+      if (!active) return;
+      const message = error instanceof Error && error.message.trim() ? error.message : gt("The host could not complete this request.");
+      setHistoryError(message);
+    });
+    return () => { active = false; };
+  }, [actions, historyRetry, selectedFileKey]);
+  // plain values first: the React Compiler cannot lower optional chaining inside a ternary test
+  const historyPath = historyFile ? historyFile.path : undefined;
+  const selectedBasePath = selectedFileBase ? selectedFileBase.path : undefined;
+  const selectedFile = historyPath === selectedBasePath ? historyFile : selectedFileBase;
   const effectiveBots = baseSnapshot.bots.map((bot) => ({
     ...bot,
     excludeSharedMemory: overrides.botIsolation?.[bot.botId] ?? bot.excludeSharedMemory,
   }));
   const effectiveSlots = resolveEffectivePromptSlots({ ...baseSnapshot, bots: effectiveBots }, scope);
-  const historyDayGroups = groupHistoryRunsByDay(baseSnapshot.historyRuns, historyFilter);
+  const historyDayGroups = groupHistoryRunsByDay(baseSnapshot.historyRuns, historyFilter, formattingLocale);
 
   const runAction = async (
     handler: (() => Promise<void> | void) | undefined,
     onSuccess: () => void,
   ) => {
     if (!handler) {
-      setNotice("This action is not connected to the host yet.");
+      setNotice(gt("This action is not available for this connection."));
       return;
     }
     try {
@@ -545,7 +641,7 @@ function MemoryV2ConnectedScreen({
     } catch (error) {
       const message = error instanceof Error && error.message.trim().length > 0
         ? error.message.trim()
-        : "The host could not complete this request.";
+        : gt("The host could not complete this request.");
       setNotice(message);
     }
   };
@@ -556,7 +652,7 @@ function MemoryV2ConnectedScreen({
       () => {
         setRemovedPaths((prev) => (prev.includes(path) ? prev : [...prev, path]));
         setConfirmRemovePath(null);
-        setNotice(`Removed ${path}. You can restore it from History.`);
+        setNotice(gt("Removed {path}. You can restore it from History.", { path }));
       },
     );
   };
@@ -567,7 +663,7 @@ function MemoryV2ConnectedScreen({
       () => {
         setRemovedPaths((prev) => (prev.includes(file.path) ? prev : [...prev, file.path]));
         setForgetTarget(null);
-        setNotice(`Permanently forgot ${file.path}.`);
+        setNotice(gt("Permanently forgot {path}.", { path: file.path }));
       },
     );
   };
@@ -575,21 +671,21 @@ function MemoryV2ConnectedScreen({
   const handleConfirmRevert = async (run: MemoryV2HistoryRun) => {
     const handler = actions?.onRevertRun;
     if (!handler) {
-      setNotice("Revert is not connected to the host yet.");
+      setNotice(gt("Revert is not available for this connection."));
       return;
     }
     try {
       const feedback = await handler(run.runId);
       setRevertedRunIds((prev) => (prev.includes(run.runId) ? prev : [...prev, run.runId]));
       setConfirmRevertRunId(null);
-      const parts = [`Reverted ${feedback.restoredCount} file(s).`];
-      if (feedback.skippedTombstoned > 0) parts.push(`${feedback.skippedTombstoned} permanently forgotten item(s) stayed removed.`);
-      if (feedback.mergedPaths.length > 0) parts.push(`Preserved later edits in: ${feedback.mergedPaths.join(", ")}`);
+      const parts = [gt("Reverted {count} file(s).", { count: feedback.restoredCount })];
+      if (feedback.skippedTombstoned > 0) parts.push(gt("{count} permanently forgotten item(s) stayed removed.", { count: feedback.skippedTombstoned }));
+      if (feedback.mergedPaths.length > 0) parts.push(gt("Preserved later edits in: {paths}", { paths: feedback.mergedPaths.join(", ") }));
       setNotice(parts.join(" "));
     } catch (error) {
       const message = error instanceof Error && error.message.trim().length > 0
         ? error.message.trim()
-        : "Could not revert this run.";
+        : gt("Could not revert this run.");
       setNotice(message);
     }
   };
@@ -597,16 +693,20 @@ function MemoryV2ConnectedScreen({
   const handleCompact = async () => {
     const handler = actions?.onCompact;
     if (!handler) {
-      setNotice("Compact is not connected to the host yet.");
+      setNotice(gt("Compact is not available for this connection."));
       return;
     }
     try {
       const freed = await handler();
-      setNotice(compactNotice(freed));
+      setNotice(compactNotice(
+        freed,
+        gt("Compacted memory, freed {size}", { size: formatMemoryBytes(freed) }),
+        gt("Compacted memory, already compact"),
+      ));
     } catch (error) {
       const message = error instanceof Error && error.message.trim().length > 0
         ? error.message.trim()
-        : "Could not compact memory.";
+        : gt("Could not compact memory.");
       setNotice(message);
     }
   };
@@ -615,19 +715,19 @@ function MemoryV2ConnectedScreen({
     <ScreenScrollView contentInsetAdjustmentBehavior="automatic">
       <View className="gap-4 px-4 py-4">
         <View className="gap-1">
-          <Text textRole="title" className="font-goat-semibold text-foreground">{`Memory · ${deviceLabel}`}</Text>
+          <Text textRole="title" className="font-goat-semibold text-foreground">{gt("Memory · {device}", { device: deviceLabel })}</Text>
           <Text textRole="footnote" className="text-foreground-muted">
-            Plain Markdown files that GOAT remembers across conversations.
+            {gt("Plain Markdown files that GOAT remembers across conversations.")}
           </Text>
         </View>
 
-        <SegmentedControl role="tab" options={TAB_OPTIONS} selected={activeTab} onSelect={setActiveTab} />
+        <SegmentedControl role="tab" options={tabOptions} selected={activeTab} onSelect={setActiveTab} />
 
         {notice ? (
           <View className="flex-row items-center justify-between gap-2 rounded-2xl border border-border bg-grouped-card px-4 py-3">
             <Text textRole="footnote" className="flex-1 text-foreground">{notice}</Text>
-            <Pressable accessibilityRole="button" accessibilityLabel="Dismiss notice" onPress={() => setNotice(null)}>
-              <Text textRole="footnote" className="font-goat-medium text-foreground-muted">Dismiss</Text>
+            <Pressable accessibilityRole="button" accessibilityLabel={gt("Dismiss notice")} onPress={() => setNotice(null)} className="min-h-11 min-w-11 items-center justify-center">
+              <Text textRole="footnote" className="font-goat-medium text-foreground-muted">{gt("Dismiss")}</Text>
             </Pressable>
           </View>
         ) : null}
@@ -635,28 +735,28 @@ function MemoryV2ConnectedScreen({
         {activeTab === "overview" ? (
           <View className="gap-4">
             <View className="flex-row flex-wrap gap-2">
-              <FilterChip label="All" selected={scope === "all"} onPress={() => setScope("all")} />
-              <FilterChip label="Shared" selected={scope === "shared"} onPress={() => setScope("shared")} />
+              <FilterChip label={gt("All")} selected={scope === "all"} onPress={() => setScope("all")} />
+              <FilterChip label={gt("Shared")} selected={scope === "shared"} onPress={() => setScope("shared")} />
               {effectiveBots.map((bot) => {
                 const value: MemoryV2Scope = `bot:${bot.botId}`;
-                return <FilterChip key={bot.botId} label={`Bot: ${bot.name}`} selected={scope === value} onPress={() => setScope(value)} />;
+                return <FilterChip key={bot.botId} label={gt("Bot: {name}", { name: bot.name })} selected={scope === value} onPress={() => setScope(value)} />;
               })}
             </View>
 
-            <SettingsSection title="Search memory">
+            <SettingsSection title={gt("Search memory")}>
               <View className="gap-2 p-3">
                 <AppTextInput
-                  accessibilityLabel="Search memory"
-                  placeholder="Search memory..."
+                  accessibilityLabel={gt("Search memory")}
+                  placeholder={gt("Search memory...")}
                   value={searchDraft}
                   onChangeText={setSearchDraft}
                   onSubmitEditing={() => setSubmittedQuery(searchDraft)}
                   returnKeyType="search"
                 />
                 <View className="flex-row gap-2">
-                  <FilterChip label="Search" selected={false} onPress={() => setSubmittedQuery(searchDraft)} />
+                  <FilterChip label={gt("Search")} selected={false} onPress={() => setSubmittedQuery(searchDraft)} />
                   {submittedQuery.trim().length > 0 ? (
-                    <FilterChip label="Clear" selected={false} onPress={() => { setSearchDraft(""); setSubmittedQuery(""); }} />
+                    <FilterChip label={gt("Clear")} selected={false} onPress={() => { setSearchDraft(""); setSubmittedQuery(""); }} />
                   ) : null}
                 </View>
               </View>
@@ -667,7 +767,7 @@ function MemoryV2ConnectedScreen({
                       key={hit.path}
                       icon="magnifyingglass"
                       label={hit.path}
-                      value={`${hit.matchKind === "hybrid" ? "Hybrid" : hit.matchKind === "semantic" ? "Semantic" : "Exact"} · ${hit.snippet}`}
+                      value={`${hit.matchKind === "hybrid" ? gt("Hybrid") : hit.matchKind === "semantic" ? gt("Semantic") : gt("Exact")} · ${hit.snippet}`}
                       valuePosition="below"
                       onPress={() => setSelectedPath(hit.path)}
                     />
@@ -675,7 +775,7 @@ function MemoryV2ConnectedScreen({
                 ) : (
                   <View className="px-4 py-3">
                     <Text textRole="footnote" className="text-foreground-muted">
-                      No matches found. That does not prove it was never saved.
+                      {gt("No matches found. That does not prove it was never saved.")}
                     </Text>
                   </View>
                 )
@@ -683,23 +783,23 @@ function MemoryV2ConnectedScreen({
             </SettingsSection>
 
             {groupedSections.length === 0 ? (
-              <SettingsSection title="Memory files">
+              <SettingsSection title={gt("Memory files")}>
                 <View className="gap-1 px-4 py-4">
-                  <Text textRole="body" className="font-goat-medium text-foreground">No memory files yet</Text>
+                  <Text textRole="body" className="font-goat-medium text-foreground">{gt("No memory files yet")}</Text>
                   <Text textRole="footnote" className="text-foreground-muted">
-                    Create USER.md or start a conversation to build memory.
+                    {gt("Create USER.md or start a conversation to build memory.")}
                   </Text>
                 </View>
               </SettingsSection>
             ) : (
               groupedSections.map((section) => (
-                <SettingsSection key={section.group} title={section.label}>
+                <SettingsSection key={section.group} title={groupLabels[section.group]}>
                   {section.files.map((file) => (
                     <SettingsRow
                       key={file.path}
                       icon={file.group === "core" ? "doc.text" : "folder"}
-                      label={file.filingOnly ? `${file.path} (filing)` : file.path}
-                      value={`${formatMemoryBytes(file.bytes)} · ${file.synced ? "Synced" : "Local only"}`}
+                      label={file.filingOnly ? gt("{path} (filing)", { path: file.path }) : file.path}
+                      value={`${formatMemoryBytes(file.bytes)} · ${file.synced ? gt("Synced") : gt("Local only")}`}
                       onPress={() => { setSelectedPath(file.path); setConfirmRemovePath(null); }}
                     />
                   ))}
@@ -709,23 +809,32 @@ function MemoryV2ConnectedScreen({
 
             {selectedFile ? (
               <SettingsSection
-                title={`Selected file · ${selectedFile.path}`}
-                footer={`Updated ${formatMemoryDateLabel(selectedFile.updatedAt)} · ${formatMemoryBytes(selectedFile.bytes)}`}
+                title={gt("Selected file · {path}", { path: selectedFile.path })}
+                footer={`${gt("Updated {date}", { date: dateLabel(selectedFile.updatedAt) })} · ${formatMemoryBytes(selectedFile.bytes)}`}
               >
                 <View className="gap-3 px-4 py-3">
                   <View className="gap-1">
-                    <Text textRole="footnote" className="font-goat-semibold text-foreground-muted">Current facts</Text>
-                    {selectedFile.currentFacts.length > 0 ? (
+                    <Text textRole="footnote" className="font-goat-semibold text-foreground-muted">{gt("Current facts")}</Text>
+                    {historyError ? (
+                      <View className="gap-2">
+                        <Text textRole="footnote" className="text-foreground-muted">{historyError}</Text>
+                        <Pressable accessibilityRole="button" accessibilityLabel={gt("Try again")} className="min-h-11 min-w-11 items-center justify-center rounded-xl border border-border px-3" onPress={() => setHistoryRetry((value) => value + 1)}>
+                          <Text textRole="footnote" className="font-goat-medium text-foreground">{gt("Try again")}</Text>
+                        </Pressable>
+                      </View>
+                    ) : selectedFile.currentFacts.length > 0 ? (
                       selectedFile.currentFacts.map((fact, idx) => (
                         <Text key={`current-${idx}`} textRole="footnote" className="text-foreground">{`- ${fact}`}</Text>
                       ))
+                    ) : selectedFile.contentLoaded === false ? (
+                      <Text textRole="footnote" className="text-foreground-muted">{gt("Loading file…")}</Text>
                     ) : (
-                      <Text textRole="footnote" className="text-foreground-muted">No current facts recorded in this file.</Text>
+                      <Text textRole="footnote" className="text-foreground-muted">{gt("No current facts recorded in this file.")}</Text>
                     )}
                   </View>
                   {selectedFile.historyEntries.length > 0 ? (
                     <View className="gap-1">
-                      <Text textRole="footnote" className="font-goat-semibold text-foreground-muted">History entries</Text>
+                      <Text textRole="footnote" className="font-goat-semibold text-foreground-muted">{gt("History entries")}</Text>
                       {selectedFile.historyEntries.map((entry, idx) => (
                         <Text key={`history-${idx}`} textRole="footnote" className="text-foreground-muted">{`- ${entry}`}</Text>
                       ))}
@@ -736,31 +845,31 @@ function MemoryV2ConnectedScreen({
                 {confirmRemovePath === selectedFile.path ? (
                   <View className="gap-2 border-t border-border px-4 py-3">
                     <Text textRole="footnote" className="text-foreground">
-                      Remove this file from memory? You can restore it from History.
+                      {gt("Remove this file from memory? You can restore it from History.")}
                     </Text>
-                    <SettingsActionRow icon="trash" label="Confirm remove" tone="danger" onPress={() => { void handleRemoveFile(selectedFile.path); }} />
-                    <SettingsActionRow icon="xmark" label="Cancel" onPress={() => setConfirmRemovePath(null)} />
+                    <SettingsActionRow icon="trash" label={gt("Confirm remove")} onPress={() => { void handleRemoveFile(selectedFile.path); }} />
+                    <SettingsActionRow icon="xmark" label={gt("Cancel")} onPress={() => setConfirmRemovePath(null)} />
                   </View>
                 ) : (
-                  <SettingsActionRow icon="trash" label="Remove" onPress={() => setConfirmRemovePath(selectedFile.path)} />
+                  <SettingsActionRow icon="trash" label={gt("Remove")} onPress={() => setConfirmRemovePath(selectedFile.path)} />
                 )}
-                <SettingsActionRow icon="exclamationmark.triangle" label="Permanent Forget..." tone="danger" onPress={() => setForgetTarget(selectedFile)} />
+                <SettingsActionRow icon="exclamationmark.triangle" label={gt("Permanent Forget...")} tone="danger" onPress={() => setForgetTarget(selectedFile)} />
               </SettingsSection>
             ) : null}
 
-            <SettingsSection title="Effective Prompt" footer="Exact memory slots loaded at session start and their independent character budgets.">
+            <SettingsSection title={gt("Effective Prompt")} footer={gt("Exact memory slots loaded at session start and their independent character budgets.")}>
               {effectiveSlots.map((slot) => (
                 <View key={slot.slot} className="gap-1 border-b border-border px-4 py-3">
                   <View className="flex-row items-center justify-between gap-2">
                     <Text textRole="body" className="font-goat-medium text-foreground">{slot.path ?? slot.slot}</Text>
                     <Text textRole="footnote" tabular className="text-foreground-muted">
-                      {slot.included ? `${slot.charsUsed.toLocaleString("en-US")} / ${slot.charsBudget.toLocaleString("en-US")} chars` : "Excluded"}
+                      {slot.included ? gt("{used} / {budget} chars", { used: slot.charsUsed.toLocaleString(formattingLocale), budget: slot.charsBudget.toLocaleString(formattingLocale) }) : gt("Excluded")}
                     </Text>
                   </View>
-                  {slot.reason ? <Text textRole="footnote" className="text-foreground-muted">{slot.reason}</Text> : null}
+                  {slot.reason ? <Text textRole="footnote" className="text-foreground-muted">{promptReason(slot.reason)}</Text> : null}
                   {slot.truncatedChars > 0 ? (
                     <Text textRole="footnote" tabular className="text-foreground-muted">
-                      {`Truncated by ${slot.truncatedChars} chars; agent can call memory.read for full file.`}
+                      {gt("This preview omits {count} characters.", { count: slot.truncatedChars })}
                     </Text>
                   ) : null}
                 </View>
@@ -772,14 +881,14 @@ function MemoryV2ConnectedScreen({
         {activeTab === "history" ? (
           <View className="gap-4">
             <View className="flex-row flex-wrap gap-2">
-              {HISTORY_FILTERS.map((item) => (
+              {historyFilters.map((item) => (
                 <FilterChip key={item.id} label={item.label} selected={historyFilter === item.id} onPress={() => setHistoryFilter(item.id)} />
               ))}
             </View>
             {historyDayGroups.length === 0 ? (
-              <SettingsSection title="Recent changes">
+              <SettingsSection title={gt("Recent changes")}>
                 <View className="px-4 py-4">
-                  <Text textRole="footnote" className="text-foreground-muted">No history runs recorded yet.</Text>
+                  <Text textRole="footnote" className="text-foreground-muted">{gt("No history runs recorded yet.")}</Text>
                 </View>
               </SettingsSection>
             ) : (
@@ -792,25 +901,25 @@ function MemoryV2ConnectedScreen({
                       <View key={run.runId} className="gap-2 border-b border-border px-4 py-3">
                         <View className="flex-row items-center justify-between gap-2">
                           <Text textRole="body" className="flex-1 font-goat-medium text-foreground">{run.summary}</Text>
-                          {isReverted ? <Text textRole="footnote" className="text-foreground-muted">Reverted</Text> : null}
+                          {isReverted ? <Text textRole="footnote" className="text-foreground-muted">{gt("Reverted")}</Text> : null}
                         </View>
                         <Text textRole="footnote" tabular className="text-foreground-muted">
-                          {`${run.kind} · ${formatMemoryDateLabel(run.at)} · ${run.deviceLabel} · ${run.files.length === 1 ? "1 file" : `${run.files.length} files`}`}
+                          {`${historyKindLabels[run.kind]} · ${dateLabel(run.at)} · ${run.deviceLabel} · ${run.files.length === 1 ? gt("1 file") : gt("{count} files", { count: run.files.length })}`}
                         </Text>
                         <View className="flex-row flex-wrap gap-2 pt-1">
                           <FilterChip
-                            label={isExpanded ? "Hide diff" : "View diff"}
+                            label={isExpanded ? gt("Hide diff") : gt("View diff")}
                             selected={isExpanded}
                             onPress={() => setExpandedRunIds((prev) => (prev.includes(run.runId) ? prev.filter((id) => id !== run.runId) : [...prev, run.runId]))}
                           />
-                          {run.revertible && !isReverted ? (
+                          {actions?.onRevertRun && run.revertible && !isReverted ? (
                             confirmRevertRunId === run.runId ? (
                               <>
-                                <FilterChip label="Confirm revert" selected onPress={() => { void handleConfirmRevert(run); }} />
-                                <FilterChip label="Cancel" selected={false} onPress={() => setConfirmRevertRunId(null)} />
+                                <FilterChip label={gt("Confirm revert")} selected onPress={() => { void handleConfirmRevert(run); }} />
+                                <FilterChip label={gt("Cancel")} selected={false} onPress={() => setConfirmRevertRunId(null)} />
                               </>
                             ) : (
-                              <FilterChip label="Revert" selected={false} onPress={() => setConfirmRevertRunId(run.runId)} />
+                              <FilterChip label={gt("Revert")} selected={false} onPress={() => setConfirmRevertRunId(run.runId)} />
                             )
                           ) : null}
                         </View>
@@ -822,16 +931,16 @@ function MemoryV2ConnectedScreen({
                                 <View key={fileDiff.path} className="gap-1">
                                   <Text textRole="footnote" className="font-goat-semibold text-foreground">{fileDiff.path}</Text>
                                   {parsed.hiddenMetaCount > 0 ? (
-                                    <Pressable accessibilityRole="button" onPress={() => setShowDiffMeta((prev) => !prev)}>
+                                    <Pressable accessibilityRole="button" className="min-h-11 min-w-11 justify-center" onPress={() => setShowDiffMeta((prev) => !prev)}>
                                       <Text textRole="footnote" tabular className="text-foreground-muted">
-                                        {showDiffMeta ? "Hide metadata" : `Hiding ${parsed.hiddenMetaCount} timestamp metadata lines · Show metadata`}
+                                        {showDiffMeta ? gt("Hide metadata") : gt("Hiding {count} timestamp metadata lines · Show metadata", { count: parsed.hiddenMetaCount })}
                                       </Text>
                                     </Pressable>
                                   ) : null}
                                   {parsed.lines.map((line, index) => (
                                     <Text
                                       key={`${fileDiff.path}-${index}`}
-                                      accessibilityLabel={line.kind === "add" ? `Added line: ${line.text}` : line.kind === "remove" ? `Removed line: ${line.text}` : line.text}
+                                      accessibilityLabel={line.kind === "add" ? gt("Added line: {text}", { text: line.text }) : line.kind === "remove" ? gt("Removed line: {text}", { text: line.text }) : line.text}
                                       textRole="footnote"
                                       className={line.kind === "add" ? "text-foreground" : line.kind === "remove" ? "text-danger-foreground" : "text-foreground-muted"}
                                     >
@@ -854,24 +963,23 @@ function MemoryV2ConnectedScreen({
 
         {activeTab === "configure" ? (
           <View className="gap-4">
-            <SettingsSection title="Memory & retention" footer="Control whether GOAT uses memory and how long daily notes are kept.">
-              <SettingsSwitchRow
+            <SettingsSection title={gt("Memory & retention")} footer={gt("Memory use and how long daily notes are kept on this device.")}>
+              {actions?.onToggleMemory ? <SettingsSwitchRow
                 icon="brain"
-                label="Use GOAT memory in conversations"
+                label={gt("Use GOAT memory in conversations")}
                 value={memoryEnabled}
-                disabled={!actions?.onToggleMemory}
                 onValueChange={(next) => {
                   void runAction(
                     actions?.onToggleMemory ? () => actions.onToggleMemory?.(next) : undefined,
                     () => setOverrides((prev) => ({ ...prev, memoryEnabled: next })),
                   );
                 }}
-              />
+              /> : <SettingsRow icon="brain" label={gt("Use GOAT memory in conversations")} value={enabledLabel(memoryEnabled)} />}
               <View className="gap-2 px-4 py-3">
-                <Text textRole="footnote" className="text-foreground-muted">Keep daily notes</Text>
-                <SegmentedControl
+                <Text textRole="footnote" className="text-foreground-muted">{gt("Keep daily notes")}</Text>
+                {actions?.onChangeRetention ? <SegmentedControl
                   size="compact"
-                  options={RETENTION_OPTIONS}
+                  options={retentionOptions}
                   selected={retention}
                   onSelect={(next) => {
                     void runAction(
@@ -879,191 +987,181 @@ function MemoryV2ConnectedScreen({
                       () => setOverrides((prev) => ({ ...prev, retention: next })),
                     );
                   }}
-                />
+                /> : <Text textRole="body" className="text-foreground">{retentionOptions.find((option) => option.value === retention)?.label}</Text>}
               </View>
-              <SettingsSwitchRow
+              {actions?.onToggleL1Approval ? <SettingsSwitchRow
                 icon="checkmark.circle"
-                label="Require approval before Dreaming edits MEMORY.md"
-                subtitle="Holds global rule updates for 1-click review instead of applying automatically."
+                label={gt("Require approval before Dreaming edits MEMORY.md")}
+                subtitle={gt("Holds global rule updates for 1-click review instead of applying automatically.")}
                 value={requireL1Approval}
-                disabled={!actions?.onToggleL1Approval}
                 onValueChange={(next) => {
                   void runAction(
                     actions?.onToggleL1Approval ? () => actions.onToggleL1Approval?.(next) : undefined,
                     () => setOverrides((prev) => ({ ...prev, requireL1Approval: next })),
                   );
                 }}
-              />
+              /> : <SettingsRow icon="checkmark.circle" label={gt("Require approval before Dreaming edits MEMORY.md")} value={enabledLabel(requireL1Approval)} />}
             </SettingsSection>
 
             <SettingsSection
-              title="Consolidation (Dreaming)"
+              title={gt("Consolidation (Dreaming)")}
               footer={
                 baseSnapshot.isDreamLeader
-                  ? "Organizes daily notes into topic pages every 24 hours after 5 or more conversations."
-                  : `Managed by Home device (${baseSnapshot.dreamLeaderDevice}). Manual runs queue on Home.`
+                  ? gt("Organizes daily notes into topic pages every 24 hours after 5 or more conversations.")
+                  : gt("Managed by Home device ({device}). Manual runs queue on Home.", { device: baseSnapshot.dreamLeaderDevice || gt("Not assigned") })
               }
             >
-              <SettingsSwitchRow
-                icon="sparkles"
-                label="Automatic dreaming"
+              {actions?.onToggleDreamEnabled ? <SettingsSwitchRow
+                icon="clock"
+                label={gt("Automatic dreaming")}
                 value={dreamEnabled}
-                disabled={!actions?.onToggleDreamEnabled}
                 onValueChange={(next) => {
                   void runAction(
                     actions?.onToggleDreamEnabled ? () => actions.onToggleDreamEnabled?.(next) : undefined,
                     () => setOverrides((prev) => ({ ...prev, dreamEnabled: next })),
                   );
                 }}
-              />
-              <SettingsRow icon="house" label="Home leader" value={baseSnapshot.dreamLeaderDevice} />
-              <SettingsRow icon="clock" label="Last run" value={formatMemoryDateLabel(baseSnapshot.dreamLastRunAt)} />
-              <TabularStatRow label="Pending sessions" value={`${baseSnapshot.dreamPendingSessions} sessions pending`} />
+              /> : <SettingsRow icon="clock" label={gt("Automatic dreaming")} value={enabledLabel(dreamEnabled)} />}
+              <SettingsRow icon="house" label={gt("Home leader")} value={baseSnapshot.dreamLeaderDevice || gt("Not assigned")} />
+              <SettingsRow icon="clock" label={gt("Last run")} value={dateLabel(baseSnapshot.dreamLastRunAt)} />
+              <TabularStatRow label={gt("Pending sessions")} value={gt("{count} sessions pending", { count: baseSnapshot.dreamPendingSessions })} />
               {dreamStage ? (
                 <View className="gap-2 border-t border-border px-4 py-3">
                   <View className="flex-row flex-wrap gap-2">
                     {DREAM_STAGE_ORDER.map((stage) => (
                       <Text key={stage.id} textRole="footnote" className={stage.id === dreamStage ? "font-goat-semibold text-foreground" : "text-foreground-muted"}>
-                        {stage.label}
+                        {dreamStages[stage.id]}
                       </Text>
                     ))}
                   </View>
-                  <SettingsActionRow
+                  {actions?.onCancelDream ? <SettingsActionRow
                     icon="xmark"
-                    label="Cancel"
-                    disabled={!actions?.onCancelDream}
+                    label={gt("Cancel")}
                     onPress={() => {
                       void runAction(
                         actions?.onCancelDream ? () => actions.onCancelDream?.() : undefined,
                         () => {
                           setOverrides((prev) => ({ ...prev, dreamStage: null }));
-                          setNotice("Consolidation cancelled.");
+                          setNotice(gt("Consolidation cancelled."));
                         },
                       );
                     }}
-                  />
+                  /> : null}
                 </View>
-              ) : (
+              ) : actions?.onDreamNow ? (
                 <SettingsActionRow
                   icon="play"
-                  label="Dream now"
-                  disabled={!actions?.onDreamNow}
+                  label={gt("Dream now")}
                   onPress={() => {
                     void runAction(
                       actions?.onDreamNow ? () => actions.onDreamNow?.() : undefined,
                       () => {
                         setOverrides((prev) => ({ ...prev, dreamStage: "collect" }));
-                        setNotice("Consolidation started on Home leader.");
+                        setNotice(gt("Consolidation started on Home leader."));
                       },
                     );
                   }}
                 />
-              )}
+              ) : null}
             </SettingsSection>
 
             <SettingsSection
-              title={`Local semantic search (${baseSnapshot.semantic.modelLabel})`}
-              footer="Uses Bekko a8m (MIT) locally to recall relevant pages by meaning, with instant keyword fallback."
+              title={gt("Local semantic search")}
+              footer={gt("Finds relevant pages by meaning on this device. Keyword search remains available.")}
             >
-              <SettingsSwitchRow
+              {actions?.onToggleSemantic ? <SettingsSwitchRow
                 icon="magnifyingglass"
-                label="Semantic recall"
+                label={gt("Semantic recall")}
                 value={semanticEnabled}
-                disabled={!actions?.onToggleSemantic}
                 onValueChange={(next) => {
                   void runAction(
                     actions?.onToggleSemantic ? () => actions.onToggleSemantic?.(next) : undefined,
                     () => setOverrides((prev) => ({ ...prev, semanticEnabled: next })),
                   );
                 }}
-              />
-              <SettingsRow icon="info.circle" label="Local search model" value={formatSemanticStateLabel(baseSnapshot.semantic)} valuePosition="below" />
-              <TabularStatRow label="Indexed sections" value={`${baseSnapshot.semantic.indexedSections} indexed sections`} />
-              {baseSnapshot.semantic.state === "not_downloaded" || baseSnapshot.semantic.state === "error" ? (
+              /> : <SettingsRow icon="magnifyingglass" label={gt("Semantic recall")} value={enabledLabel(semanticEnabled)} />}
+              <SettingsRow icon="info.circle" label={gt("Local search model")} value={semanticStatusLabel} valuePosition="below" />
+              <TabularStatRow label={gt("Indexed sections")} value={gt("{count} indexed sections", { count: baseSnapshot.semantic.indexedSections })} />
+              {actions?.onSemanticAction && (baseSnapshot.semantic.state === "not_downloaded" || baseSnapshot.semantic.state === "error") ? (
                 <SettingsActionRow
                   icon="arrow.down.circle"
-                  label={baseSnapshot.semantic.state === "error" ? "Retry download" : "Download model"}
-                  disabled={!actions?.onSemanticAction}
+                  label={baseSnapshot.semantic.state === "error" ? gt("Retry download") : gt("Download model")}
                   onPress={() => {
                     void runAction(
                       actions?.onSemanticAction ? () => actions.onSemanticAction?.("download") : undefined,
-                      () => setNotice("Model download started."),
+                      () => setNotice(gt("Model download started.")),
                     );
                   }}
                 />
               ) : null}
-              <SettingsActionRow
+              {actions?.onSemanticAction ? <SettingsActionRow
                 icon="arrow.clockwise"
-                label="Rebuild index"
-                disabled={!actions?.onSemanticAction}
+                label={gt("Rebuild index")}
                 onPress={() => {
                   void runAction(
                     actions?.onSemanticAction ? () => actions.onSemanticAction?.("rebuild") : undefined,
-                    () => setNotice("Search index rebuild started."),
+                    () => setNotice(gt("Search index rebuild started.")),
                   );
                 }}
-              />
+              /> : null}
             </SettingsSection>
 
             <SettingsSection
-              title="Sync across devices (Pen 2)"
-              footer="Copies shared memory to your trusted GOAT devices over Pen 2. Thread notes stay on each device."
+              title={gt("Sync across devices")}
+              footer={gt("Copies shared memory to your trusted devices. Thread notes stay on each device.")}
             >
-              <SettingsSwitchRow
+              {actions?.onToggleSync ? <SettingsSwitchRow
                 icon="point.3.connected.trianglepath.dotted"
-                label="Sync across your devices"
+                label={gt("Sync across your devices")}
                 value={syncEnabled}
-                disabled={!actions?.onToggleSync}
                 onValueChange={(next) => {
                   void runAction(
                     actions?.onToggleSync ? () => actions.onToggleSync?.(next) : undefined,
                     () => setOverrides((prev) => ({ ...prev, syncEnabled: next })),
                   );
                 }}
-              />
-              <TabularStatRow label="Pending removals" value={String(baseSnapshot.sync.pendingRemovals)} />
+              /> : <SettingsRow icon="point.3.connected.trianglepath.dotted" label={gt("Sync across your devices")} value={enabledLabel(syncEnabled)} />}
+              <TabularStatRow label={gt("Pending removals")} value={String(baseSnapshot.sync.pendingRemovals)} />
               {baseSnapshot.sync.peers.length > 0 ? (
                 baseSnapshot.sync.peers.map((peer) => (
                   <SettingsRow
                     key={peer.deviceId}
                     icon="desktopcomputer"
                     label={peer.name}
-                    value={`${peer.connected ? "Connected" : "Offline"} · ${formatMemoryDateLabel(peer.lastSyncAt)}`}
+                    value={`${peer.connected ? gt("Connected") : gt("Offline")} · ${dateLabel(peer.lastSyncAt)}`}
                     valuePosition="below"
                   />
                 ))
               ) : (
                 <View className="px-4 py-3">
-                  <Text textRole="footnote" className="text-foreground-muted">No other devices are paired yet.</Text>
+                  <Text textRole="footnote" className="text-foreground-muted">{gt("No other devices are paired yet.")}</Text>
                 </View>
               )}
-              <SettingsActionRow
+              {actions?.onSyncNow ? <SettingsActionRow
                 icon="arrow.clockwise"
-                label="Sync now"
-                disabled={!actions?.onSyncNow}
+                label={gt("Sync now")}
                 onPress={() => {
                   void runAction(
                     actions?.onSyncNow ? () => actions.onSyncNow?.() : undefined,
-                    () => setNotice("Sync started."),
+                    () => setNotice(gt("Sync started.")),
                   );
                 }}
-              />
+              /> : null}
             </SettingsSection>
 
-            <SettingsSection title="Per-bot memory isolation" footer="Choose whether each bot can read and contribute to shared account memory.">
+            {baseSnapshot.botConfigurationAvailable !== false ? <SettingsSection title={gt("Per-bot memory isolation")} footer={gt("Choose whether each bot can read and contribute to shared account memory.")}>
               {effectiveBots.length === 0 ? (
                 <View className="px-4 py-3">
-                  <Text textRole="footnote" className="text-foreground-muted">No bots configured yet.</Text>
+                  <Text textRole="footnote" className="text-foreground-muted">{gt("No bots configured yet.")}</Text>
                 </View>
               ) : (
                 effectiveBots.map((bot) => (
                   <View key={bot.botId} className="border-b border-border">
-                    <SettingsSwitchRow
+                    {actions?.onToggleBotExcludeShared ? <SettingsSwitchRow
                       icon="person.2"
                       label={bot.name}
-                      subtitle="Exclude shared account memory"
+                      subtitle={gt("Exclude shared account memory")}
                       value={bot.excludeSharedMemory}
-                      disabled={!actions?.onToggleBotExcludeShared}
                       onValueChange={(next) => {
                         void runAction(
                           actions?.onToggleBotExcludeShared
@@ -1076,28 +1174,27 @@ function MemoryV2ConnectedScreen({
                             })),
                         );
                       }}
-                    />
+                    /> : <SettingsRow icon="person.2" label={bot.name} value={enabledLabel(bot.excludeSharedMemory)} />}
                     <SettingsActionRow
                       icon="eye"
-                      label={`Preview effective prompt · ${bot.name}`}
+                      label={gt("Preview effective prompt · {name}", { name: bot.name })}
                       onPress={() => { setScope(`bot:${bot.botId}`); setActiveTab("overview"); }}
                     />
                   </View>
                 ))
               )}
-            </SettingsSection>
+            </SettingsSection> : null}
 
-            <SettingsSection title="Storage health" footer="Space used by saved memory files, recent changes, search index, and sync queue.">
-              <StorageMeterRow label="Memory files" bytes={baseSnapshot.storage.filesBytes} quotaBytes={baseSnapshot.storage.quotaBytes} />
-              <StorageMeterRow label="Recent changes" bytes={baseSnapshot.storage.historyBytes} quotaBytes={baseSnapshot.storage.quotaBytes} />
-              <StorageMeterRow label="Search index" bytes={baseSnapshot.storage.searchIndexBytes} quotaBytes={baseSnapshot.storage.quotaBytes} />
-              <StorageMeterRow label="Sync queue" bytes={baseSnapshot.storage.syncQueueBytes} quotaBytes={baseSnapshot.storage.quotaBytes} />
-              <SettingsActionRow
+            <SettingsSection title={gt("Storage health")} footer={gt("Space used by saved memory files, recent changes, search index, and sync queue.")}>
+              <StorageMeterRow label={gt("Memory files")} bytes={baseSnapshot.storage.filesBytes} quotaBytes={baseSnapshot.storage.quotaBytes} />
+              <StorageMeterRow label={gt("Recent changes")} bytes={baseSnapshot.storage.historyBytes} quotaBytes={baseSnapshot.storage.quotaBytes} />
+              <StorageMeterRow label={gt("Search index")} bytes={baseSnapshot.storage.searchIndexBytes} quotaBytes={baseSnapshot.storage.quotaBytes} />
+              <StorageMeterRow label={gt("Sync queue")} bytes={baseSnapshot.storage.syncQueueBytes} quotaBytes={baseSnapshot.storage.quotaBytes} />
+              {actions?.onCompact ? <SettingsActionRow
                 icon="internaldrive"
-                label="Compact"
-                disabled={!actions?.onCompact}
+                label={gt("Compact")}
                 onPress={() => { void handleCompact(); }}
-              />
+              /> : null}
             </SettingsSection>
           </View>
         ) : null}
@@ -1105,25 +1202,25 @@ function MemoryV2ConnectedScreen({
 
       {forgetTarget ? (
         <Modal visible transparent animationType="none" onRequestClose={() => setForgetTarget(null)}>
-          <View className="flex-1 justify-center bg-screen p-6" accessibilityViewIsModal>
+          <View className="flex-1 justify-center bg-black/50 p-6" accessibilityViewIsModal>
             <View className="gap-3 rounded-2xl border border-border bg-grouped-card p-5">
-              <Text textRole="headline" className="font-goat-semibold text-foreground">Permanently forget this memory file?</Text>
+              <Text textRole="headline" className="font-goat-semibold text-foreground">{gt("Permanently forget this memory file?")}</Text>
               <Text textRole="footnote" className="text-foreground-muted">
-                Removes the file, scrubs its history versions, clears it from search, and prevents it from returning.
+                {gt("Removes the file, scrubs its history versions, clears it from search, and prevents it from returning.")}
               </Text>
               <Text textRole="footnote" tabular className="text-foreground">
-                {`Purge scope: 1 files, ${forgetTarget.historyVersionCount} history versions, search index, and ${baseSnapshot.syncedDeviceCount}/${baseSnapshot.totalDeviceCount} synced devices.`}
+                {gt("Purge scope: 1 file, {versions} history versions, search index, and {synced}/{total} synced devices.", { versions: forgetTarget.historyVersionCount, synced: baseSnapshot.syncedDeviceCount, total: baseSnapshot.totalDeviceCount })}
               </Text>
               {baseSnapshot.hasGitDir ? (
                 <Text textRole="footnote" className="text-danger-foreground">
-                  A .git folder was detected inside your memory directory. Git commit history may still keep removed text until cleaned separately.
+                  {gt("A .git folder was detected inside your memory directory. Git commit history may still keep removed text until cleaned separately.")}
                 </Text>
               ) : null}
               <Text textRole="footnote" className="text-foreground-muted">
-                Permanent forget always works, even when memory storage is full.
+                {gt("Permanent forget always works, even when memory storage is full.")}
               </Text>
-              <SettingsActionRow icon="xmark" label="Cancel" onPress={() => setForgetTarget(null)} />
-              <SettingsActionRow icon="exclamationmark.triangle" label="Permanent Forget" tone="danger" onPress={() => { void handlePermanentForget(forgetTarget); }} />
+              <SettingsActionRow icon="xmark" label={gt("Cancel")} onPress={() => setForgetTarget(null)} />
+              <SettingsActionRow icon="exclamationmark.triangle" label={gt("Permanent Forget")} tone="danger" onPress={() => { void handlePermanentForget(forgetTarget); }} />
             </View>
           </View>
         </Modal>

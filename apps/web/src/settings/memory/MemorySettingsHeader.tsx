@@ -68,21 +68,25 @@ export function MemorySettingsHeader({
     event: KeyboardEvent<HTMLButtonElement>,
     current: MemorySettingsTab,
   ) => {
+    const selectAndFocus = (tab: MemorySettingsTab) => {
+      onSelectTab(tab);
+      document.getElementById(`memory-tab-${tab}`)?.focus();
+    };
     const idx = TAB_ORDER.indexOf(current);
     if (event.key === "ArrowRight") {
       event.preventDefault();
       const next = TAB_ORDER[(idx + 1) % TAB_ORDER.length];
-      if (next) onSelectTab(next);
+      if (next) selectAndFocus(next);
     } else if (event.key === "ArrowLeft") {
       event.preventDefault();
       const prev = TAB_ORDER[(idx - 1 + TAB_ORDER.length) % TAB_ORDER.length];
-      if (prev) onSelectTab(prev);
+      if (prev) selectAndFocus(prev);
     } else if (event.key === "Home") {
       event.preventDefault();
-      onSelectTab("overview");
+      selectAndFocus("overview");
     } else if (event.key === "End") {
       event.preventDefault();
-      onSelectTab("configure");
+      selectAndFocus("configure");
     }
   };
 

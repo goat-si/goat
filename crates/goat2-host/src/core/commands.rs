@@ -380,14 +380,49 @@ fn box_record_command_receipt<'a>(
     })
 }
 
+/// Returns `true` when a persisted `ForkThread` `Ok(thread_id)` receipt must fall through to
+/// `fork::coordinator::fork_thread` instead of short-circuiting:
+/// - the target card is absent while a saved `worktree-launch/<id>.json` still exists (crash or
+///   deletion before card creation must restore the card and snapshot from the saved launch), or
+/// - this is a worktree fork whose workspace preparation is not yet `Ready` (retry must still
+///   verify the saved launch file exists and fail closed if it is missing).
+fn fork_replay_needs_recovery(host: &Host, has_worktree: bool, target_id: &ThreadId) -> bool {
+    let card = match host.inner.store.card_checked(target_id) {
+        Ok(card) => card,
+        Err(_) => return true,
+    };
+    match card {
+        None => match crate::worktree::wiring::load_launch(&host.inner.opts.data_dir, target_id) {
+            Ok(Some(_)) | Err(_) => true,
+            Ok(None) => false,
+        },
+        Some(card) => {
+            if !has_worktree {
+                return false;
+            }
+            card.workspace.as_ref().is_none_or(|ws| {
+                ws.preparation.is_some()
+                    && ws.preparation != Some(goat2_contracts::WorktreePreparation::Ready)
+            })
+        }
+    }
+}
+
 #[inline(never)]
 fn box_find_command_receipt<'a>(
     host: &'a Host,
     key: &'a str,
     args: &'a Value,
     best_effort: bool,
+    fork_worktree: Option<bool>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Box<CommandReply>>> + Send + 'a>> {
-    Box::pin(find_command_receipt(host, key, args, best_effort))
+    Box::pin(find_command_receipt(
+        host,
+        key,
+        args,
+        best_effort,
+        fork_worktree,
+    ))
 }
 
 async fn find_command_receipt(
@@ -395,6 +430,7 @@ async fn find_command_receipt(
     key: &str,
     args: &Value,
     best_effort: bool,
+    fork_worktree: Option<bool>,
 ) -> Option<Box<CommandReply>> {
     if host.inner.dedupe.lock().expect("dedupe").get(key).is_some() {
         return None;
@@ -417,6 +453,20 @@ async fn find_command_receipt(
             "clientRequestId was already used with different arguments",
         )))),
         Ok(Some(super::command_receipts::Found::Replay(reply))) => {
+            if let Some(has_worktree) = fork_worktree
+                && let Ok(val) = reply.as_ref()
+                && let Some(target_id) = val.thread_id.clone()
+            {
+                let check_host = host.clone();
+                let needs_recovery = tokio::task::spawn_blocking(move || {
+                    fork_replay_needs_recovery(&check_host, has_worktree, &target_id)
+                })
+                .await
+                .unwrap_or(true);
+                if needs_recovery {
+                    return None;
+                }
+            }
             host.inner.dedupe.lock().expect("dedupe").insert(
                 key.to_owned(),
                 DedupeEntry {
@@ -1321,8 +1371,13 @@ async fn handle_merge_back_inner(
     // Stop must remain usable even if the durable key store is unavailable (fall back to memory
     // DedupeCache instead of disabling the Stop button).
     let receipt_best_effort = matches!(frame, Command::StopThread { .. });
+    let fork_worktree = match &frame {
+        Command::ForkThread { worktree, .. } => Some(worktree.is_some()),
+        _ => None,
+    };
     if durable
-        && let Some(reply) = box_find_command_receipt(host, &key, &args, receipt_best_effort).await
+        && let Some(reply) =
+            box_find_command_receipt(host, &key, &args, receipt_best_effort, fork_worktree).await
     {
         return *reply;
     }
@@ -2727,6 +2782,9 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::MemoryRebuildIndex { .. }
         | Command::MemoryDreamNow { .. }
         | Command::MemoryCancelDream { .. }
+        | Command::MemoryDreamPending { .. }
+        | Command::MemoryDreamResolve { .. }
+        | Command::MemoryTurnReceipt { .. }
         | Command::MemoryListHistoryRuns { .. }
         | Command::MemoryRevertRun { .. }
         | Command::MemoryRemoveFile { .. }
@@ -3242,6 +3300,15 @@ async fn execute_11(host: &Host, frame: Command) -> Executed {
             crate::memory::commands::dream_now(mem, dry_run).await
         }
         Command::MemoryCancelDream { .. } => crate::memory::commands::cancel_dream(mem).await,
+        Command::MemoryDreamPending { .. } => crate::memory::commands::dream_pending(mem).await,
+        Command::MemoryDreamResolve {
+            approve,
+            expected_run_id,
+            ..
+        } => crate::memory::commands::resolve_dream(mem, approve, expected_run_id).await,
+        Command::MemoryTurnReceipt {
+            thread_id, turn_id, ..
+        } => crate::memory::commands::turn_receipt(mem, thread_id, turn_id).await,
         Command::MemoryListHistoryRuns { limit, kind, .. } => {
             crate::memory::commands::list_history_runs(mem, limit, kind).await
         }
@@ -7391,64 +7458,81 @@ mod dedupe_tests {
         assert!(!entry(vec![file("a")]).matches(&start(None), &args));
     }
 
-    #[tokio::test]
-    async fn simultaneous_merge_requests_join_or_conflict() {
-        Box::pin(merge_test("join")).await;
+    #[test]
+    fn simultaneous_merge_requests_join_or_conflict() {
+        run_merge_test("join");
     }
 
-    #[tokio::test]
-    async fn merge_caller_cancellation_preserves_acceptance() {
-        Box::pin(merge_test("cancel")).await;
+    #[test]
+    fn merge_caller_cancellation_preserves_acceptance() {
+        run_merge_test("cancel");
     }
 
-    #[tokio::test]
-    async fn merge_settlement_failure_remains_unknown() {
-        Box::pin(merge_test("settlement")).await;
+    #[test]
+    fn merge_settlement_failure_remains_unknown() {
+        run_merge_test("settlement");
     }
 
-    #[tokio::test]
-    async fn merge_shutdown_aborts_paused_preparation() {
-        Box::pin(merge_test("shutdown")).await;
+    #[test]
+    fn merge_shutdown_aborts_paused_preparation() {
+        run_merge_test("shutdown");
     }
 
-    #[tokio::test]
-    async fn merge_back_shutdown_bounded_admitting_reconciles_after_restart() {
-        Box::pin(merge_test("bounded")).await;
+    #[test]
+    fn merge_back_shutdown_bounded_admitting_reconciles_after_restart() {
+        run_merge_test("bounded");
     }
 
-    #[tokio::test]
-    async fn merge_back_caller_ends_after_admission_releases_receipt() {
-        Box::pin(merge_test("fence-ended")).await;
+    #[test]
+    fn merge_back_caller_ends_after_admission_releases_receipt() {
+        run_merge_test("fence-ended");
     }
 
-    #[tokio::test]
-    async fn merge_back_stopping_caller_releases_receipt() {
-        Box::pin(merge_test("fence-stopping")).await;
+    #[test]
+    fn merge_back_stopping_caller_releases_receipt() {
+        run_merge_test("fence-stopping");
     }
 
-    #[tokio::test]
-    async fn merge_back_replaced_caller_releases_receipt() {
-        Box::pin(merge_test("fence-replaced")).await;
+    #[test]
+    fn merge_back_replaced_caller_releases_receipt() {
+        run_merge_test("fence-replaced");
     }
 
-    #[tokio::test]
-    async fn merge_back_concurrent_caller_ending_releases_receipt() {
-        Box::pin(merge_test("fence-concurrent")).await;
+    #[test]
+    fn merge_back_concurrent_caller_ending_releases_receipt() {
+        run_merge_test("fence-concurrent");
     }
 
-    #[tokio::test]
-    async fn merge_back_ended_caller_receipt_absent_after_restart() {
-        Box::pin(merge_test("fence-restart")).await;
+    #[test]
+    fn merge_back_ended_caller_receipt_absent_after_restart() {
+        run_merge_test("fence-restart");
     }
 
-    #[tokio::test]
-    async fn merge_back_self_caller_ends_before_actor_step() {
-        Box::pin(merge_test("fence-self")).await;
+    #[test]
+    fn merge_back_self_caller_ends_before_actor_step() {
+        run_merge_test("fence-self");
     }
 
-    #[tokio::test]
-    async fn merge_back_late_turn_started_keeps_stop_fence() {
-        Box::pin(merge_test("fence-late-start")).await;
+    #[test]
+    fn merge_back_late_turn_started_keeps_stop_fence() {
+        run_merge_test("fence-late-start");
+    }
+
+    /// merge_test drives the whole merge-back pipeline on one current-thread runtime; its debug-build
+    /// call depth is close to the 2 MiB test-thread stack, so it runs on its own 8 MiB thread.
+    fn run_merge_test(case: &'static str) {
+        std::thread::Builder::new()
+            .stack_size(8 << 20)
+            .spawn(move || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("runtime")
+                    .block_on(Box::pin(merge_test(case)));
+            })
+            .expect("spawn merge test thread")
+            .join()
+            .expect("merge test panicked");
     }
 
     async fn merge_test(case: &str) {
