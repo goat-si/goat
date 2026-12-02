@@ -9,7 +9,7 @@ import { ServerActivation } from "../serverActivation.ts";
 import * as Worker from "./MemoryWorker.ts";
 import { live } from "./MemoryWorker.testkit.ts";
 
-it.effect("does not sweep before server activation, including periodic wakes", () => {
+it.effect("starts memory sweeps ten seconds after server activation", () => {
   let sweeps = 0;
   const tracer = Tracer.make({
     span: (options) => {
@@ -25,7 +25,9 @@ it.effect("does not sweep before server activation, including periodic wakes", (
       yield* TestClock.adjust("1 minute");
       assert.strictEqual(sweeps, 0);
       yield* Deferred.succeed(gate, undefined);
-      yield* TestClock.adjust(0);
+      yield* TestClock.adjust("9 seconds");
+      assert.strictEqual(sweeps, 0);
+      yield* TestClock.adjust("1 second");
       assert.isAtLeast(sweeps, 1);
     }).pipe(Effect.scoped, Effect.provideService(ServerActivation, Deferred.await(gate)));
   }).pipe(Effect.provide(live()), Effect.withTracer(tracer));

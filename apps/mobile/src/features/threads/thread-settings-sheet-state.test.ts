@@ -134,7 +134,11 @@ vi.mock("../../state/use-composer-drafts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../state/use-composer-drafts")>()),
   useComposerDraft: () => ({ text: "", attachments: [] }),
 }));
-vi.mock("../../state/entities", () => ({ useProject: () => null, useThreadShells: () => [] }));
+vi.mock("../../state/entities", () => ({
+  useProject: () => null,
+  useQuietThreadShells: () => [],
+  useThreadShells: () => [],
+}));
 vi.mock("../../state/composer-attachment-uploads", () => ({
   composerAttachmentUploadsAtom: {},
   composerAttachmentsStillUploading: () => false,

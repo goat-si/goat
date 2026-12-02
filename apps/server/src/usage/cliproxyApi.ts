@@ -7,7 +7,6 @@ import {
 } from "@goat/contracts";
 import * as Cause from "effect/Cause";
 import * as Digest from "effect/crypto/Digest";
-import * as HostProcess from "@goat/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
@@ -23,15 +22,7 @@ import {
 import { codexPlanLabel } from "../provider/CodexProvider.ts";
 import { codexRateLimitsToLimits } from "../provider/codexUsageLimits.ts";
 import { claudeUsageResponseToLimits } from "../provider/claudeUsageLimits.ts";
-import {
-  antigravityAccountFingerprint,
-  antigravitySummaryWindows,
-  antigravityUserAgent,
-} from "../provider/antigravityUsageLimits.ts";
-import {
-  makeUnavailableUsageLimits,
-  makeUsageLimits,
-} from "@goat/provider-core/server/usageLimits";
+import { makeUnavailableUsageLimits } from "@goat/provider-core/server/usageLimits";
 
 const AuthFile = Schema.Struct({
   id: Schema.String,
@@ -122,7 +113,6 @@ const decodeCreditList = Schema.decodeUnknownEffect(Schema.fromJsonString(Credit
 const decodeClaudeUsage = Schema.decodeUnknownEffect(Schema.fromJsonString(ClaudeUsage));
 const decodeCodexUsage = Schema.decodeUnknownEffect(Schema.fromJsonString(CodexUsage));
 const decodeGrokUsage = Schema.decodeUnknownEffect(Schema.fromJsonString(GrokUsageResponse));
-const decodeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 const isUsageLimitSourceError = Schema.is(UsageLimitSourceError);
 
 // Extra CAs can fix untrusted chains; expiry/hostname failures report codes only.
@@ -200,11 +190,7 @@ type HubCall = (
 type HubReading = Omit<UsageLimitSourceAccount, "id" | "driver">;
 interface HubProvider {
   readonly driver: ProviderDriverKind;
-  readonly header: (
-    account: AuthFile,
-    platform: NodeJS.Platform,
-    architecture: NodeJS.Architecture,
-  ) => Record<string, string>;
+  readonly header: (account: AuthFile) => Record<string, string>;
   readonly read: (input: {
     readonly account: AuthFile;
     readonly call: HubCall;
@@ -290,8 +276,6 @@ const CODEX_HUB: HubProvider = {
 };
 
 const GROK_CLI_VERSION = "1.0.77";
-const ANTIGRAVITY_SUMMARY_URL =
-  "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary";
 
 // Keyed by the auth-files `provider`; accounts of any other provider are skipped.
 const HUB_PROVIDERS = new Map<string, HubProvider>([
@@ -358,49 +342,11 @@ const HUB_PROVIDERS = new Map<string, HubProvider>([
       }),
     },
   ],
-  [
-    "antigravity",
-    {
-      driver: ProviderDriverKind.make("antigravity"),
-      header: (_account, platform, architecture) => ({
-        Authorization: "Bearer $TOKEN$",
-        "Content-Type": "application/json",
-        "User-Agent": antigravityUserAgent(platform, architecture),
-      }),
-      read: Effect.fnUntraced(function* ({ account, call, checkedAt }) {
-        const project = account.project_id?.trim();
-        if (!project) {
-          return yield* new UsageLimitSourceError({ detail: "No Antigravity project reported." });
-        }
-        const requestedAt = DateTime.toEpochMillis(yield* DateTime.now);
-        const summary = yield* call(ANTIGRAVITY_SUMMARY_URL, { project });
-        const windows = yield* antigravitySummaryWindows(yield* decodeJson(summary), requestedAt);
-        if (windows.length === 0) {
-          return yield* new UsageLimitSourceError({ detail: "No Antigravity quota reported." });
-        }
-        // Local Antigravity reports no e-mail, so the Google account fingerprint is what pools the two.
-        const fingerprint = yield* call("https://www.googleapis.com/oauth2/v2/userinfo").pipe(
-          Effect.flatMap(decodeJson),
-          Effect.flatMap(antigravityAccountFingerprint),
-          Effect.option,
-        );
-        const usageLimits = makeUsageLimits({ checkedAt, windows });
-        return Option.match(fingerprint, {
-          onNone: () => ({ ...listedIdentity(account), usageLimits }),
-          onSome: (credentialFingerprint) => ({
-            usageLimits: { ...usageLimits, credentialFingerprint },
-          }),
-        });
-      }),
-    },
-  ],
 ]);
 
 export const makeCliproxyApi = Effect.gen(function* () {
   const client = yield* HttpClient.HttpClient;
   const digest = yield* Digest.Digest;
-  const platform = yield* HostProcess.Platform;
-  const architecture = yield* HostProcess.Architecture;
 
   const management = Effect.fn("CliproxyApi.management")(function* (
     config: UsageLimitSourceConfig,
@@ -479,17 +425,22 @@ export const makeCliproxyApi = Effect.gen(function* () {
   ) {
     const checkedAt = DateTime.formatIso(yield* DateTime.now);
     const call: HubCall = (url, data) =>
-      apiCall(config, account, provider.header(account, platform, architecture), url, data);
+      apiCall(config, account, provider.header(account), url, data);
     const reading = yield* provider.read({ account, call, checkedAt }).pipe(
       Effect.provideService(Digest.Digest, digest),
-      Effect.orElseSucceed(() => ({
-        ...listedIdentity(account),
-        usageLimits: makeUnavailableUsageLimits({
-          checkedAt,
-          reason: "probeFailed",
-          message: "The hub could not read this account's usage.",
+      Effect.catch((error) =>
+        Effect.succeed({
+          ...listedIdentity(account),
+          usageLimits: makeUnavailableUsageLimits({
+            checkedAt,
+            reason: "probeFailed",
+            // Source-error details are already credential-free (status codes only).
+            message: isUsageLimitSourceError(error)
+              ? error.detail
+              : "The hub could not read this account's usage.",
+          }),
         }),
-      })),
+      ),
     );
     return { id: account.id, driver: provider.driver, ...reading };
   });
@@ -548,7 +499,7 @@ export const makeCliproxyApi = Effect.gen(function* () {
       const body = yield* apiCall(
         config,
         account,
-        CODEX_HUB.header(account, platform, architecture),
+        CODEX_HUB.header(account),
         `${CREDIT_URL}/consume`,
         {
           redeem_request_id: yield* creditRedeemRequestId(

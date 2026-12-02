@@ -308,6 +308,18 @@ describe("pull request toolkit handlers", () => {
     }),
   );
 
+  it.effect("says when repository is not owner/repo on a known host", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({ project: makeProject() });
+      const error = yield* harness
+        .call("link_pull_request", { repository: "github.com/org/repo", number: 1 })
+        .pipe(Effect.flip);
+      expect(error).toMatchObject({ _tag: "PullRequestRepositoryInvalidError" });
+      expect(error.message).toContain("owner/repo");
+      expect(yield* Ref.get(harness.commands)).toEqual([]);
+    }),
+  );
+
   it.effect("treats a duplicate link as alreadyLinked rather than an error", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness({
@@ -566,6 +578,10 @@ describe("listThreadPullRequests", () => {
     );
     expect(open.nextCursor).toBeNull();
     expect(listThreadPullRequests(thread, undefined, ["merged"]).nextCursor).toBeNull();
+    const unfiltered = listThreadPullRequests(thread);
+    expect(unfiltered.pullRequests).toHaveLength(50);
+    expect(unfiltered.nextCursor).not.toBeNull();
+    expect(listThreadPullRequests(thread, undefined, [])).toEqual(unfiltered);
   });
 });
 
@@ -589,12 +605,33 @@ describe("pull request guide tools", () => {
           }),
           id: ProjectId.make("project-web"),
         };
-        const harness = yield* makeHarness({ projects: [makeProject(), other] });
+        // A fork's canonical key follows its upstream; its own repository is `origin`.
+        const fork = {
+          ...makeProject({
+            canonicalKey: "github.com/acme/web",
+            locator: {
+              source: "git-remote",
+              remoteName: "upstream",
+              remoteUrl: "https://github.com/acme/web.git",
+            },
+            origin: {
+              canonicalKey: "github.com/someone/web",
+              remoteUrl: "https://github.com/someone/web.git",
+            },
+            provider: SourceControlProviderKind.make("github"),
+            displayName: "acme/web",
+            owner: "acme",
+            name: "web",
+          }),
+          id: ProjectId.make("project-fork"),
+        };
+        const harness = yield* makeHarness({ projects: [makeProject(), other, fork] });
         const result = yield* harness.call("write_pull_request_guides", {
           pullRequests: [
             { url: "https://github.com/acme/web/pull/7" },
             { repository: "sample-tools/goat", number: 12 },
             { url: "https://github.com/someone/else/pull/1" },
+            { url: "https://github.com/someone/web/pull/3" },
           ],
         });
         expect(
@@ -603,6 +640,7 @@ describe("pull request guide tools", () => {
           ["acme/web", 7, "started"],
           ["sample-tools/goat", 12, "started"],
           ["someone/else", 1, "failed"],
+          ["someone/web", 3, "started"],
         ]);
         expect(result.guides[2]?.detail).toContain("No project in this environment");
         expect(
@@ -610,6 +648,7 @@ describe("pull request guide tools", () => {
         ).toEqual([
           ["project-web", 7],
           [PROJECT_ID, 12],
+          ["project-fork", 3],
         ]);
       }),
   );

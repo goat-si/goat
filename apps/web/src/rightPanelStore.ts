@@ -4,6 +4,7 @@ import {
   scopeThreadRef,
 } from "@goat/client-runtime/environment";
 import { EnvironmentId, RunId, ThreadId, type ScopedThreadRef } from "@goat/contracts";
+import { withClosedSplitTerminal } from "./rightPanelTerminalSelection";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
@@ -851,17 +852,11 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             }
             return {
               ...current,
-              surfaces: current.surfaces.map((entry) =>
-                entry.id === surfaceId && entry.kind === "terminal"
-                  ? {
-                      ...entry,
-                      terminalIds,
-                      activeTerminalId:
-                        entry.activeTerminalId === terminalId
-                          ? (terminalIds.at(-1) ?? terminalIds[0]!)
-                          : entry.activeTerminalId,
-                    }
-                  : entry,
+              surfaces: withClosedSplitTerminal(
+                current.surfaces,
+                surfaceId,
+                terminalIds,
+                terminalId,
               ),
             };
           }),

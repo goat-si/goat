@@ -10,6 +10,7 @@ import * as Schema from "effect/Schema";
 import {
   BearerConnectionTarget,
   HubProxyConnectionTarget,
+  PenConnectionTarget,
   PrimaryConnectionTarget,
   RelayConnectionTarget,
   SshConnectionTarget,
@@ -59,10 +60,22 @@ export class HubProxyConnectionProfile extends Schema.TaggedClass<HubProxyConnec
   },
 ) {}
 
+export class PenConnectionProfile extends Schema.TaggedClass<PenConnectionProfile>()(
+  "PenConnectionProfile",
+  {
+    ...ConnectionProfileBase,
+    nodeId: Schema.String,
+    serverNoisePub: Schema.String,
+    relays: Schema.Array(Schema.String),
+    deviceId: Schema.String,
+  },
+) {}
+
 export const ConnectionProfile = Schema.Union([
   BearerConnectionProfile,
   SshConnectionProfile,
   HubProxyConnectionProfile,
+  PenConnectionProfile,
 ]);
 export type ConnectionProfile = typeof ConnectionProfile.Type;
 
@@ -94,7 +107,19 @@ export class BearerConnectionCredential extends Schema.TaggedClass<BearerConnect
   },
 ) {}
 
-export const ConnectionCredential = Schema.Union([BearerConnectionCredential]);
+export class PenConnectionCredential extends Schema.TaggedClass<PenConnectionCredential>()(
+  "PenConnectionCredential",
+  {
+    clientSecretKey: Schema.String,
+    clientPublicKey: Schema.String,
+    deviceId: Schema.String,
+  },
+) {}
+
+export const ConnectionCredential = Schema.Union([
+  BearerConnectionCredential,
+  PenConnectionCredential,
+]);
 export type ConnectionCredential = typeof ConnectionCredential.Type;
 
 export class PrimaryConnectionRegistration extends Schema.TaggedClass<PrimaryConnectionRegistration>()(
@@ -135,11 +160,21 @@ export class HubProxyConnectionRegistration extends Schema.TaggedClass<HubProxyC
   { target: HubProxyConnectionTarget, profile: HubProxyConnectionProfile },
 ) {}
 
+export class PenConnectionRegistration extends Schema.TaggedClass<PenConnectionRegistration>()(
+  "PenConnectionRegistration",
+  {
+    target: PenConnectionTarget,
+    profile: PenConnectionProfile,
+    credential: PenConnectionCredential,
+  },
+) {}
+
 export const ConnectionRegistration = Schema.Union([
   HubProxyConnectionRegistration,
   RelayConnectionRegistration,
   BearerConnectionRegistration,
   SshConnectionRegistration,
+  PenConnectionRegistration,
 ]);
 export type ConnectionRegistration = typeof ConnectionRegistration.Type;
 
@@ -169,6 +204,7 @@ export function connectionRegistrationCatalogEntry(
     case "BearerConnectionRegistration":
     case "SshConnectionRegistration":
     case "HubProxyConnectionRegistration":
+    case "PenConnectionRegistration":
       return {
         target: registration.target,
         profile: Option.some(registration.profile),

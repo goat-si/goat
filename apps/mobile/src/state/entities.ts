@@ -4,14 +4,15 @@ import { deriveReportedModelSelection } from "@goat/client-runtime/state/thread-
 import { appAtomRegistry } from "./atom-registry";
 import type {
   EnvironmentProject,
-  EnvironmentThread,
   EnvironmentThreadShell,
+  EnvironmentThreadStructure,
 } from "@goat/client-runtime/state/shell";
 import {
   ComposerContextId,
   EnvironmentId,
   ThreadId,
   type ComposerContextRecord,
+  type OrchestrationV2ProjectedTurnItem,
   type ProjectId,
   type ScopedProjectRef,
   type ScopedThreadRef,
@@ -48,8 +49,11 @@ const EMPTY_THREAD_SHELL_ATOM = Atom.make<EnvironmentThreadShell | null>(null).p
 const EMPTY_SERVER_CONFIG_ATOM = Atom.make<ServerConfig | null>(null).pipe(
   Atom.withLabel("mobile-server-config:empty"),
 );
-const EMPTY_THREAD_ATOM = Atom.make<EnvironmentThread | null>(null).pipe(
-  Atom.withLabel("mobile-thread:empty"),
+const EMPTY_QUIET_THREAD_ATOM = Atom.make<EnvironmentThreadStructure | null>(null).pipe(
+  Atom.withLabel("mobile-quiet-thread:empty"),
+);
+const EMPTY_ASSISTANT_MESSAGE_TEXT_ATOM = Atom.make<string | null>(null).pipe(
+  Atom.withLabel("mobile-assistant-message-text:empty"),
 );
 const EMPTY_THREAD_TITLES: ReadonlyMap<ThreadId, string> = new Map();
 const EMPTY_THREAD_TITLES_ATOM = Atom.make(EMPTY_THREAD_TITLES).pipe(
@@ -59,12 +63,20 @@ const EMPTY_THREAD_TITLES_ATOM = Atom.make(EMPTY_THREAD_TITLES).pipe(
 const threadTitlesAtom = Atom.family((environmentId: EnvironmentId) => {
   let previous = EMPTY_THREAD_TITLES;
   return Atom.make((get) => {
-    const index = get(environmentThreadShells.environmentThreadIndexAtom(environmentId));
-    const unchanged =
-      index.size === previous.size &&
-      Array.from(index).every(([threadId, shell]) => previous.get(threadId) === shell.title);
-    if (!unchanged) {
-      previous = new Map(Array.from(index, ([threadId, shell]) => [threadId, shell.title]));
+    const shells = get(environmentThreadShells.quietThreadShellsAtom);
+    let count = 0;
+    let unchanged = true;
+    for (const shell of shells) {
+      if (shell.environmentId !== environmentId) continue;
+      count += 1;
+      if (previous.get(shell.id) !== shell.title) unchanged = false;
+    }
+    if (!unchanged || count !== previous.size) {
+      const next = new Map<ThreadId, string>();
+      for (const shell of shells) {
+        if (shell.environmentId === environmentId) next.set(shell.id, shell.title);
+      }
+      previous = next;
     }
     return previous;
   }).pipe(Atom.withLabel(`mobile-thread-titles:${environmentId}`));
@@ -181,6 +193,29 @@ export function useThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
   return useAtomValue(environmentThreadShells.threadShellsAtom);
 }
 
+const EMPTY_QUIET_THREAD_SHELLS_ATOM = Atom.make<ReadonlyArray<EnvironmentThreadShell>>(
+  Object.freeze([]),
+).pipe(Atom.withLabel("mobile-quiet-thread-shells:empty"));
+
+/** Thread shells that hold identity across streaming timestamps, counts, and latest message ticks. */
+export function useQuietThreadShells(enabled = true): ReadonlyArray<EnvironmentThreadShell> {
+  return useAtomValue(
+    enabled ? environmentThreadShells.quietThreadShellsAtom : EMPTY_QUIET_THREAD_SHELLS_ATOM,
+  );
+}
+
+/** One assistant row's live text, or null when the thread does not hold that row. */
+export function useAssistantMessageText(
+  ref: ScopedThreadRef | null,
+  row: OrchestrationV2ProjectedTurnItem | undefined,
+): string | null {
+  return useAtomValue(
+    ref === null || row === undefined
+      ? EMPTY_ASSISTANT_MESSAGE_TEXT_ATOM
+      : environmentThreadDetails.assistantMessageTextAtom(ref, row.sourceThreadId, row.item.id),
+  );
+}
+
 /** The threads lists arrange; rows wait while their environment synchronizes. */
 export function useNavigationThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
   return useAtomValue(steadyNavigationThreadShellsAtom);
@@ -258,12 +293,12 @@ export function useServerConfigs(): ReadonlyMap<EnvironmentId, ServerConfig> {
   return useAtomValue(environmentServerConfigsAtom);
 }
 
-const selectReportedModelSelection = (thread: EnvironmentThread | null) =>
+const selectReportedModelSelection = (thread: EnvironmentThreadStructure | null) =>
   thread === null ? null : deriveReportedModelSelection(thread.projection);
 
 export function useThreadReportedModelSelection(ref: ScopedThreadRef | null) {
   return useAtomValue(
-    ref === null ? EMPTY_THREAD_ATOM : environmentThreadDetails.threadAtom(ref),
+    ref === null ? EMPTY_QUIET_THREAD_ATOM : environmentThreadDetails.quietThreadAtom(ref),
     selectReportedModelSelection,
   );
 }

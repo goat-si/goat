@@ -7,6 +7,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
+import * as Persistence from "../platform/persistence.ts";
 import type { ConnectionCatalogEntry } from "./catalog.ts";
 import { ConnectionBlockedError, type ConnectionAttemptError } from "./model.ts";
 
@@ -49,6 +50,15 @@ function routeConnectionKey(
     if (profile?._tag !== "SshConnectionProfile") return null;
     const { alias, hostname, username, port } = profile.target;
     return JSON.stringify([target._tag, target.environmentId, alias, hostname, username, port]);
+  }
+  if (target._tag === "PenConnectionTarget") {
+    if (profile?._tag !== "PenConnectionProfile") return null;
+    return JSON.stringify([
+      target._tag,
+      target.environmentId,
+      profile.nodeId,
+      profile.serverNoisePub,
+    ]);
   }
   const baseUrls =
     target._tag === "PrimaryConnectionTarget"
@@ -167,3 +177,20 @@ export const makePullRequestRoutingPermissions = Effect.fn("makePullRequestRouti
     });
   },
 );
+
+/** A failure to forget trust is reported as the catalog write that caused it. */
+export const forgetRoutingTrust = (
+  permissions: {
+    readonly forget: (environmentId: EnvironmentId) => Effect.Effect<void, ConnectionAttemptError>;
+  },
+  environmentId: EnvironmentId,
+  operation: "register-connection" | "set-connection-routes",
+) =>
+  permissions
+    .forget(environmentId)
+    .pipe(
+      Effect.mapError(
+        (error) =>
+          new Persistence.ConnectionPersistenceError({ operation, message: error.message }),
+      ),
+    );

@@ -11,6 +11,7 @@ import type {
   ActiveCursorTextSegment,
   CursorProjectionTarget,
 } from "./activeTurn.ts";
+import { splitsSurrogatePair } from "@goat/shared/assistantCitations";
 import { formatReadToolLabel, formatSearchToolLabel } from "@goat/shared/toolActivity";
 import { cursorToolOutput } from "./toolOutput.ts";
 import {
@@ -25,6 +26,11 @@ import type { makeTaskTextSnapshots } from "./taskTextSnapshots.ts";
 
 // Cursor results can omit output; retain more streamed fallback than the persisted tail.
 export const MAX_CURSOR_STREAMED_OUTPUT_CHARS = 256 * 1024;
+
+export function streamedOutputTail(output: string): string {
+  const start = Math.max(0, output.length - MAX_CURSOR_STREAMED_OUTPUT_CHARS);
+  return output.slice(splitsSurrogatePair(output, start) ? start + 1 : start);
+}
 
 export function makeCursorTurnProjection(
   derive: IdAllocatorV2Derive,
@@ -284,9 +290,7 @@ export function makeCursorTurnProjection(
       | "completedAt"
       | "updatedAt"
     >;
-    const outputText =
-      cursorToolOutputText(toolCall) ||
-      active.streamedOutput.slice(-MAX_CURSOR_STREAMED_OUTPUT_CHARS);
+    const outputText = cursorToolOutputText(toolCall) || streamedOutputTail(active.streamedOutput);
     let turnItem: OrchestrationV2TurnItem;
     switch (toolCall.type) {
       case "shell":

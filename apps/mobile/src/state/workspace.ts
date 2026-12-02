@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@goat/contracts";
 import { useMemo } from "react";
 import { Atom } from "effect/reactivity";
 
@@ -14,13 +15,20 @@ export const workspaceConnections = createWorkspaceConnectionAtoms({
   presentationAtom: environmentPresentations.presentationAtom,
 });
 
+// Isolate per-environment pending status as a boolean so streaming shell ticks do not re-scan all peers.
+const environmentShellPendingAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get) =>
+    isEnvironmentShellPending(get(environmentShell.stateValueAtom(environmentId))),
+  ).pipe(Atom.withLabel(`mobile:environment-shell-pending:${environmentId}`)),
+);
+
 // A disconnected environment's retries also leave its shell synchronizing.
 const hasSyncingConnectedEnvironmentAtom = Atom.make((get) =>
   get(workspaceConnections.environmentsAtom).some(
     (environment) =>
       environment.isEnabled &&
       environment.connectionState === "connected" &&
-      isEnvironmentShellPending(get(environmentShell.stateValueAtom(environment.environmentId))),
+      get(environmentShellPendingAtom(environment.environmentId)),
   ),
 ).pipe(Atom.withLabel("mobile:has-syncing-connected-environment"));
 

@@ -260,7 +260,7 @@ export function createDraft(
     schedule: DEFAULT_SCHEDULE,
     threadMode: "new_thread",
     workspace: "worktree",
-    baseRef: "main",
+    baseRef: "",
     checkoutPath: "",
     enabled: true,
     notificationPolicy: "all_runs",
@@ -280,7 +280,7 @@ export function editDraft(task: ScheduledTask): ScheduledTaskDraft {
     schedule: scheduleDraftForTask(task),
     threadMode: scheduledTaskThreadMode(task),
     workspace: task.workspaceStrategy.type,
-    baseRef: task.workspaceStrategy.type === "worktree" ? task.workspaceStrategy.baseRef : "main",
+    baseRef: task.workspaceStrategy.type === "worktree" ? task.workspaceStrategy.baseRef : "",
     checkoutPath:
       task.workspaceStrategy.type === "existing_worktree"
         ? task.workspaceStrategy.worktreePath
@@ -369,10 +369,12 @@ export const withThreadMode = (
 export const withProject = (
   draft: ScheduledTaskDraft,
   projectId: ProjectId,
+  threadModes = true,
 ): ScheduledTaskDraft => {
-  const moved = { ...draft, projectId };
-  return keepsThread(draft) &&
-    !keepsThread(moved) &&
+  if (projectId === draft.projectId) return draft;
+  const moved = { ...draft, projectId, baseRef: "", checkoutPath: "" };
+  return keepsThread(draft, threadModes) &&
+    !keepsThread(moved, threadModes) &&
     draft.notificationPolicy === "important_updates"
     ? { ...moved, notificationPolicy: "all_runs", notificationPolicyReset: true }
     : settleNotice(moved);

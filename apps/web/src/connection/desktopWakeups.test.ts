@@ -17,6 +17,13 @@ function makeDesktopShell() {
   let listener: ((event: DesktopSystemWakeEvent) => void) | null = null;
   let nowMs = 1_000_000;
   const window = new EventTarget();
+  let visibilityState: DocumentVisibilityState = "visible";
+  const docTarget = new EventTarget();
+  const document = Object.assign(docTarget, {
+    get visibilityState() {
+      return visibilityState;
+    },
+  });
   return {
     sources: {
       onSystemWake: (next: (event: DesktopSystemWakeEvent) => void) => {
@@ -26,11 +33,16 @@ function makeDesktopShell() {
         };
       },
       window,
+      document,
       nowMs: () => nowMs,
     },
     isSubscribed: () => listener !== null,
     wake: (event: DesktopSystemWakeEvent) => listener?.(event),
     dispatch: (type: "focus" | "online") => window.dispatchEvent(new Event(type)),
+    setVisibility: (next: DocumentVisibilityState) => {
+      visibilityState = next;
+      docTarget.dispatchEvent(new Event("visibilitychange"));
+    },
     advance: (ms: number) => {
       nowMs += ms;
     },
@@ -195,6 +207,33 @@ describe("desktop wakeups", () => {
       shell.wake({ reason: "resume", asleepMs: 5_000 });
       yield* settle;
       expect(seen).toEqual(["application-active-long", "application-active-probe"]);
+
+      yield* Fiber.interrupt(fiber);
+    }),
+  );
+
+  it.effect("coalesces visibilitychange and focus into a single throttled probe", () =>
+    Effect.gen(function* () {
+      const shell = makeDesktopShell();
+      const seen: Array<DesktopWakeup> = [];
+      const fiber = yield* desktopWakeups(shell.sources).pipe(
+        Stream.runForEach((wakeup) => Effect.sync(() => seen.push(wakeup))),
+        Effect.forkChild,
+      );
+      yield* settle;
+
+      shell.setVisibility("hidden");
+      shell.setVisibility("visible");
+      // Focus arriving alongside visibilitychange shares the 30s probe throttle.
+      shell.dispatch("focus");
+      yield* settle;
+      expect(seen).toEqual(["application-active-probe"]);
+
+      shell.advance(FOCUS_PROBE_MIN_INTERVAL_MS);
+      shell.dispatch("focus");
+      shell.setVisibility("visible");
+      yield* settle;
+      expect(seen).toEqual(["application-active-probe", "application-active-probe"]);
 
       yield* Fiber.interrupt(fiber);
     }),

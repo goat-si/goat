@@ -369,7 +369,6 @@ export function FloatingWorkingControl(props: {
             >
               <ControlPill
                 accessibilityLabel="Scroll to end"
-                activateOnPressIn
                 className="h-[44px] w-[44px] border border-border bg-glass-fallback shadow-md shadow-black/10"
                 disabled={!props.showScrollToEnd}
                 icon={{ ios: "chevron.down", android: "keyboard_arrow_down" }}
@@ -390,7 +389,6 @@ export function FloatingWorkingControl(props: {
       ) : (
         <ControlPill
           accessibilityLabel="Scroll to end"
-          activateOnPressIn
           className="h-[44px] w-[44px] border border-border bg-glass-fallback shadow-md shadow-black/10"
           icon={{ ios: "chevron.down", android: "keyboard_arrow_down" }}
           onPress={props.onScrollToEnd}
@@ -511,6 +509,21 @@ function FloatingStatusLabel(props: {
         ) : (
           <AppActivityIndicator size="small" colorClassName="accent-icon-muted" />
         )}
+        <Text className="shrink font-goat-medium text-xs text-foreground" numberOfLines={1}>
+          {props.status.label}
+        </Text>
+      </StatusLabelRow>
+    );
+  }
+  if (props.status.kind === "syncing") {
+    return (
+      <StatusLabelRow
+        key="syncing"
+        accessibilityLabel={props.status.label}
+        className="gap-2"
+        onLayout={props.onLayout}
+      >
+        <AppActivityIndicator size="small" colorClassName="accent-icon-muted" />
         <Text className="shrink font-goat-medium text-xs text-foreground" numberOfLines={1}>
           {props.status.label}
         </Text>
@@ -659,7 +672,6 @@ function ScrollToEndButton(props: { readonly disabled?: boolean; readonly onPres
   return (
     <ControlPill
       accessibilityLabel="Scroll to end"
-      activateOnPressIn
       className="h-[44px] w-[44px] bg-transparent"
       disabled={props.disabled}
       icon={{ ios: "chevron.down", android: "keyboard_arrow_down" }}

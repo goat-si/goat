@@ -215,10 +215,14 @@ describe("DesktopConnectionCatalogStore", () => {
         const restarted = yield* DesktopConnectionCatalogStore.make;
         const loaded = Option.getOrThrow(yield* restarted.get);
         const decoded = yield* decodeConnectionCatalog(loaded);
-        assert.deepStrictEqual(decoded.credentials[0]?.credential.sshPairingGrant, {
-          key: "fixture-host-runtime-identity",
-          scopes: ["orchestration:read"],
-        });
+        const storedCredential = decoded.credentials[0]?.credential;
+        assert.equal(storedCredential?._tag, "BearerConnectionCredential");
+        if (storedCredential?._tag === "BearerConnectionCredential") {
+          assert.deepStrictEqual(storedCredential.sshPairingGrant, {
+            key: "fixture-host-runtime-identity",
+            scopes: ["orchestration:read"],
+          });
+        }
       }),
     ),
   );

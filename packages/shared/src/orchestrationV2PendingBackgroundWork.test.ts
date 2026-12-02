@@ -347,6 +347,12 @@ describe("derivePendingBackgroundWork kinds", () => {
             { taskId: "tests", kind: "command", awaited: true },
             { taskId: "watch", kind: "monitor" },
             { taskId: "workflow", kind: "background_task" },
+            {
+              taskId: "followup",
+              kind: "subagent",
+              description: "Review src/math.ts",
+              childThreadId: "thread:child" as never,
+            },
           ],
         },
       ],
@@ -358,6 +364,20 @@ describe("derivePendingBackgroundWork kinds", () => {
           title: "Review src/math.ts",
           nativeItemRef: { nativeId: "sub" },
           childThreadId: "thread:child" as never,
+        },
+        {
+          id: "item-sub-followup" as never,
+          type: "subagent",
+          status: "waiting",
+          title: "Review src/math.ts",
+          childThreadId: "thread:child" as never,
+        },
+        {
+          id: "item-sub-other" as never,
+          type: "subagent",
+          status: "running",
+          title: "Review src/math.ts",
+          childThreadId: "thread:other" as never,
         },
         {
           id: "item-cmd" as never,
@@ -375,10 +395,16 @@ describe("derivePendingBackgroundWork kinds", () => {
       { taskId: "watch", kind: "monitor" },
       { taskId: "workflow", kind: "background_task" },
       {
-        taskId: "sub",
+        taskId: "followup",
         description: "Review src/math.ts",
         kind: "subagent",
         childThreadId: "thread:child",
+      },
+      {
+        taskId: "item-sub-other",
+        description: "Review src/math.ts",
+        kind: "subagent",
+        childThreadId: "thread:other",
       },
       { taskId: "cmd", description: "npm test", kind: "command" },
     ]);
@@ -472,6 +498,39 @@ describe("derivePendingBackgroundWork kinds", () => {
         "pull-request-watch:github.com/acme/app#1",
         "pull-request-watch:github.com/acme/app#5",
       ]);
+    });
+
+    it("keeps watching after a rewind while dropping the rolled-back run's work", () => {
+      const tasks = derivePendingBackgroundWork({
+        latestRun: { id: "run-2" as never, ordinal: 2, status: "rolled_back" },
+        providerThreads: [
+          {
+            id: "pt-1" as never,
+            pendingBackgroundTasks: [{ taskId: "bg-1", description: "sleep 20", kind: "command" }],
+          },
+        ],
+        turnItems: [
+          {
+            id: "item-1" as never,
+            type: "command_execution",
+            status: "running",
+            title: "abandoned",
+            runId: "run-2",
+            nativeItemRef: { nativeId: "cmd-1" },
+            input: "sleep 99",
+          },
+        ],
+        pullRequests: [link(1, { state: "open" })],
+      });
+      expect(tasks).toEqual([
+        {
+          taskId: "pull-request-watch:github.com/acme/app#1",
+          description: "Watching pull request #1",
+          kind: "monitor",
+          awaited: true,
+        },
+      ]);
+      expect(backgroundWorkHoldsCompletion(tasks)).toBe(true);
     });
 
     it("stops a watch whose checks all finished from holding the thread, while still listing it", () => {

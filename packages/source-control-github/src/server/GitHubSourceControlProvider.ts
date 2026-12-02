@@ -66,6 +66,7 @@ import { readFirstFetchUrl } from "@goat/source-control-core/server/firstFetchUr
 import { readSourceControlHostSettings } from "@goat/source-control-core/shared/definition";
 
 import * as GitHubClient from "../shared/definition.ts";
+import { makeGhProcess } from "./gitHubCliProcess.ts";
 import {
   PullRequestByNumber,
   PullRequestNode,
@@ -73,6 +74,7 @@ import {
 } from "./sourceControlProvider.graphql.ts";
 import {
   GitHubFailure,
+  repositoryLookupError,
   failure,
   REPOSITORY_NOT_FOUND,
   fromGitHubApiError,
@@ -219,7 +221,7 @@ function environmentTokenVariable(environment: NodeJS.ProcessEnv): string | null
 export const makeDiscovery = Effect.gen(function* () {
   const api = yield* GitHubRest.GitHubRest;
   const sourceControlHost = yield* SourceControlHost.SourceControlHost;
-  const process = sourceControlHost.process;
+  const process = yield* makeGhProcess;
   const environment = yield* HostProcess.Environment;
 
   return {
@@ -975,8 +977,15 @@ export const make = Effect.gen(function* () {
           (/^[^/\s]+$/.test(bareName)
             ? { host: fallbackHost, owner: yield* readViewerLogin(fallbackHost), name: bareName }
             : null);
-        if (locator === null) return yield* failure("Repositories are named owner/name.");
-        return repositoryCloneUrls(yield* readRepository(locator));
+        if (locator === null)
+          return yield* repositoryLookupError("Repositories are named owner/name.");
+        return repositoryCloneUrls(
+          yield* readRepository(locator).pipe(
+            Effect.mapError((error) =>
+              repositoryLookupError(`${locator.owner}/${locator.name}`, error),
+            ),
+          ),
+        );
       },
       (effect, input) =>
         effect.pipe(

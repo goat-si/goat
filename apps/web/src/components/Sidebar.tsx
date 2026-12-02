@@ -1,4 +1,5 @@
 import { useGT } from "gt-react";
+import { createSidebarNewThreadHandler } from "./sidebar/scopedNewThread";
 import { olderSettledScopes } from "./sidebar/olderSettledScopes";
 import { scrollSidebarToTop, threadShellKey } from "./sidebar/sidebarKeys";
 import { SidebarEmptyState } from "./sidebar/SidebarEmptyState";
@@ -111,7 +112,6 @@ import { useStartChatNew } from "../hooks/useStartChatNew";
 import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
 import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
 import { registerSettleAndAdvance } from "../settleAndAdvance";
-import { startNewThreadFromContext } from "../lib/chatThreadActions";
 import { useClientSettings } from "../hooks/useSettings";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { useLocalStorage } from "../hooks/useLocalStorage";
@@ -172,8 +172,10 @@ import type { SidebarThreadSummary } from "../types";
 
 import { cn } from "~/lib/utils";
 import {
+  buildBulkMarkUnreadContextMenu,
   buildDraftActionMenuItems,
   buildThreadActionMenuItems,
+  canMarkLatestRunUnread,
   threadActionRequiresOperate,
 } from "./threadActionMenu.logic";
 import {
@@ -814,7 +816,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const forkThread = useForkThread();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const clearSelection = useThreadSelectionStore((s) => s.clearSelection);
-  const setSelectionAnchor = useThreadSelectionStore((s) => s.setAnchor);
   const toggleThreadSelection = useThreadSelectionStore((s) => s.toggleThread);
   const rangeSelectTo = useThreadSelectionStore((s) => s.rangeSelectTo);
   const acknowledgeWoke = useAcknowledgeThreadWoke();
@@ -878,7 +879,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   } | null>(null);
   const snoozingThreadKeysRef = useRef(new Set<string>());
   const removeFromSelection = useThreadSelectionStore((s) => s.removeFromSelection);
-  const openAddProjectCommandPalette = () => openCommandPalette({ open: "add-project" });
+  const openAddProjectCommandPalette = () => {
+    if (isMobile) setOpenMobile(false);
+    openCommandPalette({ open: "add-project" });
+  };
   const routeThreadRef = resolveActiveThreadRouteRef(routeTarget, routeDraftThread);
   const routeThreadKey = routeThreadRef ? scopedThreadKey(routeThreadRef) : null;
   const readOpensPullRequestsInRightPanel = useStableCallback(() => routeThreadRef !== null);
@@ -1003,9 +1007,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
 
   const openProjectSettings = useStableCallback(
     (projectGroup: SidebarProjectSnapshot, projectRef?: ScopedProjectRef) => {
-      if (isMobile) {
-        setOpenMobile(false);
-      }
+      if (isMobile) setOpenMobile(false);
       void router.navigate({
         to: "/projects/$projectKey",
         params: {
@@ -1182,10 +1184,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     if (useThreadSelectionStore.getState().selectedThreadKeys.size > 0) {
       clearSelection();
     }
-    setSelectionAnchor(scopedThreadKey(threadRef));
-    if (isMobile) {
-      setOpenMobile(false);
-    }
+    if (isMobile) setOpenMobile(false);
     return router.navigate({
       to: "/$environmentId/$threadId",
       params: buildThreadRouteParams(threadRef),
@@ -1216,9 +1215,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
 
   const navigateToDraft = (draftId: DraftId) => {
     clearSelection();
-    if (isMobile) {
-      setOpenMobile(false);
-    }
+    if (isMobile) setOpenMobile(false);
     void router.navigate({ to: "/draft/$draftId", params: { draftId } });
   };
 
@@ -1233,7 +1230,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       threadSearchMatchKey({ environmentId: thread.environmentId, threadId: thread.id }),
     );
     const query = threadSearch.query;
-    clearThreadSearch();
     navigateToThread(ref);
     if (match) openThreadFindOnQuery(scopedThreadKey(ref), findForMessageMatch(match, query));
   };
@@ -1303,14 +1299,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     const isMac = isMacPlatform(navigator.platform);
     const isModClick = isMac ? event.metaKey : event.ctrlKey;
     const threadKey = scopedThreadKey(threadRef);
+    const openThreadKey =
+      routeRowThreadKey !== null && orderedThreadKeysRef.current.includes(routeRowThreadKey)
+        ? routeRowThreadKey
+        : null;
     if (isModClick) {
       event.preventDefault();
-      toggleThreadSelection(threadKey);
+      toggleThreadSelection(threadKey, openThreadKey);
       return;
     }
     if (event.shiftKey) {
       event.preventDefault();
-      rangeSelectTo(threadKey, orderedThreadKeysRef.current);
+      rangeSelectTo(threadKey, orderedThreadKeysRef.current, openThreadKey);
       return;
     }
     if (isTrailingDoubleClick(event.detail) && routeThreadKey === threadKey) {
@@ -2038,6 +2038,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       const unpinMenuItem = buildBulkUnpinContextMenuItem({
         pinnedCount: pinnedSelectedThreads.length,
       });
+      const markUnread = buildBulkMarkUnreadContextMenu(selectedThreads);
       // Presets sync across environments, so the first selected thread's stand for all.
       const snoozeEnvironmentId = selectedThreads[0]?.environmentId ?? null;
       const snoozePresets =
@@ -2050,7 +2051,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               : []),
             {
               id: "settle",
-              label: `Settle (${count})`,
+              label: `Settle (${settlingThreads.length})`,
               disabled: settlingThreads.length === 0 || !canOperateThreads(settlingThreads),
             },
             ...(canSnoozeSelection
@@ -2086,7 +2087,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   },
                 ]
               : []),
-            { id: "mark-unread", label: `Mark unread (${count})` },
+            ...markUnread.items,
             {
               id: "delete",
               label: `Delete (${count})`,
@@ -2190,10 +2191,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         return;
       }
       if (clicked.value === "mark-unread") {
-        for (const threadKey of threadKeys) {
-          const thread = threadByKeyRef.current.get(threadKey);
-          if (thread) markThreadUnread(scopeThreadRef(thread.environmentId, thread.id));
-        }
+        markUnread.threads.forEach((t) => markThreadUnread(scopeThreadRef(t.environmentId, t.id)));
         clearSelection();
         return;
       }
@@ -2497,6 +2495,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               canSnoozeNow: canSnooze(thread, { now: new Date().toISOString() }),
               isRegeneratingTitle,
               isRunning: !threadRuntimeCanArchive(thread.runtime),
+              hasCompletedRun: canMarkLatestRunUnread(thread.latestRun),
               canShareWithGuest: appAtomRegistry.get(
                 canShareWithGuestAtom(threadRef.environmentId),
               ),
@@ -2550,6 +2549,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               });
             return;
           case "new-thread-on-branch":
+            if (isMobile) setOpenMobile(false);
             await startThreadOnBranch(handleNewThread, thread);
             return;
           case "fork:current":
@@ -2733,22 +2733,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
 
   const showJumpHints = useThreadJumpHintsVisible(keybindings, routeThreadRef);
 
-  // Shift+click keeps the current-project action.
-  const handleNewThreadClick = (event?: ReactMouseEvent) => {
-    if (isMobile) setOpenMobile(false);
-    if (event?.shiftKey) {
-      void startNewThreadFromContext({
-        activeDraftThread: newThreadContext.activeDraftThread,
-        activeThread: newThreadContext.activeThread ?? undefined,
-        defaultProjectRef: newThreadContext.defaultProjectRef,
-        handleNewThread,
-      }).then((started) => {
-        if (!started) openCommandPalette({ open: "new-thread-in" });
-      });
-      return;
-    }
-    void startChatNew();
-  };
+  const handleNewThreadClick = createSidebarNewThreadHandler({
+    context: newThreadContext,
+    groups: scopedProjectGroups,
+    isMobile,
+    closeMobile: () => setOpenMobile(false),
+    startChatNew,
+  });
 
   // The button mirrors chat.new; chat.newLocal keeps the contextual action.
   const newThreadShortcutLabel = shortcutLabelForCommand(keybindings, "chat.new");
@@ -2770,6 +2761,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 hasProjects={projectGroups.length > 0}
                 projectScope={
                   <SidebarProjectScope
+                    onAddProject={openAddProjectCommandPalette}
                     projectGroups={projectGroups}
                     scopedProjectGroups={scopedProjectGroups}
                     projectScopeKeys={projectScopeKeys}
@@ -2780,7 +2772,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     environmentMachineById={environmentMachineById}
                   />
                 }
-                onNewProject={openAddProjectCommandPalette}
                 onNewThread={handleNewThreadClick}
                 newThreadDisabled={projects.length === 0}
                 newThreadShortcutLabel={newThreadShortcutLabel}

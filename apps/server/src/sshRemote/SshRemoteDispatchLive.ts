@@ -36,6 +36,8 @@ export const layer = SshRemoteDispatch.layer.pipe(
   Layer.provide(layerCloudMachines),
   Layer.provide(LinkedHosts.layer.pipe(Layer.provide(DisposableRouteGuard.layer))),
   Layer.provide(layerPenRoutes),
+  Layer.provide(PenMembershipWatch.layer),
+  Layer.provide(HubNodeRepository.layer),
 );
 
 /** Dispatch with the Pen aliases it guards, for HubNodes, which writes them. */

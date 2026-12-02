@@ -27,6 +27,13 @@ const SAFE_INTEGER_BOUNDS: Record<string, number> = {
   minimum: Number.MIN_SAFE_INTEGER,
 };
 
+// Gemini, which Antigravity runs, rejects a declaration whose enum is empty or holds anything but
+// non-empty strings ("enum[0]: cannot be empty"). Runtime decoding still enforces the values.
+const isGeminiUnsafeEnum = (key: string, value: Json) =>
+  key === "enum" &&
+  Array.isArray(value) &&
+  (value.length === 0 || value.some((item) => typeof item !== "string" || item.length === 0));
+
 const tagOf = (branch: JsonObject, key: string): Json => {
   const property = Predicate.isObject(branch.properties) ? branch.properties[key] : undefined;
   return Predicate.isObject(property) && Array.isArray(property.enum) && property.enum.length === 1
@@ -54,7 +61,7 @@ const mergeTaggedObjects = (branches: ReadonlyArray<Json>): JsonObject | undefin
     const values = objects.map((object) => tagOf(object, key));
     return (
       objects.every((object) => Array.isArray(object.required) && object.required.includes(key)) &&
-      values.every((value) => typeof value === "string") &&
+      values.every((value) => typeof value === "string" && value.length > 0) &&
       new Set(values).size === values.length
     );
   });
@@ -109,6 +116,7 @@ const compact = (schema: Json): Json => {
       result[key] = portablePattern(value);
       continue;
     }
+    if (isGeminiUnsafeEnum(key, value)) continue;
     if (["enum", "const", "default", "examples"].includes(key)) {
       result[key] = value;
       continue;

@@ -53,21 +53,35 @@ export function useEnvironmentScopeDenied(
   );
 }
 
+function makePermittedEnvironmentsAtom(
+  environments: ReadonlyArray<{ readonly environmentId: EnvironmentId }>,
+  scope: AuthEnvironmentScope,
+): Atom.Atom<ReadonlySet<EnvironmentId>> {
+  let previous: ReadonlySet<EnvironmentId> = new Set();
+  return Atom.make((get) => {
+    const permitted = new Set<EnvironmentId>();
+    for (const { environmentId } of environments) {
+      if (sessionHasScope(get(environmentSession.sessionStateAtom(environmentId)), scope)) {
+        permitted.add(environmentId);
+      }
+    }
+    if (
+      permitted.size === previous.size &&
+      [...permitted].every((environmentId) => previous.has(environmentId))
+    ) {
+      return previous;
+    }
+    previous = permitted;
+    return permitted;
+  });
+}
+
 export function useEnvironmentsWithScope(
   environments: ReadonlyArray<{ readonly environmentId: EnvironmentId }>,
   scope: AuthEnvironmentScope,
 ): ReadonlySet<EnvironmentId> {
   const permittedEnvironments = useMemo(
-    () =>
-      Atom.make((get) => {
-        const permitted = new Set<EnvironmentId>();
-        for (const { environmentId } of environments) {
-          if (sessionHasScope(get(environmentSession.sessionStateAtom(environmentId)), scope)) {
-            permitted.add(environmentId);
-          }
-        }
-        return permitted;
-      }),
+    () => makePermittedEnvironmentsAtom(environments, scope),
     [environments, scope],
   );
   return useAtomValue(permittedEnvironments);
@@ -79,6 +93,16 @@ export function readEnvironmentScope(
 ): boolean {
   const result = appAtomRegistry.get(environmentSession.sessionStateAtom(environmentId));
   return sessionHasScope(result, scope);
+}
+
+export function readEnvironmentScopeDenied(
+  environmentId: EnvironmentId,
+  scope: AuthEnvironmentScope,
+): boolean {
+  return sessionDeniesScope(
+    appAtomRegistry.get(environmentSession.sessionStateAtom(environmentId)),
+    scope,
+  );
 }
 
 /**

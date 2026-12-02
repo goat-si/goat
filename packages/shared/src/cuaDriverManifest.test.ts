@@ -37,7 +37,7 @@ vi.mock("node:child_process", { spy: true });
  * pin moves to a version not in `verified`.
  */
 const PINNED_DRIVER_TOOLS = {
-  verified: ["0.62.0-goat.1"],
+  verified: ["0.69.0-goat.1"],
   tools: [
     // `cua-driver list-tools` of the macOS binary.
     "bring_to_front",
@@ -92,6 +92,7 @@ const PINNED_DRIVER_TOOLS = {
     "run_steps",
     "scroll",
     "select_text",
+    "set_agent_cursor_badge",
     "set_agent_cursor_enabled",
     "set_agent_cursor_motion",
     "set_agent_cursor_theme",

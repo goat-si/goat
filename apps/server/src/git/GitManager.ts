@@ -1,3 +1,14 @@
+import { headBranchProbe } from "./headBranchProbe.ts";
+import {
+  COMMIT_TIMEOUT_MS,
+  STATUS_RESULT_CACHE_TTL,
+  STATUS_RESULT_CACHE_CAPACITY,
+  PR_LOOKUP_CACHE_TTL,
+  PR_LOOKUP_NO_OPEN_PR_CACHE_TTL,
+  PR_LOOKUP_CACHE_CAPACITY,
+  BRANCH_PR_LOOKUP_CONCURRENCY,
+  PR_THREAD_CONTEXT_BYTES,
+} from "./gitManagerLimits.ts";
 import { gitHubOwnerHeadSelector } from "./gitHubOwnerProbe.ts";
 import { toPullRequestInfo } from "./gitManagerPrInfo.ts";
 import { makePullRequestWorktreeLifecycle } from "./pullRequestWorktreeLifecycle.ts";
@@ -32,8 +43,10 @@ import {
   GitActionProgressEvent,
   GitActionProgressPhase,
   GitCommandError,
+  GitManagerError,
   GitPreparePullRequestThreadInput,
   GitPreparePullRequestThreadResult,
+  GitPullRequestMaterializationError,
   GitPullRequestRefInput,
   GitResolvePullRequestResult,
   GitRunStackedActionInput,
@@ -49,6 +62,7 @@ import {
   type SourceControlWritingStyleSettings,
   type ThreadId,
   type ThreadPullRequestKey,
+  trimAsciiWhitespace,
   type VcsCreateWorktreeInput,
   type VcsCreateWorktreeResult,
 } from "@goat/contracts";
@@ -71,8 +85,6 @@ import {
   threadPullRequestKeyOf,
 } from "../sourceControl/threadPullRequests.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
-
-import { GitManagerError, GitPullRequestMaterializationError } from "@goat/contracts";
 import {
   historicalMessage,
   renderHistory,
@@ -92,6 +104,7 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { extractBranchNameFromRemoteRef } from "./remoteRefs.ts";
 import { detachStackFrame } from "./detachStackFrame.ts";
 import { makePrLookupGitState, prLookupFailureTtl } from "./prLookupGitState.ts";
+import { makePrLookupFlights } from "./prLookupFlights.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import type { GitManagerServiceError } from "@goat/contracts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -99,7 +112,6 @@ import { readFirstFetchUrl } from "@goat/source-control-core/server/firstFetchUr
 import { makeCachedGitConfigReader } from "../vcs/gitConfigReadCache.ts";
 import { makeCheckedOutPullRequest } from "./checkedOutPullRequest.ts";
 import { isNonRepositoryGitStderr } from "../vcs/gitNonRepository.ts";
-import * as SourceControlProvider from "@goat/source-control-core/server/SourceControlProvider";
 import * as SourceControlRateLimit from "@goat/source-control-core/server/SourceControlRateLimit";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import {
@@ -131,14 +143,8 @@ export interface GitRunStackedActionOptions {
   readonly progressReporter?: GitActionProgressReporter;
 }
 
-export interface GitLocalStatusOptions {
-  /** Defaults to true. The branch-wide totals cost about half of a local status read. */
-  readonly includeBranchChanges?: boolean;
-}
-
-export interface GitRemoteStatusOptions extends GitVcsDriver.GitRemoteStatusOptions {
-  readonly refreshMissingPullRequest?: boolean;
-}
+import type { GitLocalStatusOptions, GitRemoteStatusOptions } from "./gitRemoteStatusOptions.ts";
+export type { GitLocalStatusOptions, GitRemoteStatusOptions } from "./gitRemoteStatusOptions.ts";
 
 import type { GitBranchPullRequest } from "./gitBranchPullRequest.ts";
 export type { GitBranchPullRequest } from "./gitBranchPullRequest.ts";
@@ -206,14 +212,6 @@ export class GitManager extends Context.Service<
   }
 >()("goat/git/GitManager") {}
 
-const COMMIT_TIMEOUT_MS = 10 * 60_000;
-const STATUS_RESULT_CACHE_TTL = Duration.seconds(1);
-const STATUS_RESULT_CACHE_CAPACITY = 2_048;
-const PR_LOOKUP_CACHE_TTL = Duration.seconds(60);
-const PR_LOOKUP_NO_OPEN_PR_CACHE_TTL = Duration.minutes(5);
-const PR_LOOKUP_CACHE_CAPACITY = 2_048;
-const BRANCH_PR_LOOKUP_CONCURRENCY = 4;
-const PR_THREAD_CONTEXT_BYTES = 16_000;
 const isSourceControlProviderError = Schema.is(SourceControlProviderError);
 
 type StripProgressContext<T> = T extends any ? Omit<T, "actionId" | "cwd" | "action"> : never;
@@ -270,20 +268,6 @@ export function pullRequestRepositoryKey(value: string): string | null {
   return repositoryUrl === undefined
     ? null
     : sourceControlDefinitions.repositoryKeyFromRemote(repositoryUrl);
-}
-
-function headBranchProbe(
-  provider: SourceControlProvider.SourceControlProvider["Service"],
-  headSelectors: ReadonlyArray<string>,
-  state: "open" | "all",
-  defaultBranchHeadSelector?: string,
-) {
-  return (
-    provider.headBranchProbe?.({ headSelectors, state, defaultBranchHeadSelector }) ?? {
-      headSelectors,
-      limit: state === "open" ? 1 : 20,
-    }
-  );
 }
 
 function toStatusPr(pr: PullRequestInfo): {
@@ -808,7 +792,7 @@ export const make = Effect.gen(function* () {
       .pipe(
         Effect.catchIf(isNotGitRepositoryError, () => Effect.succeed(nonRepositoryStatusDetails)),
       );
-    const hostingProvider = details.isRepo
+    const hostingProvider = details.hasOriginRemote
       ? yield* resolveHostingProvider(cwd, details.branch)
       : null;
 
@@ -842,6 +826,7 @@ export const make = Effect.gen(function* () {
     );
   const {
     epoch: prLookupEpoch,
+    lookupGeneration: prLookupGeneration,
     bumpEpoch: bumpPrLookupEpoch,
     remember: rememberPrLookupGitState,
     forget: forgetPrLookupGitState,
@@ -1063,15 +1048,17 @@ export const make = Effect.gen(function* () {
     cwd: string,
     options?: GitRemoteStatusOptions,
   ) {
-    const details = yield* gitCore
-      .statusDetailsRemote(cwd, options)
-      .pipe(Effect.catchIf(isNotGitRepositoryError, () => Effect.succeed(null)));
+    const details =
+      options?.statusDetails ??
+      (yield* gitCore
+        .statusDetailsRemote(cwd, options)
+        .pipe(Effect.catchIf(isNotGitRepositoryError, () => Effect.succeed(null))));
     if (details === null || !details.isRepo) {
       return null;
     }
 
     const { pr, headSha } =
-      details.branch !== null
+      details.branch !== null && details.hasPrimaryRemote
         ? yield* lookupStatusPr(
             cwd,
             {
@@ -1335,7 +1322,7 @@ export const make = Effect.gen(function* () {
           timeoutMs: 5_000,
         })).stdout
           .split("\n")
-          .map((ref) => ref.trim())
+          .map(trimAsciiWhitespace)
           .filter((ref) => ref.length > 0),
       );
       const matching = remoteNames.filter((name) => refs.has(`refs/remotes/${name}/${branch}`));
@@ -1377,7 +1364,7 @@ export const make = Effect.gen(function* () {
     const oidByRef = new Map(
       refs.stdout
         .split("\n")
-        .map((line) => line.trim().split("\u0000"))
+        .map((line) => trimAsciiWhitespace(line).split("\u0000"))
         .filter((entry): entry is [string, string] => entry.length === 2),
     );
     const localOid = oidByRef.get(localRef);
@@ -1618,7 +1605,9 @@ export const make = Effect.gen(function* () {
     const finalStatus =
       result.action === "commit"
         ? null
-        : yield* gitCore.statusDetails(cwd).pipe(Effect.orElseSucceed(() => null));
+        : yield* gitCore
+            .statusDetailsRemote(cwd, { refreshUpstream: false, includeAheadOfDefault: false })
+            .pipe(Effect.orElseSucceed(() => null));
     if (finalStatus?.branch) {
       finalBranchContext = {
         branch: finalStatus.branch,
@@ -2267,7 +2256,7 @@ export const make = Effect.gen(function* () {
               const refNames = new Set(
                 trackingRefs.stdout
                   .split("\n")
-                  .map((remoteRef) => remoteRef.trim())
+                  .map(trimAsciiWhitespace)
                   .filter((remoteRef) => remoteRef.length > 0),
               );
               return remoteNames
@@ -2373,6 +2362,24 @@ export const make = Effect.gen(function* () {
     };
   });
   const branchPrLookups = yield* Semaphore.make(BRANCH_PR_LOOKUP_CONCURRENCY);
+  const branchPullRequestFlight = yield* makePrLookupFlights(
+    Effect.fn("branchPullRequest.lookup")(function* (request) {
+      const { cwd: cacheCwd, branch } = request;
+      const pullRequest = yield* lookupBranchPullRequest(cacheCwd, branch, request);
+      if (
+        pullRequest === null ||
+        pullRequest.state === "open" ||
+        request.freshGitState ||
+        !request.confirmTerminal
+      ) {
+        return pullRequest;
+      }
+      const recheck = { refresh: false, freshGitState: true };
+      const verify = lookupBranchPullRequest(cacheCwd, branch, recheck);
+      return yield* verifyTerminalPrLookup(cacheCwd, branch, pullRequest, verify);
+    }, branchPrLookups.withPermits(1)),
+    prLookupGeneration,
+  );
   const branchPullRequest: GitManager["Service"]["branchPullRequest"] = Effect.fn(
     "branchPullRequest",
   )(function* ({ cwd, branch }, options) {
@@ -2380,22 +2387,14 @@ export const make = Effect.gen(function* () {
     const refresh = options?.refresh === true;
     const freshGitState = refresh || options?.freshGitState === true;
     yield* validatePrLookupGitState(cacheCwd, branch, refresh);
-    const pullRequest = yield* lookupBranchPullRequest(cacheCwd, branch, {
+    return yield* branchPullRequestFlight({
+      cwd: cacheCwd,
+      branch,
       refresh,
       freshGitState,
+      confirmTerminal: options?.confirmTerminal !== false,
     });
-    if (
-      pullRequest === null ||
-      pullRequest.state === "open" ||
-      freshGitState ||
-      options?.confirmTerminal === false
-    ) {
-      return pullRequest;
-    }
-    const recheck = { refresh: false, freshGitState: true };
-    const verify = lookupBranchPullRequest(cacheCwd, branch, recheck);
-    return yield* verifyTerminalPrLookup(cacheCwd, branch, pullRequest, verify);
-  }, branchPrLookups.withPermits(1));
+  });
   const invalidateLocalStatus: GitManager["Service"]["invalidateLocalStatus"] = Effect.fn(
     "invalidateLocalStatus",
   )(function* (cwd) {

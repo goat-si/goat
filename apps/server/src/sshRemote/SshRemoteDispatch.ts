@@ -30,7 +30,10 @@ import {
 import * as NetService from "@goat/shared/Net";
 import { isWindowsShellOs, toWindowsHostPath } from "@goat/shared/path";
 import * as SshAuth from "@goat/ssh/auth";
+import { targetConnectionKey } from "@goat/ssh/command";
+import { SshPreparationAdmission } from "@goat/ssh/preparationAdmission";
 import { discoverSshHostAliases } from "./sshHostAliases.ts";
+import { makeServerCanonicalHostKeyResolver } from "./canonicalHostKey.ts";
 import { SshPasswordPromptError } from "@goat/ssh/errors";
 import * as SshTunnel from "@goat/ssh/tunnel";
 import { aliasOnlyTarget, closeStrictly, guardedSshManager } from "./penManagedSsh.ts";
@@ -87,7 +90,7 @@ import {
   type RuntimeServices,
   SshRemoteDispatchError,
 } from "./dispatchFailure.ts";
-import { type DispatchSession, makeDispatchSessions, SESSION_TTL } from "./dispatchSessions.ts";
+import { type DispatchSession, makeDispatchSessions } from "./dispatchSessions.ts";
 import * as HostRuntime from "./sshHostRuntime.ts";
 import {
   buildRemoteBrowseScript,
@@ -97,6 +100,7 @@ import {
 } from "./remoteBrowse.ts";
 import { goatCallText } from "@goat/contracts/agentSurface/callText";
 import * as PlacedLaunch from "./placedLaunch.ts";
+import { makeHubProxyAccess } from "./sshProxyAccess.ts";
 
 /**
  * Lets an agent in this environment reach another machine over SSH: list the
@@ -118,7 +122,6 @@ export interface SshDispatchHost {
   readonly reachable?: boolean;
   readonly probeError?: string;
 }
-
 export interface SshBrowseResult {
   readonly host: string;
   readonly os: string | null;
@@ -131,17 +134,14 @@ export interface SshBrowseResult {
   readonly entries: ReadonlyArray<RemoteDirectoryEntry>;
   readonly truncated: boolean;
 }
-
 /**
  * How long a launch waits to learn which goat_thread_launch arguments the remote declares.
  * The probe is optional: a remote that does not answer in time gets the launch without
  * lineage, and with the report binding the coordinator retries without if refused.
  */
 export const LAUNCH_LINEAGE_PROBE_TIMEOUT = "5 seconds";
-
 /** How a remote that predates goat_thread_status refuses it; callers fall back to goat_thread_read. */
 export const REMOTE_THREAD_STATUS_UNSUPPORTED = "does not have goat_thread_status";
-
 /** Whether a JSON-RPC refusal says the remote has no such tool, as an older GOAT answers. */
 type SshDispatchDestination =
   | { readonly host: string; readonly target?: undefined }
@@ -358,6 +358,7 @@ export class SshRemoteDispatch extends Context.Service<
       { readonly httpBaseUrl: string; readonly wsBaseUrl: string },
       SshRemoteDispatchError
     >;
+    readonly activeProxyEndpoint?: SshTunnel.SshEnvironmentManagerShape["activeEndpoint"];
     /** Issues a node client session holding exactly `scopes`, for the hub proxy's own use. */
     readonly issueProxySession: (
       target: DesktopSshEnvironmentTarget,
@@ -630,7 +631,6 @@ const make = Effect.gen(function* () {
     }
     return result;
   });
-
   const beginSetupOperation: SshRemoteDispatch["Service"]["beginSetupOperation"] = (
     host,
     options,
@@ -700,7 +700,6 @@ const make = Effect.gen(function* () {
         manager.publishProviderDiagnosis(target, options, options.providers),
       ).pipe(sshFailed(host));
     });
-
   const browseTarget = Effect.fn("SshRemoteDispatch.browseTarget")(function* (
     target: DesktopSshEnvironmentTarget,
     input: {
@@ -1162,16 +1161,22 @@ const make = Effect.gen(function* () {
       if (native !== undefined) return native;
     }
     const attached = yield* manager.attachedServerKind?.(target) ?? Effect.succeed(null);
-    const result = yield* withRuntime(
-      manager.runRemoteScript(target, {
-        script: SshTunnel.hostEnvironmentIdScript(attached),
-        timeoutMs: 15_000,
-      }),
-    ).pipe(
-      Effect.mapError(() =>
-        failure("host_unavailable", `Could not read GOAT identity on ${target.alias}.`),
-      ),
-    );
+    const result = yield* (yield* SshPreparationAdmission)
+      .admit(
+        targetConnectionKey(target),
+        withRuntime(
+          manager.runRemoteScript(target, {
+            script: SshTunnel.hostEnvironmentIdScript(attached),
+            timeoutMs: 15_000,
+          }),
+        ),
+        "session",
+      )
+      .pipe(
+        Effect.mapError(() =>
+          failure("host_unavailable", `Could not read GOAT identity on ${target.alias}.`),
+        ),
+      );
     const value = result.stdout.trim();
     if (value === "") return null;
     return yield* decodeIdentityFile(value).pipe(
@@ -1621,33 +1626,14 @@ const make = Effect.gen(function* () {
           ),
     );
 
-  const proxyEndpoint: SshRemoteDispatch["Service"]["proxyEndpoint"] = (target) =>
-    Effect.gen(function* () {
-      yield* readyCloudTarget(target, false);
-      const bootstrap = yield* withRuntime(
-        manager.ensureEnvironment(target, { ...AGENT_CONNECTION, keyOnly: true }),
-      ).pipe(unavailable(target.alias));
-      if ("type" in bootstrap)
-        return yield* failure(
-          "host_unavailable",
-          pendingRuntimeMessage(target.alias, bootstrap.pending),
-        );
-      connected.add(target.alias);
-      return { httpBaseUrl: bootstrap.httpBaseUrl, wsBaseUrl: bootstrap.wsBaseUrl };
-    });
-
-  const issueProxySession: SshRemoteDispatch["Service"]["issueProxySession"] = (target, scopes) =>
-    Effect.gen(function* () {
-      yield* readyCloudTarget(target, false);
-      return yield* withRuntime(
-        manager.issueClientSession(target, {
-          subject: "hub-proxy",
-          label: "GOAT hub proxy",
-          ttl: SESSION_TTL,
-          scopes,
-        }),
-      ).pipe(unavailable(target.alias));
-    });
+  const { proxyEndpoint, activeProxyEndpoint, issueProxySession } = makeHubProxyAccess({
+    manager,
+    connected,
+    agentConnection: AGENT_CONNECTION,
+    readyCloudTarget,
+    withRuntime,
+    unavailable,
+  });
 
   /**
    * callHostTool for a linked host: the saved session instead of one issued
@@ -2024,6 +2010,7 @@ const make = Effect.gen(function* () {
     preflightTarget,
     identifyTarget,
     proxyEndpoint,
+    activeProxyEndpoint,
     issueProxySession,
   });
 });
@@ -2035,11 +2022,10 @@ const layerManager = Layer.unwrap(
     const config = yield* ServerConfig.ServerConfig;
     const runner = yield* resolveSshCliRunner(config.baseDir, config.staticDir);
     return SshTunnel.SshEnvironmentManager.layer({
-      // Share only the GOAT runner under the tunnel's ~/.goat/ssh-launch. Do not
-      // import/reuse an upstream ~/.t3 runner or server home. Local
-      // archiveDirectory still belongs to this local config.baseDir.
+      // Share only the GOAT runner under ~/.goat/ssh-launch; archiveDirectory stays under baseDir.
       resolveCliRunner: Effect.succeed(runner),
       leaveRemoteServerRunning: true,
+      resolveCanonicalHostKey: yield* makeServerCanonicalHostKeyResolver(),
     });
   }),
 );

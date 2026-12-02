@@ -17,7 +17,9 @@ import * as HostHealthMonitor from "../../../fleet/health/HostHealthMonitor.ts";
 import * as PressureNudger from "../../../fleet/pressure/PressureNudger.ts";
 import * as Profiles from "../../../goatclaw/PermissionProfiles.ts";
 import * as HostStatusMcpService from "../../HostStatusMcpService.ts";
+import { compactHostStatusForBudget } from "../../hostStatusBudget.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import { responseCapForDriver } from "../../mcpResponseCap.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { readCaller } from "../../threadAccess.ts";
 import { HostStatusToolkit } from "./tools.ts";
@@ -205,15 +207,19 @@ export const layer = McpToolAccess.toLayer(HostStatusToolkit, {
       // Every read is also a health sample; conditions are additive for older clients.
       const health = yield* Effect.serviceOption(HostHealthMonitor.HostHealthMonitor);
       const annotated = health._tag === "Some" ? yield* health.value.annotate(result) : result;
+      const budgetForCaller = (value: typeof annotated) =>
+        scope.thread === undefined
+          ? value
+          : compactHostStatusForBudget(value, responseCapForDriver(scope.thread.providerDriver));
       // And a pressure reading, which later launch advice and notices use.
       const pressure = yield* Effect.serviceOption(PressureNudger.PressureNudger);
-      if (pressure._tag === "None") return annotated;
+      if (pressure._tag === "None") return budgetForCaller(annotated);
       yield* pressure.value.observe(annotated);
-      if (input.placement === undefined) return annotated;
-      return {
+      if (input.placement === undefined) return budgetForCaller(annotated);
+      return budgetForCaller({
         ...annotated,
         placement: yield* pressure.value.rank(annotated.hosts, input.placement),
-      };
+      });
     }),
   ),
 });

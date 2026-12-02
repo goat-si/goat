@@ -14,7 +14,10 @@ import { readEnvironmentScope } from "./session";
 import { useAtomValue } from "@effect/atom-react";
 import { threadRuntimeIsActive } from "@goat/client-runtime/state/shell";
 import type { ThreadCheckpointSummary } from "@goat/client-runtime/state/thread-checkpoints";
-import { threadSteersDuringCompaction } from "@goat/client-runtime/state/thread-workflows";
+import {
+  runStopRequested,
+  threadSteersDuringCompaction,
+} from "@goat/client-runtime/state/thread-workflows";
 import { resolvePendingHandoff } from "@goat/client-runtime/handoff";
 import {
   canResumeThread,
@@ -24,7 +27,7 @@ import {
   deriveLatestThreadRun,
   deriveRunlessWorkStartedAt,
   deriveThreadActivityRun,
-  deriveThreadRuntime,
+  deriveThreadStructureRuntime,
   threadRuntimeHasInterruptibleRun,
 } from "@goat/client-runtime/state/thread-execution";
 import {
@@ -221,7 +224,7 @@ export function useThreadComposerState() {
   const selectedThreadAttempts = selectedThreadProjection?.projection.attempts;
   const selectedThreadNodes = selectedThreadProjection?.projection.nodes;
   const selectedThreadSequence = useAtomValue(
-    selectedThreadDetailRef === null
+    selectedThreadDetailRef === null || acknowledgedMessages.length === 0
       ? EMPTY_THREAD_SEQUENCE_ATOM
       : environmentThreadDetails.sequenceAtom(selectedThreadDetailRef),
   );
@@ -326,7 +329,7 @@ export function useThreadComposerState() {
     projection: selectedThreadProjection?.projection,
   });
   const selectedThreadRuntime = selectedThreadProjection
-    ? deriveThreadRuntime(selectedThreadProjection.projection, serverConfig?.providers)
+    ? deriveThreadStructureRuntime(selectedThreadProjection.projection, serverConfig?.providers)
     : (selectedThreadShell?.runtime ?? null);
   const selectedThreadActivityRun = selectedThreadProjection
     ? deriveThreadActivityRun(selectedThreadProjection.projection, serverConfig?.providers)
@@ -384,7 +387,10 @@ export function useThreadComposerState() {
     run: selectedThreadProjection?.projection.runs.find((run) => run.id === activeRunId),
     messages: selectedThreadMessages,
   });
-  const canSteerActiveTurn = queueWorkflow?.canPromoteToSteer === true && !compactionBlocksSteer;
+  const canSteerActiveTurn =
+    queueWorkflow?.canPromoteToSteer === true &&
+    !compactionBlocksSteer &&
+    !runStopRequested(selectedThreadProjection?.projection, activeRunId);
   // A stop or a restart holds the queue, completion wakes included, until it
   // is resumed; the queue sheet lists only the user's own messages.
   const queueHeld = queueWorkflow?.isHeld === true;

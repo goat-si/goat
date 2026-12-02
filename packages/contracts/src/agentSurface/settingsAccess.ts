@@ -44,6 +44,7 @@ export const SETTINGS_ACCESS = {
   storageCleanup: agent,
   worktreesDirectory: agent,
   conversationMemoryEnabled: person(GRANTS_AGENTS),
+  streamingCheckpoints: agent,
   enableAgentMemoryAccess: person(GRANTS_AGENTS),
   agentMemoryLimitGiB: person(
     "It is this machine's memory safety limit for agents; a person sets it.",
@@ -71,8 +72,12 @@ export const SETTINGS_ACCESS = {
   blockedBrowserHosts: person("It controls which browser hosts agents may use; a person decides."),
   projectAgentBrowserAccessOverrides: person(GRANTS_AGENTS),
   defaultAutoPull: agent,
-  defaultProjectScripts: agent,
-  projectScriptOverrides: agent,
+  defaultProjectScripts: person(
+    "Saved project scripts run shell commands on this machine and require task operation authority; a person configures them.",
+  ),
+  projectScriptOverrides: person(
+    "Saved project scripts run shell commands on this machine and require task operation authority; a person configures them.",
+  ),
   projectAutoPullOverrides: agent,
   defaultModelSelection: path("provider.update"),
   defaultRuntimeMode: person(

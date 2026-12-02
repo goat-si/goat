@@ -1,4 +1,5 @@
 import {
+  NonNegativeInt,
   OrchestratorMcpFailure,
   OrchestratorMcpThreadListResult,
   OrchestratorMcpThreadReadResult,
@@ -8,6 +9,7 @@ import {
   RunId,
   ThreadId,
   TrimmedNonEmptyString,
+  type OrchestratorMcpThreadDetail,
   type OrchestratorMcpThreadListItem,
   type OrchestratorMcpThreadRun,
   type OrchestratorMcpThreadStatus,
@@ -29,6 +31,7 @@ import { mcpToolSession, type McpToolSession } from "../mcp/AcpMcpStdioBridge.ts
 import { CliCredentialError } from "./cliCredential.ts";
 import { expandHomePath } from "../os-jank.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import { listGitCheckouts } from "./threadGitCheckouts.ts";
 import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
 import { resolveShellCredential } from "./login.ts";
 import { generatedVerbsNote } from "./agentSurfaceCommand.ts";
@@ -248,28 +251,6 @@ const listAllProjects = Effect.fn("cli.thread.listAllProjects")(function* (tools
   return projects;
 });
 
-/** The checkouts of the git repository at `directory`, or none outside a repository. */
-const listGitCheckouts = Effect.fn("cli.thread.listGitCheckouts")(function* (directory: string) {
-  const processRunner = yield* ProcessRunner.ProcessRunner;
-  const list = (args: ReadonlyArray<string>) =>
-    processRunner
-      .run({ command: "git", args: ["worktree", "list", "--porcelain", ...args], cwd: directory })
-      .pipe(
-        Effect.option,
-        Effect.map((result) =>
-          Option.isSome(result) && result.value.code === 0 ? result.value.stdout : undefined,
-        ),
-      );
-  // Pre-2.36 Git rejects worktree list -z; normalize its line output to NUL records.
-  const stdout = (yield* list(["-z"])) ?? (yield* list([]))?.replaceAll("\n", "\0") ?? "";
-  return stdout.split("\0\0").flatMap((record) => {
-    const [first = "", ...attributes] = record.split("\0");
-    return first.startsWith("worktree ") && !attributes.includes("bare")
-      ? [first.slice("worktree ".length)]
-      : [];
-  });
-});
-
 /**
  * A project id, or a path inside a project's folder (deepest project wins).
  * A path inside a git worktree resolves as the same path in the repository's
@@ -289,9 +270,11 @@ export const resolveProject = Effect.fn("cli.thread.resolveProject")(function* (
   // through a symlink (macOS /tmp), so both sides compare as real paths.
   const realPath = (value: string) =>
     fileSystem.realPath(value).pipe(Effect.orElseSucceed(() => value));
-  const target = yield* realPath(
-    path.resolve(yield* HostProcess.WorkingDirectory, yield* expandHomePath(identifier)),
+  const requestedPath = path.resolve(
+    yield* HostProcess.WorkingDirectory,
+    yield* expandHomePath(identifier),
   );
+  const target = yield* realPath(requestedPath);
   const roots = yield* Effect.forEach(projects, (project) =>
     Effect.map(realPath(project.workspaceRoot), (root) => ({ project, root })),
   );
@@ -302,36 +285,69 @@ export const resolveProject = Effect.fn("cli.thread.resolveProject")(function* (
       (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
     );
   };
-  const deepestContaining = (candidate: string) =>
-    roots
+  const containingRoots = (candidate: string, originalPath?: string) => {
+    // Projects can register the same directory through separate symlinks.
+    const matchingPathLength = (root: string) =>
+      originalPath !== undefined && contains(root, originalPath) ? root.length : 0;
+    return roots
       .filter(({ root }) => contains(root, candidate))
-      .toSorted((left, right) => right.root.length - left.root.length)[0]?.project;
+      .toSorted(
+        (left, right) =>
+          right.root.length - left.root.length ||
+          matchingPathLength(right.project.workspaceRoot) -
+            matchingPathLength(left.project.workspaceRoot),
+      );
+  };
 
-  const containing = deepestContaining(target);
+  const containing = containingRoots(target, requestedPath)[0]?.project;
   if (containing !== undefined) return containing;
-  const targetInfo = yield* fileSystem.stat(target).pipe(Effect.option);
-  const gitDirectory =
-    Option.isSome(targetInfo) && targetInfo.value.type === "File" ? path.dirname(target) : target;
+  const projectNotFound = () => new ThreadProjectNotFoundError({ identifier });
+  const statIfExists = (value: string) =>
+    fileSystem.stat(value).pipe(
+      Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined),
+      Effect.mapError(projectNotFound),
+    );
+  // Git needs an existing cwd, so a path that doesn't exist yet resolves
+  // through its nearest existing ancestor.
+  let existing = target;
+  let info = yield* statIfExists(existing);
+  while (info === undefined) {
+    const parent = path.dirname(existing);
+    if (parent === existing) return yield* projectNotFound();
+    existing = parent;
+    info = yield* statIfExists(existing);
+  }
+  let gitDirectory = info.type === "File" ? path.dirname(target) : target;
+  let checkoutTarget = target;
+  if (existing !== target) {
+    if (info.type !== "Directory") return yield* projectNotFound();
+    gitDirectory = yield* realPath(existing);
+    checkoutTarget = path.join(gitDirectory, path.relative(existing, target));
+  }
   const listed = yield* listGitCheckouts(gitDirectory).pipe(
     Effect.flatMap((paths) => Effect.forEach(paths, realPath)),
     Effect.provide(ProcessRunner.layer),
   );
   const ownCheckout = listed
-    .filter((checkout) => contains(checkout, target))
+    .filter((checkout) => contains(checkout, checkoutTarget))
     .toSorted((left, right) => right.length - left.length)[0];
   if (ownCheckout === undefined) {
-    return yield* new ThreadProjectNotFoundError({ identifier });
+    return yield* projectNotFound();
   }
-  const relative = path.relative(ownCheckout, target);
+  const relative = path.relative(ownCheckout, checkoutTarget);
   const matches = new Map<ProjectId, (typeof projects)[number]>();
   for (const checkout of listed) {
     if (checkout === ownCheckout) continue;
-    const project = deepestContaining(path.join(checkout, relative));
-    if (project !== undefined) matches.set(project.id, project);
+    const checkoutMatches = containingRoots(path.join(checkout, relative));
+    const deepestLength = checkoutMatches[0]?.root.length;
+    for (const { project, root } of checkoutMatches) {
+      if (root.length !== deepestLength) break;
+      matches.set(project.id, project);
+    }
   }
   const [match, ...others] = matches.values();
   if (match === undefined) {
-    return yield* new ThreadProjectNotFoundError({ identifier });
+    return yield* projectNotFound();
   }
   if (others.length > 0) {
     const names = [match, ...others].map((project) => `${project.title} (${project.id})`);
@@ -419,7 +435,8 @@ export const readLatestMessages = Effect.fn("cli.thread.readLatestMessages")(fun
       );
       afterPosition = page.nextPosition ?? Number.POSITIVE_INFINITY;
     } while (page.hasMore && afterPosition < (end ?? Number.POSITIVE_INFINITY) - 1);
-    thread = page.thread;
+    // Only the first read carries pull request previews; later pages omit them.
+    thread = Object.assign({}, thread, page.thread);
     // A window can hold the whole --messages count, too many to spread as arguments.
     messages = window.concat(messages);
     before = start;
@@ -470,6 +487,17 @@ const runResultText = Effect.fn("cli.thread.runResultText")(function* (
   );
   const item = items.findLast((candidate) => candidate.runId === runId && candidate.type === type);
   return item === undefined ? null : yield* readFullText(tools, threadId, item);
+});
+
+/** The latest run's last error once it ended without completing, else null. */
+export const latestRunError = Effect.fn("cli.thread.latestRunError")(function* (
+  tools: ThreadTools,
+  thread: Pick<OrchestratorMcpThreadDetail, "threadId" | "status" | "latestRunId">,
+) {
+  const { status, latestRunId } = thread;
+  if (latestRunId === null || status === "idle" || status === "completed") return null;
+  if (!TERMINAL_RUN_STATUSES.has(status)) return null;
+  return yield* runResultText(tools, thread.threadId, latestRunId, "error");
 });
 
 type WaitOutcome =
@@ -665,7 +693,11 @@ const finishRun = Effect.fn("cli.thread.finishRun")(function* (
 });
 
 export const titleFromMessage = (message: string) => {
-  const firstLine = message.trim().split("\n")[0]?.trim() ?? "";
+  const firstLine =
+    message
+      .trim()
+      .split(/[\r\n\u2028\u2029]/, 1)[0]
+      ?.trim() ?? "";
   if (firstLine.length <= TITLE_MAX_CHARS) return firstLine;
   let end = TITLE_MAX_CHARS - 1;
   const previous = firstLine.charCodeAt(end - 1);
@@ -759,6 +791,12 @@ const threadStartCommand = Command.make("start", {
     Flag.withDescription("Thread title. Defaults to the message's first line."),
     Flag.optional,
   ),
+  generateTitle: Flag.Boolean("generate-title").pipe(
+    Flag.withDescription(
+      "Generate the thread's title from the message. Until it's ready, the thread shows --title or the first line.",
+    ),
+    Flag.withDefault(false),
+  ),
   provider: Flag.String("provider").pipe(
     Flag.withDescription("Provider instance id. Pass with --model."),
     Flag.optional,
@@ -800,6 +838,7 @@ const threadStartCommand = Command.make("start", {
             {
               projectId: project.id,
               title,
+              ...(flags.generateTitle ? { generateTitle: true } : {}),
               message,
               ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
               ...(Option.isSome(flags.provider) && Option.isSome(flags.model)
@@ -875,6 +914,7 @@ const threadShowCommand = Command.make("show", {
   ...projectLocationFlags,
   thread: threadArgument,
   messages: Flag.Int("messages").pipe(
+    Flag.withSchema(NonNegativeInt),
     Flag.withDescription("How many of the latest messages to print."),
     Flag.withDefault(10),
   ),
@@ -895,14 +935,20 @@ const threadShowCommand = Command.make("show", {
           const messages = yield* Effect.forEach(latest, (item) =>
             readFullText(tools, threadId, item).pipe(
               Effect.map((text) => ({
-                role: item.type === "user_message" ? "user" : "assistant",
+                role:
+                  item.type === "assistant_message"
+                    ? "assistant"
+                    : item.createdBy === "system"
+                      ? "system"
+                      : "user",
                 runId: item.runId,
                 text,
               })),
             ),
           );
+          const error = yield* latestRunError(tools, thread);
           if (flags.json) {
-            return yield* printJson({ thread, messages });
+            return yield* printJson({ thread, messages, error });
           }
           yield* Console.log(thread.title);
           yield* Console.log(
@@ -915,6 +961,9 @@ const threadShowCommand = Command.make("show", {
           }
           if (thread.pendingRequestCount > 0) {
             yield* Console.log(`Waiting for ${thread.pendingRequestCount} answer(s).`);
+          }
+          if (error !== null) {
+            yield* Console.log(`Error: ${error}`);
           }
           for (const entry of messages) {
             yield* Console.log(`\n[${entry.role}]\n${entry.text}`);

@@ -1,3 +1,4 @@
+import { supersededChecks, type WorkflowCheck } from "./gitHubSupersededChecks.ts";
 import { toLabels, type LabelFields } from "./gitHubPullRequestLabels.ts";
 import { toMergeMethod } from "./gitHubMergeMethod.ts";
 import { toFileViewedState } from "./gitHubFileViewedState.ts";
@@ -64,7 +65,6 @@ import type {
   PullRequestFileStats,
   PullRequestHeads,
   PullRequestPreview as PullRequestPreviewQuery,
-  PullRequestSubject,
   RepositoryAuthors,
   RepositoryLabels,
   ViewerPermissions,
@@ -119,8 +119,7 @@ interface LatestReviewFields {
   readonly isMinimized?: boolean | undefined;
 }
 
-/** Check runs use status/conclusion; commit statuses use a single state. */
-interface CheckFields {
+interface CheckFields extends WorkflowCheck {
   readonly name?: string | null | undefined;
   readonly context?: string | null | undefined;
   readonly status?: string | null | undefined;
@@ -226,22 +225,6 @@ export function toPullRequestNodeId(result: {
   readonly repository: { readonly pullRequest: { readonly id: string } | null } | null;
 }): string | null {
   return result.repository?.pullRequest?.id ?? null;
-}
-
-export function isSubjectOfPullRequest(result: PullRequestSubject.Result): boolean {
-  const expected = result.repository?.pullRequest?.id ?? null;
-  const node = result.node;
-  const actual =
-    node === null
-      ? null
-      : node.__typename === "IssueComment"
-        ? (node.pullRequest?.id ?? null)
-        : node.__typename === "PullRequestReviewComment"
-          ? node.reviewCommentPullRequest.id
-          : node.__typename === "PullRequestReview"
-            ? node.reviewPullRequest.id
-            : node.id;
-  return expected !== null && actual !== null && expected === actual;
 }
 
 const ReviewSubmissionSchema = Schema.Struct({
@@ -539,16 +522,17 @@ function isNamelessCheck(raw: CheckFields): boolean {
   return trimmed(raw.name) === null && trimmed(raw.context) === null;
 }
 
-/** Unfinished runs outrank finished runs of the same check across push/PR workflows. */
 function toCheckEntries(raw: ReadonlyArray<CheckFields> | null | undefined): ReadonlyArray<{
   readonly check: PullRequestCheck;
   readonly workflowName: string | null;
   readonly at: string | null;
 }> {
+  const isSuperseded = supersededChecks(raw ?? []);
   return (raw ?? []).flatMap((check) => {
     const name = trimmed(check.name) ?? trimmed(check.context);
     if (name === null) return [];
     const status = toCheckStatus(check);
+    if (isSuperseded(check, name, status)) return [];
     return [
       {
         check: {
@@ -1161,7 +1145,11 @@ export type GitHubCheckContext = CheckFields;
 function toCheckContexts(nodes: ReadonlyArray<CheckContext>): ReadonlyArray<GitHubCheckContext> {
   return nodes.map((check) =>
     check.__typename === "CheckRun"
-      ? { ...check, workflowName: check.checkSuite.workflowRun?.workflow.name ?? null }
+      ? {
+          ...check,
+          workflowName: check.checkSuite.workflowRun?.workflow.name ?? null,
+          workflowRun: check.checkSuite.workflowRun,
+        }
       : check,
   );
 }
@@ -1622,10 +1610,10 @@ function toFilesPatch(entries: ReadonlyArray<unknown>): GitHubPullRequestFilesPa
     const hunks = value.patch ?? "";
     const status = value.status?.trim().toLowerCase();
     if (hunks.length === 0) {
-      // Hunkless renames are complete; omitted binary changes leave a patch gap.
+      // GitHub can omit a modified file's patch even when both counts are zero.
       const additions = value.additions ?? 0;
       const deletions = value.deletions ?? 0;
-      if (additions + deletions > 0) {
+      if (additions + deletions > 0 || status === "modified") {
         truncated = true;
         omittedFileStats.push({ path: value.filename, additions, deletions });
       }

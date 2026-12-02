@@ -16,6 +16,21 @@ import * as ConnectionWakeups from "./wakeups.ts";
 
 type QueuedSignal = SupervisorSignal & { readonly attemptSequence: number };
 const BETTER_ROUTE_CHECK_INTERVAL = "60 seconds";
+// Two silent ticks (3.5s–7.0s at the default 5s ping cadence, or 7s–14s at mobile's 10s ping
+// cadence) exceed one ping interval, so healthy slow unary RPCs receive a Pong before triggering
+// a probe while dead sockets still recover fast.
+const DEFAULT_PING_INTERVAL_MS = 5_000;
+const UNANSWERED_REQUEST_CHECK_MIN_MS = 3_500;
+
+function unansweredRequestCheckInterval(
+  pingInterval: Duration.Input | undefined,
+): Duration.Duration {
+  const pingMs =
+    pingInterval === undefined
+      ? DEFAULT_PING_INTERVAL_MS
+      : Duration.toMillis(Duration.fromInputUnsafe(pingInterval));
+  return Duration.millis(Math.max(UNANSWERED_REQUEST_CHECK_MIN_MS, Math.ceil(pingMs * 0.7)));
+}
 
 export function makeConnectedLeaseMonitor<
   Lease extends ConnectionDriver.EnvironmentConnectionLease,
@@ -72,9 +87,11 @@ export function makeConnectedLeaseMonitor<
       Effect.gen(function* () {
         const opened = yield* Effect.exit(lease.openProbeSocket.pipe(Effect.timeout("15 seconds")));
         if (Exit.isFailure(opened)) return false;
+        if ((yield* lease.session.inboundFrames) !== event.frames) return false;
         const sentAt = yield* Clock.monotonicTimeNanos;
         const answered = yield* Effect.exit(opened.value.probe.pipe(Effect.timeout("15 seconds")));
         if (Exit.isFailure(answered)) return false;
+        if ((yield* lease.session.inboundFrames) !== event.frames) return false;
         const rtt = (yield* Clock.monotonicTimeNanos) - sentAt;
         const minimumQuiet = event.longResume ? 1_500_000_000n : 5_000_000_000n;
         const quiet = rtt * 2n > minimumQuiet ? rtt * 2n : minimumQuiet;
@@ -99,6 +116,30 @@ export function makeConnectedLeaseMonitor<
       Stream.runForEach(() => requestBetterRouteCheck(lease)),
       Effect.forkScoped,
     );
+    const requestUnanswered = yield* Queue.dropping<void>(1);
+    if (lease.session.awaitingReply !== undefined) {
+      const awaitingReply = lease.session.awaitingReply;
+      let observedFrames: number | undefined;
+      yield* Stream.tick(unansweredRequestCheckInterval(lease.session.pingInterval)).pipe(
+        Stream.drop(1),
+        Stream.runForEach(() =>
+          Effect.gen(function* () {
+            if (!(yield* awaitingReply)) {
+              observedFrames = undefined;
+              return;
+            }
+            const frames = yield* lease.session.inboundFrames;
+            if (observedFrames !== frames) {
+              observedFrames = frames;
+              return;
+            }
+            observedFrames = undefined;
+            yield* Queue.offer(requestUnanswered, undefined);
+          }),
+        ),
+        Effect.forkScoped,
+      );
+    }
     const routes = yield* currentRoutes;
     const route = routes.find(
       (candidate) =>
@@ -107,9 +148,11 @@ export function makeConnectedLeaseMonitor<
     const routeKind = route === undefined ? undefined : connectionRouteKind(route);
     let probe: Fiber.Fiber<Exit.Exit<void, unknown>> | undefined;
     let replacement: Fiber.Fiber<boolean> | undefined;
+    let replacementFrames: number | undefined;
     for (;;) {
       const event = yield* Effect.raceAllFirst([
         takeSignal.pipe(Effect.map((signal) => ({ _tag: "Signal" as const, signal }))),
+        Queue.take(requestUnanswered).pipe(Effect.as({ _tag: "RequestUnanswered" as const })),
         (probe ? Fiber.join(probe) : Effect.never).pipe(
           Effect.map((exit) => ({ _tag: "Probe" as const, exit })),
         ),
@@ -117,13 +160,48 @@ export function makeConnectedLeaseMonitor<
           Effect.map((replace) => ({ _tag: "Replacement" as const, replace })),
         ),
       ]);
+      if (event._tag === "RequestUnanswered") {
+        if ((yield* currentNetwork) === "offline") continue;
+        if (replacement === undefined) {
+          const at = yield* Clock.monotonicTimeNanos;
+          const frames = yield* lease.session.inboundFrames;
+          replacementFrames = frames;
+          replacement = yield* Effect.forkChild(
+            checkReplacement(lease, { at, frames, longResume: true }),
+          );
+        }
+        if (probe === undefined) {
+          yield* Ref.set(probeUnanswered, true);
+          const timeout: Duration.Input =
+            routeKind === "loopback" || routeKind === "lan" ? "3 seconds" : "15 seconds";
+          probe = yield* Effect.forkChild(
+            lease.session.probe.pipe(
+              Effect.timeout(loopbackBudget(loopback, timeout)),
+              Effect.exit,
+            ),
+          );
+        }
+        continue;
+      }
       if (event._tag === "Probe") {
         probe = undefined;
-        if (Exit.isSuccess(event.exit)) yield* Ref.set(probeUnanswered, false);
+        if (Exit.isSuccess(event.exit)) {
+          yield* Ref.set(probeUnanswered, false);
+          if (
+            replacement !== undefined &&
+            replacementFrames !== undefined &&
+            (yield* lease.session.inboundFrames) !== replacementFrames
+          ) {
+            yield* Fiber.interrupt(replacement);
+            replacement = undefined;
+            replacementFrames = undefined;
+          }
+        }
         continue;
       }
       if (event._tag === "Replacement") {
         replacement = undefined;
+        replacementFrames = undefined;
         if (event.replace && (yield* currentNetwork) !== "offline") return true;
         continue;
       }
@@ -138,11 +216,13 @@ export function makeConnectedLeaseMonitor<
       if (next._tag === "NetworkChanged" && next.network === "offline" && replacement) {
         yield* Fiber.interrupt(replacement);
         replacement = undefined;
+        replacementFrames = undefined;
       }
       if (mayReplace(next) && (yield* currentNetwork) !== "offline") {
         if (replacement) yield* Fiber.interrupt(replacement);
         const at = yield* Clock.monotonicTimeNanos;
         const frames = yield* lease.session.inboundFrames;
+        replacementFrames = frames;
         replacement = yield* Effect.forkChild(
           checkReplacement(lease, {
             at,

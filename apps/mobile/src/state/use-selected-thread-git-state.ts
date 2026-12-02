@@ -9,7 +9,12 @@ import { useVcsActionState } from "./use-vcs-action-state";
 import { useThreadSelection } from "./use-thread-selection";
 import { useSelectedThreadWorktree } from "./use-selected-thread-worktree";
 
-export function useSelectedThreadGitState() {
+export interface SelectedThreadGitStateOptions {
+  readonly enabled?: boolean;
+}
+
+export function useSelectedThreadGitState(options?: SelectedThreadGitStateOptions) {
+  const enabled = options?.enabled ?? true;
   const { selectedThread } = useThreadSelection();
   const { selectedThreadCwd } = useSelectedThreadWorktree();
 
@@ -22,21 +27,21 @@ export function useSelectedThreadGitState() {
   );
   const gitActionState = useVcsActionState(selectedThreadGitTarget);
   const sourceControlDiscovery = useEnvironmentQuery(
-    selectedThread === null
-      ? null
-      : sourceControlEnvironment.discovery({
+    enabled && selectedThread !== null
+      ? sourceControlEnvironment.discovery({
           environmentId: selectedThread.environmentId,
           input: {},
-        }),
+        })
+      : null,
   );
 
   const selectedThreadBranchTarget = useMemo(
     () => ({
-      environmentId: selectedThread?.environmentId ?? null,
-      cwd: selectedThreadCwd,
+      environmentId: enabled ? (selectedThread?.environmentId ?? null) : null,
+      cwd: enabled ? selectedThreadCwd : null,
       query: null,
     }),
-    [selectedThread?.environmentId, selectedThreadCwd],
+    [enabled, selectedThread?.environmentId, selectedThreadCwd],
   );
   const selectedThreadBranchState = useBranches(selectedThreadBranchTarget);
   const selectedThreadBranches = useMemo(
@@ -51,6 +56,5 @@ export function useSelectedThreadGitState() {
     gitOperationLabel: gitActionState.currentLabel,
     sourceControlDiscovery,
     selectedThreadBranches,
-    selectedThreadBranchesLoading: selectedThreadBranchState.isPending,
   };
 }

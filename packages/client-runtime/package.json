@@ -119,6 +119,10 @@
       "types": "./src/imageAttachmentSize.ts",
       "default": "./src/imageAttachmentSize.ts"
     },
+    "./diff-file-order": {
+      "types": "./src/diffFileOrder.ts",
+      "default": "./src/diffFileOrder.ts"
+    },
     "./handoff": {
       "types": "./src/handoff.ts",
       "default": "./src/handoff.ts"
@@ -186,6 +190,10 @@
     "./scheduledTasks": {
       "types": "./src/scheduledTasks/index.ts",
       "default": "./src/scheduledTasks/index.ts"
+    },
+    "./scheduled-task-worktree": {
+      "types": "./src/scheduledTaskWorktree.ts",
+      "default": "./src/scheduledTaskWorktree.ts"
     },
     "./connection": {
       "types": "./src/connection/index.ts",
@@ -771,6 +779,18 @@
       "types": "./src/connection/resolver.ts",
       "default": "./src/connection/resolver.ts"
     },
+    "./connection/pen-transport": {
+      "types": "./src/connection/penTransport.ts",
+      "default": "./src/connection/penTransport.ts"
+    },
+    "./connection/pen-pairing": {
+      "types": "./src/connection/penPairing.ts",
+      "default": "./src/connection/penPairing.ts"
+    },
+    "./connection/pen-auto-enroll": {
+      "types": "./src/connection/penAutoEnroll.ts",
+      "default": "./src/connection/penAutoEnroll.ts"
+    },
     "./rpc/session": {
       "types": "./src/rpc/session.ts",
       "default": "./src/rpc/session.ts"
@@ -798,6 +818,7 @@
   },
   "dependencies": {
     "@goat/contracts": "workspace:*",
+    "@goat/pen-protocol": "workspace:*",
     "@goat/shared": "workspace:*",
     "@goat/source-control-core": "workspace:*",
     "@goat/source-control-definitions": "workspace:*",
@@ -812,7 +833,6 @@
   },
   "devDependencies": {
     "@effect/vitest": "catalog:",
-    "@goat/pen-protocol": "workspace:*",
     "@types/mdast": "catalog:",
     "@types/three": "0.180.0",
     "vite-plus": "catalog:"

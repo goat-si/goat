@@ -43,6 +43,85 @@ import { openSettings } from "../settings/settings-navigation";
 import { useSelectWorkspaceTab } from "../workspace/useSelectWorkspaceTab";
 import { useSelectWorkspaceDetail } from "../workspace/useSelectWorkspaceDetail";
 
+function SplitViewEmptyDetail(props: {
+  readonly botMode: ReturnType<typeof useMobileGoatBotModeButton>["mode"];
+  readonly hasConnections: boolean;
+  readonly primarySidebarVisible: boolean;
+  readonly onAddConnection: () => void;
+  readonly onOpenNotes: () => void;
+  readonly onStartNewTask: () => void;
+}) {
+  const botModel = useMobileGoatBotModelMenu();
+  return (
+    <>
+      <NativeStackScreenOptions
+        options={
+          Platform.OS === "android"
+            ? { headerShown: false }
+            : {
+                title: props.botMode === "bot" ? "GOAT Bot" : "",
+                headerTitle: props.botMode === "bot" ? "GOAT Bot" : "",
+                unstable_headerLeftItems: () => [],
+                headerSearchBarOptions: undefined,
+                unstable_headerRightItems: () => [],
+                unstable_headerToolbarItems: () => [],
+              }
+        }
+      />
+      {Platform.OS === "ios" ? (
+        <Toolbar placement="left">
+          <Toolbar.Button
+            accessibilityLabel="Open notes"
+            icon="doc.text"
+            onPress={props.onOpenNotes}
+          />
+          {props.botMode === "bot" && botModel ? (
+            <Toolbar.Menu
+              title={botModel.label}
+              accessibilityLabel={botModel.accessibilityLabel}
+              disabled={botModel.disabled}
+            >
+              {botModel.items.map((item) => (
+                <Toolbar.MenuAction
+                  key={item.id}
+                  isOn={item.selected}
+                  subtitle={item.subtitle}
+                  onPress={() => botModel.select(item.id)}
+                >
+                  <Toolbar.Label>{item.title}</Toolbar.Label>
+                </Toolbar.MenuAction>
+              ))}
+            </Toolbar.Menu>
+          ) : null}
+          <Toolbar.Button
+            accessibilityLabel="New task"
+            icon="square.and.pencil"
+            onPress={props.onStartNewTask}
+          />
+        </Toolbar>
+      ) : null}
+      {Platform.OS === "android" ? (
+        <AndroidScreenHeader
+          title={props.botMode === "bot" ? "GOAT Bot" : "Threads"}
+          trailing={
+            props.botMode === "bot" && botModel ? <GoatBotModelAndroidMenu menu={botModel} /> : null
+          }
+        />
+      ) : null}
+      <WorkspaceEmptyDetail
+        onAddConnection={
+          Platform.OS === "android" && !props.hasConnections ? props.onAddConnection : undefined
+        }
+        onStartNewTask={
+          Platform.OS === "android" && props.primarySidebarVisible
+            ? undefined
+            : props.onStartNewTask
+        }
+      />
+    </>
+  );
+}
+
 export function HomeRouteScreen() {
   const { width: windowWidth } = useWindowDimensions();
   const nativePrimaryColumn = use(NativePrimaryColumnContext);
@@ -52,7 +131,6 @@ export function HomeRouteScreen() {
   const { layout, panes, primarySidebarSearchQuery, setPrimarySidebarSearchQuery, startNewTask } =
     useAdaptiveWorkspaceLayout();
   const botHome = useMobileGoatBotModeButton();
-  const botModel = useMobileGoatBotModelMenu();
   const compactBot = !layout.usesSplitView && botHome.mode === "bot";
   const selectDetail = useSelectWorkspaceDetail();
   const projects = useProjects();
@@ -191,74 +269,14 @@ export function HomeRouteScreen() {
 
   if (layout.usesSplitView && !nativePrimaryColumn) {
     return (
-      <>
-        <NativeStackScreenOptions
-          options={
-            Platform.OS === "android"
-              ? { headerShown: false }
-              : {
-                  title: botHome.mode === "bot" ? "GOAT Bot" : "",
-                  headerTitle: botHome.mode === "bot" ? "GOAT Bot" : "",
-                  unstable_headerLeftItems: () => [],
-                  headerSearchBarOptions: undefined,
-                  unstable_headerRightItems: () => [],
-                  unstable_headerToolbarItems: () => [],
-                }
-          }
-        />
-        {Platform.OS === "ios" ? (
-          <Toolbar placement="left">
-            <Toolbar.Button
-              accessibilityLabel="Open notes"
-              icon="doc.text"
-              onPress={() => navigation.navigate("Notes")}
-            />
-            {botHome.mode === "bot" && botModel ? (
-              <Toolbar.Menu
-                title={botModel.label}
-                accessibilityLabel={botModel.accessibilityLabel}
-                disabled={botModel.disabled}
-              >
-                {botModel.items.map((item) => (
-                  <Toolbar.MenuAction
-                    key={item.id}
-                    isOn={item.selected}
-                    subtitle={item.subtitle}
-                    onPress={() => botModel.select(item.id)}
-                  >
-                    <Toolbar.Label>{item.title}</Toolbar.Label>
-                  </Toolbar.MenuAction>
-                ))}
-              </Toolbar.Menu>
-            ) : null}
-            <Toolbar.Button
-              accessibilityLabel="New task"
-              icon="square.and.pencil"
-              onPress={startNewTask}
-            />
-          </Toolbar>
-        ) : null}
-        {Platform.OS === "android" ? (
-          <AndroidScreenHeader
-            title={botHome.mode === "bot" ? "GOAT Bot" : "Threads"}
-            trailing={
-              botHome.mode === "bot" && botModel ? (
-                <GoatBotModelAndroidMenu menu={botModel} />
-              ) : null
-            }
-          />
-        ) : null}
-        <WorkspaceEmptyDetail
-          onAddConnection={
-            Platform.OS === "android" && !catalogState.hasConnections
-              ? () => openSettings(navigation, "SettingsEnvironmentNew")
-              : undefined
-          }
-          onStartNewTask={
-            Platform.OS === "android" && panes.primarySidebarVisible ? undefined : startNewTask
-          }
-        />
-      </>
+      <SplitViewEmptyDetail
+        botMode={botHome.mode}
+        hasConnections={catalogState.hasConnections}
+        primarySidebarVisible={panes.primarySidebarVisible}
+        onAddConnection={() => openSettings(navigation, "SettingsEnvironmentNew")}
+        onOpenNotes={() => navigation.navigate("Notes")}
+        onStartNewTask={startNewTask}
+      />
     );
   }
 
@@ -360,6 +378,7 @@ export function HomeRouteScreen() {
           }}
           onStartNewTask={startNewTask}
           pendingTasks={pendingTasks}
+          projectFilterOptions={projectFilterOptions}
           projectGroupingMode={listOptions.projectGroupingMode}
           projects={projects}
           projectSortOrder={listOptions.projectSortOrder}

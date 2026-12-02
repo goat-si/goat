@@ -3,6 +3,7 @@ import { resolveWorkGroupScrollAnchor } from "@goat/client-runtime/work-log/scro
 export type ThreadFeedLiveFollowEvent =
   | { readonly type: "reset" }
   | { readonly type: "user-scroll-begin" }
+  | { readonly type: "load-earlier" }
   | {
       readonly type: "user-scroll-end";
       readonly isAtEnd: boolean;
@@ -76,6 +77,7 @@ export function resolveThreadFeedLiveFollow(
     case "reset":
       return true;
     case "user-scroll-begin":
+    case "load-earlier":
       return false;
     case "user-scroll-end":
       return event.userScrollSessionActive ? event.isAtEnd : current;

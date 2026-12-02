@@ -1,8 +1,15 @@
+import { RegistryContext } from "@effect/atom-react";
 import { detectComposerTrigger } from "@goat/shared/composerTrigger";
+import { AtomRegistry } from "effect/reactivity";
 import { act, createElement, useLayoutEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@goat/contracts";
+import {
+  EnvironmentId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ServerProvider,
+} from "@goat/contracts";
 import type { ModelOption } from "../../lib/modelOptions";
 import { buildComposerModelItems } from "./composerModelMentions";
 
@@ -47,13 +54,20 @@ vi.mock("../../state/use-composer-drafts", () => ({
   setComposerDraftContext: vi.fn(),
 }));
 vi.mock("../../lib/uuid", () => ({ uuidv4: () => "context-id" }));
-vi.mock("../../state/server", () => ({
-  serverEnvironment: {
-    providersValueAtom: vi.fn(),
-    refreshProviders: Symbol("refreshProviders"),
-  },
-  environmentServerConfigsAtom: {},
-}));
+vi.mock("../../state/server", async () => {
+  const { AsyncResult, Atom } = await import("effect/reactivity");
+  const emptyProvidersAtom = Atom.make(null);
+  return {
+    serverEnvironment: {
+      providersValueAtom: () => emptyProvidersAtom,
+      refreshProviders: {
+        label: "refreshProviders",
+        run: async () => AsyncResult.success({ providers: [] }),
+      },
+    },
+    environmentServerConfigsAtom: {},
+  };
+});
 
 vi.mock("../../lib/useThreadContextHosts", () => ({ useThreadContextHosts: () => new Map() }));
 vi.mock("../../state/query", () => ({ useEnvironmentQuery: () => ({ data: null, error: null }) }));
@@ -327,6 +341,135 @@ it("opens thread settings and removes only the selected /model token", async () 
     expect(container.textContent).toBe("fix  this");
     expect(observed.menu?.selection).toEqual({ start: 4, end: 4 });
     expect(openModelPicker).toHaveBeenCalledOnce();
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("/ ranks a skill whose name matches exactly above skills that only mention it", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const skill = (name: string, description: string) => ({
+    name,
+    description,
+    path: `/skills/${name}/SKILL.md`,
+    enabled: true,
+  });
+  const provider = {
+    instanceId: "codex",
+    driver: "codex",
+    slashCommands: [],
+    skills: [
+      skill("lint", "Run lint before review"),
+      skill("ship", "Open a pull request after review"),
+      skill("review", "Review the current diff"),
+    ],
+  } as unknown as NonNullable<
+    Parameters<typeof useComposerCommandMenu>[0]["selectedProviderStatus"]
+  >;
+  const observed: { menu?: ReturnType<typeof useComposerCommandMenu> } = {};
+  function Probe() {
+    const menu = useComposerCommandMenu({
+      draftMessage: "/review",
+      ownerKey: "draft",
+      environmentId: null,
+      projectCwd: null,
+      selectedProviderStatus: provider,
+      hasThread: true,
+      hasCompactableConversation: false,
+      onChangeDraftMessage: vi.fn(),
+      onOpenModelPicker: vi.fn(),
+    });
+    useLayoutEffect(() => {
+      observed.menu = menu;
+    });
+    return null;
+  }
+
+  const root = createRoot(document.createElement("div"));
+  try {
+    await act(async () => root.render(createElement(Probe)));
+
+    expect(observed.menu?.items[0]?.id).toBe("skill:review");
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("refreshes the workspace snapshot on mount, trigger open, and cwd change without refreshing on ordinary keystrokes", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const registry = AtomRegistry.make();
+  const refreshSpy = vi.spyOn(registry, "refresh");
+  const provider = {
+    instanceId: ProviderInstanceId.make("codex"),
+    driver: ProviderDriverKind.make("codex"),
+    slashCommands: [],
+    skills: [],
+  } as unknown as NonNullable<
+    Parameters<typeof useComposerCommandMenu>[0]["selectedProviderStatus"]
+  >;
+  const environmentId = EnvironmentId.make("env-1");
+  const observed: {
+    menu?: ReturnType<typeof useComposerCommandMenu>;
+    setDraft?: (value: string) => void;
+    setCwd?: (value: string) => void;
+  } = {};
+
+  function Probe() {
+    const [draft, setDraft] = useState("");
+    const [cwd, setCwd] = useState("/repo-a");
+    const menu = useComposerCommandMenu({
+      draftMessage: draft,
+      ownerKey: "draft",
+      environmentId,
+      projectCwd: cwd,
+      selectedProviderStatus: provider,
+      hasThread: true,
+      hasCompactableConversation: false,
+      onChangeDraftMessage: setDraft,
+      onOpenModelPicker: vi.fn(),
+    });
+    useLayoutEffect(() => {
+      observed.menu = menu;
+      observed.setDraft = setDraft;
+      observed.setCwd = setCwd;
+    });
+    return null;
+  }
+
+  const typeDraft = async (next: string) => {
+    await act(async () => {
+      observed.setDraft?.(next);
+      observed.menu?.onSelectionChange({ start: next.length, end: next.length });
+    });
+  };
+
+  const root = createRoot(document.createElement("div"));
+  try {
+    await act(async () =>
+      root.render(
+        createElement(RegistryContext.Provider, { value: registry }, createElement(Probe)),
+      ),
+    );
+    expect(refreshSpy).toHaveBeenCalledTimes(1);
+
+    for (const draft of ["h", "he", "hel", "hello"]) {
+      await typeDraft(draft);
+    }
+    expect(refreshSpy).toHaveBeenCalledTimes(1);
+
+    await typeDraft("hello /");
+    expect(refreshSpy).toHaveBeenCalledTimes(2);
+
+    await typeDraft("hello /rev");
+    expect(refreshSpy).toHaveBeenCalledTimes(2);
+
+    await typeDraft("hello /rev ");
+    expect(refreshSpy).toHaveBeenCalledTimes(2);
+
+    await act(async () => observed.setCwd?.("/repo-b"));
+    expect(refreshSpy).toHaveBeenCalledTimes(3);
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();

@@ -239,6 +239,7 @@ const make = Effect.gen(function* () {
         Effect.catch((cause) => Effect.logWarning("Stray process scan failed", { cause })),
         Effect.repeat(Schedule.spaced(SCAN_INTERVAL)),
       ),
+      { settleDelay: true },
     );
   }
 

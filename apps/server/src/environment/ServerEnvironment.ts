@@ -8,6 +8,7 @@ import {
 } from "@goat/contracts";
 import { supportsKeepAwake } from "../background/KeepAwake.ts";
 import * as HostProcess from "@goat/shared/HostProcess";
+import { REMOTE_RUNTIME_STATE_KEY } from "@goat/ssh/command";
 import { sshHostsRefusal } from "@goat/ssh/hostAccess";
 import {
   SSH_RUNTIME_PROTOCOL_VERSION,
@@ -15,6 +16,7 @@ import {
 } from "@goat/shared/sshRuntimeProtocol";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -31,6 +33,8 @@ import { resolveServerInstallation } from "../cli/invocation.ts";
 import { readAgentActivityPublishingActive } from "../cloud/config.ts";
 import { resolveServerSelfUpdateCapability } from "../cloud/selfUpdate.ts";
 import { resolveServiceLauncherMode } from "../cloud/serviceLauncherClient.ts";
+import * as SshRuntimeAutoUpdate from "../cloud/sshRuntimeAutoUpdate.ts";
+import { defaultWindowsGitBash } from "../cloud/sshRuntimeGitBash.ts";
 import * as ServerConfig from "../config.ts";
 import * as MemoryHubHttp from "../memory/MemoryHubHttp.ts";
 import * as ProcessRunner from "../processRunner.ts";
@@ -205,15 +209,18 @@ const makeIdentity = Effect.gen(function* () {
 
 /** @public */
 export const make = Effect.gen(function* () {
+  const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const serverConfig = yield* ServerConfig.ServerConfig;
   const secrets = yield* ServerSecretStore.ServerSecretStore;
   const importRuntime = yield* Effect.serviceOption(ProviderMemoryImportRuntime);
   const hubRoutes = yield* Effect.serviceOption(MemoryHubHttp.MemoryHubHttpReady);
   const settings = yield* Effect.serviceOption(Settings.ServerSettingsService);
+  const sshRuntime = yield* Effect.serviceOption(SshRuntimeAutoUpdate.SshRuntimeAutoUpdate);
   const identity = yield* ServerEnvironmentIdentity;
   const hostPlatform = yield* HostProcess.Platform;
   const hostArchitecture = yield* HostProcess.Architecture;
+  const homeDirectory = yield* HostProcess.HomeDirectory;
   const codexTransport = codexSocketTransportMode(hostPlatform, yield* HostProcess.Environment);
   const environmentId = yield* identity.getEnvironmentId;
   const { instanceId } = yield* RuntimeIdentity.RuntimeIdentity;
@@ -229,6 +236,40 @@ export const make = Effect.gen(function* () {
     launcherManaged: launcher.managed,
   });
   const serverInstallation = serverSelfUpdate === null ? yield* resolveServerInstallation : null;
+  const defaultHome = path.join(homeDirectory, ".goat");
+  const sshLaunchStateDir = path.join(defaultHome, "ssh-launch", REMOTE_RUNTIME_STATE_KEY);
+  const fallbackSshShell =
+    serverSelfUpdate === null && Option.isNone(sshRuntime) && serverConfig.mode !== "desktop"
+      ? hostPlatform === "win32"
+        ? yield* defaultWindowsGitBash()
+        : "/bin/sh"
+      : undefined;
+  const fallbackSshSupported =
+    fallbackSshShell !== undefined &&
+    path.resolve(serverConfig.baseDir) === path.resolve(defaultHome);
+  const readSshRuntimeStaging =
+    serverSelfUpdate !== null
+      ? Effect.succeed(false)
+      : (Option.isSome(sshRuntime)
+          ? sshRuntime.value.supported
+            ? sshRuntime.value.owned.pipe(Effect.orElseSucceed(() => false))
+            : Effect.succeed(false)
+          : fallbackSshSupported
+            ? Effect.all([
+                fileSystem
+                  .readFileString(path.join(sshLaunchStateDir, "pid"))
+                  .pipe(Effect.orElseSucceed(() => undefined)),
+                fileSystem
+                  .readFileString(path.join(sshLaunchStateDir, "managed"))
+                  .pipe(Effect.orElseSucceed(() => undefined)),
+              ]).pipe(
+                Effect.map(
+                  ([pidFile, managed]) =>
+                    pidFile?.trim() === String(process.pid) && managed?.trim() === "managed",
+                ),
+              )
+            : Effect.succeed(false)
+        ).pipe(Effect.timeoutOption("500 millis"), Effect.map(Option.getOrElse(() => false)));
   // The desktop reports whether it can install updates; requests travel over its control fd.
   const desktopAppUpdate =
     serverSelfUpdate === "desktop-managed" &&
@@ -415,13 +456,42 @@ export const make = Effect.gen(function* () {
     },
   };
 
+  // Publishing opt-in and relay links change at runtime (also from the `goat connect` CLI), so the
+  // capability is read per request. The descriptor is the clients' liveness probe: when file I/O
+  // stalls, answer with the last value read and keep one shared read in flight instead of hanging.
+  const scope = yield* Effect.scope;
+  let lastAgentActivityPublishing = false;
+  let pendingRead: Deferred.Deferred<boolean> | undefined;
+  const startRead = Effect.suspend(() => {
+    if (pendingRead !== undefined) return Effect.succeed(pendingRead);
+    const read = Deferred.makeUnsafe<boolean>();
+    pendingRead = read;
+    return readAgentActivityPublishingActive(secrets).pipe(
+      Effect.tap((active) =>
+        Effect.sync(() => {
+          lastAgentActivityPublishing = active;
+        }),
+      ),
+      Effect.ensuring(
+        Effect.sync(() => {
+          pendingRead = undefined;
+        }),
+      ),
+      Deferred.into(read),
+      Effect.forkIn(scope),
+      Effect.as(read),
+    );
+  }).pipe(Effect.uninterruptible);
+  const readAgentActivityPublishing = startRead.pipe(
+    Effect.flatMap((read) => Deferred.await(read).pipe(Effect.timeoutOption("1 second"))),
+    Effect.map(Option.getOrElse(() => lastAgentActivityPublishing)),
+  );
+
   return ServerEnvironment.of({
     getEnvironmentId: Effect.succeed(environmentId),
-    // The publish opt-in and relay link change at runtime (`goat connect
-    // publish`, the client settings toggle), so the capability is read per
-    // descriptor request rather than baked in at startup.
     getDescriptor: Effect.gen(function* () {
-      const agentActivityPublishing = yield* readAgentActivityPublishingActive(secrets);
+      const agentActivityPublishing = yield* readAgentActivityPublishing;
+      const sshRuntimeStaging = yield* readSshRuntimeStaging;
       const hubSettings = Option.isSome(settings)
         ? yield* Effect.result(settings.value.getSettings)
         : null;
@@ -435,6 +505,7 @@ export const make = Effect.gen(function* () {
         ...((yield* appServerLive) ? { appServerLive: true } : {}),
         capabilities: {
           ...descriptor.capabilities,
+          ...(sshRuntimeStaging ? { serverUpdateStaging: true } : {}),
           ...(hubReady && Option.isSome(hubRoutes)
             ? { memoryHubProtocolVersion: hubRoutes.value.protocolVersion }
             : {}),

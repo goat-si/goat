@@ -48,10 +48,12 @@ export const olderSettledThreads = createOlderSettledThreadAtoms(
 export const threadEnvironment = createThreadEnvironmentAtoms(
   connectionAtomRuntime,
   threadFamilies.snapshotAtom,
+  environmentShell.statusAtom,
 );
 export const environmentThreads = createEnvironmentThreadStateAtoms(
   connectionAtomRuntime,
   (environmentId, threadId) => clearDeletedThreadDraft(scopedThreadKey(environmentId, threadId)),
+  { compactWindow: true },
 );
 
 const EMPTY_THREAD_STATE_RESULT = AsyncResult.success(EMPTY_ENVIRONMENT_THREAD_STATE);
@@ -78,7 +80,7 @@ const createdThreadStateFamily = Atom.family((key: string) => {
       : get(environmentThreads.stateAtom(ref.environmentId, ref.threadId)),
   ).pipe(Atom.setIdleTTL(0), Atom.withLabel(`mobile-created-thread-state:${key}`));
 });
-function createdThreadStateAtom(environmentId: EnvironmentId, threadId: ThreadId) {
+export function createdThreadStateAtom(environmentId: EnvironmentId, threadId: ThreadId) {
   return createdThreadStateFamily(threadKey({ environmentId, threadId }));
 }
 
@@ -116,14 +118,14 @@ let previousLaunchSubagentRows: ReadonlyArray<LaunchSubagentRow> = [];
 export const launchSubagentRowsAtom = Atom.make((get) => {
   previousLaunchSubagentRows = projectLaunchSubagentRows(
     previousLaunchSubagentRows,
-    get(environmentThreadShells.threadShellsAtom),
+    get(environmentThreadShells.quietThreadShellsAtom),
   );
   return previousLaunchSubagentRows;
 }).pipe(Atom.withLabel("mobile-launch-subagent-rows"));
 
 export const decisionInbox = createDecisionInboxAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
-  threadShellsAtom: environmentThreadShells.threadShellsAtom,
+  threadShellsAtom: environmentThreadShells.quietThreadShellsAtom,
   presentationAtom: environmentPresentations.presentationAtom,
   details: environmentThreadDetails,
   feedAtom: serverEnvironment.decisionFeed,

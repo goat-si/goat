@@ -3,6 +3,7 @@ import {
   POWERSHELL_OPTIONS_WITH_VALUE,
   powerShellCommandArgumentIndex,
 } from "./powerShellOptions.ts";
+import { shellCommandArgumentIndex } from "./shellOptions.ts";
 
 type CommandWrapper = "env" | "sudo";
 type CommandProgramContext = "exec" | "shell";
@@ -18,7 +19,6 @@ const WINDOWS_SHELL_PROGRAMS = new Set([
   "pwsh",
   "pwsh.exe",
 ]);
-const SHELL_OPTIONS_WITH_VALUE = new Set(["-o", "-O", "--rcfile", "--init-file"]);
 const SHELL_COMMAND_WRAPPERS = new Set(["builtin", "command", "exec"]);
 const SHELL_PRECOMMAND_MODIFIERS = new Set(["nocorrect", "noglob", "time"]);
 const POWERSHELL_SETUP_PROGRAMS = new Set(["pop-location", "push-location", "set-location"]);
@@ -167,7 +167,6 @@ const TERMINAL_SHELL_PROGRAMS = new Set([
   "else",
   "end",
   "esac",
-  "eval",
   "exec",
   "exit",
   "false",
@@ -189,19 +188,6 @@ const TERMINAL_SHELL_PROGRAMS = new Set([
   "until",
   "while",
 ]);
-
-function shellCommandArgumentIndex(tokens: ReadonlyArray<string>, start: number): number | null {
-  for (let index = start; index < tokens.length; index += 1) {
-    const option = tokens[index]!;
-    if (option === "--" || !option.startsWith("-")) return null;
-    if (SHELL_OPTIONS_WITH_VALUE.has(option)) {
-      index += 1;
-      continue;
-    }
-    if (option === "--command" || /^-[a-zA-Z]*c[a-zA-Z]*$/.test(option)) return index + 1;
-  }
-  return null;
-}
 
 const COMMAND_WRAPPER_OPTIONS_WITH_VALUE: Record<CommandWrapper, ReadonlySet<string>> = {
   env: new Set(["-C", "--chdir", "-S", "--split-string", "-u", "--unset"]),
@@ -1221,8 +1207,9 @@ function parseCommandProgramName(
       }
       return null;
     }
-    if (tokenProgram && SHELL_PROGRAMS.has(tokenProgram.replace(/\.exe$/i, "").toLowerCase())) {
-      const scriptIndex = shellCommandArgumentIndex(tokens, index + 1);
+    const shellProgram = tokenProgram?.replace(/\.exe$/i, "").toLowerCase();
+    if (shellProgram && SHELL_PROGRAMS.has(shellProgram)) {
+      const scriptIndex = shellCommandArgumentIndex(shellProgram, tokens, index + 1);
       if (scriptIndex !== null) {
         const script = tokens[scriptIndex];
         return script
@@ -1380,12 +1367,13 @@ function withoutShellWrapper(command: string): string {
   const program = tokens?.[0]
     ?.split(/[\\/]/u)
     .at(-1)
-    ?.replace(/\.exe$/iu, "");
+    ?.toLowerCase()
+    .replace(/\.exe$/u, "");
   if (!tokens || !program) return trimmed;
-  const scriptIndex = POWERSHELL_PROGRAMS.has(program.toLowerCase())
+  const scriptIndex = POWERSHELL_PROGRAMS.has(program)
     ? powerShellCommandArgumentIndex(tokens)
     : SHELL_PROGRAMS.has(program)
-      ? shellCommandArgumentIndex(tokens, 1)
+      ? shellCommandArgumentIndex(program, tokens, 1)
       : null;
   // Positional arguments can affect the script; keep those invocations intact.
   if (scriptIndex === null || scriptIndex !== tokens.length - 1) return trimmed;

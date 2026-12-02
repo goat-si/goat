@@ -114,8 +114,8 @@ it.effect.each([
             },
           ]
         : [],
-    turnItems:
-      status === "starting"
+    turnItems: [
+      ...(status === "starting"
         ? [
             {
               type: "user_message",
@@ -124,7 +124,20 @@ it.effect.each([
               status: "completed",
             },
           ]
-        : [],
+        : []),
+      ...(scenario.endsWith("request")
+        ? [
+            {
+              type: "user_input_request",
+              requestId: RuntimeRequestId.make("pending-recovery-request"),
+              nodeId:
+                scenario === "starting-own-request" ? rootNodeId : NodeId.make("other-run-request"),
+              questions: [{ id: "q1", header: "Confirm", question: "Continue?" }],
+              status: "waiting",
+            },
+          ]
+        : []),
+    ],
   } as unknown as OrchestrationV2ThreadProjection;
   const layer = ProviderRuntimeRecovery.layer.pipe(
     Layer.provide(ServerSettings.layerTest()),

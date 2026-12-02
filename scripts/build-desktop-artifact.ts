@@ -112,6 +112,7 @@ import {
   DESKTOP_FILE_EXCLUSIONS,
   LINUX_FILE_EXCLUSIONS,
   MAC_UNIVERSAL_SINGLE_ARCH_FILES,
+  UNIX_ASAR_UNPACK,
   resolveMacFileExclusions,
 } from "./desktop-artifact-file-exclusions.ts";
 import { getDefaultBuildArch } from "./lib/build-target-arch.ts";
@@ -2964,14 +2965,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     // Disable smart unpack so native packages' JS/metadata stay archived and avoid slowing NSIS with loose files.
     ...(platform === "win"
       ? { asar: { smartUnpack: false }, asarUnpack: [WINDOWS_NATIVE_ASAR_UNPACK_GLOB] }
-      : {
-          asarUnpack: [
-            ...(platform === "linux"
-              ? ["**/node_modules/@trycua/cua-driver-*/**/*.{node,so,dylib,dll}"]
-              : []),
-            "**/node_modules/{@ubjs/node-*/**/*.node,@transcribe-cpp/**/*.{dylib,so,so.*}}",
-          ],
-        }),
+      : { asarUnpack: UNIX_ASAR_UNPACK[platform] }),
     extraResources: [
       // macOS runs the helper's driver; Windows runs the helper, which carries its own.
       ...DESKTOP_EXTRA_RESOURCES.filter(

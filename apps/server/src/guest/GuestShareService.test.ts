@@ -30,6 +30,7 @@ import {
 import * as AttachmentFileLeases from "../assets/AttachmentFileLeases.ts";
 import { makeSweepCursor } from "../assets/PendingAttachmentSweepCursor.ts";
 import * as ServerConfig from "../config.ts";
+import * as CommandOutputHub from "../orchestration-v2/CommandOutputHub.ts";
 import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
@@ -431,28 +432,43 @@ it.effect("guests can expand only source commands visible at the fork point", ()
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("ends a running command's output once the owner stops sharing", () =>
-  Effect.gen(function* () {
-    const { orchestrator, guestShares, credential } = yield* shareThread;
-    const { token: session } = yield* guestShares.redeem({ credential, name: "Sam" });
-    const command = yield* writeItem("item:running", {
-      type: "command_execution",
-      status: "running",
-      input: "ls /work/src",
-    });
-    const collecting = yield* Stream.runCollect(
-      yield* guestShares.commandOutput(session, command),
-    ).pipe(Effect.forkChild);
-    yield* orchestrator.dispatch({
-      type: "thread.guest-share.close",
-      commandId: CommandId.make("close-during-command"),
-      threadId,
-    });
-    yield* TestClock.adjust("30 seconds");
-    const frames = Array.from(yield* Fiber.join(collecting));
-    assert.isTrue(frames.every((frame) => frame.running));
-    assert.isTrue(Exit.isFailure(yield* Effect.exit(guestShares.commandOutput(session, command))));
-  }).pipe(Effect.provide(layerTest)),
+it.effect.each(["thread.guest-share.close", "thread.archive", "thread.delete"] as const)(
+  "ends a running command's output on %s",
+  (type) =>
+    Effect.gen(function* () {
+      const { orchestrator, guestShares, credential } = yield* shareThread;
+      const commandOutputs = yield* CommandOutputHub.CommandOutputHub;
+      const { token: session } = yield* guestShares.redeem({ credential, name: "Sam" });
+      const command = yield* writeItem("item:running", {
+        type: "command_execution",
+        status: "running",
+        input: "ls /work/src",
+        output: "before-close\n",
+      });
+      const opened = yield* Deferred.make<void>();
+      const collecting = yield* (yield* guestShares.commandOutput(session, command)).pipe(
+        Stream.tap(() => Deferred.succeed(opened, undefined)),
+        Stream.runCollect,
+        Effect.forkChild,
+      );
+      yield* Deferred.await(opened);
+      yield* TestClock.adjust("1 second");
+      yield* orchestrator.dispatch({
+        type,
+        commandId: CommandId.make(`${type}-during-command`),
+        threadId,
+      });
+      yield* commandOutputs.append({ threadId, itemId: command, chunk: "SECRET_AFTER_CLOSE\n" });
+      yield* TestClock.adjust("1 second");
+      const endedBeforeRecheck = collecting.pollUnsafe() !== undefined;
+      yield* TestClock.adjust("30 seconds");
+      const frames = Array.from(yield* Fiber.join(collecting));
+      assert.isFalse(frames.some((frame) => frame.text.includes("SECRET_AFTER_CLOSE")));
+      assert.isTrue(endedBeforeRecheck);
+      assert.isTrue(
+        Exit.isFailure(yield* Effect.exit(guestShares.commandOutput(session, command))),
+      );
+    }).pipe(Effect.provide(layerTest)),
 );
 
 const PNG = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13);

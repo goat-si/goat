@@ -6,11 +6,21 @@ export function keyExtractor(item: MessagesTimelineRow) {
   return item.id;
 }
 
-// LegendList averages by type; length buckets prevent inflated estimates and nested-update loops.
+// LegendList averages and pools containers by type; log2 message buckets preserve container recycling (including media unpinning) while splitting expanded work groups and plan lengths.
 export function getItemType(item: MessagesTimelineRow) {
-  if (item.kind !== "message") return item.kind;
-  const lengthBucket = Math.max(0, Math.floor(Math.log2(item.message.text.length / 1000)));
-  return `message:${item.message.role}:${lengthBucket}`;
+  if (item.kind === "message") {
+    const bucket = Math.max(0, Math.floor(Math.log2(item.message.text.length / 1000)));
+    return `message:${item.message.role}:${bucket}`;
+  }
+  if (item.kind === "work") {
+    return item.isExpandedToolGroup ? "work:expanded" : "work:compact";
+  }
+  if (item.kind === "proposed-plan") {
+    const len = item.proposedPlan.planMarkdown.length;
+    const sizeBucket = len < 800 ? "s" : len < 3000 ? "m" : "l";
+    return `proposed-plan:${sizeBucket}`;
+  }
+  return item.kind;
 }
 
 export function timelineListStateFor(identity: string): {

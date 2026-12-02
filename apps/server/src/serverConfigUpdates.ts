@@ -5,6 +5,7 @@ import type {
   ServerConfig as ClientServerConfig,
   ServerConfigStreamEvent,
   ServerDirectEndpoint,
+  ServerPenClientEndpoint,
   ServerProvider,
   ServerWorktreeCheckoutHealth,
 } from "@goat/contracts";
@@ -93,6 +94,7 @@ export const withLateEditorConfig = <E, R>(
     config.directEndpoints ?? [],
   ),
   lateTelemetryOverride?: Effect.Effect<"enabled" | "disabled" | undefined>,
+  penClientEndpointChanges: Stream.Stream<ServerPenClientEndpoint | undefined> = Stream.empty,
 ) => {
   const lateEditorConfig = Stream.fromEffect(launcher.resolveAvailableEditors()).pipe(
     Stream.filter(
@@ -117,6 +119,9 @@ export const withLateEditorConfig = <E, R>(
   const lateAutomationHold = automationHoldChanges.pipe(
     Stream.map((hold) => ({ type: "automationHoldResolved" as const, hold })),
   );
+  const latePenClientEndpoint = penClientEndpointChanges.pipe(
+    Stream.map((endpoint) => ({ type: "penClientEndpointResolved" as const, endpoint })),
+  );
 
   return Stream.merge(
     liveUpdates,
@@ -129,7 +134,10 @@ export const withLateEditorConfig = <E, R>(
         (lateTelemetryOverride ? Stream.fromEffect(lateTelemetryOverride) : Stream.empty).pipe(
           Stream.map((override) => ({ type: "telemetryOverrideResolved" as const, override })),
         ),
-        Stream.merge(lateEditorConfig, Stream.merge(lateCheckoutHealth, lateAutomationHold)),
+        Stream.merge(
+          lateEditorConfig,
+          Stream.merge(lateCheckoutHealth, Stream.merge(lateAutomationHold, latePenClientEndpoint)),
+        ),
       ),
     ),
   ).pipe(
@@ -137,6 +145,17 @@ export const withLateEditorConfig = <E, R>(
       (): ClientServerConfig => config,
       (current, event): readonly [ClientServerConfig, ReadonlyArray<ServerConfigStreamEvent>] => {
         switch (event.type) {
+          case "penClientEndpointResolved": {
+            if (
+              JSON.stringify(current.penClientEndpoint ?? null) ===
+              JSON.stringify(event.endpoint ?? null)
+            )
+              return [current, []];
+            const { penClientEndpoint: _prev, ...rest } = current;
+            const next: ClientServerConfig =
+              event.endpoint === undefined ? rest : { ...rest, penClientEndpoint: event.endpoint };
+            return [next, [{ version: 1, type: "snapshot", config: next }]];
+          }
           case "telemetryOverrideResolved": {
             if (current.observability.telemetryOverride === event.override) return [current, []];
             const next = {

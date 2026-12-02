@@ -148,6 +148,8 @@ const makeConnectedDiscovery = Effect.fn(function* (options: {
   /** Credential reads and writes that fail before the store answers again. */
   readonly failStoreReads?: number;
   readonly failStoreWrites?: number;
+  /** Overrides the active prepared target (for testing non-hub targets such as HubProxyConnectionTarget). */
+  readonly targetOverride?: ConnectionCatalogEntry["target"];
 }) {
   const h = yield* makeRegistry;
   const firstRead = yield* Deferred.make<void>();
@@ -165,6 +167,7 @@ const makeConnectedDiscovery = Effect.fn(function* (options: {
   let reads = 0;
   let strongReads = 0;
   let subscriptions = 0;
+  const serverConfigInputs: Array<unknown> = [];
   const primary = new PrimaryConnectionTarget({
     environmentId: HUB,
     label: "Hub",
@@ -177,9 +180,10 @@ const makeConnectedDiscovery = Effect.fn(function* (options: {
       ? "a"
       : `learned:hub:${new URL(options.bearerAddress).origin}@a`;
   const target =
-    options.bearerAddress === undefined
+    options.targetOverride ??
+    (options.bearerAddress === undefined
       ? primary
-      : new BearerConnectionTarget({ environmentId: HUB, label: "Hub", connectionId: activeId });
+      : new BearerConnectionTarget({ environmentId: HUB, label: "Hub", connectionId: activeId }));
   const aUrl = options.bearerAddress ?? primary.httpBaseUrl;
   const bearerRoute = (id: string, url: string, tailscale = false, learned = false) => ({
     target: new BearerConnectionTarget({ environmentId: HUB, label: "Hub", connectionId: id }),
@@ -256,10 +260,12 @@ const makeConnectedDiscovery = Effect.fn(function* (options: {
             ),
         } as unknown as WsRpcProtocolClient),
     initialConfig: Effect.succeed(config),
-    subscribeServerConfig: () =>
-      SubscriptionRef.changes(configs).pipe(
+    subscribeServerConfig: (input) => {
+      serverConfigInputs.push(input);
+      return SubscriptionRef.changes(configs).pipe(
         Stream.map((config) => ({ version: 1 as const, type: "snapshot" as const, config })),
-      ),
+      );
+    },
     ready: Effect.void,
     probe: Effect.void,
     inboundFrames: Effect.succeed(0),
@@ -400,7 +406,10 @@ const makeConnectedDiscovery = Effect.fn(function* (options: {
                 ),
               )
             : Effect.sync(() => {
-                if (expected === undefined || (stored.get(id)?.token ?? null) === expected)
+                if (
+                  credential._tag === "BearerConnectionCredential" &&
+                  (expected === undefined || (stored.get(id)?.token ?? null) === expected)
+                )
                   stored.set(id, credential);
               }),
         remove: (id) =>
@@ -423,6 +432,7 @@ const makeConnectedDiscovery = Effect.fn(function* (options: {
     config,
     configs,
     counts: () => ({ reads, subscriptions }),
+    serverConfigInputs,
     stored,
     requests,
     strongRead,
@@ -927,5 +937,26 @@ it.effect.each([
       yield* TestClock.adjust(0);
       yield* Deferred.await(h.deviceRetried);
       expect(yield* Deferred.isDone(h.removed)).toBe(false);
+    }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "reuses the default server config stream for hub targets and skips config subscriptions for hub proxy targets",
+  () =>
+    Effect.gen(function* () {
+      const hubSession = yield* makeConnectedDiscovery({});
+      yield* Deferred.await(hubSession.subscribed);
+      expect(hubSession.serverConfigInputs).toEqual([undefined]);
+
+      const proxySession = yield* makeConnectedDiscovery({
+        targetOverride: new HubProxyConnectionTarget({
+          environmentId: HUB,
+          label: "Hub via proxy",
+          connectionId: "hub:other:hub",
+        }),
+      });
+      yield* TestClock.adjust("1 minute");
+      expect(proxySession.serverConfigInputs).toEqual([]);
+      expect(proxySession.counts()).toEqual({ reads: 0, subscriptions: 0 });
     }).pipe(Effect.scoped),
 );

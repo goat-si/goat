@@ -22,6 +22,7 @@ import * as Metrics from "./Metrics.ts";
 import * as OtlpExportFailures from "./OtlpExportFailures.ts";
 import { makeLocalSpanPolicy } from "./tracePolicy.ts";
 import * as HeapAttribution from "./HeapAttribution.ts";
+import * as SlowSpanRing from "./slowSpanRing.ts";
 
 export const layer = Layer.unwrap(
   Effect.gen(function* () {
@@ -87,11 +88,13 @@ export const layer = Layer.unwrap(
               : makeLocalSpanPolicy(),
         });
 
-        const heapAttribution = yield* HeapAttribution.make(tracer);
+        const slowSpans = SlowSpanRing.make(tracer);
+        const heapAttribution = yield* HeapAttribution.make(slowSpans.tracer);
         yield* heapAttribution.run;
 
         return Layer.mergeAll(
           Layer.succeed(Tracer.Tracer, heapAttribution.tracer),
+          Layer.succeed(SlowSpanRing.SlowSpanRing, slowSpans),
           BrowserTraceCollector.layer(sink),
         );
       }),

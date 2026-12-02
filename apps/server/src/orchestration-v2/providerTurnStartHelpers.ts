@@ -1,6 +1,5 @@
+import { isSlashCommandMessage } from "./ContextHandoffDelivery.ts";
 import {
-  isCompactionCommandMessage,
-  parseGoalCommand,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadProjection,
@@ -44,11 +43,39 @@ export function hasNativeGoals(
   );
 }
 
+export function previousNativeThreadForCommand(
+  projection: Pick<OrchestrationV2ThreadProjection, "providerThreads" | "runs" | "thread">,
+  run: Pick<OrchestrationV2Run, "ordinal">,
+  providerThread: Pick<OrchestrationV2ProviderThread, "id">,
+): OrchestrationV2ProviderThread | undefined {
+  // Preparation may select a new provider; account commands still target the last native session.
+  const nativeThreads = new Map(
+    projection.providerThreads
+      .filter((candidate) => candidate.ownerNodeId === null && candidate.nativeThreadRef !== null)
+      .map((candidate) => [candidate.id, candidate]),
+  );
+  const previousNativeRun = projection.runs.reduce<OrchestrationV2Run | undefined>(
+    (previous, candidate) =>
+      candidate.ordinal < run.ordinal &&
+      candidate.providerThreadId !== null &&
+      nativeThreads.has(candidate.providerThreadId) &&
+      (previous === undefined || candidate.ordinal > previous.ordinal)
+        ? candidate
+        : previous,
+    undefined,
+  );
+  return nativeThreads.get(
+    previousNativeRun?.providerThreadId ??
+      projection.thread.activeProviderThreadId ??
+      providerThread.id,
+  );
+}
+
 /** Ready history handoffs a run starts with. */
 export function readyHandoffsForRun(
   projection: Pick<
     OrchestrationV2ThreadProjection,
-    "contextTransfers" | "contextHandoffs" | "runs" | "messages"
+    "contextTransfers" | "contextHandoffs" | "runs" | "messages" | "providerThreads"
   >,
   run: Pick<OrchestrationV2Run, "id" | "providerThreadId">,
 ) {
@@ -68,15 +95,23 @@ export function readyHandoffsForRun(
           projection.runs.some(
             (source) =>
               source.id === handoff.targetRunId &&
-              (source.status === "failed" ||
+              (((source.status === "failed" ||
                 source.status === "interrupted" ||
+                source.status === "cancelled") &&
+                !(
+                  (handoff.delivery?.status === "injected" ||
+                    handoff.delivery?.status === "inline") &&
+                  handoff.fromProviderThreadIds.length > 0 &&
+                  handoff.fromProviderThreadIds.every((id) =>
+                    projection.providerThreads.some((candidate) => candidate.id === id),
+                  )
+                )) ||
                 (source.status === "completed" &&
                   handoff.delivery === undefined &&
-                  // Compaction and /goal turns defer history to the next turn.
+                  // Slash commands defer history to the next turn.
                   projection.messages.some(
                     (message) =>
-                      message.id === source.userMessageId &&
-                      (isCompactionCommandMessage(message) || parseGoalCommand(message) !== null),
+                      message.id === source.userMessageId && isSlashCommandMessage(message, true),
                   ))),
           ))),
   );

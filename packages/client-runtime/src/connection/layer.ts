@@ -12,12 +12,14 @@ import {
 } from "./hubProxyDiscovery.ts";
 import * as PenMembership from "./penMembership.ts";
 import * as PenDiscovery from "./penDiscovery.ts";
+import { watchPenAutoEnroll } from "./penAutoEnroll.ts";
+import { PenTransportRegistry } from "./penTransport.ts";
 import * as HubProxyAuthSource from "./hubProxyAuthSource.ts";
 import * as ConnectionResolver from "./resolver.ts";
 import * as ConnectionDriver from "./driver.ts";
 import * as EnvironmentRegistry from "./registry.ts";
 import * as ConnectionOnboarding from "./onboarding.ts";
-import { connectionRoutes, hasRelayRoute } from "./routes.ts";
+import { connectionRoutes, hasRelayRoute, isRelayLearnedRoute } from "./routes.ts";
 import * as PlatformConnectionSource from "../platform/source.ts";
 import * as RelayEnvironmentDiscovery from "../relay/discovery.ts";
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
@@ -46,17 +48,15 @@ export const watchDiscoveredCompatibility = Effect.fn("connection.watchDiscovere
             const descriptor = status?.descriptor;
             if (status === null || descriptor === undefined) continue;
             const environmentId = entry.environment.environmentId;
-            // Discovery describes the server behind the relay route. A direct
-            // connection (the desktop's own server, a saved URL, SSH) can reach
-            // a different server with the same environment id, such as a
-            // preview app that shares the home directory.
+            // A route learned through GOAT Connect is another address for the relay host.
+            // An independently saved route can reach a different server with the same
+            // environment id, such as a preview app that shares the home directory.
             const saved = registered.get(environmentId);
-            if (
-              saved === undefined ||
-              connectionRoutes(saved).length !== 1 ||
-              !hasRelayRoute(saved)
-            )
-              continue;
+            if (saved === undefined || !hasRelayRoute(saved)) continue;
+            const independentRoutes = connectionRoutes(saved).filter(
+              (route) => !isRelayLearnedRoute(route),
+            );
+            if (independentRoutes.length !== 1) continue;
             const previous = seenChecks.get(environmentId);
             const fresh =
               previous?.checkedAt !== status.checkedAt ||
@@ -105,6 +105,9 @@ export function layerWithOptions(options: RpcSession.RpcSessionOptions) {
       yield* watchRemovedHubProxyRoutes().pipe(Effect.forkScoped);
       yield* watchConnectedHubProxyDiscovery.pipe(Effect.forkScoped);
       yield* PenDiscovery.watchPenDiscovery.pipe(Effect.forkScoped);
+      if (Option.isSome(yield* Effect.serviceOption(PenTransportRegistry))) {
+        yield* watchPenAutoEnroll.pipe(Effect.forkScoped);
+      }
       yield* platformSource.registrations.pipe(
         Stream.runForEach(registry.reconcilePlatform),
         Effect.forkScoped,

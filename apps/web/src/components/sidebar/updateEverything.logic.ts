@@ -101,7 +101,9 @@ export function collectServerUpdateTargets(
       continue;
     }
     if (selfUpdate === "desktop-managed" && !desktopAppUpdate) {
-      skip("needs a newer desktop app");
+      // Desktop servers without the desktop control fd (older apps, WSL backends: wsl.exe cannot
+      // pass fds) cannot be updated from here, and their desktop app is not necessarily stale.
+      skip("update GOAT on that machine");
       continue;
     }
     const serverVersion = config.environment.serverVersion;
@@ -340,6 +342,20 @@ export function countUpdateTab(tab: UpdateDialogTab): number {
 
 export function updateButtonLabel(count: number): string {
   return count === 0 ? "Update" : `Update ${count}`;
+}
+
+export function shouldStageServerBeforeUpdate(input: {
+  readonly selfUpdate: ServerUpdateTarget["selfUpdate"];
+  readonly waitingBeforeActivation: boolean;
+  readonly serverUpdateStaging: boolean | undefined;
+  readonly alreadyPreStaged: boolean;
+}): boolean {
+  return (
+    input.selfUpdate === "boot-service" &&
+    input.waitingBeforeActivation &&
+    input.serverUpdateStaging === true &&
+    !input.alreadyPreStaged
+  );
 }
 
 /**

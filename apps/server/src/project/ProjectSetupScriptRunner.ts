@@ -1,4 +1,5 @@
 import { ProjectId, type ProjectScript } from "@goat/contracts";
+import { splitsSurrogatePair } from "@goat/shared/assistantCitations";
 import {
   checkProjectScript,
   projectScriptRuntimeEnv,
@@ -150,9 +151,13 @@ function completionSentinelPattern(token: string): RegExp {
 }
 
 // ECMA-48: CSI, OSC, then any other escape as intermediates (0x20-0x2F) and one final byte.
+// An escape still open at the end continues in the next write, so none of it is text yet.
 function stripTerminalControl(text: string): string {
   return text
-    .replace(/\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[ -/]*[0-~]/g, "")
+    .replace(
+      /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b(?:\[[0-?]*[ -/]*|\][^\x07\x1b]*\x1b?|[ -/]*)$|\x1b[ -/]*[0-~]/g,
+      "",
+    )
     .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "");
 }
 
@@ -290,11 +295,16 @@ export const make = Effect.gen(function* () {
       const startedAtMs = yield* Clock.currentTimeMillis;
       const done = yield* Deferred.make<ProjectSetupScriptCompletion>();
       // Wait for the prompt redraw; closing earlier mistakes it for activity and preserves an idle shell.
+      // A line editor's redraw also needs bracketed paste back on: zsh enables it after drawing the
+      // prompt, bash before it, often in a separate write.
       const promptReturned = yield* Deferred.make<void>();
       let lineBuffer = "";
       let settled = false;
       let written = false;
       let replaced = false;
+      let lineEditor = false;
+      let reading = false;
+      let carry = "";
 
       const settle = (exitCode: number | null) =>
         Effect.suspend(() => {
@@ -324,7 +334,14 @@ export const make = Effect.gen(function* () {
           ) {
             return Effect.void;
           }
-          return input.onOutputLine(cleaned.slice(0, OUTPUT_LINE_MAX_LENGTH));
+          return input.onOutputLine(
+            cleaned.slice(
+              0,
+              splitsSurrogatePair(cleaned, OUTPUT_LINE_MAX_LENGTH)
+                ? OUTPUT_LINE_MAX_LENGTH - 1
+                : OUTPUT_LINE_MAX_LENGTH,
+            ),
+          );
         });
 
       const unsubscribe = yield* terminalManager.subscribe((event) => {
@@ -333,18 +350,24 @@ export const make = Effect.gen(function* () {
         }
         if (event.type === "output") {
           if (replaced) return Effect.void;
+          const text = carry + event.data;
+          carry = text.slice(-(BRACKETED_PASTE_ON.length - 1));
+          reading = lineEditorReading(text, reading);
           lineBuffer += event.data;
           // Bare CR redraws progress in place; split redraws instead of growing one line.
           const lines = lineBuffer.split(/\r\n|\r|\n/);
           lineBuffer = lines.pop() ?? "";
           // Bound newline-free output; the sentinel has its own line, so retaining the tail is safe.
           if (lineBuffer.length > PARTIAL_LINE_MAX_LENGTH) {
-            lineBuffer = lineBuffer.slice(-PARTIAL_LINE_MAX_LENGTH);
+            const start = lineBuffer.length - PARTIAL_LINE_MAX_LENGTH;
+            lineBuffer = lineBuffer.slice(
+              splitsSurrogatePair(lineBuffer, start) ? start + 1 : start,
+            );
           }
           return Effect.forEach(lines, handleLine, { discard: true }).pipe(
             Effect.andThen(
               Effect.suspend(() =>
-                settled && lineBuffer.length > 0
+                settled && (reading || !lineEditor) && stripTerminalControl(lineBuffer).length > 0
                   ? Deferred.succeed(promptReturned, undefined).pipe(Effect.asVoid)
                   : Effect.void,
               ),
@@ -377,7 +400,11 @@ export const make = Effect.gen(function* () {
       const markWritten = Effect.sync(() => {
         written = true;
       });
-      return { completion, unsubscribe, flushPartialLine, abandon, markWritten };
+      // Programs the script runs can toggle bracketed paste too, so only the startup prompt decides.
+      const expectLineEditor = Effect.sync(() => {
+        lineEditor = true;
+      });
+      return { completion, unsubscribe, flushPartialLine, abandon, markWritten, expectLineEditor };
     },
   );
 
@@ -425,7 +452,7 @@ export const make = Effect.gen(function* () {
           const seen = activity;
           yield* Effect.sleep(SHELL_QUIET_FALLBACK);
           if (activity !== seen) continue;
-          if (!busy) return "ready" as const;
+          if (!busy) return "quiet" as const;
           yield* input.onStartupPrompt;
         }
       });
@@ -659,7 +686,11 @@ export const make = Effect.gen(function* () {
     yield* (
       completionShell === "powershell" || completionShell === null
         ? Effect.succeed("ready" as const)
-        : readiness.wait
+        : readiness.wait.pipe(
+            Effect.tap((shell) =>
+              shell === "ready" ? (observed?.expectLineEditor ?? Effect.void) : Effect.void,
+            ),
+          )
     ).pipe(
       Effect.flatMap((shell) =>
         shell === "exited" || commandLine === null
@@ -672,7 +703,11 @@ export const make = Effect.gen(function* () {
                   terminalManager.write({
                     threadId: input.threadId,
                     terminalId,
-                    data: projectScriptTerminalInput(commandLine),
+                    data: projectScriptTerminalInput(
+                      shell === "ready" && completionShell === "posix" && commandLine.includes("\r")
+                        ? `\x1b[200~${commandLine.replaceAll("\r", "\n")}\x1b[201~`
+                        : commandLine,
+                    ),
                   }),
                 ),
               ),
@@ -690,11 +725,23 @@ export const make = Effect.gen(function* () {
     );
 
     const completion = observed?.completion.pipe(
-      Effect.tap(({ exitCode }) =>
-        exitCode === 0
-          ? terminalManager.closeIdle({ threadId: input.threadId, terminalId })
-          : Effect.void,
-      ),
+      Effect.tap(({ exitCode }) => {
+        if (exitCode !== 0) return Effect.void;
+        // Nothing closes a settle shell later, so a prompt hook still running (a git prompt)
+        // must not fail an idle check and leave it holding the settled worktree.
+        if (trigger === "settle") {
+          return terminalManager.close({ threadId: input.threadId, terminalId }).pipe(
+            Effect.catch((error) =>
+              Effect.logWarning("failed to close settle script terminal", {
+                ...errorContext,
+                terminalId,
+                error: error.message,
+              }),
+            ),
+          );
+        }
+        return terminalManager.closeIdle({ threadId: input.threadId, terminalId });
+      }),
     );
 
     return {

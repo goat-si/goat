@@ -163,16 +163,16 @@ const makeLinuxCliArchiveFixture = Effect.fn("test.makeLinuxCliArchiveFixture")(
       yield* fs.writeFile(memberPath, SCREEN_WASM_BYTES);
     else yield* fs.writeFileString(memberPath, member);
   }
-  const archivePath = path.join(input.root, `${input.stem}.tar.gz`);
   const tar = yield* spawner.spawn(
-    ChildProcess.make("tar", ["-czf", archivePath, "-C", contentRoot, "."], {
+    ChildProcess.make("tar", ["-czf", `${input.stem}.tar.gz`, "-C", contentRoot, "."], {
+      cwd: input.root,
       stdin: "ignore",
       stdout: "ignore",
       stderr: "pipe",
     }),
   );
   assert.equal(Number(yield* tar.exitCode), 0);
-  return archivePath;
+  return path.join(input.root, `${input.stem}.tar.gz`);
 });
 
 function mockProcess(exitCode: number, stdout = "") {
@@ -2194,13 +2194,12 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
 
       assert.notProperty(mac, "asar");
       assert.notProperty(linux, "asar");
-      // macOS keeps only the helper's driver; Linux still uses the native SDK.
-      const cuaNativeUnpack = [
-        "**/node_modules/@trycua/cua-driver-*/**/*.{node,so,dylib,dll}",
-        "**/node_modules/{@ubjs/node-*/**/*.node,@transcribe-cpp/**/*.{dylib,so,so.*}}",
-      ];
-      assert.deepStrictEqual(mac.asarUnpack, cuaNativeUnpack.slice(1));
-      assert.deepStrictEqual(linux.asarUnpack, cuaNativeUnpack);
+      const native =
+        "**/node_modules/{@ubjs/node-*/**/*.node,@transcribe-cpp/**/*.{dylib,so,so.*}}";
+      const macAssets = "apps/server/dist/client/assets/*.{otf,ttf,woff,woff2,glb}";
+      const linuxDriver = "**/node_modules/@trycua/cua-driver-*/**/*.{node,so,dylib,dll}";
+      assert.deepStrictEqual(mac.asarUnpack, [macAssets, native]);
+      assert.deepStrictEqual(linux.asarUnpack, [linuxDriver, native]);
       assert.deepStrictEqual(win.asar, { smartUnpack: false });
       assert.deepStrictEqual(win.asarUnpack, [WINDOWS_NATIVE_ASAR_UNPACK_GLOB]);
       assert.deepStrictEqual(winWithoutWslRuntime.asar, win.asar);

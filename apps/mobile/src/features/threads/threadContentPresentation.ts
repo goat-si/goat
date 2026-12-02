@@ -10,6 +10,10 @@ export type ThreadContentPresentation =
       readonly detail: string;
     };
 
+// Shared so the thread screen's props keep their identity across renders.
+export const THREAD_CONTENT_READY: ThreadContentPresentation = { kind: "ready" };
+const THREAD_CONTENT_LOADING: ThreadContentPresentation = { kind: "loading" };
+
 export function projectThreadContentPresentation(input: {
   readonly hasDetail: boolean;
   readonly detailError: string | null;
@@ -17,7 +21,7 @@ export function projectThreadContentPresentation(input: {
   readonly connectionState: EnvironmentConnectionPhase;
 }): ThreadContentPresentation {
   if (input.hasDetail) {
-    return { kind: "ready" };
+    return THREAD_CONTENT_READY;
   }
   if (input.detailDeleted) {
     return {
@@ -38,7 +42,7 @@ export function projectThreadContentPresentation(input: {
     input.connectionState === "connecting" ||
     input.connectionState === "reconnecting"
   ) {
-    return { kind: "loading" };
+    return THREAD_CONTENT_LOADING;
   }
   return {
     kind: "unavailable",
@@ -54,4 +58,25 @@ export function threadSyncStatusLabel(
   if (status !== "empty" && status !== "cached" && status !== "synchronizing") return null;
   if (presentation === "ready") return "Syncing messages…";
   return presentation === "loading" ? "Loading messages…" : null;
+}
+
+/**
+ * Surfaces loading immediately when no messages are on screen yet, while keeping
+ * delayed hysteresis for background catch-up on warm cached threads.
+ */
+export function resolveThreadSyncNotice(input: {
+  readonly status: EnvironmentThreadStatus;
+  readonly presentation: ThreadContentPresentation["kind"];
+  readonly retryLabel: string | null;
+  readonly delayedSyncLabel: string | null;
+}): string | null {
+  if (input.retryLabel !== null) return input.retryLabel;
+  if (input.presentation === "loading") return "Loading messages…";
+  if (
+    input.presentation === "ready" &&
+    (input.status === "empty" || input.status === "cached" || input.status === "synchronizing")
+  ) {
+    return input.delayedSyncLabel;
+  }
+  return null;
 }

@@ -126,6 +126,15 @@ export function writeTerminalOutputUpdate(
   }
 }
 
+// Full-screen apps such as vim read their own modified arrows; shell motions would break them.
+export function terminalPromptNavigationData(
+  terminal: Pick<GhosttyTerminalSurface, "isAlternateScreen">,
+  event: KeyboardEvent,
+  platform?: string,
+): string | null {
+  return terminal.isAlternateScreen() ? null : terminalNavigationShortcutData(event, platform);
+}
+
 // Avoid formatting unbounded scrollback selections on every output update.
 const MAX_COMPARED_SELECTION_CELLS = 3_000;
 
@@ -298,16 +307,8 @@ export function terminalThemeFromApp(mountElement?: HTMLElement | null): Ghostty
   };
 }
 
-function terminalSelectionLineRange(position: { start: { y: number }; end: { y: number } }): {
-  lineStart: number;
-  lineEnd: number;
-} {
-  const lineStart = position.start.y + 1;
-  return {
-    lineStart,
-    lineEnd: Math.max(lineStart, position.end.y + 1),
-  };
-}
+export { terminalSelectionLineRange } from "./terminalSelectionLineRange";
+import { terminalSelectionLineRange } from "./terminalSelectionLineRange";
 
 export type TerminalContextMenuAction =
   | "add-to-chat"
@@ -439,7 +440,9 @@ function TerminalSessionViewport({
   const validateTerminalLink = useEffectEvent((text: string) =>
     linkValidation.validateTerminalLink(text),
   );
-  const setLinkPath = useEffectEvent((text: string | null) => linkValidation.setLinkPath(text));
+  const setHoveredLink = useEffectEvent((link: { text: string; fallback?: string } | null) =>
+    linkValidation.setHoveredLink(link),
+  );
   const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const openInPreferredEditor = useOpenInPreferredEditor(
     environmentId,
@@ -610,7 +613,12 @@ function TerminalSessionViewport({
         onLinkActivate: (text, event) => handleLinkActivate(text, event),
         canActivateLink: (text) => canActivateTerminalLink(text),
         validateLink: (text) => validateTerminalLink(text),
-        onLinkHover: (text) => setLinkPath(text !== null && !isTerminalUrl(text) ? text : null),
+        onLinkHover: (text, fallback) =>
+          setHoveredLink(
+            text !== null && !isTerminalUrl(text)
+              ? { text, ...(fallback === undefined ? {} : { fallback }) }
+              : null,
+          ),
         // Surface listeners start before WASM loading finishes and the terminal handler exists.
         onContextMenu: (event) => {
           if (terminalRef.current) void showTerminalContextMenu(event);
@@ -697,7 +705,10 @@ function TerminalSessionViewport({
         if (!selectionPosition || normalizedText.length === 0) {
           return null;
         }
-        const { lineStart, lineEnd } = terminalSelectionLineRange(selectionPosition);
+        const { lineStart, lineEnd } = terminalSelectionLineRange(
+          selectionPosition.start.y,
+          activeTerminal.getSelection({ unwrap: false }),
+        );
         return {
           clipboardText: selectionText,
           selection: {
@@ -845,7 +856,10 @@ function TerminalSessionViewport({
           return false;
         }
 
-        const navigationData = terminalNavigationShortcutData(event);
+        const activeTerminal = terminalRef.current;
+        const navigationData = activeTerminal
+          ? terminalPromptNavigationData(activeTerminal, event)
+          : null;
         if (navigationData !== null) {
           event.preventDefault();
           event.stopPropagation();

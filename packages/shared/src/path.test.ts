@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  isWslSharePath,
   workspaceRelativeFilePath,
   isWindowsShellOs,
   msysDrivePathToWindows,
@@ -57,11 +58,24 @@ describe("path helpers", () => {
   it("folds Vietnamese d-stroke and German sharp s in project names", () => {
     expect(newProjectFolderName("Đường Straße")).toBe("duong-strasse");
   });
+  it("recognizes WSL shares and nothing else", () => {
+    expect(isWslSharePath("\\\\wsl.localhost\\Ubuntu\\home")).toBe(true);
+    expect(isWslSharePath("\\\\wsl$\\Ubuntu")).toBe(true);
+    expect(isWslSharePath(" //WSL.LOCALHOST/Ubuntu/home")).toBe(true);
+    expect(isWslSharePath("\\\\?\\UNC\\wsl.localhost\\Ubuntu\\repo")).toBe(true);
+    expect(isWslSharePath("\\\\.\\UNC\\wsl$\\Ubuntu\\repo")).toBe(true);
+    expect(isWslSharePath("\\\\?\\C:\\work\\repo")).toBe(false);
+    expect(isWslSharePath("\\\\wslserver\\share")).toBe(false);
+    expect(isWslSharePath("\\\\fileserver\\wsl.localhost")).toBe(false);
+    expect(isWslSharePath("C:\\work\\repo")).toBe(false);
+  });
+
   // regression: #17923 literal colons in names are kept, not parsed as positions
   it.each([
     ["report:123", "/workspace", "/workspace/report:123"],
     ["src/file", "C:\\Workspace\\", "C:\\Workspace\\src\\file"],
     ["~/report:123", "/workspace", "~/report:123"],
+    ["note.txt", "/tmp/photos\\", "/tmp/photos\\/note.txt"],
   ])("resolves literal path %s within %s", (path, root, expected) => {
     expect(resolveWorkspaceFilePath(path, root)).toBe(expected);
   });
@@ -77,6 +91,11 @@ describe("path helpers", () => {
   it("names a new project's folder from any typed name", () => {
     expect(newProjectFolderName("Pinball Stats")).toBe("pinball-stats");
     expect(newProjectFolderName("  Café & Crème!  ")).toBe("cafe-creme");
+    expect(newProjectFolderName("Đặt tên dự án")).toBe("dat-ten-du-an");
+    expect(newProjectFolderName("Straßenbahn GROẞ")).toBe("strassenbahn-gross");
+    expect(newProjectFolderName("Łódź sklep")).toBe("lodz-sklep");
+    expect(newProjectFolderName("Øl på Þingvellir ı")).toBe("ol-pa-thingvellir-i");
+    expect(newProjectFolderName("Aŉa")).toBe("ana");
     expect(newProjectFolderName("../../etc")).toBe("etc");
     expect(newProjectFolderName("🎱🎱")).toBe("project");
     expect(newProjectFolderName(`${"a".repeat(63)} b`)).toBe("a".repeat(63));
@@ -98,13 +117,18 @@ describe("resolvePastedPath", () => {
       "/Users/me/'My Folder'",
     ],
     ["Explorer, a drive", "", '"C:\\Users\\me\\My Code"', "C:\\Users\\me\\My Code"],
+    ["Explorer, a drive root", "", '"C:\\"', "C:\\"],
     ["Explorer, a share", "", '"\\\\host\\share\\My Code"', "\\\\host\\share\\My Code"],
     ["an apostrophe in double quotes", "", '"/Users/me/Bob\'s Stuff"', "/Users/me/Bob's Stuff"],
+    ["POSIX escaped quotes", "~/", String.raw`~/"/tmp/say \"hi\""`, '/tmp/say "hi"'],
+    ["POSIX escaped dollar", "", String.raw`"/tmp/\$cash"`, "/tmp/$cash"],
+    ["POSIX literal backslash", "", String.raw`"/tmp/a\q"`, String.raw`/tmp/a\q`],
     ["a shell, home-relative", "", "~/Bob\\'s\\ Stuff", "~/Bob's Stuff"],
     ["surrounding whitespace", "", "  '/Users/me/My Code'\n", "/Users/me/My Code"],
     ["over a selection", "/Users/me/old", "'/Users/me/My Code'", "/Users/me/My Code"],
     ["after a prefilled folder", "~/", "~/'/Users/me/My Code'", "/Users/me/My Code"],
     ["plain, after a prefilled folder", "~/", "~//Users/me/code", "/Users/me/code"],
+    ["backslash home, after a folder", "~/", "~/~\\folder\\ child", "~/~\\folder\\ child"],
     ["after a Windows folder", "C:\\Users\\", 'C:\\Users\\"D:\\My Code"', "D:\\My Code"],
     ["a shell's quoted apostrophe", "", "'/Users/me/Bob'\\''s Work'", "/Users/me/Bob's Work"],
     ["after a clone destination", "~/code/repo", "~/code/repo'/a b'", "/a b"],
@@ -156,6 +180,8 @@ describe("workspaceRelativeFilePath", () => {
     ["/repo/project/docs/a/../b.md", "/repo/project", "docs/a/../b.md"],
     ["/repo/a\\b.txt", "/repo", "a\\b.txt"],
     ["/repo/a/b.txt", "/repo", "a/b.txt"],
+    ["/repo//src/app.ts", "/repo", "src/app.ts"],
+    ["C:\\repo\\\\src\\app.ts", "C:\\repo", "src/app.ts"],
     ["/repo/a\\", "/repo", "a\\"],
     ["/repo/..\\notes.md", "/repo", "..\\notes.md"],
     ["/repo/a\\/../../notes.md", "/repo", null],

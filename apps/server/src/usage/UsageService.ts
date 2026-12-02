@@ -56,12 +56,14 @@ import { InvalidUsageCache, loadScanCachePages } from "./usageCacheStream.ts";
 import { dropArchivedOriginals } from "./usageArchiveCache.ts";
 import {
   CachedSource,
+  collectScanReaderDirs,
   decodeCachedSources,
   decodeRatesCache,
   encodeRatesCache,
   encodeUsageRecordKey,
   isLaterRead,
   makeFileRecordReader,
+  makeScanReaderCache,
   makeSupersededCacheRemover,
   makeUsageInstances,
   makeWithinDir,
@@ -69,7 +71,6 @@ import {
   resolveSourceOwners,
   resolveUsageHostId,
   type ScannedDir,
-  scanReaders,
   sharedSessionProviders,
   sharedSessions,
   type TranscriptSource,
@@ -169,7 +170,7 @@ export const make = Effect.gen(function* () {
         const parsed = parseRateTable(document);
         return parsed.size > 0 ? { document, parsed } : null;
       }),
-      Effect.timeout(10_000),
+      Effect.timeout(4_000),
       Effect.catchCause(() => Effect.succeed(null)),
     );
 
@@ -492,6 +493,8 @@ export const make = Effect.gen(function* () {
           ),
         );
 
+  const scanReaderCache = makeScanReaderCache();
+
   const collectDirs = Effect.fn("UsageService.collectDirs")(function* (
     { dirs, pending }: Effect.Success<ReturnType<typeof resolveTranscriptDirs>>,
     windowStartMs: number,
@@ -500,43 +503,18 @@ export const make = Effect.gen(function* () {
     awaitRefresh: boolean,
     fromMemory: boolean,
   ) {
-    const scans = Effect.forEach(
-      scanReaders,
-      ({ driver, reader }) =>
-        usageInstances(driver, settings).pipe(
-          Effect.flatMap((instances) =>
-            reader.scan({
-              instances,
-              settings,
-              windowStartMs,
-              retentionCutoffMs,
-              withHistoryPruneGuard: historyPruneGuard(settings.usageHistoryRetentionDays),
-              awaitRefresh,
-            }),
-          ),
-          Effect.flatMap((sources) =>
-            Effect.forEach(sources, ({ volumeId, ...source }) =>
-              Effect.map(
-                volumeId === undefined
-                  ? Effect.all({
-                      volumeId: Effect.promise(() => readDirectoryVolumeId(source.dir)),
-                      physical: physicalSourceIdentity(source.dir),
-                    })
-                  : Effect.succeed({ volumeId, physical: {} }),
-                (identity): ScannedDir => ({
-                  ...source,
-                  files: source.files?.map((file) => ({ ...file, malformedRecords: [] })) ?? null,
-                  provider: reader.provider,
-                  volumeId: identity.volumeId,
-                  ...identity.physical,
-                }),
-              ),
-            ),
-          ),
-          Effect.provideContext(readerContext),
-        ),
-      { concurrency: "unbounded" },
-    );
+    const scans = collectScanReaderDirs({
+      cache: scanReaderCache,
+      settings,
+      windowStartMs,
+      retentionCutoffMs,
+      awaitRefresh,
+      fromMemory,
+      usageInstances,
+      withHistoryPruneGuard: historyPruneGuard(settings.usageHistoryRetentionDays),
+      physicalSourceIdentity,
+      readerContext,
+    });
 
     // Scan independent sources together, directories sequentially to bound open files; keep order, since the first copy decides a duplicate's bucket.
     const [transcripts, scanDirs] = yield* Effect.all(
@@ -614,9 +592,18 @@ export const make = Effect.gen(function* () {
         resolved.dirs.every(
           (source) => (coveredSince.get(coverageKey(source)) ?? Infinity) <= windowStartMs,
         );
+      const provisionalRates = loadSavedRates.pipe(
+        Effect.andThen(
+          Effect.suspend(() =>
+            rates.size > 0
+              ? Effect.forkIn(serviceScope)(ensureRates(false)).pipe(Effect.asVoid)
+              : ensureRates(false).pipe(Effect.asVoid),
+          ),
+        ),
+      );
       const [, scanned] = yield* Effect.all(
         [
-          fromMemory ? loadSavedRates : provisional ? ensureRates(false) : Effect.void,
+          fromMemory ? loadSavedRates : provisional ? provisionalRates : Effect.void,
           collectDirs(
             resolved,
             windowStartMs,
@@ -865,9 +852,7 @@ export const make = Effect.gen(function* () {
                   .join(" ")
               : sourceMessage,
           ...(action ? { action } : {}),
-          ...(refreshing || (fromMemory && counted.has(index) && transcriptFormats.has(provider))
-            ? { refreshing: true }
-            : {}),
+          ...(refreshing || (fromMemory && counted.has(index)) ? { refreshing: true } : {}),
         };
       },
     );

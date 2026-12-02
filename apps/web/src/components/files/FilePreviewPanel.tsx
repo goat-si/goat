@@ -1512,7 +1512,7 @@ export default function FilePreviewPanel({
                 threadRef={threadRef}
                 composerDraftTarget={composerDraftTarget}
                 contents={file.data.contents}
-                workspaceMutationId={workspaceMutationId}
+                workspaceMutationId={refreshedRevision(workspaceMutationId, fileRefreshRevision)}
                 readOnly={
                   isHostFile ||
                   !canWriteFiles ||

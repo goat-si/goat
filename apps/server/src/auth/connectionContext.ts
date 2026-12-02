@@ -19,8 +19,45 @@ export interface PenConnection {
   readonly alive: () => boolean;
 }
 
+/** A paired phone client proved by Pen v1.3 local delivery. */
+export interface PenClientIdentity {
+  readonly meshId: string;
+  readonly self: string;
+  readonly clientId: string;
+  readonly noisePub: string;
+}
+
+/** A pairing stream proved by Pen v1.3 local delivery. */
+export interface PenPairingIdentity {
+  readonly meshId: string;
+  readonly self: string;
+  readonly invite: string;
+  readonly noisePub: string;
+  readonly sas: string;
+}
+
+export interface PenClientConnection {
+  readonly kind: "pen-client";
+  readonly client: PenClientIdentity;
+  readonly connectionId: string;
+  readonly generation: number;
+  readonly alive: () => boolean;
+}
+
+export interface PenPairingConnection {
+  readonly kind: "pen-pairing";
+  readonly pairing: PenPairingIdentity;
+  readonly connectionId: string;
+  readonly generation: number;
+  readonly alive: () => boolean;
+}
+
 /** Which listener accepted the socket a request arrived on; there is no default. */
-export type ConnectionContext = { readonly kind: "main" } | PenConnection;
+export type ConnectionContext =
+  | { readonly kind: "main" }
+  | PenConnection
+  | PenClientConnection
+  | PenPairingConnection;
 
 const bySocket = new WeakMap<object, ConnectionContext>();
 const MAIN: ConnectionContext = Object.freeze({ kind: "main" });
@@ -37,7 +74,10 @@ export const attachMainListener = (server: NodeNet.Server) => {
 };
 
 /** Registers a proven Pen connection; a socket that already has a context keeps it and fails. */
-export const attachPenConnection = (socket: object, connection: PenConnection): boolean => {
+export const attachPenConnection = (
+  socket: object,
+  connection: PenConnection | PenClientConnection | PenPairingConnection,
+): boolean => {
   if (bySocket.has(socket)) return false;
   bySocket.set(socket, connection);
   return true;

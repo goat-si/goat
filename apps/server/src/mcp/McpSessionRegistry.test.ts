@@ -971,3 +971,24 @@ it.effect(
       ).toBeDefined();
     }).pipe(Effect.provide(MemoryFixture.layer)),
 );
+
+it.effect("a credential in use expires one full window after its latest use", () =>
+  Effect.gen(function* () {
+    const registry = yield* makeRegistry();
+    const threadId = ThreadId.make("busy");
+    const issued = yield* registry.issue({
+      threadId,
+      providerInstanceId: ProviderInstanceId.make("codex"),
+    });
+    const token = issued.config.authorizationHeader.replace(/^Bearer\s+/, "");
+    // Uses closer together than a quarter window, and further apart, each count.
+    for (const gap of [10, 10, 60, 90, 20]) {
+      yield* TestClock.adjust(gap);
+      expect((yield* registry.resolve(token))?.thread.threadId).toBe(threadId);
+    }
+    yield* TestClock.adjust(100);
+    expect((yield* registry.inspect(token))?.threadId).toBe(threadId);
+    yield* TestClock.adjust(1);
+    expect(yield* registry.resolve(token)).toBeUndefined();
+  }),
+);

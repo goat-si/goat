@@ -1,3 +1,4 @@
+import { userFacingSourceControlDetail } from "@goat/source-control-core/server/SourceControlProvider";
 import * as TestGitLabCli from "./gitLabCli.testkit.ts";
 import { assert, it, afterEach, expect, vi } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -240,16 +241,19 @@ layer("GitLabCli.layer", (it) => {
   );
 
   it.effect.each([
-    { repository: "group/project", args: ["api", "projects/group%2Fproject"] },
+    { repository: "group/project", args: ["api", "projects/group%2Fproject"], env: {} },
     {
       repository: "https://gitlab.example.com:8443/group/sub/project.git",
       args: ["api", "--hostname", "gitlab.example.com:8443", "projects/group%2Fsub%2Fproject"],
+      // The environment token is the default host's login, not this host's.
+      env: { GITLAB_TOKEN: "", GITLAB_ACCESS_TOKEN: "", OAUTH_TOKEN: "" },
     },
     {
       repository: "https://gitlab.com/group/project/-/tree/main",
       args: ["api", "--hostname", "gitlab.com", "projects/group%2Fproject"],
+      env: {},
     },
-  ])("looks up $repository by its project path", ({ repository, args }) =>
+  ])("looks up $repository by its project path", ({ repository, args, env }) =>
     Effect.gen(function* () {
       mockedRun.mockReturnValueOnce(
         Effect.succeed(
@@ -267,33 +271,43 @@ layer("GitLabCli.layer", (it) => {
       const glab = yield* GitLabCli.GitLabCli;
       yield* glab.getRepositoryCloneUrls({ cwd: "/repo", repository });
 
-      expect(mockedRun).toHaveBeenCalledWith(expect.objectContaining({ command: "glab", args }));
+      expect(mockedRun).toHaveBeenCalledWith(
+        expect.objectContaining({ command: "glab", args, env }),
+      );
     }),
   );
 
-  it.effect("keeps non-merge-request not-found failures generic", () =>
-    Effect.gen(function* () {
-      const cause = new VcsProcessExitError({
-        operation: "GitLabCli.execute",
-        command: "glab",
-        cwd: "/repo",
-        exitCode: 1,
-        detail: "GET 404 project not found",
-        failureKind: "not-found",
-      });
-      mockedRun.mockReturnValueOnce(Effect.fail(cause));
-
-      const error = yield* Effect.gen(function* () {
-        const glab = yield* GitLabCli.GitLabCli;
-        return yield* glab.getRepositoryCloneUrls({
+  it.effect.each(["not-found", "command-failed"] as const)(
+    "exposes fixed repository lookup details only for not-found (%s)",
+    (failureKind) =>
+      Effect.gen(function* () {
+        const cause = new VcsProcessExitError({
+          operation: "GitLabCli.execute",
+          command: "glab",
           cwd: "/repo",
-          repository: "missing/project",
+          exitCode: 1,
+          detail: "GET 404 project not found",
+          failureKind,
         });
-      }).pipe(Effect.flip);
+        mockedRun.mockReturnValueOnce(Effect.fail(cause));
 
-      assert.strictEqual(error._tag, "GitLabCliCommandError");
-      assert.strictEqual(error.cause, cause);
-    }),
+        const error = yield* Effect.gen(function* () {
+          const glab = yield* GitLabCli.GitLabCli;
+          return yield* glab.getRepositoryCloneUrls({
+            cwd: "/repo",
+            repository: "missing/\tproject",
+          });
+        }).pipe(Effect.flip);
+
+        assert.strictEqual(error._tag, "GitLabCliCommandError");
+        assert.strictEqual(error.cause, cause);
+        assert.strictEqual(
+          userFacingSourceControlDetail(error),
+          failureKind === "not-found"
+            ? "Repository missing/ project was not found. Check the owner and name and try again."
+            : undefined,
+        );
+      }),
   );
 
   it.effect("preserves rate-limit failures as a distinct error", () =>

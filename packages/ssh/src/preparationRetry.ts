@@ -9,10 +9,11 @@ import * as Random from "effect/Random";
 import type * as Scope from "effect/Scope";
 
 import { SshCommandError, SshPreparationTimeoutError, SshReadinessError } from "./errors.ts";
+import { SshPreparationOverloadError, SshPreparationPriority } from "./preparationAdmission.ts";
 import { runtimeFailureResult } from "./sshFailureDiagnostics.ts";
 
 const FIRST_RETRY_MS = 2_000;
-const MAX_RETRY_MS = 60_000;
+const MAX_RETRY_MS = 600_000;
 
 /** Set while a retry loop runs its own attempt, so that attempt's failure does not restart it. */
 const SshAutomaticRetry = Context.Reference<boolean>(
@@ -26,7 +27,11 @@ const SshAutomaticRetry = Context.Reference<boolean>(
  * problems need a person, so they never loop.
  */
 export function isTransientPreparationFailure(error: unknown) {
-  if (error instanceof SshPreparationTimeoutError || error instanceof SshReadinessError)
+  if (
+    error instanceof SshPreparationOverloadError ||
+    error instanceof SshPreparationTimeoutError ||
+    error instanceof SshReadinessError
+  )
     return true;
   if (!(error instanceof SshCommandError) || (error.exitCode !== null && error.exitCode !== 255))
     return false;
@@ -34,7 +39,7 @@ export function isTransientPreparationFailure(error: unknown) {
   return result.kind === "error" && result.fix?.actor !== "human";
 }
 
-/** Capped exponential backoff with jitter: 1-2 s, then 2-4 s, doubling up to 30-60 s. */
+/** Capped exponential backoff with jitter: 1-2 s, doubling up to 5-10 minutes. */
 export function preparationRetryDelayMs(attempt: number, random: number) {
   const ceiling = Math.min(MAX_RETRY_MS, FIRST_RETRY_MS * 2 ** attempt);
   return Math.round(ceiling / 2 + (ceiling / 2) * random);
@@ -60,8 +65,9 @@ export function makePreparationRetries<E, R>(options: {
   readonly attempt: (target: DesktopSshEnvironmentTarget) => Effect.Effect<unknown, E, R>;
 }) {
   const loops = new Map<string, RetryLoop>();
-  const cancel = (key: string) =>
+  const cancel = (key: string, stillWanted: () => boolean = () => true) =>
     Effect.suspend(() => {
+      if (!stillWanted()) return Effect.void;
       const loop = loops.get(key);
       loops.delete(key);
       return loop?.fiber === undefined ? Effect.void : Fiber.interrupt(loop.fiber);
@@ -87,7 +93,12 @@ export function makePreparationRetries<E, R>(options: {
         yield* Effect.sleep(delayMs);
         if (!options.wanted(key, loop.generation)) return;
         const exit = yield* Effect.exit(
-          options.attempt(target).pipe(Effect.provideService(SshAutomaticRetry, true)),
+          options
+            .attempt(target)
+            .pipe(
+              Effect.provideService(SshAutomaticRetry, true),
+              Effect.provideService(SshPreparationPriority, "background"),
+            ),
         );
         if (Exit.isSuccess(exit) || !options.wanted(key, loop.generation)) return;
         const error = Cause.findErrorOption(exit.cause);
@@ -112,10 +123,12 @@ export function makePreparationRetries<E, R>(options: {
     generation: number | undefined,
     error: unknown,
     target: DesktopSshEnvironmentTarget,
+    stillWanted: () => boolean = () => true,
   ) {
     if (yield* SshAutomaticRetry) return;
-    yield* cancel(key);
-    if (!isTransientPreparationFailure(error) || !options.wanted(key, generation)) return;
+    yield* cancel(key, stillWanted);
+    if (!isTransientPreparationFailure(error) || !options.wanted(key, generation) || !stillWanted())
+      return;
     const loop: RetryLoop = { generation };
     loops.set(key, loop);
     loop.fiber = yield* Effect.forkIn(run(key, loop, target, error), options.scope);
@@ -123,7 +136,7 @@ export function makePreparationRetries<E, R>(options: {
   /** Refusal copy for a ready-only caller while the host reconnects on its own. */
   const refusal = (key: string, host: string) =>
     loops.has(key)
-      ? `GOAT lost its SSH connection to ${host} and is reconnecting automatically. Try again in a minute.`
+      ? `GOAT lost its SSH connection to ${host} and is reconnecting automatically. Try again in a few minutes.`
       : undefined;
   return { failed, cancel, refusal };
 }

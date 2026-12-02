@@ -107,6 +107,7 @@ const threadsLayer = (
     ThreadManagementService.ThreadManagementService,
     ThreadManagementService.ThreadManagementService.of({
       listOlderSettledThreads: unused,
+      listMcpThreadPage: unused,
       listAppOwnedChildThreadIds: unused,
       awaitBackgroundTasks: unused,
       getLaunchedPendingQuestions: unused,
@@ -114,6 +115,7 @@ const threadsLayer = (
       listActiveSubagentThreadIds: unused,
       countThreads: unused,
       listLaunchEdges: unused,
+      listActiveShellIndex: unused,
       getThreadShell: unused,
       getThreadNewestRun: unused,
       getShellSnapshot: unused,

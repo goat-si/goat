@@ -85,7 +85,7 @@ describe("AcpMcpOverAcpBridge", () => {
     }).pipe(Effect.scoped),
   );
 
-  it.effect("allows one disconnect in flight and retries it after remote failure", () =>
+  it.effect("allows one disconnect in flight and frees the connection when it fails", () =>
     Effect.gen(function* () {
       const deleteStarted = Promise.withResolvers<void>();
       const deleteResponse = Promise.withResolvers<void>();
@@ -127,11 +127,9 @@ describe("AcpMcpOverAcpBridge", () => {
         "Unknown MCP-over-ACP connection",
       );
       expect(inFlight).toBe(1);
-      yield* bridge.disconnect(connection);
-      expect(deleteHeaders.map((headers) => headers.get("mcp-session-id"))).toEqual([
-        "session-42",
-        "session-42",
-      ]);
+      const retry = yield* bridge.disconnect(connection).pipe(Effect.flip);
+      expect(retry.message).toContain("Unknown MCP-over-ACP connection");
+      expect(deleteHeaders.map((headers) => headers.get("mcp-session-id"))).toEqual(["session-42"]);
     }).pipe(Effect.scoped),
   );
 

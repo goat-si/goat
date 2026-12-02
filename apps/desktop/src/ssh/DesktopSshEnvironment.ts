@@ -23,6 +23,7 @@ import {
   SshReadinessError,
 } from "@goat/ssh/errors";
 import * as SshTunnel from "@goat/ssh/tunnel";
+import { PEN_EXACT_ALIAS } from "@goat/ssh/penRoute";
 import * as Context from "effect/Context";
 import type * as Digest from "effect/crypto/Digest";
 import type * as SecureRandom from "effect/crypto/SecureRandom";
@@ -33,6 +34,7 @@ import * as Path from "effect/Path";
 import * as HttpClient from "effect/http/HttpClient";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import * as DesktopPenMembers from "../pen/DesktopPenMembers.ts";
 import * as DesktopSshPasswordPrompts from "./DesktopSshPasswordPrompts.ts";
 
 export type DesktopSshEnvironmentRuntimeServices =
@@ -359,16 +361,35 @@ export const make = Effect.gen(function* () {
 });
 
 export const layer = (options: DesktopSshEnvironmentLayerOptions = {}) =>
-  Layer.effect(DesktopSshEnvironment, make).pipe(
-    Layer.provide(
-      // The remote server is shared with other clients (agent dispatch, other
-      // desktops) and owns their running threads, so closing this app's tunnel
-      // never stops it.
-      SshTunnel.SshEnvironmentManager.layer({
-        leaveRemoteServerRunning: true,
-        ...(options.resolveCliRunner === undefined
-          ? {}
-          : { resolveCliRunner: options.resolveCliRunner }),
-      }),
+  Layer.unwrap(
+    Effect.map(DesktopPenMembers.DesktopPenMembers, (penMembers) =>
+      Layer.effect(DesktopSshEnvironment, make).pipe(
+        Layer.provide(
+          // The remote server is shared with other clients (agent dispatch, other
+          // desktops) and owns their running threads, so closing this app's tunnel
+          // never stops it.
+          SshTunnel.SshEnvironmentManager.layer({
+            leaveRemoteServerRunning: true,
+            ...(options.resolveCliRunner === undefined
+              ? {}
+              : { resolveCliRunner: options.resolveCliRunner }),
+            resolveCanonicalHostKey: (target) =>
+              Effect.gen(function* () {
+                const alias = target.alias.trim();
+                if (alias === "") return undefined;
+                const exact = PEN_EXACT_ALIAS.exec(alias);
+                if (exact !== null) return `pen-node:${exact[1]}`;
+                const state = yield* penMembers.state.pipe(Effect.orElseSucceed(() => undefined));
+                if (state?.kind !== "ready") return undefined;
+                const member = state.members.find(
+                  (entry) =>
+                    `pen-${entry.nodeId}` === alias ||
+                    (entry.name.trim() !== "" && `pen-${entry.name.trim()}` === alias),
+                );
+                return member === undefined ? undefined : `pen-node:${member.nodeId}`;
+              }),
+          }),
+        ),
+      ),
     ),
   );

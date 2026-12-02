@@ -9,8 +9,7 @@ import { uuidv4 } from "../../lib/uuid";
 import type { EnvironmentProject, EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
 import { EnvironmentId, ThreadId, type SidebarProjectGroupingMode } from "@goat/contracts";
 import { useAtomValue } from "@effect/atom-react";
-import { useFocusEffect } from "@react-navigation/native";
-import { useNavigation } from "@react-navigation/native";
+import { CommonActions, useFocusEffect, useNavigation } from "@react-navigation/native";
 import { use, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Keyboard, Platform, useWindowDimensions, View } from "react-native";
 import { KeyboardController, useKeyboardState } from "react-native-keyboard-controller";
@@ -24,6 +23,7 @@ import Animated, {
 import { AsyncResult } from "effect/reactivity";
 
 import {
+  constrainAuxiliaryPaneWidth,
   deriveFileInspectorPaneLayout,
   alignListPaneToHinge,
   deriveLayout,
@@ -37,7 +37,7 @@ import {
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import type { ThreadListFilters } from "../../persistence/mobile-preferences";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { useProjects } from "../../state/entities";
+import { environmentProjects } from "../../state/projects";
 import { environmentThreadShells } from "../../state/threads";
 import { withKnownPullRequestSummary } from "../../state/use-thread-pr";
 import { mobilePreferencesAtom } from "../../state/preferences";
@@ -50,7 +50,7 @@ import {
   parseActiveThreadPath,
   useHardwareKeyboardCommand,
 } from "../keyboard/hardwareKeyboardCommands";
-import { AndroidHomeFabLayout } from "../home/AndroidHomeFab";
+import { AndroidSidebarHomeSwitch } from "./AndroidSidebarHomeSwitch";
 import {
   AndroidWorkspaceNavigation,
   ANDROID_WORKSPACE_RAIL_WIDTH,
@@ -68,7 +68,6 @@ import { workspaceConnections } from "../../state/workspace";
 import { buildHomeProjectScopes, resolveHomeProjectFilterScope } from "../home/homeThreadList";
 import { newTaskDestination, newTaskFilteredProject } from "../threads/new-task-project-selection";
 import { usePendingTaskListActions } from "../home/usePendingTaskListActions";
-import { ThreadNavigationSidebar } from "../threads/ThreadNavigationSidebar";
 import { useOpenThreadPullRequests } from "../threads/use-open-thread-pull-requests";
 import { RenderErrorBoundary, RenderFailureView } from "../../components/RenderErrorBoundary";
 import { WORKSPACE_PANE_TIMING } from "./workspace-pane-animation";
@@ -83,8 +82,6 @@ import {
 } from "../../native/v5-workspace-context";
 
 import { useNativeLayoutMetrics } from "../../native/native-layout-metrics";
-import { useMobileGoatBotModeWithOfflineSummary } from "../goat-bot/useMobileGoatBotHomeMode";
-import { MobileBotList } from "../goat-bot/MobileBotList";
 import { AndroidHingeObserver } from "../../native/AndroidHingeObserver";
 import { WindowHingeContext } from "../../native/window-hinge-context";
 import { useAndroidWorkspaceRoot } from "../workspace/AndroidWorkspaceTabsProvider";
@@ -182,9 +179,6 @@ function AdaptiveWorkspaceLayoutContent(
     () => deriveLayout({ width: viewportWidth, height, nativeMetrics, nativeWorkspace }),
     [height, viewportWidth, nativeMetrics, nativeWorkspace],
   );
-  const botHome = useMobileGoatBotModeWithOfflineSummary(
-    baseLayout.usesSplitView && !nativeWorkspace,
-  );
   // The overlay sidebar closes when a page opens from it, and stays open on a list or on the
   // page a tab switch opened (`keepOpenFor`, set by that switch).
   const [overlaySidebar, setOverlaySidebar] = useState({
@@ -263,12 +257,8 @@ function AdaptiveWorkspaceLayoutContent(
         layout,
         viewportWidth: width,
         preferredWidth: fileInspectorPreferredWidth ?? undefined,
-        reservedLeadingWidth:
-          shouldRenderPrimarySidebar && showPrimarySidebar && !layout.primarySidebarOverlaysContent
-            ? (layout.listPaneWidth ?? 0) + (layout.listPaneGap ?? 0)
-            : 0,
       }),
-    [fileInspectorPreferredWidth, layout, showPrimarySidebar, shouldRenderPrimarySidebar, width],
+    [fileInspectorPreferredWidth, layout, width],
   );
   const auxiliaryPaneRole: WorkspaceAuxiliaryPaneRole =
     focusedAuxiliaryPaneRole ?? (/\/files(?:\/|$)/.test(pathname) ? "inspector" : "supplementary");
@@ -421,10 +411,17 @@ function AdaptiveWorkspaceLayoutContent(
   };
   const setAuxiliaryPaneWidth = (nextWidth: number) => {
     if (auxiliaryPaneRole === "inspector") {
-      setFileInspectorPreferredWidth(nextWidth);
+      setFileInspectorPreferredWidth(
+        constrainAuxiliaryPaneWidth({ preferredWidth: nextWidth, viewportWidth: width }),
+      );
       return;
     }
-    setSupplementaryPanePreferredWidth(nextWidth);
+    setSupplementaryPanePreferredWidth(
+      constrainAuxiliaryPaneWidth({
+        preferredWidth: nextWidth,
+        viewportWidth: panes.contentPaneWidth,
+      }),
+    );
   };
   /**
    * The one way to open a workspace tab: replaces the workspace with the tab's list and, when the
@@ -472,11 +469,11 @@ function AdaptiveWorkspaceLayoutContent(
   const handleSelectThreadRoute = (params: ReactNavigation.RootParamList["Thread"]) =>
     handleSelectDetail({ name: "Thread", params });
 
-  const projects = useProjects();
   const compactAndroidSettings =
     Platform.OS === "android" && androidSettingsOpen && !layout.usesSplitView;
-  // Reads the open page when pressed, so the layout context doesn't change on every navigation.
+  // Reads projects and open page when pressed, so root layout does not re-render on server updates.
   const handleStartNewTask = () => {
+    const projects = appAtomRegistry.get(environmentProjects.projectsAtom);
     const state = rootStackState(navigation);
     const currentRoute = workspaceRoutesOf(
       state?.routes.slice(0, state.index + 1) ?? [],
@@ -517,29 +514,33 @@ function AdaptiveWorkspaceLayoutContent(
         .filter((environment) => environment.connectionState === "connected")
         .map((environment) => environment.environmentId),
     );
-    handleSelectThreadRoute(
-      newTaskDestination({
+    const destination = newTaskDestination({
+      projects,
+      projectScopes: buildHomeProjectScopes({
         projects,
-        projectScopes: buildHomeProjectScopes({
-          projects,
-          environmentId: null,
-          projectGroupingMode,
-        }),
-        connectedEnvironmentIds,
-        requestId: uuidv4(),
-        useLastProject: saved?.useLastProjectForNewThreads,
-        currentProject: environmentId && projectId ? { environmentId, projectId } : undefined,
-        filteredProject: filteredScope
-          ? newTaskFilteredProject(
-              filteredScope,
-              listEnvironmentId,
-              connectedEnvironmentIds,
-              saved?.lastThreadProject,
-            )
-          : undefined,
-        lastProject: saved?.lastThreadProject,
+        environmentId: null,
+        projectGroupingMode,
       }),
-    );
+      connectedEnvironmentIds,
+      requestId: uuidv4(),
+      useLastProject: saved?.useLastProjectForNewThreads,
+      currentProject: environmentId && projectId ? { environmentId, projectId } : undefined,
+      filteredProject: filteredScope
+        ? newTaskFilteredProject(
+            filteredScope,
+            listEnvironmentId,
+            connectedEnvironmentIds,
+            saved?.lastThreadProject,
+          )
+        : undefined,
+      lastProject: saved?.lastThreadProject,
+    });
+    // Without a project the draft would only push the picker over itself a frame later; open it directly.
+    if (destination.draft.projectId === undefined) {
+      navigation.dispatch(CommonActions.navigate("NewTaskProject"));
+      return;
+    }
+    handleSelectThreadRoute(destination);
   };
 
   useHardwareKeyboardCommand("newTask", () => {
@@ -848,28 +849,24 @@ function AdaptiveWorkspaceLayoutContent(
                 onRequestVisibility={revealPrimarySidebar}
                 selectedPullRequestKey={props.selectedPullRequestKey ?? null}
               >
-                {botHome.mode === "bot" ? (
-                  <MobileBotList visible={panes.primarySidebarVisible} />
-                ) : (
-                  <AndroidHomeFabLayout sidebar onStartNewTask={handleStartNewTask}>
-                    <ThreadNavigationSidebar
-                      width={layout.listPaneWidth}
-                      visible={panes.primarySidebarVisible}
-                      onRequestVisibility={revealPrimarySidebar}
-                      selectedThreadKey={selectedThreadKey}
-                      onOpenDecisions={handleOpenDecisions}
-                      onOpenSettings={handleOpenSettings}
-                      onOpenEnvironmentSettings={handleOpenEnvironmentSettings}
-                      onNewThreadInProject={handleNewThreadInProject}
-                      onNewThreadOnBranch={handleNewThreadOnBranch}
-                      onOpenPendingTask={handleOpenPendingTask}
-                      onSelectThread={handleSelectThread}
-                      onOpenThreadPullRequests={handleOpenThreadPullRequests}
-                      onSearchQueryChange={setPrimarySidebarSearchQuery}
-                      searchQuery={primarySidebarSearchQuery}
-                    />
-                  </AndroidHomeFabLayout>
-                )}
+                <AndroidSidebarHomeSwitch
+                  enabled={baseLayout.usesSplitView && !nativeWorkspace}
+                  primarySidebarVisible={panes.primarySidebarVisible}
+                  onStartNewTask={handleStartNewTask}
+                  width={layout.listPaneWidth}
+                  onRequestVisibility={revealPrimarySidebar}
+                  selectedThreadKey={selectedThreadKey}
+                  onOpenDecisions={handleOpenDecisions}
+                  onOpenSettings={handleOpenSettings}
+                  onOpenEnvironmentSettings={handleOpenEnvironmentSettings}
+                  onNewThreadInProject={handleNewThreadInProject}
+                  onNewThreadOnBranch={handleNewThreadOnBranch}
+                  onOpenPendingTask={handleOpenPendingTask}
+                  onSelectThread={handleSelectThread}
+                  onOpenThreadPullRequests={handleOpenThreadPullRequests}
+                  onSearchQueryChange={setPrimarySidebarSearchQuery}
+                  searchQuery={primarySidebarSearchQuery}
+                />
               </AndroidWorkspaceSidebar>
             </RenderErrorBoundary>
           </Animated.View>

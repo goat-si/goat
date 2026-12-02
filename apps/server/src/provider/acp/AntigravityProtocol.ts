@@ -5,13 +5,21 @@ import type {
   UserInputQuestion,
 } from "@goat/contracts";
 import { isWorkspaceImagePreviewPath } from "@goat/shared/filePreview";
+import { FILE_HEADERS_ONLY, formatPatch, structuredPatch } from "diff";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import type * as EffectAcpSchema from "effect-acp/compat";
+import * as AcpV2Schema from "effect-acp/schema";
 import * as AcpWireSchema from "effect-acp/schema-v1";
 
+import type { AcpAdapterV2Flavor } from "@goat/provider-acp/server/adapter";
+import { parseElicitationForm } from "@goat/provider-acp/server/elicitationForm";
 import type { AcpToolCallState } from "@goat/provider-acp/server/runtimeModel";
+import {
+  ACP_RAW_INPUT_PATH_KEYS,
+  acpChangedPathsOfToolCall,
+} from "@goat/provider-acp/server/clientPolicy";
 
 import {
   ANTIGRAVITY_EDIT_DIFF_OMITTED,
@@ -19,8 +27,24 @@ import {
   isAntigravitySnippetPatch,
   readAntigravityPreEditFile,
 } from "./AntigravityEditLocation.ts";
+import {
+  antigravitySwarmAddChildSessionId,
+  antigravitySwarmAddModel,
+  identifyAntigravitySwarmToolCall,
+  normalizeAntigravitySwarmToolPresentation,
+  readAntigravityToolMeta,
+  type AntigravitySwarmToolName,
+} from "./AntigravitySwarmProtocol.ts";
+
+export {
+  antigravitySwarmAddChildSessionId,
+  antigravitySwarmAddModel,
+  type AntigravitySwarmToolName,
+};
 
 const TOOL_TEXT_LIMIT = 8_000;
+const OVERSIZED_DIFF_TEXT_LIMIT = 1024 * 1024;
+const OVERSIZED_DIFF_MAX_EDITS = 1_000;
 const TOOL_TEXT_TRUNCATED = "[Earlier output truncated]\n\n";
 const COMMAND_LINE_TRUNCATED = "\n\n[Command truncated]";
 const QUESTION_LABEL_LIMIT = 512;
@@ -45,23 +69,43 @@ const decodeNativeToolFields = Schema.decodeUnknownOption(NativeToolFields);
 const decodeSingleAnswer = Schema.decodeUnknownOption(
   Schema.Union([Schema.String, Schema.Tuple([Schema.String])]),
 );
-const decodeToolCallContent = Schema.decodeUnknownOption(AcpWireSchema.ToolCallContent);
+const V2DiffToolCallContent = Schema.Struct({
+  type: Schema.Literal("diff"),
+  changes: Schema.Array(AcpV2Schema.DiffChange),
+  patch: Schema.optionalKey(Schema.NullOr(AcpV2Schema.DiffPatch)),
+});
+const decodeToolCallContent = Schema.decodeUnknownOption(
+  Schema.Union([AcpWireSchema.ToolCallContent, V2DiffToolCallContent]),
+);
 
 // agy keeps its own `schedule` call in progress until the wake fires, then replies by itself.
 const ANTIGRAVITY_SCHEDULE_TITLES = new Set(["Run schedule", "Running schedule"]);
 
+function isAntigravityScheduleTool(toolCall: AcpToolCallState): boolean {
+  return toolCall.title !== undefined && ANTIGRAVITY_SCHEDULE_TITLES.has(toolCall.title);
+}
+
 /**
- * The agent goes on running a command or a scheduled wake after its prompt ends, and replies by
- * itself when it finishes. A daemon may never finish.
+ * Detached async work (daemons and native timers/crons) outlives the turn and wakes the thread
+ * via post-settle continuation instead of holding the current run open and blocking queued wakes.
+ */
+export function antigravityToolIsDetachedBackground(toolCall: AcpToolCallState): boolean {
+  if (isAntigravityScheduleTool(toolCall)) return true;
+  const input = toolCall.data.rawInput;
+  return toolCall.kind === "execute" && Predicate.isObject(input) && input.IsDaemon === true;
+}
+
+/**
+ * Non-daemon background commands keep the current run open until they report back. Daemons and
+ * native schedules finish the turn immediately so queued GOAT messages are never deadlocked.
  */
 export function antigravityToolOutlivesPrompt(toolCall: AcpToolCallState): boolean {
-  if (toolCall.title !== undefined && ANTIGRAVITY_SCHEDULE_TITLES.has(toolCall.title)) return true;
   return antigravityCommandOutlivesPrompt(toolCall);
 }
 
-/** A non-daemon command the agent awaits; unlike a schedule, it reports progress while it runs. */
+/** A non-daemon command the agent awaits; unlike a schedule or daemon, it reports progress while it runs. */
 export function antigravityCommandOutlivesPrompt(toolCall: AcpToolCallState): boolean {
-  if (toolCall.title !== undefined && ANTIGRAVITY_SCHEDULE_TITLES.has(toolCall.title)) return false;
+  if (isAntigravityScheduleTool(toolCall)) return false;
   const input = toolCall.data.rawInput;
   return toolCall.kind === "execute" && !(Predicate.isObject(input) && input.IsDaemon === true);
 }
@@ -187,6 +231,76 @@ function boundQuestionText(text: string, limit: number): string {
 function questionLabel(option: EffectAcpSchema.PermissionOption): string {
   return boundQuestionText(option.name.trim() || option.optionId, QUESTION_LABEL_LIMIT);
 }
+
+const isAskQuestionForm = Schema.is(
+  Schema.Struct({ properties: Schema.Record(Schema.String, Schema.Unknown) }),
+);
+const isAskQuestionField = Schema.is(
+  Schema.Struct({ title: Schema.String, description: Schema.optional(Schema.String) }),
+);
+const isOtherField = Schema.is(
+  Schema.Struct({ type: Schema.Literal("string"), title: Schema.Literal("Other") }),
+);
+const ASK_QUESTION_ID = /^q\d+$/;
+
+/**
+ * agy's ask_question sends each question as choice `qN` with an "Other" text field `qN_other`,
+ * the question in the field's title, keys in lexical order (q1, q10, q2), and a count in the
+ * message.
+ */
+export const extractAntigravityElicitationForm: NonNullable<
+  AcpAdapterV2Flavor["extractElicitationForm"]
+> = (request) => {
+  if (request.mode !== "form" || !isAskQuestionForm(request.requestedSchema)) return undefined;
+  const form = parseElicitationForm(request.requestedSchema, request.message);
+  if (form === undefined) return undefined;
+  const { properties } = request.requestedSchema;
+  // The shared parser folds a single choice's `qN_other`; fold a multi-select's here too.
+  const multiSelectValues = new Map(
+    form.questions.flatMap((question) =>
+      question.multiSelect && isOtherField(properties[`${question.id}_other`])
+        ? [[question.id, new Set(question.options.map((option) => option.value ?? option.label))]]
+        : [],
+    ),
+  );
+  const folded = new Set([...multiSelectValues.keys()].map((id) => `${id}_other`));
+  const visible = form.questions.filter((question) => !folded.has(question.id));
+  const ordered = visible.every((question) => ASK_QUESTION_ID.test(question.id))
+    ? visible.toSorted((left, right) => Number(left.id.slice(1)) - Number(right.id.slice(1)))
+    : visible;
+  const questions = ordered.map((parsed, index) => {
+    const question = multiSelectValues.has(parsed.id)
+      ? { ...parsed, allowCustomAnswer: true }
+      : parsed;
+    const field = properties[question.id];
+    if (!isAskQuestionField(field) || field.description?.trim() || !field.title.trim()) {
+      return question;
+    }
+    return { ...question, header: `Question ${index + 1}`, question: field.title.trim() };
+  });
+  return {
+    questions,
+    respond: (answers) => {
+      // Typed text and attachment references (appended to the selection) go to `qN_other`.
+      const prepared: Record<string, unknown> = { ...answers };
+      for (const [id, values] of multiSelectValues) {
+        const answer = answers[id];
+        const extra =
+          typeof answer === "string"
+            ? [answer]
+            : Array.isArray(answer)
+              ? answer.filter((item) => !values.has(item))
+              : [];
+        if (extra.length === 0) continue;
+        const selected = Array.isArray(answer) ? answer.filter((item) => values.has(item)) : [];
+        prepared[id] = selected.length > 0 ? selected : undefined;
+        prepared[`${id}_other`] = extra.join("\n");
+      }
+      const content = form.content(prepared);
+      return content === undefined ? { action: "cancel" } : { action: "accept", content };
+    },
+  };
+};
 
 export function extractAntigravityUserInputQuestion(
   request: EffectAcpSchema.RequestPermissionRequest,
@@ -429,6 +543,116 @@ export function makeAntigravityReadRepair() {
   };
 }
 
+/** Stands in for a content entry the size limits removed or cut, so its paths read as unknown. */
+const UNREAD_TOOL_CONTENT = { type: "_t3_unknown", originalType: "unread", raw: null } as const;
+
+function namesSamePaths(
+  sent: { readonly content: ReadonlyArray<unknown> },
+  kept: { readonly content: ReadonlyArray<unknown> },
+): boolean {
+  const sentPaths = acpChangedPathsOfToolCall(sent);
+  const keptPaths = acpChangedPathsOfToolCall(kept);
+  if (sentPaths === "unknown" || keptPaths === "unknown") return sentPaths === keptPaths;
+  return (
+    sentPaths.length === keptPaths.length &&
+    sentPaths.every((path, index) => path === keptPaths[index])
+  );
+}
+
+/** The bounded raw input with each path the agent sent put back, or blanked when it is too long. */
+function withSentRawInputPaths(sent: unknown, bounded: unknown): unknown {
+  if (!Predicate.isObject(sent) || !Predicate.isObject(bounded)) return bounded;
+  const paths: Record<string, string> = {};
+  for (const key of ACP_RAW_INPUT_PATH_KEYS) {
+    const path = sent[key];
+    if (path === undefined || path === null || path === bounded[key]) continue;
+    paths[key] = typeof path === "string" && path.length <= TOOL_TEXT_LIMIT ? path : "";
+  }
+  return { ...bounded, ...paths };
+}
+
+function isRawInputSnippetMatch(rawInput: unknown, oldText: string, newText: string): boolean {
+  if (!Predicate.isObject(rawInput)) return false;
+  if (rawInput.ReplacementChunks != null || rawInput.replacement_chunks != null) return true;
+  for (const key of ["TargetContent", "target_content", "Target", "target"]) {
+    if (rawInput[key] === oldText) return true;
+  }
+  for (const key of ["ReplacementContent", "replacement_content", "Replacement", "replacement"]) {
+    if (rawInput[key] === newText) return true;
+  }
+  return false;
+}
+
+/**
+ * When agy sends full pre/post-edit contents for a file larger than TOOL_TEXT_LIMIT, compute
+ * its compact unified hunks before sanitizeToolValue truncates oldText/newText to their tail.
+ */
+function compactOversizedAntigravityDiffEntry(
+  entry: unknown,
+  rawInput: unknown,
+  budget: ToolPayloadBudget,
+  diffInputBudget: { remaining: number },
+): EffectAcpSchema.ToolCallContent | undefined {
+  if (
+    !Predicate.isObject(entry) ||
+    entry.type !== "diff" ||
+    entry.patch !== undefined ||
+    typeof entry.path !== "string" ||
+    typeof entry.newText !== "string" ||
+    typeof entry.oldText !== "string"
+  ) {
+    return undefined;
+  }
+  const oldText = entry.oldText;
+  if (oldText.length <= TOOL_TEXT_LIMIT && entry.newText.length <= TOOL_TEXT_LIMIT) {
+    return undefined;
+  }
+  const inputBytes = oldText.length + entry.newText.length;
+  if (
+    budget.nodes <= 0 ||
+    entry.path.length === 0 ||
+    entry.path.length >= budget.text ||
+    entry.path.length > TOOL_TEXT_LIMIT ||
+    oldText.length === 0 ||
+    entry.newText.length === 0 ||
+    Math.abs(oldText.length - entry.newText.length) > TOOL_TEXT_LIMIT ||
+    inputBytes > diffInputBudget.remaining ||
+    hasTruncatedText(oldText) ||
+    hasTruncatedText(entry.newText) ||
+    isRawInputSnippetMatch(rawInput, oldText, entry.newText)
+  ) {
+    return undefined;
+  }
+  diffInputBudget.remaining -= inputBytes;
+  const structured = structuredPatch(
+    entry.path,
+    entry.path,
+    oldText,
+    entry.newText,
+    undefined,
+    undefined,
+    {
+      context: 3,
+      maxEditLength: OVERSIZED_DIFF_MAX_EDITS,
+    },
+  );
+  if (structured === undefined || structured.hunks.length === 0) return undefined;
+  const formatted = formatPatch(structured, FILE_HEADERS_ONLY);
+  const hunkStart = formatted.search(/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/m);
+  if (hunkStart === -1) return undefined;
+  const hunks = formatted.slice(hunkStart);
+  if (hunks.length > TOOL_TEXT_LIMIT || entry.path.length + hunks.length > budget.text) {
+    return undefined;
+  }
+  budget.nodes -= 1;
+  budget.text -= entry.path.length + hunks.length;
+  return {
+    type: "diff",
+    changes: [{ operation: "modify", path: entry.path }],
+    patch: { format: "git_patch", text: hunks },
+  };
+}
+
 export function normalizeAntigravitySessionUpdate(
   notification: EffectAcpSchema.SessionNotification,
 ): EffectAcpSchema.SessionNotification {
@@ -437,11 +661,22 @@ export function normalizeAntigravitySessionUpdate(
     return notification;
   }
   const contentBudget = { nodes: 512, text: 32_000 };
+  const diffInputBudget = { remaining: OVERSIZED_DIFF_TEXT_LIMIT };
   const content = update.content?.flatMap((entry) => {
-    const decoded = Option.getOrUndefined(
-      decodeToolCallContent(sanitizeToolValue(entry, contentBudget, 0)),
+    const compacted = compactOversizedAntigravityDiffEntry(
+      entry,
+      update.rawInput,
+      contentBudget,
+      diffInputBudget,
     );
-    return decoded === undefined ? [] : [decoded];
+    const decoded =
+      compacted ??
+      Option.getOrUndefined(decodeToolCallContent(sanitizeToolValue(entry, contentBudget, 0)));
+    const kept = decoded === undefined ? [] : [decoded];
+    // The size limits may drop an entry or cut its path; what is left is not the whole change.
+    return namesSamePaths({ content: [entry] }, { content: kept })
+      ? kept
+      : [...kept, UNREAD_TOOL_CONTENT];
   });
   const meta = sanitizeAntigravityToolPayload(update._meta);
   return {
@@ -450,7 +685,12 @@ export function normalizeAntigravitySessionUpdate(
       ...update,
       ...(typeof update.title === "string" ? { title: boundText(update.title) } : {}),
       ...(update.rawInput !== undefined
-        ? { rawInput: sanitizeAntigravityToolPayload(update.rawInput) }
+        ? {
+            rawInput: withSentRawInputPaths(
+              update.rawInput,
+              sanitizeAntigravityToolPayload(update.rawInput),
+            ),
+          }
         : {}),
       ...(update.rawOutput !== undefined
         ? { rawOutput: sanitizeAntigravityToolPayload(update.rawOutput) }
@@ -494,8 +734,7 @@ function withAntigravityEditPatches(
   readPreEditFile: ((path: string) => string | undefined) | undefined,
 ) {
   return content.map((entry) => {
-    if (!Predicate.isObject(entry) || entry.type !== "diff" || typeof entry.path !== "string")
-      return entry;
+    if (!Predicate.isObject(entry) || entry.type !== "diff") return entry;
     // Keep the first patch: once the edit runs, the file no longer holds the old text. A later
     // update's shared text budget can cut or drop it, and a cut patch would misplace the hunk.
     if (entry.patch !== undefined) {
@@ -506,6 +745,7 @@ function withAntigravityEditPatches(
         (typeof patch.text !== "string" || patch.text.startsWith(TOOL_TEXT_TRUNCATED));
       return cut ? { ...entry, patch: { format: "omitted" } } : entry;
     }
+    if (typeof entry.path !== "string") return entry;
     // Bounding keeps only the tail of long text, so a cut snippet cannot be located and a cut
     // old or new text would render the cut as file content.
     if ([data.rawInput, entry.oldText, entry.newText].some(hasTruncatedText))
@@ -585,7 +825,7 @@ export function normalizeAntigravityToolCall(
       ...(exitCode !== undefined ? { exitCode } : {}),
     };
   }
-  return {
+  const normalized: AcpToolCallState = {
     ...toolCall,
     ...(kind !== undefined ? { kind } : {}),
     ...(command !== undefined ? { command } : {}),
@@ -597,6 +837,7 @@ export function normalizeAntigravityToolCall(
         : {}),
     data,
   };
+  return normalizeAntigravitySwarmToolPresentation(normalized, boundText);
 }
 
 export function isAntigravityOpenCommand(toolCall: AcpToolCallState): boolean {
@@ -612,19 +853,22 @@ const ANTIGRAVITY_SUBAGENT_TITLES = new Set([
   "Run invoke_subagent",
 ]);
 
-/** The ACP agent reports subagent calls as ordinary tools without child IDs or models. */
+/** Classifies native Antigravity subagent and `swarm` worker launch tool calls. */
 export function classifyAntigravitySubagentToolCall(
   toolCall: AcpToolCallState,
   rawPayload?: unknown,
 ): "subagent" | "mcp" | undefined {
-  if (
-    (toolCall.kind !== undefined && toolCall.kind !== "other") ||
-    toolCall.title === undefined ||
-    !ANTIGRAVITY_SUBAGENT_TITLES.has(toolCall.title)
-  )
+  if (toolCall.kind !== undefined && toolCall.kind !== "other") return undefined;
+  const swarm = identifyAntigravitySwarmToolCall(toolCall, rawPayload);
+  if (swarm !== undefined) {
+    if (swarm.tool !== "swarm") return undefined;
+    if (swarm.mcp) return "mcp";
+    return swarm.action?.toLowerCase() === "add" ? "subagent" : undefined;
+  }
+  if (toolCall.title === undefined || !ANTIGRAVITY_SUBAGENT_TITLES.has(toolCall.title)) {
     return undefined;
-  const update = Predicate.isObject(rawPayload) ? rawPayload.update : undefined;
-  const meta = Predicate.isObject(update) ? update._meta : toolCall.data.meta;
+  }
+  const meta = readAntigravityToolMeta(toolCall, rawPayload);
   return Predicate.isObject(meta) && meta.is_mcp_tool_call === true ? "mcp" : "subagent";
 }
 
@@ -642,4 +886,58 @@ export function isAntigravitySubagentReplayStart(rawPayload: unknown): boolean {
 export function antigravitySubagentOutput(toolCall: AcpToolCallState): string | undefined {
   const output = toolCall.data.rawOutput;
   return typeof output === "string" && output.trim() ? boundText(output.trim()) : undefined;
+}
+
+function antigravityUpdateSteps(
+  rawInput: unknown,
+):
+  | Extract<EffectAcpSchema.SessionUpdate, { readonly sessionUpdate: "plan" }>["entries"]
+  | undefined {
+  if (!Predicate.isObject(rawInput) || !Array.isArray(rawInput.steps)) return undefined;
+  const steps: ReadonlyArray<unknown> = rawInput.steps;
+  return steps.flatMap((step) =>
+    Predicate.isObject(step) && typeof step.title === "string"
+      ? [
+          {
+            content: step.title,
+            priority: "medium",
+            status:
+              step.status === "done"
+                ? "completed"
+                : typeof step.status === "string"
+                  ? step.status
+                  : "pending",
+          },
+        ]
+      : [],
+  );
+}
+
+/**
+ * agy reports its update_steps checklist only as tool calls, never as ACP `plan` updates. Each
+ * call carrying steps becomes a plan update; its other updates name it by id only and are dropped.
+ */
+export function makeAntigravityUpdateStepsPlans() {
+  const calls = new Set<string>();
+  return (
+    notification: EffectAcpSchema.SessionNotification,
+  ): EffectAcpSchema.SessionNotification | undefined => {
+    const update = notification.update;
+    if (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") {
+      return notification;
+    }
+    const key = `${notification.sessionId}\u0000${update.toolCallId}`;
+    if (
+      update.title === "Run update_steps" &&
+      (update.kind === undefined || update.kind === null || update.kind === "other")
+    ) {
+      calls.add(key);
+    }
+    if (!calls.has(key)) return notification;
+    if (update.status === "completed" || update.status === "failed") calls.delete(key);
+    const entries = antigravityUpdateSteps(update.rawInput);
+    return entries === undefined
+      ? undefined
+      : { ...notification, update: { sessionUpdate: "plan", entries } };
+  };
 }

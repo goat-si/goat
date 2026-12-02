@@ -50,10 +50,33 @@ export const guardPenManaged = (
     issueExistingMcpSession,
     revokeExistingMcpSession,
     provisionedRuntimeExecutable,
+    activeEndpoint,
   } = manager;
   return {
     ...manager,
     // The manager's optional methods stay absent when it has none.
+    ...(activeEndpoint === undefined
+      ? {}
+      : {
+          activeEndpoint: Effect.fn("guardPenManaged.activeEndpoint")(function* (target) {
+            const expected = yield* ExpectedPenRoute;
+            if (expected !== undefined) {
+              const held = routes.isManaged(target.alias)
+                ? routes.binding(target.alias)
+                : undefined;
+              if (
+                held?.meshId !== expected.meshId ||
+                held.nodeId !== expected.nodeId ||
+                held.noisePub !== expected.noisePub
+              ) {
+                return undefined;
+              }
+            } else if (routes.isManaged(target.alias)) {
+              return undefined;
+            }
+            return yield* activeEndpoint(target);
+          }),
+        }),
     ...(existingEnvironment === undefined
       ? {}
       : {

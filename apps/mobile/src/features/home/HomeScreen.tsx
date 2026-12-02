@@ -124,6 +124,7 @@ interface HomeScreenProps {
   readonly searchQuery: string;
   readonly selectedEnvironmentId: EnvironmentId | null;
   readonly selectedProjectKey: string | null;
+  readonly projectFilterOptions?: ReturnType<typeof homeProjectFilterOptions>;
   readonly projectSortOrder: HomeProjectSortOrder;
   readonly projectGroupingMode: SidebarProjectGroupingMode;
   readonly onSearchQueryChange: (query: string) => void;
@@ -697,6 +698,10 @@ export function HomeScreen(props: HomeScreenProps) {
   useLayoutEffect(() => {
     return hasRowsToLayOut ? holdLaunchSplashForHomeRows() : undefined;
   }, [hasRowsToLayOut]);
+  const computedProjectOptions = useMemo(
+    () => props.projectFilterOptions ?? homeProjectFilterOptions(projectScopes, props.threads),
+    [props.projectFilterOptions, projectScopes, props.threads],
+  );
   const selectedEnvironmentLabel =
     props.selectedEnvironmentId === null
       ? null
@@ -760,10 +765,6 @@ export function HomeScreen(props: HomeScreenProps) {
     );
   }
 
-  const projectOptions = useMemo(
-    () => homeProjectFilterOptions(projectScopes, props.threads),
-    [projectScopes, props.threads],
-  );
   const listHeader = Platform.OS === "ios" ? undefined : <HomeTopContentSpacer />;
 
   const v2ListHeader = (
@@ -774,7 +775,7 @@ export function HomeScreen(props: HomeScreenProps) {
         <ThreadListFilters
           gutter={primaryColumn ? 8 : 0}
           environments={props.environments}
-          projects={projectOptions}
+          projects={computedProjectOptions}
           selectedEnvironmentId={props.selectedEnvironmentId}
           selectedProjectKey={props.selectedProjectKey}
           onEnvironmentChange={props.onEnvironmentChange}
@@ -848,8 +849,10 @@ export function HomeScreen(props: HomeScreenProps) {
           enabled={swipeEnabled}
           activation={swipeRowActivation}
         >
-          {/* As the iPad primary column, the list stays on screen while a thread holds focus. */}
-          <ThreadListPaneVisibleContext value={primaryColumn?.presented}>
+          {/* As the iPad primary column, the list stays on screen while a thread holds focus; on iPhone, follow tab visibility so off-screen clocks pause. */}
+          <ThreadListPaneVisibleContext
+            value={primaryColumn ? primaryColumn.presented : props.visible}
+          >
             <GestureDetector gesture={homeScrollGesture}>
               <AnimatedLegendList
                 itemLayoutAnimation={THREAD_SIDEBAR_ROW_LAYOUT}

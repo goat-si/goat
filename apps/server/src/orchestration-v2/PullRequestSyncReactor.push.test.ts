@@ -8,6 +8,8 @@ import {
 import { assert, describe, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Deferred from "effect/Deferred";
+import * as PullRequestSyncReactor from "./PullRequestSyncReactor.ts";
 import * as Queue from "effect/Queue";
 import { TestClock } from "effect/testing";
 
@@ -58,6 +60,32 @@ function commandRan(
 }
 
 describe("PullRequestSyncReactor pushes", () => {
+  it.effect("replays commands committed after startup before activation", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const linked = yield* Deferred.make<void>();
+        const fixture = yield* makeHarness({
+          snapshot: makeSnapshot([makeThread("agent")]),
+          onLink: () => Deferred.succeed(linked, undefined),
+        });
+        yield* Effect.gen(function* () {
+          const reactor = yield* PullRequestSyncReactor.PullRequestSyncReactor;
+          yield* reactor.start();
+          yield* fixture.commitEvent(
+            commandRan(
+              ThreadId.make("agent"),
+              "gh pr create",
+              "https://github.com/owner/repository/pull/7",
+            ),
+          );
+          yield* Deferred.succeed(fixture.activation, undefined);
+          yield* TestClock.adjust(0);
+          assert.isTrue(yield* Deferred.isDone(linked));
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+    ),
+  );
+
   it.effect("reopens a watch's checks when its thread's agent pushes", () =>
     Effect.scoped(
       Effect.gen(function* () {

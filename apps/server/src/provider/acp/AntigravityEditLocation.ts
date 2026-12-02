@@ -39,24 +39,33 @@ const decodeEditInput = Schema.decodeUnknownOption(
   ]),
 );
 const decodeLocations = Schema.decodeUnknownOption(Schema.Array(Schema.Struct({ line: Line })));
-// The runtime accepts edit arguments in either casing.
-const PASCAL_KEYS: Readonly<Record<string, string>> = {
-  replacement_chunks: "ReplacementChunks",
-  target_content: "TargetContent",
-  replacement_content: "ReplacementContent",
-  start_line: "StartLine",
-  end_line: "EndLine",
-};
+// The runtime accepts edit arguments in either casing, with PascalCase taking precedence.
+const CANONICAL_ALIAS_ORDER: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = [
+  ["ReplacementChunks", ["ReplacementChunks", "replacement_chunks"]],
+  ["TargetContent", ["TargetContent", "Target", "target_content", "target"]],
+  [
+    "ReplacementContent",
+    ["ReplacementContent", "Replacement", "replacement_content", "replacement"],
+  ],
+  ["StartLine", ["StartLine", "start_line"]],
+  ["EndLine", ["EndLine", "end_line"]],
+];
+const ALIAS_KEYS = new Set(CANONICAL_ALIAS_ORDER.flatMap(([, aliases]) => aliases));
 const pascalKeys = (value: unknown): unknown => {
   if (Array.isArray(value)) return value.map(pascalKeys);
   if (typeof value !== "object" || value === null) return value;
   const fields: Record<string, unknown> = value as Record<string, unknown>;
   const result: Record<string, unknown> = {};
   for (const [key, entry] of Object.entries(fields)) {
-    const pascal = PASCAL_KEYS[key];
-    // Like the runtime, a present PascalCase value wins over its snake_case alias.
-    if (pascal === undefined) result[key] ??= pascalKeys(entry);
-    else if (fields[pascal] == null) result[pascal] = pascalKeys(entry);
+    if (!ALIAS_KEYS.has(key)) result[key] = pascalKeys(entry);
+  }
+  for (const [canonical, aliases] of CANONICAL_ALIAS_ORDER) {
+    for (const alias of aliases) {
+      if (fields[alias] != null) {
+        result[canonical] = pascalKeys(fields[alias]);
+        break;
+      }
+    }
   }
   return result;
 };

@@ -198,6 +198,16 @@ describe("V2 preview upgrade", () => {
         [185, "TurnMemoryReceipts"],
         [186, "ConversationMemoryPolicy"],
         [187, "ConversationMemoryExcludedMessages"],
+        [188, "ProviderTurnAttemptIndex"],
+        [189, "BackgroundRecoveryIndexes"],
+        [190, "TurnStartReadIndexes"],
+        [191, "ThreadItemCounts"],
+        [192, "WorktreePathKeyIndex"],
+        [193, "DeferredSlashCommandIndex"],
+        [194, "SupersededRunAttemptIndex"],
+        [195, "ThreadHistoryArchiveWatermarks"],
+        [196, "McpThreadPageIndexes"],
+        [197, "ActiveShellIndexIndexes"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -406,6 +416,16 @@ describe("V2 preview upgrade", () => {
         [185, "TurnMemoryReceipts"],
         [186, "ConversationMemoryPolicy"],
         [187, "ConversationMemoryExcludedMessages"],
+        [188, "ProviderTurnAttemptIndex"],
+        [189, "BackgroundRecoveryIndexes"],
+        [190, "TurnStartReadIndexes"],
+        [191, "ThreadItemCounts"],
+        [192, "WorktreePathKeyIndex"],
+        [193, "DeferredSlashCommandIndex"],
+        [194, "SupersededRunAttemptIndex"],
+        [195, "ThreadHistoryArchiveWatermarks"],
+        [196, "McpThreadPageIndexes"],
+        [197, "ActiveShellIndexIndexes"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

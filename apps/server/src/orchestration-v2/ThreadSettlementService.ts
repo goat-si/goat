@@ -1,3 +1,4 @@
+import { logMissingWorktreeSettleScript } from "./settlementMissingWorktree.ts";
 import { isPendingApprovalRequest } from "@goat/contracts";
 import {
   backgroundWorkHoldsCompletion,
@@ -34,12 +35,14 @@ import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.t
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { forkParked } from "../serverActivation.ts";
-import { supervise } from "../backgroundSupervision.ts";
+import { runResumableReactor } from "../backgroundSupervision.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 import { makeNoPullRequestRechecks } from "./noPullRequestRechecks.ts";
+import { pullRequestMatchesProject } from "./settlementPullRequest.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { QUIET_AFTER_MS, QUIET_SYNC_INTERVAL_MS } from "./PullRequestSyncReactor.ts";
 import * as SettlementAdmission from "./settlementAdmission.ts";
@@ -59,7 +62,6 @@ export interface SettlementPullRequest {
 const PULL_REQUEST_RECHECK_MS = 2 * 60 * 1_000;
 const LOOKUP_CONCURRENCY = 8;
 const DAY_MS = 24 * 60 * 60 * 1_000;
-const QUEUED_TURN_START_GRACE_MS = 2 * 60 * 1_000;
 
 function toMillis(value: DateTime.Utc | null | undefined): number | null {
   return value == null ? null : DateTime.toEpochMillis(value);
@@ -72,20 +74,6 @@ function latestMillis(values: ReadonlyArray<number | null>): number | null {
     if (latest === null || value > latest) latest = value;
   }
   return latest;
-}
-
-function pullRequestMatchesProject(
-  pullRequest: GitManager.GitBranchPullRequest,
-  project: {
-    readonly repositoryIdentity?: { readonly canonicalKey: string } | null | undefined;
-  },
-): boolean {
-  return (
-    pullRequest.repositoryKey !== null &&
-    project.repositoryIdentity != null &&
-    sourceControlDefinitions.canonicalRepositoryKey(pullRequest.repositoryKey) ===
-      sourceControlDefinitions.canonicalRepositoryKey(project.repositoryIdentity.canonicalKey)
-  );
 }
 
 type SettlementPullRequestLink = NonNullable<
@@ -127,7 +115,7 @@ export function threadHasQueuedTurnStart(
   const messageAtMs = toMillis(thread.latestUserMessageAt);
   if (messageAtMs === null || thread.status === "failed") return false;
   const age = nowMs - messageAtMs;
-  if (Number.isNaN(age) || Math.abs(age) > QUEUED_TURN_START_GRACE_MS) return false;
+  if (Number.isNaN(age) || Math.abs(age) > Orchestrator.QUEUED_TURN_START_GRACE_MS) return false;
   if (thread.latestRunId === null) return true;
   return [
     toMillis(thread.latestRunRequestedAt),
@@ -139,7 +127,7 @@ export function threadHasQueuedTurnStart(
 function pullRequestSettles(
   thread: Pick<
     ProjectionStore.ProjectionSettlementCandidate,
-    "createdAt" | "latestUserAuthoredMessageAt"
+    "createdAt" | "latestResumingMessageAt"
   >,
   pullRequest: SettlementPullRequest,
   autoSettleOnMerge: boolean,
@@ -151,7 +139,7 @@ function pullRequestSettles(
   if (terminalAt == null) return false;
   const userAnchorMs = latestMillis([
     toMillis(thread.createdAt),
-    toMillis(thread.latestUserAuthoredMessageAt),
+    toMillis(thread.latestResumingMessageAt),
   ]);
   if (userAnchorMs === null) return false;
   const pullRequestAtMs = Date.parse(terminalAt);
@@ -160,7 +148,7 @@ function pullRequestSettles(
 }
 
 export function isAutoSettlementCandidate(
-  thread: Omit<ProjectionStore.ProjectionSettlementCandidate, "latestUserAuthoredMessageAt">,
+  thread: Omit<ProjectionStore.ProjectionSettlementCandidate, "latestResumingMessageAt">,
   nowMs: number,
 ): boolean {
   if (thread.archivedAt !== null || thread.settledOverride !== null) return false;
@@ -319,6 +307,7 @@ export function autoSettlementSettingsKey(
 export const make = Effect.gen(function* () {
   const automationHold = yield* AutomationHold.AutomationHold;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const sink = yield* EventSink.EventSinkV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const projectStore = yield* ProjectStore.ProjectStoreV2;
   const settingsService = yield* ServerSettings.ServerSettingsService;
@@ -832,21 +821,25 @@ export const make = Effect.gen(function* () {
       if (settled.settledOverride !== "settled") return;
       yield* terminals.closeOnSettle({ threadId });
       const worktreePath = settled.worktreePath;
-      if (worktreePath === null || !(yield* fileSystem.exists(worktreePath))) return;
+      if (worktreePath === null) return;
+      if (!(yield* fileSystem.exists(worktreePath))) {
+        yield* logMissingWorktreeSettleScript(settled, worktreePath, projectStore, settingsService);
+        return;
+      }
       // Recheck after closing and worktree I/O; re-engaged threads must not be cleaned up.
       const thread = yield* readThreadMetadata(threadId);
       if (thread.settledOverride !== "settled") return;
       const settledAtMs = toMillis(thread.settledAt);
       if (settledAtMs === null || settleActionRunAt.get(threadId) === settledAtMs) return;
       // Archived threads count: unarchiving one resumes it in the same checkout.
-      const sharers = (yield* projections.getThreadWorktreePaths({ includeArchived: true })).filter(
-        (entry) => entry.threadId !== threadId && entry.worktreePath === worktreePath,
-      );
+      const sharers = (yield* projections.getThreadIdsSharingWorktree(worktreePath, {
+        includeArchived: true,
+      })).filter((id) => id !== threadId);
       // A task lane settles on its own while others on its checkout, settled or not, can resume there.
       if (thread.lineage.relationshipToParent === "subagent" && sharers.length > 0) return;
       // Another unsettled thread on the checkout may still be working there.
       for (const sharer of sharers) {
-        const other = yield* readThreadMetadata(sharer.threadId);
+        const other = yield* readThreadMetadata(sharer);
         if (other.archivedAt === null && other.settledOverride !== "settled") return;
       }
       const run = yield* projectScripts.runForThread({
@@ -891,7 +884,7 @@ export const make = Effect.gen(function* () {
         return Effect.sync(() => {
           shellClosedThreads.delete(event.threadId);
         }).pipe(
-          Effect.andThen(cleanUpSettledThread(event.threadId)),
+          Effect.andThen(NodeSqliteClient.backgroundReads(cleanUpSettledThread(event.threadId))),
           Effect.andThen(admission.enqueueFull),
         );
       case "thread.pull-request-link-updated":
@@ -938,6 +931,7 @@ export const make = Effect.gen(function* () {
   const start: ThreadSettlementServiceV2["Service"]["start"] = Effect.fn(
     "ThreadSettlementServiceV2.start",
   )(function* () {
+    const cursor = yield* sink.latestSequence().pipe(Effect.orDie);
     const settingsChanges = yield* settingsService.subscribeChanges;
     const mergedPullRequests = yield* pullRequests.subscribeMerges;
     const initialSettings = yield* settingsService.getSettings.pipe(Effect.orDie);
@@ -947,6 +941,7 @@ export const make = Effect.gen(function* () {
         yield* admission.enqueueFull;
         yield* admission.drainFull;
       }).pipe(Effect.repeat(Schedule.spaced("1 minute")), Effect.asVoid),
+      { settleDelay: true },
     );
     yield* forkParked(
       Stream.runForEach(settingsChanges, (settings) => {
@@ -971,12 +966,15 @@ export const make = Effect.gen(function* () {
       ),
     );
     yield* forkParked(
-      supervise("ThreadSettlementService.events", () =>
-        Effect.gen(function* () {
-          yield* admission.enqueueFull;
-          yield* Stream.runForEach(orchestrator.streamDomainEvents, processEvent);
-        }),
-      ),
+      Effect.gen(function* () {
+        yield* admission.enqueueFull;
+        yield* runResumableReactor(
+          "ThreadSettlementService.events",
+          cursor,
+          (afterSequence) => sink.stream({ afterSequence, journal: true }),
+          (stored) => processEvent(stored.event),
+        );
+      }),
     );
   });
 

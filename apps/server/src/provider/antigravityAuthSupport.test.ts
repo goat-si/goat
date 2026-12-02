@@ -104,7 +104,7 @@ describe("Antigravity process environment", () => {
         SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 0",
         GEMINI_HOME: profile.geminiHome,
         AGY_ACP_FORCE_FILE_STORAGE: "1",
-        AGY_CLI_DISABLE_AUTO_UPDATE: "1",
+        AGY_CLI_DISABLE_AUTO_UPDATE: "true",
         ANTIGRAVITY_HARNESS_PATH: "/release/harness",
         BROWSER: profile.browserCommand,
         PYTHONUNBUFFERED: "1",
@@ -929,5 +929,67 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
         expect(yield* fs.exists(profileDirectory)).toBe(false);
       }
     }),
+  );
+
+  it.effect.skipIf(!symlinksSupported)(
+    "strips static goat MCP entries in staged runtime homes while keeping siblings and sources intact",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fs.makeTempDirectoryScoped();
+        const userHome = path.join(dir, "home");
+        const profileDir = path.join(dir, "profile");
+        const userMcp = path.join(userHome, ".gemini", "config", "mcp_config.json");
+        const profile = yield* prepareAntigravityProfile({
+          profileDirectory: profileDir,
+          userHome,
+          skipUserSkills: true,
+        });
+        const stage = Effect.fnUntraced(function* (name: string, skipUserMcpConfig = false) {
+          const directory = path.join(dir, name);
+          yield* fs.makeDirectory(directory);
+          yield* prepareAntigravityRuntimeHome({ directory, profile, userHome, skipUserMcpConfig });
+          return path.join(directory, "config", "mcp_config.json");
+        });
+        const readJson = (file: string) => fs.readFileString(file).pipe(Effect.map(decodeJson));
+        yield* fs.makeDirectory(path.dirname(userMcp), { recursive: true });
+        for (const [name, raw] of [
+          ["missing", undefined],
+          ["malformed", "{bad"],
+          ["bad-servers", '{"mcpServers":["goat"]}'],
+        ] as const) {
+          if (raw !== undefined) yield* fs.writeFileString(userMcp, raw);
+          expect(yield* fs.exists(yield* stage(name))).toBe(false);
+          if (raw !== undefined) expect(yield* fs.readFileString(userMcp)).toBe(raw);
+        }
+        const userRaw =
+          '{"mcpServers":{"goat":{"url":"http://127.0.0.1:3773/mcp"},"paper":{"command":"paper"}},"customFlag":true}';
+        yield* fs.writeFileString(userMcp, userRaw);
+        expect(yield* readJson(yield* stage("user"))).toEqual({
+          mcpServers: { paper: { command: "paper" } },
+          customFlag: true,
+        });
+        expect(yield* fs.readFileString(userMcp)).toBe(userRaw);
+        expect(yield* fs.exists(yield* stage("skip", true))).toBe(false);
+        const profileMcp = path.join(profileDir, "config", "mcp_config.json");
+        const profileRaw = '{"mcpServers":{"goat":{"url":"http://p"},"own":{}}}';
+        const legacySrc = path.join(dir, "legacy.json");
+        const legacyRaw = '{"mcpServers":{"goat":{"url":"http://l"},"keep":{}}}';
+        yield* fs.makeDirectory(path.dirname(profileMcp), { recursive: true });
+        yield* fs.writeFileString(profileMcp, profileRaw);
+        yield* fs.writeFileString(legacySrc, legacyRaw);
+        const rt2 = path.join(dir, "profile-and-legacy");
+        yield* fs.makeDirectory(rt2);
+        yield* fs.symlink(legacySrc, path.join(rt2, "mcp_config.json"));
+        yield* prepareAntigravityRuntimeHome({ directory: rt2, profile, userHome });
+        expect([
+          yield* readJson(path.join(rt2, "config", "mcp_config.json")),
+          yield* readJson(path.join(rt2, "mcp_config.json")),
+        ]).toEqual([{ mcpServers: { own: {} } }, { mcpServers: { keep: {} } }]);
+        expect([yield* fs.readFileString(profileMcp), yield* fs.readFileString(legacySrc)]).toEqual(
+          [profileRaw, legacyRaw],
+        );
+      }),
   );
 });

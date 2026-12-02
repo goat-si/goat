@@ -12,6 +12,7 @@ import * as HostProcess from "@goat/shared/HostProcess";
 import * as Cause from "effect/Cause";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -41,6 +42,7 @@ import {
   prunePinnedRuntimes,
 } from "./pinnedRuntime.ts";
 import * as ServiceLauncherClient from "./serviceLauncherClient.ts";
+import * as SshRuntimeAutoUpdate from "./sshRuntimeAutoUpdate.ts";
 import { bootServiceRuntimeReferences } from "./bootServiceRuntimeReferences.ts";
 import { runStagedServicePreflight } from "./servicePreflight.ts";
 import { isExactServiceVersion } from "./serviceProtocol.ts";
@@ -223,6 +225,7 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* (option
   const serverConfig = yield* ServerConfig.ServerConfig;
   const desktopAppUpdate = yield* DesktopAppUpdate.DesktopAppUpdate;
   const launcher = yield* ServiceLauncherClient.ServiceLauncherClient;
+  const sshRuntime = yield* Effect.serviceOption(SshRuntimeAutoUpdate.SshRuntimeAutoUpdate);
   const runner = yield* ProcessRunner.ProcessRunner;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -232,7 +235,15 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* (option
   const releaseBaseUrl = Option.getOrUndefined(
     yield* Config.String(CLI_RELEASE_BASE_URL_ENV).pipe(Config.option),
   );
-  const inFlight = yield* Ref.make(false);
+  type InFlightState =
+    | { readonly _tag: "Idle" }
+    | {
+        readonly _tag: "Preparing";
+        readonly targetVersion: string;
+        readonly deferred: Deferred.Deferred<void, ServerSelfUpdateError>;
+      }
+    | { readonly _tag: "Updating" };
+  const inFlightState = yield* Ref.make<InFlightState>({ _tag: "Idle" });
   const audit = yield* MaintenanceAudit.MaintenanceAudit;
   const admission = yield* RuntimeAdmission.RuntimeAdmission;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -300,21 +311,93 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* (option
     );
   });
 
+  const canStageSshRuntime = Effect.gen(function* () {
+    if (capability !== null || Option.isNone(sshRuntime) || !sshRuntime.value.supported) {
+      return false;
+    }
+    return yield* sshRuntime.value.owned;
+  });
+
   const prepare: ServerSelfUpdate["Service"]["prepare"] = (targetVersion) =>
     Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
-        if (capability !== "boot-service" || !isExactServiceVersion(targetVersion)) {
+        const sshStageable = capability === "boot-service" ? false : yield* canStageSshRuntime;
+        if (
+          (capability !== "boot-service" && !sshStageable) ||
+          !isExactServiceVersion(targetVersion)
+        ) {
           return yield* failWith(
             "Background preparation requires a launcher-managed server and an exact goat version.",
           );
         }
-        if (yield* Ref.getAndSet(inFlight, true)) {
+        type PrepareDecision =
+          | {
+              readonly _tag: "Start";
+              readonly deferred: Deferred.Deferred<void, ServerSelfUpdateError>;
+            }
+          | {
+              readonly _tag: "Join";
+              readonly deferred: Deferred.Deferred<void, ServerSelfUpdateError>;
+            }
+          | { readonly _tag: "Busy" };
+        const nextDeferred = yield* Deferred.make<void, ServerSelfUpdateError>();
+        const decision = yield* Ref.modify(
+          inFlightState,
+          (state): readonly [PrepareDecision, InFlightState] => {
+            if (state._tag === "Idle") {
+              return [
+                { _tag: "Start", deferred: nextDeferred },
+                { _tag: "Preparing", targetVersion, deferred: nextDeferred },
+              ];
+            }
+            if (state._tag === "Preparing" && state.targetVersion === targetVersion) {
+              return [{ _tag: "Join", deferred: state.deferred }, state];
+            }
+            return [{ _tag: "Busy" }, state];
+          },
+        );
+        if (decision._tag === "Busy") {
           return yield* failWith("A server update is already in progress.");
         }
-        return yield* restore(prepareRuntime(targetVersion)).pipe(
-          Effect.asVoid,
-          Effect.ensuring(Ref.set(inFlight, false)),
+        if (decision._tag === "Join") {
+          return yield* restore(Deferred.await(decision.deferred));
+        }
+        const work =
+          capability === "boot-service"
+            ? prepareRuntime(targetVersion).pipe(Effect.asVoid)
+            : Effect.gen(function* () {
+                if (Option.isNone(sshRuntime)) {
+                  return yield* failWith(
+                    "Background preparation requires a launcher-managed server and an exact goat version.",
+                  );
+                }
+                if (yield* sshRuntime.value.isUpdating) {
+                  return yield* failWith("A server update is already in progress.");
+                }
+                yield* sshRuntime.value.prepare(targetVersion);
+              });
+        const settled = yield* restore(work).pipe(
+          Effect.result,
+          Effect.onExit((exit) =>
+            Exit.isFailure(exit)
+              ? Ref.set(inFlightState, { _tag: "Idle" }).pipe(
+                  Effect.andThen(
+                    Deferred.fail(
+                      decision.deferred,
+                      failWith("Background preparation was interrupted."),
+                    ),
+                  ),
+                )
+              : Effect.void,
+          ),
         );
+        yield* Ref.set(inFlightState, { _tag: "Idle" });
+        if (settled._tag === "Success") {
+          yield* Deferred.succeed(decision.deferred, undefined);
+          return;
+        }
+        yield* Deferred.fail(decision.deferred, settled.failure);
+        return yield* settled.failure;
       }),
     );
 
@@ -330,7 +413,10 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* (option
       const targetVersion = input.targetVersion.trim();
       yield* reportProgress("downloading");
       yield* prepare(targetVersion);
-      return { targetVersion, method: "boot-service" as const };
+      return {
+        targetVersion,
+        method: capability === "boot-service" ? ("boot-service" as const) : ("respawn" as const),
+      };
     }
     if (capability === "desktop-managed") {
       if (desktopAppUpdate.available) {
@@ -350,7 +436,10 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* (option
     if (!isExactServiceVersion(targetVersion)) {
       return yield* failWith(`'${targetVersion}' is not an exact goat version.`);
     }
-    if (yield* Ref.getAndSet(inFlight, true)) {
+    const acquired = yield* Ref.modify(inFlightState, (state) =>
+      state._tag === "Idle" ? [true, { _tag: "Updating" as const }] : [false, state],
+    );
+    if (!acquired) {
       return yield* failWith("A server update is already in progress.");
     }
 
@@ -458,12 +547,12 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* (option
         runtimePath: paths.entryPath,
       });
       return { targetVersion, method: "boot-service" as const, updateId };
-    }).pipe(Effect.onError(() => Ref.set(inFlight, false)));
+    }).pipe(Effect.onError(() => Ref.set(inFlightState, { _tag: "Idle" })));
   });
 
   return ServerSelfUpdate.of({
     capability,
-    isUpdating: Ref.get(inFlight),
+    isUpdating: Ref.get(inFlightState).pipe(Effect.map((state) => state._tag !== "Idle")),
     prepare,
     update,
     commitDesktopUpdate: Effect.fn("ServerSelfUpdate.commitDesktopUpdate")(

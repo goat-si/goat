@@ -22,6 +22,7 @@ import * as Ref from "effect/Ref";
 import * as ConnectionResolver from "./resolver.ts";
 import {
   BearerConnectionCredential,
+  BearerConnectionProfile,
   SshConnectionProfile,
   type ConnectionProfile,
 } from "./catalog.ts";
@@ -31,6 +32,7 @@ import {
   putConnectionCredentialInCatalog,
 } from "../platform/storageDocument.ts";
 import {
+  BearerConnectionTarget,
   ConnectionBlockedError,
   ConnectionTransientError,
   PrimaryConnectionTarget,
@@ -395,7 +397,10 @@ describe("ConnectionResolver", () => {
           Effect.provide(layerBroker),
         );
         const saved = Option.getOrThrow(yield* credentials.get(target.connectionId));
-        expect(saved.sshPairingGrant).toEqual(change === "add" ? grant : undefined);
+        expect(saved._tag).toBe("BearerConnectionCredential");
+        if (saved._tag === "BearerConnectionCredential") {
+          expect(saved.sshPairingGrant).toEqual(change === "add" ? grant : undefined);
+        }
       }),
   );
 
@@ -417,7 +422,7 @@ describe("ConnectionResolver", () => {
         token: "new-fixture-token",
         sshPairingGrant: grant,
       });
-      let document = {
+      let document: typeof EMPTY_CONNECTION_CATALOG_DOCUMENT = {
         ...EMPTY_CONNECTION_CATALOG_DOCUMENT,
         targets: [target],
         credentials: [
@@ -447,7 +452,10 @@ describe("ConnectionResolver", () => {
         },
         prepareSsh: () =>
           Effect.sync(() => {
-            document.credentials = [{ connectionId: target.connectionId, credential: newer }];
+            document = {
+              ...document,
+              credentials: [{ connectionId: target.connectionId, credential: newer }],
+            };
             return {
               bootstrap: {
                 target: SSH_TARGET,
@@ -632,6 +640,7 @@ describe("hub proxy preparation", () => {
         const prepared = yield* resolver.prepare(catalogEntry(target, Option.some(profile)));
         expect(prepared.httpBaseUrl).toBe("https://hub.test/hub/nodes/node%2Fpath/");
         expect(prepared.httpAuthorization).toEqual(authorization);
+        expect(prepared.descriptor).toMatchObject(descriptor);
         expect(requests.map((request) => request.url)).toEqual([
           "https://hub.test/hub/nodes/node%2Fpath/.well-known/goat/environment",
           "https://hub.test/hub/nodes/node%2Fpath/api/auth/websocket-ticket",
@@ -653,23 +662,106 @@ describe("hub proxy preparation", () => {
       }),
   );
 
-  it.effect("refuses an identity mismatch before issuing a ticket", () =>
+  it.effect(
+    "fetches the descriptor and websocket ticket concurrently and attaches descriptor",
+    () =>
+      Effect.gen(function* () {
+        let releaseDescriptor!: () => void;
+        let releaseTicket!: () => void;
+        const descriptorGate = new Promise<void>((resolve) => {
+          releaseDescriptor = resolve;
+        });
+        const ticketGate = new Promise<void>((resolve) => {
+          releaseTicket = resolve;
+        });
+        let inFlight = 0;
+        const layer = yield* makeDependencies({
+          hubAuth: {
+            resolve: () =>
+              Effect.succeed({ httpBaseUrl: "https://hub.test/", authorization: null }),
+          },
+          fetch: (async (url) => {
+            inFlight += 1;
+            if (inFlight === 2) {
+              releaseDescriptor();
+              releaseTicket();
+            }
+            if (String(url).includes("websocket-ticket")) {
+              await ticketGate;
+              return Response.json({ ticket: "hub-ticket", expiresAt: "2026-10-20T00:00:00.000Z" });
+            }
+            await descriptorGate;
+            return Response.json(descriptor);
+          }) satisfies typeof fetch,
+        });
+        const resolver = yield* ConnectionResolver.ConnectionResolver.pipe(Effect.provide(layer));
+        const { prepared } = yield* resolver.prepareForUpdate(
+          catalogEntry(target, Option.some(profile)),
+        );
+        expect(inFlight).toBe(2);
+        expect(prepared.descriptor).toMatchObject(descriptor);
+      }),
+  );
+
+  it.effect("forwards an authorized descriptor on bearer connections without refetching it", () =>
     Effect.gen(function* () {
-      let calls = 0;
+      const bearerTarget = new BearerConnectionTarget({
+        environmentId: ENVIRONMENT_ID,
+        label: "Bearer",
+        connectionId: "bearer-1",
+      });
+      const bearerProfile = new BearerConnectionProfile({
+        connectionId: bearerTarget.connectionId,
+        environmentId: ENVIRONMENT_ID,
+        label: "Bearer",
+        httpBaseUrl: ENDPOINT.httpBaseUrl,
+        wsBaseUrl: ENDPOINT.wsBaseUrl,
+      });
+      const bearerDescriptor = {
+        ...descriptor,
+        platform: { os: "linux" as const, arch: "x64" as const },
+        capabilities: { repositoryIdentity: true, shellThreadFamilies: true },
+      };
+      const layer = yield* makeDependencies({
+        credentials: [
+          [bearerTarget.connectionId, new BearerConnectionCredential({ token: "tok" })],
+        ],
+        fetch: () => Promise.reject(new Error("Unexpected descriptor refetch")),
+        authorizeBearer: (input) =>
+          Effect.succeed({
+            environmentId: input.expectedEnvironmentId,
+            label: "Bearer",
+            httpBaseUrl: input.httpBaseUrl,
+            socketUrl: `${ENDPOINT.wsBaseUrl}/ws?wsTicket=bearer`,
+            httpAuthorization: { _tag: "Bearer" as const, token: input.bearerToken },
+            descriptor: bearerDescriptor,
+          }),
+      });
+      const resolver = yield* ConnectionResolver.ConnectionResolver.pipe(Effect.provide(layer));
+      const prepared = yield* resolver.prepare(
+        catalogEntry(bearerTarget, Option.some(bearerProfile)),
+      );
+      expect(prepared.descriptor).toEqual(bearerDescriptor);
+    }),
+  );
+
+  it.effect("refuses an identity mismatch before opening a socket", () =>
+    Effect.gen(function* () {
       const layer = yield* makeDependencies({
         hubAuth: {
           resolve: () => Effect.succeed({ httpBaseUrl: "https://hub.test", authorization: null }),
         },
-        fetch: (() => {
-          calls++;
-          return Promise.resolve(Response.json({ ...descriptor, environmentId: "wrong-node" }));
-        }) satisfies typeof fetch,
+        fetch: ((url) =>
+          Promise.resolve(
+            String(url).includes("websocket-ticket")
+              ? Response.json({ ticket: "hub-ticket", expiresAt: "2026-10-20T00:00:00.000Z" })
+              : Response.json({ ...descriptor, environmentId: "wrong-node" }),
+          )) satisfies typeof fetch,
       });
       const resolver = yield* ConnectionResolver.ConnectionResolver.pipe(Effect.provide(layer));
       expect(
         yield* Effect.flip(resolver.prepare(catalogEntry(target, Option.some(profile)))),
       ).toMatchObject({ _tag: "ConnectionBlockedError", reason: "configuration" });
-      expect(calls).toBe(1);
     }),
   );
 

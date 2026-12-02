@@ -1,4 +1,4 @@
-import { assert, describe, it } from "@effect/vitest";
+import { assert, describe, expect, it } from "@effect/vitest";
 import { TurnItemId, ThreadId } from "@goat/contracts";
 import {
   MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH,
@@ -181,5 +181,36 @@ describe("openCodeToolTurnItem", () => {
       },
     );
     assert.deepInclude(item, { type: "file_change", fileName: "src/index.ts", ...expected });
+  });
+
+  it.each([
+    { toolName: "grep", field: "preview" },
+    { toolName: "websearch", field: "snippet" },
+  ])("keeps the $toolName preview clip on a whole character", ({ toolName, field }) => {
+    const item = openCodeToolTurnItem(
+      {
+        id: TurnItemId.make("search-item"),
+        threadId: ThreadId.make("thread"),
+        runId: null,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 0,
+        status: "completed",
+        title: toolName,
+        startedAt: null,
+        completedAt: null,
+        updatedAt: DateTime.makeUnsafe("2026-11-04T00:00:00Z"),
+      },
+      {
+        name: toolName,
+        input: { query: "example" },
+        output: `${"a".repeat(7_999)}😀a`,
+        completedMetadata: undefined,
+      },
+    );
+    expect(item).toMatchObject({ results: [{ [field]: "a".repeat(7_999) }] });
   });
 });

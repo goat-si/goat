@@ -11,8 +11,10 @@ import {
   DesktopCuaFrames,
   DesktopCuaWatch,
   DesktopCuaHumanInputReport,
+  DesktopCuaPersonStopReport,
   DesktopCuaPrivateModeReport,
   DesktopCuaReadinessReport,
+  DesktopCuaSessionLockReport,
 } from "./cua.ts";
 import { DesktopUpdateStateSchema } from "./ipc.ts";
 import { DesktopCuaManifestRequest, DesktopCuaManifestReport } from "./desktopCuaManifest.ts";
@@ -333,6 +335,7 @@ export const ShellEnvironmentPatch = Schema.Struct({
   SSL_CERT_DIR: Schema.optionalKey(Schema.NullOr(Schema.String)),
   NODE_EXTRA_CA_CERTS: Schema.optionalKey(Schema.NullOr(Schema.String)),
   GOAT_RELEASE_BASE_URL: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  DO_NOT_TRACK: Schema.optionalKey(Schema.NullOr(Schema.String)),
   GOAT_TELEMETRY_ENABLED: Schema.optionalKey(Schema.NullOr(Schema.String)),
   T3CODE_TELEMETRY_ENABLED: Schema.optionalKey(Schema.NullOr(Schema.String)), // goat-rename: legacy
   GOAT_OTEL_SDK_DISABLED: Schema.optionalKey(Schema.NullOr(Schema.String)),
@@ -340,6 +343,7 @@ export const ShellEnvironmentPatch = Schema.Struct({
   GOAT_GITHUB_APP_CLIENT_ID: Schema.optionalKey(Schema.NullOr(Schema.String)),
   __MISE_DIFF: Schema.optionalKey(Schema.NullOr(Schema.String)),
   JAVA_HOME: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  PNPM_HOME: Schema.optionalKey(Schema.NullOr(Schema.String)),
   FNM_DIR: Schema.optionalKey(Schema.NullOr(Schema.String)),
   FNM_MULTISHELL_PATH: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
@@ -366,6 +370,8 @@ export const DesktopHostTelemetryMessage = Schema.Union([
   DesktopCuaPrivateModeReport,
   DesktopCuaReadinessReport,
   DesktopCuaFrame,
+  DesktopCuaPersonStopReport,
+  DesktopCuaSessionLockReport,
 ]);
 export type DesktopHostTelemetryMessage = typeof DesktopHostTelemetryMessage.Type;
 

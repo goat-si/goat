@@ -63,7 +63,7 @@ it.effect(
     ),
 );
 
-it.effect.each([15, 60] as const)("logs slow after %s seconds of credited silence", (seconds) =>
+it.effect.each([15, 30] as const)("logs slow after %s seconds of credited silence", (seconds) =>
   Effect.scoped(
     Effect.gen(function* () {
       const logs: unknown[] = [];
