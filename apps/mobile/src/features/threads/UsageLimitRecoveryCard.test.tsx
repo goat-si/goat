@@ -10,6 +10,14 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+vi.mock("../../i18n/I18nProvider", () => ({
+  useGT:
+    () =>
+    (source: string, { time }: { time?: string } = {}) =>
+      source.replace("{time}", time ?? ""),
+  useFormattingLocale: () => "en",
+}));
+
 type ButtonProps = { label: string; disabled?: boolean; onPress: () => void };
 
 vi.mock("react-native", () => ({
