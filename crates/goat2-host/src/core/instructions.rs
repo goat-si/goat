@@ -349,6 +349,7 @@ const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
             "thread.status",
             "thread.read",
             "thread.diff",
+            "thread.turn_diff",
             "thread.list",
             "thread.search",
             "thread.send",

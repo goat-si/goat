@@ -21,6 +21,7 @@ It is identical at the lift script pin `916b5ccc1b2`. The GOAT 2 provider adapte
 
 | GOAT 2 path | v1 source | How |
 |---|---|---|
+| `crates/goat2-host/src/mcp/registry.json`, `src/api.rs`, `src/core/mcp_ops.rs`, `src/checkpoint/mod.rs` | `packages/contracts/src/agentSurface/entries/thread.ts:51-81`, `apps/server/src/mcp/ThreadDiffMcpService.ts:38-56`, `apps/server/src/checkpointing/CheckpointDiffQuery.ts:94-267`, `apps/server/src/mcp/toolkits/pullRequests/readBudget.ts:43-56` @ `aff016ec4486d50c56662e879ab93d4ad5d371b8` | MCP turn diff metadata lifted and handler ported over GOAT 2 checkpoint index and Changes-panel diff generation. |
 | `apps/desktop/src/permissions/systemSettings.ts`, `main.ts`, `preload.cts` | `apps/desktop/src/permissions/MacPermission.ts:1-19`, `ipc/methods/window.ts:330-346` @ `916b5ccc1b2` | Pane URLs adapted; notifications and automation URLs, allowlist validation and tests are new. |
 | `apps/web/src/settings/PermissionsPage.tsx`, `apps/web/src/host/computerUsePermissions.ts` | `apps/web/src/components/settings/CuaSetupDialog.logic.ts:113-122`, `CuaGrantSteps.tsx:27-80`, `NotificationSettings.tsx:49-76` @ `916b5ccc1b2` | Grant copy and visible polling adapted; settings page, capability gate, statuses and tests are new. |
 | `apps/web/src/settings/PermissionsPage.tsx` | `apps/desktop/src/permissions/MacPermissions.ts:31-43` @ `916b5ccc1b2` | C5-44 grantee label is new; v1 supplies a target to its guide. |
