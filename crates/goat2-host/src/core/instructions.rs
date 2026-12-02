@@ -444,6 +444,7 @@ const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
             "terminal.restart",
             "terminal.close",
             "html.list",
+            "html.preview",
             "html.render",
             "attachment.prepare_upload",
             "attachment.pending_list",
@@ -1182,6 +1183,7 @@ mod tests {
             "request.ask",
             "environment.settings_read",
             "environment.settings_update",
+            "html.preview",
             "html.render",
             "decision.request",
             "docs.search",
@@ -1193,12 +1195,10 @@ mod tests {
                 "real surface should include `{expected}`: {real}"
             );
         }
-        for unlisted in ["memory.recall", "html.preview"] {
-            assert!(
-                !real.contains(unlisted),
-                "real surface must not include unlisted `{unlisted}`: {real}"
-            );
-        }
+        assert!(
+            !real.contains("memory.recall"),
+            "real surface must not include unlisted `memory.recall`: {real}"
+        );
     }
 
     #[test]
@@ -1415,7 +1415,7 @@ mod tests {
         assert!(minimal.contains("pull_request.activity"));
         // Never claims unlisted tools, session-disabled cell tools or unimplemented worktree isolation options.
         assert!(!minimal.contains("memory.recall"));
-        assert!(!minimal.contains("html.preview"));
+        assert!(minimal.contains("html.preview"));
         assert!(!minimal.contains("`screen.run`"));
         assert!(!minimal.contains("`code.run`"));
         // MCP-3b serves decision.request, so its lane rule is listed.

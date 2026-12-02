@@ -1056,6 +1056,7 @@ impl McpHost for Fake {
     }
     async fn dispatch_extra(&self, _: &api::Caller, path: &str, _: Value) -> Option<SurfaceResult> {
         let leaked: &'static str = match path {
+            "html.preview" => "html.preview",
             "pull_request.link" => "pull_request.link",
             "pull_request.list" => "pull_request.list",
             "pull_request.watch" => "pull_request.watch",
@@ -1874,6 +1875,10 @@ fn registry_examples_decode() {
                 "html.render" => serde_json::from_value::<api::HtmlRenderArgs>(a)
                     .map(|a| assert_eq!(a.check(), Ok(()))),
                 "html.list" => serde_json::from_value::<api::HtmlListArgs>(a).map(|_| ()),
+                "html.preview" => {
+                    serde_json::from_value::<crate::html_render::preview::PreviewArgs>(a)
+                        .map(|_| ())
+                }
                 "handoff.create" => {
                     serde_json::from_value::<goat2_contracts::RequestSecretInput>(a).map(|_| ())
                 }
@@ -2294,6 +2299,7 @@ fn registry_schema_fields_match_structs() {
             "request.ask" => fields::<api::RequestAskArgs>(e),
             "html.render" => fields::<api::HtmlRenderArgs>(e),
             "html.list" => fields::<api::HtmlListArgs>(e),
+            "html.preview" => fields::<crate::html_render::preview::PreviewArgs>(e),
             "handoff.withdraw" => fields::<api::HandoffWithdrawArgs>(e),
             "decision.list" => fields::<crate::bot::decisions::DecisionListArgs>(e),
             "decision.read" => fields::<crate::bot::decisions::DecisionReadArgs>(e),
@@ -2663,6 +2669,7 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "schedule.delivery_list"
                 | "scheduler.status"
                 | "decision.request"
+                | "html.preview"
                 | "task.read"
                 | "task.cancel"
                 | "thread.search"

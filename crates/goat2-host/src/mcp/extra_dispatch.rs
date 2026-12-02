@@ -369,6 +369,9 @@ fn decode_arg<T: DeserializeOwned>(args: Value, entry: &Value) -> Result<T, Box<
 /// Returns `None` if `path` is not handled by `extra_dispatch`.
 pub(super) fn validate(path: &str, args: &Value) -> Option<Result<(), serde_json::Error>> {
     match path {
+        "html.preview" => Some(check_decode::<crate::html_render::preview::PreviewArgs>(
+            args,
+        )),
         // Core extra paths
         "decision.request" => Some(check_decode::<api::DecisionRequestArgs>(args)),
         "task.read" => Some(check_decode::<api::TaskReadArgs>(args)),
@@ -464,6 +467,7 @@ pub(super) async fn dispatch(
             Some(host.thread_unwatch(caller, decoded).await)
         }
         "pull_request.link"
+        | "html.preview"
         | "pull_request.list"
         | "pull_request.watch"
         | "pull_request.unwatch"
@@ -517,6 +521,7 @@ pub(crate) async fn handle_host(
     args: Value,
 ) -> Option<SurfaceResult> {
     match path {
+        "html.preview" => Some(handle_html_preview(host, caller, args).await),
         "pull_request.link" => Some(handle_pr_link(host, caller, args).await),
         "pull_request.list" => Some(handle_pr_list(host, caller, args).await),
         "pull_request.watch" => Some(handle_pr_watch(host, caller, args).await),
@@ -3063,6 +3068,216 @@ fn is_full_access_user_thread(host: &Host, thread_id: &ThreadId) -> bool {
             && card.parent.is_none()
             && card.bot_id.is_none()
     })
+}
+
+// v1 handlers.ts:27-52 and HtmlRender.ts:625-632. A preview path is read by the
+// host only for a full-access caller. Keep permits with blocking reads after a timeout.
+async fn prepare_html_preview(
+    host: &Host,
+    caller: &Caller,
+    args: &crate::html_render::preview::PreviewArgs,
+) -> Result<(String, Vec<String>), Box<SurfaceResult>> {
+    use crate::html_render::{RENDER_DEADLINE, preview};
+    let full_access = host
+        .store()
+        .card(&caller.thread_id)
+        .is_some_and(|card| card.engine.runtime_mode == RuntimeMode::FullAccess);
+    let source = args.source(full_access).map_err(|e| {
+        let denied = e == preview::PreviewInputError::PathDenied;
+        Box::new(SurfaceResult::err(
+            if denied {
+                ErrorCode::PermissionDenied
+            } else {
+                ErrorCode::InvalidRequest
+            },
+            if denied {
+                "capability_denied"
+            } else {
+                "invalid_request"
+            },
+            e.to_string(),
+            false,
+        ))
+    })?;
+    let data_dir = host.options().data_dir.clone();
+    let result = tokio::time::timeout(RENDER_DEADLINE, async move {
+        let permit = crate::core::mcp_ops::render_permits()
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("preview permits are never closed");
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            preview::prepare(source, Some(&data_dir), full_access)
+        })
+        .await
+    })
+    .await;
+    match result {
+        Ok(Ok(Ok(page))) => Ok(page),
+        Ok(Ok(Err(error))) => Err(Box::new(error.into_result())),
+        Ok(Err(_)) => Err(Box::new(SurfaceResult::err(
+            ErrorCode::Internal,
+            "orchestration_error",
+            "The page could not be prepared.",
+            false,
+        ))),
+        Err(_) => Err(Box::new(SurfaceResult::err(
+            ErrorCode::Timeout,
+            "preview_timeout",
+            "The page could not be prepared in time; try again.",
+            true,
+        ))),
+    }
+}
+
+struct PreviewProfile(PathBuf);
+impl Drop for PreviewProfile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+async fn handle_html_preview(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {
+    use crate::html_render::{browser_capture, browser_install, preview, public_proxy};
+    use base64::Engine as _;
+    if host
+        .store()
+        .card(&caller.thread_id)
+        .is_some_and(|card| crate::core::is_plan_mode_card(&card))
+    {
+        return crate::core::plan_mode_read_only_error("html.preview");
+    }
+    let args: preview::PreviewArgs = match serde_json::from_value(args) {
+        Ok(args) => args,
+        Err(error) => {
+            return SurfaceResult::err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                error.to_string(),
+                false,
+            );
+        }
+    };
+    let (html, missing) = match prepare_html_preview(host, caller, &args).await {
+        Ok(page) => page,
+        Err(result) => return *result,
+    };
+    let data_dir = &host.options().data_dir;
+    let executable = match browser_install::executable(data_dir).await {
+        Ok(path) => path,
+        Err(message) => {
+            return SurfaceResult::err(
+                ErrorCode::Unavailable,
+                "preview_browser_unavailable",
+                message,
+                true,
+            );
+        }
+    };
+    static BROWSERS: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
+    let _permit = match BROWSERS
+        .get_or_init(|| tokio::sync::Semaphore::new(2))
+        .acquire()
+        .await
+    {
+        Ok(permit) => permit,
+        Err(_) => {
+            return SurfaceResult::err(
+                ErrorCode::Unavailable,
+                "preview_browser_unavailable",
+                "Preview browser is unavailable.",
+                true,
+            );
+        }
+    };
+    let root = data_dir.join("html-preview-profiles");
+    let profile = root.join(format!("{:032x}", rand::random::<u128>()));
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    if std::fs::create_dir_all(&root).is_err() || builder.create(&profile).is_err() {
+        return SurfaceResult::err(
+            ErrorCode::Internal,
+            "orchestration_error",
+            "Could not create a browser profile.",
+            false,
+        );
+    }
+    let profile = PreviewProfile(profile);
+    let proxy = match public_proxy::PublicProxy::start().await {
+        Ok(proxy) => proxy,
+        Err(_) => {
+            return SurfaceResult::err(
+                ErrorCode::Internal,
+                "orchestration_error",
+                "Could not start the preview proxy.",
+                true,
+            );
+        }
+    };
+    let width = args.width() as u32;
+    let no_sandbox = std::env::var_os("GOAT_SERVER_BROWSER_SANDBOX").is_some_and(|v| v == "0");
+    let result = browser_capture::capture_html_screenshot(
+        &executable,
+        &html,
+        width,
+        args.appearance(),
+        proxy.port,
+        &profile.0,
+        no_sandbox,
+    )
+    .await;
+    let fake_hosts = proxy
+        .fake_ip_hosts
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    proxy.shutdown().await;
+    let mut result = match result {
+        Ok(result) => result,
+        Err(error) => {
+            return SurfaceResult::err(
+                ErrorCode::Internal,
+                "orchestration_error",
+                error.to_string(),
+                true,
+            );
+        }
+    };
+    for (host, address) in fake_hosts {
+        result.console_messages.push(browser_capture::ConsoleMessage {
+            level: "warning".into(),
+            text: format!("DNS returned blocked 198.18.0.0/15 addresses, which may come from Clash or Mihomo fake-IP DNS. Inline the resource, add its host to fake-ip-filter, or switch DNS to redir-host. Affected host: {host} ({address})"),
+        });
+    }
+    let bytes = match base64::engine::general_purpose::STANDARD.decode(&result.png) {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            return SurfaceResult::err(
+                ErrorCode::Internal,
+                "orchestration_error",
+                "The browser returned an invalid PNG.",
+                false,
+            );
+        }
+    };
+    let mut value = json!({"width": width, "contentHeight": result.content_height, "capturedHeight": result.captured_height, "consoleMessages": result.console_messages, "screenshot": {"imageRef":"html-preview", "mimeType":"image/png", "width":width, "height":result.captured_height}});
+    if !missing.is_empty() {
+        value["missingImages"] = json!(missing);
+    }
+    SurfaceResult::Ok {
+        value,
+        meta: None,
+        images: vec![crate::screen::app_port::AppImage {
+            image_ref: "html-preview".into(),
+            mime_type: "image/png",
+            bytes,
+        }],
+    }
 }
 
 async fn handle_computer_use_request(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {
@@ -7930,6 +8145,97 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn html_preview_registered_route_captures_png_when_browser_configured() {
+        if std::env::var_os("GOAT2_TEST_CHROME").is_none() {
+            eprintln!("skipping registered preview: GOAT2_TEST_CHROME is unset");
+            return;
+        }
+        let (host, codex, dir) = make_host().await;
+        let cwd = dir.path().display().to_string();
+        let (tid, caller) = start_thread_with_mode(
+            &host,
+            &codex,
+            "html-preview-real",
+            &cwd,
+            RuntimeMode::FullAccess,
+        )
+        .await;
+        let service = crate::mcp::Service::for_test(Arc::new(host.clone()));
+        let breaker = crate::mcp::circuit_breaker::McpCircuitBreaker::new(
+            crate::mcp::circuit_breaker::CircuitBreakerConfig::default(),
+        )
+        .unwrap();
+        let grant = crate::api::McpGrant {
+            thread_id: tid,
+            process_generation: caller.process_generation,
+            host_generation: 1,
+            screen_capable: true,
+            driver_kind: Some("codex".to_owned()),
+            provider_instance_id: Some("codex".to_owned()),
+            code_mode_setting: goat2_contracts::ProviderCodeMode::Auto,
+        };
+        let result = service.call(&breaker, grant, "html.preview", json!({"width":320,"html":"<!doctype html><style>html,body{height:400px;margin:0}h1{margin:0}</style><h1>HTML preview</h1><script>console.log('preview ok')</script>"})).await;
+        match result {
+            SurfaceResult::Ok { value, images, .. } => {
+                assert_eq!(value["width"], 320);
+                assert_eq!(value["contentHeight"], 400);
+                assert!(
+                    value["consoleMessages"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|entry| entry["text"] == "preview ok")
+                );
+                assert_eq!(images.len(), 1);
+                assert_eq!(images[0].mime_type, "image/png");
+                assert!(images[0].bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+                if let Some(path) = std::env::var_os("GOAT2_TEST_PREVIEW_OUT") {
+                    std::fs::write(path, &images[0].bytes).unwrap();
+                }
+            }
+            other => panic!("registered preview failed: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn html_preview_file_access_follows_thread_runtime_mode() {
+        let (host, codex, dir) = make_host().await;
+        let cwd = dir.path().display().to_string();
+        let (_, full) =
+            start_thread_with_mode(&host, &codex, "html-full", &cwd, RuntimeMode::FullAccess).await;
+        let (_, supervised) = start_thread_with_mode(
+            &host,
+            &codex,
+            "html-supervised",
+            &cwd,
+            RuntimeMode::ApprovalRequired,
+        )
+        .await;
+        let scratch =
+            tempfile::tempdir_in(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"))
+                .unwrap();
+        let image = scratch.path().join("private.png");
+        std::fs::write(&image, b"\x89PNG\r\n\x1a\ncontents").unwrap();
+        let image = image.to_str().unwrap();
+        let args: crate::html_render::preview::PreviewArgs =
+            serde_json::from_value(json!({"html":format!("<script>const src='{image}'</script>")}))
+                .unwrap();
+        let (supervised_page, missing) = prepare_html_preview(&host, &supervised, &args)
+            .await
+            .unwrap();
+        assert_eq!(missing, [image]);
+        assert!(!supervised_page.contains("data:image/png;base64,"));
+        let (full_page, missing) = prepare_html_preview(&host, &full, &args).await.unwrap();
+        assert!(missing.is_empty());
+        assert!(full_page.contains("data:image/png;base64,"));
+        let path: crate::html_render::preview::PreviewArgs =
+            serde_json::from_value(json!({"path":"/test.html"})).unwrap();
+        assert!(
+            matches!(*prepare_html_preview(&host, &supervised, &path).await.unwrap_err(), SurfaceResult::Error { error } if error.code == ErrorCode::PermissionDenied && error.reason == "capability_denied")
+        );
+    }
+
+    #[tokio::test]
     async fn plan_mode_hard_refuses_cua_and_write_actions_with_plan_mode_read_only() {
         let desk = Arc::new(HostDesk::default());
         let (host, codex, dir) = make_host_with_desk(Some(desk)).await;
@@ -7962,6 +8268,7 @@ mod tests {
                 json!({ "url": "https://github.com/acme/repo/pull/77" }),
             ),
             ("queue.resume", json!({})),
+            ("html.preview", json!({"html": "<p>hello</p>"})),
         ];
         for (path, payload) in write_calls {
             let res = handle_host(&host, &caller, path, payload).await.unwrap();
@@ -8308,6 +8615,7 @@ mod tests {
                 "html.render",
                 json!({ "html": "<p>hi</p>", "title": "t", "height": 200 }),
             ),
+            ("html.preview", json!({"html": "<p>hello</p>"})),
             (
                 "bot.notes_change",
                 json!({

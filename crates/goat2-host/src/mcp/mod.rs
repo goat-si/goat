@@ -878,6 +878,9 @@ macro_rules! decode {
 /// mutations, `thread.{send,merge_back,...}`, `pull_request.link`, `html.render`,
 /// `bot.notes_change`, etc.) is hard-refused with `plan_mode_read_only`.
 pub(crate) fn plan_mode_allows_path(path: &str, entry: &Value) -> bool {
+    if path == "html.preview" {
+        return false;
+    }
     if entry["effect"].as_str() == Some("read") {
         return true;
     }
@@ -2411,7 +2414,7 @@ impl Service {
             && path != "code.run"
             && path != "surface.call"
             && !PLAN_MODE_ASK_REPORT_PATHS.contains(&path)
-            && e["effect"].as_str() != Some("read")
+            && (e["effect"].as_str() != Some("read") || path == "html.preview")
             && (plan_card || self.host.caller_in_plan_mode(&caller).await)
         {
             return SurfaceResult::err(
@@ -3688,6 +3691,14 @@ mod core_signature_tests {
     }
 
     #[test]
+    fn html_preview_is_blocked_in_plan_even_with_read_effect() {
+        assert!(!plan_mode_allows_path(
+            "html.preview",
+            &json!({"effect":"read"})
+        ));
+    }
+
+    #[test]
     fn plan_mode_blocks_every_non_read_listed_path_except_explicit_allowlist() {
         const EXPLICIT_NON_READ_ALLOWLIST: &[&str] = &[
             "code.run",
@@ -3707,7 +3718,10 @@ mod core_signature_tests {
             let path = entry["path"].as_str().expect("registry path");
             let effect = entry["effect"].as_str().expect("registry effect");
             let allowed = plan_mode_allows_path(path, entry);
-            if effect == "read" {
+            if path == "html.preview" {
+                assert!(!allowed, "preview scripts may send public network requests");
+                checked_blocked += 1;
+            } else if effect == "read" {
                 assert!(
                     allowed,
                     "read-only path {path} must stay allowed in Plan mode"

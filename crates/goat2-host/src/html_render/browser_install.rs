@@ -1,0 +1,605 @@
+//! Browser discovery and pinned Chrome for Testing installation for HTML preview.
+//!
+//! The download is untrusted until both its length and digest match the pinned release. Extract
+//! into a private staging directory, reject escaping paths and links, then publish by rename.
+
+use std::collections::{HashMap, HashSet};
+use std::io::{Read, Write};
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+
+use sha2::{Digest, Sha256};
+
+const VERSION: &str = "157.0.8103.78";
+const INSTALLING: &str = "GOAT is installing its headless browser. Try again in a minute.";
+const MAX_UNPACKED: u64 = 1024 * 1024 * 1024;
+
+#[derive(Clone, Copy)]
+struct Release {
+    platform: &'static str,
+    bytes: u64,
+    sha256: &'static str,
+}
+
+fn release(os: &str, arch: &str) -> Option<Release> {
+    let (platform, bytes, sha256) = match (os, arch) {
+        ("linux", "x86_64") => (
+            "linux64",
+            127_965_683,
+            "f90329720fb61e5a76da9b6b509b6ad12a484c9c5df0359403e935177c6d153a",
+        ),
+        ("linux", "aarch64") => (
+            "linux-arm64",
+            128_047_138,
+            "912fbf877e53de34d7b3cca5104f3b95607d41bd35412ccc6cd2a599ff0c0dbf",
+        ),
+        ("macos", "aarch64") => (
+            "mac-arm64",
+            104_822_985,
+            "17bf66d53c1b1104dcb641c5b331cd4ac5d200c778f5feed0934a0b92deaf8d6",
+        ),
+        ("macos", "x86_64") => (
+            "mac-x64",
+            110_132_547,
+            "f1a6a9561eaf1f409849538de663695d36d72fbf1ebca4d42e47c7b5f2a157f3",
+        ),
+        ("windows", "x86") => (
+            "win32",
+            120_403_126,
+            "d9829c59dcc79d9e6e920f8ab841f2a9a055dcf54229d756ac0b42dfec303910",
+        ),
+        ("windows", "x86_64" | "aarch64") => (
+            "win64",
+            126_047_001,
+            "2138c1583d25d6f3abec5269943b2f430207d87a539895aa9e90cc4697ec0e1f",
+        ),
+        _ => return None,
+    };
+    Some(Release {
+        platform,
+        bytes,
+        sha256,
+    })
+}
+
+impl Release {
+    fn url(self) -> String {
+        format!(
+            "https://storage.googleapis.com/chrome-for-testing-public/{VERSION}/{0}/chrome-headless-shell-{0}.zip",
+            self.platform
+        )
+    }
+    fn executable(self, data_dir: &Path) -> PathBuf {
+        data_dir
+            .join("tools/chrome-headless-shell")
+            .join(self.platform)
+            .join(VERSION)
+            .join(if self.platform.starts_with("win") {
+                "chrome-headless-shell.exe"
+            } else {
+                "chrome-headless-shell"
+            })
+    }
+}
+
+fn runnable(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+pub(super) fn system_browser() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    let fixed: &[&str] = &[
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    ];
+    #[cfg(not(target_os = "macos"))]
+    let fixed: &[&str] = &[];
+    for candidate in fixed {
+        let path = PathBuf::from(candidate);
+        if runnable(&path) {
+            return Some(path);
+        }
+    }
+    #[cfg(target_os = "windows")]
+    for key in ["PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"] {
+        if let Some(base) = std::env::var_os(key) {
+            let path = PathBuf::from(base).join("Google/Chrome/Application/chrome.exe");
+            if runnable(&path) {
+                return Some(path);
+            }
+        }
+    }
+    let names: &[&str] = if cfg!(windows) {
+        &["chrome.exe", "chromium.exe"]
+    } else {
+        &[
+            "google-chrome",
+            "google-chrome-stable",
+            "chromium",
+            "chromium-browser",
+            "chrome",
+        ]
+    };
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            if !dir.is_absolute() {
+                continue;
+            }
+            for name in names {
+                let path = dir.join(name);
+                if runnable(&path) {
+                    return Some(path);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[derive(Clone)]
+enum State {
+    Installing,
+    Done(PathBuf),
+    Failed(String),
+}
+static INSTALLS: OnceLock<Mutex<HashMap<PathBuf, State>>> = OnceLock::new();
+
+/// Finds a system browser or a previously installed shell. Otherwise starts one background install
+/// per data directory and immediately returns a retryable message; failures remain visible.
+pub async fn executable(data_dir: &Path) -> Result<PathBuf, String> {
+    #[cfg(test)]
+    if let Some(path) = std::env::var_os("GOAT2_TEST_CHROME").map(PathBuf::from) {
+        return runnable(&path)
+            .then_some(path)
+            .ok_or_else(|| "GOAT2_TEST_CHROME is not executable.".to_owned());
+    }
+    if let Some(path) = system_browser() {
+        return Ok(path);
+    }
+    let release = release(std::env::consts::OS, std::env::consts::ARCH).ok_or_else(|| {
+        format!(
+            "GOAT's headless browser is not available on {}-{}.",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        )
+    })?;
+    let data_dir = if data_dir.is_absolute() {
+        data_dir.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|e| e.to_string())?
+            .join(data_dir)
+    };
+    let path = release.executable(&data_dir);
+    if runnable(&path) {
+        return Ok(path);
+    }
+    let installs = INSTALLS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut states = installs
+        .lock()
+        .map_err(|_| "Browser installer state is unavailable.".to_string())?;
+    match states.get(&data_dir) {
+        Some(State::Installing) => return Err(INSTALLING.to_string()),
+        Some(State::Done(path)) if runnable(path) => return Ok(path.clone()),
+        Some(State::Failed(error)) => {
+            let error = error.clone();
+            states.remove(&data_dir);
+            return Err(error);
+        }
+        _ => {}
+    }
+    states.insert(data_dir.clone(), State::Installing);
+    tokio::spawn(async move {
+        let result = install(&data_dir, release).await;
+        let state = match result {
+            Ok(path) => State::Done(path),
+            Err(e) => State::Failed(format!("GOAT could not install its headless browser: {e}")),
+        };
+        if let Ok(mut states) = installs.lock() {
+            states.insert(data_dir, state);
+        }
+    });
+    Err(INSTALLING.to_string())
+}
+
+struct Staging(PathBuf);
+impl Drop for Staging {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+async fn install(data_dir: &Path, release: Release) -> Result<PathBuf, String> {
+    let executable = release.executable(data_dir);
+    let destination = executable
+        .parent()
+        .ok_or("Invalid browser install path")?
+        .to_path_buf();
+    let root = destination.parent().ok_or("Invalid browser install root")?;
+    std::fs::create_dir_all(root).map_err(|e| format!("Cannot create install directory: {e}"))?;
+    let staging_path = root.join(format!(".install-{:032x}", rand::random::<u128>()));
+    let mut staging_dir = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        staging_dir.mode(0o700);
+    }
+    staging_dir
+        .create(&staging_path)
+        .map_err(|e| format!("Cannot create staging directory: {e}"))?;
+    let staging = Staging(staging_path);
+    let archive_path = staging.0.join("download.zip");
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&archive_path)
+        .map_err(|e| e.to_string())?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15 * 60))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let mut response = client
+        .get(release.url())
+        .send()
+        .await
+        .map_err(|e| format!("Browser download failed: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("Browser download failed: {e}"))?;
+    if response
+        .content_length()
+        .is_some_and(|n| n != release.bytes)
+    {
+        return Err("Browser download size did not match the pinned release.".into());
+    }
+    let mut hash = Sha256::new();
+    let mut total = 0u64;
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| format!("Browser download failed: {e}"))?
+    {
+        total = total
+            .checked_add(chunk.len() as u64)
+            .ok_or("Browser download is too large")?;
+        if total > release.bytes {
+            return Err("Browser download exceeded the pinned size.".into());
+        }
+        hash.update(&chunk);
+        file.write_all(&chunk)
+            .map_err(|e| format!("Cannot save browser download: {e}"))?;
+    }
+    let digest = hash.finalize();
+    let digest_hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    if total != release.bytes || digest_hex != release.sha256 {
+        return Err("Browser download failed its size or SHA-256 check.".into());
+    }
+    drop(file);
+    let unpacked = staging.0.join("browser");
+    let expected = executable
+        .file_name()
+        .ok_or("Invalid executable name")?
+        .to_string_lossy()
+        .into_owned();
+    let extract_root = format!("chrome-headless-shell-{}/", release.platform);
+    let extract_path = unpacked.clone();
+    tokio::task::spawn_blocking(move || {
+        extract(&archive_path, &extract_path, &extract_root, &expected)
+    })
+    .await
+    .map_err(|e| format!("Browser extraction stopped: {e}"))??;
+    match std::fs::rename(&unpacked, &destination) {
+        Ok(()) => {}
+        Err(_) if runnable(&executable) => return Ok(executable),
+        Err(e) => return Err(format!("Cannot publish browser installation: {e}")),
+    }
+    if !runnable(&executable) {
+        return Err("Installed browser is missing or not executable.".into());
+    }
+    Ok(executable)
+}
+
+fn checked_relative(name: &str) -> Option<PathBuf> {
+    if name.contains(['\\', '\0', ':']) {
+        return None;
+    }
+    let path = Path::new(name);
+    if path
+        .components()
+        .any(|c| !matches!(c, Component::Normal(_)))
+    {
+        return None;
+    }
+    Some(path.to_path_buf())
+}
+
+fn resolve_link(start: &Path, links: &HashMap<PathBuf, PathBuf>) -> bool {
+    let mut current = start.to_path_buf();
+    for _ in 0..40 {
+        let parts: Vec<_> = current.components().collect();
+        let mut prefix = PathBuf::new();
+        let mut replaced = None;
+        for (i, part) in parts.iter().enumerate() {
+            prefix.push(part.as_os_str());
+            if let Some(target) = links.get(&prefix) {
+                let mut components: Vec<_> = prefix
+                    .parent()
+                    .unwrap_or(Path::new(""))
+                    .components()
+                    .map(|c| c.as_os_str().to_owned())
+                    .collect();
+                for c in target.components().chain(parts[i + 1..].iter().copied()) {
+                    match c {
+                        Component::Normal(v) => components.push(v.to_owned()),
+                        Component::CurDir => {}
+                        Component::ParentDir => {
+                            if components.pop().is_none() {
+                                return false;
+                            }
+                        }
+                        _ => return false,
+                    }
+                }
+                let mut next = PathBuf::new();
+                for c in components {
+                    next.push(c);
+                }
+                if next.as_os_str().is_empty() {
+                    return false;
+                }
+                replaced = Some(next);
+                break;
+            }
+        }
+        match replaced {
+            Some(next) => current = next,
+            None => return true,
+        }
+    }
+    false
+}
+
+fn extract(archive: &Path, destination: &Path, root: &str, expected: &str) -> Result<(), String> {
+    let unsafe_entry = || "Browser archive contains an unexpected or unsafe entry.".to_string();
+    let file = std::fs::File::open(archive).map_err(|e| e.to_string())?;
+    let mut zip =
+        zip::ZipArchive::new(file).map_err(|e| format!("Invalid browser archive: {e}"))?;
+    std::fs::create_dir(destination).map_err(|e| e.to_string())?;
+    let mut seen = HashSet::new();
+    let mut links = HashMap::new();
+    let mut found = false;
+    let mut total = 0u64;
+    for index in 0..zip.len() {
+        let mut entry = zip
+            .by_index(index)
+            .map_err(|e| format!("Invalid browser archive entry: {e}"))?;
+        let name = entry.name().map_err(|_| unsafe_entry())?;
+        let relative = name.strip_prefix(root).ok_or_else(unsafe_entry)?;
+        if relative.is_empty() {
+            if !entry.is_dir() {
+                return Err(unsafe_entry());
+            }
+            continue;
+        }
+        let rel = checked_relative(relative.trim_end_matches('/')).ok_or_else(unsafe_entry)?;
+        if !seen.insert(rel.clone()) {
+            return Err(unsafe_entry());
+        }
+        let mode = entry.unix_mode().unwrap_or(0);
+        let kind = mode & 0o170000;
+        let symlink = entry.is_symlink();
+        if kind != 0
+            && kind
+                != if symlink {
+                    0o120000
+                } else if entry.is_dir() {
+                    0o040000
+                } else {
+                    0o100000
+                }
+        {
+            return Err(unsafe_entry());
+        }
+        total = total.checked_add(entry.size()).ok_or_else(unsafe_entry)?;
+        if total > MAX_UNPACKED {
+            return Err(unsafe_entry());
+        }
+        let target = destination.join(&rel);
+        if symlink {
+            if entry.size() == 0 || entry.size() > 4096 {
+                return Err(unsafe_entry());
+            }
+            let mut link = String::new();
+            entry
+                .read_to_string(&mut link)
+                .map_err(|_| unsafe_entry())?;
+            if link.contains(['\\', '\0', ':']) || Path::new(&link).is_absolute() {
+                return Err(unsafe_entry());
+            }
+            links.insert(rel, PathBuf::from(link));
+        } else if entry.is_dir() {
+            std::fs::create_dir_all(&target).map_err(|e| e.to_string())?;
+        } else {
+            std::fs::create_dir_all(target.parent().ok_or_else(unsafe_entry)?)
+                .map_err(|e| e.to_string())?;
+            let mut output = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&target)
+                .map_err(|e| e.to_string())?;
+            std::io::copy(&mut entry, &mut output)
+                .map_err(|e| format!("Cannot unpack browser: {e}"))?;
+            #[cfg(unix)]
+            if mode & 0o777 != 0 {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode & 0o777))
+                    .map_err(|e| e.to_string())?;
+            }
+            if rel == Path::new(expected) {
+                found = true;
+            }
+        }
+    }
+    if !found {
+        return Err(format!("Browser archive does not contain {expected}."));
+    }
+    for rel in links.keys() {
+        if rel
+            .ancestors()
+            .skip(1)
+            .any(|ancestor| links.contains_key(ancestor))
+            || !resolve_link(rel, &links)
+        {
+            return Err(unsafe_entry());
+        }
+    }
+    for (rel, link) in links {
+        let target = destination.join(rel);
+        std::fs::create_dir_all(target.parent().ok_or_else(unsafe_entry)?)
+            .map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(link, target).map_err(|e| e.to_string())?;
+        #[cfg(not(unix))]
+        {
+            let _ = (link, target);
+            return Err("Browser archive contains unsupported symbolic links.".into());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zip::write::SimpleFileOptions;
+
+    fn archive(entries: &[(&str, &[u8])]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir_in(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"))
+            .unwrap();
+        let mut zip =
+            zip::ZipWriter::new(std::fs::File::create(dir.path().join("archive.zip")).unwrap());
+        for (name, body) in entries {
+            zip.start_file(*name, SimpleFileOptions::default().unix_permissions(0o755))
+                .unwrap();
+            zip.write_all(body).unwrap();
+        }
+        zip.finish().unwrap();
+        dir
+    }
+
+    #[test]
+    fn pinned_releases_match_v1() {
+        assert_eq!(release("linux", "x86_64").unwrap().bytes, 127_965_683);
+        assert_eq!(
+            release("macos", "aarch64").unwrap().sha256,
+            "17bf66d53c1b1104dcb641c5b331cd4ac5d200c778f5feed0934a0b92deaf8d6"
+        );
+        assert_eq!(release("windows", "aarch64").unwrap().platform, "win64");
+        assert!(release("linux", "x86").is_none());
+        assert_eq!(
+            release("linux", "x86_64").unwrap().url(),
+            "https://storage.googleapis.com/chrome-for-testing-public/157.0.8103.78/linux64/chrome-headless-shell-linux64.zip"
+        );
+    }
+
+    #[test]
+    fn extracts_expected_executable_and_rejects_traversal_and_missing() {
+        let good = archive(&[("root/chrome-headless-shell", b"browser")]);
+        extract(
+            &good.path().join("archive.zip"),
+            &good.path().join("out"),
+            "root/",
+            "chrome-headless-shell",
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read(good.path().join("out/chrome-headless-shell")).unwrap(),
+            b"browser"
+        );
+        let bad = archive(&[("root/../escape", b"bad")]);
+        assert!(
+            extract(
+                &bad.path().join("archive.zip"),
+                &bad.path().join("out"),
+                "root/",
+                "chrome-headless-shell"
+            )
+            .is_err()
+        );
+        assert!(!bad.path().join("escape").exists());
+        let missing = archive(&[("root/other", b"other")]);
+        assert!(
+            extract(
+                &missing.path().join("archive.zip"),
+                &missing.path().join("out"),
+                "root/",
+                "chrome-headless-shell"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn rejects_escaping_and_cyclic_links() {
+        let mut links = HashMap::new();
+        links.insert(PathBuf::from("a"), PathBuf::from("../outside"));
+        assert!(!resolve_link(Path::new("a"), &links));
+        links.insert(PathBuf::from("a"), PathBuf::from("b"));
+        links.insert(PathBuf::from("b"), PathBuf::from("a"));
+        assert!(!resolve_link(Path::new("a"), &links));
+        links.insert(PathBuf::from("b"), PathBuf::from("dir/file"));
+        assert!(resolve_link(Path::new("a"), &links));
+    }
+
+    #[test]
+    fn extraction_rejects_symlink_escape() {
+        let dir = tempfile::tempdir_in(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"))
+            .unwrap();
+        let archive = dir.path().join("archive.zip");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+        zip.start_file(
+            "root/chrome-headless-shell",
+            SimpleFileOptions::default().unix_permissions(0o755),
+        )
+        .unwrap();
+        zip.write_all(b"browser").unwrap();
+        zip.add_symlink("root/link", "../../outside", SimpleFileOptions::default())
+            .unwrap();
+        zip.finish().unwrap();
+        assert!(
+            extract(
+                &archive,
+                &dir.path().join("out"),
+                "root/",
+                "chrome-headless-shell"
+            )
+            .is_err()
+        );
+        assert!(!dir.path().join("outside").exists());
+    }
+
+    #[tokio::test]
+    async fn pinned_download_installs_when_requested() {
+        let Some(dir) = std::env::var_os("GOAT2_TEST_INSTALL_DIR") else {
+            eprintln!("skipping browser download: GOAT2_TEST_INSTALL_DIR is unset");
+            return;
+        };
+        let release = release(std::env::consts::OS, std::env::consts::ARCH).unwrap();
+        let installed = install(Path::new(&dir), release).await.unwrap();
+        assert!(runnable(&installed));
+    }
+}

@@ -264,6 +264,14 @@ impl GoatCallPort for ServiceGoatCallPort {
                 }
                 Err(err) => Self::surface_to_outcome(err.into(), true),
             }
+        } else if canonical_path == "html.preview" {
+            GoatCallOutcome::Error {
+                code: "invalid_argument".to_owned(),
+                reason: "not_callable_in_code_cell".to_owned(),
+                message: "Call html.preview directly with goat_call; code cells cannot return its screenshot image.".to_owned(),
+                retryable: false,
+                effect_started: false,
+            }
         } else if matches!(canonical_path, "code.run" | "screen.run" | "surface.call") {
             GoatCallOutcome::Error {
                 code: "invalid_argument".to_owned(),

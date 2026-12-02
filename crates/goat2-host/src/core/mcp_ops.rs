@@ -8462,7 +8462,7 @@ fn card_matches_statuses(card: &ThreadCard, busy: bool, wanted: &[String]) -> bo
 }
 
 /// Pages prepared at once across the host (html.render; lane E review of 8c583c014a).
-fn render_permits() -> &'static std::sync::Arc<tokio::sync::Semaphore> {
+pub(crate) fn render_permits() -> &'static std::sync::Arc<tokio::sync::Semaphore> {
     static PERMITS: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> =
         std::sync::OnceLock::new();
     PERMITS.get_or_init(|| {
