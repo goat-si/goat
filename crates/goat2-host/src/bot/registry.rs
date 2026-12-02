@@ -215,6 +215,29 @@ pub(crate) fn delete_bot(host: &Host, bot_id: &BotId) -> Result<Option<BotProfil
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
         Err(err) => return Err(err.into()),
     }
+    // Also remove canonical unified bot notes (`memory/bots/<id>/`) and its derived search index
+    // partition so deleted bots never leave orphaned notes on disk or in search results.
+    if let Ok(notes_file) = host
+        .inner
+        .memory
+        .bot_notes()
+        .canonical_notes_path(bot_id.as_str())
+        && let Some(notes_dir) = notes_file.parent()
+    {
+        match std::fs::remove_dir_all(notes_dir) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err.into()),
+        }
+    }
+    if let Err(err) = host
+        .inner
+        .memory
+        .bot_notes()
+        .remove_bot_index(bot_id.as_str())
+    {
+        tracing::warn!(bot = %bot_id, %err, "failed to remove deleted bot notes search index partition");
+    }
     {
         let mut bots = host.inner.bots.lock().expect("bots");
         bots.retain(|b| &b.bot_id != bot_id);

@@ -1811,6 +1811,49 @@ mod tests {
                 .is_empty()
         );
 
+        // 6. Deleting an archived member bot removes canonical `memory/bots/<id>/MEMORY.md`
+        //    and clears its search index partition.
+        let member = create_member_bot(&host, "member-notes-del", "Temp Notes Bot").await;
+        let member_notes_path = crate::bot::notes::notes_path(dir.path(), member.bot_id.as_str());
+        super::write_bot_notes(
+            &host,
+            &member.bot_id,
+            format!(
+                "{}- 2026-12-02: Remember quarterly cleanup tokenless note\n",
+                crate::bot::notes::NOTES_HEADER
+            ),
+            None,
+        )
+        .await
+        .expect("write member bot notes");
+        assert!(member_notes_path.is_file());
+        assert!(
+            !host
+                .inner
+                .memory
+                .bot_notes()
+                .search_bot_notes(member.bot_id.as_str(), "quarterly", 5)
+                .unwrap()
+                .hits
+                .is_empty()
+        );
+        super::archive_bot(&host, &member.bot_id).await.unwrap();
+        super::delete_bot(&host, &member.bot_id).await.unwrap();
+        assert!(
+            !member_notes_path.exists(),
+            "deleted bot's canonical memory/bots/<id>/MEMORY.md must be removed"
+        );
+        assert!(
+            host.inner
+                .memory
+                .bot_notes()
+                .search_bot_notes(member.bot_id.as_str(), "quarterly", 5)
+                .unwrap()
+                .hits
+                .is_empty(),
+            "deleted bot's notes index partition must be cleared"
+        );
+
         host.shutdown().await;
     }
 }

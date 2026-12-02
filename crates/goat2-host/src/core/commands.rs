@@ -1285,7 +1285,7 @@ async fn handle_merge_back_inner(
             },
         );
         drop(guard);
-        return handoff_take_over(host, &thread_id, &request_id).await;
+        return Box::pin(handoff_take_over(host, &thread_id, &request_id)).await;
     }
     // External work runs outside the lock so other commands can proceed.
     let unlocked = matches!(
@@ -4966,7 +4966,7 @@ pub(crate) fn mcp_app_model_context_for_provider(
             "SELECT server, tool, item_id, text
              FROM mcp_app_model_contexts
              WHERE conversation_thread_id = ?1
-             ORDER BY updated_at ASC, rowid ASC",
+             ORDER BY updated_at DESC, rowid DESC",
         )
         .ok()?;
     let rows = stmt
@@ -4980,26 +4980,52 @@ pub(crate) fn mcp_app_model_context_for_provider(
         })
         .ok()?;
 
-    let mut sections = Vec::new();
+    const OMITTED_PREFIX: &str = "[older MCP app context omitted]\n\n";
+    const TRUNCATED_SUFFIX: &str = "\n...[truncated]";
+    let max_body_with_prefix = MCP_APP_MODEL_CONTEXT_MAX_BYTES.saturating_sub(OMITTED_PREFIX.len());
+    let mut kept_newest_first: Vec<String> = Vec::new();
+    let mut used_bytes = 0usize;
+    let mut omitted_older = false;
+
     for row in rows.flatten() {
         let (server, tool, item_id, text) = row;
         if text.trim().is_empty() {
             continue;
         }
-        sections.push(format!(
-            "[MCP App: {server}/{tool} (item {item_id})]\n{text}"
-        ));
+        let section = format!("[MCP App: {server}/{tool} (item {item_id})]\n{text}");
+        if kept_newest_first.is_empty() {
+            if section.len() <= MCP_APP_MODEL_CONTEXT_MAX_BYTES {
+                used_bytes = section.len();
+                kept_newest_first.push(section);
+            } else {
+                let mut end =
+                    MCP_APP_MODEL_CONTEXT_MAX_BYTES.saturating_sub(TRUNCATED_SUFFIX.len());
+                while end > 0 && !section.is_char_boundary(end) {
+                    end -= 1;
+                }
+                let mut clipped = section[..end].to_owned();
+                clipped.push_str(TRUNCATED_SUFFIX);
+                used_bytes = clipped.len();
+                kept_newest_first.push(clipped);
+            }
+            continue;
+        }
+        let next_bytes = used_bytes.saturating_add(2).saturating_add(section.len());
+        if next_bytes <= max_body_with_prefix {
+            used_bytes = next_bytes;
+            kept_newest_first.push(section);
+        } else {
+            omitted_older = true;
+            break;
+        }
     }
-    if sections.is_empty() {
+    if kept_newest_first.is_empty() {
         return None;
     }
-    let mut body = sections.join("\n\n");
-    if body.len() > MCP_APP_MODEL_CONTEXT_MAX_BYTES {
-        let mut end = MCP_APP_MODEL_CONTEXT_MAX_BYTES;
-        while end > 0 && !body.is_char_boundary(end) {
-            end -= 1;
-        }
-        body.truncate(end);
+    kept_newest_first.reverse();
+    let mut body = kept_newest_first.join("\n\n");
+    if omitted_older {
+        body = format!("{OMITTED_PREFIX}{body}");
     }
     Some(format!(
         "<mcp_app_model_context>\n{body}\n</mcp_app_model_context>"
@@ -8843,5 +8869,51 @@ mod dedupe_tests {
             rerun: false,
         };
         assert!(wildcard.matches(&diff_cmd, &dummy));
+    }
+
+    #[test]
+    fn mcp_app_model_context_keeps_newest_within_16kib_with_omission_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let conv = ThreadId::new("conv-budget");
+        let src = ThreadId::new("conv-budget");
+        let older_text = format!("OLDER_STATE {}", "a".repeat(10 * 1024));
+        let newer_text = format!("NEWER_STATE {}", "b".repeat(10 * 1024));
+
+        upsert_mcp_app_model_context_blocking(
+            dir.path(),
+            &conv,
+            &src,
+            &ItemId::new("item-old"),
+            "srv",
+            "tool",
+            Some(&older_text),
+        )
+        .unwrap();
+        // Ensure distinct updated_at/rowid ordering.
+        upsert_mcp_app_model_context_blocking(
+            dir.path(),
+            &conv,
+            &src,
+            &ItemId::new("item-new"),
+            "srv",
+            "tool",
+            Some(&newer_text),
+        )
+        .unwrap();
+
+        let rendered =
+            mcp_app_model_context_for_provider(dir.path(), &conv).expect("rendered model context");
+        assert!(
+            rendered.contains("[older MCP app context omitted]"),
+            "omission marker expected when older entries exceed 16 KiB budget"
+        );
+        assert!(
+            rendered.contains("NEWER_STATE"),
+            "newest app model context must be preserved"
+        );
+        assert!(
+            !rendered.contains("OLDER_STATE"),
+            "older app model context should be omitted first"
+        );
     }
 }
