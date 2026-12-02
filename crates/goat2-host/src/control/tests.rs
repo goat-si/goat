@@ -1496,3 +1496,625 @@ async fn draining_local_transitions_to_drained_on_zero_runs_and_unknown_remote_s
         "Draining -> Drained transition must persist cleanly to disk"
     );
 }
+
+#[test]
+fn agent_settings_boundary_rejects_all_nine_person_only_keys_without_echoing_secrets() {
+    use super::settings;
+
+    let secret_payload = "super-secret-agent-boundary-value-424242";
+    let person_only_keys = [
+        "mcpServers",
+        "goatBotAlerts",
+        "keepAwakeWhileAgentsWork",
+        "enableAgentThemeWrites",
+        "showAgentCursor",
+        "cursorNameLabel",
+        "cursorWindowBorder",
+        "memoryEnabled",
+        "memorySyncEnabled",
+    ];
+
+    for key in person_only_keys {
+        assert!(settings::is_known_key(key), "expected known key: {key}");
+        assert!(
+            !settings::is_agent_writable(key),
+            "expected person-only key: {key}"
+        );
+
+        let mut patch = Map::new();
+        patch.insert(
+            key.to_owned(),
+            json!({ "token": secret_payload, "apiKey": SAMPLE_TOKEN }),
+        );
+
+        let validate_err = settings::validate_patch(&patch).unwrap_err();
+        assert_eq!(validate_err.code, ErrorCode::PermissionDenied, "{key}");
+        assert_eq!(validate_err.reason, "setting_not_allowed", "{key}");
+        assert!(!validate_err.message.contains(secret_payload), "{key}");
+        assert!(!validate_err.message.contains(SAMPLE_TOKEN), "{key}");
+
+        let frame_err =
+            settings::build_update_frame("req-1".to_owned(), "crid-1".to_owned(), &patch)
+                .unwrap_err();
+        assert_eq!(frame_err.code, ErrorCode::PermissionDenied, "{key}");
+        assert_eq!(frame_err.reason, "setting_not_allowed", "{key}");
+        assert!(!frame_err.message.contains(secret_payload), "{key}");
+        assert!(!frame_err.message.contains(SAMPLE_TOKEN), "{key}");
+
+        let cli_err = settings::parse_cli_value(key, secret_payload).unwrap_err();
+        assert_eq!(cli_err.code, ErrorCode::PermissionDenied, "{key}");
+        assert_eq!(cli_err.reason, "setting_not_allowed", "{key}");
+        assert!(!cli_err.message.contains(secret_payload), "{key}");
+    }
+}
+
+#[test]
+fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
+    use std::collections::BTreeSet;
+
+    use goat2_contracts::{HostSettings, WorktreeCleanup};
+
+    use super::settings;
+
+    let descriptors = settings::all_setting_descriptors();
+    assert_eq!(descriptors.len(), 21);
+
+    let descriptor_keys: BTreeSet<&str> = descriptors.iter().map(|d| d.key).collect();
+    assert_eq!(
+        descriptor_keys.len(),
+        descriptors.len(),
+        "duplicate descriptor keys detected"
+    );
+
+    // Every field serialized by HostSettings::default() must be covered by a descriptor.
+    let default_val = serde_json::to_value(HostSettings::default()).unwrap();
+    let default_keys: BTreeSet<&str> = default_val
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    for key in &default_keys {
+        assert!(
+            descriptor_keys.contains(key),
+            "HostSettings default field '{key}' missing from all_setting_descriptors()"
+        );
+    }
+
+    // Populate optional fields (worktree_cleanup skips when None) to verify exact 1-to-1 parity.
+    let populated = HostSettings {
+        worktree_cleanup: Some(WorktreeCleanup::Off),
+        ..HostSettings::default()
+    };
+    let populated_val = serde_json::to_value(populated).unwrap();
+    let host_settings_keys: BTreeSet<&str> = populated_val
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        descriptor_keys, host_settings_keys,
+        "SettingDescriptor list drifted from HostSettings fields"
+    );
+
+    let mut agent_count = 0usize;
+    let mut person_count = 0usize;
+    for desc in descriptors {
+        assert!(settings::is_known_key(desc.key), "{}", desc.key);
+        assert_eq!(
+            settings::is_agent_writable(desc.key),
+            desc.agent_writable,
+            "{}",
+            desc.key
+        );
+        assert!(!desc.value_type.is_empty(), "{}", desc.key);
+        assert!(!desc.description.is_empty(), "{}", desc.key);
+        if desc.agent_writable {
+            agent_count += 1;
+        } else {
+            person_count += 1;
+        }
+
+        // Verify camelCase serialization of SettingDescriptor.
+        let serialized = serde_json::to_value(desc).unwrap();
+        assert_eq!(serialized["key"], desc.key);
+        assert_eq!(serialized["valueType"], desc.value_type);
+        assert_eq!(serialized["agentWritable"], desc.agent_writable);
+        assert_eq!(serialized["description"], desc.description);
+    }
+    assert_eq!(agent_count, 12);
+    assert_eq!(person_count, 9);
+}
+
+#[test]
+fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
+    use goat2_contracts::{
+        AgentToolListing, CursorNameLabel, GoatBotAlertsKnown, SnoozePresetInput,
+        WorktreeCleanupPatch, WorktreeKeepWhenKnown,
+    };
+
+    use super::settings;
+
+    // Empty patch is refused.
+    let empty_err = settings::validate_human_patch(&Map::new()).unwrap_err();
+    assert_eq!(empty_err.code, ErrorCode::InvalidRequest);
+    assert_eq!(empty_err.reason, "empty_patch");
+
+    // Unknown key is refused with redacted key name and never echoes raw value.
+    let secret_payload = "human-patch-secret-never-echo-55555";
+    let mut unknown_patch = Map::new();
+    unknown_patch.insert(format!("badKey_{SAMPLE_TOKEN}"), json!(secret_payload));
+    let unknown_err = settings::validate_human_patch(&unknown_patch).unwrap_err();
+    assert_eq!(unknown_err.code, ErrorCode::InvalidRequest);
+    assert_eq!(unknown_err.reason, "unknown_setting");
+    assert!(!unknown_err.message.contains(SAMPLE_TOKEN));
+    assert!(!unknown_err.message.contains(secret_payload));
+
+    // All 20 UpdateSettings fields (12 agent-writable + 8 non-MCP person-only).
+    let mut patch = Map::new();
+    patch.insert("computerUseEnabled".to_owned(), json!(false));
+    patch.insert("newWorktreesStartFromOrigin".to_owned(), json!(false));
+    patch.insert(
+        "textGenerationModelSelection".to_owned(),
+        json!({ "instanceId": "codex", "model": "gpt-6-luna" }),
+    );
+    patch.insert(
+        "threadTitleInstructions".to_owned(),
+        json!("  Keep titles short  "),
+    );
+    patch.insert("disabledGlobalSkills".to_owned(), json!(["goat:demo"]));
+    patch.insert("disabledBuiltInSkills".to_owned(), json!(["browser"]));
+    patch.insert("agentToolListing".to_owned(), json!("full"));
+    patch.insert(
+        "storageCleanup".to_owned(),
+        json!({ "worktreeKeepWhen": "tracked-changes", "worktreeAfterDays": 14 }),
+    );
+    patch.insert("worktreeCleanup".to_owned(), json!({ "mode": "off" }));
+    patch.insert(
+        "snoozePresets".to_owned(),
+        json!([{ "kind": "after", "minutes": 30 }]),
+    );
+    patch.insert("snoozeLimitedThreads".to_owned(), json!(true));
+    patch.insert("autoResumeLimitedThreads".to_owned(), json!(true));
+    patch.insert("goatBotAlerts".to_owned(), json!("needs_you_and_results"));
+    patch.insert("keepAwakeWhileAgentsWork".to_owned(), json!(false));
+    patch.insert("enableAgentThemeWrites".to_owned(), json!(true));
+    patch.insert("showAgentCursor".to_owned(), json!(false));
+    patch.insert("cursorNameLabel".to_owned(), json!("always"));
+    patch.insert("cursorWindowBorder".to_owned(), json!(false));
+    patch.insert("memoryEnabled".to_owned(), json!(false));
+    patch.insert("memorySyncEnabled".to_owned(), json!(true));
+
+    settings::validate_human_patch(&patch).unwrap();
+    let frame = settings::build_human_update_frame(
+        "human-req-1".to_owned(),
+        "human-crid-1".to_owned(),
+        &patch,
+    )
+    .unwrap();
+
+    match frame {
+        ClientFrame::UpdateSettings {
+            req_id,
+            client_request_id,
+            goat_bot_alerts,
+            storage_cleanup,
+            worktree_cleanup,
+            snooze_presets,
+            snooze_limited_threads,
+            auto_resume_limited_threads,
+            keep_awake_while_agents_work,
+            computer_use_enabled,
+            show_agent_cursor,
+            cursor_name_label,
+            cursor_window_border,
+            memory_enabled,
+            memory_sync_enabled,
+            new_worktrees_start_from_origin,
+            text_generation_model_selection,
+            thread_title_instructions,
+            disabled_global_skills,
+            agent_tool_listing,
+            enable_agent_theme_writes,
+            disabled_built_in_skills,
+        } => {
+            assert_eq!(req_id, "human-req-1");
+            assert_eq!(client_request_id, "human-crid-1");
+            assert_eq!(
+                goat_bot_alerts,
+                Some(GoatBotAlertsKnown::NeedsYouAndResults)
+            );
+            let cleanup = storage_cleanup.expect("storage_cleanup set");
+            assert_eq!(
+                cleanup.worktree_keep_when,
+                Some(WorktreeKeepWhenKnown::TrackedChanges)
+            );
+            assert_eq!(cleanup.worktree_after_days, Some(Some(14)));
+            assert_eq!(worktree_cleanup, Some(Some(WorktreeCleanupPatch::Off)));
+            assert_eq!(
+                snooze_presets,
+                Some(vec![SnoozePresetInput::After { minutes: 30 }])
+            );
+            assert_eq!(snooze_limited_threads, Some(true));
+            assert_eq!(auto_resume_limited_threads, Some(true));
+            assert_eq!(keep_awake_while_agents_work, Some(false));
+            assert_eq!(computer_use_enabled, Some(false));
+            assert_eq!(show_agent_cursor, Some(false));
+            assert_eq!(cursor_name_label, Some(CursorNameLabel::Always));
+            assert_eq!(cursor_window_border, Some(false));
+            assert_eq!(memory_enabled, Some(false));
+            assert_eq!(memory_sync_enabled, Some(true));
+            assert_eq!(new_worktrees_start_from_origin, Some(false));
+            assert_eq!(
+                text_generation_model_selection,
+                Some(ModelSelection {
+                    instance_id: "codex".into(),
+                    model: "gpt-6-luna".into(),
+                    options: None,
+                })
+            );
+            assert_eq!(
+                thread_title_instructions,
+                Some("Keep titles short".to_owned())
+            );
+            assert_eq!(disabled_global_skills, Some(vec!["goat:demo".to_owned()]));
+            assert_eq!(agent_tool_listing, Some(AgentToolListing::Full));
+            assert_eq!(enable_agent_theme_writes, Some(true));
+            assert_eq!(disabled_built_in_skills, Some(vec!["browser".to_owned()]));
+        }
+        other => panic!("expected ClientFrame::UpdateSettings, got {other:?}"),
+    }
+
+    // Invalid person-only enum values fail cleanly without echoing secrets.
+    for (key, bad_val) in [
+        ("goatBotAlerts", json!(secret_payload)),
+        ("cursorNameLabel", json!(secret_payload)),
+        ("memoryEnabled", json!(secret_payload)),
+    ] {
+        let mut bad = Map::new();
+        bad.insert(key.to_owned(), bad_val);
+        let err = settings::validate_human_patch(&bad).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidRequest, "{key}");
+        assert_eq!(err.reason, "invalid_setting_value", "{key}");
+        assert!(!err.message.contains(secret_payload), "{key}");
+    }
+}
+
+#[test]
+fn human_mcp_servers_validation_and_dedicated_frames_emission() {
+    use std::collections::BTreeMap;
+
+    use goat2_contracts::{
+        McpSecretInput, McpSecretSlot, McpSecretSource, McpServerConfig, McpServerInput,
+    };
+
+    use super::settings;
+
+    let secret_marker = "mcp-secret-token-never-echo-999111";
+
+    // Reject reserved "goat" (case-insensitive), bad names, bad secret inputs, unknown fields,
+    // hasValue:false, and non-loopback HTTP URLs without echoing secret values.
+    let invalid_cases = [
+        json!({
+            "goat": {
+                "transport": "stdio",
+                "command": "npx",
+                "env": { "API_KEY": { "kind": "value", "value": secret_marker } }
+            }
+        }),
+        json!({
+            "GOAT": {
+                "transport": "http",
+                "url": "https://mcp.example.com/sse",
+                "headers": { "Authorization": { "kind": "value", "value": secret_marker } }
+            }
+        }),
+        json!({
+            "Bad_Name": {
+                "transport": "stdio",
+                "command": "npx",
+                "env": { "API_KEY": { "kind": "value", "value": secret_marker } }
+            }
+        }),
+        json!({
+            "linear": {
+                "transport": "stdio",
+                "command": "npx",
+                "env": { "API_KEY": { "kind": "bogus", "value": secret_marker } }
+            }
+        }),
+        json!({
+            "linear": {
+                "transport": "stdio",
+                "command": "npx",
+                "env": { "API_KEY": { "hasValue": false, "source": "stored" } }
+            }
+        }),
+        json!({
+            "linear": {
+                "transport": "stdio",
+                "command": "npx",
+                "unexpectedField": secret_marker
+            }
+        }),
+        json!({
+            "linear": {
+                "transport": "http",
+                "url": "http://mcp.example.com/insecure",
+                "headers": { "Authorization": { "kind": "value", "value": secret_marker } }
+            }
+        }),
+    ];
+
+    for bad_mcp in invalid_cases {
+        let mut patch = Map::new();
+        patch.insert("mcpServers".to_owned(), bad_mcp);
+        let err = settings::validate_human_patch(&patch).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidRequest);
+        assert_eq!(err.reason, "invalid_setting_value");
+        assert!(!err.message.contains(secret_marker), "{}", err.message);
+    }
+
+    // Valid mcpServers containing both a fresh McpServerInput and an exported McpServerConfig
+    // (McpSecretSlot -> McpSecretInput::Keep) plus another setting.
+    let mut patch = Map::new();
+    patch.insert(
+        "mcpServers".to_owned(),
+        json!({
+            "alpha": {
+                "transport": "stdio",
+                "enabled": true,
+                "command": "npx",
+                "args": ["-y", "alpha-mcp"],
+                "env": {
+                    "TOKEN": { "kind": "value", "value": secret_marker }
+                }
+            },
+            "beta": {
+                "transport": "http",
+                "enabled": false,
+                "url": "https://mcp.example.com/beta",
+                "headers": {
+                    "Authorization": { "hasValue": true, "source": "stored" }
+                }
+            }
+        }),
+    );
+    patch.insert("memoryEnabled".to_owned(), json!(false));
+
+    settings::validate_human_patch(&patch).unwrap();
+
+    // Single-frame builder MUST refuse mcpServers explicitly rather than silently dropping it.
+    let single_err =
+        settings::build_human_update_frame("req".to_owned(), "crid".to_owned(), &patch)
+            .unwrap_err();
+    assert_eq!(single_err.code, ErrorCode::InvalidRequest);
+    assert_eq!(single_err.reason, "mcp_servers_requires_dedicated_frames");
+    assert!(!single_err.message.contains(secret_marker));
+
+    // Multi-frame builder emits UpsertMcpServer for alpha & beta, RemoveMcpServer for obsolete
+    // server "gamma", and UpdateSettings for memoryEnabled.
+    let mut current = BTreeMap::new();
+    current.insert(
+        "beta".to_owned(),
+        McpServerConfig::Http {
+            enabled: true,
+            url: "https://mcp.example.com/beta".to_owned(),
+            headers: BTreeMap::from([(
+                "Authorization".to_owned(),
+                McpSecretSlot {
+                    has_value: true,
+                    source: McpSecretSource::Stored,
+                    reference_provider: None,
+                },
+            )]),
+        },
+    );
+    current.insert(
+        "gamma".to_owned(),
+        McpServerConfig::Stdio {
+            enabled: true,
+            command: "node".to_owned(),
+            args: vec![],
+            env: BTreeMap::new(),
+        },
+    );
+
+    let frames =
+        settings::build_human_update_frames("req-p", "crid-p", &patch, Some(&current)).unwrap();
+    assert_eq!(frames.len(), 4);
+
+    match &frames[0] {
+        ClientFrame::UpsertMcpServer {
+            req_id,
+            client_request_id,
+            name,
+            server,
+        } => {
+            assert_eq!(req_id, "req-p-mcp-upsert-0");
+            assert_eq!(client_request_id, "crid-p-mcp-upsert-0");
+            assert_eq!(name, "alpha");
+            assert_eq!(
+                server,
+                &McpServerInput::Stdio {
+                    enabled: true,
+                    command: "npx".to_owned(),
+                    args: vec!["-y".to_owned(), "alpha-mcp".to_owned()],
+                    env: BTreeMap::from([(
+                        "TOKEN".to_owned(),
+                        McpSecretInput::Value {
+                            value: secret_marker.to_owned(),
+                        },
+                    )]),
+                }
+            );
+        }
+        other => panic!("expected UpsertMcpServer for alpha, got {other:?}"),
+    }
+
+    match &frames[1] {
+        ClientFrame::UpsertMcpServer {
+            req_id,
+            client_request_id,
+            name,
+            server,
+        } => {
+            assert_eq!(req_id, "req-p-mcp-upsert-1");
+            assert_eq!(client_request_id, "crid-p-mcp-upsert-1");
+            assert_eq!(name, "beta");
+            assert_eq!(
+                server,
+                &McpServerInput::Http {
+                    enabled: false,
+                    url: "https://mcp.example.com/beta".to_owned(),
+                    headers: BTreeMap::from([("Authorization".to_owned(), McpSecretInput::Keep)]),
+                }
+            );
+        }
+        other => panic!("expected UpsertMcpServer for beta, got {other:?}"),
+    }
+
+    match &frames[2] {
+        ClientFrame::RemoveMcpServer {
+            req_id,
+            client_request_id,
+            name,
+        } => {
+            assert_eq!(req_id, "req-p-mcp-remove-0");
+            assert_eq!(client_request_id, "crid-p-mcp-remove-0");
+            assert_eq!(name, "gamma");
+        }
+        other => panic!("expected RemoveMcpServer for gamma, got {other:?}"),
+    }
+
+    match &frames[3] {
+        ClientFrame::UpdateSettings {
+            req_id,
+            client_request_id,
+            memory_enabled,
+            ..
+        } => {
+            assert_eq!(req_id, "req-p-settings");
+            assert_eq!(client_request_id, "crid-p-settings");
+            assert_eq!(*memory_enabled, Some(false));
+        }
+        other => panic!("expected UpdateSettings, got {other:?}"),
+    }
+}
+
+#[test]
+fn parse_human_cli_value_supports_all_types_at_file_and_redacts_errors() {
+    use super::settings;
+
+    // Booleans (agent-writable & person-only).
+    assert_eq!(
+        settings::parse_human_cli_value("keepAwakeWhileAgentsWork", "off").unwrap(),
+        json!(false)
+    );
+    assert_eq!(
+        settings::parse_human_cli_value("memorySyncEnabled", "ON").unwrap(),
+        json!(true)
+    );
+    assert_eq!(
+        settings::parse_human_cli_value("showAgentCursor", "0").unwrap(),
+        json!(false)
+    );
+    assert_eq!(
+        settings::parse_human_cli_value("cursorWindowBorder", "1").unwrap(),
+        json!(true)
+    );
+
+    // Strings & enums.
+    assert_eq!(
+        settings::parse_human_cli_value("goatBotAlerts", "off").unwrap(),
+        json!("off")
+    );
+    assert_eq!(
+        settings::parse_human_cli_value("cursorNameLabel", "always").unwrap(),
+        json!("always")
+    );
+    assert_eq!(
+        settings::parse_human_cli_value("threadTitleInstructions", "Use short titles").unwrap(),
+        json!("Use short titles")
+    );
+
+    // Structured JSON with numbers, arrays, objects, and null.
+    assert_eq!(
+        settings::parse_human_cli_value(
+            "storageCleanup",
+            r#"{"worktreeAfterDays": 30, "worktreeKeepRecent": 5}"#
+        )
+        .unwrap(),
+        json!({ "worktreeAfterDays": 30, "worktreeKeepRecent": 5 })
+    );
+    assert_eq!(
+        settings::parse_human_cli_value("worktreeCleanup", "null").unwrap(),
+        Value::Null
+    );
+    assert_eq!(
+        settings::parse_human_cli_value("disabledBuiltInSkills", r#"["browser"]"#).unwrap(),
+        json!(["browser"])
+    );
+
+    // @path/to/file.json support using tempfile::tempdir().
+    let dir = tempfile::tempdir().unwrap();
+    let mcp_file = dir.path().join("mcp.json");
+    std::fs::write(
+        &mcp_file,
+        r#"{"linear":{"transport":"http","url":"https://mcp.linear.app/sse","headers":{"Authorization":{"kind":"value","value":"file-secret-token-777"}}}}"#,
+    )
+    .unwrap();
+    let parsed_mcp =
+        settings::parse_human_cli_value("mcpServers", &format!("@{}", mcp_file.display())).unwrap();
+    assert_eq!(parsed_mcp["linear"]["transport"], "http");
+    assert_eq!(parsed_mcp["linear"]["url"], "https://mcp.linear.app/sse");
+
+    // Empty @ path and missing file return invalid_setting_file.
+    let empty_at = settings::parse_human_cli_value("mcpServers", "@").unwrap_err();
+    assert_eq!(empty_at.code, ErrorCode::InvalidRequest);
+    assert_eq!(empty_at.reason, "invalid_setting_file");
+
+    let missing = settings::parse_human_cli_value(
+        "mcpServers",
+        &format!("@{}", dir.path().join("missing.json").display()),
+    )
+    .unwrap_err();
+    assert_eq!(missing.code, ErrorCode::InvalidRequest);
+    assert_eq!(missing.reason, "invalid_setting_file");
+
+    // Oversized file (> 1 MiB) is rejected cleanly.
+    let oversized_file = dir.path().join("huge.json");
+    std::fs::write(&oversized_file, vec![b' '; 1024 * 1024 + 16]).unwrap();
+    let oversized_err =
+        settings::parse_human_cli_value("mcpServers", &format!("@{}", oversized_file.display()))
+            .unwrap_err();
+    assert_eq!(oversized_err.code, ErrorCode::InvalidRequest);
+    assert_eq!(oversized_err.reason, "invalid_setting_file");
+
+    // Invalid JSON file containing secret never leaks secret in error message.
+    let secret_payload = "cli-file-secret-must-not-leak-888999";
+    let bad_file = dir.path().join("bad.json");
+    std::fs::write(&bad_file, format!(r#"{{"token": "{secret_payload}""#)).unwrap();
+    let bad_file_err =
+        settings::parse_human_cli_value("mcpServers", &format!("@{}", bad_file.display()))
+            .unwrap_err();
+    assert_eq!(bad_file_err.code, ErrorCode::InvalidRequest);
+    assert_eq!(bad_file_err.reason, "invalid_setting_value");
+    assert!(!bad_file_err.message.contains(secret_payload));
+
+    // Inline secret payload in invalid value never leaks in error message.
+    let bad_inline = settings::parse_human_cli_value("goatBotAlerts", secret_payload).unwrap_err();
+    assert_eq!(bad_inline.code, ErrorCode::InvalidRequest);
+    assert_eq!(bad_inline.reason, "invalid_setting_value");
+    assert!(!bad_inline.message.contains(secret_payload));
+
+    // Unknown key redacts embedded token pattern.
+    let unknown_err =
+        settings::parse_human_cli_value(&format!("bad_{SAMPLE_TOKEN}"), secret_payload)
+            .unwrap_err();
+    assert_eq!(unknown_err.code, ErrorCode::InvalidRequest);
+    assert_eq!(unknown_err.reason, "unknown_setting");
+    assert!(!unknown_err.message.contains(SAMPLE_TOKEN));
+    assert!(!unknown_err.message.contains(secret_payload));
+}

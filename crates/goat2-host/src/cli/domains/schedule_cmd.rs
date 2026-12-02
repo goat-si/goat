@@ -1,0 +1,222 @@
+//! `goat2 schedule` subcommand handlers (`list`, `status`, `run`, `delete`).
+
+use std::path::Path;
+
+use serde_json::{Value, json};
+
+use crate::cli::CliOutcome;
+use crate::cli::args::ScheduleCommand;
+use crate::cli::client::{HostClient, scrub_text};
+use crate::scheduled_tasks::{
+    LastRunStatus, SCHEDULED_TASKS_DB_FILE, ScheduleError, ScheduleStore, format_rfc3339_ms,
+};
+
+/// Executes a `goat2 schedule` subcommand.
+pub async fn execute(data_dir: &Path, command: &ScheduleCommand) -> CliOutcome {
+    match command {
+        ScheduleCommand::List => execute_list(data_dir),
+        ScheduleCommand::Status => execute_status(data_dir).await,
+        ScheduleCommand::Run { id } => execute_run(data_dir, id).await,
+        ScheduleCommand::Delete { id } => execute_delete(data_dir, id),
+    }
+}
+
+fn map_schedule_error(err: ScheduleError) -> CliOutcome {
+    match err {
+        ScheduleError::NotFound(msg) => {
+            CliOutcome::error("scheduled_task_not_found", scrub_text(&msg, &[]))
+        }
+        ScheduleError::InvalidRequest(msg) => {
+            CliOutcome::error("invalid_request", scrub_text(&msg, &[]))
+        }
+        ScheduleError::PermissionDenied(msg) => {
+            CliOutcome::error("permission_denied", scrub_text(&msg, &[]))
+        }
+        ScheduleError::Conflict(msg) => CliOutcome::error("conflict", scrub_text(&msg, &[])),
+        ScheduleError::Internal(msg) => {
+            CliOutcome::error("schedule_store_error", scrub_text(&msg, &[]))
+        }
+    }
+}
+
+fn execute_list(data_dir: &Path) -> CliOutcome {
+    if !data_dir.join(SCHEDULED_TASKS_DB_FILE).exists() {
+        return CliOutcome::Applied(json!({ "tasks": [] }));
+    }
+
+    let store = match ScheduleStore::open(data_dir) {
+        Ok(s) => s,
+        Err(err) => return map_schedule_error(err),
+    };
+    let tasks = match store.list_tasks(None) {
+        Ok(t) => t,
+        Err(err) => return map_schedule_error(err),
+    };
+
+    let views: Vec<Value> = match tasks
+        .iter()
+        .map(|task| serde_json::to_value(task.to_view()))
+        .collect::<Result<Vec<_>, _>>()
+    {
+        Ok(v) => v,
+        Err(err) => {
+            return CliOutcome::error(
+                "protocol_error",
+                scrub_text(&format!("failed to encode scheduled tasks: {err}"), &[]),
+            );
+        }
+    };
+
+    let mut payload = json!({ "tasks": views });
+    crate::control::redact_value(&mut payload, &[]);
+    CliOutcome::Applied(payload)
+}
+
+async fn execute_status(data_dir: &Path) -> CliOutcome {
+    let tasks = if !data_dir.join(SCHEDULED_TASKS_DB_FILE).exists() {
+        Vec::new()
+    } else {
+        let store = match ScheduleStore::open(data_dir) {
+            Ok(s) => s,
+            Err(err) => return map_schedule_error(err),
+        };
+        match store.list_tasks(None) {
+            Ok(t) => t,
+            Err(err) => return map_schedule_error(err),
+        }
+    };
+
+    let host_running = match HostClient::connect(data_dir).await {
+        Ok(client) => {
+            client.close().await;
+            true
+        }
+        Err(_) => false,
+    };
+
+    let total = tasks.len();
+    let enabled = tasks.iter().filter(|t| t.enabled).count();
+    let disabled = total.saturating_sub(enabled);
+    let running = tasks
+        .iter()
+        .filter(|t| t.last_run_status == LastRunStatus::Running)
+        .count();
+    let failed = tasks
+        .iter()
+        .filter(|t| t.last_run_status == LastRunStatus::Failed)
+        .count();
+    let succeeded = tasks
+        .iter()
+        .filter(|t| t.last_run_status == LastRunStatus::Succeeded)
+        .count();
+    let never_run = tasks
+        .iter()
+        .filter(|t| t.last_run_status == LastRunStatus::Never)
+        .count();
+
+    let next = tasks
+        .iter()
+        .filter(|t| t.enabled)
+        .filter_map(|t| t.next_run_at_ms.map(|ms| (ms, t.id.as_str())))
+        .min_by(|(a_ms, a_id), (b_ms, b_id)| a_ms.cmp(b_ms).then_with(|| a_id.cmp(b_id)));
+    let next_run_at = next.map(|(ms, _)| format_rfc3339_ms(ms));
+    let next_task_id = next.map(|(_, id)| id.to_owned());
+
+    let mut payload = json!({
+        "hostRunning": host_running,
+        "total": total,
+        "enabled": enabled,
+        "disabled": disabled,
+        "running": running,
+        "failed": failed,
+        "succeeded": succeeded,
+        "neverRun": never_run,
+        "nextRunAt": next_run_at,
+        "nextTaskId": next_task_id,
+    });
+    crate::control::redact_value(&mut payload, &[]);
+    CliOutcome::Applied(payload)
+}
+
+async fn execute_run(data_dir: &Path, id: &str) -> CliOutcome {
+    let client = match HostClient::connect(data_dir).await {
+        Ok(c) => c,
+        Err(err) => return err,
+    };
+    client.close().await;
+
+    if !data_dir.join(SCHEDULED_TASKS_DB_FILE).exists() {
+        return CliOutcome::error(
+            "scheduled_task_not_found",
+            format!("scheduled task not found: {}", scrub_text(id, &[])),
+        );
+    }
+
+    let mut store = match ScheduleStore::open(data_dir) {
+        Ok(s) => s,
+        Err(err) => return map_schedule_error(err),
+    };
+    let mut task = match store.get_task(id) {
+        Ok(Some(t)) => t,
+        Ok(None) => {
+            return CliOutcome::error(
+                "scheduled_task_not_found",
+                format!("scheduled task not found: {}", scrub_text(id, &[])),
+            );
+        }
+        Err(err) => return map_schedule_error(err),
+    };
+
+    if task.schedule.is_webhook() {
+        return CliOutcome::error(
+            "invalid_request",
+            "webhook scheduled tasks cannot be triggered directly via schedule run",
+        );
+    }
+    if !task.enabled {
+        return CliOutcome::error(
+            "schedule_disabled",
+            format!("scheduled task '{}' is disabled", scrub_text(id, &[])),
+        );
+    }
+
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    task.next_run_at_ms = Some(now_ms);
+    task.updated_at_ms = now_ms;
+
+    if let Err(err) = store.update_task(&task) {
+        return map_schedule_error(err);
+    }
+
+    CliOutcome::Applied(json!({
+        "taskId": id,
+        "triggered": true,
+        "status": "queued_for_dispatch",
+        "nextRunAt": format_rfc3339_ms(now_ms),
+    }))
+}
+
+fn execute_delete(data_dir: &Path, id: &str) -> CliOutcome {
+    if !data_dir.join(SCHEDULED_TASKS_DB_FILE).exists() {
+        return CliOutcome::error(
+            "scheduled_task_not_found",
+            format!("scheduled task not found: {}", scrub_text(id, &[])),
+        );
+    }
+
+    let mut store = match ScheduleStore::open(data_dir) {
+        Ok(s) => s,
+        Err(err) => return map_schedule_error(err),
+    };
+    match store.delete_task(id) {
+        Ok(true) => CliOutcome::Applied(json!({
+            "taskId": id,
+            "deleted": true,
+        })),
+        Ok(false) => CliOutcome::error(
+            "scheduled_task_not_found",
+            format!("scheduled task not found: {}", scrub_text(id, &[])),
+        ),
+        Err(err) => map_schedule_error(err),
+    }
+}

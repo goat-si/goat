@@ -161,7 +161,8 @@ async fn cli_controls_running_host_without_leaking_credentials() {
     );
     assert_eq!(parse_stdout_json(&verify)["value"], true);
 
-    // 4. settings set mcpServers -> exit 1, code setting_not_allowed, never leaks secret or token.
+    // 4. settings set mcpServers with malformed payload -> exit 1, invalid_setting_value,
+    // never leaks secret or token.
     let res = run_goat2(&[
         "settings",
         "set",
@@ -177,7 +178,127 @@ async fn cli_controls_running_host_without_leaking_credentials() {
     assert_no_secret_leak(&res, TEST_UI_TOKEN);
     let body = parse_stdout_json(&res);
     assert_eq!(body["status"], "error", "{body}");
-    assert_eq!(body["code"], "setting_not_allowed", "{body}");
+    assert_eq!(body["code"], "invalid_setting_value", "{body}");
+
+    // 4b. Human-privileged settings set works for person-only keys.
+    let res = run_goat2(&[
+        "settings",
+        "set",
+        "goatBotAlerts",
+        "off",
+        "--json",
+        "--data-dir",
+        data_dir,
+    ])
+    .await;
+    assert_eq!(res.code, 0, "stdout={} stderr={}", res.stdout, res.stderr);
+    assert_no_secret_leak(&res, TEST_UI_TOKEN);
+    let body = parse_stdout_json(&res);
+    assert_eq!(body["status"], "ok", "{body}");
+    assert_eq!(body["key"], "goatBotAlerts", "{body}");
+    assert_eq!(body["value"], "off", "{body}");
+
+    let res = run_goat2(&[
+        "settings",
+        "set",
+        "keepAwakeWhileAgentsWork",
+        "false",
+        "--json",
+        "--data-dir",
+        data_dir,
+    ])
+    .await;
+    assert_eq!(res.code, 0, "stdout={} stderr={}", res.stdout, res.stderr);
+    assert_eq!(parse_stdout_json(&res)["value"], false);
+
+    // 4c. config keys & config export.
+    let res = run_goat2(&["config", "keys", "--json", "--data-dir", data_dir]).await;
+    assert_eq!(res.code, 0, "stdout={} stderr={}", res.stdout, res.stderr);
+    let body = parse_stdout_json(&res);
+    assert_eq!(body["status"], "ok", "{body}");
+    assert_eq!(body["keys"].as_array().map(Vec::len), Some(21), "{body}");
+
+    let res = run_goat2(&["config", "export", "--json", "--data-dir", data_dir]).await;
+    assert_eq!(res.code, 0, "stdout={} stderr={}", res.stdout, res.stderr);
+    assert_no_secret_leak(&res, TEST_UI_TOKEN);
+    let body = parse_stdout_json(&res);
+    assert_eq!(body["status"], "ok", "{body}");
+    assert_eq!(body["settings"]["goatBotAlerts"], "off", "{body}");
+    assert_eq!(
+        body["settings"]["keepAwakeWhileAgentsWork"], false,
+        "{body}"
+    );
+
+    // 4d. mcp add / list / disable / enable / remove without leaking env secrets.
+    let mcp_secret = "mcp-env-secret-canary-424242";
+    let res = run_goat2(&[
+        "mcp",
+        "add",
+        "local-tools",
+        "--stdio",
+        "echo",
+        "--arg",
+        "ok",
+        "--env",
+        &format!("API_KEY={mcp_secret}"),
+        "--json",
+        "--data-dir",
+        data_dir,
+    ])
+    .await;
+    assert_eq!(res.code, 0, "stdout={} stderr={}", res.stdout, res.stderr);
+    assert_no_secret_leak(&res, mcp_secret);
+    assert_no_secret_leak(&res, TEST_UI_TOKEN);
+
+    let res = run_goat2(&["mcp", "list", "--json", "--data-dir", data_dir]).await;
+    assert_eq!(res.code, 0, "stdout={} stderr={}", res.stdout, res.stderr);
+    assert_no_secret_leak(&res, mcp_secret);
+    assert_no_secret_leak(&res, TEST_UI_TOKEN);
+    let body = parse_stdout_json(&res);
+    assert_eq!(body["servers"].as_array().map(Vec::len), Some(1), "{body}");
+
+    let res = run_goat2(&[
+        "mcp",
+        "disable",
+        "local-tools",
+        "--json",
+        "--data-dir",
+        data_dir,
+    ])
+    .await;
+    assert_eq!(res.code, 0, "stdout={} stderr={}", res.stdout, res.stderr);
+    assert_eq!(parse_stdout_json(&res)["enabled"], false);
+
+    let res = run_goat2(&[
+        "mcp",
+        "remove",
+        "local-tools",
+        "--json",
+        "--data-dir",
+        data_dir,
+    ])
+    .await;
+    assert_eq!(res.code, 0, "stdout={} stderr={}", res.stdout, res.stderr);
+    assert_eq!(parse_stdout_json(&res)["removed"], true);
+
+    // 4e. bot list, ssh list, channel list/status, schedule list/status.
+    for cmd in [
+        &["bot", "list", "--json", "--data-dir", data_dir][..],
+        &["ssh", "list", "--json", "--data-dir", data_dir][..],
+        &["channel", "list", "--json", "--data-dir", data_dir][..],
+        &["channel", "status", "--json", "--data-dir", data_dir][..],
+        &["schedule", "list", "--json", "--data-dir", data_dir][..],
+        &["schedule", "status", "--json", "--data-dir", data_dir][..],
+    ] {
+        let res = run_goat2(cmd).await;
+        assert_eq!(
+            res.code, 0,
+            "cmd={cmd:?} stdout={} stderr={}",
+            res.stdout, res.stderr
+        );
+        assert_no_secret_leak(&res, TEST_UI_TOKEN);
+        assert_eq!(parse_stdout_json(&res)["status"], "ok");
+    }
 
     // 5. provider list -> exit 0, providers array, never prints token.
     let res = run_goat2(&["provider", "list", "--json", "--data-dir", data_dir]).await;

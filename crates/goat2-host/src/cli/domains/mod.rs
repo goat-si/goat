@@ -1,0 +1,9 @@
+//! Modular domain CLI subcommand handlers for `goat2`.
+
+pub mod bot_cmd;
+pub mod channel_cmd;
+pub mod config_cmd;
+pub mod mcp_cmd;
+pub mod schedule_cmd;
+pub mod secret_cmd;
+pub mod ssh_cmd;

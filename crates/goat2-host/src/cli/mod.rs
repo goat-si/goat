@@ -7,6 +7,7 @@
 
 pub mod args;
 pub mod client;
+pub mod domains;
 pub mod output;
 pub mod service_cmd;
 pub mod slot;

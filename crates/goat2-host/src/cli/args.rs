@@ -31,6 +31,8 @@ Commands:
   connect revoke <target_id>
   settings get [key]
   settings set <key> <value>
+  config keys
+  config export
   provider list
   provider enable <instance_id>
   provider disable <instance_id>
@@ -48,6 +50,28 @@ Commands:
   service status [--platform launchd|systemd] [--label <label>]
   update [check] [--version <ver>] [--base-url <url>] [--prefix <path>]
   update apply [--archive <path>] [--sha256 <hex>] [--base-url <url>] [--version <ver>] [--prefix <path>] [--stage-only] [--yes]
+  mcp list
+  mcp get <name>
+  mcp add <name> --stdio <cmd> [--arg <arg>...] [--env <K=V>...] [--disabled]
+  mcp add <name> --http <url> [--header <K=V>...] [--disabled]
+  mcp enable <name>
+  mcp disable <name>
+  mcp remove <name>
+  bot list
+  bot get <bot_id>
+  bot create --name <name> [--provider <instance_id>] [--model <model>] [--instructions <text>]
+  bot update <bot_id> [--name <name>] [--provider <instance_id>] [--model <model>] [--instructions <text>]
+  secret list
+  secret set <name> (--stdin | --from-env <ENV_VAR>)
+  secret delete <name>
+  schedule list
+  schedule status
+  schedule run <id>
+  schedule delete <id>
+  ssh list
+  ssh status [host]
+  channel list
+  channel status
   slot run [--slot <name>] [--dir <path>] [--max-slots <n>] [--timeout-secs <n>] [--wait-secs <n>] [--env KEY=VAL]... -- <command> [args...]";
 
 /// Arguments for `goat2 slot run`.
@@ -83,6 +107,109 @@ pub struct ParsedCli {
     pub json: bool,
     pub data_dir: Option<PathBuf>,
     pub command: CliCommand,
+}
+
+/// Subcommands for `goat2 mcp`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum McpCommand {
+    List,
+    Get {
+        name: String,
+    },
+    AddStdio {
+        name: String,
+        command: String,
+        args: Vec<String>,
+        env: Vec<(String, String)>,
+        disabled: bool,
+    },
+    AddHttp {
+        name: String,
+        url: String,
+        headers: Vec<(String, String)>,
+        disabled: bool,
+    },
+    Enable {
+        name: String,
+    },
+    Disable {
+        name: String,
+    },
+    Remove {
+        name: String,
+    },
+}
+
+/// Subcommands for `goat2 bot`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BotCommand {
+    List,
+    Get {
+        bot_id: String,
+    },
+    Create {
+        name: String,
+        provider: Option<String>,
+        model: Option<String>,
+        instructions: Option<String>,
+    },
+    Update {
+        bot_id: String,
+        name: Option<String>,
+        provider: Option<String>,
+        model: Option<String>,
+        instructions: Option<String>,
+    },
+}
+
+/// Source for reading a secret value without placing it in argv.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SecretValueSource {
+    Stdin,
+    FromEnv(String),
+}
+
+/// Subcommands for `goat2 secret`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SecretCommand {
+    List,
+    Set {
+        name: String,
+        source: SecretValueSource,
+    },
+    Delete {
+        name: String,
+    },
+}
+
+/// Subcommands for `goat2 config`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigCommand {
+    Keys,
+    Export,
+}
+
+/// Subcommands for `goat2 schedule`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScheduleCommand {
+    List,
+    Status,
+    Run { id: String },
+    Delete { id: String },
+}
+
+/// Subcommands for `goat2 ssh`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SshCommand {
+    List,
+    Status { host: Option<String> },
+}
+
+/// Subcommands for `goat2 channel`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChannelCommand {
+    List,
+    Status,
 }
 
 /// Supported CLI subcommands.
@@ -169,6 +296,13 @@ pub enum CliCommand {
     },
     SlotRun(SlotRunArgs),
     Connect(ConnectCommand),
+    Mcp(McpCommand),
+    Bot(BotCommand),
+    Secret(SecretCommand),
+    Config(ConfigCommand),
+    Schedule(ScheduleCommand),
+    Ssh(SshCommand),
+    Channel(ChannelCommand),
 }
 
 /// Structured parse failure (never echoes secret-bearing values).
@@ -315,6 +449,7 @@ fn parse_command(
     match head.as_str() {
         "connect" => parse_connect(tail, json),
         "settings" => parse_settings(tail, json),
+        "config" => parse_config(tail, json),
         "provider" | "providers" => parse_provider(tail, json),
         "machines" | "machine" => parse_machines(tail, json),
         "computer-use" => parse_computer_use(tail, json),
@@ -322,9 +457,15 @@ fn parse_command(
         "service" => parse_service(tail, json),
         "update" => parse_update(tail, json),
         "slot" => parse_slot(tail, None, json),
+        "mcp" => parse_mcp(tail, json),
+        "bot" | "bots" => parse_bot(tail, json),
+        "secret" | "secrets" => parse_secret(tail, json),
+        "schedule" | "schedules" => parse_schedule(tail, json),
+        "ssh" => parse_ssh(tail, json),
+        "channel" | "channels" => parse_channel(tail, json),
         other if other.starts_with('-') => Err(ParseError::new(
             "invalid_arguments",
-            format!("unknown option: {other}"),
+            format!("unknown option: {}", flag_name_only(other)),
             json,
         )),
         other => Err(ParseError::new(
@@ -1545,11 +1686,817 @@ fn parse_update(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
     }
 }
 
+fn parse_config(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
+    let Some((sub, rest)) = args.split_first() else {
+        return Err(ParseError::new(
+            "invalid_arguments",
+            "config requires a subcommand: keys | export",
+            json,
+        ));
+    };
+    match sub.as_str() {
+        "keys" => {
+            if !rest.is_empty() {
+                return Err(ParseError::new(
+                    "invalid_arguments",
+                    "usage: goat2 config keys",
+                    json,
+                ));
+            }
+            Ok(CliCommand::Config(ConfigCommand::Keys))
+        }
+        "export" => {
+            if !rest.is_empty() {
+                return Err(ParseError::new(
+                    "invalid_arguments",
+                    "usage: goat2 config export",
+                    json,
+                ));
+            }
+            Ok(CliCommand::Config(ConfigCommand::Export))
+        }
+        other => Err(ParseError::new(
+            "invalid_arguments",
+            format!("unknown config subcommand '{other}'; expected keys or export"),
+            json,
+        )),
+    }
+}
+
+fn parse_mcp(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
+    let Some((sub, rest)) = args.split_first() else {
+        return Err(ParseError::new(
+            "invalid_arguments",
+            "mcp requires a subcommand: list | get | add | enable | disable | remove",
+            json,
+        ));
+    };
+    match sub.as_str() {
+        "list" => {
+            if !rest.is_empty() {
+                return Err(ParseError::new(
+                    "invalid_arguments",
+                    "usage: goat2 mcp list",
+                    json,
+                ));
+            }
+            Ok(CliCommand::Mcp(McpCommand::List))
+        }
+        "get" => parse_single_name_arg(rest, "usage: goat2 mcp get <name>", "server name", json)
+            .map(|name| CliCommand::Mcp(McpCommand::Get { name })),
+        "enable" => {
+            parse_single_name_arg(rest, "usage: goat2 mcp enable <name>", "server name", json)
+                .map(|name| CliCommand::Mcp(McpCommand::Enable { name }))
+        }
+        "disable" => {
+            parse_single_name_arg(rest, "usage: goat2 mcp disable <name>", "server name", json)
+                .map(|name| CliCommand::Mcp(McpCommand::Disable { name }))
+        }
+        "remove" => {
+            parse_single_name_arg(rest, "usage: goat2 mcp remove <name>", "server name", json)
+                .map(|name| CliCommand::Mcp(McpCommand::Remove { name }))
+        }
+        "add" => parse_mcp_add(rest, json),
+        other => Err(ParseError::new(
+            "invalid_arguments",
+            format!(
+                "unknown mcp subcommand '{other}'; expected list, get, add, enable, disable, or remove"
+            ),
+            json,
+        )),
+    }
+}
+
+fn parse_mcp_add(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
+    let mut name: Option<String> = None;
+    let mut stdio: Option<String> = None;
+    let mut http: Option<String> = None;
+    let mut cmd_args: Vec<String> = Vec::new();
+    let mut env: Vec<(String, String)> = Vec::new();
+    let mut headers: Vec<(String, String)> = Vec::new();
+    let mut disabled = false;
+
+    let mut idx = 0;
+    while idx < args.len() {
+        let arg = &args[idx];
+        match arg.as_str() {
+            "--disabled" => {
+                disabled = true;
+                idx += 1;
+            }
+            "--stdio" => {
+                idx += 1;
+                let Some(val) = args.get(idx) else {
+                    return Err(ParseError::new(
+                        "invalid_arguments",
+                        "--stdio requires a command",
+                        json,
+                    ));
+                };
+                if stdio.is_some() {
+                    return Err(ParseError::new(
+                        "invalid_arguments",
+                        "--stdio may only be specified once",
+                        json,
+                    ));
+                }
+                stdio = Some(require_non_empty(val, "--stdio command", json)?);
+                idx += 1;
+            }
+            "--http" => {
+                idx += 1;
+                let Some(val) = args.get(idx) else {
+                    return Err(ParseError::new(
+                        "invalid_arguments",
+                        "--http requires a URL",
+                        json,
+                    ));
+                };
+                if http.is_some() {
+                    return Err(ParseError::new(
+                        "invalid_arguments",
+                        "--http may only be specified once",
+                        json,
+                    ));
+                }
+                http = Some(require_non_empty(val, "--http URL", json)?);
+                idx += 1;
+            }
+            "--arg" => {
+                idx += 1;
+                let Some(val) = args.get(idx) else {
+                    return Err(ParseError::new(
+                        "invalid_arguments",
+                        "--arg requires a value",
+                        json,
+                    ));
+                };
+                cmd_args.push(val.clone());
+                idx += 1;
+            }
+            "--env" => {
+                idx += 1;
+                let Some(val) = args.get(idx) else {
+                    return Err(ParseError::new(
+                        "invalid_arguments",
+                        "--env requires KEY=VALUE",
+                        json,
+                    ));
+                };
+                env.push(parse_key_value_pair(val, "--env", json)?);
+                idx += 1;
+            }
+            "--header" => {
+                idx += 1;
+                let Some(val) = args.get(idx) else {
+                    return Err(ParseError::new(
+                        "invalid_arguments",
+                        "--header requires KEY=VALUE",
+                        json,
+                    ));
+                };
+                headers.push(parse_key_value_pair(val, "--header", json)?);
+                idx += 1;
+            }
+            other => {
+                if let Some(val) = other.strip_prefix("--stdio=") {
+                    if stdio.is_some() {
+                        return Err(ParseError::new(
+                            "invalid_arguments",
+                            "--stdio may only be specified once",
+                            json,
+                        ));
+                    }
+                    stdio = Some(require_non_empty(val, "--stdio command", json)?);
+                } else if let Some(val) = other.strip_prefix("--http=") {
+                    if http.is_some() {
+                        return Err(ParseError::new(
+                            "invalid_arguments",
+                            "--http may only be specified once",
+                            json,
+                        ));
+                    }
+                    http = Some(require_non_empty(val, "--http URL", json)?);
+                } else if let Some(val) = other.strip_prefix("--arg=") {
+                    cmd_args.push(val.to_owned());
+                } else if let Some(val) = other.strip_prefix("--env=") {
+                    env.push(parse_key_value_pair(val, "--env", json)?);
+                } else if let Some(val) = other.strip_prefix("--header=") {
+                    headers.push(parse_key_value_pair(val, "--header", json)?);
+                } else if other.starts_with('-') {
+                    return Err(ParseError::new(
+                        "invalid_arguments",
+                        format!("unknown option for mcp add: {}", flag_name_only(other)),
+                        json,
+                    ));
+                } else {
+                    if name.is_some() {
+                        return Err(ParseError::new(
+                            "invalid_arguments",
+                            "unexpected positional argument for mcp add",
+                            json,
+                        ));
+                    }
+                    name = Some(require_non_empty(other, "server name", json)?);
+                }
+                idx += 1;
+            }
+        }
+    }
+
+    let Some(name) = name else {
+        return Err(ParseError::new(
+            "invalid_arguments",
+            "usage: goat2 mcp add <name> (--stdio <cmd> [--arg <arg>...] [--env <K=V>...] | --http <url> [--header <K=V>...]) [--disabled]",
+            json,
+        ));
+    };
+
+    match (stdio, http) {
+        (Some(_), Some(_)) => Err(ParseError::new(
+            "invalid_arguments",
+            "specify either --stdio or --http, not both",
+            json,
+        )),
+        (None, None) => Err(ParseError::new(
+            "invalid_arguments",
+            "mcp add requires either --stdio <cmd> or --http <url>",
+            json,
+        )),
+        (Some(command), None) => {
+            if !headers.is_empty() {
+                return Err(ParseError::new(
+                    "invalid_arguments",
+                    "--header cannot be used with --stdio",
+                    json,
+                ));
+            }
+            Ok(CliCommand::Mcp(McpCommand::AddStdio {
+                name,
+                command,
+                args: cmd_args,
+                env,
+                disabled,
+            }))
+        }
+        (None, Some(url)) => {
+            if !cmd_args.is_empty() || !env.is_empty() {
+                return Err(ParseError::new(
+                    "invalid_arguments",
+                    "--arg and --env cannot be used with --http",
+                    json,
+                ));
+            }
+            Ok(CliCommand::Mcp(McpCommand::AddHttp {
+                name,
+                url,
+                headers,
+                disabled,
+            }))
+        }
+    }
+}
+
+fn parse_bot(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
+    let Some((sub, rest)) = args.split_first() else {
+        return Err(ParseError::new(
+            "invalid_arguments",
+            "bot requires a subcommand: list | get | create | update",
+            json,
+        ));
+    };
+    match sub.as_str() {
+        "list" => {
+            if !rest.is_empty() {
+                return Err(ParseError::new(
+                    "invalid_arguments",
+                    "usage: goat2 bot list",
+                    json,
+                ));
+            }
+            Ok(CliCommand::Bot(BotCommand::List))
+        }
+        "get" => parse_single_name_arg(rest, "usage: goat2 bot get <bot_id>", "bot id", json)
+            .map(|bot_id| CliCommand::Bot(BotCommand::Get { bot_id })),
+        "create" => parse_bot_create(rest, json),
+        "update" => parse_bot_update(rest, json),
+        other => Err(ParseError::new(
+            "invalid_arguments",
+            format!("unknown bot subcommand '{other}'; expected list, get, create, or update"),
+            json,
+        )),
+    }
+}
+
+fn parse_bot_create(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
+    let mut name: Option<String> = None;
+    let mut provider: Option<String> = None;
+    let mut model: Option<String> = None;
+    let mut instructions: Option<String> = None;
+
+    let mut idx = 0;
+    while idx < args.len() {
+        let arg = &args[idx];
+        match arg.as_str() {
+            "--name" => {
+                idx += 1;
+                let Some(val) = args.get(idx) else {
+                    return Err(ParseError::new(
+                        "invalid_arguments",
+                        "--name requires a value",
+                        json,
+                    ));
+                };
+                name = Some(require_non_empty(val, "bot name", json)?);
+                idx += 1;
+            }
+            "--provider" => {
+                idx += 1;
+                let Some(val) = args.get(idx) else {
+                    return Err(ParseError::new(
+                        "invalid_arguments",
+                        "--provider requires an instance id",
+                        json,
+                    ));
+                };
+                validate_provider_id(val, json)?;
+                provider = Some(val.clone());
+                idx += 1;
+            }
+            "--model" => {
+                idx += 1;
+                let Some(val) = args.get(idx) else {
+                    return Err(ParseError::new(
+                        "invalid_arguments",
+                        "--model requires a value",
+                        json,
+                    ));
+                };
+                model = Some(require_non_empty(val, "model", json)?);
+                idx += 1;
+            }
+            "--instructions" => {
+                idx += 1;
+                let Some(val) = args.get(idx) else {
+                    return Err(ParseError::new(
+                        "invalid_arguments",
+                        "--instructions requires a value",
+                        json,
+                    ));
+                };
+                instructions = Some(val.clone());
+                idx += 1;
+            }
+            other => {
+                if let Some(val) = other.strip_prefix("--name=") {
+                    name = Some(require_non_empty(val, "bot name", json)?);
+                } else if let Some(val) = other.strip_prefix("--provider=") {
+                    validate_provider_id(val, json)?;
+                    provider = Some(val.to_owned());
+                } else if let Some(val) = other.strip_prefix("--model=") {
+                    model = Some(require_non_empty(val, "model", json)?);
+                } else if let Some(val) = other.strip_prefix("--instructions=") {
+                    instructions = Some(val.to_owned());
+                } else if other.starts_with('-') {
+                    return Err(ParseError::new(
+                        "invalid_arguments",
+                        format!("unknown option for bot create: {}", flag_name_only(other)),
+                        json,
+                    ));
+                } else {
+                    return Err(ParseError::new(
+                        "invalid_arguments",
+                        "usage: goat2 bot create --name <name> [--provider <instance_id>] [--model <model>] [--instructions <text>]",
+                        json,
+                    ));
+                }
+                idx += 1;
+            }
+        }
+    }
+
+    let Some(name) = name else {
+        return Err(ParseError::new(
+            "invalid_arguments",
+            "bot create requires --name <name>",
+            json,
+        ));
+    };
+
+    Ok(CliCommand::Bot(BotCommand::Create {
+        name,
+        provider,
+        model,
+        instructions,
+    }))
+}
+
+fn parse_bot_update(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
+    let mut bot_id: Option<String> = None;
+    let mut name: Option<String> = None;
+    let mut provider: Option<String> = None;
+    let mut model: Option<String> = None;
+    let mut instructions: Option<String> = None;
+
+    let mut idx = 0;
+    while idx < args.len() {
+        let arg = &args[idx];
+        match arg.as_str() {
+            "--name" => {
+                idx += 1;
+                let Some(val) = args.get(idx) else {
+                    return Err(ParseError::new(
+                        "invalid_arguments",
+                        "--name requires a value",
+                        json,
+                    ));
+                };
+                name = Some(require_non_empty(val, "bot name", json)?);
+                idx += 1;
+            }
+            "--provider" => {
+                idx += 1;
+                let Some(val) = args.get(idx) else {
+                    return Err(ParseError::new(
+                        "invalid_arguments",
+                        "--provider requires an instance id",
+                        json,
+                    ));
+                };
+                validate_provider_id(val, json)?;
+                provider = Some(val.clone());
+                idx += 1;
+            }
+            "--model" => {
+                idx += 1;
+                let Some(val) = args.get(idx) else {
+                    return Err(ParseError::new(
+                        "invalid_arguments",
+                        "--model requires a value",
+                        json,
+                    ));
+                };
+                model = Some(require_non_empty(val, "model", json)?);
+                idx += 1;
+            }
+            "--instructions" => {
+                idx += 1;
+                let Some(val) = args.get(idx) else {
+                    return Err(ParseError::new(
+                        "invalid_arguments",
+                        "--instructions requires a value",
+                        json,
+                    ));
+                };
+                instructions = Some(val.clone());
+                idx += 1;
+            }
+            other => {
+                if let Some(val) = other.strip_prefix("--name=") {
+                    name = Some(require_non_empty(val, "bot name", json)?);
+                } else if let Some(val) = other.strip_prefix("--provider=") {
+                    validate_provider_id(val, json)?;
+                    provider = Some(val.to_owned());
+                } else if let Some(val) = other.strip_prefix("--model=") {
+                    model = Some(require_non_empty(val, "model", json)?);
+                } else if let Some(val) = other.strip_prefix("--instructions=") {
+                    instructions = Some(val.to_owned());
+                } else if other.starts_with('-') {
+                    return Err(ParseError::new(
+                        "invalid_arguments",
+                        format!("unknown option for bot update: {}", flag_name_only(other)),
+                        json,
+                    ));
+                } else if bot_id.is_none() {
+                    bot_id = Some(require_non_empty(other, "bot id", json)?);
+                } else {
+                    return Err(ParseError::new(
+                        "invalid_arguments",
+                        "usage: goat2 bot update <bot_id> [--name <name>] [--provider <instance_id>] [--model <model>] [--instructions <text>]",
+                        json,
+                    ));
+                }
+                idx += 1;
+            }
+        }
+    }
+
+    let Some(bot_id) = bot_id else {
+        return Err(ParseError::new(
+            "invalid_arguments",
+            "usage: goat2 bot update <bot_id> [--name <name>] [--provider <instance_id>] [--model <model>] [--instructions <text>]",
+            json,
+        ));
+    };
+
+    if name.is_none() && provider.is_none() && model.is_none() && instructions.is_none() {
+        return Err(ParseError::new(
+            "invalid_arguments",
+            "bot update requires at least one of --name, --provider, --model, or --instructions",
+            json,
+        ));
+    }
+
+    Ok(CliCommand::Bot(BotCommand::Update {
+        bot_id,
+        name,
+        provider,
+        model,
+        instructions,
+    }))
+}
+
+fn parse_secret(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
+    let Some((sub, rest)) = args.split_first() else {
+        return Err(ParseError::new(
+            "invalid_arguments",
+            "secret requires a subcommand: list | set | delete",
+            json,
+        ));
+    };
+    match sub.as_str() {
+        "list" => {
+            if !rest.is_empty() {
+                return Err(ParseError::new(
+                    "invalid_arguments",
+                    "usage: goat2 secret list",
+                    json,
+                ));
+            }
+            Ok(CliCommand::Secret(SecretCommand::List))
+        }
+        "delete" => parse_single_name_arg(
+            rest,
+            "usage: goat2 secret delete <name>",
+            "secret name",
+            json,
+        )
+        .map(|name| CliCommand::Secret(SecretCommand::Delete { name })),
+        "set" => parse_secret_set(rest, json),
+        other => Err(ParseError::new(
+            "invalid_arguments",
+            format!("unknown secret subcommand '{other}'; expected list, set, or delete"),
+            json,
+        )),
+    }
+}
+
+fn parse_secret_set(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
+    let mut name: Option<String> = None;
+    let mut use_stdin = false;
+    let mut from_env: Option<String> = None;
+
+    let mut idx = 0;
+    while idx < args.len() {
+        let arg = &args[idx];
+        match arg.as_str() {
+            "--stdin" => {
+                use_stdin = true;
+                idx += 1;
+            }
+            "--from-env" => {
+                idx += 1;
+                let Some(val) = args.get(idx) else {
+                    return Err(ParseError::new(
+                        "invalid_arguments",
+                        "--from-env requires an environment variable name",
+                        json,
+                    ));
+                };
+                reject_flag(val, json)?;
+                from_env = Some(require_non_empty(val, "environment variable name", json)?);
+                idx += 1;
+            }
+            other => {
+                if let Some(val) = other.strip_prefix("--from-env=") {
+                    from_env = Some(require_non_empty(val, "environment variable name", json)?);
+                } else if other.starts_with('-') {
+                    return Err(ParseError::new(
+                        "invalid_arguments",
+                        format!("unknown option for secret set: {}", flag_name_only(other)),
+                        json,
+                    ));
+                } else if name.is_none() {
+                    name = Some(require_non_empty(other, "secret name", json)?);
+                } else {
+                    // Never echo a positional argument passed to `secret set`.
+                    return Err(ParseError::new(
+                        "insecure_secret_argument",
+                        "refusing positional secret value; use --stdin or --from-env <ENV_VAR>",
+                        json,
+                    ));
+                }
+                idx += 1;
+            }
+        }
+    }
+
+    let Some(name) = name else {
+        return Err(ParseError::new(
+            "invalid_arguments",
+            "usage: goat2 secret set <name> (--stdin | --from-env <ENV_VAR>)",
+            json,
+        ));
+    };
+
+    match (use_stdin, from_env) {
+        (true, Some(_)) => Err(ParseError::new(
+            "invalid_arguments",
+            "specify either --stdin or --from-env, not both",
+            json,
+        )),
+        (false, None) => Err(ParseError::new(
+            "invalid_arguments",
+            "secret set requires --stdin or --from-env <ENV_VAR>",
+            json,
+        )),
+        (true, None) => Ok(CliCommand::Secret(SecretCommand::Set {
+            name,
+            source: SecretValueSource::Stdin,
+        })),
+        (false, Some(env_var)) => Ok(CliCommand::Secret(SecretCommand::Set {
+            name,
+            source: SecretValueSource::FromEnv(env_var),
+        })),
+    }
+}
+
+fn parse_schedule(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
+    let Some((sub, rest)) = args.split_first() else {
+        return Err(ParseError::new(
+            "invalid_arguments",
+            "schedule requires a subcommand: list | status | run | delete",
+            json,
+        ));
+    };
+    match sub.as_str() {
+        "list" => {
+            if !rest.is_empty() {
+                return Err(ParseError::new(
+                    "invalid_arguments",
+                    "usage: goat2 schedule list",
+                    json,
+                ));
+            }
+            Ok(CliCommand::Schedule(ScheduleCommand::List))
+        }
+        "status" => {
+            if !rest.is_empty() {
+                return Err(ParseError::new(
+                    "invalid_arguments",
+                    "usage: goat2 schedule status",
+                    json,
+                ));
+            }
+            Ok(CliCommand::Schedule(ScheduleCommand::Status))
+        }
+        "run" => parse_single_name_arg(rest, "usage: goat2 schedule run <id>", "schedule id", json)
+            .map(|id| CliCommand::Schedule(ScheduleCommand::Run { id })),
+        "delete" => parse_single_name_arg(
+            rest,
+            "usage: goat2 schedule delete <id>",
+            "schedule id",
+            json,
+        )
+        .map(|id| CliCommand::Schedule(ScheduleCommand::Delete { id })),
+        other => Err(ParseError::new(
+            "invalid_arguments",
+            format!("unknown schedule subcommand '{other}'; expected list, status, run, or delete"),
+            json,
+        )),
+    }
+}
+
+fn parse_ssh(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
+    let Some((sub, rest)) = args.split_first() else {
+        return Err(ParseError::new(
+            "invalid_arguments",
+            "ssh requires a subcommand: list | status",
+            json,
+        ));
+    };
+    match sub.as_str() {
+        "list" => {
+            if !rest.is_empty() {
+                return Err(ParseError::new(
+                    "invalid_arguments",
+                    "usage: goat2 ssh list",
+                    json,
+                ));
+            }
+            Ok(CliCommand::Ssh(SshCommand::List))
+        }
+        "status" => match rest {
+            [] => Ok(CliCommand::Ssh(SshCommand::Status { host: None })),
+            [host] => {
+                reject_flag(host, json)?;
+                let host = require_non_empty(host, "host", json)?;
+                Ok(CliCommand::Ssh(SshCommand::Status { host: Some(host) }))
+            }
+            _ => Err(ParseError::new(
+                "invalid_arguments",
+                "usage: goat2 ssh status [host]",
+                json,
+            )),
+        },
+        other => Err(ParseError::new(
+            "invalid_arguments",
+            format!("unknown ssh subcommand '{other}'; expected list or status"),
+            json,
+        )),
+    }
+}
+
+fn parse_channel(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
+    let Some((sub, rest)) = args.split_first() else {
+        return Err(ParseError::new(
+            "invalid_arguments",
+            "channel requires a subcommand: list | status",
+            json,
+        ));
+    };
+    match sub.as_str() {
+        "list" => {
+            if !rest.is_empty() {
+                return Err(ParseError::new(
+                    "invalid_arguments",
+                    "usage: goat2 channel list",
+                    json,
+                ));
+            }
+            Ok(CliCommand::Channel(ChannelCommand::List))
+        }
+        "status" => {
+            if !rest.is_empty() {
+                return Err(ParseError::new(
+                    "invalid_arguments",
+                    "usage: goat2 channel status",
+                    json,
+                ));
+            }
+            Ok(CliCommand::Channel(ChannelCommand::Status))
+        }
+        other => Err(ParseError::new(
+            "invalid_arguments",
+            format!("unknown channel subcommand '{other}'; expected list or status"),
+            json,
+        )),
+    }
+}
+
+fn flag_name_only(arg: &str) -> &str {
+    arg.split_once('=').map_or(arg, |(flag, _)| flag)
+}
+
+fn require_non_empty(raw: &str, label: &str, json: bool) -> Result<String, ParseError> {
+    if raw.trim().is_empty() {
+        return Err(ParseError::new(
+            "invalid_arguments",
+            format!("{label} cannot be empty"),
+            json,
+        ));
+    }
+    Ok(raw.to_owned())
+}
+
+fn parse_single_name_arg(
+    rest: &[String],
+    usage: &str,
+    label: &str,
+    json: bool,
+) -> Result<String, ParseError> {
+    match rest {
+        [value] => {
+            reject_flag(value, json)?;
+            require_non_empty(value, label, json)
+        }
+        _ => Err(ParseError::new("invalid_arguments", usage, json)),
+    }
+}
+
+fn parse_key_value_pair(raw: &str, flag: &str, json: bool) -> Result<(String, String), ParseError> {
+    let Some((key, value)) = raw.split_once('=') else {
+        return Err(ParseError::new(
+            "invalid_arguments",
+            format!("{flag} expects KEY=VALUE"),
+            json,
+        ));
+    };
+    if key.trim().is_empty() {
+        return Err(ParseError::new(
+            "invalid_arguments",
+            format!("{flag} key cannot be empty"),
+            json,
+        ));
+    }
+    Ok((key.to_owned(), value.to_owned()))
+}
+
 fn reject_flag(arg: &str, json: bool) -> Result<(), ParseError> {
     if arg.starts_with('-') {
         return Err(ParseError::new(
             "invalid_arguments",
-            format!("unexpected option: {arg}"),
+            format!("unexpected option: {}", flag_name_only(arg)),
             json,
         ));
     }

@@ -5,10 +5,17 @@ use goat2_contracts::{
 };
 use serde_json::{Value, json};
 
-use super::args::{CliCommand, ParsedCli, parse};
+use super::args::{
+    BotCommand, ChannelCommand, CliCommand, ConfigCommand, McpCommand, ParsedCli, ScheduleCommand,
+    SecretCommand, SecretValueSource, SshCommand, parse,
+};
 use super::client::{map_command_error, scrub_text, validate_credential_file};
+use super::domains::{config_cmd, schedule_cmd, secret_cmd};
 use super::output::format_outcome;
 use super::{CliOutcome, EXIT_ERROR, EXIT_NEEDS_APPROVAL, EXIT_OK};
+use crate::scheduled_tasks::{
+    LastRunStatus, ScheduleStore, StoredNotificationPolicy, StoredSchedule, TaskRecord,
+};
 
 fn parse_slice(args: &[&str]) -> Result<ParsedCli, super::args::ParseError> {
     parse(args.iter().copied())
@@ -1765,4 +1772,855 @@ async fn slot_run_smart_env_scrubbing_preserves_benign_values_and_redacts_secret
     assert!(!stdout.contains(opaque));
     assert!(!out.stdout.contains(token));
     assert!(!out.stdout.contains(opaque));
+}
+
+#[test]
+fn parses_new_domain_subcommands_and_aliases() {
+    // config
+    assert_eq!(
+        parse_slice(&["config", "keys"]).unwrap().command,
+        CliCommand::Config(ConfigCommand::Keys)
+    );
+    assert_eq!(
+        parse_slice(&["config", "export", "--json"])
+            .unwrap()
+            .command,
+        CliCommand::Config(ConfigCommand::Export)
+    );
+
+    // mcp
+    assert_eq!(
+        parse_slice(&["mcp", "list"]).unwrap().command,
+        CliCommand::Mcp(McpCommand::List)
+    );
+    assert_eq!(
+        parse_slice(&["mcp", "get", "github"]).unwrap().command,
+        CliCommand::Mcp(McpCommand::Get {
+            name: "github".into(),
+        })
+    );
+    assert_eq!(
+        parse_slice(&[
+            "mcp",
+            "add",
+            "fs",
+            "--stdio",
+            "npx",
+            "--arg",
+            "-y",
+            "--arg=@modelcontextprotocol/server-filesystem",
+            "--env",
+            "API_KEY=val1",
+            "--env=MODE=ro",
+            "--disabled",
+        ])
+        .unwrap()
+        .command,
+        CliCommand::Mcp(McpCommand::AddStdio {
+            name: "fs".into(),
+            command: "npx".into(),
+            args: vec![
+                "-y".into(),
+                "@modelcontextprotocol/server-filesystem".into(),
+            ],
+            env: vec![
+                ("API_KEY".into(), "val1".into()),
+                ("MODE".into(), "ro".into()),
+            ],
+            disabled: true,
+        })
+    );
+    assert_eq!(
+        parse_slice(&[
+            "mcp",
+            "add",
+            "remote",
+            "--http=https://mcp.example.com/rpc",
+            "--header",
+            "Authorization=Bearer tok",
+            "--header=X-Client=goat",
+        ])
+        .unwrap()
+        .command,
+        CliCommand::Mcp(McpCommand::AddHttp {
+            name: "remote".into(),
+            url: "https://mcp.example.com/rpc".into(),
+            headers: vec![
+                ("Authorization".into(), "Bearer tok".into()),
+                ("X-Client".into(), "goat".into()),
+            ],
+            disabled: false,
+        })
+    );
+    assert_eq!(
+        parse_slice(&["mcp", "enable", "fs"]).unwrap().command,
+        CliCommand::Mcp(McpCommand::Enable { name: "fs".into() })
+    );
+    assert_eq!(
+        parse_slice(&["mcp", "disable", "fs"]).unwrap().command,
+        CliCommand::Mcp(McpCommand::Disable { name: "fs".into() })
+    );
+    assert_eq!(
+        parse_slice(&["mcp", "remove", "fs"]).unwrap().command,
+        CliCommand::Mcp(McpCommand::Remove { name: "fs".into() })
+    );
+
+    // bot / bots
+    assert_eq!(
+        parse_slice(&["bot", "list"]).unwrap().command,
+        CliCommand::Bot(BotCommand::List)
+    );
+    assert_eq!(
+        parse_slice(&["bots", "get", "main"]).unwrap().command,
+        CliCommand::Bot(BotCommand::Get {
+            bot_id: "main".into(),
+        })
+    );
+    assert_eq!(
+        parse_slice(&[
+            "bot",
+            "create",
+            "--name",
+            "Release Bot",
+            "--provider",
+            "codex",
+            "--model=gpt-6-luna",
+            "--instructions",
+            "Check CI status.",
+        ])
+        .unwrap()
+        .command,
+        CliCommand::Bot(BotCommand::Create {
+            name: "Release Bot".into(),
+            provider: Some("codex".into()),
+            model: Some("gpt-6-luna".into()),
+            instructions: Some("Check CI status.".into()),
+        })
+    );
+    assert_eq!(
+        parse_slice(&[
+            "bot",
+            "update",
+            "bot-123",
+            "--name=Renamed",
+            "--provider=codex",
+            "--model",
+            "gpt-5.4",
+            "--instructions=Be concise.",
+        ])
+        .unwrap()
+        .command,
+        CliCommand::Bot(BotCommand::Update {
+            bot_id: "bot-123".into(),
+            name: Some("Renamed".into()),
+            provider: Some("codex".into()),
+            model: Some("gpt-5.4".into()),
+            instructions: Some("Be concise.".into()),
+        })
+    );
+
+    // secret / secrets
+    assert_eq!(
+        parse_slice(&["secret", "list"]).unwrap().command,
+        CliCommand::Secret(SecretCommand::List)
+    );
+    assert_eq!(
+        parse_slice(&["secrets", "set", "api_key", "--stdin"])
+            .unwrap()
+            .command,
+        CliCommand::Secret(SecretCommand::Set {
+            name: "api_key".into(),
+            source: SecretValueSource::Stdin,
+        })
+    );
+    assert_eq!(
+        parse_slice(&["secret", "set", "api_key", "--from-env", "MY_API_KEY"])
+            .unwrap()
+            .command,
+        CliCommand::Secret(SecretCommand::Set {
+            name: "api_key".into(),
+            source: SecretValueSource::FromEnv("MY_API_KEY".into()),
+        })
+    );
+    assert_eq!(
+        parse_slice(&["secret", "set", "api_key", "--from-env=MY_API_KEY"])
+            .unwrap()
+            .command,
+        CliCommand::Secret(SecretCommand::Set {
+            name: "api_key".into(),
+            source: SecretValueSource::FromEnv("MY_API_KEY".into()),
+        })
+    );
+    assert_eq!(
+        parse_slice(&["secret", "delete", "api_key"])
+            .unwrap()
+            .command,
+        CliCommand::Secret(SecretCommand::Delete {
+            name: "api_key".into(),
+        })
+    );
+
+    // schedule / schedules
+    assert_eq!(
+        parse_slice(&["schedule", "list"]).unwrap().command,
+        CliCommand::Schedule(ScheduleCommand::List)
+    );
+    assert_eq!(
+        parse_slice(&["schedules", "status"]).unwrap().command,
+        CliCommand::Schedule(ScheduleCommand::Status)
+    );
+    assert_eq!(
+        parse_slice(&["schedule", "run", "task-1"]).unwrap().command,
+        CliCommand::Schedule(ScheduleCommand::Run {
+            id: "task-1".into(),
+        })
+    );
+    assert_eq!(
+        parse_slice(&["schedule", "delete", "task-1"])
+            .unwrap()
+            .command,
+        CliCommand::Schedule(ScheduleCommand::Delete {
+            id: "task-1".into(),
+        })
+    );
+
+    // ssh
+    assert_eq!(
+        parse_slice(&["ssh", "list"]).unwrap().command,
+        CliCommand::Ssh(SshCommand::List)
+    );
+    assert_eq!(
+        parse_slice(&["ssh", "status"]).unwrap().command,
+        CliCommand::Ssh(SshCommand::Status { host: None })
+    );
+    assert_eq!(
+        parse_slice(&["ssh", "status", "Build Mac"])
+            .unwrap()
+            .command,
+        CliCommand::Ssh(SshCommand::Status {
+            host: Some("Build Mac".into()),
+        })
+    );
+
+    // channel / channels
+    assert_eq!(
+        parse_slice(&["channel", "list"]).unwrap().command,
+        CliCommand::Channel(ChannelCommand::List)
+    );
+    assert_eq!(
+        parse_slice(&["channels", "status", "--data-dir", "/tmp/goat-ch", "--json"])
+            .unwrap()
+            .command,
+        CliCommand::Channel(ChannelCommand::Status)
+    );
+}
+
+#[test]
+fn rejects_invalid_domain_flags_without_leaking_secrets() {
+    // Positional secret argument on `secret set` must be explicitly refused without echoing it.
+    let canary = "raw-secret-canary-do-not-echo-98765";
+    let err = parse_slice(&["secret", "set", "my_token", canary, "--json"]).unwrap_err();
+    assert_eq!(err.code, "insecure_secret_argument");
+    assert!(err.json);
+    assert!(!err.message.contains(canary));
+
+    let err_with_stdin =
+        parse_slice(&["secret", "set", "my_token", canary, "--stdin"]).unwrap_err();
+    assert_eq!(err_with_stdin.code, "insecure_secret_argument");
+    assert!(!err_with_stdin.message.contains(canary));
+
+    // Secret source conflicts / missing source.
+    assert_eq!(
+        parse_slice(&["secret", "set", "my_token"])
+            .unwrap_err()
+            .code,
+        "invalid_arguments"
+    );
+    assert_eq!(
+        parse_slice(&["secret", "set", "my_token", "--stdin", "--from-env", "FOO"])
+            .unwrap_err()
+            .code,
+        "invalid_arguments"
+    );
+
+    // MCP add validation and secret-safe parse errors.
+    let header_secret = "Bearer super-secret-mcp-header-canary-54321";
+    let bad_mix = parse_slice(&[
+        "mcp",
+        "add",
+        "srv",
+        "--stdio",
+        "npx",
+        "--header",
+        &format!("Authorization={header_secret}"),
+    ])
+    .unwrap_err();
+    assert_eq!(bad_mix.code, "invalid_arguments");
+    assert!(!bad_mix.message.contains(header_secret));
+
+    let bad_http_env = parse_slice(&[
+        "mcp",
+        "add",
+        "srv",
+        "--http",
+        "https://mcp.example.com",
+        "--env",
+        &format!("TOKEN={header_secret}"),
+    ])
+    .unwrap_err();
+    assert_eq!(bad_http_env.code, "invalid_arguments");
+    assert!(!bad_http_env.message.contains(header_secret));
+
+    let bad_pair = parse_slice(&[
+        "mcp",
+        "add",
+        "srv",
+        "--http",
+        "https://mcp.example.com",
+        "--header",
+        header_secret,
+    ])
+    .unwrap_err();
+    assert_eq!(bad_pair.code, "invalid_arguments");
+    assert!(!bad_pair.message.contains(header_secret));
+
+    let empty_header_key = parse_slice(&[
+        "mcp",
+        "add",
+        "srv",
+        "--http",
+        "https://mcp.example.com",
+        "--header",
+        &format!("={header_secret}"),
+    ])
+    .unwrap_err();
+    assert_eq!(empty_header_key.code, "invalid_arguments");
+    assert!(!empty_header_key.message.contains(header_secret));
+
+    // Unknown --flag=secret must not echo the value after '='.
+    let unknown_flag_with_secret = parse_slice(&[
+        "mcp",
+        "add",
+        "srv",
+        "--http",
+        "https://mcp.example.com",
+        &format!("--headers={header_secret}"),
+    ])
+    .unwrap_err();
+    assert_eq!(unknown_flag_with_secret.code, "invalid_arguments");
+    assert!(!unknown_flag_with_secret.message.contains(header_secret));
+
+    // Both or neither transport.
+    assert_eq!(
+        parse_slice(&[
+            "mcp",
+            "add",
+            "srv",
+            "--stdio",
+            "npx",
+            "--http",
+            "https://mcp.example.com",
+        ])
+        .unwrap_err()
+        .code,
+        "invalid_arguments"
+    );
+    assert_eq!(
+        parse_slice(&["mcp", "add", "srv"]).unwrap_err().code,
+        "invalid_arguments"
+    );
+
+    // Bot validation.
+    assert_eq!(
+        parse_slice(&["bot", "create"]).unwrap_err().code,
+        "invalid_arguments"
+    );
+    assert_eq!(
+        parse_slice(&["bot", "create", "--name", "Ops", "--provider", "../bad"])
+            .unwrap_err()
+            .code,
+        "invalid_instance_id"
+    );
+    assert_eq!(
+        parse_slice(&["bot", "update", "bot-1"]).unwrap_err().code,
+        "invalid_arguments"
+    );
+    assert_eq!(
+        parse_slice(&["config", "keys", "extra"]).unwrap_err().code,
+        "invalid_arguments"
+    );
+    assert_eq!(
+        parse_slice(&["schedule", "run"]).unwrap_err().code,
+        "invalid_arguments"
+    );
+    assert_eq!(
+        parse_slice(&["ssh", "status", "a", "b"]).unwrap_err().code,
+        "invalid_arguments"
+    );
+    assert_eq!(
+        parse_slice(&["channel", "list", "extra"]).unwrap_err().code,
+        "invalid_arguments"
+    );
+}
+
+#[tokio::test]
+async fn config_keys_lists_all_21_settings_offline() {
+    let dir = tempfile::tempdir().unwrap();
+    let cmd = CliCommand::Config(ConfigCommand::Keys);
+    let outcome = config_cmd::execute(dir.path(), &ConfigCommand::Keys).await;
+
+    let json_out = format_outcome(&outcome, Some(&cmd), true);
+    assert_eq!(json_out.exit_code, EXIT_OK);
+    let parsed: Value = serde_json::from_str(&json_out.stdout).unwrap();
+    assert_eq!(parsed["status"], "ok");
+    let keys = parsed["keys"].as_array().unwrap();
+    assert_eq!(keys.len(), 21);
+
+    let agent_count = keys
+        .iter()
+        .filter(|entry| entry["scope"] == "agent" && entry["agentWritable"] == true)
+        .count();
+    let person_only_count = keys
+        .iter()
+        .filter(|entry| entry["scope"] == "person_only" && entry["agentWritable"] == false)
+        .count();
+    assert_eq!(agent_count, 12);
+    assert_eq!(person_only_count, 9);
+
+    let human_out = format_outcome(&outcome, Some(&cmd), false);
+    assert_eq!(human_out.exit_code, EXIT_OK);
+    assert!(human_out.stdout.contains("KEY\tTYPE\tSCOPE\tDESCRIPTION"));
+    assert!(
+        human_out
+            .stdout
+            .contains("computerUseEnabled\tboolean\tagent")
+    );
+    assert!(human_out.stdout.contains("mcpServers\tobject\tperson_only"));
+    assert!(
+        human_out
+            .stdout
+            .contains("memoryEnabled\tboolean\tperson_only")
+    );
+    assert!(
+        human_out
+            .stdout
+            .contains("memorySyncEnabled\tboolean\tperson_only")
+    );
+}
+
+#[tokio::test]
+async fn secret_cmd_round_trip_never_prints_secret_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let secret_canary = "sk-top-secret-canary-bytes-never-print-777888";
+
+    // Initially empty.
+    let list_empty =
+        secret_cmd::execute_with_reader(dir.path(), &SecretCommand::List, std::io::empty()).await;
+    let empty_human = format_outcome(
+        &list_empty,
+        Some(&CliCommand::Secret(SecretCommand::List)),
+        false,
+    );
+    assert_eq!(empty_human.exit_code, EXIT_OK);
+    assert_eq!(empty_human.stdout, "No secrets stored.");
+
+    // Store secret via stdin reader.
+    let set_cmd = SecretCommand::Set {
+        name: "service_api_key".into(),
+        source: SecretValueSource::Stdin,
+    };
+    let set_outcome = secret_cmd::execute_with_reader(
+        dir.path(),
+        &set_cmd,
+        format!("{secret_canary}\n").as_bytes(),
+    )
+    .await;
+    let set_cli = CliCommand::Secret(set_cmd);
+    let set_human = format_outcome(&set_outcome, Some(&set_cli), false);
+    let set_json = format_outcome(&set_outcome, Some(&set_cli), true);
+    assert_eq!(set_human.exit_code, EXIT_OK);
+    assert_eq!(set_human.stdout, "Stored secret service_api_key.");
+    assert!(!set_human.stdout.contains(secret_canary));
+    assert!(!set_human.stderr.contains(secret_canary));
+    assert!(!set_json.stdout.contains(secret_canary));
+    assert!(!set_json.stderr.contains(secret_canary));
+
+    // List secrets returns only names, never values.
+    let list_outcome =
+        secret_cmd::execute_with_reader(dir.path(), &SecretCommand::List, std::io::empty()).await;
+    let list_cli = CliCommand::Secret(SecretCommand::List);
+    let list_human = format_outcome(&list_outcome, Some(&list_cli), false);
+    let list_json = format_outcome(&list_outcome, Some(&list_cli), true);
+    assert_eq!(list_human.exit_code, EXIT_OK);
+    assert!(list_human.stdout.contains("service_api_key\tset"));
+    assert!(!list_human.stdout.contains(secret_canary));
+    assert!(!list_json.stdout.contains(secret_canary));
+
+    // Delete secret.
+    let del_cmd = SecretCommand::Delete {
+        name: "service_api_key".into(),
+    };
+    let del_outcome = secret_cmd::execute_with_reader(dir.path(), &del_cmd, std::io::empty()).await;
+    let del_cli = CliCommand::Secret(del_cmd);
+    let del_human = format_outcome(&del_outcome, Some(&del_cli), false);
+    assert_eq!(del_human.exit_code, EXIT_OK);
+    assert_eq!(del_human.stdout, "Deleted secret service_api_key.");
+    assert!(!del_human.stdout.contains(secret_canary));
+
+    // Deleting again returns secret_not_found.
+    let del_missing = secret_cmd::execute_with_reader(
+        dir.path(),
+        &SecretCommand::Delete {
+            name: "service_api_key".into(),
+        },
+        std::io::empty(),
+    )
+    .await;
+    assert_eq!(del_missing.exit_code(), EXIT_ERROR);
+    match del_missing {
+        CliOutcome::Error { code, .. } => assert_eq!(code, "secret_not_found"),
+        other => panic!("expected secret_not_found, got {other:?}"),
+    }
+}
+
+fn sample_task_record(
+    id: &str,
+    title: &str,
+    enabled: bool,
+    schedule: StoredSchedule,
+    next_run_at_ms: Option<i64>,
+    last_run_status: LastRunStatus,
+) -> TaskRecord {
+    TaskRecord {
+        id: id.to_owned(),
+        project_id: "proj-1".to_owned(),
+        title: title.to_owned(),
+        prompt: "Run daily check".to_owned(),
+        enabled,
+        bound_thread_id: None,
+        fresh_session: false,
+        schedule,
+        notification_policy: StoredNotificationPolicy::AllRuns,
+        next_run_at_ms,
+        last_run_status,
+        last_run: None,
+        recent_runs: Vec::new(),
+        last_run_error: None,
+        run_count: 0,
+        last_run_at_ms: None,
+        webhook_token: None,
+        webhook_secret_digest: None,
+        webhook_signature_secret_ref: None,
+        creator_model_selection: None,
+        creator_runtime_mode: None,
+        creator_cwd: None,
+        created_at_ms: 1_700_000_000_000,
+        updated_at_ms: 1_700_000_000_000,
+    }
+}
+
+#[tokio::test]
+async fn schedule_cmd_list_status_and_delete_against_real_store() {
+    let dir = tempfile::tempdir().unwrap();
+
+    // Before any DB exists, list returns empty and status reports 0 tasks.
+    let empty_list = schedule_cmd::execute(dir.path(), &ScheduleCommand::List).await;
+    let empty_list_human = format_outcome(
+        &empty_list,
+        Some(&CliCommand::Schedule(ScheduleCommand::List)),
+        false,
+    );
+    assert_eq!(empty_list_human.exit_code, EXIT_OK);
+    assert_eq!(empty_list_human.stdout, "No scheduled tasks found.");
+
+    let empty_delete = schedule_cmd::execute(
+        dir.path(),
+        &ScheduleCommand::Delete {
+            id: "missing-task".into(),
+        },
+    )
+    .await;
+    match empty_delete {
+        CliOutcome::Error { code, .. } => assert_eq!(code, "scheduled_task_not_found"),
+        other => panic!("expected scheduled_task_not_found, got {other:?}"),
+    }
+
+    // Seed real SQLite schedule store.
+    let mut store = ScheduleStore::open(dir.path()).unwrap();
+    store
+        .insert_task(&sample_task_record(
+            "task-interval",
+            "Hourly Health",
+            true,
+            StoredSchedule::Interval {
+                every_ms: 3_600_000,
+            },
+            Some(1_800_000_000_000),
+            LastRunStatus::Succeeded,
+        ))
+        .unwrap();
+    store
+        .insert_task(&sample_task_record(
+            "task-fixed",
+            "Nightly Audit",
+            false,
+            StoredSchedule::FixedTime {
+                time_of_day: "03:00".into(),
+                weekdays: None,
+            },
+            None,
+            LastRunStatus::Failed,
+        ))
+        .unwrap();
+    store
+        .insert_task(&sample_task_record(
+            "task-webhook",
+            "PR Hook",
+            true,
+            StoredSchedule::Webhook {
+                signature: None,
+                max_delivery_age_minutes: None,
+                dedupe: None,
+                filters: None,
+                allow_checks_without_pull_request: None,
+            },
+            None,
+            LastRunStatus::Never,
+        ))
+        .unwrap();
+    drop(store);
+
+    // List tasks.
+    let list_outcome = schedule_cmd::execute(dir.path(), &ScheduleCommand::List).await;
+    let list_cli = CliCommand::Schedule(ScheduleCommand::List);
+    let list_json = format_outcome(&list_outcome, Some(&list_cli), true);
+    assert_eq!(list_json.exit_code, EXIT_OK);
+    let decoded: Value = serde_json::from_str(&list_json.stdout).unwrap();
+    assert_eq!(decoded["tasks"].as_array().unwrap().len(), 3);
+
+    let list_human = format_outcome(&list_outcome, Some(&list_cli), false);
+    assert!(
+        list_human
+            .stdout
+            .contains("task-interval\tHourly Health\tenabled\tinterval")
+    );
+    assert!(
+        list_human
+            .stdout
+            .contains("task-fixed\tNightly Audit\tdisabled\tfixed_time\tfailed")
+    );
+
+    // Status summary.
+    let status_outcome = schedule_cmd::execute(dir.path(), &ScheduleCommand::Status).await;
+    let status_cli = CliCommand::Schedule(ScheduleCommand::Status);
+    let status_json = format_outcome(&status_outcome, Some(&status_cli), true);
+    let decoded: Value = serde_json::from_str(&status_json.stdout).unwrap();
+    assert_eq!(decoded["hostRunning"], false);
+    assert_eq!(decoded["total"], 3);
+    assert_eq!(decoded["enabled"], 2);
+    assert_eq!(decoded["disabled"], 1);
+    assert_eq!(decoded["succeeded"], 1);
+    assert_eq!(decoded["failed"], 1);
+    assert_eq!(decoded["neverRun"], 1);
+    assert_eq!(decoded["nextTaskId"], "task-interval");
+    assert!(decoded["nextRunAt"].as_str().is_some());
+
+    let status_human = format_outcome(&status_outcome, Some(&status_cli), false);
+    assert!(
+        status_human
+            .stdout
+            .contains("Schedule status: host=stopped | total=3 (enabled=2, disabled=1)")
+    );
+    assert!(status_human.stdout.contains("Next run:"));
+    assert!(status_human.stdout.contains("(task-interval)"));
+
+    // Run refuses when host is not running.
+    let run_stopped = schedule_cmd::execute(
+        dir.path(),
+        &ScheduleCommand::Run {
+            id: "task-interval".into(),
+        },
+    )
+    .await;
+    match run_stopped {
+        CliOutcome::Error { code, .. } => assert_eq!(code, "host_not_running"),
+        other => panic!("expected host_not_running, got {other:?}"),
+    }
+
+    // Delete removes the task cleanly.
+    let del_outcome = schedule_cmd::execute(
+        dir.path(),
+        &ScheduleCommand::Delete {
+            id: "task-fixed".into(),
+        },
+    )
+    .await;
+    let del_cli = CliCommand::Schedule(ScheduleCommand::Delete {
+        id: "task-fixed".into(),
+    });
+    let del_human = format_outcome(&del_outcome, Some(&del_cli), false);
+    assert_eq!(del_human.exit_code, EXIT_OK);
+    assert_eq!(del_human.stdout, "Deleted scheduled task task-fixed.");
+
+    // Second delete returns scheduled_task_not_found.
+    let del_again = schedule_cmd::execute(
+        dir.path(),
+        &ScheduleCommand::Delete {
+            id: "task-fixed".into(),
+        },
+    )
+    .await;
+    match del_again {
+        CliOutcome::Error { code, .. } => assert_eq!(code, "scheduled_task_not_found"),
+        other => panic!("expected scheduled_task_not_found, got {other:?}"),
+    }
+}
+
+#[test]
+fn formats_all_new_domains_in_human_and_json_with_redaction() {
+    let secret_tok = "Authorization: Bearer format_secret_canary_999888777";
+
+    // mcp list
+    let mcp_list_cmd = CliCommand::Mcp(McpCommand::List);
+    let mcp_payload = json!({
+        "servers": [
+            {
+                "name": "docs",
+                "transport": "http",
+                "enabled": true,
+                "url": "https://docs.example.com/mcp",
+                "headerKeys": ["Authorization"],
+                "headers": { "Authorization": { "hasValue": true, "source": "stored" } }
+            }
+        ]
+    });
+    let mcp_human = format_outcome(
+        &CliOutcome::Applied(mcp_payload.clone()),
+        Some(&mcp_list_cmd),
+        false,
+    );
+    assert!(
+        mcp_human
+            .stdout
+            .contains("NAME\tTRANSPORT\tSTATE\tTARGET\tSECRETS")
+    );
+    assert!(
+        mcp_human
+            .stdout
+            .contains("docs\thttp\tenabled\thttps://docs.example.com/mcp\t1")
+    );
+
+    // bot list
+    let bot_list_cmd = CliCommand::Bot(BotCommand::List);
+    let bot_payload = json!({
+        "bots": [
+            {
+                "botId": "main",
+                "name": "GOAT",
+                "role": "main",
+                "defaultModelSelection": { "instanceId": "codex", "model": "gpt-6-luna" },
+                "instructions": secret_tok
+            }
+        ]
+    });
+    let bot_human = format_outcome(
+        &CliOutcome::Applied(bot_payload.clone()),
+        Some(&bot_list_cmd),
+        false,
+    );
+    assert!(
+        bot_human
+            .stdout
+            .contains("main\tGOAT\tmain\tcodex/gpt-6-luna")
+    );
+    assert!(!bot_human.stdout.contains("format_secret_canary_999888777"));
+    let bot_json = format_outcome(&CliOutcome::Applied(bot_payload), Some(&bot_list_cmd), true);
+    assert!(!bot_json.stdout.contains("format_secret_canary_999888777"));
+
+    // ssh status
+    let ssh_cmd = CliCommand::Ssh(SshCommand::Status { host: None });
+    let ssh_payload = json!({
+        "hosts": [
+            { "host": "mac-studio", "name": "Build Studio", "state": "online", "reachable": true },
+            { "host": "mini-1", "name": "Lab Mini", "state": "offline", "reachable": false }
+        ],
+        "total": 2,
+        "reachable": 1,
+        "alerts": []
+    });
+    let ssh_human = format_outcome(
+        &CliOutcome::Applied(ssh_payload.clone()),
+        Some(&ssh_cmd),
+        false,
+    );
+    assert!(ssh_human.stdout.contains("Hosts: 1/2 reachable"));
+    assert!(
+        ssh_human
+            .stdout
+            .contains("mac-studio\tBuild Studio\tonline\tyes")
+    );
+    assert!(ssh_human.stdout.contains("mini-1\tLab Mini\toffline\tno"));
+
+    // channel list & status
+    let ch_list_cmd = CliCommand::Channel(ChannelCommand::List);
+    let ch_list_payload = json!({
+        "channels": [
+            { "kind": "bot", "id": "main", "name": "GOAT", "status": "active" },
+            { "kind": "phone", "id": "aaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Dev Phone", "status": "connected" }
+        ],
+        "phonesAvailable": true,
+        "alertsPolicy": "needs_you",
+        "externalMcpCount": 2
+    });
+    let ch_list_human = format_outcome(
+        &CliOutcome::Applied(ch_list_payload),
+        Some(&ch_list_cmd),
+        false,
+    );
+    assert!(
+        ch_list_human
+            .stdout
+            .contains("Alerts policy: needs_you | External MCP servers: 2 | Phones: available")
+    );
+    assert!(ch_list_human.stdout.contains("bot\tmain\tGOAT\tactive"));
+    assert!(
+        ch_list_human
+            .stdout
+            .contains("phone\taaaaaaaaaaaaaaaaaaaaaaaaaa\tDev Phone\tconnected")
+    );
+
+    let ch_status_cmd = CliCommand::Channel(ChannelCommand::Status);
+    let ch_status_payload = json!({
+        "alertsPolicy": "needs_you",
+        "botCount": 2,
+        "phonesAvailable": true,
+        "phonesTotal": 1,
+        "phonesConnected": 1,
+        "recentAttentionCount": 3,
+        "externalMcpCount": 2,
+        "hostPressure": "ok"
+    });
+    let ch_status_human = format_outcome(
+        &CliOutcome::Applied(ch_status_payload.clone()),
+        Some(&ch_status_cmd),
+        false,
+    );
+    assert!(
+        ch_status_human
+            .stdout
+            .contains("Channels status: alerts=needs_you | hostPressure=ok")
+    );
+    assert!(
+        ch_status_human
+            .stdout
+            .contains("Bots: 2 | Phones: 1/1 connected (available)")
+    );
+    let ch_status_json = format_outcome(
+        &CliOutcome::Applied(ch_status_payload),
+        Some(&ch_status_cmd),
+        true,
+    );
+    let decoded: Value = serde_json::from_str(&ch_status_json.stdout).unwrap();
+    assert_eq!(decoded["status"], "ok");
+    assert_eq!(decoded["botCount"], 2);
 }

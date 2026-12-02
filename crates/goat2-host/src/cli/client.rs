@@ -7,14 +7,15 @@
 //! - authenticates `/ws` via `Authorization: Bearer <token>` header (never in the URL)
 //! - scrubs the host credential and secret patterns from every output and error
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{
-    ClientFrame, CommandError, CommandValue, FleetSnapshot, HostFrame, HostSettings, MachineRef,
-    ModelSelection, ProviderConfigPatch, ProviderInstanceId, ServerProviderEntry,
-    UsageLedgerSnapshot, UsageLedgerWindow,
+    BotProfile, ChannelAttentionEvent, ClientFrame, CommandError, CommandValue, FleetSnapshot,
+    HostFrame, HostSettings, MachineRef, ModelSelection, PhoneRow, ProviderConfigPatch,
+    ProviderInstanceId, ServerProviderEntry, UsageLedgerSnapshot, UsageLedgerWindow,
 };
 use serde_json::{Map, Value, json};
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
@@ -23,7 +24,7 @@ use super::CliOutcome;
 use super::args::CliCommand;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 const REFRESH_PROVIDERS_TIMEOUT: Duration = Duration::from_secs(60);
 
 type WsStream =
@@ -246,13 +247,17 @@ impl HostClient {
         })
     }
 
-    fn next_id(&mut self, prefix: &str) -> String {
+    pub(crate) fn next_id(&mut self, prefix: &str) -> String {
         self.seq += 1;
         format!(
             "cli-{prefix}-{}-{}",
             self.seq,
             uuid::Uuid::new_v4().simple()
         )
+    }
+
+    pub(crate) fn secrets(&self) -> &[String] {
+        &self.secrets
     }
 
     async fn send_frame(&mut self, frame: &ClientFrame) -> Result<(), CliOutcome> {
@@ -417,6 +422,171 @@ impl HostClient {
         }
     }
 
+    /// Subscribes to cards, collects bot profiles until `cards_caught_up`, and unsubscribes.
+    pub(crate) async fn get_bots(&mut self) -> Result<Vec<BotProfile>, CliOutcome> {
+        let sub_id = self.next_id("bots");
+        self.send_frame(&ClientFrame::SubscribeCards {
+            sub_id: sub_id.clone(),
+            after: None,
+            include_remote: None,
+        })
+        .await?;
+
+        let mut bots: BTreeMap<String, BotProfile> = BTreeMap::new();
+        let deadline = tokio::time::Instant::now() + COMMAND_TIMEOUT;
+        loop {
+            match self.next_host_frame(deadline).await? {
+                HostFrame::BotChanged { sub_id: sid, bot } if sid == sub_id => {
+                    bots.insert(bot.bot_id.as_str().to_owned(), *bot);
+                }
+                HostFrame::BotRemoved {
+                    sub_id: sid,
+                    bot_id,
+                } if sid == sub_id => {
+                    bots.remove(bot_id.as_str());
+                }
+                HostFrame::CardsCaughtUp { sub_id: sid, .. } if sid == sub_id => {
+                    let _ = self.send_frame(&ClientFrame::Unsubscribe { sub_id }).await;
+                    return Ok(bots.into_values().collect());
+                }
+                HostFrame::Error {
+                    sub_id: Some(sid),
+                    code,
+                    message,
+                    ..
+                } if sid == sub_id => {
+                    return Err(CliOutcome::error(code, scrub_text(&message, &self.secrets)));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Subscribes to paired phones, reads the initial snapshot, and unsubscribes.
+    pub(crate) async fn get_phones(&mut self) -> Result<Vec<PhoneRow>, CliOutcome> {
+        let sub_id = self.next_id("phones");
+        self.send_frame(&ClientFrame::SubscribePhones {
+            sub_id: sub_id.clone(),
+        })
+        .await?;
+
+        let deadline = tokio::time::Instant::now() + COMMAND_TIMEOUT;
+        loop {
+            match self.next_host_frame(deadline).await? {
+                HostFrame::Phones {
+                    sub_id: sid,
+                    phones,
+                } if sid == sub_id => {
+                    let _ = self.send_frame(&ClientFrame::Unsubscribe { sub_id }).await;
+                    return Ok(phones);
+                }
+                HostFrame::Error {
+                    sub_id: Some(sid),
+                    code,
+                    message,
+                    ..
+                } if sid == sub_id => {
+                    return Err(CliOutcome::error(code, scrub_text(&message, &self.secrets)));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Subscribes to host status, reads the initial snapshot, and unsubscribes.
+    pub(crate) async fn get_host_status(&mut self) -> Result<Value, CliOutcome> {
+        let sub_id = self.next_id("host-status");
+        self.send_frame(&ClientFrame::SubscribeHostStatus {
+            sub_id: sub_id.clone(),
+        })
+        .await?;
+
+        let deadline = tokio::time::Instant::now() + COMMAND_TIMEOUT;
+        loop {
+            match self.next_host_frame(deadline).await? {
+                HostFrame::HostStatus {
+                    sub_id: sid,
+                    pressure,
+                    disk,
+                    admission,
+                    phones,
+                    keep_awake_while_agents_work,
+                    computer_use_apps,
+                    ..
+                } if sid == sub_id => {
+                    let _ = self.send_frame(&ClientFrame::Unsubscribe { sub_id }).await;
+                    return Ok(json!({
+                        "pressure": pressure,
+                        "disk": disk,
+                        "admission": admission,
+                        "phones": phones,
+                        "keepAwakeWhileAgentsWork": keep_awake_while_agents_work,
+                        "computerUseApps": computer_use_apps,
+                    }));
+                }
+                HostFrame::Error {
+                    sub_id: Some(sid),
+                    code,
+                    message,
+                    ..
+                } if sid == sub_id => {
+                    return Err(CliOutcome::error(code, scrub_text(&message, &self.secrets)));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Subscribes to attention events, drains any currently buffered events, and unsubscribes.
+    ///
+    /// Note: `subscribe_attention` is an event-only stream that emits no initial frame when zero
+    /// events exist, so we drain pages until a short idle settle window elapses.
+    pub(crate) async fn get_attention(&mut self) -> Result<Vec<ChannelAttentionEvent>, CliOutcome> {
+        const IDLE_DRAIN: Duration = Duration::from_millis(150);
+
+        let sub_id = self.next_id("attention");
+        self.send_frame(&ClientFrame::SubscribeAttention {
+            sub_id: sub_id.clone(),
+            after_sequence: None,
+        })
+        .await?;
+
+        let mut collected = Vec::new();
+        let overall_deadline = tokio::time::Instant::now() + COMMAND_TIMEOUT;
+        let mut idle_deadline = tokio::time::Instant::now() + IDLE_DRAIN;
+
+        loop {
+            let step_deadline = overall_deadline.min(idle_deadline);
+            match self.next_host_frame(step_deadline).await {
+                Ok(HostFrame::Attention {
+                    sub_id: sid,
+                    events,
+                    ..
+                }) if sid == sub_id => {
+                    collected.extend(events);
+                    idle_deadline = tokio::time::Instant::now() + IDLE_DRAIN;
+                }
+                Ok(HostFrame::Error {
+                    sub_id: Some(sid),
+                    code,
+                    message,
+                    ..
+                }) if sid == sub_id => {
+                    return Err(CliOutcome::error(code, scrub_text(&message, &self.secrets)));
+                }
+                Ok(_) => {}
+                Err(CliOutcome::Error { ref code, .. }) if code == "timeout" => {
+                    let _ = self.send_frame(&ClientFrame::Unsubscribe { sub_id }).await;
+                    return Ok(collected);
+                }
+                Err(err) => {
+                    let _ = self.send_frame(&ClientFrame::Unsubscribe { sub_id }).await;
+                    return Err(err);
+                }
+            }
+        }
+    }
+
     /// Sends one command frame and waits for its matching `command_result` (handling `ping`).
     pub async fn send_command(
         &mut self,
@@ -533,6 +703,13 @@ pub async fn execute(data_dir: &Path, command: &CliCommand) -> CliOutcome {
         }
         CliCommand::SlotRun(slot_args) => super::slot::execute(data_dir, slot_args).await,
         CliCommand::Connect(connect_cmd) => execute_connect(data_dir, connect_cmd).await,
+        CliCommand::Mcp(cmd) => super::domains::mcp_cmd::execute(data_dir, cmd).await,
+        CliCommand::Bot(cmd) => super::domains::bot_cmd::execute(data_dir, cmd).await,
+        CliCommand::Secret(cmd) => super::domains::secret_cmd::execute(data_dir, cmd).await,
+        CliCommand::Config(cmd) => super::domains::config_cmd::execute(data_dir, cmd).await,
+        CliCommand::Schedule(cmd) => super::domains::schedule_cmd::execute(data_dir, cmd).await,
+        CliCommand::Ssh(cmd) => super::domains::ssh_cmd::execute(data_dir, cmd).await,
+        CliCommand::Channel(cmd) => super::domains::channel_cmd::execute(data_dir, cmd).await,
     }
 }
 
@@ -594,9 +771,18 @@ async fn execute_settings_get(data_dir: &Path, key: Option<&str>) -> CliOutcome 
     }
 }
 
+fn settings_frame_req_id(frame: &ClientFrame) -> Option<&str> {
+    match frame {
+        ClientFrame::UpdateSettings { req_id, .. }
+        | ClientFrame::UpsertMcpServer { req_id, .. }
+        | ClientFrame::RemoveMcpServer { req_id, .. } => Some(req_id.as_str()),
+        _ => None,
+    }
+}
+
 async fn execute_settings_set(data_dir: &Path, key: &str, raw_value: &str) -> CliOutcome {
     let raw_secret = [raw_value.to_owned()];
-    let mut parsed_value = match crate::control::settings::parse_cli_value(key, raw_value) {
+    let mut parsed_value = match crate::control::settings::parse_human_cli_value(key, raw_value) {
         Ok(val) => val,
         Err(err) => return map_surface_error(*err, &raw_secret),
     };
@@ -604,9 +790,81 @@ async fn execute_settings_set(data_dir: &Path, key: &str, raw_value: &str) -> Cl
     let mut patch = Map::new();
     patch.insert(key.to_owned(), parsed_value.clone());
 
+    if key == "mcpServers" {
+        let mut client = match HostClient::connect(data_dir).await {
+            Ok(c) => c,
+            Err(err) => return err,
+        };
+
+        let current_settings = match client.get_settings().await {
+            Ok(s) => s,
+            Err(err) => {
+                client.close().await;
+                return err;
+            }
+        };
+
+        let req_prefix = client.next_id("settings-set");
+        let client_req_prefix = client.next_id("req");
+        let frames = match crate::control::settings::build_human_update_frames(
+            &req_prefix,
+            &client_req_prefix,
+            &patch,
+            Some(&current_settings.mcp_servers),
+        ) {
+            Ok(frames) => frames,
+            Err(err) => {
+                let mut secrets = client.secrets.clone();
+                secrets.push(raw_value.to_owned());
+                client.close().await;
+                return map_surface_error(*err, &secrets);
+            }
+        };
+
+        for frame in &frames {
+            let Some(req_id) = settings_frame_req_id(frame) else {
+                client.close().await;
+                return CliOutcome::error(
+                    "protocol_error",
+                    "unexpected frame type generated for settings update",
+                );
+            };
+            if let Err(err) = client.send_command(req_id, frame, COMMAND_TIMEOUT).await {
+                client.close().await;
+                return err;
+            }
+        }
+
+        // Re-fetch host settings so output contains only redacted McpSecretSlot metadata.
+        let updated_res = client.get_settings().await;
+        let mut secrets = client.secrets.clone();
+        secrets.push(raw_value.to_owned());
+        client.close().await;
+
+        let updated_settings = match updated_res {
+            Ok(s) => s,
+            Err(err) => return err,
+        };
+
+        let mut mcp_val = match serde_json::to_value(&updated_settings.mcp_servers) {
+            Ok(v) => v,
+            Err(err) => {
+                return CliOutcome::error(
+                    "protocol_error",
+                    scrub_text(&format!("failed to encode mcpServers: {err}"), &secrets),
+                );
+            }
+        };
+        crate::control::redact_value(&mut mcp_val, &secrets);
+        return CliOutcome::Applied(json!({
+            "key": key,
+            "value": mcp_val,
+        }));
+    }
+
     let req_id = format!("cli-settings-set-{}", uuid::Uuid::new_v4().simple());
     let client_request_id = format!("cli-req-{}", uuid::Uuid::new_v4().simple());
-    let frame = match crate::control::settings::build_update_frame(
+    let frame = match crate::control::settings::build_human_update_frame(
         req_id.clone(),
         client_request_id,
         &patch,

@@ -4,7 +4,10 @@
 
 use serde_json::{Map, Value, json};
 
-use super::args::CliCommand;
+use super::args::{
+    BotCommand, ChannelCommand, CliCommand, ConfigCommand, McpCommand, ScheduleCommand,
+    SecretCommand, SshCommand,
+};
 use super::{CliOutcome, CliOutput, EXIT_ERROR, EXIT_NEEDS_APPROVAL, EXIT_OK};
 
 /// Formats a [`CliOutcome`] for either compact `--json` output or human-readable output.
@@ -430,6 +433,41 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
                 return msg.to_owned();
             }
         }
+        Some(CliCommand::Config(cmd)) => {
+            if let Some(rendered) = render_config_human(value, cmd) {
+                return rendered;
+            }
+        }
+        Some(CliCommand::Mcp(cmd)) => {
+            if let Some(rendered) = render_mcp_human(value, cmd) {
+                return rendered;
+            }
+        }
+        Some(CliCommand::Bot(cmd)) => {
+            if let Some(rendered) = render_bot_human(value, cmd) {
+                return rendered;
+            }
+        }
+        Some(CliCommand::Secret(cmd)) => {
+            if let Some(rendered) = render_secret_human(value, cmd) {
+                return rendered;
+            }
+        }
+        Some(CliCommand::Schedule(cmd)) => {
+            if let Some(rendered) = render_schedule_human(value, cmd) {
+                return rendered;
+            }
+        }
+        Some(CliCommand::Ssh(cmd)) => {
+            if let Some(rendered) = render_ssh_human(value, cmd) {
+                return rendered;
+            }
+        }
+        Some(CliCommand::Channel(cmd)) => {
+            if let Some(rendered) = render_channel_human(value, cmd) {
+                return rendered;
+            }
+        }
         Some(CliCommand::Help) | None => {}
     }
 
@@ -585,6 +623,495 @@ fn render_connect_human(value: &Value, command: &crate::connect::ConnectCommand)
         ConnectCommand::Revoke { .. } => {
             let msg = value.get("message")?.as_str()?;
             Some(msg.to_owned())
+        }
+    }
+}
+
+fn render_config_human(value: &Value, cmd: &ConfigCommand) -> Option<String> {
+    match cmd {
+        ConfigCommand::Keys => {
+            let keys = value.get("keys").and_then(Value::as_array)?;
+            if keys.is_empty() {
+                return Some("No setting keys found.".to_owned());
+            }
+            let mut lines = Vec::with_capacity(keys.len() + 1);
+            lines.push("KEY\tTYPE\tSCOPE\tDESCRIPTION".to_owned());
+            for entry in keys {
+                let key = entry.get("key").and_then(Value::as_str).unwrap_or("-");
+                let ty = entry.get("type").and_then(Value::as_str).unwrap_or("-");
+                let scope = entry.get("scope").and_then(Value::as_str).unwrap_or("-");
+                let desc = entry
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                lines.push(format!("{key}\t{ty}\t{scope}\t{desc}"));
+            }
+            Some(lines.join("\n"))
+        }
+        ConfigCommand::Export => {
+            let settings = value.get("settings")?;
+            Some(serde_json::to_string_pretty(settings).unwrap_or_else(|_| settings.to_string()))
+        }
+    }
+}
+
+fn render_mcp_human(value: &Value, cmd: &McpCommand) -> Option<String> {
+    match cmd {
+        McpCommand::List => {
+            let servers = value.get("servers").and_then(Value::as_array)?;
+            if servers.is_empty() {
+                return Some("No MCP servers configured.".to_owned());
+            }
+            let mut lines = Vec::with_capacity(servers.len() + 1);
+            lines.push("NAME\tTRANSPORT\tSTATE\tTARGET\tSECRETS".to_owned());
+            for server in servers {
+                let name = server.get("name").and_then(Value::as_str).unwrap_or("-");
+                let transport = server
+                    .get("transport")
+                    .and_then(Value::as_str)
+                    .unwrap_or("-");
+                let state = if server
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                {
+                    "enabled"
+                } else {
+                    "disabled"
+                };
+                let target = server
+                    .get("command")
+                    .or_else(|| server.get("url"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("-");
+                let secret_count = server
+                    .get("envKeys")
+                    .or_else(|| server.get("headerKeys"))
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                lines.push(format!(
+                    "{name}\t{transport}\t{state}\t{target}\t{secret_count}"
+                ));
+            }
+            Some(lines.join("\n"))
+        }
+        McpCommand::Get { .. } => {
+            let server = value.get("server")?;
+            let name = value
+                .get("name")
+                .or_else(|| server.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or("-");
+            let transport = server
+                .get("transport")
+                .and_then(Value::as_str)
+                .unwrap_or("-");
+            let state = if server
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                "enabled"
+            } else {
+                "disabled"
+            };
+            let mut lines = vec![
+                format!("MCP server: {name}"),
+                format!("Transport: {transport}"),
+                format!("State: {state}"),
+            ];
+            if let Some(cmd_str) = server.get("command").and_then(Value::as_str) {
+                lines.push(format!("Command: {cmd_str}"));
+            }
+            if let Some(args) = server.get("args").and_then(Value::as_array)
+                && !args.is_empty()
+            {
+                let rendered: Vec<&str> = args.iter().filter_map(Value::as_str).collect();
+                lines.push(format!("Args: {}", rendered.join(" ")));
+            }
+            if let Some(url) = server.get("url").and_then(Value::as_str) {
+                lines.push(format!("URL: {url}"));
+            }
+            if let Some(env_keys) = server.get("envKeys").and_then(Value::as_array)
+                && !env_keys.is_empty()
+            {
+                let keys: Vec<&str> = env_keys.iter().filter_map(Value::as_str).collect();
+                lines.push(format!("Env keys: {}", keys.join(", ")));
+            }
+            if let Some(header_keys) = server.get("headerKeys").and_then(Value::as_array)
+                && !header_keys.is_empty()
+            {
+                let keys: Vec<&str> = header_keys.iter().filter_map(Value::as_str).collect();
+                lines.push(format!("Header keys: {}", keys.join(", ")));
+            }
+            Some(lines.join("\n"))
+        }
+        McpCommand::AddStdio { .. } | McpCommand::AddHttp { .. } => {
+            let name = value.get("name").and_then(Value::as_str)?;
+            let server = value.get("server");
+            let transport = server
+                .and_then(|s| s.get("transport"))
+                .and_then(Value::as_str)
+                .unwrap_or("mcp");
+            let state = if server
+                .and_then(|s| s.get("enabled"))
+                .and_then(Value::as_bool)
+                .unwrap_or(true)
+            {
+                "enabled"
+            } else {
+                "disabled"
+            };
+            Some(format!(
+                "Configured MCP server {name} ({transport}, {state})."
+            ))
+        }
+        McpCommand::Enable { .. } | McpCommand::Disable { .. } => {
+            let name = value.get("name").and_then(Value::as_str)?;
+            let enabled = value.get("enabled").and_then(Value::as_bool)?;
+            let state = if enabled { "enabled" } else { "disabled" };
+            Some(format!("MCP server {name} {state}."))
+        }
+        McpCommand::Remove { .. } => {
+            let name = value.get("name").and_then(Value::as_str)?;
+            Some(format!("Removed MCP server {name}."))
+        }
+    }
+}
+
+fn format_bot_model(bot: &Value) -> String {
+    let Some(sel) = bot.get("defaultModelSelection") else {
+        return "-".to_owned();
+    };
+    let provider = sel.get("instanceId").and_then(Value::as_str).unwrap_or("-");
+    let model = sel.get("model").and_then(Value::as_str).unwrap_or("-");
+    format!("{provider}/{model}")
+}
+
+fn render_bot_human(value: &Value, cmd: &BotCommand) -> Option<String> {
+    match cmd {
+        BotCommand::List => {
+            let bots = value.get("bots").and_then(Value::as_array)?;
+            if bots.is_empty() {
+                return Some("No bots found.".to_owned());
+            }
+            let mut lines = Vec::with_capacity(bots.len() + 1);
+            lines.push("BOT_ID\tNAME\tROLE\tMODEL".to_owned());
+            for bot in bots {
+                let id = bot.get("botId").and_then(Value::as_str).unwrap_or("-");
+                let name = bot.get("name").and_then(Value::as_str).unwrap_or("-");
+                let role = bot.get("role").and_then(Value::as_str).unwrap_or("-");
+                let model = format_bot_model(bot);
+                lines.push(format!("{id}\t{name}\t{role}\t{model}"));
+            }
+            Some(lines.join("\n"))
+        }
+        BotCommand::Get { .. } => {
+            let bot = value.get("bot")?;
+            let id = bot.get("botId").and_then(Value::as_str).unwrap_or("-");
+            let name = bot.get("name").and_then(Value::as_str).unwrap_or("-");
+            let role = bot.get("role").and_then(Value::as_str).unwrap_or("-");
+            let thread_id = bot
+                .get("sessionThreadId")
+                .and_then(Value::as_str)
+                .unwrap_or("-");
+            let model = format_bot_model(bot);
+            let mut lines = vec![
+                format!("Bot: {name} ({id})"),
+                format!("Role: {role}"),
+                format!("Model: {model}"),
+                format!("Session thread: {thread_id}"),
+            ];
+            if let Some(instructions) = bot.get("instructions").and_then(Value::as_str)
+                && !instructions.is_empty()
+            {
+                lines.push(format!("Instructions: {instructions}"));
+            }
+            Some(lines.join("\n"))
+        }
+        BotCommand::Create { .. } => {
+            let bot = value.get("bot")?;
+            let id = bot.get("botId").and_then(Value::as_str).unwrap_or("-");
+            let name = bot.get("name").and_then(Value::as_str).unwrap_or("-");
+            let model = format_bot_model(bot);
+            Some(format!("Created bot {name} ({id}, model: {model})."))
+        }
+        BotCommand::Update { .. } => {
+            if let Some(bot) = value.get("bot") {
+                let id = bot.get("botId").and_then(Value::as_str).unwrap_or("-");
+                let name = bot.get("name").and_then(Value::as_str).unwrap_or("-");
+                return Some(format!("Updated bot {name} ({id})."));
+            }
+            let id = value.get("botId").and_then(Value::as_str)?;
+            Some(format!("Updated bot {id}."))
+        }
+    }
+}
+
+fn render_secret_human(value: &Value, cmd: &SecretCommand) -> Option<String> {
+    match cmd {
+        SecretCommand::List => {
+            let secrets = value.get("secrets").and_then(Value::as_array)?;
+            if secrets.is_empty() {
+                return Some("No secrets stored.".to_owned());
+            }
+            let mut lines = Vec::with_capacity(secrets.len() + 1);
+            lines.push("NAME\tSTATE".to_owned());
+            for entry in secrets {
+                let name = entry.get("name").and_then(Value::as_str).unwrap_or("-");
+                let state = if entry.get("set").and_then(Value::as_bool).unwrap_or(true) {
+                    "set"
+                } else {
+                    "unset"
+                };
+                lines.push(format!("{name}\t{state}"));
+            }
+            Some(lines.join("\n"))
+        }
+        SecretCommand::Set { .. } => {
+            let name = value.get("name").and_then(Value::as_str)?;
+            Some(format!("Stored secret {name}."))
+        }
+        SecretCommand::Delete { .. } => {
+            let name = value.get("name").and_then(Value::as_str)?;
+            Some(format!("Deleted secret {name}."))
+        }
+    }
+}
+
+fn render_schedule_human(value: &Value, cmd: &ScheduleCommand) -> Option<String> {
+    match cmd {
+        ScheduleCommand::List => {
+            let tasks = value.get("tasks").and_then(Value::as_array)?;
+            if tasks.is_empty() {
+                return Some("No scheduled tasks found.".to_owned());
+            }
+            let mut lines = Vec::with_capacity(tasks.len() + 1);
+            lines.push("ID\tTITLE\tSTATE\tTYPE\tLAST_RUN\tNEXT_RUN".to_owned());
+            for task in tasks {
+                let id = task
+                    .get("scheduledTaskId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("-");
+                let title = task.get("title").and_then(Value::as_str).unwrap_or("-");
+                let state = if task
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                {
+                    "enabled"
+                } else {
+                    "disabled"
+                };
+                let kind = task
+                    .get("schedule")
+                    .and_then(|s| s.get("type"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("-");
+                let last_status = task
+                    .get("lastRunStatus")
+                    .and_then(Value::as_str)
+                    .unwrap_or("never");
+                let next_run = task.get("nextRunAt").and_then(Value::as_str).unwrap_or("-");
+                lines.push(format!(
+                    "{id}\t{title}\t{state}\t{kind}\t{last_status}\t{next_run}"
+                ));
+            }
+            Some(lines.join("\n"))
+        }
+        ScheduleCommand::Status => {
+            let host_running = value
+                .get("hostRunning")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let total = value.get("total").and_then(Value::as_u64)?;
+            let enabled = value.get("enabled").and_then(Value::as_u64).unwrap_or(0);
+            let disabled = value.get("disabled").and_then(Value::as_u64).unwrap_or(0);
+            let running = value.get("running").and_then(Value::as_u64).unwrap_or(0);
+            let succeeded = value.get("succeeded").and_then(Value::as_u64).unwrap_or(0);
+            let failed = value.get("failed").and_then(Value::as_u64).unwrap_or(0);
+            let never_run = value.get("neverRun").and_then(Value::as_u64).unwrap_or(0);
+            let host_label = if host_running { "running" } else { "stopped" };
+
+            let next_line = match (
+                value.get("nextRunAt").and_then(Value::as_str),
+                value.get("nextTaskId").and_then(Value::as_str),
+            ) {
+                (Some(at), Some(id)) => format!("Next run: {at} ({id})"),
+                (Some(at), None) => format!("Next run: {at}"),
+                _ => "Next run: none".to_owned(),
+            };
+            Some(
+                [
+                    format!(
+                        "Schedule status: host={host_label} | total={total} (enabled={enabled}, disabled={disabled})"
+                    ),
+                    format!(
+                        "Runs: running={running}, succeeded={succeeded}, failed={failed}, never={never_run}"
+                    ),
+                    next_line,
+                ]
+                .join("\n"),
+            )
+        }
+        ScheduleCommand::Run { .. } => {
+            let id = value.get("taskId").and_then(Value::as_str)?;
+            let next_run = value
+                .get("nextRunAt")
+                .and_then(Value::as_str)
+                .unwrap_or("now");
+            Some(format!(
+                "Queued scheduled task {id} for dispatch (nextRunAt: {next_run})."
+            ))
+        }
+        ScheduleCommand::Delete { .. } => {
+            let id = value.get("taskId").and_then(Value::as_str)?;
+            Some(format!("Deleted scheduled task {id}."))
+        }
+    }
+}
+
+fn render_ssh_human(value: &Value, cmd: &SshCommand) -> Option<String> {
+    let hosts = value.get("hosts").and_then(Value::as_array)?;
+    let mut lines: Vec<String> = Vec::new();
+    if matches!(cmd, SshCommand::Status { .. })
+        && let (Some(reachable), Some(total)) = (
+            value.get("reachable").and_then(Value::as_u64),
+            value.get("total").and_then(Value::as_u64),
+        )
+    {
+        lines.push(format!("Hosts: {reachable}/{total} reachable"));
+    }
+
+    if hosts.is_empty() {
+        lines.push("No remote hosts found.".to_owned());
+    } else {
+        lines.push("HOST\tNAME\tSTATE\tREACHABLE".to_owned());
+        for host in hosts {
+            let id = host.get("host").and_then(Value::as_str).unwrap_or("-");
+            let name = host.get("name").and_then(Value::as_str).unwrap_or("-");
+            let state = host
+                .get("state")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            let reachable = if host
+                .get("reachable")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                "yes"
+            } else {
+                "no"
+            };
+            lines.push(format!("{id}\t{name}\t{state}\t{reachable}"));
+        }
+    }
+
+    if let Some(alerts) = value.get("alerts").and_then(Value::as_array) {
+        for alert in alerts {
+            let kind = alert.get("kind").and_then(Value::as_str).unwrap_or("alert");
+            let node = alert
+                .get("machine")
+                .and_then(|m| m.get("nodeId"))
+                .and_then(Value::as_str)
+                .unwrap_or("-");
+            let label = alert.get("label").and_then(Value::as_str).unwrap_or("");
+            let detail = alert.get("detail").and_then(Value::as_str).unwrap_or("");
+            lines.push(format!("Alert [{kind}] {node}: {label} - {detail}"));
+        }
+    }
+
+    Some(lines.join("\n"))
+}
+
+fn render_channel_human(value: &Value, cmd: &ChannelCommand) -> Option<String> {
+    match cmd {
+        ChannelCommand::List => {
+            let channels = value.get("channels").and_then(Value::as_array)?;
+            let alerts_policy = value
+                .get("alertsPolicy")
+                .and_then(Value::as_str)
+                .unwrap_or("-");
+            let external_mcp = value
+                .get("externalMcpCount")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let phones_label = if value
+                .get("phonesAvailable")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                "available"
+            } else {
+                "unavailable"
+            };
+
+            let mut lines = vec![format!(
+                "Alerts policy: {alerts_policy} | External MCP servers: {external_mcp} | Phones: {phones_label}"
+            )];
+            if channels.is_empty() {
+                lines.push("No channels found.".to_owned());
+            } else {
+                lines.push("KIND\tID\tNAME\tSTATUS".to_owned());
+                for ch in channels {
+                    let kind = ch.get("kind").and_then(Value::as_str).unwrap_or("-");
+                    let id = ch.get("id").and_then(Value::as_str).unwrap_or("-");
+                    let name = ch.get("name").and_then(Value::as_str).unwrap_or("-");
+                    let status = ch.get("status").and_then(Value::as_str).unwrap_or("-");
+                    lines.push(format!("{kind}\t{id}\t{name}\t{status}"));
+                }
+            }
+            Some(lines.join("\n"))
+        }
+        ChannelCommand::Status => {
+            let alerts_policy = value.get("alertsPolicy").and_then(Value::as_str)?;
+            let bot_count = value.get("botCount").and_then(Value::as_u64).unwrap_or(0);
+            let phones_available = value
+                .get("phonesAvailable")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let phones_total = value
+                .get("phonesTotal")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let phones_connected = value
+                .get("phonesConnected")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let recent_attention = value
+                .get("recentAttentionCount")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let external_mcp = value
+                .get("externalMcpCount")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let host_pressure = value
+                .get("hostPressure")
+                .and_then(|p| {
+                    p.as_str()
+                        .or_else(|| p.get("level").and_then(Value::as_str))
+                })
+                .unwrap_or("unknown");
+            let phones_state = if phones_available {
+                "available"
+            } else {
+                "unavailable"
+            };
+            Some(
+                [
+                    format!(
+                        "Channels status: alerts={alerts_policy} | hostPressure={host_pressure}"
+                    ),
+                    format!(
+                        "Bots: {bot_count} | Phones: {phones_connected}/{phones_total} connected ({phones_state})"
+                    ),
+                    format!(
+                        "Recent attention events: {recent_attention} | External MCP servers: {external_mcp}"
+                    ),
+                ]
+                .join("\n"),
+            )
         }
     }
 }
