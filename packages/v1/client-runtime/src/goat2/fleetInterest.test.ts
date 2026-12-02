@@ -137,3 +137,25 @@ it("folds visible and selected holds, demotes in background, caps visible peers 
   second.close();
   selectMobileFleetMachine(null);
 });
+
+it("keeps a remote machine visible while its fleet state flaps online/offline", () => {
+  const sent: string[] = [];
+  const session = new FleetInterestSession("flap-env", "local", {
+    openMachine: (machine) => sent.push(`${machine.nodeId}:open`),
+    setMachineInterest: (machine, level) => sent.push(`${machine.nodeId}:${level}`),
+  });
+  const fleet = (state: "online" | "offline") =>
+    [
+      { status: { machine: { nodeId: "local", name: "Local" }, state: "online" } },
+      { status: { machine: { nodeId: "peer", name: "Peer" }, state } },
+    ] as unknown as Parameters<FleetInterestSession["update"]>[0];
+  session.update(fleet("online"));
+  expect(sent).toContain("peer:visible");
+  const before = sent.length;
+  session.update(fleet("offline"));
+  session.update(fleet("online"));
+  session.update(fleet("offline"));
+  // no demotion and no duplicate frames while the peer flaps
+  expect(sent.slice(before)).toEqual([]);
+  session.close();
+});

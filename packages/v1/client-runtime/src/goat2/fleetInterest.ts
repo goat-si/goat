@@ -60,10 +60,11 @@ export class FleetInterestSession {
   update(machines: ReadonlyArray<FleetMachine>): void {
     this.machines = machines;
     this.syncFocus();
+    // Every remote fleet member stays "visible" whatever its momentary state: peer links flap online/offline under
+    // load, and releasing the hold on each flap made the host drop that machine's cards again (live, 2026-12-03).
+    // Holding a briefly offline peer costs nothing: the host attaches its link when it is reachable again.
     const visible = machines
-      .filter(
-        ({ status }) => status.state === "online" && status.machine.nodeId !== this.localNodeId,
-      )
+      .filter(({ status }) => status.machine.nodeId !== this.localNodeId)
       .slice(0, 8);
     const ids = new Set(visible.map(({ status }) => status.machine.nodeId));
     for (const [id, release] of this.visible)
