@@ -76,3 +76,14 @@ it("expires completed targets after 60 seconds, isolates runs, and preserves the
   state.cards.t = { ...state.cards.t!, activeRunId: "new-run" };
   expect(collectComputerUseSessions(state, [], Date.parse(at) + 1)).toEqual([]);
 });
+it("shows a card under the running cell's title before the cell names its targets", () => {
+  const state = emptyState();
+  const at = "2026-12-03T00:00:00.000Z";
+  state.cards.t = { ...thread_card__example, id: "t", title: "Thread", activeRunId: "run", status: "running", archivedAt: null, fenced: null, machine: null } as never;
+  const running = item("t", "run", "call", at, { type: "dynamic_tool", toolName: "goat_screen_run", title: "Calculator 2+3" });
+  state.threads.t = { ...emptyThread("t", null), lines: [], running: { call: running } };
+  const cards = collectComputerUseSessions(state, [], Date.parse(at) + 1_000);
+  expect(cards.map((card) => [card.target, card.kind, card.status])).toEqual([["Calculator 2+3", "desktop", "working"]]);
+  state.threads.t.running = {};
+  expect(collectComputerUseSessions(state, [], Date.parse(at) + 2_000)).toEqual([]);
+});
