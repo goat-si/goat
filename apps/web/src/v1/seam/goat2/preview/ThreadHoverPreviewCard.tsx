@@ -8,6 +8,7 @@ import { createPortal } from "react-dom";
 import { useWebLocale, useWebT, type WebTranslationKey, type WebTranslationVars } from "../../../../i18n";
 import { GlobeIcon } from "../../../components/solar";
 import { ThreadHoverCard } from "../../../components/ThreadHoverCard";
+import { v1PortalRoot } from "../../base-ui/portalRoot";
 import { FaviconImage } from "../../components/preview/PreviewFaviconIcon";
 import { getCuaCopy } from "../cua/cuaCopy";
 import type { ThreadSpacePreview } from "./spacePreviewModel";
@@ -32,6 +33,9 @@ export interface ThreadHoverPreviewCardProps {
   readonly onFocus?: ((event: ReactFocusEvent<HTMLDivElement>) => void) | undefined;
   readonly onBlur?: ((event: ReactFocusEvent<HTMLDivElement>) => void) | undefined;
   readonly onJump: (space: ThreadSpacePreview) => void;
+  readonly closeIdleCount?: number;
+  readonly closeResult?: { readonly closed: number; readonly skipped: number } | null;
+  readonly onCloseIdle?: () => void;
 }
 
 const CARD_WIDTH = 288;
@@ -85,26 +89,27 @@ function resolveCardPosition(
 ): CSSProperties {
   const viewportWidth = typeof window !== "undefined" ? window.innerWidth : 1280;
   const viewportHeight = typeof window !== "undefined" ? window.innerHeight : 800;
+  const width = Math.min(CARD_WIDTH, Math.max(0, viewportWidth - 2 * VIEWPORT_MARGIN));
 
   if (side === "top") {
     const left = Math.max(
       VIEWPORT_MARGIN,
-      Math.min(anchor.left, viewportWidth - CARD_WIDTH - VIEWPORT_MARGIN),
+      Math.min(anchor.left, viewportWidth - width - VIEWPORT_MARGIN),
     );
     const bottom = Math.max(VIEWPORT_MARGIN, viewportHeight - anchor.top + SIDE_OFFSET);
     return {
       position: "fixed",
       left,
       bottom,
-      width: CARD_WIDTH,
+      width,
       zIndex,
     };
   }
 
-  const fitsRight = anchor.right + SIDE_OFFSET + CARD_WIDTH + VIEWPORT_MARGIN <= viewportWidth;
+  const fitsRight = anchor.right + SIDE_OFFSET + width + VIEWPORT_MARGIN <= viewportWidth;
   const left = fitsRight
     ? anchor.right + SIDE_OFFSET
-    : Math.max(VIEWPORT_MARGIN, anchor.left - SIDE_OFFSET - CARD_WIDTH);
+    : Math.max(VIEWPORT_MARGIN, anchor.left - SIDE_OFFSET - width);
   const top = Math.max(
     VIEWPORT_MARGIN,
     Math.min(anchor.top, viewportHeight - 240 - VIEWPORT_MARGIN),
@@ -113,7 +118,7 @@ function resolveCardPosition(
     position: "fixed",
     left,
     top,
-    width: CARD_WIDTH,
+    width,
     zIndex,
   };
 }
@@ -240,21 +245,22 @@ export function ThreadHoverPreviewCard(props: ThreadHoverPreviewCardProps) {
     onFocus,
     onBlur,
     onJump,
+    closeIdleCount = 0,
+    closeResult,
+    onCloseIdle,
   } = props;
   const t = useWebT();
   const locale = useWebLocale();
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
 
-  if (spaces.length === 0 || anchorRect === null || typeof document === "undefined") return null;
+  if ((spaces.length === 0 && closeIdleCount === 0 && !closeResult) || anchorRect === null || typeof document === "undefined") return null;
 
   const featured =
     spaces.find((space) => `${space.threadId}:${space.tabId ?? ""}` === hoveredKey) ?? spaces[0];
-  if (!featured) return null;
-
   const nowMs = Date.now();
   const cardStyle = resolveCardPosition(anchorRect, side, zIndex);
   const multiple = spaces.length > 1;
-  const featuredStatusLabel = localizedSpaceStatusLabel(featured, t, locale);
+  const featuredStatusLabel = featured ? localizedSpaceStatusLabel(featured, t, locale) : "";
 
   return createPortal(
     <div
@@ -263,7 +269,11 @@ export function ThreadHoverPreviewCard(props: ThreadHoverPreviewCardProps) {
       aria-label={
         multiple
           ? t("browser.spaces.ariaActive", { count: spaces.length })
-          : t("browser.preview.openSpace", { title: featured.threadTitle })
+          : featured
+            ? t("browser.preview.openSpace", { title: featured.threadTitle })
+            : closeIdleCount > 0
+              ? t("browser.spaces.closeIdle", { count: closeIdleCount })
+              : t("browser.spaces.label")
       }
       data-thread-hover-preview-card=""
       data-hover-preview-side={side}
@@ -276,7 +286,7 @@ export function ThreadHoverPreviewCard(props: ThreadHoverPreviewCardProps) {
       onBlur={onBlur}
       className="pointer-events-auto rounded-xl bg-popover/95 p-2 text-popover-foreground shadow-lg backdrop-blur-md"
     >
-      <ThreadHoverCard
+      {featured ? <ThreadHoverCard
         title={multiple ? `${t("browser.spaces.label")} · ${spaces.length}` : featured.threadTitle}
         footer={
           <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-1.5 text-[11px] text-muted-foreground">
@@ -285,7 +295,7 @@ export function ThreadHoverPreviewCard(props: ThreadHoverPreviewCardProps) {
                 ? featured.agentLabel
                 : featured.hostname ?? t("browser.spaces.label")}
             </span>
-            <span className="shrink-0 font-medium text-foreground/80">
+            <span className="min-w-0 truncate text-right font-medium text-foreground/80">
               {t("browser.preview.openSpace", { title: featured.threadTitle })}
             </span>
           </div>
@@ -352,8 +362,19 @@ export function ThreadHoverPreviewCard(props: ThreadHoverPreviewCardProps) {
             })}
           </div>
         ) : null}
-      </ThreadHoverCard>
+      </ThreadHoverCard> : null}
+      {closeIdleCount > 0 || closeResult ? (
+        <div className="flex flex-col gap-2 border-t border-border/60 px-1 pt-2 text-xs">
+          {closeIdleCount > 0 ? <>
+            <button type="button" data-close-idle-tabs="" onClick={onCloseIdle} className="self-start rounded px-2 py-1 font-medium text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring">
+              {t("browser.spaces.closeIdle", { count: closeIdleCount })}
+            </button>
+            <p className="text-muted-foreground">{t("browser.spaces.closeIdleWarning")}</p>
+          </> : null}
+          {closeResult ? <p role="status" className="text-muted-foreground">{t("browser.spaces.closeIdleResult", closeResult)}</p> : null}
+        </div>
+      ) : null}
     </div>,
-    document.body,
+    v1PortalRoot(),
   );
 }

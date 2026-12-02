@@ -7,6 +7,79 @@ import type { PreviewNavStatus } from "./Manager.ts";
 import { calls, flush, makeListenedWebContents, makeTestManager, makeTestPreviewWebContents } from "../test-fixtures/previewTestkit.ts";
 
 describe("PreviewManager guest events", () => {
+  it("disposes an active idle reservation even when renderer cleanup never replies", async () => {
+    const { manager, setFromId } = makeTestManager();
+    const guest = makeListenedWebContents();
+    setFromId(() => guest.webContents);
+    await manager.createTab("tab_dispose_reserved");
+    await manager.registerWebview("tab_dispose_reserved", 42);
+    const id = await manager.reserveIdleTabClose("tab_dispose_reserved", 42, 1);
+    assert.ok(id);
+    assert.equal(await manager.beginIdleTabCleanup("tab_dispose_reserved", id, 1), true);
+    const destroyed = manager.destroy();
+    const done = await Promise.race([destroyed.then(() => true), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 100))]);
+    assert.equal(done, true);
+  });
+  it("cancels a reservation when its guest crashes before cleanup begins", async () => {
+    const { manager, setFromId } = makeTestManager();
+    const guest = makeListenedWebContents();
+    let destroyed = false;
+    Object.assign(guest.webContents, { isDestroyed: () => destroyed });
+    setFromId(() => guest.webContents);
+    await manager.createTab("tab_crash_reserved");
+    await manager.prepareWebview(guest.webContents as never);
+    await manager.registerWebview("tab_crash_reserved", 42);
+    const id = await manager.reserveIdleTabClose("tab_crash_reserved", 42, 1);
+    assert.ok(id);
+    destroyed = true;
+    guest.listeners.get("destroyed")!();
+    await flush(100);
+    assert.equal(await manager.beginIdleTabCleanup("tab_crash_reserved", id, 1), false);
+    await manager.destroy();
+  });
+  it("releases an active reservation when its guest is destroyed", async () => {
+    const { manager, setFromId } = makeTestManager();
+    const guest = makeListenedWebContents();
+    let destroyed = false;
+    Object.assign(guest.webContents, { isDestroyed: () => destroyed });
+    setFromId(() => guest.webContents);
+    await manager.createTab("tab_crash_active");
+    await manager.prepareWebview(guest.webContents as never);
+    await manager.registerWebview("tab_crash_active", 42);
+    const id = await manager.reserveIdleTabClose("tab_crash_active", 42, 1);
+    assert.ok(id);
+    assert.equal(await manager.beginIdleTabCleanup("tab_crash_active", id, 1), true);
+    destroyed = true;
+    guest.listeners.get("destroyed")!();
+    await flush();
+    const replacement = makeListenedWebContents();
+    setFromId(() => replacement.webContents);
+    await manager.createTab("tab_crash_active");
+    await manager.registerWebview("tab_crash_active", 43);
+    const closing = manager.closeTab("tab_crash_active");
+    const closed = await Promise.race([closing.then(() => true), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 100))]);
+    assert.equal(closed, true);
+    await manager.destroy();
+  });
+  it("tracks renderer unresponsiveness and the loading watchdog independently", async () => {
+    const { manager, setFromId, clock } = makeTestManager();
+    const guest = makeListenedWebContents();
+    setFromId(() => guest.webContents);
+    const states: Array<{ unresponsive?: boolean }> = [];
+    manager.subscribeStateChanges((_id, state) => states.push(state));
+    await manager.createTab("tab_stall");
+    await manager.registerWebview("tab_stall", 42);
+    assert.equal(states.at(-1)?.unresponsive, false);
+    guest.listeners.get("unresponsive")!();
+    assert.equal(states.at(-1)?.unresponsive, true);
+    guest.listeners.get("did-start-loading")!();
+    clock.advance(30_000);
+    guest.listeners.get("responsive")!();
+    assert.equal(states.at(-1)?.unresponsive, true);
+    guest.listeners.get("did-stop-loading")!();
+    assert.equal(states.at(-1)?.unresponsive, false);
+    await manager.destroy();
+  });
   // v1 :237.
   it("keeps mouse back and forward buttons inside the preview tab", async () => {
     const { manager, setFromId } = makeTestManager();

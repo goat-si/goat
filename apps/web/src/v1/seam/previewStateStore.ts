@@ -13,6 +13,11 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
 export interface DesktopPreviewOverlay {
+  unresponsive: boolean;
+  responsivenessKnown: boolean;
+  capturing: boolean;
+  captureKnown: boolean;
+  updatedAt?: string;
   hasWebContents: boolean;
   navStatus: PreviewSessionSnapshot["navStatus"];
   canGoBack: boolean;

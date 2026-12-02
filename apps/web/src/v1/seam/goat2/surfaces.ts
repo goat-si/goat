@@ -95,6 +95,7 @@ import {
 } from "../components/sidebar/SidebarViewToggles.tsx";
 import { SidebarResizeHandle as ResizeHandle } from "./sidebar/SidebarResizeHandle.tsx";
 import { RailMorePopover as MorePopover } from "./sidebar/RailMorePopover.tsx";
+import { RailDestinationTooltip as RailTooltip } from "./sidebar/RailDestinationTooltip.tsx";
 import {
   GOAT2_RAIL_DESTINATIONS as RAIL_DESTINATIONS,
   isGoat2RailCustomized as isRailCustomized,
@@ -175,6 +176,7 @@ export const useSidebarActivityShortcutLabel: typeof Api.useSidebarActivityShort
 export const useThreadSidebarWidth: typeof Api.useThreadSidebarWidth = useSidebarWidth;
 export const SidebarResizeHandle: typeof Api.SidebarResizeHandle = ResizeHandle;
 export const RailMorePopover: typeof Api.RailMorePopover = MorePopover;
+export const RailDestinationTooltip: typeof Api.RailDestinationTooltip = RailTooltip;
 export const GOAT2_RAIL_DESTINATIONS: typeof Api.GOAT2_RAIL_DESTINATIONS = RAIL_DESTINATIONS;
 export const resolveGoat2RailDestinations: typeof Api.resolveGoat2RailDestinations = resolveRailDests;
 export const setGoat2RailDestinationShown: typeof Api.setGoat2RailDestinationShown = setRailDestShown;

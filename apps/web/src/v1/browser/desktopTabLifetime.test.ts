@@ -7,14 +7,19 @@ import {
 } from "@goat/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-const { closeTab, createTab, stopBrowserRecording } = vi.hoisted(() => ({
+const { closeTab, createTab, stopBrowserRecording, reserve, begin, finish, requestCancel, cancel } = vi.hoisted(() => ({
   closeTab: vi.fn<(tabId: string) => Promise<void>>(async () => undefined),
   createTab: vi.fn<() => Promise<void>>(),
   stopBrowserRecording: vi.fn(async () => null),
+  reserve: vi.fn(async () => "reservation"),
+  begin: vi.fn(async () => true),
+  finish: vi.fn(async () => true),
+  requestCancel: vi.fn(async () => undefined),
+  cancel: vi.fn(async () => undefined),
 }));
 
 vi.mock("~/components/preview/previewBridge", () => ({
-  previewBridge: { closeTab, createTab },
+  previewBridge: { closeTab, createTab, reserveIdleTabClose: reserve, beginIdleTabCleanup: begin, finishIdleTabClose: finish, requestIdleTabCloseCancel: requestCancel, cancelIdleTabClose: cancel },
 }));
 
 vi.mock("./browserRecording", () => ({
@@ -31,11 +36,109 @@ const DEFAULT_TAB_STATE = {
 import { previewRuntimeTabId } from "./previewRuntimeTabId";
 
 describe("desktopTabLifetime", () => {
+  it("rechecks protection after cleanup and cancels without finishing", async () => {
+    createTab.mockResolvedValue(undefined);
+    let settle!: () => void;
+    stopBrowserRecording.mockReturnValueOnce(new Promise<null>((resolve) => { settle = () => resolve(null); }));
+    let protectedNow = false;
+    const lease = acquireDesktopTab("tab_new_protection");
+    await lease.ready;
+    const result = lease.hibernate(42, () => !protectedNow);
+    await vi.waitFor(() => expect(stopBrowserRecording).toHaveBeenCalledWith("tab_new_protection"));
+    protectedNow = true;
+    settle();
+    expect(await result).toBe(false);
+    expect(finish).not.toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalled();
+    lease.release();
+  });
+  it("does not start cleanup when a warmth request precedes delayed reservation", async () => {
+    createTab.mockResolvedValue(undefined);
+    let settle!: (value: string) => void;
+    reserve.mockReturnValueOnce(new Promise<string>((resolve) => { settle = resolve; }));
+    const lease = acquireDesktopTab("tab_delayed_reserve");
+    await lease.ready;
+    const result = lease.hibernate(42);
+    await vi.waitFor(() => expect(reserve).toHaveBeenCalled());
+    lease.requestWarmth();
+    settle("late");
+    expect(await result).toBe(false);
+    expect(begin).not.toHaveBeenCalled();
+    expect(stopBrowserRecording).not.toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalledWith("tab_delayed_reserve", "late", 1);
+    lease.release();
+  });
+  it("does not mark a stale finish as hibernated when warmth arrives during finish", async () => {
+    vi.useFakeTimers();
+    createTab.mockResolvedValue(undefined);
+    let settle!: (value: boolean) => void;
+    finish.mockReturnValueOnce(new Promise<boolean>((resolve) => { settle = resolve; }));
+    const lease = acquireDesktopTab("tab_stale_finish");
+    await lease.ready;
+    const result = lease.hibernate(42);
+    await vi.waitFor(() => expect(finish).toHaveBeenCalled());
+    lease.requestWarmth();
+    settle(true);
+    expect(await result).toBe(false);
+    lease.release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(closeTab).toHaveBeenCalledWith("tab_stale_finish");
+  });
+  it("recreates the desktop tab when a stale finish succeeds", async () => {
+    createTab.mockResolvedValue(undefined);
+    let settle!: (value: boolean) => void;
+    finish.mockReturnValueOnce(new Promise<boolean>((resolve) => { settle = resolve; }));
+    const lease = acquireDesktopTab("tab_stale_recreate");
+    await lease.ready;
+    const result = lease.hibernate(42);
+    await vi.waitFor(() => expect(finish).toHaveBeenCalled());
+    lease.requestWarmth();
+    settle(true);
+    expect(await result).toBe(false);
+    expect(createTab.mock.calls.filter(([id]) => id === "tab_stale_recreate")).toHaveLength(2);
+    lease.release();
+  });
+  it("recreates after finish if protection changed during the finish IPC", async () => {
+    createTab.mockResolvedValue(undefined);
+    let settle!: (value: boolean) => void;
+    finish.mockReturnValueOnce(new Promise<boolean>((resolve) => { settle = resolve; }));
+    const remount = vi.fn();
+    let eligible = true;
+    const lease = acquireDesktopTab("tab_finish_protection");
+    await lease.ready;
+    const result = lease.hibernate(42, () => eligible, remount);
+    await vi.waitFor(() => expect(finish).toHaveBeenCalled());
+    eligible = false;
+    settle(true);
+    expect(await result).toBe(false);
+    expect(remount).toHaveBeenCalledOnce();
+    expect(createTab.mock.calls.filter(([id]) => id === "tab_finish_protection")).toHaveLength(2);
+    lease.release();
+  });
+  it("reserves and acknowledges cleanup before stopping, and cancels when warmth is renewed", async () => {
+    createTab.mockResolvedValue(undefined);
+    let settle!: () => void;
+    stopBrowserRecording.mockReturnValueOnce(new Promise<null>((resolve) => { settle = () => resolve(null); }));
+    const lease = acquireDesktopTab("tab_hibernate_race");
+    await lease.ready;
+    const result = lease.hibernate(42);
+    await vi.waitFor(() => expect(stopBrowserRecording).toHaveBeenCalledWith("tab_hibernate_race"));
+    expect(reserve).toHaveBeenCalledBefore(begin);
+    expect(begin).toHaveBeenCalledBefore(stopBrowserRecording);
+    lease.requestWarmth();
+    await vi.waitFor(() => expect(requestCancel).toHaveBeenCalled());
+    expect(finish).not.toHaveBeenCalled();
+    settle();
+    expect(await result).toBe(false);
+    expect(cancel).toHaveBeenCalled();
+    lease.release();
+  });
   beforeEach(() => {
     __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
     closeTab.mockClear();
     createTab.mockClear();
     stopBrowserRecording.mockClear();
+    reserve.mockClear(); begin.mockClear(); finish.mockClear(); requestCancel.mockClear(); cancel.mockClear();
     vi.stubGlobal("window", globalThis);
   });
 

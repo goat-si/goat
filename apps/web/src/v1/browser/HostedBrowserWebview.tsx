@@ -15,6 +15,7 @@ import {
 import { useClientSettingsHydrated } from "~/hooks/useSettings";
 import { useViewportSize } from "~/hooks/useViewportSize";
 import { cn, isMacPlatform } from "~/lib/utils";
+import { useWebT } from "~/i18n/index";
 
 import { resolveBrowserSurfacePanelRect, useBrowserSurfaceStore } from "./browserSurfaceStore";
 import { useActiveBrowserRecordingTabIds } from "./browserRecording";
@@ -64,6 +65,12 @@ export function HostedBrowserWebview(props: {
   /** Fixed for the tab lifetime; Electron reads partition before guest attachment. */
   readonly profileId: string | undefined;
   readonly zoomFactor: number;
+  readonly hibernationRequested?: boolean;
+  readonly warmthVersion?: number;
+  readonly onHibernateResult?: (version: number, success: boolean) => void;
+  readonly canHibernate?: () => boolean;
+  readonly canRemainHibernated?: (version: number) => boolean;
+  readonly preservedDefaults?: { zoomFactor: number; audioMuted: boolean; colorScheme: DesktopPreviewColorScheme };
   readonly serverDriven?: boolean;
   readonly serverRendering?: {
     readonly colorScheme: DesktopPreviewColorScheme;
@@ -83,6 +90,7 @@ export function HostedBrowserWebview(props: {
     serverRendering,
   } = props;
   const clientSettingsHydrated = useClientSettingsHydrated();
+  const t = useWebT();
   const config = usePreviewWebviewConfig(threadRef.environmentId, profileId);
   const [initialSrc] = useState(() => initialUrl ?? "about:blank");
   const tabLeaseRef = useRef<AcquiredDesktopTab | null>(null);
@@ -140,15 +148,47 @@ export function HostedBrowserWebview(props: {
 
   const [webviewGeneration, setWebviewGeneration] = useState(0);
   const [registeredGuestId, setRegisteredGuestId] = useState<number | null>(null);
+  const [stalledGuestId, setStalledGuestId] = useState<number | null>(null);
   const [recoverySrc, setRecoverySrc] = useState(initialSrc);
   const active = presentation.visible && presentation.rect !== null;
+  const latestHibernate = useRef({ requested: false, version: 0 });
+  latestHibernate.current = { requested: props.hibernationRequested === true, version: props.warmthVersion ?? 0 };
+  useEffect(() => {
+    const lease = tabLeaseRef.current;
+    if (!lease) return;
+    if (!props.hibernationRequested || registeredGuestId === null) { lease.requestWarmth(); return; }
+    const version = props.warmthVersion ?? 0;
+    let cancelled = false;
+    void lease.hibernate(registeredGuestId, () => latestHibernate.current.requested && latestHibernate.current.version === version && (props.canHibernate?.() ?? false), () => {
+      setRegisteredGuestId(null);
+      setRecoverySrc(initialUrl ?? initialSrc);
+      setWebviewGeneration((generation) => generation + 1);
+    }, (version) => props.canRemainHibernated?.(version) ?? false, props.preservedDefaults).then((success) => {
+      if (cancelled || !latestHibernate.current.requested || latestHibernate.current.version !== version) {
+        if (success && latestHibernate.current.version !== version) remountCrashedWebview();
+        else if (success) props.onHibernateResult?.(version, true);
+        return;
+      }
+      props.onHibernateResult?.(version, success);
+    }, () => { if (!cancelled) props.onHibernateResult?.(version, false); });
+    return () => { cancelled = true; if (!lease.isHibernated()) lease.requestWarmth(); };
+  }, [props.hibernationRequested, props.warmthVersion, registeredGuestId, runtimeTabId]);
   const shown = active || pictureInPicture;
   const reportedShown = useEffectEvent(() => serverDriven && shown);
   const remountCrashedWebview = useEffectEvent(() => {
+    setStalledGuestId(null);
     setRegisteredGuestId(null);
     setRecoverySrc(initialUrl ?? initialSrc);
     setWebviewGeneration((generation) => generation + 1);
   });
+
+  useEffect(() => {
+    if (!previewBridge || registeredGuestId === null) return;
+    return previewBridge.onStateChange((id, state) => {
+      if (id !== runtimeTabId || state.webContentsId !== registeredGuestId) return;
+      setStalledGuestId(state.unresponsive === true ? registeredGuestId : null);
+    });
+  }, [runtimeTabId, registeredGuestId]);
 
   const setWebviewRef = (node: HTMLElement | null) => {
     webviewRef.current = node as ElectronWebview | null;
@@ -211,6 +251,11 @@ export function HostedBrowserWebview(props: {
     const unsubscribeState = bridge.onStateChange((changedTabId, state) => {
       if (changedTabId !== runtimeTabId || registeredWebContentsId === null) return;
       if (state.webContentsId !== null) return;
+      const lease = tabLeaseRef.current;
+      if (lease?.hasReservation() || lease?.isHibernated()) {
+        registeredWebContentsId = null;
+        return;
+      }
       registeredWebContentsId = null;
       recoverGuest();
     });
@@ -389,6 +434,19 @@ export function HostedBrowserWebview(props: {
       data-preview-viewport={runtimeTabId}
     >
       <div className="relative" style={{ width: layout.canvasWidth, height: layout.canvasHeight }}>
+        {active && stalledGuestId === registeredGuestId && stalledGuestId !== null ? (
+          <div data-preview-stall role="alert" className="absolute inset-x-0 top-0 z-50 flex flex-wrap items-center gap-2 border-b border-border/70 bg-background/95 p-3 text-xs text-foreground shadow-md backdrop-blur-sm">
+            <span className="font-medium">{t("browser.preview.stallTitle")}</span>
+            <span className="min-w-0 flex-1 text-muted-foreground">{t("browser.preview.stallWarning")}</span>
+            <button
+              type="button"
+              className="shrink-0 rounded-md border border-border/70 bg-popover px-2.5 py-1 font-medium text-popover-foreground transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+              onClick={remountCrashedWebview}
+            >
+              {t("browser.preview.stallReload")}
+            </button>
+          </div>
+        ) : null}
         {deviceToolbarVisible && effectiveViewport._tag !== "fill" ? (
           <BrowserDeviceToolbar
             setting={effectiveViewport}

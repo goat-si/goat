@@ -3,22 +3,25 @@
 // when 2+ spaces exist or another thread's space is active. On non-browser tabs (Terminal, Diff,
 // Files, etc.), never floats over content: docks in a 24px bottom status bar strictly when another
 // space needs attention, pairing the #0169CC dot with a localized count label.
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
 import { ThreadId } from "@goat/contracts";
 import type { ThreadCard } from "@goat2/contracts-rs";
-import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { useShallow } from "zustand/react/shallow";
 import { useOptionalHostClient } from "../../../../host/HostProvider";
 import { useWebT } from "../../../../i18n";
 import { GlobeIcon, LayersIcon } from "../../../components/solar";
 import { observeResize } from "../../../lib/observeResize";
-import { useRightPanelStore } from "../../../rightPanelStore";
+import { selectThreadRightPanelState, useRightPanelStore } from "../../../rightPanelStore";
 import { FaviconImage } from "../../components/preview/PreviewFaviconIcon";
-import { useGoat2BrowserTabsStore } from "../../previewStateStore";
-import { useAgentCursorSummaries } from "../browser/agentCursorStore";
+import { removeGoat2BrowserTabs, useGoat2BrowserTabsStore } from "../../previewStateStore";
+import { useAgentCursorStore, useAgentCursorSummaries } from "../browser/agentCursorStore";
 import {
   collectActiveSpaces,
+  collectManageableSpaces,
+  DEFAULT_SPACE_IDLE_TTL_MS,
+  isIdleSpaceCloseEligible,
   useSpaceThumbnailStore,
   type ThreadSpacePreview,
 } from "./spacePreviewModel";
@@ -54,6 +57,9 @@ export function SpacesChip(props: SpacesChipProps) {
   const cardRef = useRef<HTMLDivElement | null>(null);
   const [anchorRect, setAnchorRect] = useState<HoverAnchorRect | null>(null);
   const [lifted, setLifted] = useState<LiftedSheetAnchor | null>(null);
+  const [, setClock] = useState(() => Date.now());
+  const clock = Date.now();
+  const [closeResult, setCloseResult] = useState<{ closed: number; skipped: number } | null>(null);
 
   const liveHostCards = useSyncExternalStore(
     client ? client.subscribe : NOOP_SUBSCRIBE,
@@ -71,7 +77,7 @@ export function SpacesChip(props: SpacesChipProps) {
   );
 
   const cards = props.cards ?? liveHostCards;
-  const spaces = collectActiveSpaces({
+  const selection = {
     currentThreadId,
     browserByThreadKey,
     panelByThreadKey,
@@ -79,7 +85,21 @@ export function SpacesChip(props: SpacesChipProps) {
     thumbnailsByKey,
     privateByKey,
     cards,
-  });
+    nowMs: clock,
+  };
+  const spaces = collectActiveSpaces(selection);
+  const manageable = collectManageableSpaces(selection);
+  const candidates = manageable.filter((space) => isIdleSpaceCloseEligible(space, clock));
+  const nextDeadline = manageable.reduce<number | null>((earliest, space) => {
+    if (space.isActiveThread || space.statusKind !== "idle" || space.lastActivityAt === null) return earliest;
+    const deadline = space.lastActivityAt + DEFAULT_SPACE_IDLE_TTL_MS;
+    return deadline > clock && (earliest === null || deadline < earliest) ? deadline : earliest;
+  }, null);
+  useEffect(() => {
+    if (nextDeadline === null) return;
+    const timer = window.setTimeout(() => setClock(Date.now()), Math.min(2_147_483_647, Math.max(0, nextDeadline - Date.now())));
+    return () => window.clearTimeout(timer);
+  }, [nextDeadline]);
 
   const isBrowserTab = activeSurfaceKind === "preview";
   const waitingSpaces = spaces.filter(
@@ -95,14 +115,20 @@ export function SpacesChip(props: SpacesChipProps) {
 
   const onlyActiveBrowserSpace =
     isBrowserTab && spaces.length === 1 && spaces[0]?.isActiveThread === true;
-  const shouldShowFloating = isBrowserTab && spaces.length > 0 && !onlyActiveBrowserSpace;
-  const shouldShowDockedBar = !isBrowserTab && waitingCount > 0;
+  const shouldShowFloating = isBrowserTab && ((spaces.length > 0 && !onlyActiveBrowserSpace) || candidates.length > 0 || closeResult !== null);
+  const shouldShowDockedBar = !isBrowserTab && (waitingCount > 0 || candidates.length > 0 || closeResult !== null);
   const visible = shouldShowFloating || shouldShowDockedBar;
 
   const hover = useHoverPreviewIntent({
     enabled: visible,
     dismissKey: `${currentThreadId ?? ""}:${activeSurfaceKind ?? ""}`,
   });
+
+  useEffect(() => {
+    if (closeResult === null) return;
+    const timer = window.setTimeout(() => setCloseResult(null), 5_000);
+    return () => window.clearTimeout(timer);
+  }, [closeResult, currentThreadId, activeSurfaceKind]);
 
   // ratchet-allow react-effect-hooks -- lifts the floating browser-tab chip out of a sheet stacking context so it never hides behind HostedBrowserWebview
   useLayoutEffect(() => {
@@ -201,6 +227,34 @@ export function SpacesChip(props: SpacesChipProps) {
 
   const cardZIndex = lifted ? Math.max(70, lifted.zIndex + 5) : 70;
 
+  const closeIdleTabs = () => {
+    let closed = 0;
+    let skipped = 0;
+    for (const candidate of candidates) {
+      const now = Date.now();
+      const panels = useRightPanelStore.getState().byThreadKey;
+      const latest = collectManageableSpaces({
+        ...selection,
+        nowMs: now,
+        browserByThreadKey: useGoat2BrowserTabsStore.getState().byThreadKey,
+        panelByThreadKey: panels,
+        cursorSummariesByThreadId: useAgentCursorStore.getState().summariesByThreadId,
+        thumbnailsByKey: useSpaceThumbnailStore.getState().byKey,
+        privateByKey: useSpaceThumbnailStore.getState().privateByKey,
+        cards: props.cards ?? client?.getSnapshot().state.cards ?? NO_CARDS,
+      }).find((space) => space.environmentId === candidate.environmentId && space.threadId === candidate.threadId && space.tabId === candidate.tabId);
+      if (!latest || !isIdleSpaceCloseEligible(latest, now) || !latest.tabId) { skipped += 1; continue; }
+      const ref = scopeThreadRef(latest.environmentId, ThreadId.make(latest.threadId));
+      const surfaceOpen = selectThreadRightPanelState(panels, ref).surfaces.some(
+        (surface) => surface.kind === "preview" && surface.resourceId === latest.tabId,
+      );
+      if (surfaceOpen) useRightPanelStore.getState().closeSurface(ref, `browser:${latest.tabId}`);
+      else removeGoat2BrowserTabs(scopedThreadKey(ref), [latest.tabId]);
+      closed += 1;
+    }
+    setCloseResult({ closed, skipped });
+  };
+
   const hoverCard = hover.open ? (
     <ThreadHoverPreviewCard
       spaces={spaces}
@@ -211,6 +265,9 @@ export function SpacesChip(props: SpacesChipProps) {
       onPointerEnter={hover.onCardEnter}
       onPointerLeave={hover.onCardLeave}
       onJump={handleJump}
+      closeIdleCount={candidates.length}
+      closeResult={closeResult}
+      onCloseIdle={closeIdleTabs}
     />
   ) : null;
 
@@ -239,19 +296,19 @@ export function SpacesChip(props: SpacesChipProps) {
           }}
           className="inline-flex h-5 cursor-pointer items-center gap-1.5 rounded px-1.5 text-[11px] font-medium text-foreground transition-colors hover:bg-accent/70 focus-visible:outline-2 focus-visible:outline-ring"
         >
-          <span
+          {waitingCount > 0 ? <span
             data-spaces-waiting-dot=""
             aria-hidden="true"
             className="size-1.5 shrink-0 rounded-full"
             style={{ backgroundColor: "var(--goat2-accent-blue, #0169CC)" }}
-          />
+          /> : null}
           <span className="tabular-nums">{spacesLabel}</span>
-          <span aria-hidden="true" className="text-muted-foreground">
+          {waitingCount > 0 ? <><span aria-hidden="true" className="text-muted-foreground">
             ·
           </span>
           <span data-spaces-waiting-label="" className="tabular-nums text-muted-foreground">
             {t("browser.spaces.waitingBadge", { count: waitingCount })}
-          </span>
+          </span></> : null}
         </button>
         {hoverCard}
       </div>
