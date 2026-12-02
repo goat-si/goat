@@ -94,6 +94,9 @@ export type AutomationRefusalReason =
   | "no_history_entry"
   | "params_not_allowed"
   | "tab_limit"
+  | "capture_timeout"
+  | "capture_surface_unavailable"
+  | "image_too_large"
   | "unavailable"
   | "disconnected"
   /** The caller's deadline (a screen cell's budget, P3-S) passed before the page was touched. */

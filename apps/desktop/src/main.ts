@@ -282,6 +282,7 @@ const previewManager = createPreviewManager(
     setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
     clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
     log,
+    imageFromBuffer: (buffer) => nativeImage.createFromBuffer(Buffer.from(buffer)),
   },
   {
     backgroundThrottling,

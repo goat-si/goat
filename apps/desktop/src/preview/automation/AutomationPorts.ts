@@ -112,6 +112,8 @@ export interface AutomationTabSource {
     | { readonly png: Uint8Array; readonly width: number; readonly height: number; readonly cssWidth?: number; readonly cssHeight?: number }
     | "devtools_open"
     | "redaction_refused"
+    | "capture_timeout"
+    | "capture_surface_unavailable"
     | "unavailable"
     | null
   >;

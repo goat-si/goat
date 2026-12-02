@@ -47,9 +47,12 @@ import {
 // Cold guests can reject capturePage with UnknownVizError or stall; bound each attempt.
 const CAPTURE_PAGE_RETRY_ATTEMPTS = 3;
 const CAPTURE_PAGE_RETRY_DELAY_MS = 120;
-const CAPTURE_PAGE_ATTEMPT_TIMEOUT_MS = 1_000;
+const CAPTURE_PAGE_ATTEMPT_TIMEOUT_MS = 2_000;
 /** Cap automation screenshots at 1280px CSS width (GOAT 1 parity: ServerBrowserPage.ts) to keep DPR 2x under budget. */
 const MAX_AUTOMATION_SCREENSHOT_WIDTH = 1280;
+/** Keep automation PNGs within the host's default SCREEN_IMAGE_BYTES (2 MiB) budget. */
+const MAX_AUTOMATION_SCREENSHOT_BYTES = 2 * 1024 * 1024;
+const MAX_AUTOMATION_DOWNSCALE_STEPS = 4;
 
 /** "recording" or a symbol per still image. */
 export type FrameCaptureConsumer = "recording" | symbol;
@@ -62,6 +65,7 @@ interface FrameCaptureSession {
 
 interface CapturedImage {
   toPNG(): Uint8Array;
+  isEmpty?(): boolean;
   getSize?(): { width: number; height: number };
   resize?(options: { width?: number; height?: number; quality?: "good" | "better" | "best" }): CapturedImage;
 }
@@ -210,6 +214,7 @@ export const createScreencast = (deps: {
       withSessions((copy) => {
         copy.delete(tabId);
       });
+      store.update(tabId, { capturing: false });
       restoreFrameCaptureWebContentsBackgroundThrottling(current.unthrottledWebContentsIds);
       if (sessions.size === 0) {
         releaseMainWindowUnthrottle();
@@ -251,6 +256,8 @@ export const createScreencast = (deps: {
       withSessions((copy) => {
         copy.set(tabId, { consumers: new Set([consumer]), unthrottledWebContentsIds: new Set([wc.id]) });
       });
+      // Notify renderer (usePreviewBridge -> HostedBrowserWebview) so offscreen/background guests are composited.
+      store.update(tabId, { capturing: true });
     });
 
   /** v1 startRecording :3061-3066: the session remembers the recording's input options. */
@@ -322,6 +329,12 @@ export const createScreencast = (deps: {
           .then(resolve, (cause: unknown) => reject(new PreviewOperationError({ ...errorContext, cause })));
       }).finally(() => port.clearTimeout(timer));
       requireCurrentGuest();
+      if (image.isEmpty?.() === true) {
+        throw new PreviewOperationError({
+          ...errorContext,
+          cause: new Error("capturePage returned an empty image"),
+        });
+      }
       return image;
     };
     for (let attemptIndex = 1; ; attemptIndex++) {
@@ -392,7 +405,44 @@ export const createScreencast = (deps: {
           port.log(`Saving available preview pixels because fresh paint could not be confirmed. tabId=${tabId}`);
         // Masks are checked again on the painted page, immediately before the pixels are taken.
         await redaction.verify();
-        image = await capture();
+        try {
+          image = await capture();
+          if (image.toPNG().byteLength === 0) {
+            throw new PreviewOperationError({
+              ...errorContext,
+              cause: new Error("capturePage returned empty PNG bytes"),
+            });
+          }
+        } catch (capturePageError) {
+          if (!isPreviewOperationError(capturePageError)) throw capturePageError;
+          // Fallback to redacted CDP Page.captureScreenshot while CaptureRedaction masks remain active
+          // (handles background/occluded/other-Space macOS guests whose Viz surface cannot serve capturePage).
+          // Post-capture redaction.verify() still runs immediately below.
+          try {
+            const reply = (await control.debugger.sendCommand("Page.captureScreenshot", {
+              format: "png",
+              fromSurface: true,
+            })) as { readonly data?: unknown } | undefined;
+            if (typeof reply?.data !== "string" || reply.data.length === 0) {
+              throw new Error("Page.captureScreenshot returned no image data");
+            }
+            const raw = Buffer.from(reply.data, "base64");
+            const dims = readPngDimensions(raw);
+            if (!dims || dims.width <= 0 || dims.height <= 0) {
+              throw new Error("Page.captureScreenshot returned invalid PNG data");
+            }
+            const native = port.imageFromBuffer?.(raw);
+            image =
+              native && native.isEmpty?.() !== true
+                ? native
+                : { toPNG: () => raw, getSize: () => ({ width: dims.width, height: dims.height }) };
+          } catch (fallbackError) {
+            port.log(
+              `Preview CDP screenshot fallback failed. tabId=${tabId} cause=${fallbackError instanceof Error ? fallbackError.name : "Error"}`,
+            );
+            throw capturePageError;
+          }
+        }
         // And after: a frame that navigated or a mask that broke while the pixels were taken voids them.
         await redaction.verify();
         if (options?.readLayoutMetrics) {
@@ -438,7 +488,7 @@ export const createScreencast = (deps: {
       const cssWidth = metricsCssWidth ?? (dipSize && dipSize.width > 0 ? dipSize.width : size.width);
       const cssHeight = metricsCssHeight ?? (dipSize && dipSize.height > 0 ? dipSize.height : size.height);
       if (image.resize && cssWidth > 0 && cssHeight > 0) {
-        const targetWidth = Math.min(Math.round(cssWidth), MAX_AUTOMATION_SCREENSHOT_WIDTH);
+        const targetWidth = Math.max(1, Math.min(Math.round(cssWidth), MAX_AUTOMATION_SCREENSHOT_WIDTH));
         const targetHeight = Math.max(1, Math.round(cssHeight * (targetWidth / cssWidth)));
         if (size.width > targetWidth || size.height > targetHeight) {
           const resized = image.resize({ width: targetWidth, height: targetHeight });
@@ -448,6 +498,21 @@ export const createScreencast = (deps: {
             png = resizedPng;
             size = resizedSize;
           }
+        }
+        // Iteratively downscale high-entropy captures that still exceed the host image byte budget while
+        // preserving cssWidth/cssHeight so screenshot-to-CSS coordinate mapping stays exact.
+        let downscaleWidth = size.width;
+        for (let step = 0; step < MAX_AUTOMATION_DOWNSCALE_STEPS && png.byteLength > MAX_AUTOMATION_SCREENSHOT_BYTES && downscaleWidth > 1; step++) {
+          const nextWidth = Math.max(1, Math.floor(downscaleWidth * 0.75));
+          if (nextWidth >= downscaleWidth) break;
+          const nextHeight = Math.max(1, Math.round(cssHeight * (nextWidth / cssWidth)));
+          const resized = image.resize({ width: nextWidth, height: nextHeight });
+          const resizedPng = resized.toPNG();
+          const resizedSize = readPngDimensions(resizedPng) ?? resized.getSize?.();
+          if (!resizedSize || resizedSize.width <= 0 || resizedSize.height <= 0) break;
+          png = resizedPng;
+          size = resizedSize;
+          downscaleWidth = resizedSize.width;
         }
       }
       return {

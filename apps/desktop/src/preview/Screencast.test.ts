@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
 import { installPreviewIpc, type PreviewIpcEvent } from "./ipc.ts";
 import { createPreviewManager } from "./Manager.ts";
+import { runtimeTabIdFor } from "./automation/AutomationPorts.ts";
 import type { PreviewPort } from "./previewPort.ts";
 import { createBackgroundThrottlingController } from "../window/backgroundThrottling.ts";
 import {
@@ -448,5 +449,172 @@ describe("PreviewManager artifacts", () => {
       { width: wideShot.width, height: wideShot.height, cssWidth: wideShot.cssWidth, cssHeight: wideShot.cssHeight },
       { width: 1280, height: 720, cssWidth: 1920, cssHeight: 1080 },
     );
+  });
+
+  it("flips TabStore capturing true during frame capture and resets false on completion and error", async () => {
+    const kit = makeManager();
+    const seenCapturing: boolean[] = [];
+    const latestCapturing = new Map<string, boolean>();
+    kit.manager.subscribeStateChanges((tabId, state) => {
+      latestCapturing.set(tabId, state.capturing);
+      if (tabId === "tab_cap_flag") seenCapturing.push(state.capturing);
+    });
+    const guest = makeCaptureGuest({
+      capturePage: async () => {
+        // While capturePage runs, capturing MUST be true so HostedBrowserWebview composites offscreen guests.
+        assert.equal(latestCapturing.get("tab_cap_flag"), true);
+        return pngImage(Buffer.from("png"));
+      },
+    });
+    kit.setFromId(() => guest.wc);
+    await register(kit, "tab_cap_flag", guest);
+    seenCapturing.length = 0;
+
+    await kit.manager.screencast.captureRedactedPng("tab_cap_flag");
+    assert.equal(latestCapturing.get("tab_cap_flag"), false);
+    assert.deepEqual(seenCapturing, [true, false]);
+
+    // Also resets to false when capture fails completely.
+    seenCapturing.length = 0;
+    const failGuest = makeCaptureGuest({
+      id: 43,
+      capturePage: async () => {
+        throw new Error("Current display surface not available for capture");
+      },
+    });
+    kit.setFromId(() => failGuest.wc);
+    await register(kit, "tab_cap_fail", failGuest);
+    await assert.rejects(kit.manager.screencast.captureRedactedPng("tab_cap_fail"));
+    assert.equal(latestCapturing.get("tab_cap_fail"), false);
+  });
+
+  it("falls back to redacted CDP Page.captureScreenshot when capturePage fails or returns empty, still verifying masks before and after", async () => {
+    const makePngHeader = (width: number, height: number): Buffer => {
+      const buf = Buffer.alloc(33);
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buf, 0);
+      buf.writeUInt32BE(13, 8);
+      buf.write("IHDR", 12, "ascii");
+      buf.writeUInt32BE(width, 16);
+      buf.writeUInt32BE(height, 20);
+      return buf;
+    };
+    const fallbackPng = makePngHeader(640, 480);
+    const kit = makeManager();
+    const cdp = makeFakeCdp({
+      frames: [TOP_FRAME],
+      captureScreenshot: () => ({ data: fallbackPng.toString("base64") }),
+    });
+    const guest = makeCaptureGuest({
+      cdp,
+      capturePage: async () => {
+        throw new Error("Current display surface not available for capture");
+      },
+    });
+    kit.setFromId(() => guest.wc);
+    await register(kit, "tab_cdp_fallback", guest);
+
+    const shot = await kit.manager.screencast.captureRedactedPng("tab_cdp_fallback");
+    assert.equal(shot.width, 640);
+    assert.equal(shot.height, 480);
+    assert.deepEqual(Buffer.from(shot.png), fallbackPng);
+    const methods = cdp.helperCalls.map((c) => c.method);
+    assert.equal(methods.filter((m) => m === "verify").length, 3);
+    assert.equal(methods.at(-1), "cleanup");
+
+    // Post-fallback redaction verification failure must still fail closed with PreviewCaptureRedactionError.
+    const cdpBadVerify = makeFakeCdp({
+      frames: [
+        {
+          ...TOP_FRAME,
+          verify: [
+            { ok: true, forced: 0, failures: 0 },
+            { ok: true, forced: 0, failures: 0 },
+            { ok: false, forced: 1, failures: 1 },
+          ],
+        },
+      ],
+      captureScreenshot: () => ({ data: fallbackPng.toString("base64") }),
+    });
+    const guestBad = makeCaptureGuest({
+      id: 44,
+      cdp: cdpBadVerify,
+      capturePage: async () => ({ toPNG: () => Buffer.alloc(0), isEmpty: () => true }),
+    });
+    kit.setFromId(() => guestBad.wc);
+    await register(kit, "tab_cdp_bad_verify", guestBad);
+    await assert.rejects(
+      kit.manager.screencast.captureRedactedPng("tab_cdp_bad_verify"),
+      (err: unknown) => (err as { _tag?: string; reason?: string })._tag === "PreviewCaptureRedactionError" && (err as { reason?: string }).reason === "verification-mismatch",
+    );
+    assert.equal(cdpBadVerify.helperCalls.at(-1)?.method, "cleanup");
+  });
+
+  it("iteratively downscales oversized automation PNGs to fit budget while preserving CSS viewport dimensions", async () => {
+    const makeOversizedPng = (width: number, height: number, bytes: number): Buffer => {
+      const buf = Buffer.alloc(Math.max(33, bytes));
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buf, 0);
+      buf.writeUInt32BE(13, 8);
+      buf.write("IHDR", 12, "ascii");
+      buf.writeUInt32BE(width, 16);
+      buf.writeUInt32BE(height, 20);
+      return buf;
+    };
+    const resizedWidths: number[] = [];
+    const makeResizable = (w: number, h: number) => ({
+      toPNG: () => makeOversizedPng(w, h, w >= 1200 ? 3 * 1024 * 1024 : 512 * 1024),
+      getSize: () => ({ width: w, height: h }),
+      resize: ({ width, height }: { width?: number; height?: number }) => {
+        const nextW = width ?? w;
+        const nextH = height ?? h;
+        resizedWidths.push(nextW);
+        return makeResizable(nextW, nextH);
+      },
+    });
+    const kit = makeManager();
+    const guest = makeCaptureGuest({ capturePage: async () => makeResizable(1280, 720) });
+    kit.setFromId(() => guest.wc);
+    await register(kit, "tab_oversized", guest);
+
+    const shot = await kit.manager.screencast.captureRedactedPng("tab_oversized");
+    assert.ok(shot.png.byteLength <= 2 * 1024 * 1024, `expected <= 2 MiB, got ${shot.png.byteLength}`);
+    assert.ok(shot.width < 1280, `expected downscaled width < 1280, got ${shot.width}`);
+    assert.equal(shot.cssWidth, 1280);
+    assert.equal(shot.cssHeight, 720);
+    assert.ok(resizedWidths.length >= 1);
+  });
+
+  it("logs diagnostics and maps unrecoverable capturePage failures to capture_surface_unavailable via Manager automation", async () => {
+    const kit = makeManager();
+    const guest = makeCaptureGuest({
+      id: 45,
+      capturePage: async () => {
+        throw new Error("Current display surface not available for capture");
+      },
+    });
+    kit.setFromId(() => guest.wc);
+    const port = kit.manager.automation.portFor("goat2-local:thread-diag");
+    kit.manager.subscribeAgentTabRequests((req) => {
+      if (req.action === "open") {
+        const runtimeTabId = runtimeTabIdFor(req.threadKey, req.tabId);
+        if (!runtimeTabId) return;
+        void (async () => {
+          await kit.manager.createTab(runtimeTabId);
+          await kit.manager.registerWebview(runtimeTabId, guest.wc.id);
+        })();
+      }
+    });
+    const opened = await port.openAgentTab({ requestId: `${port.epoch}.c:1`, url: "https://example.com" });
+    assert.ok("tabId" in opened, "expected opened tab ref");
+    await flush();
+    const res = await port.capturePng(opened);
+    assert.equal("kind" in res && res.kind, "refused");
+    if ("kind" in res) {
+      assert.equal(res.reason, "capture_surface_unavailable");
+    }
+    assert.ok(
+      kit.logs.some((line) => line.includes("Preview automation screenshot failed") && line.includes("captureScreenshot.capturePage")),
+      `expected diagnostic log, got: ${JSON.stringify(kit.logs)}`,
+    );
+    port.dispose();
   });
 });

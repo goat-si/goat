@@ -9,37 +9,76 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::input_log::InputKind;
 
 /// v1 PolledKind.interval (25 ms): short enough that a person's key and an agent's next one
 /// rarely share a poll.
 pub const POLL: Duration = Duration::from_millis(25);
+/// Tolerance on bracketed monotonic event-time comparisons so WindowServer timer quantization
+/// never re-reports the same pre-existing event while genuine new events fire on the next tick.
+const POLL_SLACK_SECS: f64 = 0.005;
 
-/// One kind's poll of its newest event (v1 PolledKind), kept free of the system so it can be
-/// tested: the system keeps only each kind's newest event, so a poll reports at most one.
+/// One kind's monotonic bracketed poll of its newest event (v1 PolledKind), kept free of the
+/// system so it can be tested: the system keeps only each kind's newest event, so a poll reports
+/// at most one.
+///
+/// Interval bracketing proof: sampling monotonic `before` and `after` around `seconds_since(s)`
+/// bounds the true event time `E` to `[before - s, after - s]`. Keeping `latest_upper` at least
+/// `start_mono` and at least `after_prev - s_prev` guarantees that an unchanged event (or any
+/// event before monitor start) always satisfies `before - s <= E <= latest_upper`, regardless of
+/// CoreGraphics IPC latency jitter, thread preemption, or wall-clock NTP adjustments.
 #[derive(Debug, Clone, Copy)]
 pub struct PolledKind {
-    latest: f64,
+    latest_upper: f64,
 }
 
 impl PolledKind {
-    /// Whatever happened before the monitor started is no one's concern here.
-    pub fn new(newest_at_start: f64) -> Self {
+    /// Initializes the baseline at monitor start (`start_mono`). Events at or before `start_mono`
+    /// (or matching the newest event already present at `after_mono`) will never be reported.
+    pub fn new_at(start_mono: f64, after_mono: f64, seconds_since: f64) -> Self {
+        let floor = if start_mono.is_finite() {
+            start_mono
+        } else {
+            0.0
+        };
+        let initial_upper =
+            if seconds_since.is_finite() && seconds_since >= 0.0 && after_mono.is_finite() {
+                floor.max(after_mono - seconds_since)
+            } else {
+                floor
+            };
         Self {
-            latest: newest_at_start,
+            latest_upper: initial_upper,
         }
     }
 
-    /// The time to report for the kind's newest event, or None when it was already reported.
-    pub fn poll(&mut self, newest: f64) -> Option<f64> {
-        // A millisecond of slack: the same event read twice must not count as a new one.
-        if !newest.is_finite() || newest <= self.latest + 0.001 {
+    /// Evaluates one bracketed sample `(before_mono, after_mono, seconds_since)` and returns the
+    /// estimated monotonic event time when a genuinely new post-start event occurred, or `None`
+    /// when the event is unchanged, predates monitor start, or falls within jitter slack.
+    pub fn poll_bracketed(
+        &mut self,
+        before_mono: f64,
+        after_mono: f64,
+        seconds_since: f64,
+    ) -> Option<f64> {
+        if !before_mono.is_finite()
+            || !after_mono.is_finite()
+            || !seconds_since.is_finite()
+            || seconds_since < 0.0
+            || after_mono < before_mono
+        {
             return None;
         }
-        self.latest = newest;
-        Some(newest)
+        let lower = before_mono - seconds_since;
+        let upper = after_mono - seconds_since;
+        if !lower.is_finite() || !upper.is_finite() || lower <= self.latest_upper + POLL_SLACK_SECS
+        {
+            return None;
+        }
+        self.latest_upper = upper;
+        Some(((lower + upper) * 0.5).min(after_mono))
     }
 }
 
@@ -73,11 +112,11 @@ fn seconds_since(types: &[u32]) -> f64 {
     }
 }
 
-fn wall_seconds() -> f64 {
+fn wall_millis() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs_f64())
-        .unwrap_or(0.0)
+        .map(|d| d.as_millis().min(i64::MAX as u128) as i64)
+        .unwrap_or(0)
 }
 
 /// Polls both kinds on its own thread and reports each new event as (wall ms, kind).
@@ -98,19 +137,25 @@ impl InputMonitor {
         std::thread::Builder::new()
             .name("cua-human-input".into())
             .spawn(move || {
-                let now = wall_seconds();
+                let epoch = Instant::now();
                 let mut polled: Vec<(InputKind, &[u32], PolledKind)> = kinds
                     .iter()
                     .map(|(kind, types)| {
-                        (*kind, *types, PolledKind::new(now - seconds_since(types)))
+                        let s = seconds_since(types);
+                        let after = epoch.elapsed().as_secs_f64();
+                        (*kind, *types, PolledKind::new_at(after, after, s))
                     })
                     .collect();
                 while !thread_stop.load(Ordering::Acquire) {
                     std::thread::sleep(POLL);
-                    let now = wall_seconds();
                     for (kind, types, state) in polled.iter_mut() {
-                        if let Some(at) = state.poll(now - seconds_since(types)) {
-                            report((at * 1000.0) as i64, *kind);
+                        let before = epoch.elapsed().as_secs_f64();
+                        let s = seconds_since(types);
+                        let after = epoch.elapsed().as_secs_f64();
+                        if let Some(event_mono) = state.poll_bracketed(before, after, s) {
+                            let now_ms = wall_millis();
+                            let age_ms = ((after - event_mono).max(0.0) * 1000.0).round() as i64;
+                            report(now_ms.saturating_sub(age_ms), *kind);
                         }
                     }
                 }
@@ -134,13 +179,55 @@ mod tests {
     /// reported; each later newest event is, once.
     #[test]
     fn a_kind_reports_each_new_newest_event_once() {
-        let mut kind = PolledKind::new(100.0);
-        assert_eq!(kind.poll(99.0), None);
-        assert_eq!(kind.poll(100.0005), None);
-        assert_eq!(kind.poll(101.0), Some(101.0));
-        assert_eq!(kind.poll(101.0), None);
-        assert_eq!(kind.poll(f64::NAN), None);
-        assert_eq!(kind.poll(f64::INFINITY), None);
-        assert_eq!(kind.poll(102.5), Some(102.5));
+        let mut kind = PolledKind::new_at(100.0, 100.0, 2.0);
+        // Pre-start event (E = 98.0) is never reported.
+        assert_eq!(kind.poll_bracketed(100.025, 100.026, 2.0255), None);
+        // Event within 5 ms slack of start is ignored.
+        assert_eq!(kind.poll_bracketed(100.025, 100.026, 0.022), None);
+        // Genuine post-start event at E = 101.0 is reported once.
+        let first = kind
+            .poll_bracketed(101.010, 101.011, 0.0105)
+            .expect("new post-start event");
+        assert!((first - 101.0).abs() < 0.002);
+        // Re-reading the same event E = 101.0 is ignored.
+        assert_eq!(kind.poll_bracketed(101.035, 101.036, 0.0355), None);
+        // Non-finite / negative / inverted brackets are ignored.
+        assert_eq!(kind.poll_bracketed(101.1, 101.2, f64::NAN), None);
+        assert_eq!(kind.poll_bracketed(101.1, 101.2, f64::INFINITY), None);
+        assert_eq!(kind.poll_bracketed(101.1, 101.2, -0.1), None);
+        assert_eq!(kind.poll_bracketed(101.2, 101.1, 0.01), None);
+        // Subsequent genuine event at E = 102.5 is reported once.
+        let second = kind
+            .poll_bracketed(102.520, 102.521, 0.0205)
+            .expect("second post-start event");
+        assert!((second - 102.5).abs() < 0.002);
+    }
+
+    #[test]
+    fn polled_kind_ignores_ipc_latency_jitter_and_pre_start_events() {
+        // Reproduces live macOS false-positive pause: cold initial CGEventSource query took 5 ms
+        // (start=10.000, after=10.005, s=2.005 -> pre-existing event E=8.000); warm tick 1 took
+        // 0.1 ms (before=10.025, after=10.0251, s=2.0251 -> same unchanged event E=8.000).
+        // Old unbracketed wall-clock subtraction saw (10.025 - 2.0251) - (10.000 - 2.005) = +4.9 ms
+        // > 1 ms slack and falsely fired!
+        let mut kind = PolledKind::new_at(10.005, 10.005, 2.005);
+        assert_eq!(
+            kind.poll_bracketed(10.025, 10.0251, 2.0251),
+            None,
+            "cold-vs-warm IPC latency drop must not re-report pre-start event"
+        );
+        // A 50 ms preempted poll on a new event E=10.040 has lower=9.990 <= 10.005 so it does not
+        // speculatively fire, and the very next warm poll (25 ms later) detects E=10.040 once.
+        assert_eq!(kind.poll_bracketed(10.050, 10.100, 0.060), None);
+        let fired = kind
+            .poll_bracketed(10.125, 10.1251, 0.0851)
+            .expect("genuine post-start event E=10.040 fires on warm poll");
+        assert!((fired - 10.040).abs() < 0.002);
+        // Subsequent polls of that same E=10.040 (even after another jittery poll) must not re-fire.
+        assert_eq!(
+            kind.poll_bracketed(10.150, 10.1501, 0.1101),
+            None,
+            "subsequent warm poll must not re-report E=10.040"
+        );
     }
 }

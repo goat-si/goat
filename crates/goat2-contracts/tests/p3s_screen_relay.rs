@@ -87,6 +87,12 @@ fn reply_outcomes_and_their_effects() {
             false,
         ),
         (json!({"kind":"refused","reason":"tab_limit"}), true),
+        (json!({"kind":"refused","reason":"capture_timeout"}), true),
+        (
+            json!({"kind":"refused","reason":"capture_surface_unavailable"}),
+            true,
+        ),
+        (json!({"kind":"refused","reason":"image_too_large"}), true),
         (json!({"kind":"refused","reason":"some_newer_reason"}), true),
         (json!({"kind":"unknown","reason":"lost_channel"}), false),
         (json!({"kind":"partially_done","detail":1}), false),

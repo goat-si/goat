@@ -454,6 +454,95 @@ impl ActivityHandle {
     }
 }
 
+/// True when a `list_windows({ pid })` reply was refused because the PID's app is outside the
+/// driver's capability manifest (`bounded_resource_outside_manifest` or `outside_manifest`).
+fn is_list_windows_manifest_refusal(envelope: &Value) -> bool {
+    let Some(structured) = envelope
+        .get("result")
+        .and_then(|r| r.get("structuredContent"))
+    else {
+        return false;
+    };
+    let refusal_code = structured
+        .get("refusal")
+        .and_then(|r| r.get("code"))
+        .and_then(Value::as_str)
+        .or_else(|| structured.get("code").and_then(Value::as_str));
+    if refusal_code == Some("bounded_resource_outside_manifest") {
+        return true;
+    }
+    structured.get("detail").and_then(Value::as_str) == Some("outside_manifest")
+}
+
+/// Filters an unfiltered `list_windows({})` payload to rows matching `pid`, updating `count` and
+/// `authoritative_window_ids` when present.
+fn filter_listed_windows_by_pid(value: Option<&Value>, pid: u64) -> Option<Value> {
+    let obj = value?.as_object()?;
+    let rows = obj.get("windows")?.as_array()?;
+    let mut kept_rows = Vec::new();
+    let mut kept_ids = std::collections::HashSet::new();
+    for row in rows {
+        if row.get("pid").and_then(Value::as_u64) == Some(pid) {
+            if let Some(wid) = row.get("window_id").and_then(Value::as_u64) {
+                kept_ids.insert(wid);
+            }
+            kept_rows.push(row.clone());
+        }
+    }
+    let mut next = obj.clone();
+    if next.get("count").is_some_and(Value::is_number) {
+        next.insert("count".into(), json!(kept_rows.len()));
+    }
+    if let Some(auth_ids) = next
+        .get("authoritative_window_ids")
+        .and_then(Value::as_array)
+    {
+        let filtered_ids: Vec<Value> = auth_ids
+            .iter()
+            .filter(|v| v.as_u64().is_some_and(|id| kept_ids.contains(&id)))
+            .cloned()
+            .collect();
+        next.insert(
+            "authoritative_window_ids".into(),
+            Value::Array(filtered_ids),
+        );
+    }
+    next.insert("windows".into(), Value::Array(kept_rows));
+    Some(Value::Object(next))
+}
+
+/// Routes a human-input event observed by `InputMonitor` into `ScreenPause`, enforcing both the
+/// active lease window and the `monitor_started_at` floor so events predating monitor startup can
+/// never trigger a false-positive pause.
+#[allow(clippy::too_many_arguments)]
+fn record_monitored_human_input(
+    pause: &std::sync::Mutex<ScreenPause>,
+    cursor_phases: &std::sync::RwLock<Option<ScreenCursorPhases>>,
+    active_cursor_targets: &std::sync::Mutex<HashMap<(ThreadId, String), ScreenTargetRef>>,
+    active_until: &std::sync::atomic::AtomicI64,
+    monitor_started_at: i64,
+    now: i64,
+    at: i64,
+    kind: super::input_log::InputKind,
+) -> bool {
+    if at <= monitor_started_at || now > active_until.load(std::sync::atomic::Ordering::Acquire) {
+        return false;
+    }
+    let paused = {
+        let mut pause = pause.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = pause.human_input(now, &[(at, Some(kind))]);
+        pause.is_paused()
+    };
+    if paused {
+        pause_all_cursors_with(
+            cursor_phases,
+            active_cursor_targets,
+            CursorHideReason::HumanInput,
+        );
+    }
+    paused
+}
+
 #[derive(Clone)]
 struct EngineStopHandle {
     desk: Arc<dyn ApprovalDesk>,
@@ -1674,7 +1763,7 @@ impl CuaAppEngine {
                 if !desired.cursor_window_border {
                     driver.send_overlay(json!({"op": "hide"}));
                 }
-                if outcome.enabled_ok {
+                if outcome.settled_for_cache() {
                     inner.cursor_synced = Some(key);
                 }
             }
@@ -1707,7 +1796,7 @@ impl CuaAppEngine {
             if !desired.cursor_window_border {
                 driver.send_overlay(json!({"op": "hide"}));
             }
-            if outcome.enabled_ok {
+            if outcome.settled_for_cache() {
                 inner.cursor_synced = Some(key);
             } else {
                 return false;
@@ -2006,7 +2095,7 @@ impl CuaAppEngine {
                     if !desired_cursor.cursor_window_border {
                         d.send_overlay(json!({"op": "hide"}));
                     }
-                    if out.enabled_ok {
+                    if out.settled_for_cache() {
                         inner.cursor_synced = Some(sync_key);
                     }
                     return Ok(inner.driver.as_ref().expect("checked"));
@@ -2178,7 +2267,7 @@ impl CuaAppEngine {
                 "Observe the desktop and try again.",
             ));
         }
-        if sync_out.enabled_ok {
+        if sync_out.settled_for_cache() {
             inner.cursor_synced = Some((inner.generation, desired_cursor.clone()));
         }
         if !desired_cursor.cursor_window_border {
@@ -2425,14 +2514,49 @@ impl CuaAppEngine {
         } else {
             ("list_windows", ListKey::Windows)
         };
-        let filter = match args.get("pid").and_then(Value::as_u64) {
-            Some(pid) if tool == "list_windows" && pid > 0 => json!({"pid": pid}),
-            _ => json!({}),
-        };
+        let requested_pid = args
+            .get("pid")
+            .and_then(Value::as_u64)
+            .filter(|pid| tool == "list_windows" && *pid > 0);
+        let no_admitted_apps = inner.admitted.is_empty();
         let driver = self.driver(inner, None, ctx.deadline).await?;
-        let reply = driver
-            .call_envelope(tool, filter.clone(), ctx.deadline)
-            .await;
+        let (reply, used_filter, host_filter_pid) = match requested_pid {
+            // cua-driver scopes `list_windows({ pid })` to `resources.apps` in the capability
+            // manifest, while unfiltered `list_windows({})` uses `resources.desktop.display`.
+            // When no app is admitted yet (or the target PID's app is not yet admitted), query
+            // display windows and filter by PID on the host so `screen.app({ bundleId })` can
+            // discover a running app's window before `bind_app` runs approval + manifest admission.
+            Some(pid) if no_admitted_apps => {
+                let unfiltered = json!({});
+                let reply = driver
+                    .call_envelope(tool, unfiltered.clone(), ctx.deadline)
+                    .await;
+                (reply, unfiltered, Some(pid))
+            }
+            Some(pid) => {
+                let scoped = json!({"pid": pid});
+                let reply = driver
+                    .call_envelope(tool, scoped.clone(), ctx.deadline)
+                    .await;
+                let manifest_refused = is_list_windows_manifest_refusal(&reply.envelope);
+                if manifest_refused && !is_driver_connection_lost(&reply.envelope) {
+                    let unfiltered = json!({});
+                    let fallback = driver
+                        .call_envelope(tool, unfiltered.clone(), ctx.deadline)
+                        .await;
+                    (fallback, unfiltered, Some(pid))
+                } else {
+                    (reply, scoped, None)
+                }
+            }
+            None => {
+                let empty = json!({});
+                let reply = driver
+                    .call_envelope(tool, empty.clone(), ctx.deadline)
+                    .await;
+                (reply, empty, None)
+            }
+        };
         if is_driver_connection_lost(&reply.envelope)
             || inner
                 .driver
@@ -2441,15 +2565,20 @@ impl CuaAppEngine {
         {
             self.handle_driver_drop_locked(inner).await;
         }
-        if let Some(error) = driver_error(&reply.envelope, Some(tool), Some(&filter)) {
+        if let Some(error) = driver_error(&reply.envelope, Some(tool), Some(&used_filter)) {
             return Err(app_error(&error));
         }
         if inner.unconfirmed_stop_fence {
             self.clear_stop_fence_locked(inner);
         }
+        let filtered_value = host_filter_pid
+            .and_then(|pid| filter_listed_windows_by_pid(driver_value(&reply.envelope), pid));
+        let value_ref = filtered_value
+            .as_ref()
+            .or_else(|| driver_value(&reply.envelope));
         let holders = inner.leases.app_holders(&ctx.thread, now_ms());
         let discovered = with_holders(
-            driver_value(&reply.envelope),
+            value_ref,
             key,
             Some(&holders),
             None,
@@ -3524,22 +3653,18 @@ impl CuaAppEngine {
             let cursor_phases = self.cursor_phases.clone();
             let active_cursor_targets = self.active_cursor_targets.clone();
             let active_kill = self.active_kill.clone();
+            let monitor_started_at = now_ms();
             inner.monitor = super::human_input::InputMonitor::start(move |at, kind| {
-                let now = now_ms();
-                if now > active.load(std::sync::atomic::Ordering::Acquire) {
-                    return;
-                }
-                let paused = {
-                    let mut pause = pause.lock().unwrap_or_else(|e| e.into_inner());
-                    let _ = pause.human_input(now, &[(at, Some(kind))]);
-                    pause.is_paused()
-                };
-                if paused {
-                    pause_all_cursors_with(
-                        &cursor_phases,
-                        &active_cursor_targets,
-                        CursorHideReason::HumanInput,
-                    );
+                if record_monitored_human_input(
+                    &pause,
+                    &cursor_phases,
+                    &active_cursor_targets,
+                    &active,
+                    monitor_started_at,
+                    now_ms(),
+                    at,
+                    kind,
+                ) {
                     hide_active_overlay_with_reason(&active_kill, "human_input");
                 }
             });
@@ -8998,5 +9123,274 @@ for raw in sys.stdin:
             .on_session_lock(false, &["screen_unlocked".to_owned()])
             .await;
         assert!(engine.cua_activity_state().escape_tap_available);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn list_windows_with_pid_falls_back_to_unfiltered_listing_when_app_not_admitted() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("calls.jsonl");
+        let extra = r#"
+        if name == "list_apps":
+            send({"jsonrpc": "2.0", "id": req_id, "result": ok_result({"apps": [
+                {"pid": 77, "bundle_id": "com.apple.ActivityMonitor", "name": "Activity Monitor"},
+                {"pid": 99, "bundle_id": "com.apple.TextEdit", "name": "TextEdit"}
+            ]})})
+            handled = True
+        elif name == "list_windows":
+            if "pid" in args:
+                # Mirror cua-driver 0.69.0-goat.1 manifest enforcement: pid-scoped list_windows
+                # requires the app to be admitted in capability-manifest.yaml.
+                manifest_text = ""
+                if "--capability-manifest" in sys.argv:
+                    idx = sys.argv.index("--capability-manifest")
+                    if idx + 1 < len(sys.argv) and os.path.exists(sys.argv[idx + 1]):
+                        with open(sys.argv[idx + 1]) as mf:
+                            manifest_text = mf.read()
+                pid_to_bundle = {77: "com.apple.ActivityMonitor", 99: "com.apple.TextEdit"}
+                req_pid = args.get("pid")
+                req_bundle = pid_to_bundle.get(req_pid)
+                if req_bundle and req_bundle not in manifest_text:
+                    send({"jsonrpc": "2.0", "id": req_id, "result": err_result({
+                        "status": "refused",
+                        "refusal": {
+                            "code": "bounded_resource_outside_manifest",
+                            "message": f"desktop application pid {req_pid} is outside the capability manifest"
+                        }
+                    }, f"desktop application pid {req_pid} is outside the capability manifest")})
+                    handled = True
+                else:
+                    send({"jsonrpc": "2.0", "id": req_id, "result": ok_result({"windows": [
+                        {"pid": 77, "window_id": 701, "title": "Activity Monitor", "layer": 0, "bounds": {"x": 0, "y": 0, "width": 900, "height": 600}}
+                    ]})})
+                    handled = True
+            else:
+                send({"jsonrpc": "2.0", "id": req_id, "result": ok_result({"windows": [
+                    {"pid": 77, "window_id": 701, "title": "Activity Monitor", "layer": 0, "bounds": {"x": 0, "y": 0, "width": 900, "height": 600}},
+                    {"pid": 99, "window_id": 901, "title": "Other", "layer": 0, "bounds": {"x": 0, "y": 0, "width": 400, "height": 300}}
+                ], "count": 2})})
+                handled = True
+"#;
+        let bundle_id = "si.goat.goat2.dev.computer-use";
+        let script = fake_mcp_driver_script(
+            super::super::pin::DRIVER_VERSION,
+            Some(bundle_id),
+            &log,
+            extra,
+        );
+        let exe = write_fake_mcp_executable(dir.path(), "manifest-list-windows", &script);
+        let helper = super::super::driver::HelperApp {
+            app: dir.path().join("FakeHelper.app"),
+            executable: exe,
+            bundle_id: bundle_id.to_owned(),
+            source: super::super::helper::HelperSource::Bundled,
+        };
+        let desk = Arc::new(Desk::default());
+        *desk.answer.lock().unwrap() = Some(AppAnswer::AllowOnce);
+        let engine = CuaAppEngine::new(
+            Some(DriverLaunch::through(helper, dir.path().join("cua"))),
+            None,
+            desk,
+        );
+
+        // Before com.apple.ActivityMonitor is admitted, list_windows({ pid: 77 }) must succeed
+        // by falling back to unfiltered display list_windows({}) and filtering to pid 77.
+        let reply = engine
+            .call(ctx(None, None), AppMethod::ListWindows, json!({"pid": 77}))
+            .await
+            .expect("list_windows({pid}) must not fail with unsupported for unadmitted app");
+        let windows = reply.value["windows"].as_array().expect("windows array");
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0]["pid"], json!(77));
+        assert_eq!(windows[0]["window_id"], json!(701));
+        assert!(
+            !engine.pause().is_paused(),
+            "listing windows must not pause engine"
+        );
+
+        // Binding with camelCase bundleId/windowId succeeds and admits com.apple.ActivityMonitor.
+        let bound = engine
+            .call(
+                ctx(None, None),
+                AppMethod::BindApp,
+                json!({"bundleId": "com.apple.ActivityMonitor", "windowId": 701}),
+            )
+            .await
+            .expect("bind_app with camelCase bundleId/windowId");
+        assert_eq!(bound.value["window_id"], json!(701));
+        assert!(!engine.pause().is_paused());
+
+        // Now com.apple.ActivityMonitor IS admitted (inner.admitted is non-empty), while pid 99
+        // (com.apple.TextEdit) is NOT admitted: list_windows({ pid: 99 }) must fall back cleanly
+        // on bounded_resource_outside_manifest without failing with unsupported.
+        let reply_other = engine
+            .call(ctx(None, None), AppMethod::ListWindows, json!({"pid": 99}))
+            .await
+            .expect("list_windows({pid}) for second unadmitted app must fall back cleanly");
+        let other_windows = reply_other.value["windows"]
+            .as_array()
+            .expect("other windows array");
+        assert_eq!(other_windows.len(), 1);
+        assert_eq!(other_windows[0]["pid"], json!(99));
+        assert_eq!(other_windows[0]["window_id"], json!(901));
+        assert!(!engine.pause().is_paused());
+    }
+
+    #[tokio::test]
+    async fn pre_monitor_human_event_does_not_pause_engine_and_genuine_post_start_event_still_pauses()
+     {
+        let desk = Arc::new(Desk::default());
+        let engine = CuaAppEngine::new(None, None, desk);
+        let t0 = now_ms();
+        engine
+            .active_until
+            .store(t0 + 60_000, std::sync::atomic::Ordering::Release);
+
+        // Pre-monitor-start event (even within KEEP_MS = 10 s) must NEVER pause the engine.
+        assert!(!record_monitored_human_input(
+            &engine.pause,
+            &engine.cursor_phases,
+            &engine.active_cursor_targets,
+            &engine.active_until,
+            t0,
+            t0 + 50,
+            t0 - 500,
+            super::super::input_log::InputKind::Pointer,
+        ));
+        assert!(!engine.pause().is_paused());
+
+        // Event exactly at monitor_started_at must also not pause.
+        assert!(!record_monitored_human_input(
+            &engine.pause,
+            &engine.cursor_phases,
+            &engine.active_cursor_targets,
+            &engine.active_until,
+            t0,
+            t0 + 50,
+            t0,
+            super::super::input_log::InputKind::Keyboard,
+        ));
+        assert!(!engine.pause().is_paused());
+
+        // Genuine post-start human event (uncovered by any agent CallSpan) MUST still pause.
+        assert!(record_monitored_human_input(
+            &engine.pause,
+            &engine.cursor_phases,
+            &engine.active_cursor_targets,
+            &engine.active_until,
+            t0,
+            t0 + 100,
+            t0 + 50,
+            super::super::input_log::InputKind::Keyboard,
+        ));
+        assert!(engine.pause().is_paused());
+        assert_eq!(
+            engine
+                .availability_diagnostic(&ThreadId::new("thread-a"))
+                .await
+                .reason,
+            AppAvailabilityReason::PausedByHumanInput
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn screenshot_succeeds_and_sync_caches_when_driver_reports_macos_cursor_overlay_unavailable()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("calls.jsonl");
+        let extra = r#"
+        if name in ("set_agent_cursor_theme", "set_agent_cursor_motion", "set_agent_cursor_badge", "set_agent_cursor_enabled"):
+            send({"jsonrpc": "2.0", "id": req_id, "result": err_result({
+                "status": "refused",
+                "refusal": {
+                    "code": "facility_unavailable",
+                    "facility": "macos_cursor_overlay",
+                    "message": "macOS agent cursor overlay is unavailable"
+                }
+            }, "macOS agent cursor overlay is unavailable")})
+            handled = True
+        elif name == "get_window_state":
+            # Minimal valid 1x1 PNG
+            png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+            send({"jsonrpc": "2.0", "id": req_id, "result": {
+                "content": [
+                    {"type": "text", "text": "window"},
+                    {"type": "image", "data": png_b64, "mimeType": "image/png"}
+                ],
+                "structuredContent": {
+                    "pid": 42,
+                    "window_id": 7,
+                    "window_title": "Doc",
+                    "snapshot_id": "snap-1",
+                    "window_bounds": {"x": 0, "y": 0, "width": 400, "height": 300},
+                    "screenshot_width": 1,
+                    "screenshot_height": 1,
+                    "tree_markdown": "- [0] AXWindow \"Doc\"",
+                    "elements_complete": True
+                },
+                "isError": False
+            }})
+            handled = True
+"#;
+        let bundle_id = "si.goat.goat2.dev.computer-use";
+        let script = fake_mcp_driver_script(
+            super::super::pin::DRIVER_VERSION,
+            Some(bundle_id),
+            &log,
+            extra,
+        );
+        let exe = write_fake_mcp_executable(dir.path(), "cursor-overlay-unavail", &script);
+        let helper = super::super::driver::HelperApp {
+            app: dir.path().join("FakeHelper.app"),
+            executable: exe,
+            bundle_id: bundle_id.to_owned(),
+            source: super::super::helper::HelperSource::Bundled,
+        };
+        let desk = Arc::new(Desk::default());
+        *desk.answer.lock().unwrap() = Some(AppAnswer::AllowOnce);
+        let engine = CuaAppEngine::new(
+            Some(DriverLaunch::through(helper, dir.path().join("cua"))),
+            None,
+            desk,
+        );
+
+        let _bound = engine
+            .call(
+                ctx(None, None),
+                AppMethod::BindApp,
+                json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+            )
+            .await
+            .expect("bind_app");
+
+        // Take two screenshots back-to-back: both must succeed when overlay facility is unavailable.
+        let shot1 = engine
+            .call(bound_ctx(), AppMethod::Screenshot, json!({}))
+            .await
+            .expect("first screenshot must succeed");
+        assert!(shot1.image.is_some(), "first screenshot must return image");
+        let shot2 = engine
+            .call(bound_ctx(), AppMethod::Screenshot, json!({}))
+            .await
+            .expect("second screenshot must succeed");
+        assert!(shot2.image.is_some(), "second screenshot must return image");
+
+        // Verify no redundant restore calls (enabled: true) were issued and sync short-circuited cleanly.
+        let events: Vec<Value> = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect();
+        let restore_calls: Vec<&Value> = events
+            .iter()
+            .filter(|e| {
+                e["tool"] == "set_agent_cursor_enabled" && e["args"]["enabled"] == json!(true)
+            })
+            .collect();
+        assert!(
+            restore_calls.is_empty(),
+            "must not attempt cursor restore when macos_cursor_overlay is unavailable: {restore_calls:?}"
+        );
     }
 }

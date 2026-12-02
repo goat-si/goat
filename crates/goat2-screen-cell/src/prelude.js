@@ -847,20 +847,23 @@ const __target = (binding, note, owner, extraProps = {}) => {
       // An object naming no element is the options, so a misspelt key is refused rather than aimed at.
       const targetIsSendOpts =
         target !== null && typeof target === 'object' && !Array.isArray(target) && !__winPt(target) &&
-        Object.keys(target).length > 0 && Object.keys(target).every((key) => ['send', 'verify', 'holdMs', 'delivery_mode'].includes(key));
+        Object.keys(target).length > 0 && Object.keys(target).every((key) => ['send', 'verify', 'holdMs', 'delivery_mode', 'deliveryMode'].includes(key));
       const actualTarget = targetIsSendOpts ? undefined : target;
-      const actualOpts = __only('press options', targetIsSendOpts ? target : options, ['send', 'verify', 'holdMs', 'delivery_mode']);
+      const actualOpts = __only('press options', targetIsSendOpts ? target : options, ['send', 'verify', 'holdMs', 'delivery_mode', 'deliveryMode']);
+      const deliveryMode = actualOpts.delivery_mode ?? actualOpts.deliveryMode;
+      if (actualOpts.delivery_mode !== undefined && actualOpts.deliveryMode !== undefined && actualOpts.delivery_mode !== actualOpts.deliveryMode)
+        throw new ScreenError('invalid_argument', 'Pass either delivery_mode or deliveryMode, not conflicting values; nothing was sent.', true);
       if (['send', 'verify'].some((field) => actualOpts[field] !== undefined && typeof actualOpts[field] !== 'boolean'))
         throw new ScreenError('invalid_argument', 'send and verify must be booleans; nothing was sent.', true);
       if (actualOpts.holdMs !== undefined && (!Number.isInteger(actualOpts.holdMs) || actualOpts.holdMs < 0 || actualOpts.holdMs > 30000))
         throw new ScreenError('invalid_argument', 'holdMs must be an integer from 0 to 30000; nothing was sent.', true);
       if (tab && actualOpts.holdMs !== undefined)
         throw new ScreenError('unsupported', 'Held keys are unavailable for tabs; nothing was sent.', true, { nextStep: 'Use an app target for held keys.' });
-      if (actualOpts.delivery_mode !== undefined && actualOpts.delivery_mode !== 'background' && actualOpts.delivery_mode !== 'foreground')
+      if (deliveryMode !== undefined && deliveryMode !== 'background' && deliveryMode !== 'foreground')
         throw new ScreenError('invalid_argument', 'delivery_mode is "background" or "foreground"; nothing was sent.', true);
-      if (actualOpts.delivery_mode === 'foreground' && actualOpts.send === true)
+      if (deliveryMode === 'foreground' && actualOpts.send === true)
         throw new ScreenError('invalid_argument', 'delivery_mode "foreground" cannot be combined with send; nothing was sent.', true);
-      if (tab && actualOpts.delivery_mode !== undefined)
+      if (tab && deliveryMode !== undefined)
         throw new ScreenError('unsupported', 'delivery_mode is for app targets; tabs take keys from the browser. Nothing was sent.', true, { nextStep: 'Leave delivery_mode out for tabs.' });
       if (!tab && (Array.isArray(actualTarget) || __winPt(actualTarget)))
         throw new ScreenError('invalid_argument', 'Click the point first, then press the key without a target.', true);
@@ -872,7 +875,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
         ...(!tab && actualOpts && actualOpts.send === true ? { send: true } : {}),
         ...(!tab && actualOpts && actualOpts.verify === true ? { verify: true } : {}),
         ...(!tab && actualOpts.holdMs !== undefined ? { holdMs: actualOpts.holdMs } : {}),
-        ...(!tab && actualOpts.delivery_mode === 'foreground' ? { delivery_mode: 'foreground' } : {}),
+        ...(!tab && deliveryMode === 'foreground' ? { delivery_mode: 'foreground' } : {}),
       }, actualOpts.verify === true);
       const run = () => tab && actualTarget !== undefined
         ? __afterInput(() => common.click(actualTarget), sendPress)
@@ -1109,8 +1112,14 @@ const __app = async (rawQuery) => {
   const windowId = query.window_id ?? query.windowId;
   const bundle = query.bundle_id ?? query.bundleId;
   const { name, path } = query;
-  if ((windowId !== undefined && path === undefined) || (bundle === undefined && name === undefined && path === undefined))
-    return __appTarget(await __call('bind_app', query), bundle ?? name, false, windowId);
+  if ((windowId !== undefined && path === undefined) || (bundle === undefined && name === undefined && path === undefined)) {
+    const normalizedBind = {
+      ...(bundle !== undefined ? { bundle_id: bundle } : {}),
+      ...(name !== undefined ? { name } : {}),
+      ...(windowId !== undefined ? { window_id: windowId } : {}),
+    };
+    return __appTarget(await __call('bind_app', normalizedBind), bundle ?? name, false, windowId);
+  }
   const listed = await __call('list_apps', {});
   // A reply cut at the channel's cap lists nothing: that is not "not running", so nothing launches.
   if (!listed || !Array.isArray(listed.apps))

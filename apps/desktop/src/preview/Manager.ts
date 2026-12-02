@@ -12,8 +12,11 @@ import { createAutomationPorts } from "./automation/AutomationPorts.ts";
 import { SNAPSHOT_STYLES } from "./automation/ObservationDraftBuilder.ts";
 import {
   attempt,
+  CapturePageTimeoutError,
   PreviewAutomationDevToolsOpenError,
   PreviewCaptureRedactionError,
+  PreviewMainWindowClosedError,
+  PreviewOperationError,
   PreviewTabNotFoundError,
   PreviewWebContentsNotFoundError,
   PreviewWebviewNotInitializedError,
@@ -193,6 +196,21 @@ export const createPreviewManager = (
             found.wc.isDestroyed()
           ) {
             return null;
+          }
+          const isTimeout =
+            error instanceof CapturePageTimeoutError ||
+            (error instanceof PreviewOperationError && error.cause instanceof CapturePageTimeoutError);
+          const errorTag =
+            typeof error === "object" && error !== null && "_tag" in error && typeof error._tag === "string"
+              ? error._tag
+              : error instanceof Error
+                ? error.name
+                : "Error";
+          const operation = error instanceof PreviewOperationError ? error.operation : "captureRedactedPng";
+          port.log(`Preview automation screenshot failed. tabId=${tabId} error=${errorTag} operation=${operation} timeout=${isTimeout}`);
+          if (isTimeout) return "capture_timeout";
+          if (error instanceof PreviewMainWindowClosedError || error instanceof PreviewOperationError) {
+            return "capture_surface_unavailable";
           }
           return "unavailable";
         }
