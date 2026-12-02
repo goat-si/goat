@@ -17,7 +17,7 @@ import { ToolRowDecorationsContext } from "../../goat2/timeline/toolRowDecoratio
 
 const INLINE_EXPAND_THRESHOLD = 8;
 
-type NormalizedCallStatus = "running" | "completed" | "failed" | "needs_human";
+type NormalizedCallStatus = "running" | "completed" | "failed" | "needs_human" | "stopped";
 
 function normalizeCallStatus(status: string): NormalizedCallStatus {
   const lower = status.trim().toLowerCase();
@@ -27,13 +27,10 @@ function normalizeCallStatus(status: string): NormalizedCallStatus {
   if (lower === "needs_human" || lower === "needshuman" || lower === "waiting") {
     return "needs_human";
   }
-  if (
-    lower === "failed" ||
-    lower === "error" ||
-    lower === "denied" ||
-    lower === "cancelled" ||
-    lower === "canceled"
-  ) {
+  if (lower === "stopped" || lower === "aborted" || lower === "cancelled" || lower === "canceled") {
+    return "stopped";
+  }
+  if (lower === "failed" || lower === "error" || lower === "denied") {
     return "failed";
   }
   return "completed";
@@ -63,6 +60,14 @@ function CallStatusIcon({ status }: { readonly status: NormalizedCallStatus }) {
       return (
         <TriangleAlertIcon aria-hidden="true" className="size-3 shrink-0 text-warning-foreground" />
       );
+    case "stopped":
+      return (
+        <span
+          aria-hidden="true"
+          data-code-mode-stopped-icon=""
+          className="inline-block size-2 shrink-0 rounded-xs bg-muted-foreground/60"
+        />
+      );
     case "completed":
       return <CircleCheckIcon aria-hidden="true" className="size-3 shrink-0 text-success-foreground" />;
   }
@@ -89,11 +94,13 @@ export function CodeModeInnerCallsCard({ itemId }: { readonly itemId: string | u
   let runningCount = 0;
   let failedCount = 0;
   let needsHumanCount = 0;
+  let stoppedCount = 0;
   for (const call of innerCalls) {
     const status = normalizeCallStatus(call.status);
     if (status === "running") runningCount += 1;
     else if (status === "failed") failedCount += 1;
     else if (status === "needs_human") needsHumanCount += 1;
+    else if (status === "stopped") stoppedCount += 1;
   }
 
   const defaultOpen = runningCount > 0 || innerCalls.length <= INLINE_EXPAND_THRESHOLD;
@@ -137,6 +144,11 @@ export function CodeModeInnerCallsCard({ itemId }: { readonly itemId: string | u
           {needsHumanCount > 0 ? (
             <Badge size="sm" variant="warning" data-code-mode-status="needs_human">
               {`${needsHumanCount} needs input`}
+            </Badge>
+          ) : null}
+          {stoppedCount > 0 ? (
+            <Badge size="sm" variant="secondary" data-code-mode-status="stopped">
+              {`${stoppedCount} stopped`}
             </Badge>
           ) : null}
         </span>

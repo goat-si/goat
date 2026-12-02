@@ -56,35 +56,7 @@ fn screen_capable_driver(driver: &str) -> bool {
 }
 
 fn ensure_compact_output_writable(meta: &mut goat2_contracts::CompactToolOutput) {
-    use goat2_contracts::tool_output_meta::compact_tool_output_is_writable;
-    if compact_tool_output_is_writable(meta) {
-        return;
-    }
-    if let Some(calls) = meta.inner_calls.as_mut() {
-        for call in calls.iter_mut() {
-            call.args_summary = None;
-            call.summary = None;
-        }
-    }
-    while !compact_tool_output_is_writable(meta) {
-        let Some(calls) = meta.inner_calls.as_mut() else {
-            break;
-        };
-        if calls.pop().is_none() {
-            meta.inner_calls = None;
-            break;
-        }
-        if calls.is_empty() {
-            meta.inner_calls = None;
-        }
-    }
-    if !compact_tool_output_is_writable(meta) {
-        meta.inner_calls = None;
-        meta.inner_calls_total = None;
-    }
-    if !compact_tool_output_is_writable(meta) {
-        meta.screen_run = None;
-    }
+    goat2_contracts::tool_output_meta::fit_compact_tool_output(meta);
 }
 
 pub(super) fn redact_approval_item(host: &Host, item: &mut goat2_contracts::TurnItem) {

@@ -17,11 +17,13 @@ use std::sync::Mutex;
 
 use goat2_contracts::tool_output_meta::{
     CodeRunInnerCall, CompactToolOutput, ScreenRunMeta, compact_tool_output_is_writable,
+    fit_compact_tool_output,
 };
 use goat2_contracts::{
-    RunId, ThreadId, TurnItem, TurnItemBody, is_code_run_tool_call, is_screen_tool_call,
-    sanitize_screen_run_meta, validate_safe_cell_title_str,
+    RunId, ThreadId, TurnItem, TurnItemBody, TurnItemStatus, is_code_run_tool_call,
+    is_screen_tool_call, sanitize_screen_run_meta, validate_safe_cell_title_str,
 };
+use serde_json::Value;
 
 /// Maximum completed cell snapshots retained per thread (per queue).
 pub const MAX_PER_THREAD: usize = 32;
@@ -29,6 +31,7 @@ pub const MAX_PER_THREAD: usize = 32;
 /// Snapshot of a `goat_run` cell's live or final inner-call telemetry.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CodeRunSnapshot {
+    pub cell_id: String,
     pub title: Option<String>,
     pub inner_calls: Vec<CodeRunInnerCall>,
     pub inner_calls_total: u32,
@@ -73,40 +76,111 @@ pub fn fit_inner_calls(
     if compact_tool_output_is_writable(&meta) {
         return meta;
     }
-
-    if let Some(list) = meta.inner_calls.as_mut() {
-        for call in list.iter_mut() {
-            call.args_summary = None;
-            call.summary = None;
-        }
-    }
-    if compact_tool_output_is_writable(&meta) {
-        return meta;
-    }
-    while !compact_tool_output_is_writable(&meta) {
-        let Some(list) = meta.inner_calls.as_mut() else {
-            break;
-        };
-        if list.pop().is_none() {
-            meta.inner_calls = None;
-            break;
-        }
-        if list.is_empty() {
-            meta.inner_calls = None;
-        }
-    }
-
-    if compact_tool_output_is_writable(&meta) {
-        return meta;
-    }
-
-    meta.inner_calls = None;
-    meta.inner_calls_total = None;
+    fit_compact_tool_output(&mut meta);
     if compact_tool_output_is_writable(&meta) {
         meta
     } else {
         base.clone()
     }
+}
+
+/// Extract `cellId` from a tool item's raw or wrapped MCP output, if present.
+fn extract_output_cell_id(output: Option<&Value>) -> Option<String> {
+    fn walk(value: &Value, depth: usize) -> Option<String> {
+        if depth > 4 {
+            return None;
+        }
+        match value {
+            Value::Object(obj) => {
+                if let Some(id) = obj.get("cellId").and_then(Value::as_str)
+                    && !id.is_empty()
+                {
+                    return Some(id.to_owned());
+                }
+                for key in ["value", "result", "structuredContent", "screenRun", "error"] {
+                    if let Some(child) = obj.get(key)
+                        && let Some(id) = walk(child, depth + 1)
+                    {
+                        return Some(id);
+                    }
+                }
+                if let Some(Value::Array(items)) = obj.get("content") {
+                    for entry in items {
+                        if let Some(text) = entry.get("text").and_then(Value::as_str)
+                            && let Ok(parsed) = serde_json::from_str::<Value>(text)
+                            && let Some(id) = walk(&parsed, depth + 1)
+                        {
+                            return Some(id);
+                        }
+                    }
+                }
+                None
+            }
+            Value::String(text) => serde_json::from_str::<Value>(text)
+                .ok()
+                .and_then(|parsed| walk(&parsed, depth + 1)),
+            _ => None,
+        }
+    }
+    walk(output?, 0)
+}
+
+/// True when a `goat_run` / `goat_screen_run` tool call was refused before spawning a cell
+/// (for example `code_pending_limit`, `code_mode_disabled`, `journal_missing`), so it must NEVER
+/// consume another cell's completed snapshot from the recovery queue.
+fn output_is_pre_cell_refusal(output: Option<&Value>) -> bool {
+    const PRE_CELL_CODES: &[&str] = &[
+        "code_pending_limit",
+        "code_mode_unavailable",
+        "code_mode_disabled",
+        "code_runtime_not_ready",
+        "journal_missing",
+        "screen_pending_limit",
+        "screen_engine_not_ready",
+        "screen_invocation_token_unvalidated",
+        "no_active_run",
+        "screen_stopped",
+    ];
+    fn walk(value: &Value, depth: usize) -> bool {
+        if depth > 4 {
+            return false;
+        }
+        match value {
+            Value::Object(obj) => {
+                if obj
+                    .get("reason")
+                    .or_else(|| obj.get("code"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|code| PRE_CELL_CODES.contains(&code))
+                {
+                    return true;
+                }
+                for key in ["error", "result", "structuredContent"] {
+                    if let Some(child) = obj.get(key)
+                        && walk(child, depth + 1)
+                    {
+                        return true;
+                    }
+                }
+                if let Some(Value::Array(items)) = obj.get("content") {
+                    for entry in items {
+                        if let Some(text) = entry.get("text").and_then(Value::as_str)
+                            && (PRE_CELL_CODES.iter().any(|c| text.contains(c))
+                                || serde_json::from_str::<Value>(text)
+                                    .ok()
+                                    .is_some_and(|parsed| walk(&parsed, depth + 1)))
+                        {
+                            return true;
+                        }
+                    }
+                }
+                false
+            }
+            Value::String(text) => PRE_CELL_CODES.iter().any(|c| text.contains(c)),
+            _ => false,
+        }
+    }
+    output.is_some_and(|v| walk(v, 0))
 }
 
 /// Apply a [CodeRunSnapshot] onto a `goat_run` [TurnItem].
@@ -207,10 +281,19 @@ impl CellRecovery {
         list.push_back((run.clone(), snapshot));
     }
 
-    fn take_completed_code(&self, thread: &ThreadId, run: &RunId) -> Option<CodeRunSnapshot> {
+    fn take_completed_code(
+        &self,
+        thread: &ThreadId,
+        run: &RunId,
+        cell_id: Option<&str>,
+    ) -> Option<CodeRunSnapshot> {
         let mut map = self.completed_code.lock().expect("completed_code");
         let list = map.get_mut(thread)?;
-        let at = list.iter().position(|(r, _)| r == run);
+        let at = if let Some(cid) = cell_id {
+            list.iter().position(|(r, s)| r == run && s.cell_id == cid)
+        } else {
+            list.iter().position(|(r, _)| r == run)
+        };
         let taken = at.and_then(|idx| list.remove(idx)).map(|(_, snap)| snap);
         if list.is_empty() {
             map.remove(thread);
@@ -219,18 +302,31 @@ impl CellRecovery {
     }
 
     /// Recover `title`, `tool_summary`, and `output_meta.inner_calls` for a completed `goat_run`
-    /// row, preserving any `inner_calls` the engine already passed through.
+    /// row, matching by `cellId` when available and never stealing another cell's snapshot for
+    /// pre-cell refusals (such as `code_pending_limit`).
     pub fn recover_code_run(&self, thread: &ThreadId, run: &RunId, item: &mut TurnItem) {
-        let is_code = match &item.body {
+        let (is_code, cell_id, is_refusal, failed_without_cell) = match &item.body {
             TurnItemBody::DynamicTool {
-                tool_name, input, ..
-            } => is_code_run_tool_call(tool_name.as_deref(), input),
-            _ => false,
+                tool_name,
+                input,
+                output,
+                output_meta,
+                ..
+            } => {
+                let is_code = is_code_run_tool_call(tool_name.as_deref(), input);
+                let cell_id = extract_output_cell_id(output.as_ref());
+                let is_refusal = output_is_pre_cell_refusal(output.as_ref());
+                let is_err = matches!(item.status, TurnItemStatus::Failed)
+                    || output_meta.as_ref().and_then(|m| m.is_error) == Some(true);
+                let failed_without_cell = is_err && cell_id.is_none();
+                (is_code, cell_id, is_refusal, failed_without_cell)
+            }
+            _ => (false, None, false, false),
         };
-        if !is_code {
+        if !is_code || is_refusal || failed_without_cell {
             return;
         }
-        let Some(snapshot) = self.take_completed_code(thread, run) else {
+        let Some(snapshot) = self.take_completed_code(thread, run, cell_id.as_deref()) else {
             return;
         };
         apply_code_run_snapshot(item, &snapshot, false);
@@ -250,10 +346,20 @@ impl CellRecovery {
         list.push_back((run.clone(), clean));
     }
 
-    fn take_completed_screen(&self, thread: &ThreadId, run: &RunId) -> Option<ScreenRunMeta> {
+    fn take_completed_screen(
+        &self,
+        thread: &ThreadId,
+        run: &RunId,
+        cell_id: Option<&str>,
+    ) -> Option<ScreenRunMeta> {
         let mut map = self.completed_screen.lock().expect("completed_screen");
         let list = map.get_mut(thread)?;
-        let at = list.iter().position(|(r, _)| r == run);
+        let at = if let Some(cid) = cell_id {
+            list.iter()
+                .position(|(r, m)| r == run && m.cell_id.as_deref() == Some(cid))
+        } else {
+            list.iter().position(|(r, _)| r == run)
+        };
         let taken = at.and_then(|idx| list.remove(idx)).map(|(_, meta)| meta);
         if list.is_empty() {
             map.remove(thread);
@@ -261,20 +367,34 @@ impl CellRecovery {
         taken
     }
 
-    /// Recover safe `ScreenRunMeta` onto a completed `goat_screen_run` row and re-run
+    /// Recover safe `ScreenRunMeta` onto a completed `goat_screen_run` row (matching by `cellId`
+    /// when available, preserving an existing validated title over a queued fallback) and re-run
     /// [TurnItem::redact_screen_tool] so `title`, `tool_summary`, and `output_meta.screen_run`
     /// remain cleanly populated and guaranteed redaction-safe.
     pub fn recover_screen_run(&self, thread: &ThreadId, run: &RunId, item: &mut TurnItem) {
-        let is_screen = match &item.body {
+        let (is_screen, cell_id, is_refusal) = match &item.body {
             TurnItemBody::DynamicTool {
-                tool_name, input, ..
-            } => is_screen_tool_call(tool_name.as_deref(), input),
-            _ => false,
+                tool_name,
+                input,
+                output,
+                output_meta,
+                ..
+            } => {
+                let is_screen = is_screen_tool_call(tool_name.as_deref(), input);
+                let cell_id = output_meta
+                    .as_deref()
+                    .and_then(|m| m.screen_run.as_ref())
+                    .and_then(|sr| sr.cell_id.clone())
+                    .or_else(|| extract_output_cell_id(output.as_ref()));
+                let is_refusal = output_is_pre_cell_refusal(output.as_ref());
+                (is_screen, cell_id, is_refusal)
+            }
+            _ => (false, None, false),
         };
-        if !is_screen {
+        if !is_screen || is_refusal {
             return;
         }
-        let Some(recovered) = self.take_completed_screen(thread, run) else {
+        let Some(recovered) = self.take_completed_screen(thread, run, cell_id.as_deref()) else {
             return;
         };
 
@@ -284,7 +404,7 @@ impl CellRecovery {
             let merged = match existing {
                 Some(ex) => ScreenRunMeta {
                     cell_id: ex.cell_id.or(recovered.cell_id),
-                    title: recovered.title.or(ex.title),
+                    title: ex.title.or(recovered.title),
                     status: ex.status.or(recovered.status),
                     action: ex.action.or(recovered.action),
                     action_count: ex.action_count.or(recovered.action_count),
@@ -420,6 +540,7 @@ mod tests {
             &thread,
             &run,
             CodeRunSnapshot {
+                cell_id: "cell_live_1".into(),
                 title: Some("Inspect threads".into()),
                 inner_calls: calls,
                 inner_calls_total: 1,
@@ -458,6 +579,7 @@ mod tests {
             &thread,
             &run,
             CodeRunSnapshot {
+                cell_id: "cell_1".into(),
                 title: Some("First cell".into()),
                 inner_calls: vec![inner_call("thread.list", None, Some("3 threads"))],
                 inner_calls_total: 1,
@@ -468,6 +590,7 @@ mod tests {
             &thread,
             &run,
             CodeRunSnapshot {
+                cell_id: "cell_2".into(),
                 title: Some("Second cell".into()),
                 inner_calls: vec![inner_call("memory.search", None, Some("1 result"))],
                 inner_calls_total: 1,
@@ -552,6 +675,90 @@ mod tests {
             .and_then(|m| m.screen_run.as_ref())
             .expect("screen_run recovered");
         assert_eq!(sr.cell_id.as_deref(), Some("cell_1"));
+    }
+
+    #[test]
+    fn cell_id_matching_prevents_refused_calls_from_stealing_snapshots_and_preserves_screen_title()
+    {
+        let recovery = CellRecovery::default();
+        let thread = ThreadId::new("thr_1");
+        let run = RunId::new("run-1");
+
+        recovery.record_completed_code(
+            &thread,
+            &run,
+            CodeRunSnapshot {
+                cell_id: "cell_a".into(),
+                title: Some("Cell A".into()),
+                inner_calls: vec![inner_call("thread.list", None, Some("ok"))],
+                inner_calls_total: 1,
+                tool_summary: Some("Cell A · 1 call (thread.list)".into()),
+            },
+        );
+        recovery.record_completed_code(
+            &thread,
+            &run,
+            CodeRunSnapshot {
+                cell_id: "cell_b".into(),
+                title: Some("Cell B".into()),
+                inner_calls: vec![inner_call("memory.search", None, Some("ok"))],
+                inner_calls_total: 1,
+                tool_summary: Some("Cell B · 1 call (memory.search)".into()),
+            },
+        );
+
+        // A parallel refused call (code_pending_limit) must NOT steal cell_a's snapshot.
+        let mut refused = code_row(Some("Code mode"), TurnItemStatus::Failed);
+        if let TurnItemBody::DynamicTool { output, .. } = &mut refused.body {
+            *output = Some(json!({"error": {"reason": "code_pending_limit"}}));
+        }
+        recovery.recover_code_run(&thread, &run, &mut refused);
+        if let TurnItemBody::DynamicTool { output_meta, .. } = &refused.body {
+            assert!(
+                output_meta.is_none(),
+                "refused call must not steal snapshot"
+            );
+        }
+
+        // Out-of-order completion carrying cell_b matches cell_b exactly, leaving cell_a intact.
+        let mut row_b = code_row(Some("Code mode"), TurnItemStatus::Completed);
+        if let TurnItemBody::DynamicTool { output, .. } = &mut row_b.body {
+            *output = Some(json!({"cellId": "cell_b", "status": "completed"}));
+        }
+        recovery.recover_code_run(&thread, &run, &mut row_b);
+        assert_eq!(row_b.title.as_deref(), Some("Cell B"));
+
+        let mut row_a = code_row(Some("Code mode"), TurnItemStatus::Completed);
+        if let TurnItemBody::DynamicTool { output, .. } = &mut row_a.body {
+            *output = Some(json!({"cellId": "cell_a", "status": "completed"}));
+        }
+        recovery.recover_code_run(&thread, &run, &mut row_a);
+        assert_eq!(row_a.title.as_deref(), Some("Cell A"));
+
+        // Screen recovery preserves the engine's own validated title over a queued fallback.
+        recovery.record_completed_screen(
+            &thread,
+            &run,
+            ScreenRunMeta {
+                cell_id: Some("cell_s".into()),
+                title: Some("Queued title".into()),
+                action_count: Some(2u64.into()),
+                ..Default::default()
+            },
+        );
+        let mut screen = screen_row(Some("Engine title"));
+        if let TurnItemBody::DynamicTool { output_meta, .. } = &mut screen.body {
+            *output_meta = Some(Box::new(CompactToolOutput {
+                screen_run: Some(ScreenRunMeta {
+                    cell_id: Some("cell_s".into()),
+                    title: Some("Engine title".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }));
+        }
+        recovery.recover_screen_run(&thread, &run, &mut screen);
+        assert_eq!(screen.title.as_deref(), Some("Engine title"));
     }
 
     #[test]

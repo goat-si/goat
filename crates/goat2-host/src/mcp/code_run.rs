@@ -246,6 +246,7 @@ impl GoatCallPort for ServiceGoatCallPort {
             .host
             .update_code_run_progress(
                 &self.caller,
+                &self.cell_id,
                 self.cell_title.clone(),
                 start_snapshot,
                 start_total,
@@ -377,6 +378,7 @@ impl GoatCallPort for ServiceGoatCallPort {
             .host
             .update_code_run_progress(
                 &self.caller,
+                &self.cell_id,
                 self.cell_title.clone(),
                 done_snapshot,
                 done_total,
@@ -591,7 +593,14 @@ pub(super) async fn execute_code_run(
 
     let possibly_landed: Vec<u64> = landed_calls.lock().unwrap().iter().copied().collect();
     let (recorded_calls_snapshot, recorded_total) = {
-        let calls = port.recorded_calls.lock().expect("recorded_calls");
+        let mut calls = port.recorded_calls.lock().expect("recorded_calls");
+        // Mark any in-flight calls interrupted by deadline/stop/abort as stopped so a finished
+        // timeline row never displays a permanent spinner.
+        for call in calls.iter_mut() {
+            if call.status == "running" {
+                call.status = "stopped".to_owned();
+            }
+        }
         let total = calls.len().min(u32::MAX as usize) as u32;
         (calls.clone(), total)
     };
@@ -599,8 +608,9 @@ pub(super) async fn execute_code_run(
         .host
         .finish_code_run_progress(
             caller,
+            &cell_id,
             cell_title.clone(),
-            recorded_calls_snapshot.clone(),
+            recorded_calls_snapshot,
             recorded_total,
         )
         .await;
@@ -763,6 +773,9 @@ pub(super) async fn execute_code_run(
         truncated_flags.push("context_reset");
     }
 
+    // Keep the model-facing MCP result compact (count only, never the full innerCalls array) so
+    // cells with many inner calls stay well under Antigravity's 8 KiB outbound cap without
+    // truncating the script's return value; the UI receives full innerCalls via CellRecovery.
     let mut value = json!({
         "runId": caller.run_id,
         "turnId": turn_id,
@@ -771,7 +784,6 @@ pub(super) async fn execute_code_run(
         "status": status,
         "console": frame["console"],
         "possiblyLandedCallIds": possibly_landed,
-        "innerCalls": recorded_calls_snapshot,
         "innerCallsTotal": recorded_total,
     });
     if let Some(ref title) = cell_title {

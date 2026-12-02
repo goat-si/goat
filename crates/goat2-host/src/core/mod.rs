@@ -2613,44 +2613,59 @@ impl Host {
         let _ = entry.tx.send(ThreadLive::ItemStarted(item));
     }
 
-    /// Rebroadcast any currently running `goat_run` row for `(thread_id, run_id)` with updated
-    /// live inner-call progress.
+    /// Atomically update and rebroadcast the single best-matching currently running `goat_run` row
+    /// for `(thread_id, run_id)` under the `live` lock so a completed or ended item can never be
+    /// reinserted as running.
     pub(crate) fn rebroadcast_code_run_progress(
         &self,
         thread_id: &ThreadId,
         run_id: &RunId,
         snapshot: &crate::mcp::cell_recover::CodeRunSnapshot,
     ) {
-        let matching: Vec<goat2_contracts::TurnItem> = {
-            let live = self.inner.live.lock().expect("live");
-            live.get(thread_id)
-                .map(|entry| {
-                    entry
-                        .running_items
-                        .values()
-                        .filter(|item| {
-                            item.run_id.as_ref() == Some(run_id)
-                                && matches!(
-                                    &item.body,
-                                    goat2_contracts::TurnItemBody::DynamicTool {
-                                        tool_name,
-                                        input,
-                                        ..
-                                    } if goat2_contracts::is_code_run_tool_call(
-                                        tool_name.as_deref(),
-                                        input,
-                                    )
-                                )
-                        })
-                        .map(|item| (**item).clone())
-                        .collect()
-                })
-                .unwrap_or_default()
+        let _publication = self.inner.approval_values.publication();
+        let mut live = self.inner.live.lock().expect("live");
+        let Some(entry) = live.get_mut(thread_id) else {
+            return;
         };
-        for mut item in matching {
-            crate::mcp::cell_recover::apply_code_run_snapshot(&mut item, snapshot, true);
-            self.item_started(thread_id, Box::new(item));
+        let mut candidates: Vec<(&ItemId, &Arc<goat2_contracts::TurnItem>)> = entry
+            .running_items
+            .iter()
+            .filter(|(_, item)| {
+                item.run_id.as_ref() == Some(run_id)
+                    && matches!(
+                        &item.body,
+                        goat2_contracts::TurnItemBody::DynamicTool {
+                            tool_name,
+                            input,
+                            ..
+                        } if goat2_contracts::is_code_run_tool_call(
+                            tool_name.as_deref(),
+                            input,
+                        )
+                    )
+            })
+            .collect();
+        if candidates.is_empty() {
+            return;
         }
+        // Prefer an exact title match when multiple goat_run calls overlap; otherwise pick the
+        // earliest started running item deterministically.
+        candidates.sort_by(|(_, a), (_, b)| {
+            let a_exact = snapshot.title.is_some() && a.title == snapshot.title;
+            let b_exact = snapshot.title.is_some() && b.title == snapshot.title;
+            b_exact
+                .cmp(&a_exact)
+                .then_with(|| a.ordinal.cmp(&b.ordinal))
+                .then_with(|| a.started_at.cmp(&b.started_at))
+                .then_with(|| a.id.as_str().cmp(b.id.as_str()))
+        });
+        let target_id = candidates[0].0.clone();
+        let mut updated = (**candidates[0].1).clone();
+        crate::mcp::cell_recover::apply_code_run_snapshot(&mut updated, snapshot, true);
+        actor::redact_approval_item(self, &mut updated);
+        let updated: Arc<goat2_contracts::TurnItem> = Arc::from(Box::new(updated));
+        entry.running_items.insert(target_id, Arc::clone(&updated));
+        let _ = entry.tx.send(ThreadLive::ItemStarted(updated));
     }
 
     /// Streaming text for an unfinished item (never stored).

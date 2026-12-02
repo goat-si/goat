@@ -295,6 +295,7 @@ impl McpHost for CodeModeMockHost {
     async fn update_code_run_progress(
         &self,
         _caller: &api::Caller,
+        _cell_id: &str,
         title: Option<String>,
         inner_calls: Vec<goat2_contracts::CodeRunInnerCall>,
         total: u32,
@@ -308,6 +309,7 @@ impl McpHost for CodeModeMockHost {
     async fn finish_code_run_progress(
         &self,
         _caller: &api::Caller,
+        _cell_id: &str,
         title: Option<String>,
         inner_calls: Vec<goat2_contracts::CodeRunInnerCall>,
         total: u32,
@@ -1849,37 +1851,12 @@ return {
     assert_eq!(value["status"], "completed", "{value}");
     assert_eq!(value["title"], "Inspect workspace", "{value}");
     assert_eq!(value["innerCallsTotal"], 5, "{value}");
-
-    let calls = value["innerCalls"]
-        .as_array()
-        .expect("innerCalls array in SurfaceResult::Ok");
-    assert_eq!(calls.len(), 5, "{value}");
-    let paths: Vec<&str> = calls.iter().filter_map(|c| c["path"].as_str()).collect();
-    assert!(paths.contains(&"goat.describe"), "{paths:?}");
-    assert!(paths.contains(&"thread.list"), "{paths:?}");
-    assert!(paths.contains(&"thread.read"), "{paths:?}");
-    assert!(paths.contains(&"memory.search"), "{paths:?}");
-    assert!(paths.contains(&"task.create"), "{paths:?}");
-
-    for call in calls {
-        assert_eq!(call["status"], "completed", "{call}");
-        assert!(call["durationMs"].as_u64().is_some(), "{call}");
-        if matches!(call["path"].as_str(), Some("thread.read" | "memory.search")) {
-            assert_eq!(call["parallel"], true, "parallel flag missing: {call}");
-        }
-        if let Some(args_sum) = call.get("argsSummary").and_then(Value::as_str) {
-            assert!(
-                !args_sum.contains("abcdefgh12345678"),
-                "secret leaked in argsSummary: {args_sum}"
-            );
-        }
-        if let Some(sum) = call.get("summary").and_then(Value::as_str) {
-            assert!(
-                !sum.contains("abcdefgh12345678"),
-                "secret leaked in summary: {sum}"
-            );
-        }
-    }
+    // Model-facing MCP result intentionally omits the full `innerCalls` array to protect the
+    // Antigravity 8 KiB outbound cap; the UI receives full `innerCalls` via Host progress/CellRecovery.
+    assert!(
+        value.get("innerCalls").is_none(),
+        "model-facing result must not bloat outbound payload with innerCalls: {value}"
+    );
 
     let progress = host.progress_updates.lock().unwrap();
     assert!(
@@ -1914,11 +1891,77 @@ return {
     assert_eq!(finished[0].1.len(), 5);
     assert_eq!(finished[0].2, 5);
 
-    let compact = goat2_contracts::tool_output::compact_tool_output(Some(&value))
-        .expect("compact_tool_output parses innerCalls from code.run result");
-    assert_eq!(compact.inner_calls.as_ref().map(Vec::len), Some(5));
-    assert_eq!(
-        compact.inner_calls_total.as_ref().and_then(|n| n.as_u64()),
-        Some(5)
+    let calls = &finished[0].1;
+    let paths: Vec<&str> = calls.iter().map(|c| c.path.as_str()).collect();
+    assert!(paths.contains(&"goat.describe"), "{paths:?}");
+    assert!(paths.contains(&"thread.list"), "{paths:?}");
+    assert!(paths.contains(&"thread.read"), "{paths:?}");
+    assert!(paths.contains(&"memory.search"), "{paths:?}");
+    assert!(paths.contains(&"task.create"), "{paths:?}");
+
+    for call in calls {
+        assert_eq!(call.status, "completed", "{call:?}");
+        assert!(call.duration_ms.is_some(), "{call:?}");
+        if matches!(call.path.as_str(), "thread.read" | "memory.search") {
+            assert_eq!(call.parallel, Some(true), "parallel flag missing: {call:?}");
+        }
+        if let Some(args_sum) = call.args_summary.as_deref() {
+            assert!(
+                !args_sum.contains("abcdefgh12345678"),
+                "secret leaked in argsSummary: {args_sum}"
+            );
+        }
+        if let Some(sum) = call.summary.as_deref() {
+            assert!(
+                !sum.contains("abcdefgh12345678"),
+                "secret leaked in summary: {sum}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn code_run_with_45_inner_calls_stays_under_antigravity_8kib_cap() {
+    let host = CodeModeMockHost::new();
+    let svc = host.service();
+    let breaker = crate::mcp::circuit_breaker::McpCircuitBreaker::with_default_config();
+    let grant = host.grant("antigravity").unwrap();
+
+    let script = r#"
+let count = 0;
+for (let i = 0; i < 15; i++) {
+  const r1 = await goat.call("thread.read", { threadId: "thr_alpha" });
+  const r2 = await goat.call("thread.list", {});
+  const r3 = await goat.call("memory.search", { query: "q" + i });
+  if (r1 && r2 && r3) count += 3;
+}
+return { ok: true, count };
+"#;
+    let res = svc
+        .call(
+            &breaker,
+            grant,
+            "code.run",
+            json!({ "title": "Forty-five reads", "code": script }),
+        )
+        .await;
+    let SurfaceResult::Ok { value, .. } = res else {
+        panic!("expected Ok result, got {res:?}");
+    };
+    assert_eq!(value["status"], "completed", "{value}");
+    assert_eq!(value["value"], json!({ "ok": true, "count": 45 }));
+    assert_eq!(value["innerCallsTotal"], 45);
+    assert!(value.get("innerCalls").is_none());
+
+    let serialized_len = serde_json::to_vec(&value).unwrap().len();
+    let max_bytes = crate::mcp::mcp_result_max_bytes(Some("antigravity"));
+    assert!(
+        serialized_len < max_bytes,
+        "45-call model-facing result ({serialized_len} bytes) must stay below Antigravity cap ({max_bytes} bytes)"
     );
+
+    let finished = host.finished_progress.lock().unwrap();
+    assert_eq!(finished.len(), 1);
+    assert_eq!(finished[0].1.len(), 45);
+    assert_eq!(finished[0].2, 45);
 }

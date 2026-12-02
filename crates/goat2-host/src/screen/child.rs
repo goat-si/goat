@@ -1443,51 +1443,63 @@ impl ScreenChild {
                                                         .lock()
                                                         .unwrap()
                                                         .learn(accepted.as_ref(), &reply.value);
-                                                    let reply_app_name = reply
-                                                        .value
-                                                        .get("appName")
-                                                        .or_else(|| reply.value.get("name"))
-                                                        .or_else(|| {
-                                                            reply
-                                                                .value
-                                                                .get("app")
-                                                                .and_then(|a| a.get("name"))
-                                                        })
-                                                        .or_else(|| {
-                                                            reply
-                                                                .value
-                                                                .get("app")
-                                                                .and_then(|a| a.get("appName"))
-                                                        })
-                                                        .and_then(Value::as_str);
-                                                    let reply_bundle_id = reply
-                                                        .value
-                                                        .get("bundleId")
-                                                        .or_else(|| reply.value.get("bundle_id"))
-                                                        .or_else(|| {
-                                                            reply
-                                                                .value
-                                                                .get("app")
-                                                                .and_then(|a| a.get("bundleId"))
-                                                        })
-                                                        .or_else(|| {
-                                                            reply
-                                                                .value
-                                                                .get("app")
-                                                                .and_then(|a| a.get("bundle_id"))
-                                                        })
-                                                        .and_then(Value::as_str);
-                                                    let target_name =
-                                                        reply_app_name.or(req_app_name.as_deref());
-                                                    let target_bundle = reply_bundle_id
-                                                        .or(req_bundle_id.as_deref());
-                                                    if target_name.is_some()
-                                                        || target_bundle.is_some()
-                                                    {
-                                                        actions.lock().unwrap().note_app_target(
-                                                            target_name,
-                                                            target_bundle,
-                                                        );
+                                                    // Only record app display labels on successful
+                                                    // bind/launch replies (GOAT 1 parity: never
+                                                    // read window or element names from other app
+                                                    // replies, and never record failed binds).
+                                                    if matches!(
+                                                        method,
+                                                        super::app_port::AppMethod::BindApp
+                                                            | super::app_port::AppMethod::LaunchApp
+                                                    ) {
+                                                        let reply_app_name = reply
+                                                            .value
+                                                            .get("appName")
+                                                            .or_else(|| reply.value.get("name"))
+                                                            .or_else(|| {
+                                                                reply
+                                                                    .value
+                                                                    .get("app")
+                                                                    .and_then(|a| a.get("name"))
+                                                            })
+                                                            .or_else(|| {
+                                                                reply
+                                                                    .value
+                                                                    .get("app")
+                                                                    .and_then(|a| a.get("appName"))
+                                                            })
+                                                            .and_then(Value::as_str);
+                                                        let reply_bundle_id = reply
+                                                            .value
+                                                            .get("bundleId")
+                                                            .or_else(|| {
+                                                                reply.value.get("bundle_id")
+                                                            })
+                                                            .or_else(|| {
+                                                                reply
+                                                                    .value
+                                                                    .get("app")
+                                                                    .and_then(|a| a.get("bundleId"))
+                                                            })
+                                                            .or_else(|| {
+                                                                reply.value.get("app").and_then(
+                                                                    |a| a.get("bundle_id"),
+                                                                )
+                                                            })
+                                                            .and_then(Value::as_str);
+                                                        let target_name = reply_app_name
+                                                            .or(req_app_name.as_deref());
+                                                        let target_bundle = reply_bundle_id
+                                                            .or(req_bundle_id.as_deref());
+                                                        if target_name.is_some() {
+                                                            actions
+                                                                .lock()
+                                                                .unwrap()
+                                                                .note_app_target(
+                                                                    target_name,
+                                                                    target_bundle,
+                                                                );
+                                                        }
                                                     }
                                                     if needs_binding {
                                                         let parsed = serde_json::from_value::<
@@ -1571,14 +1583,6 @@ impl ScreenChild {
                                                     }
                                                 }
                                                 Err(error) => {
-                                                    if req_app_name.is_some()
-                                                        || req_bundle_id.is_some()
-                                                    {
-                                                        actions.lock().unwrap().note_app_target(
-                                                            req_app_name.as_deref(),
-                                                            req_bundle_id.as_deref(),
-                                                        );
-                                                    }
                                                     if error.code() == PERMISSION_PENDING {
                                                         actions
                                                             .lock()

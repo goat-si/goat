@@ -602,6 +602,41 @@ pub fn compact_tool_output_is_writable(value: &CompactToolOutput) -> bool {
         && compact_tool_output_bytes(value) <= COMPACT_TOOL_OUTPUT_MAX_BYTES
 }
 
+/// Trim variable-length code/screen metadata fields in place until
+/// [compact_tool_output_is_writable] holds (or only non-cell fields remain). Shared by host
+/// recovery, live approval redaction, and thread-store sealing so all layers enforce the same
+/// 8 KiB fallback order.
+pub fn fit_compact_tool_output(meta: &mut CompactToolOutput) {
+    if compact_tool_output_is_writable(meta) {
+        return;
+    }
+    if let Some(calls) = meta.inner_calls.as_mut() {
+        for call in calls.iter_mut() {
+            call.args_summary = None;
+            call.summary = None;
+        }
+    }
+    while !compact_tool_output_is_writable(meta) {
+        let Some(calls) = meta.inner_calls.as_mut() else {
+            break;
+        };
+        if calls.pop().is_none() {
+            meta.inner_calls = None;
+            break;
+        }
+        if calls.is_empty() {
+            meta.inner_calls = None;
+        }
+    }
+    if !compact_tool_output_is_writable(meta) {
+        meta.inner_calls = None;
+        meta.inner_calls_total = None;
+    }
+    if !compact_tool_output_is_writable(meta) {
+        meta.screen_run = None;
+    }
+}
+
 /// The typed key names of each object, which its `extra` may not use. A test serializes every
 /// struct with all its fields set and compares, so a field added later cannot be missed here.
 mod keys {

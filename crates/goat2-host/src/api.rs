@@ -2167,16 +2167,18 @@ pub trait McpHost: Send + Sync + 'static {
     async fn update_code_run_progress(
         &self,
         _caller: &Caller,
+        _cell_id: &str,
         _title: Option<String>,
         _inner_calls: Vec<goat2_contracts::CodeRunInnerCall>,
         _total: u32,
     ) {
     }
-    /// Finalize inner-call progress for a finished `goat_run` cell and store a FIFO recovery
-    /// snapshot for engines that strip MCP tool results.
+    /// Finalize inner-call progress for a finished `goat_run` cell and store a cell-id-matched
+    /// recovery snapshot for engines that strip MCP tool results.
     async fn finish_code_run_progress(
         &self,
         _caller: &Caller,
+        _cell_id: &str,
         _title: Option<String>,
         _inner_calls: Vec<goat2_contracts::CodeRunInnerCall>,
         _total: u32,

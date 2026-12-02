@@ -190,6 +190,31 @@ describe("CodeModeInnerCallsCard", () => {
     );
     expect(container.querySelector("[data-code-mode-inner-calls-list]")).not.toBeNull();
   });
+
+  it("renders stopped inner calls distinctly from completed calls", () => {
+    const decorations = new Map<string, ToolRowDecoration>([
+      [
+        "code-stopped",
+        {
+          innerCalls: [
+            { path: "thread.list", status: "completed", durationMs: 10 },
+            { path: "thread.read", status: "stopped" },
+          ],
+        },
+      ],
+    ]);
+    const { container } = mountWithDecorations(
+      <CodeModeInnerCallsCard itemId="code-stopped" />,
+      decorations,
+    );
+    expect(container.querySelector('[data-code-mode-status="stopped"]')?.textContent).toBe(
+      "1 stopped",
+    );
+    expect(
+      container.querySelector('[data-code-mode-inner-call-status="stopped"]'),
+    ).not.toBeNull();
+    expect(container.querySelector("[data-code-mode-stopped-icon]")).not.toBeNull();
+  });
 });
 
 describe("ScreenRunMetaStrip & ScreenCellThumbnails composite seam", () => {

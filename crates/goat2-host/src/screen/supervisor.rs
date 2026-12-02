@@ -245,29 +245,36 @@ mod tests {
         assert_eq!(actions.action_count, 21);
         assert_eq!(actions.steps.len(), 16);
 
-        actions.note_tab_url("https://user:secret@docs.example.com:8443/private/path?token=abc#h");
+        // Tab URLs collapse subdomains/tokens to registrable domain, map localhost -> "localhost",
+        // map raw IPs -> "web page", and ignore non-HTTP schemes (GOAT 1 siteSubject parity).
+        actions.note_tab_url(
+            "https://user:secret@preview-token-123.user.example.com:8443/private/path?token=abc#h",
+        );
         actions.note_tab_url("http://docs.example.com/other");
+        actions.note_tab_url("http://127.0.0.1:3000/secret");
+        actions.note_tab_url("https://192.168.1.50/admin");
         actions.note_tab_url("file:///etc/passwd");
         actions.note_tab_url("javascript:alert(1)");
         actions.note_tab_url("data:text/html,hi");
-        assert_eq!(actions.targets.len(), 1);
+        assert_eq!(actions.targets.len(), 3);
         assert_eq!(actions.targets[0].kind, "tab");
-        assert_eq!(actions.targets[0].label, "docs.example.com");
+        assert_eq!(actions.targets[0].label, "example.com");
         assert_eq!(actions.targets[0].bundle_id, None);
+        assert_eq!(actions.targets[1].label, "localhost");
+        assert_eq!(actions.targets[2].label, "web page");
 
-        actions.note_app_target(Some("Safari"), Some("com.apple.Safari"));
-        actions.note_app_target(Some("Safari"), Some("com.apple.Safari"));
+        // App targets require a real human app name (<= 40 chars, never falling back to bundleId).
         actions.note_app_target(None, Some("com.apple.TextEdit"));
-        actions.note_app_target(Some("Notes"), Some("com.apple.Notes"));
-        actions.note_app_target(Some("ExtraApp"), Some("com.apple.Extra"));
+        assert_eq!(actions.targets.len(), 3);
+        let long_name = "A".repeat(60);
+        actions.note_app_target(Some(&long_name), Some("com.apple.Long"));
         assert_eq!(actions.targets.len(), 4);
-        assert_eq!(actions.targets[1].kind, "app");
-        assert_eq!(actions.targets[1].label, "Safari");
+        assert_eq!(actions.targets[3].kind, "app");
+        assert_eq!(actions.targets[3].label.chars().count(), 40);
         assert_eq!(
-            actions.targets[1].bundle_id.as_deref(),
-            Some("com.apple.Safari")
+            actions.targets[3].bundle_id.as_deref(),
+            Some("com.apple.Long")
         );
-        assert_eq!(actions.targets[2].label, "com.apple.TextEdit");
     }
 
     #[tokio::test]
@@ -1191,28 +1198,24 @@ impl CellActions {
         self.push_step(verb);
     }
 
-    /// Record a safe desktop app target label (`app_name` or fallback `bundle_id`), bounded to
-    /// [MAX_CELL_TARGETS] unique entries.
+    /// Record a safe desktop app target label (bounded to GOAT 1's 40-char `APP_NAME_MAX`,
+    /// never falling back to a raw bundle id as display text), capped at [MAX_CELL_TARGETS].
     pub(super) fn note_app_target(&mut self, app_name: Option<&str>, bundle_id: Option<&str>) {
+        const APP_NAME_MAX: usize = 40;
         let bundle_id = clean_bundle_id(bundle_id);
-        let Some(label) =
-            goat2_contracts::validate_safe_cell_title_str(app_name).or_else(|| bundle_id.clone())
-        else {
+        let Some(raw_label) = goat2_contracts::validate_safe_cell_title_str(app_name) else {
             return;
         };
+        let label: String = raw_label.chars().take(APP_NAME_MAX).collect();
+        let label = label.trim().to_owned();
+        if label.is_empty() {
+            return;
+        }
         if self
             .targets
             .iter()
             .any(|t| t.kind == "app" && t.label == label && t.bundle_id == bundle_id)
         {
-            return;
-        }
-        if let Some(ref bid) = bundle_id
-            && let Some(existing) = self.targets.iter_mut().find(|t| {
-                t.kind == "app" && t.bundle_id.as_deref() == Some(bid.as_str()) && t.label == *bid
-            })
-        {
-            existing.label = label;
             return;
         }
         if self.targets.len() >= MAX_CELL_TARGETS {
@@ -1226,8 +1229,9 @@ impl CellActions {
         });
     }
 
-    /// Record strictly the hostname of an `http://` or `https://` tab URL (never userinfo, path,
-    /// query, fragment, or non-HTTP schemes), bounded to [MAX_CELL_TARGETS] unique entries.
+    /// Record a privacy-narrow site label for an `http://` or `https://` tab URL matching GOAT 1
+    /// `siteSubject`: registrable domain only (no per-user subdomains/preview tokens), `"localhost"`
+    /// for loopback hosts, and `"web page"` for raw IP addresses or single-label intranet hosts.
     pub(super) fn note_tab_url(&mut self, raw_url: &str) {
         let Ok(parsed) = url::Url::parse(raw_url.trim()) else {
             return;
@@ -1235,10 +1239,39 @@ impl CellActions {
         if !matches!(parsed.scheme(), "http" | "https") {
             return;
         }
-        let Some(host) = parsed.host_str() else {
+        let Some(host) = parsed.host() else {
             return;
         };
-        let Some(label) = goat2_contracts::validate_safe_cell_title_str(Some(host)) else {
+        let label = match host {
+            url::Host::Ipv4(ip) if ip.is_loopback() => "localhost".to_owned(),
+            url::Host::Ipv6(ip) if ip.is_loopback() => "localhost".to_owned(),
+            url::Host::Ipv4(_) | url::Host::Ipv6(_) => "web page".to_owned(),
+            url::Host::Domain(domain) => {
+                let d = domain.trim_end_matches('.').to_ascii_lowercase();
+                if d == "localhost" || d.ends_with(".localhost") {
+                    "localhost".to_owned()
+                } else {
+                    let parts: Vec<&str> = d.split('.').filter(|p| !p.is_empty()).collect();
+                    if parts.len() < 2 {
+                        "web page".to_owned()
+                    } else {
+                        const TWO_PART_SUFFIXES: &[&str] = &[
+                            "co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "net.au", "org.au",
+                            "co.jp", "ne.jp", "or.jp", "co.kr", "or.kr", "com.br", "com.cn",
+                            "com.tw", "com.hk", "co.nz", "co.in",
+                        ];
+                        let tail2 =
+                            format!("{}.{}", parts[parts.len() - 2], parts[parts.len() - 1]);
+                        if parts.len() >= 3 && TWO_PART_SUFFIXES.contains(&tail2.as_str()) {
+                            format!("{}.{tail2}", parts[parts.len() - 3])
+                        } else {
+                            tail2
+                        }
+                    }
+                }
+            }
+        };
+        let Some(label) = goat2_contracts::validate_safe_cell_title_str(Some(&label)) else {
             return;
         };
         if self

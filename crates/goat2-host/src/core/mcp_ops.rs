@@ -7009,6 +7009,7 @@ impl McpHost for Host {
     async fn update_code_run_progress(
         &self,
         caller: &Caller,
+        cell_id: &str,
         title: Option<String>,
         inner_calls: Vec<goat2_contracts::CodeRunInnerCall>,
         total: u32,
@@ -7016,6 +7017,7 @@ impl McpHost for Host {
         let tool_summary =
             goat2_contracts::format_code_run_summary(&inner_calls, Some(total), title.as_deref());
         let snapshot = crate::mcp::cell_recover::CodeRunSnapshot {
+            cell_id: cell_id.to_owned(),
             title,
             inner_calls,
             inner_calls_total: total,
@@ -7032,6 +7034,7 @@ impl McpHost for Host {
     async fn finish_code_run_progress(
         &self,
         caller: &Caller,
+        cell_id: &str,
         title: Option<String>,
         inner_calls: Vec<goat2_contracts::CodeRunInnerCall>,
         total: u32,
@@ -7039,6 +7042,7 @@ impl McpHost for Host {
         let tool_summary =
             goat2_contracts::format_code_run_summary(&inner_calls, Some(total), title.as_deref());
         let snapshot = crate::mcp::cell_recover::CodeRunSnapshot {
+            cell_id: cell_id.to_owned(),
             title,
             inner_calls,
             inner_calls_total: total,
