@@ -13,7 +13,7 @@ import {
   SELECT_STYLE,
 } from "../projects/styles.tsx";
 import type { RoutinesCopy } from "./copy.ts";
-import { loadRoutinesGlobalSettings } from "./globalSettings.ts";
+import { CREATABLE_SCHEDULE_TYPES, loadRoutinesGlobalSettings } from "./globalSettings.ts";
 import {
   getWeekdayLabels,
   MIN_ROUTINE_INTERVAL_MS,
@@ -44,7 +44,7 @@ const ERROR_TEXT: CSSProperties = {
   ...text(12, "var(--goat2-danger, #D83A3A)"),
 };
 
-const SCHEDULE_TYPES: readonly RoutineScheduleType[] = ["interval", "fixed_time", "webhook"];
+const SCHEDULE_TYPES: readonly RoutineScheduleType[] = CREATABLE_SCHEDULE_TYPES;
 const NOTIFICATION_POLICIES: readonly RoutineNotificationPolicy[] = [
   "important_updates",
   "all_runs",
