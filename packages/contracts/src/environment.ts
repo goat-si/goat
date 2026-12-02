@@ -183,6 +183,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   codexAppServerIsolation: Schema.optionalKey(Schema.Boolean),
   /** The server can read and dispatch project Super room messages. */
   superRoom: Schema.optionalKey(Schema.Boolean),
+  superRoomSessions: Schema.optionalKey(Schema.Boolean),
   superRoomDirectory: Schema.optionalKey(Schema.Boolean),
   projectSettingsOverrides: Schema.optionalKey(Schema.Boolean),
   /** Hide the switch when absent; older servers silently drop per-project provider patches. */

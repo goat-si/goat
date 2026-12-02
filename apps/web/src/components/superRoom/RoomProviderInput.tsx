@@ -5,12 +5,14 @@ import { flushSync } from "react-dom";
 import { Textarea } from "../ui/textarea";
 
 export function RoomProviderInput({
+  placeholder,
   value,
   disabled,
   providers,
   address,
   onChange,
 }: {
+  placeholder?: string | undefined;
   value: string;
   disabled: boolean;
   providers: readonly RoomProvider[];
@@ -60,11 +62,13 @@ export function RoomProviderInput({
   return (
     <>
       <Textarea
+        unstyled
+        className="block w-full text-sm [&_textarea]:min-h-14 [&_textarea]:resize-none [&_textarea]:px-1 [&_textarea]:py-2"
         ref={ref}
         aria-label={gt("Room message")}
         value={value}
         disabled={disabled}
-        placeholder={gt("Type @ to mention a provider and tell it what to do")}
+        placeholder={placeholder ?? gt("Type @ to mention a provider and tell it what to do")}
         aria-controls={candidates.length ? listId : undefined}
         aria-activedescendant={highlighted ? listId + highlighted.handle : undefined}
         maxLength={ROOM_MESSAGE_LIMIT}

@@ -44,6 +44,7 @@ const Delivery = Schema.Struct({
 });
 export const SuperRoomView = Schema.Struct({
   enabled: Schema.Boolean,
+  defaultHandle: Schema.optionalKey(Schema.NullOr(Handle)),
   limit: HandoffLimit,
   providers: Schema.Array(RoomProvider),
   members: Schema.Array(Member),
@@ -53,7 +54,15 @@ export const SuperRoomView = Schema.Struct({
 export type SuperRoomView = typeof SuperRoomView.Type;
 export const SuperRoomChange = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("settings"), enabled: Schema.Boolean, limit: HandoffLimit }),
-  Schema.Struct({ kind: Schema.Literal("post"), requestId: RequestId, text: Text }),
+  Schema.Struct({ kind: Schema.Literal("create") }),
+  Schema.Struct({ kind: Schema.Literal("membership"), handle: Handle, active: Schema.Boolean }),
+  Schema.Struct({ kind: Schema.Literal("defaultMember"), handle: Handle }),
+  Schema.Struct({
+    kind: Schema.Literal("post"),
+    requestId: RequestId,
+    text: Text,
+    mode: Schema.optionalKey(Schema.Literals(["auto", "all", "note"])),
+  }),
   Schema.Struct({ kind: Schema.Literal("retry"), seq: NonNegativeInt, handle: Handle }),
 ]);
 export type SuperRoomChange = typeof SuperRoomChange.Type;
@@ -70,18 +79,31 @@ export const SuperRoomRpcs = RpcGroup.make(
   Rpc.make(SUPER_ROOM_METHODS.superRoomDirectory, {
     payload: {},
     success: Schema.Array(
-      Schema.Struct({ projectId: ProjectId, memberThreadIds: Schema.Array(ThreadId) }),
+      Schema.Struct({
+        projectId: ProjectId,
+        roomId: Schema.optionalKey(Schema.String),
+        ordinal: Schema.optionalKey(NonNegativeInt),
+        memberThreadIds: Schema.Array(ThreadId),
+      }),
     ),
     error: errors,
     stream: true,
   }),
   Rpc.make(SUPER_ROOM_METHODS.superRoomRead, {
-    payload: { projectId: ProjectId, before: Schema.optionalKey(NonNegativeInt) },
+    payload: {
+      projectId: ProjectId,
+      roomId: Schema.optionalKey(Schema.String.check(Schema.isUUID())),
+      before: Schema.optionalKey(NonNegativeInt),
+    },
     success: SuperRoomView,
     error: errors,
   }),
   Rpc.make(SUPER_ROOM_METHODS.superRoomChange, {
-    payload: { projectId: ProjectId, change: SuperRoomChange },
+    payload: {
+      projectId: ProjectId,
+      roomId: Schema.optionalKey(Schema.String.check(Schema.isUUID())),
+      change: SuperRoomChange,
+    },
     success: Schema.Void,
     error: errors,
   }),

@@ -1,3 +1,4 @@
+import { userEvent } from "vite-plus/test/browser";
 import { EnvironmentId, ProjectId } from "@goat/contracts";
 import { Cause } from "effect";
 import { expect, it, vi } from "vite-plus/test";
@@ -25,7 +26,16 @@ vi.mock("../../state/server", async () => {
   return {
     serverEnvironment: {
       providersValueAtom: Atom.family(() => Atom.make([])),
-      configValueAtom: Atom.family(() => Atom.make(undefined)),
+      configValueAtom: Atom.family((id: string) =>
+        Atom.make(
+          id === "groups"
+            ? {
+                environment: { capabilities: { superRoomSessions: true } },
+                settings: { providerInstances: {} },
+              }
+            : undefined,
+        ),
+      ),
     },
   };
 });
@@ -60,4 +70,181 @@ it("clears a recovered read error and keeps an unsuccessful post visible across 
   await act(() => vi.advanceTimersByTimeAsync(3000));
   expect(screen.getByRole("alert").element().textContent).toContain("post failed");
   expect((screen.getByRole("textbox").element() as HTMLTextAreaElement).value).toBe("Try posting");
+});
+
+it("removes and adds a member in the selected group", async () => {
+  const roomId = "204a4510-3ed1-4162-acf5-be4135bf324c";
+  const projectId = ProjectId.make("project");
+  const environmentId = EnvironmentId.make("groups");
+  const provider = {
+    handle: "tester",
+    label: "Tester",
+    modelSelection: { instanceId: "tester", model: "sample" },
+  };
+  let active = true;
+  read.mockReset().mockImplementation(async () => ({
+    _tag: "Success",
+    value: {
+      enabled: true,
+      limit: 2,
+      providers: [provider],
+      members: active ? [{ ...provider, threadId: "member" }] : [],
+      deliveries: [],
+      messages: [],
+    },
+  }));
+  change.mockReset().mockImplementation(async ({ input }) => {
+    active = input.change.active;
+    return { _tag: "Success" };
+  });
+  await using screen = await render(
+    <RoomPanel environmentId={environmentId} projectId={projectId} roomId={roomId} />,
+  );
+  await screen.getByText("Group members (1)").click();
+  await screen.getByRole("button", { name: "Remove" }).click();
+  await expect.element(screen.getByText("Group members (0)")).toBeVisible();
+  expect(change).toHaveBeenCalledWith({
+    environmentId,
+    input: { projectId, roomId, change: { kind: "membership", handle: "tester", active: false } },
+  });
+  await screen.getByRole("button", { name: "Add" }).click();
+  await expect.element(screen.getByText("Group members (1)")).toBeVisible();
+});
+
+it("retains the chosen audience across sends and restores it separately for each conversation", async () => {
+  const provider = {
+    handle: "codex",
+    label: "Codex",
+    modelSelection: { instanceId: "codex", model: "sample" },
+  };
+  read.mockReset().mockResolvedValue({
+    _tag: "Success",
+    value: {
+      enabled: true,
+      limit: 2,
+      defaultHandle: "codex",
+      providers: [provider],
+      members: [{ ...provider, threadId: "c" }],
+      messages: [],
+      deliveries: [],
+    },
+  });
+  change.mockReset().mockResolvedValue({ _tag: "Success" });
+  const projectId = ProjectId.make(crypto.randomUUID());
+  const room = (roomId?: string) => (
+    <RoomPanel
+      key={roomId ?? "legacy"}
+      environmentId={EnvironmentId.make("groups")}
+      projectId={projectId}
+      roomId={roomId}
+    />
+  );
+  await using screen = await render(room());
+  const select = screen.getByRole("combobox", { name: "Reply mode" });
+  await expect.element(select).toHaveValue("auto");
+  expect((select.element() as HTMLSelectElement).selectedOptions[0]?.text).toBe(
+    "Direct messages are answered by Codex",
+  );
+  await userEvent.selectOptions(select, "all");
+  for (const text of ["First question", "Follow-up"]) {
+    await screen.getByRole("textbox").fill(text);
+    await screen.getByRole("button", { name: "Post", exact: true }).click();
+    expect(change).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        input: expect.objectContaining({ change: expect.objectContaining({ mode: "all", text }) }),
+      }),
+    );
+    await expect.element(select).toHaveValue("all");
+  }
+  const second = crypto.randomUUID();
+  await screen.rerender(room(second));
+  await expect.element(select).toHaveValue("auto");
+  await userEvent.selectOptions(select, "note");
+  await screen.rerender(room());
+  await expect.element(select).toHaveValue("all");
+  await screen.rerender(room(second));
+  await expect.element(select).toHaveValue("note");
+});
+
+it("opens at the latest message, preserves history reading, and follows a successful post", async () => {
+  let messages = Array.from({ length: 16 }, (_, i) => ({
+    seq: i + 1,
+    author: null,
+    text: "Message " + (i + 1),
+  }));
+  const append = (text: string) => {
+    messages = [...messages, { seq: messages.length + 1, author: null, text }];
+  };
+  read.mockReset().mockImplementation(async () => ({
+    _tag: "Success",
+    value: { enabled: true, limit: 2, providers: [], members: [], deliveries: [], messages },
+  }));
+  change.mockReset().mockImplementation(async ({ input }) => {
+    append(input.change.text);
+    return { _tag: "Success" };
+  });
+  using _clock = fakeTimers();
+  await using screen = await render(
+    <div data-scroll-test-room="">
+      <style>
+        {
+          "[data-scroll-test-room] ol { height: 140px; overflow-y: auto } [data-scroll-test-room] li { min-height: 48px }"
+        }
+      </style>
+      <RoomPanel environmentId={EnvironmentId.make("env")} projectId={ProjectId.make("project")} />
+    </div>,
+  );
+  const list = screen.getByRole("list", { name: "Room messages" }).element();
+  const gap = () => list.scrollHeight - list.clientHeight - list.scrollTop;
+  expect(list.scrollTop).toBeGreaterThan(0);
+  expect(gap()).toBeLessThanOrEqual(1);
+  append("Incoming while following");
+  await act(() => vi.advanceTimersByTimeAsync(3000));
+  expect(gap()).toBeLessThanOrEqual(1);
+  list.scrollTop = 0;
+  list.dispatchEvent(new Event("scroll"));
+  append("Incoming while reading");
+  await act(() => vi.advanceTimersByTimeAsync(3000));
+  expect(list.scrollTop).toBe(0);
+  await screen.getByRole("textbox").fill("My new message");
+  await screen.getByRole("button", { name: "Post", exact: true }).click();
+  await expect.element(screen.getByText("My new message")).toBeVisible();
+  expect(gap()).toBeLessThanOrEqual(1);
+});
+
+it("keeps delivery details and retries behind the per-message receipt", async () => {
+  read.mockReset().mockResolvedValue({
+    _tag: "Success",
+    value: {
+      enabled: true,
+      limit: 2,
+      providers: [],
+      members: [],
+      messages: [
+        { seq: 1, author: null, text: "Review the changes", postedAt: "2026-12-02T10:15:00Z" },
+      ],
+      deliveries: [
+        { seq: 1, handle: "Codex", state: "done", tokens: 42 },
+        { seq: 1, handle: "OpenCode", state: "failed", tokens: null, retryable: true },
+      ],
+    },
+  });
+  change.mockReset().mockResolvedValue({ _tag: "Success" });
+  await using screen = await render(
+    <RoomPanel
+      environmentId={EnvironmentId.make("groups")}
+      projectId={ProjectId.make("project")}
+    />,
+  );
+  const receipt = screen.getByText("Delivered 1 · Failed 1");
+  await expect.element(receipt).toBeVisible();
+  await expect.element(screen.getByText(/42 tokens/)).not.toBeVisible();
+  await receipt.click();
+  await expect.element(screen.getByText(/42 tokens/)).toBeVisible();
+  await screen.getByRole("button", { name: "Retry" }).click();
+  expect(change).toHaveBeenCalledWith(
+    expect.objectContaining({
+      input: expect.objectContaining({ change: { kind: "retry", seq: 1, handle: "OpenCode" } }),
+    }),
+  );
 });

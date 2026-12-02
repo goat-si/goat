@@ -16,7 +16,7 @@ const roster = ["developer", "tester", "reviewer"].map((handle) => ({
   modelSelection: { instanceId: ProviderInstanceId.make(handle), model: "model" },
 }));
 const fixture = Effect.gen(function* () {
-  yield* runMigrations({ toMigrationInclusive: 199 });
+  yield* runMigrations({ toMigrationInclusive: 201 });
   const store = yield* makeRoomStore;
   yield* store.change(project, { kind: "settings", enabled: true, limit: 1 }, roster);
   const post = (requestId: string, text: string) =>
@@ -186,7 +186,7 @@ it.effect(
   "the first inline provider mention joins its own account and receives its instructions",
   () =>
     Effect.gen(function* () {
-      yield* runMigrations({ toMigrationInclusive: 199 });
+      yield* runMigrations({ toMigrationInclusive: 201 });
       const store = yield* makeRoomStore;
       const providers = ["opencode", "codex", "codex-work"].map((handle) => ({
         handle: ProviderInstanceId.make(handle),
@@ -409,4 +409,87 @@ it.effect(
         assert.isEmpty(yield* store.pending);
       }).pipe(Effect.provide(database));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "creates independent rooms with all available providers and persists membership changes",
+  () =>
+    Effect.gen(function* () {
+      const { store } = yield* fixture;
+      for (const id of ["a", "b"]) yield* store.change(project, { kind: "create" }, roster, id);
+      const first = yield* store.read(project, undefined, "a");
+      const second = yield* store.read(project, undefined, "b");
+      assert.deepEqual(
+        first?.members.map((m) => m.handle),
+        roster.map((r) => r.handle),
+      );
+      assert.notEqual(first?.members[0]?.threadId, second?.members[0]?.threadId);
+      const post = { kind: "post", requestId: "same", text: "@tester hello" } as const;
+      yield* store.change(project, post, roster, "a");
+      const [job] = yield* store.pending;
+      assert.equal(job!.project, project);
+      yield* store.change(
+        project,
+        { kind: "membership", handle: "tester", active: false },
+        roster,
+        "a",
+      );
+      yield* store.change(project, { kind: "create" }, roster, "a");
+      yield* store.sent(job!, "stale");
+      assert.isEmpty(yield* store.pending);
+      assert.isTrue(
+        yield* Effect.isFailure(
+          store.change(project, { ...post, requestId: "another" }, roster, "a"),
+        ),
+      );
+      assert.lengthOf((yield* store.read(project, undefined, "b"))!.messages, 0);
+      yield* store.change(project, post, roster, "b");
+      yield* store.change(
+        project,
+        { kind: "membership", handle: "tester", active: true },
+        roster,
+        "a",
+      );
+      yield* store.change(project, { ...post, requestId: "again" }, roster, "a");
+      assert.lengthOf(yield* store.pending, 2);
+      assert.deepEqual(
+        (yield* store.directory).map((r) => r.ordinal),
+        [2, 1, undefined],
+      );
+    }).pipe(Effect.provide(db)),
+);
+
+it.effect("routes human posts by room preference, mentions, broadcast, or note", () =>
+  Effect.gen(function* () {
+    const { store } = yield* fixture;
+    const room = "routing";
+    const change = (input: import("@goat/contracts").SuperRoomChange) =>
+      store.change(project, input, roster, room);
+    yield* change({ kind: "create" });
+    assert.equal((yield* store.read(project, undefined, room))?.defaultHandle, "developer");
+    yield* change({ kind: "defaultMember", handle: "tester" });
+    const post = (requestId: string, mode: "auto" | "all" | "note", text: string) =>
+      change({ kind: "post", requestId, mode, text });
+    yield* post("one", "auto", "hello");
+    yield* post("two", "auto", "@developer @developer hello");
+    yield* post("three", "note", "@tester FYI");
+    yield* post("four", "all", "opinions?");
+    yield* post("four", "all", "opinions?");
+    const view = (yield* store.read(project, undefined, room))!;
+    assert.deepEqual(
+      view.messages.map((m) => view.deliveries.filter((d) => d.seq === m.seq).map((d) => d.handle)),
+      [["tester"], ["developer"], [], ["developer", "reviewer", "tester"]],
+    );
+    const job = (yield* store.pending).find((j) => j.handle === "reviewer")!;
+    yield* store.sent(job, "run");
+    yield* store.finish(
+      { ...job, run: "run" },
+      { text: "reply", targets: ["developer"] },
+      null,
+      roster,
+    );
+    assert.lengthOf((yield* store.read(project, undefined, room))!.deliveries, 5);
+    yield* change({ kind: "membership", active: false, handle: "tester" });
+    assert.equal((yield* store.read(project, undefined, room))?.defaultHandle, "developer");
+  }).pipe(Effect.provide(db)),
 );

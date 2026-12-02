@@ -30,12 +30,20 @@ import { publicRoomReply } from "./roomProtocol.ts";
 export class SuperRoomService extends Context.Service<
   SuperRoomService,
   {
-    read: (p: ProjectId, before?: number) => Effect.Effect<SuperRoomView, SuperRoomError>;
+    read: (
+      p: ProjectId,
+      before?: number,
+      roomId?: string,
+    ) => Effect.Effect<SuperRoomView, SuperRoomError>;
     directory: Stream.Stream<
       readonly { projectId: ProjectId; memberThreadIds: readonly ThreadId[] }[],
       SuperRoomError
     >;
-    change: (p: ProjectId, c: SuperRoomChange) => Effect.Effect<void, SuperRoomError>;
+    change: (
+      p: ProjectId,
+      c: SuperRoomChange,
+      roomId?: string,
+    ) => Effect.Effect<void, SuperRoomError>;
   }
 >()("goat/superRoom/SuperRoomService") {}
 const decodeModel = Schema.decodeEffect(Schema.fromJsonString(ModelSelection));
@@ -229,10 +237,10 @@ export const layer = Layer.effect(
         Stream.mapEffect(() => store.directory),
         Stream.mapError(storageError),
       ),
-      read: Effect.fn("SuperRoomService.read")((p, before) =>
+      read: Effect.fn("SuperRoomService.read")((p, before, roomId) =>
         directory(p).pipe(
           Effect.flatMap((providers) =>
-            store.read(p, before).pipe(
+            store.read(p, before, roomId).pipe(
               Effect.map((room) => ({
                 ...(room ?? { enabled: true, limit: 2, members: [], messages: [], deliveries: [] }),
                 providers,
@@ -242,9 +250,9 @@ export const layer = Layer.effect(
           Effect.mapError(storageError),
         ),
       ),
-      change: Effect.fn("SuperRoomService.change")((p, c) =>
+      change: Effect.fn("SuperRoomService.change")((p, c, roomId) =>
         directory(p).pipe(
-          Effect.flatMap((providers) => store.change(p, c, providers)),
+          Effect.flatMap((providers) => store.change(p, c, providers, roomId)),
           Effect.tap(() => SubscriptionRef.update(roomChanges, (version) => version + 1)),
           Effect.tap(() => Queue.offer(wake, undefined)),
           Effect.mapError(storageError),

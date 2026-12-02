@@ -15,11 +15,11 @@ export const roomRpcHandlers = Effect.gen(function* () {
       Option.isSome(roomService) ? roomService.value.directory : Stream.fail(unavailableRoom),
     [WS_METHODS.superRoomRead]: (input) =>
       Option.isSome(roomService)
-        ? roomService.value.read(input.projectId, input.before)
+        ? roomService.value.read(input.projectId, input.before, input.roomId)
         : Effect.fail(unavailableRoom),
     [WS_METHODS.superRoomChange]: (input) =>
       Option.isSome(roomService)
-        ? roomService.value.change(input.projectId, input.change)
+        ? roomService.value.change(input.projectId, input.change, input.roomId)
         : Effect.fail(unavailableRoom),
   });
 });

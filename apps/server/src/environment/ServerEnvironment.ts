@@ -370,6 +370,7 @@ export const make = Effect.gen(function* () {
         : {}),
       superRoom: true,
       superRoomDirectory: true,
+      superRoomSessions: true,
       projectSettingsOverrides: true,
       projectProviderInstanceOverrides: true,
       providerInstancePreconditions: true,

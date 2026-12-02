@@ -17,6 +17,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { roomPrompt } from "./roomProtocol.ts";
 
 interface Header {
+  default_handle: string | null;
   enabled: number;
   handoff_limit: number;
   generation: number;
@@ -29,6 +30,7 @@ interface Member {
 }
 export interface RoomWork {
   project: ProjectId;
+  roomKey: string;
   seq: number;
   root: number;
   generation: number;
@@ -43,15 +45,22 @@ export interface RoomWork {
 }
 const decodeModel = Schema.decodeEffect(Schema.fromJsonString(ModelSelection));
 const encodeModel = Schema.encodeEffect(Schema.fromJsonString(ModelSelection));
+const defaultMember = (room: Header, roster: readonly { handle: string }[]) =>
+  room.default_handle ??
+  roster.find((m) => m.handle === "codex")?.handle ??
+  roster[0]?.handle ??
+  null;
 const refused = (message: string) => new SuperRoomError({ message });
 
 export const makeRoomStore = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  const header = (p: ProjectId) =>
-    sql<Header>`SELECT enabled,handoff_limit,generation FROM super_rooms WHERE project=${p}`;
-  const members = (p: ProjectId) =>
-    sql<Member>`SELECT handle,thread,model,cursor FROM super_room_members WHERE project=${p} ORDER BY rowid`;
-  const read = Effect.fn("SuperRoom.read")(function* (p: ProjectId, before?: number) {
+  const keyFor = (project: ProjectId, roomId?: string) =>
+    roomId ? JSON.stringify([project, roomId]) : project;
+  const header = (p: string) =>
+    sql<Header>`SELECT default_handle,enabled,handoff_limit,generation FROM super_rooms WHERE project=${p}`;
+  const members = (p: string) =>
+    sql<Member>`SELECT handle,thread,model,cursor FROM super_room_members WHERE project=${p} AND active=1 ORDER BY rowid`;
+  const read = Effect.fn("SuperRoom.read")(function* (p: string, before?: number) {
     const [room] = yield* header(p);
     if (!room) return null;
     const roster = yield* members(p);
@@ -71,6 +80,7 @@ export const makeRoomStore = Effect.gen(function* () {
         `
       : [];
     return {
+      defaultHandle: defaultMember(room, roster),
       enabled: !!room.enabled,
       limit: room.handoff_limit,
       members: yield* Effect.forEach(roster, (m) =>
@@ -91,7 +101,7 @@ export const makeRoomStore = Effect.gen(function* () {
       })),
     } satisfies Omit<SuperRoomView, "providers">;
   });
-  const join = Effect.fn("SuperRoom.join")(function* (p: ProjectId, provider: RoomProvider) {
+  const join = Effect.fn("SuperRoom.join")(function* (p: string, provider: RoomProvider) {
     const handle = provider.handle;
     const model = yield* encodeModel(provider.modelSelection);
     const [existing] = yield* sql<{
@@ -109,14 +119,50 @@ export const makeRoomStore = Effect.gen(function* () {
       VALUES (${p},${handle},${thread},${model})`;
   });
   const change = Effect.fn("SuperRoom.change")(function* (
-    p: ProjectId,
+    project: ProjectId,
     input: SuperRoomChange,
     providers: readonly RoomProvider[],
+    roomId?: string,
   ) {
-    if (input.kind !== "retry")
+    const p = keyFor(project, roomId);
+    if (input.kind === "create") {
+      if (!roomId) return yield* refused("A room ID is required.");
+      const inserted =
+        yield* sql`INSERT INTO super_rooms(project,owner,room_id,ordinal,enabled,handoff_limit)
+        SELECT ${p},${project},${roomId},COALESCE(MAX(ordinal),0)+1,1,2 FROM super_rooms WHERE owner=${project}
+        ON CONFLICT(project) DO NOTHING RETURNING project`;
+      if (inserted.length) for (const provider of providers) yield* join(p, provider);
+      return;
+    }
+    if (!roomId && input.kind !== "retry")
       yield* sql`INSERT INTO super_rooms(project,enabled,handoff_limit) VALUES (${p},1,2) ON CONFLICT(project) DO NOTHING`;
     const [room] = yield* header(p);
     if (!room) return yield* refused("No room delivery to retry.");
+    if (input.kind === "defaultMember") {
+      const roster = yield* members(p);
+      if (
+        !roster.some((m) => m.handle === input.handle) ||
+        !providers.some((m) => m.handle === input.handle)
+      )
+        return yield* refused("Choose an available room member.");
+      yield* sql`UPDATE super_rooms SET default_handle=${input.handle} WHERE project=${p}`;
+      return;
+    }
+    if (input.kind === "membership") {
+      if (input.active) {
+        const provider = providers.find((entry) => entry.handle === input.handle);
+        if (!provider) return yield* refused("Provider is unavailable.");
+        yield* join(p, provider);
+      }
+      yield* sql`UPDATE super_room_members SET active=${Number(input.active)} WHERE project=${p} AND handle=${input.handle}`;
+      if (!input.active && room.default_handle === input.handle)
+        yield* sql`UPDATE super_rooms SET default_handle=NULL WHERE project=${p}`;
+      if (!input.active)
+        yield* sql`UPDATE super_room_deliveries SET state='stopped',attempt=attempt+1,prompt=NULL
+        WHERE handle=${input.handle} AND state IN ('queued','running','failed') AND seq IN
+        (SELECT seq FROM super_room_messages WHERE project=${p})`;
+      return;
+    }
     if (input.kind === "settings") {
       yield* sql`
         UPDATE super_rooms
@@ -158,19 +204,40 @@ export const makeRoomStore = Effect.gen(function* () {
     const request = "person:" + input.requestId;
     const [existing] = yield* sql<{
       body: string;
-    }>`SELECT body FROM super_room_messages WHERE project=${p} AND request=${request}`;
+      reply_mode: string | null;
+    }>`SELECT body,reply_mode FROM super_room_messages WHERE project=${p} AND request=${request}`;
     if (existing) {
-      if (existing.body !== input.text) return yield* refused("This message ID was already used.");
+      if (existing.body !== input.text || existing.reply_mode !== (input.mode ?? null))
+        return yield* refused("This message ID was already used.");
       return;
     }
-    if (!room.enabled) return yield* refused("Resume Super mode first.");
+    if (!room.enabled && input.mode !== "note") return yield* refused("Resume Super mode first.");
     const [message] = yield* sql<{
       seq: number;
-    }>`INSERT INTO super_room_messages(project,request,body,posted_at) VALUES(${p},${request},${input.text},strftime('%Y-%m-%dT%H:%M:%fZ','now')) RETURNING seq`;
+    }>`INSERT INTO super_room_messages(project,request,body,reply_mode,posted_at) VALUES(${p},${request},${input.text},${input.mode ?? null},strftime('%Y-%m-%dT%H:%M:%fZ','now')) RETURNING seq`;
     if (!message) return yield* refused("Could not store the message.");
-    const handles = providers.map((provider) => provider.handle);
+    if (input.mode === "note") return;
+    const membership = yield* sql<{
+      handle: string;
+      active: number;
+    }>`SELECT handle,active FROM super_room_members WHERE project=${p} ORDER BY rowid`;
+    const handles = providers
+      .filter((provider) => {
+        const member = membership.find((m) => m.handle === provider.handle);
+        return member ? Boolean(member.active) : !roomId && !input.mode;
+      })
+      .map((provider) => provider.handle);
     const targets = new Set<RoomProvider>();
-    for (const token of roomMentionTokens(input.text)) {
+    const roster = membership.filter((member) => member.active);
+    let tokens = roomMentionTokens(input.text);
+    if (input.mode === "all") tokens = roster.map((m) => m.handle);
+    if (input.mode === "auto" && !tokens.length) {
+      const handle = defaultMember(room, roster);
+      if (handle) tokens = [handle];
+    }
+    if (input.mode && !tokens.length)
+      return yield* refused("Choose a member or save this message as a note.");
+    for (const token of tokens) {
       const handle = resolveRoomMention(token, handles);
       const provider = providers.find((entry) => entry.handle === handle);
       if (!provider)
@@ -190,9 +257,10 @@ export const makeRoomStore = Effect.gen(function* () {
       `;
     }
   });
-  const pending = sql<RoomWork>`SELECT m.project,d.seq,d.handle,d.root,d.generation,d.attempt,d.run,d.prompt,r.thread,r.model,r.cursor,s.thread AS sender
+  const pending = sql<RoomWork>`SELECT COALESCE(room.owner,m.project) AS project,m.project AS roomKey,d.seq,d.handle,d.root,d.generation,d.attempt,d.run,d.prompt,r.thread,r.model,r.cursor,s.thread AS sender
     FROM super_room_deliveries d JOIN super_room_messages m USING(seq)
-    JOIN super_room_members r ON r.project=m.project AND r.handle=d.handle
+    JOIN super_rooms room ON room.project=m.project
+    JOIN super_room_members r ON r.project=m.project AND r.handle=d.handle AND r.active=1
     LEFT JOIN super_room_members s ON s.project=m.project AND s.handle=m.author
     WHERE d.state IN ('queued','running') AND NOT EXISTS (
       SELECT 1 FROM super_room_deliveries prev JOIN super_room_messages pm ON pm.seq=prev.seq
@@ -206,10 +274,10 @@ export const makeRoomStore = Effect.gen(function* () {
     const messages = yield* sql<RoomMessage>`
         SELECT seq,author,body AS text
         FROM super_room_messages
-        WHERE project=${job.project} AND seq>${Math.min(job.cursor, job.seq - 1)} AND seq<=${job.seq}
+        WHERE project=${job.roomKey} AND seq>${Math.min(job.cursor, job.seq - 1)} AND seq<=${job.seq}
         ORDER BY seq DESC LIMIT 101
       `;
-    const invited = (yield* members(job.project))
+    const invited = (yield* members(job.roomKey))
       .map((m) => m.handle)
       .filter((handle) => roster.includes(handle));
     const prompt = roomPrompt(job.handle, invited, messages);
@@ -220,18 +288,19 @@ export const makeRoomStore = Effect.gen(function* () {
     sql`
       SELECT 1
       FROM super_room_deliveries d
-      JOIN super_rooms r ON r.project=${j.project}
+      JOIN super_rooms r ON r.project=${j.roomKey}
       WHERE d.seq=${j.seq} AND d.handle=${j.handle} AND d.state='queued' AND d.attempt=${j.attempt} AND r.enabled=1 AND r.generation=d.generation
     `.pipe(Effect.map((rows) => rows.length === 1));
   const sent = (j: RoomWork, run: string) =>
     sql.withTransaction(
       Effect.gen(function* () {
-        yield* sql`
+        const updated = yield* sql`
           UPDATE super_room_deliveries
           SET state='running',run=${run}
-          WHERE seq=${j.seq} AND handle=${j.handle} AND attempt=${j.attempt} AND state IN ('stopped','queued')
+          WHERE seq=${j.seq} AND handle=${j.handle} AND attempt=${j.attempt} AND state IN ('stopped','queued') RETURNING seq
         `;
-        yield* sql`UPDATE super_room_members SET cursor=MAX(cursor,${j.seq}) WHERE project=${j.project} AND handle=${j.handle}`;
+        if (!updated.length) return;
+        yield* sql`UPDATE super_room_members SET cursor=MAX(cursor,${j.seq}) WHERE project=${j.roomKey} AND handle=${j.handle}`;
       }),
     );
   const fail = (j: RoomWork, reason: string) =>
@@ -257,20 +326,24 @@ export const makeRoomStore = Effect.gen(function* () {
       seq: number;
     }>`
       INSERT INTO super_room_messages(project,request,author,body,root,posted_at)
-      VALUES(${j.project},${"reply:" + j.seq + ":" + j.handle},${j.handle},${reply.text},${j.root},strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+      VALUES(${j.roomKey},${"reply:" + j.seq + ":" + j.handle},${j.handle},${reply.text},${j.root},strftime('%Y-%m-%dT%H:%M:%fZ','now'))
       RETURNING seq
     `;
-    const [room] = yield* header(j.project);
+    const [room] = yield* header(j.roomKey);
     if (!message || !room || !room.enabled || room.generation !== j.generation) return;
+    const [root] = yield* sql<{
+      reply_mode: string | null;
+    }>`SELECT reply_mode FROM super_room_messages WHERE seq=${j.root}`;
+    if (root?.reply_mode === "all") return;
     const [used] = yield* sql<{
       n: number;
     }>`SELECT COUNT(*) AS n FROM super_room_deliveries WHERE root=${j.root} AND seq!=root AND state!='limited'`;
     let remaining = room.handoff_limit - (used?.n ?? 0);
-    const invited = (yield* members(j.project)).map((m) => m.handle);
+    const invited = (yield* members(j.roomKey)).map((m) => m.handle);
     for (const target of reply.targets) {
       const provider = providers.find((entry) => entry.handle === target);
       if (!invited.includes(target) || !provider) continue;
-      if (remaining > 0) yield* join(j.project, provider);
+      if (remaining > 0) yield* join(j.roomKey, provider);
       yield* sql`
         INSERT INTO super_room_deliveries(seq,handle,root,generation,state)
         VALUES(${message.seq},${target},${j.root},${room.generation},${remaining-- > 0 ? "queued" : "limited"})
@@ -278,26 +351,41 @@ export const makeRoomStore = Effect.gen(function* () {
     }
   });
   const directory = Effect.gen(function* () {
-    const rows = yield* sql<{ project: ProjectId; thread: ThreadId | null }>`
-      SELECT r.project, m.thread FROM super_rooms r
+    const rows = yield* sql<{
+      key: string;
+      project: ProjectId;
+      roomId: string | null;
+      ordinal: number | null;
+      thread: ThreadId | null;
+    }>`
+      SELECT r.project AS key, COALESCE(r.owner,r.project) AS project,r.room_id AS roomId,r.ordinal,m.thread FROM super_rooms r
       LEFT JOIN super_room_members m ON m.project = r.project
       ORDER BY r.rowid DESC, m.rowid`;
-    const rooms = new Map<ProjectId, ThreadId[]>();
+    const rooms = new Map<
+      string,
+      { projectId: ProjectId; roomId?: string; ordinal?: number; memberThreadIds: ThreadId[] }
+    >();
     for (const row of rows) {
-      let members = rooms.get(row.project);
-      if (!members) {
-        members = [];
-        rooms.set(row.project, members);
-      }
-      if (row.thread !== null) members.push(row.thread);
+      const room = rooms.get(row.key) ?? {
+        projectId: row.project,
+        ...(row.roomId && row.ordinal ? { roomId: row.roomId, ordinal: row.ordinal } : {}),
+        memberThreadIds: [] as ThreadId[],
+      };
+      if (row.thread !== null) room.memberThreadIds.push(row.thread);
+      rooms.set(row.key, room);
     }
-    return Array.from(rooms, ([projectId, memberThreadIds]) => ({ projectId, memberThreadIds }));
+    return [...rooms.values()];
   });
   return {
     directory,
-    read: (p: ProjectId, before?: number) => sql.withTransaction(read(p, before)),
-    change: (p: ProjectId, c: SuperRoomChange, providers: readonly RoomProvider[]) =>
-      sql.withTransaction(change(p, c, providers)),
+    read: (p: ProjectId, before?: number, roomId?: string) =>
+      sql.withTransaction(read(keyFor(p, roomId), before)),
+    change: (
+      p: ProjectId,
+      c: SuperRoomChange,
+      providers: readonly RoomProvider[],
+      roomId?: string,
+    ) => sql.withTransaction(change(p, c, providers, roomId)),
     pending,
     prepare,
     allowed,

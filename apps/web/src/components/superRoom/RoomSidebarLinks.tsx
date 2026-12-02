@@ -14,14 +14,19 @@ export function RoomSidebarLinks({
 }) {
   const gt = useGT();
   const projects = useProjects();
-  return useSuperRooms().map(({ environmentId, projectId }) => {
+  return useSuperRooms().map(({ environmentId, projectId, roomId, ordinal }) => {
     const project = projects.find((p) => p.environmentId === environmentId && p.id === projectId);
     if (!project || (scope && !scope.has(environmentId + ":" + projectId))) return null;
-    const name = gt("Super room") + (project.isScratch ? "" : " · " + project.title);
+    const name =
+      gt("Super room") +
+      (ordinal ? " #" + ordinal : "") +
+      (project.isScratch ? "" : " · " + project.title);
     if (!name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())) return null;
     return (
       <Link
-        key={environmentId + ":" + projectId}
+        key={environmentId + ":" + projectId + ":" + roomId}
+        search={roomId ? { roomId } : {}}
+        activeOptions={{ exact: true, includeSearch: true }}
         to="/super-room/$roomEnvironmentId/$projectId"
         params={{ roomEnvironmentId: environmentId, projectId }}
         activeProps={{ "aria-current": "page", className: "bg-sidebar-row-hover" }}

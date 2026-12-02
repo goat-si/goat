@@ -2,8 +2,6 @@ import { providerInstanceInitials } from "@goat/client-runtime/state/provider-in
 import type { RoomMessage } from "@goat/contracts";
 import { useGT } from "gt-react";
 import type { ReactNode } from "react";
-import { UserRoundIcon } from "../solar";
-import { cn } from "../../lib/utils";
 import type { ProviderInstanceEntry } from "../../providerInstances";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 
@@ -30,25 +28,39 @@ export function RoomMessageRow({
   const iso = message.postedAt ?? message.activityAt;
   const instant = iso ? Date.parse(iso) : NaN;
   const time = Number.isFinite(instant) ? clock.format(instant) : null;
+  const timeLabel = !time
+    ? gt("Time unavailable")
+    : message.postedAt
+      ? time
+      : own
+        ? gt("Dispatched at {time}", { time })
+        : gt("Completed at {time}", { time });
+  const timestamp = time ? <time dateTime={iso ?? undefined}>{timeLabel}</time> : timeLabel;
+  if (own) {
+    return (
+      <li
+        className="ms-auto w-fit max-w-[90%] min-w-0 rounded-xl bg-muted px-4 py-2.5"
+        title={timeLabel}
+      >
+        <span className="sr-only">
+          {name} · {timestamp}
+        </span>
+        {children}
+      </li>
+    );
+  }
   const hasLogo =
     provider &&
     (provider.driverKind !== "acpRegistry" ||
       provider.acpRegistryAgentId ||
       provider.acpRegistryIconUrl);
   return (
-    <li
-      className={cn(
-        "flex items-start gap-2.5",
-        own && "ms-auto w-fit max-w-[90%] flex-row-reverse",
-      )}
-    >
+    <li className="flex items-start gap-2.5">
       <span
         aria-hidden="true"
         className="mt-0.5 inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-semibold ring-1 ring-inset ring-border"
       >
-        {own ? (
-          <UserRoundIcon className="size-4" />
-        ) : hasLogo ? (
+        {hasLogo ? (
           <ProviderInstanceIcon
             driverKind={provider.driverKind}
             displayName={name}
@@ -61,22 +73,10 @@ export function RoomMessageRow({
           providerInstanceInitials(name)
         )}
       </span>
-      <div className={cn("min-w-0", own && "rounded-xl bg-muted px-4 py-2.5")}>
+      <div className="min-w-0">
         <div className="mb-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
           <strong className="text-sm">{name}</strong>
-          <span className="text-xs tabular-nums text-muted-foreground">
-            {time === null ? (
-              gt("Time unavailable")
-            ) : (
-              <time dateTime={iso ?? undefined}>
-                {message.postedAt
-                  ? time
-                  : own
-                    ? gt("Dispatched at {time}", { time })
-                    : gt("Completed at {time}", { time })}
-              </time>
-            )}
-          </span>
+          <span className="text-xs tabular-nums text-muted-foreground">{timestamp}</span>
         </div>
         {children}
       </div>

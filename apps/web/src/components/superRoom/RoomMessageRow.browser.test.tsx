@@ -6,7 +6,7 @@ import { RoomMessageRow } from "./RoomMessageRow";
 const iso = "2026-01-02T03:04:05Z";
 const clock = new Intl.DateTimeFormat("en-GB", { timeStyle: "medium", timeZone: "UTC" });
 
-it("shows author avatars and persistent posting times, including when a member is offline", async () => {
+it("keeps own bubbles compact and identifies replies from online and offline members", async () => {
   const row = (message: RoomMessage, name: string, driver?: string) => (
     <ol>
       <RoomMessageRow
@@ -22,7 +22,9 @@ it("shows author avatars and persistent posting times, including when a member i
   const message = { seq: 1, author: null, postedAt: iso, text: "Hello" };
   await using screen = await render(row(message, "You"), { router: false });
   const li = screen.getByRole("listitem");
-  expect(li.element().querySelector("svg")).not.toBeNull();
+  expect(li.element().querySelector("svg")).toBeNull();
+  expect(li.element().title).toBe("03:04:05");
+  expect(li.element().querySelector("strong")).toBeNull();
   const time = li.element().querySelector("time")!;
   expect(time.dateTime).toBe(iso);
   expect(time.textContent).toBe("03:04:05");
@@ -32,10 +34,10 @@ it("shows author avatars and persistent posting times, including when a member i
   await expect.element(screen.getByText("MC", { exact: true })).toBeVisible();
   const legacy = { seq: 1, author: null, text: "Hello", activityAt: iso };
   await screen.rerender(row(legacy, "You"));
-  await expect.element(screen.getByText("Dispatched at 03:04:05")).toBeVisible();
+  expect(li.element().title).toBe("Dispatched at 03:04:05");
   await screen.rerender(row({ ...legacy, author: "agent" }, "Agent"));
   await expect.element(screen.getByText("Completed at 03:04:05")).toBeVisible();
   await screen.rerender(row({ ...legacy, activityAt: null }, "You"));
-  await expect.element(screen.getByText("Time unavailable")).toBeVisible();
+  expect(li.element().title).toBe("Time unavailable");
   expect(li.element().querySelector("time")).toBeNull();
 });
