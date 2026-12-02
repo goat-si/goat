@@ -8539,7 +8539,11 @@ for raw in sys.stdin:
 
         // Seed a cached Ready answer to verify lock/invalidate_readiness clears it.
         *engine.ready.lock().unwrap() = Some((std::time::Instant::now(), AppReadiness::Ready));
-        assert_eq!(engine.readiness(&thread).await, AppReadiness::Ready);
+        // Only a host that serves computer use reads the cache; elsewhere (Linux CI) readiness
+        // answers computer_use_unavailable before it, and the lock checks below come first anyway.
+        if super::super::status::serves() {
+            assert_eq!(engine.readiness(&thread).await, AppReadiness::Ready);
+        }
 
         // Explicit invalidate_readiness clears the cache.
         engine.invalidate_readiness();
