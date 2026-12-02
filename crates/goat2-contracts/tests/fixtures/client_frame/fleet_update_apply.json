@@ -1,0 +1,7 @@
+{
+  "type": "fleet_update_apply",
+  "reqId": "req-fleet-apply-1",
+  "clientRequestId": "cli-fleet-apply-1",
+  "serverIds": ["build-linux-1"],
+  "runtimeIds": ["local:opencodex", "build-linux-1:opencodex", "local:codex"]
+}

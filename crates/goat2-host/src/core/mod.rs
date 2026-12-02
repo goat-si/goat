@@ -673,6 +673,10 @@ pub(crate) struct Inner {
     pub remote_update: Arc<crate::remote_update::RemoteUpdateCoordinator>,
     /// Pluggable transport executor for remote update mutations (defaults to fail-closed unconfigured).
     pub remote_update_executor: Mutex<Arc<dyn crate::remote_update_dispatch::RemoteUpdateExecutor>>,
+    /// Pluggable SSH transport for `ssh_host_prepare` / `ssh.host_prepare`.
+    pub ssh_transport: Mutex<Arc<dyn crate::ssh::host_prepare::SshTransport>>,
+    /// Fleet-wide auto-updater coordinator (`fleet_update_check`, `fleet_update_apply`, `opencodex_sync`).
+    pub fleet_updater: Mutex<Arc<crate::service::fleet_updater::FleetUpdater>>,
     /// This machine's paired phones (R-D phones slice 3b): set by the server from the data folder.
     pub phones: OnceLock<Arc<crate::phones::Phones>>,
     /// Identity alerts (refused mesh hellos), host memory only (R-D S16).
@@ -1127,6 +1131,57 @@ impl Host {
         let held_queues = load_held_queues(&opts.data_dir);
         let pen_links: Arc<std::sync::Mutex<Option<Arc<crate::pen_links::PenLinks>>>> =
             Arc::default();
+        let fleet_pen_links = pen_links.clone();
+        let fleet_peers: crate::service::fleet_updater::RemotePeersFn = Arc::new(move || {
+            let links = fleet_pen_links
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            let Some(links) = links else {
+                return Vec::new();
+            };
+            links
+                .bound_members()
+                .into_iter()
+                .map(|(pen_node_id, device_id, name)| {
+                    let label = if name.trim().is_empty() {
+                        device_id.clone()
+                    } else {
+                        name.clone()
+                    };
+                    let ssh_host = if !name.trim().is_empty() {
+                        format!("pen-{}", name.trim())
+                    } else {
+                        format!("pen-{pen_node_id}")
+                    };
+                    crate::service::fleet_updater::FleetTarget {
+                        id: device_id.clone(),
+                        host: ssh_host.clone(),
+                        machine_label: label,
+                        is_local: false,
+                        platform: "unknown".to_owned(),
+                        aliases: vec![
+                            device_id,
+                            pen_node_id.clone(),
+                            format!("pen-{pen_node_id}"),
+                            name,
+                            ssh_host,
+                        ],
+                    }
+                })
+                .collect()
+        });
+        let release_base_url = std::env::var("GOAT2_RELEASE_BASE_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty());
+        let default_fleet_updater = Arc::new(crate::service::fleet_updater::FleetUpdater::new(
+            Arc::new(crate::service::fleet_updater::LiveFleetBackend::new(
+                "This machine",
+                crate::server::version(),
+                release_base_url,
+                fleet_peers,
+            )),
+        ));
         let host = Self {
             inner: Arc::new(Inner {
                 storage_cleanup: Default::default(),
@@ -1165,6 +1220,8 @@ impl Host {
                 remote_update_executor: Mutex::new(Arc::new(
                     crate::remote_update_dispatch::DefaultRemoteUpdateExecutor,
                 )),
+                ssh_transport: Mutex::new(Arc::new(crate::ssh::host_prepare::ProcessSshTransport)),
+                fleet_updater: Mutex::new(default_fleet_updater),
                 phones: OnceLock::new(),
                 identity_alerts: Arc::default(),
                 machine: OnceLock::new(),
@@ -1371,6 +1428,42 @@ impl Host {
             .remote_update_executor
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = executor;
+    }
+
+    /// Configured SSH transport used by `ssh_host_prepare` / `ssh.host_prepare`.
+    pub fn ssh_transport(&self) -> Arc<dyn crate::ssh::host_prepare::SshTransport> {
+        self.inner
+            .ssh_transport
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// Overrides the SSH transport used by `ssh_host_prepare` / `ssh.host_prepare`.
+    pub fn set_ssh_transport(&self, transport: Arc<dyn crate::ssh::host_prepare::SshTransport>) {
+        *self
+            .inner
+            .ssh_transport
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = transport;
+    }
+
+    /// Configured fleet auto-updater coordinator.
+    pub fn fleet_updater(&self) -> Arc<crate::service::fleet_updater::FleetUpdater> {
+        self.inner
+            .fleet_updater
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// Overrides the fleet auto-updater coordinator (useful for deterministic tests).
+    pub fn set_fleet_updater(&self, updater: Arc<crate::service::fleet_updater::FleetUpdater>) {
+        *self
+            .inner
+            .fleet_updater
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = updater;
     }
 
     /// Serve ACP registry agents from `registry`: the registry commands, `acpRegistry`

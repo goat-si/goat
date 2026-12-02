@@ -25,6 +25,7 @@ pub mod connect;
 pub mod cursor;
 pub mod decision;
 pub mod desktop_apps;
+pub mod fleet_update;
 pub mod forge;
 pub mod gateway;
 pub mod handoff_request;
@@ -102,6 +103,7 @@ pub use desktop_apps::{
     MAX_DESKTOP_APP_PATH_UTF16, MAX_DESKTOP_APP_WINDOWS, MAX_DESKTOP_APPS,
     MAX_NATIVE_APP_ICON_DISPLAY_NAME_UTF16, MAX_NATIVE_APP_ICON_ID_UTF16, NativeAppIconRef,
 };
+pub use fleet_update::*;
 pub use forge::*;
 pub use gateway::*;
 pub use handoff_request::*;

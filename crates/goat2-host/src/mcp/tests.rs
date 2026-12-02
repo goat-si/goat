@@ -1049,6 +1049,7 @@ impl McpHost for Fake {
             "ssh.thread_launch" => "ssh.thread_launch",
             "ssh.host_list" => "ssh.host_list",
             "ssh.host_status" => "ssh.host_status",
+            "ssh.host_prepare" => "ssh.host_prepare",
             "docs.search" => "docs.search",
             "docs.read" => "docs.read",
             "environment.read" => "environment.read",
@@ -1930,6 +1931,9 @@ fn registry_examples_decode() {
                 "ssh.host_status" => {
                     serde_json::from_value::<extra_dispatch::SshHostStatusArgs>(a).map(|_| ())
                 }
+                "ssh.host_prepare" => {
+                    serde_json::from_value::<extra_dispatch::SshHostPrepareArgs>(a).map(|_| ())
+                }
                 "appearance.theme_read" => {
                     serde_json::from_value::<api::AppearanceThemeReadArgs>(a).map(|_| ())
                 }
@@ -2352,6 +2356,23 @@ fn registry_schema_fields_match_structs() {
             "ssh.thread_launch" => fields::<extra_dispatch::SshThreadLaunchArgs>(e),
             "ssh.host_list" => fields::<extra_dispatch::SshHostListArgs>(e),
             "ssh.host_status" => fields::<extra_dispatch::SshHostStatusArgs>(e),
+            "ssh.host_prepare" => {
+                let mut full = e.clone();
+                full["examples"][0]["args"] = json!({
+                    "host": "build-linux-1",
+                    "archive": "/tmp/goat2-host.tar.gz",
+                    "binary": "/tmp/goat2-host",
+                    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "baseUrl": "https://releases.example.com",
+                    "version": "1.2.0",
+                    "dataDir": "~/.goat2",
+                    "joinCode": "join-example",
+                    "port": 3773,
+                    "forceUpgrade": true,
+                    "clientRequestId": "ssh-prepare-1"
+                });
+                fields::<extra_dispatch::SshHostPrepareArgs>(&full);
+            }
             "docs.search" => fields::<docs::DocsSearchArgs>(e),
             "docs.read" => {
                 let mut full = e.clone();
@@ -2603,6 +2624,7 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "ssh.thread_launch"
                 | "ssh.host_list"
                 | "ssh.host_status"
+                | "ssh.host_prepare"
                 | "docs.search"
                 | "docs.read"
                 | "environment.read"

@@ -1,0 +1,197 @@
+use goat2_contracts::{
+    ClientFrame, CommandValue, FleetApplyItemResult, FleetApplyItemStatus, FleetRuntimeKind,
+    FleetRuntimeUpdateEntry, FleetServerKind, FleetServerUpdateEntry, FleetUpdateApplyResult,
+    FleetUpdateCheckResult, OpenCodexHostSyncFailure, OpenCodexRole, OpenCodexSyncResult,
+    ProviderCliDiagnosis, SshHostPrepareResult, SshHostPrepareStage, SshHostPrepareStatus,
+};
+use serde_json::{Value, json};
+
+#[test]
+fn fleet_update_and_ssh_prepare_client_frames_are_closed_and_roundtrip() {
+    let schema = serde_json::to_value(schemars::schema_for!(ClientFrame)).unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+
+    let frames = vec![
+        json!({
+            "type": "ssh_host_prepare",
+            "reqId": "r1",
+            "clientRequestId": "c1",
+            "host": "build-linux-1",
+            "dataDir": "~/.goat2",
+            "port": 3773,
+            "forceUpgrade": true
+        }),
+        json!({
+            "type": "fleet_update_check",
+            "reqId": "r2",
+            "clientRequestId": "c2",
+            "includeRuntimes": true,
+            "hosts": ["local", "build-linux-1"]
+        }),
+        json!({
+            "type": "fleet_update_apply",
+            "reqId": "r3",
+            "clientRequestId": "c3",
+            "serverIds": ["build-linux-1:server"],
+            "runtimeIds": ["local:opencodex", "build-linux-1:opencodex"]
+        }),
+        json!({
+            "type": "opencodex_sync",
+            "reqId": "r4",
+            "clientRequestId": "c4",
+            "hosts": ["local", "build-linux-1"]
+        }),
+    ];
+
+    for mut frame in frames {
+        assert!(
+            validator.is_valid(&frame),
+            "schema rejected valid frame: {frame}"
+        );
+        let parsed: ClientFrame = serde_json::from_value(frame.clone()).expect("decode frame");
+        assert!(parsed.client_request_id().is_some());
+        let reencoded = serde_json::to_value(&parsed).expect("encode frame");
+        assert_eq!(reencoded, frame);
+
+        // Closed frames must reject unknown fields without echoing them.
+        frame["unknown_sentinel"] = json!("secret_sentinel");
+        assert!(
+            !validator.is_valid(&frame),
+            "schema must reject unknown field on {frame}"
+        );
+        let err = serde_json::from_value::<ClientFrame>(frame)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err, "invalid client frame");
+    }
+}
+
+#[test]
+fn command_value_payloads_have_exact_wire_shapes() {
+    let prepare = SshHostPrepareResult {
+        host: "build-linux-1".into(),
+        status: SshHostPrepareStatus::Ready,
+        stage: SshHostPrepareStage::Complete,
+        version: Some("0.2.0".into()),
+        os: Some("linux".into()),
+        arch: Some("x64".into()),
+        server_healthy: true,
+        providers_diagnosed: vec![ProviderCliDiagnosis {
+            provider: "codex".into(),
+            installed: true,
+            version: Some("0.167.2".into()),
+            path: Some("/usr/local/bin/codex".into()),
+            healthy: true,
+            detail: None,
+        }],
+        error: None,
+    };
+    let check = FleetUpdateCheckResult {
+        checked_at: "2026-12-02T13:00:00Z".into(),
+        checking_more: false,
+        app_and_servers: vec![FleetServerUpdateEntry {
+            id: "local:server".into(),
+            host: "local".into(),
+            machine_label: "This machine".into(),
+            platform: "linux-x64".into(),
+            is_local: true,
+            kind: FleetServerKind::HostServer,
+            current_version: Some("0.1.0".into()),
+            available_version: Some("0.2.0".into()),
+            update_available: true,
+            selectable: true,
+            reason: None,
+        }],
+        runtimes: vec![
+            FleetRuntimeUpdateEntry {
+                id: "local:codex".into(),
+                host: "local".into(),
+                machine_label: "This machine".into(),
+                runtime: "codex".into(),
+                kind: FleetRuntimeKind::ProviderCli,
+                open_codex_role: None,
+                current_version: Some("0.167.0".into()),
+                available_version: Some("0.167.2".into()),
+                update_available: true,
+                selectable: true,
+                reason: None,
+            },
+            FleetRuntimeUpdateEntry {
+                id: "local:opencodex".into(),
+                host: "local".into(),
+                machine_label: "This machine".into(),
+                runtime: "opencodex".into(),
+                kind: FleetRuntimeKind::Opencodex,
+                open_codex_role: Some(OpenCodexRole::Home),
+                current_version: Some("2.97.0".into()),
+                available_version: Some("2.98.0".into()),
+                update_available: true,
+                selectable: true,
+                reason: None,
+            },
+        ],
+        timed_out_hosts: vec![],
+        errors: vec![],
+    };
+    let apply = FleetUpdateApplyResult {
+        open_codex_order_enforced: true,
+        servers: vec![],
+        runtimes: vec![FleetApplyItemResult {
+            id: "local:opencodex".into(),
+            host: "local".into(),
+            target: "opencodex".into(),
+            status: FleetApplyItemStatus::Updated,
+            from_version: Some("2.97.0".into()),
+            to_version: Some("2.98.0".into()),
+            open_codex_role: Some(OpenCodexRole::Home),
+            error: None,
+        }],
+        succeeded: 1,
+        failed: 0,
+        skipped: 0,
+    };
+    let sync = OpenCodexSyncResult {
+        home_host: Some("local".into()),
+        synced_hosts: vec!["local".into(), "build-linux-1".into()],
+        failed_hosts: vec![OpenCodexHostSyncFailure {
+            host: "offline-child".into(),
+            role: Some(OpenCodexRole::Child),
+            error: "host unreachable".into(),
+        }],
+        models_loaded: 14,
+    };
+
+    let value = CommandValue {
+        ssh_host_prepare: Some(Box::new(prepare)),
+        fleet_update_check: Some(Box::new(check)),
+        fleet_update_apply: Some(Box::new(apply)),
+        opencodex_sync: Some(Box::new(sync)),
+        ..CommandValue::default()
+    };
+    let encoded = serde_json::to_value(&value).unwrap();
+    assert_eq!(encoded["sshHostPrepare"]["status"], "ready");
+    assert_eq!(encoded["sshHostPrepare"]["serverHealthy"], true);
+    assert_eq!(encoded["fleetUpdateCheck"]["checkingMore"], false);
+    assert_eq!(
+        encoded["fleetUpdateCheck"]["runtimes"][0]["kind"],
+        "provider_cli"
+    );
+    assert_eq!(
+        encoded["fleetUpdateCheck"]["runtimes"][0]["openCodexRole"],
+        Value::Null
+    );
+    assert_eq!(
+        encoded["fleetUpdateCheck"]["runtimes"][1]["kind"],
+        "opencodex"
+    );
+    assert_eq!(
+        encoded["fleetUpdateCheck"]["runtimes"][1]["openCodexRole"],
+        "home"
+    );
+    assert_eq!(encoded["fleetUpdateApply"]["openCodexOrderEnforced"], true);
+    assert_eq!(encoded["opencodexSync"]["homeHost"], "local");
+    assert_eq!(encoded["opencodexSync"]["modelsLoaded"], 14);
+
+    let decoded: CommandValue = serde_json::from_value(encoded).unwrap();
+    assert_eq!(decoded, value);
+}

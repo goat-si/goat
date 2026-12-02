@@ -1506,6 +1506,14 @@
           "$ref": "#/$defs/DirectoryBrowse",
           "description": "`browse_directory`: the folder listed and its matching child folders (C5-23)."
         },
+        "fleetUpdateApply": {
+          "$ref": "#/$defs/FleetUpdateApplyResult",
+          "description": "Result of `fleet_update_apply`."
+        },
+        "fleetUpdateCheck": {
+          "$ref": "#/$defs/FleetUpdateCheckResult",
+          "description": "Result of `fleet_update_check`."
+        },
         "forgeProviders": {
           "description": "Result of `forge_providers` (P3-G). Absent-only; null is invalid.",
           "items": {
@@ -1788,6 +1796,10 @@
             }
           ]
         },
+        "opencodexSync": {
+          "$ref": "#/$defs/OpenCodexSyncResult",
+          "description": "Result of `opencodex_sync`."
+        },
         "phoneInvite": {
           "$ref": "#/$defs/PhoneInvite",
           "description": "Result of create_phone_invite (R-D). Holds the invite secret: local UI socket only, never logged. Absent-only."
@@ -1902,6 +1914,10 @@
             "$ref": "#/$defs/ManagedSecretEntry"
           },
           "type": "array"
+        },
+        "sshHostPrepare": {
+          "$ref": "#/$defs/SshHostPrepareResult",
+          "description": "Result of `ssh_host_prepare`."
         },
         "stopAgents": {
           "description": "`stop_agents`: one result per target, in request order. Absent for every other command;\nnever null.",
@@ -3715,6 +3731,84 @@
         }
       ]
     },
+    "FleetApplyItemResult": {
+      "description": "Per-item execution record in `fleet_update_apply`.",
+      "properties": {
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fromVersion": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "host": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "openCodexRole": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OpenCodexRole"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/FleetApplyItemStatus"
+        },
+        "target": {
+          "type": "string"
+        },
+        "toVersion": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "host",
+        "target",
+        "status"
+      ],
+      "type": "object"
+    },
+    "FleetApplyItemStatus": {
+      "description": "Outcome of applying a single server or runtime update in `fleet_update_apply`.",
+      "enum": [
+        "updated",
+        "already_current",
+        "skipped",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "FleetHostError": {
+      "description": "Per-host error observed while probing the fleet.",
+      "properties": {
+        "error": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "host",
+        "error"
+      ],
+      "type": "object"
+    },
     "FleetMachine": {
       "properties": {
         "cached": {
@@ -3841,6 +3935,144 @@
       ],
       "type": "object"
     },
+    "FleetRuntimeKind": {
+      "description": "Runtime category inside `fleet_update_check.runtimes`.",
+      "enum": [
+        "provider_cli",
+        "opencodex"
+      ],
+      "type": "string"
+    },
+    "FleetRuntimeUpdateEntry": {
+      "description": "One row in `fleet_update_check.runtimes`.",
+      "properties": {
+        "availableVersion": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "currentVersion": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "host": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/FleetRuntimeKind"
+        },
+        "machineLabel": {
+          "type": "string"
+        },
+        "openCodexRole": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OpenCodexRole"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "runtime": {
+          "type": "string"
+        },
+        "selectable": {
+          "type": "boolean"
+        },
+        "updateAvailable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "host",
+        "machineLabel",
+        "runtime",
+        "kind",
+        "updateAvailable",
+        "selectable"
+      ],
+      "type": "object"
+    },
+    "FleetServerKind": {
+      "description": "Whether a server entry represents the local desktop app or a `goat2-host` server.",
+      "enum": [
+        "desktop_app",
+        "host_server"
+      ],
+      "type": "string"
+    },
+    "FleetServerUpdateEntry": {
+      "description": "One row in `fleet_update_check.appAndServers`.",
+      "properties": {
+        "availableVersion": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "currentVersion": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "host": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "isLocal": {
+          "type": "boolean"
+        },
+        "kind": {
+          "$ref": "#/$defs/FleetServerKind"
+        },
+        "machineLabel": {
+          "type": "string"
+        },
+        "platform": {
+          "type": "string"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "selectable": {
+          "type": "boolean"
+        },
+        "updateAvailable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "host",
+        "machineLabel",
+        "platform",
+        "isLocal",
+        "kind",
+        "updateAvailable",
+        "selectable"
+      ],
+      "type": "object"
+    },
     "FleetSnapshot": {
       "properties": {
         "alerts": {
@@ -3861,6 +4093,95 @@
       },
       "required": [
         "machines"
+      ],
+      "type": "object"
+    },
+    "FleetUpdateApplyResult": {
+      "description": "Result of `fleet_update_apply`.",
+      "properties": {
+        "failed": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "openCodexOrderEnforced": {
+          "type": "boolean"
+        },
+        "runtimes": {
+          "items": {
+            "$ref": "#/$defs/FleetApplyItemResult"
+          },
+          "type": "array"
+        },
+        "servers": {
+          "items": {
+            "$ref": "#/$defs/FleetApplyItemResult"
+          },
+          "type": "array"
+        },
+        "skipped": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "succeeded": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "openCodexOrderEnforced",
+        "servers",
+        "runtimes",
+        "succeeded",
+        "failed",
+        "skipped"
+      ],
+      "type": "object"
+    },
+    "FleetUpdateCheckResult": {
+      "description": "Result of `fleet_update_check`.",
+      "properties": {
+        "appAndServers": {
+          "items": {
+            "$ref": "#/$defs/FleetServerUpdateEntry"
+          },
+          "type": "array"
+        },
+        "checkedAt": {
+          "type": "string"
+        },
+        "checkingMore": {
+          "type": "boolean"
+        },
+        "errors": {
+          "items": {
+            "$ref": "#/$defs/FleetHostError"
+          },
+          "type": "array"
+        },
+        "runtimes": {
+          "items": {
+            "$ref": "#/$defs/FleetRuntimeUpdateEntry"
+          },
+          "type": "array"
+        },
+        "timedOutHosts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "checkedAt",
+        "checkingMore",
+        "appAndServers",
+        "runtimes"
       ],
       "type": "object"
     },
@@ -8174,6 +8495,75 @@
         }
       ]
     },
+    "OpenCodexHostSyncFailure": {
+      "description": "Per-host failure entry returned by `opencodex_sync`.",
+      "properties": {
+        "error": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        },
+        "role": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OpenCodexRole"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "host",
+        "error"
+      ],
+      "type": "object"
+    },
+    "OpenCodexRole": {
+      "description": "OpenCodex topology role for a machine (Home must always update before Children).",
+      "enum": [
+        "home",
+        "child"
+      ],
+      "type": "string"
+    },
+    "OpenCodexSyncResult": {
+      "description": "Result of `opencodex_sync`.",
+      "properties": {
+        "failedHosts": {
+          "items": {
+            "$ref": "#/$defs/OpenCodexHostSyncFailure"
+          },
+          "type": "array"
+        },
+        "homeHost": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "modelsLoaded": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "syncedHosts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "syncedHosts",
+        "failedHosts",
+        "modelsLoaded"
+      ],
+      "type": "object"
+    },
     "ParentRef": {
       "description": "Parent link, written on the child (`parent: {threadId, byItemId}`).\nFor forks, `forkedFrom` records lineage for merge-back; `parent` controls child admission,\nthe child budget and a bot parent's worker brief.",
       "properties": {
@@ -9450,6 +9840,44 @@
         "context",
         "checkpointing",
         "identity"
+      ],
+      "type": "object"
+    },
+    "ProviderCliDiagnosis": {
+      "description": "Readiness probe summary for one provider CLI on a prepared host.",
+      "properties": {
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "healthy": {
+          "type": "boolean"
+        },
+        "installed": {
+          "type": "boolean"
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provider": {
+          "type": "string"
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "provider",
+        "installed",
+        "healthy"
       ],
       "type": "object"
     },
@@ -13243,6 +13671,85 @@
           "type": "string"
         }
       ]
+    },
+    "SshHostPrepareResult": {
+      "description": "Structured result returned by `ssh_host_prepare` / `ssh.host_prepare`.",
+      "properties": {
+        "arch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "host": {
+          "type": "string"
+        },
+        "os": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "providersDiagnosed": {
+          "items": {
+            "$ref": "#/$defs/ProviderCliDiagnosis"
+          },
+          "type": "array"
+        },
+        "serverHealthy": {
+          "type": "boolean"
+        },
+        "stage": {
+          "$ref": "#/$defs/SshHostPrepareStage"
+        },
+        "status": {
+          "$ref": "#/$defs/SshHostPrepareStatus"
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "host",
+        "status",
+        "stage",
+        "serverHealthy",
+        "providersDiagnosed"
+      ],
+      "type": "object"
+    },
+    "SshHostPrepareStage": {
+      "description": "Lifecycle stage reached by an `ssh_host_prepare` run.",
+      "enum": [
+        "validate",
+        "probe",
+        "transfer",
+        "verify",
+        "install",
+        "service_start",
+        "health_wait",
+        "provider_diagnosis",
+        "complete"
+      ],
+      "type": "string"
+    },
+    "SshHostPrepareStatus": {
+      "description": "High-level status of an `ssh_host_prepare` run.",
+      "enum": [
+        "ready",
+        "failed",
+        "installing"
+      ],
+      "type": "string"
     },
     "StopAgentResult": {
       "description": "One entry of `CommandValue.stopAgents`, in the order of the request's targets.",

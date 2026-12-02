@@ -934,7 +934,13 @@ pub fn phone_frame_allowed(frame: &ClientFrame) -> bool {
         | ClientFrame::RunScheduledTask { .. }
         // Denied: permanent bot deletion (destructive removal of bot profile, notes, routines,
         // and session thread is local-UI-only; mobile uses reversible archive_bot / restore_bot)
-        | ClientFrame::DeleteBot { .. } => false,
+        | ClientFrame::DeleteBot { .. }
+        // Denied: SSH host auto-bootstrap, fleet-wide update check/apply, and OpenCodex sync
+        // (privileged host-owner administration operations; local UI socket only)
+        | ClientFrame::SshHostPrepare { .. }
+        | ClientFrame::FleetUpdateCheck { .. }
+        | ClientFrame::FleetUpdateApply { .. }
+        | ClientFrame::OpencodexSync { .. } => false,
     }
 }
 

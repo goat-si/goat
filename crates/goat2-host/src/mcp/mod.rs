@@ -563,7 +563,10 @@ pub(crate) fn circuit_key_for_call(
     }
 
     // Remote SSH commands targeting an external host.
-    if matches!(path, "ssh.thread_launch" | "ssh.host_status") {
+    if matches!(
+        path,
+        "ssh.thread_launch" | "ssh.host_status" | "ssh.host_prepare"
+    ) {
         let target = args
             .get("host")
             .and_then(Value::as_str)
@@ -2035,6 +2038,7 @@ impl Service {
             "remote_update.pre_stage"
                 | "remote_update.apply_staged_restart"
                 | "remote_update.rollback"
+                | "ssh.host_prepare"
         ) && args
             .get("clientRequestId")
             .and_then(Value::as_str)

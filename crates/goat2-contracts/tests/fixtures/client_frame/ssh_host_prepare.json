@@ -1,0 +1,8 @@
+{
+  "type": "ssh_host_prepare",
+  "reqId": "req-ssh-prepare-1",
+  "clientRequestId": "cli-ssh-prepare-1",
+  "host": "build-linux-1",
+  "dataDir": "~/.goat2",
+  "port": 3773
+}

@@ -842,6 +842,10 @@ fn dedupe_args(frame: &Command) -> Value {
         }
         // External MCP server upserts carry write-only env/header secrets: digest only.
         Command::UpsertMcpServer { .. } => true,
+        // SSH host prepare may carry a Pen 2 join code secret: digest only.
+        Command::SshHostPrepare {
+            join_code: Some(_), ..
+        } => true,
         _ => false,
     };
     if secret { digest_of(&args) } else { args }
@@ -2499,6 +2503,10 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::UpdateScheduledTask { .. }
         | Command::DeleteScheduledTask { .. }
         | Command::RunScheduledTask { .. } => 12,
+        Command::SshHostPrepare { .. }
+        | Command::FleetUpdateCheck { .. }
+        | Command::FleetUpdateApply { .. }
+        | Command::OpencodexSync { .. } => 13,
     }
 }
 
@@ -2525,6 +2533,7 @@ fn execute_boxed<'a>(
         9 => Box::pin(execute_9(host, frame, arrived)),
         11 => Box::pin(execute_11(host, frame)),
         12 => Box::pin(execute_12(host, frame)),
+        13 => Box::pin(execute_13(host, frame)),
         _ => Box::pin(execute_10(host, frame, arrived)),
     }
 }
@@ -2874,6 +2883,79 @@ async fn execute_12(host: &Host, frame: Command) -> Executed {
             })
         }
         _ => Err(command_error(Reason::InvalidRequest, "unexpected scheduled task command").into()),
+    }
+}
+
+async fn execute_13(host: &Host, frame: Command) -> Executed {
+    match frame {
+        Command::SshHostPrepare {
+            host: ssh_host,
+            archive,
+            binary,
+            sha256,
+            base_url,
+            version,
+            data_dir,
+            join_code,
+            port,
+            force_upgrade,
+            ..
+        } => {
+            if let Err(msg) = crate::ssh::host_prepare::validate_ssh_host_alias(&ssh_host) {
+                return Err(command_error(Reason::InvalidRequest, msg).into());
+            }
+            let req = crate::ssh::host_prepare::SshHostPrepareRequest {
+                host: ssh_host,
+                archive: archive.map(std::path::PathBuf::from),
+                binary: binary.map(std::path::PathBuf::from),
+                sha256,
+                base_url,
+                version,
+                data_dir,
+                join_code,
+                port,
+                force_upgrade: force_upgrade.unwrap_or(false),
+            };
+            let transport = host.ssh_transport();
+            let result = crate::ssh::host_prepare::prepare_host(transport.as_ref(), &req).await;
+            Ok(CommandValue {
+                ssh_host_prepare: Some(Box::new(result)),
+                ..CommandValue::default()
+            })
+        }
+        Command::FleetUpdateCheck {
+            include_runtimes,
+            hosts,
+            ..
+        } => {
+            let updater = host.fleet_updater();
+            let result = updater.check(include_runtimes.unwrap_or(true), hosts).await;
+            Ok(CommandValue {
+                fleet_update_check: Some(Box::new(result)),
+                ..CommandValue::default()
+            })
+        }
+        Command::FleetUpdateApply {
+            server_ids,
+            runtime_ids,
+            ..
+        } => {
+            let updater = host.fleet_updater();
+            let result = updater.apply(server_ids, runtime_ids).await;
+            Ok(CommandValue {
+                fleet_update_apply: Some(Box::new(result)),
+                ..CommandValue::default()
+            })
+        }
+        Command::OpencodexSync { hosts, .. } => {
+            let updater = host.fleet_updater();
+            let result = updater.opencodex_sync(hosts).await;
+            Ok(CommandValue {
+                opencodex_sync: Some(Box::new(result)),
+                ..CommandValue::default()
+            })
+        }
+        _ => Err(command_error(Reason::InvalidRequest, "unexpected fleet updater command").into()),
     }
 }
 

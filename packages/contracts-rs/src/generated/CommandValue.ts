@@ -12,6 +12,8 @@ import type { ComputerUseControlState } from "./ComputerUseControlState.ts";
 import type { ComputerUsePermissions } from "./ComputerUsePermissions.ts";
 import type { DesktopAppsListing } from "./DesktopAppsListing.ts";
 import type { DirectoryBrowse } from "./DirectoryBrowse.ts";
+import type { FleetUpdateApplyResult } from "./FleetUpdateApplyResult.ts";
+import type { FleetUpdateCheckResult } from "./FleetUpdateCheckResult.ts";
 import type { ForgeProviderStatus } from "./ForgeProviderStatus.ts";
 import type { GitActionResult } from "./GitActionResult.ts";
 import type { GitCheckoutBranchResult } from "./GitCheckoutBranchResult.ts";
@@ -39,6 +41,7 @@ import type { MemoryRevertResult } from "./MemoryRevertResult.ts";
 import type { MemorySearchResult } from "./MemorySearchResult.ts";
 import type { MemorySemanticStatus } from "./MemorySemanticStatus.ts";
 import type { MemoryStatusSnapshot } from "./MemoryStatusSnapshot.ts";
+import type { OpenCodexSyncResult } from "./OpenCodexSyncResult.ts";
 import type { PhoneInvite } from "./PhoneInvite.ts";
 import type { Project } from "./Project.ts";
 import type { ProjectCreateResult } from "./ProjectCreateResult.ts";
@@ -53,6 +56,7 @@ import type { RequestId } from "./RequestId.ts";
 import type { RunId } from "./RunId.ts";
 import type { ScheduledTaskRunResult } from "./ScheduledTaskRunResult.ts";
 import type { ScheduledTaskView } from "./ScheduledTaskView.ts";
+import type { SshHostPrepareResult } from "./SshHostPrepareResult.ts";
 import type { StopAgentResult } from "./StopAgentResult.ts";
 import type { StorageCleanupReport } from "./StorageCleanupReport.ts";
 import type { SubagentActivity } from "./SubagentActivity.ts";
@@ -331,4 +335,20 @@ secret?: ManagedSecretEntry,
 /**
  * Result of `revoke_secret`: id of the revoked host-managed secret.
  */
-revokedSecretId?: string, };
+revokedSecretId?: string,
+/**
+ * Result of `ssh_host_prepare`.
+ */
+sshHostPrepare?: SshHostPrepareResult,
+/**
+ * Result of `fleet_update_check`.
+ */
+fleetUpdateCheck?: FleetUpdateCheckResult,
+/**
+ * Result of `fleet_update_apply`.
+ */
+fleetUpdateApply?: FleetUpdateApplyResult,
+/**
+ * Result of `opencodex_sync`.
+ */
+opencodexSync?: OpenCodexSyncResult, };
