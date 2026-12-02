@@ -142,7 +142,7 @@ trap 'rmdir "$LOCK" 2>/dev/null || true' EXIT
 verify_arch_slices() {
   local bin="$1"
   if [[ "$ARCH" == "universal" ]]; then
-    lipo "$bin" -verify_arch arm64 x86_64
+    lipo "$bin" -verify_arch arm64 && lipo "$bin" -verify_arch x86_64
   else
     lipo "$bin" -verify_arch "$ARCH"
   fi
