@@ -305,7 +305,7 @@ func (d *Daemon) opClients(ctx context.Context, reg *serviceReg, b []byte, extra
 	}
 	closeHandshakes(unconfirmed, handshakes)
 	if len(droppedIDs) > 0 {
-		d.notifyPushRevokeForDevices(ctx, droppedIDs)
+		d.notifyPushRevokeForDevicesAsync(droppedIDs)
 	}
 	e.fill(jsonLine(map[string]any{"t": "clients", "gen": gen}))
 	return e, true

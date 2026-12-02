@@ -548,6 +548,7 @@ fn parse_ttl_secs(raw: &str, json: bool) -> Result<u64, ParseError> {
 
 fn parse_connect_invite(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
     let mut ttl_secs = DEFAULT_INVITE_TTL_SECS;
+    let mut ttl_explicit = false;
     let mut phone = false;
     let mut idx = 0;
     while idx < args.len() {
@@ -567,11 +568,13 @@ fn parse_connect_invite(args: &[String], json: bool) -> Result<CliCommand, Parse
                     ));
                 };
                 ttl_secs = parse_ttl_secs(val, json)?;
+                ttl_explicit = true;
                 idx += 1;
             }
             other => {
                 if let Some(val) = other.strip_prefix("--ttl=") {
                     ttl_secs = parse_ttl_secs(val, json)?;
+                    ttl_explicit = true;
                     idx += 1;
                 } else {
                     return Err(ParseError::new(
@@ -582,6 +585,13 @@ fn parse_connect_invite(args: &[String], json: bool) -> Result<CliCommand, Parse
                 }
             }
         }
+    }
+    if phone && ttl_explicit {
+        return Err(ParseError::new(
+            "invalid_arguments",
+            "--ttl cannot be combined with --phone (phone pairing invites use a host-managed TTL)",
+            json,
+        ));
     }
     Ok(CliCommand::Connect(ConnectCommand::Invite {
         ttl_secs,

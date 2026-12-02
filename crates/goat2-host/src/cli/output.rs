@@ -641,9 +641,19 @@ fn render_connect_human(value: &Value, command: &crate::connect::ConnectCommand)
         ConnectCommand::Revoke { compromised, .. } => {
             let msg = value.get("message")?.as_str()?;
             if *compromised {
+                let base_msg = msg
+                    .strip_suffix(crate::connect::COMPROMISED_ROTATION_WARNING)
+                    .or_else(|| msg.split_once(" ACTION REQUIRED:").map(|(head, _)| head))
+                    .unwrap_or(msg)
+                    .trim_end();
+                let header = if base_msg.is_empty() {
+                    String::new()
+                } else {
+                    format!("{base_msg}\n\n")
+                };
                 return Some(format!(
-                    "{msg}\n\n\
-WARNING: Compromised revocation completed. Mandatory key & credential rotation required:\n\
+                    "{header}\
+WARNING: Target was revoked as COMPROMISED. Mandatory key & credential rotation required:\n\
   - Rotate SSH keys and authorized keys on all remaining machines.\n\
   - Rotate provider API keys, tokens, and stored secrets accessible to this node.\n\
   - Rotate inbound webhook signing secrets and revoke/re-issue active guest share links.\n\

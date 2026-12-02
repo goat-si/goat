@@ -575,30 +575,39 @@ impl GuestShareService {
     }
 
     /// Revoke all active guest shares associated with `thread_id`.
-    /// Returns the number of previously active shares transitioned to `Revoked`.
-    pub fn revoke_for_thread(&self, thread_id: &ThreadId) -> usize {
+    /// Persists the revocation to SQLite first when configured so in-memory state never diverges
+    /// on storage failure. Returns the number of previously active shares transitioned to `Revoked`.
+    pub fn revoke_for_thread(&self, thread_id: &ThreadId) -> Result<usize, ShareLinkError> {
         let now_ms = (self.clock)();
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut revoked = 0;
-        for record in state.shares.values_mut() {
-            if record.thread_id == *thread_id
-                && record.status == GuestShareStatus::Active
-                && now_ms < record.expires_at_ms
-            {
+        let target_ids: Vec<String> = state
+            .shares
+            .iter()
+            .filter(|(_, record)| {
+                record.thread_id == *thread_id
+                    && record.status == GuestShareStatus::Active
+                    && now_ms < record.expires_at_ms
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        if target_ids.is_empty() {
+            return Ok(0);
+        }
+        if let Some(store) = &self.store {
+            store
+                .revoke_guest_shares_for_thread(thread_id.as_str(), now_ms)
+                .map_err(|err| ShareLinkError::Storage(err.kind()))?;
+        }
+        for id in &target_ids {
+            if let Some(record) = state.shares.get_mut(id) {
                 record.status = GuestShareStatus::Revoked;
                 record.revoked_at_ms = Some(now_ms);
-                revoked += 1;
             }
         }
-        if revoked > 0
-            && let Some(store) = &self.store
-        {
-            let _ = store.revoke_guest_shares_for_thread(thread_id.as_str(), now_ms);
-        }
-        revoked
+        Ok(target_ids.len())
     }
 
     /// List all known share metadata records for `thread_id` with live expiry status computed.

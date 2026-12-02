@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
@@ -289,8 +290,17 @@ func (d *Daemon) requireV11(ctx context.Context, what string) error {
 
 // bindAccount signs an account record (nil unbinds) and pushes it, once every member runs pen 1.1.
 func (d *Daemon) bindAccount(ctx context.Context, acct *mesh.Account) ([]PushResult, error) {
+	return d.bindAccountAndApply(ctx, acct, nil)
+}
+
+// bindAccountAndApply is bindAccount that applies localState atomically in place of
+// syncLocalAccountFromBinding so uplinks start with the new entitlement token on the first dial.
+func (d *Daemon) bindAccountAndApply(ctx context.Context, acct *mesh.Account, localState *LocalAccountState) ([]PushResult, error) {
 	cur := d.view().Account
 	if acct == nil && cur == nil || acct != nil && cur != nil && *acct == *cur {
+		if localState != nil {
+			d.SetLocalAccountState(localState)
+		}
 		return nil, nil
 	}
 	if err := d.requireV11(ctx, "the mesh's account binding changes"); err != nil {
@@ -299,7 +309,9 @@ func (d *Daemon) bindAccount(ctx context.Context, acct *mesh.Account) ([]PushRes
 	if _, err := d.mesh().Append(d.id, mesh.TypeAccount, d.now().UnixMilli(), mesh.Fields{Bind: acct}); err != nil {
 		return nil, err
 	}
-	if acct != nil {
+	if localState != nil {
+		d.SetLocalAccountState(localState)
+	} else if acct != nil {
 		d.syncLocalAccountFromBinding(acct)
 	}
 	d.viewChanged()
@@ -642,8 +654,10 @@ func checkListed(ctx context.Context, relays []string, id *ident.Identity, m log
 }
 
 const (
-	accountStateFile = "account_state.json"
-	deleteIntentFile = "delete_intent.json"
+	accountStateFile     = "account_state.json"
+	entitlementTokenFile = "entitlement.token"
+	deleteIntentFile     = "delete_intent.json"
+	pushRevokeTimeout    = 15 * time.Second
 	// DeleteAccountConfirmPhrase is the exact phrase required alongside Confirm=true to run account deletion.
 	DeleteAccountConfirmPhrase = "DELETE ACCOUNT"
 )
@@ -680,11 +694,28 @@ func (d *Daemon) loadLocalAccountState() {
 	ok, err := d.st.ReadJSON(accountStateFile, &st)
 	if err != nil {
 		d.opt.Logf("%s: %v", accountStateFile, err)
-		return
-	}
-	if ok {
+	} else if ok {
 		d.localAcct = &st
 	}
+	raw, tokOK, err := d.st.ReadBytes(entitlementTokenFile)
+	if err != nil {
+		d.opt.Logf("%s: %v", entitlementTokenFile, err)
+		return
+	}
+	if !tokOK {
+		return
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		zeroSecretBytes(raw)
+		return
+	}
+	entCopy := slices.Clone(trimmed)
+	zeroSecretBytes(raw)
+	if d.localAcct == nil {
+		d.localAcct = &LocalAccountState{}
+	}
+	d.localAcct.EntitlementRaw = entCopy
 }
 
 func (d *Daemon) persistLocalAccountState(st *LocalAccountState) error {
@@ -695,6 +726,17 @@ func (d *Daemon) persistLocalAccountState(st *LocalAccountState) error {
 		return nil
 	}
 	return d.st.WriteJSON(accountStateFile, st, 0o600)
+}
+
+func (d *Daemon) persistEntitlementToken(raw []byte) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		if err := os.Remove(d.st.Path(entitlementTokenFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	return d.st.WriteAtomic(entitlementTokenFile, trimmed, 0o600)
 }
 
 func (d *Daemon) loadDeleteIntent() (*deleteIntent, bool, error) {
@@ -721,10 +763,24 @@ func (d *Daemon) syncLocalAccountFromBinding(acct *mesh.Account) {
 	if acct == nil {
 		return
 	}
+	d.acctSave.Lock()
 	d.mu.Lock()
 	var next LocalAccountState
+	var prevAccountID string
+	var hadEnt bool
 	if d.localAcct != nil {
+		prevAccountID = d.localAcct.AccountID
+		hadEnt = len(bytes.TrimSpace(d.localAcct.EntitlementRaw)) > 0
 		next = *d.localAcct
+	}
+	resolvedID := acct.AccountID
+	if resolvedID == "" {
+		resolvedID = acct.Sub
+	}
+	accountSwitched := prevAccountID != "" && resolvedID != "" && prevAccountID != resolvedID
+	if accountSwitched && hadEnt {
+		zeroSecretBytes(d.localAcct.EntitlementRaw)
+		next.EntitlementRaw = nil
 	}
 	if acct.AccountID != "" {
 		next.AccountID = acct.AccountID
@@ -739,11 +795,19 @@ func (d *Daemon) syncLocalAccountFromBinding(acct *mesh.Account) {
 	}
 	d.localAcct = &next
 	snapshot := next
+	snapshot.EntitlementRaw = nil
+	snapshot.RoomKey = nil
 	d.mu.Unlock()
 	if err := d.persistLocalAccountState(&snapshot); err != nil {
 		d.opt.Logf("%s: %v", accountStateFile, err)
 	}
-	d.reconcileAccountUplinks(false)
+	if accountSwitched && hadEnt {
+		if err := d.persistEntitlementToken(nil); err != nil {
+			d.opt.Logf("%s: %v", entitlementTokenFile, err)
+		}
+	}
+	d.acctSave.Unlock()
+	d.reconcileAccountUplinks(accountSwitched && hadEnt)
 }
 
 // entitlementToken returns the current in-memory signed entitlement JWT, or "" when none is set.
@@ -771,14 +835,16 @@ func (d *Daemon) allowRelayUplinks() bool {
 	return strings.TrimSpace(d.localAcct.AccountID) != "" || len(d.localAcct.EntitlementRaw) > 0
 }
 
-// SetEntitlementToken replaces the daemon's in-memory signed entitlement JWT (zeroing any prior
-// bytes) and reconciles or redials relay uplinks immediately so the updated header takes effect.
+// SetEntitlementToken replaces the daemon's signed entitlement JWT (zeroing any prior bytes),
+// persists or removes entitlement.token (0600), and reconciles or redials relay uplinks immediately
+// so the updated header takes effect.
 func (d *Daemon) SetEntitlementToken(token string) {
 	token = strings.TrimSpace(token)
 	var entBytes []byte
 	if token != "" {
 		entBytes = []byte(token)
 	}
+	d.acctSave.Lock()
 	d.mu.Lock()
 	var prevTok string
 	if d.localAcct != nil {
@@ -789,28 +855,62 @@ func (d *Daemon) SetEntitlementToken(token string) {
 		d.localAcct = &LocalAccountState{EntitlementRaw: entBytes}
 	}
 	d.mu.Unlock()
+	if err := d.persistEntitlementToken([]byte(token)); err != nil {
+		d.opt.Logf("%s: %v", entitlementTokenFile, err)
+	}
+	d.acctSave.Unlock()
 	d.reconcileAccountUplinks(prevTok != token)
 }
 
 // SetLocalAccountState replaces the daemon's cached local account state, explicitly zeroing any
-// previously cached secret buffers and persisting non-secret metadata to account_state.json (0600).
+// previously cached secret buffers, persisting non-secret metadata to account_state.json (0600)
+// and any entitlement token to entitlement.token (0600). When st omits EntitlementRaw for the same
+// account (or when no prior account ID was set), an existing entitlement token is preserved.
 // When the daemon is running, uplinks are reconciled or redialed immediately to reflect the change.
 func (d *Daemon) SetLocalAccountState(st *LocalAccountState) {
+	d.acctSave.Lock()
 	d.mu.Lock()
 	var prevTok string
+	var preservedEnt []byte
+	var preservedPush []string
 	if prev := d.localAcct; prev != nil {
 		prevTok = strings.TrimSpace(string(prev.EntitlementRaw))
-		zeroSecretBytes(prev.EntitlementRaw)
-		zeroSecretBytes(prev.RoomKey)
+		if st != nil && len(bytes.TrimSpace(st.EntitlementRaw)) == 0 && len(bytes.TrimSpace(prev.EntitlementRaw)) > 0 {
+			if prev.AccountID == "" || prev.AccountID == st.AccountID {
+				preservedEnt = slices.Clone(prev.EntitlementRaw)
+			}
+		}
+		if st != nil && len(st.PushDeviceIDs) == 0 && len(prev.PushDeviceIDs) > 0 {
+			if prev.AccountID != "" && prev.AccountID == st.AccountID {
+				preservedPush = slices.Clone(prev.PushDeviceIDs)
+			}
+		}
+		if prev != st {
+			zeroSecretBytes(prev.EntitlementRaw)
+			zeroSecretBytes(prev.RoomKey)
+		}
 	}
-	d.localAcct = st
 	var nextTok string
+	var entToPersist []byte
 	var snapshot *LocalAccountState
-	if st != nil {
-		nextTok = strings.TrimSpace(string(st.EntitlementRaw))
-		cp := *st
-		cp.Identities = slices.Clone(st.Identities)
-		cp.PushDeviceIDs = slices.Clone(st.PushDeviceIDs)
+	if st == nil {
+		d.localAcct = nil
+	} else {
+		next := *st
+		if len(preservedEnt) > 0 {
+			next.EntitlementRaw = preservedEnt
+		}
+		if len(preservedPush) > 0 {
+			next.PushDeviceIDs = preservedPush
+		}
+		next.Identities = slices.Clone(next.Identities)
+		next.PushDeviceIDs = slices.Clone(next.PushDeviceIDs)
+		d.localAcct = &next
+		nextTok = strings.TrimSpace(string(next.EntitlementRaw))
+		if nextTok != "" {
+			entToPersist = []byte(nextTok)
+		}
+		cp := next
 		cp.EntitlementRaw = nil
 		cp.RoomKey = nil
 		snapshot = &cp
@@ -819,6 +919,10 @@ func (d *Daemon) SetLocalAccountState(st *LocalAccountState) {
 	if err := d.persistLocalAccountState(snapshot); err != nil {
 		d.opt.Logf("%s: %v", accountStateFile, err)
 	}
+	if err := d.persistEntitlementToken(entToPersist); err != nil {
+		d.opt.Logf("%s: %v", entitlementTokenFile, err)
+	}
+	d.acctSave.Unlock()
 	d.reconcileAccountUplinks(prevTok != nextTok)
 }
 
@@ -900,13 +1004,14 @@ func (d *Daemon) nodeName() string {
 	return "pen"
 }
 
-// AccountLoginResult is the reply for control op "account.login".
+// AccountLoginResult is the reply for control ops "account.login" and "account.login.complete".
 type AccountLoginResult struct {
 	Provider        string        `json:"provider"`
 	LoginURL        string        `json:"loginUrl"`
 	VerificationURI string        `json:"verificationUri,omitempty"`
 	UserCode        string        `json:"userCode,omitempty"`
 	DeviceCode      string        `json:"deviceCode,omitempty"`
+	Interval        int           `json:"interval,omitempty"`
 	ExpiresIn       int           `json:"expiresIn,omitempty"`
 	ExpiresAt       int64         `json:"expiresAt,omitempty"`
 	NativeRequired  bool          `json:"nativeRequired,omitempty"`
@@ -925,6 +1030,109 @@ func (d *Daemon) AccountLogin(ctx context.Context, provider, loginURL string) (A
 // persists canonical LocalAccountState when sign-in succeeds.
 func (d *Daemon) AccountLoginComplete(ctx context.Context, provider, loginURL string) (AccountLoginResult, error) {
 	return d.accountLogin(ctx, provider, loginURL, true)
+}
+
+// AccountLoginCompleteDevice completes an already-started device flow (Wait -> Register ->
+// bindAccount -> SetLocalAccountState) so callers can display verificationUri/userCode from
+// AccountLogin before blocking on token polling.
+func (d *Daemon) AccountLoginCompleteDevice(ctx context.Context, provider, loginURL string, st login.Start) (AccountLoginResult, error) {
+	if d.isAccountDeleting() {
+		return AccountLoginResult{}, login.ErrAccountDeleting
+	}
+	provider = strings.ToLower(strings.TrimSpace(provider))
+	if provider == "" {
+		provider = strings.ToLower(strings.TrimSpace(st.Provider))
+	}
+	if provider == "" {
+		provider = login.ProviderGoogle
+	}
+	if provider == login.ProviderApple {
+		return AccountLoginResult{}, errors.New("apple sign-in requires a native identity token exchange, not device flow")
+	}
+	if !login.ValidProvider(provider) {
+		return AccountLoginResult{}, fmt.Errorf("unsupported account provider %q", provider)
+	}
+	loginURL = strings.TrimRight(strings.TrimSpace(loginURL), "/")
+	if loginURL == "" {
+		loginURL = strings.TrimRight(strings.TrimSpace(login.DefaultURL), "/")
+	}
+	if loginURL == "" {
+		return AccountLoginResult{}, errors.New(login.NoServiceYet)
+	}
+	st.DeviceCode = strings.TrimSpace(st.DeviceCode)
+	if st.DeviceCode == "" {
+		return AccountLoginResult{}, errors.New("deviceCode is required to complete device login")
+	}
+	if st.Interval < 1 {
+		st.Interval = 2
+	}
+	prov := strings.ToLower(strings.TrimSpace(st.Provider))
+	if prov == "" {
+		prov = provider
+	}
+	var expiresAt int64
+	if st.ExpiresIn > 0 {
+		expiresAt = d.now().Add(time.Duration(st.ExpiresIn) * time.Second).UnixMilli()
+	}
+	res := AccountLoginResult{
+		Provider:        prov,
+		LoginURL:        loginURL,
+		VerificationURI: st.VerificationURI,
+		UserCode:        st.UserCode,
+		DeviceCode:      st.DeviceCode,
+		Interval:        st.Interval,
+		ExpiresIn:       st.ExpiresIn,
+		ExpiresAt:       expiresAt,
+		Account:         d.AccountStatus(),
+	}
+	cl := login.New(loginURL)
+	tok, err := cl.Wait(ctx, d.id, st)
+	if err != nil {
+		return res, err
+	}
+	if d.isAccountDeleting() {
+		return res, login.ErrAccountDeleting
+	}
+	identities := slices.Clone(tok.Account.Identities)
+	if len(identities) == 0 && tok.Account.Sub != "" {
+		identities = []login.AccountIdentity{{
+			Provider:    prov,
+			ProviderSub: tok.Account.Sub,
+			Email:       tok.Account.Email,
+			DisplayName: tok.Account.DisplayName,
+		}}
+	}
+	var entRaw []byte
+	if ent := strings.TrimSpace(tok.Entitlement); ent != "" {
+		entRaw = []byte(ent)
+	}
+	localState := &LocalAccountState{
+		AccountID:      tok.Account.CanonicalAccountID(),
+		Provider:       prov,
+		LoginURL:       loginURL,
+		Identities:     identities,
+		EntitlementRaw: entRaw,
+	}
+	meshID := d.view().MeshID
+	if meshID != "" {
+		if err := cl.Register(ctx, d.id, tok.Assertion, meshID); err != nil {
+			return res, err
+		}
+		bindAcct := &mesh.Account{
+			LoginURL:  loginURL,
+			LoginKey:  mesh.LoginKey{Kid: tok.LoginKey.Kid, Pub: tok.LoginKey.Pub},
+			Sub:       tok.Account.Sub,
+			AccountID: tok.Account.AccountID,
+			Provider:  prov,
+		}
+		if _, err := d.bindAccountAndApply(ctx, bindAcct, localState); err != nil {
+			return res, err
+		}
+	} else {
+		d.SetLocalAccountState(localState)
+	}
+	res.Account = d.AccountStatus()
+	return res, nil
 }
 
 func (d *Daemon) accountLogin(ctx context.Context, provider, loginURL string, wait bool) (AccountLoginResult, error) {
@@ -963,60 +1171,24 @@ func (d *Daemon) accountLogin(ctx context.Context, provider, loginURL string, wa
 	if prov == "" {
 		prov = provider
 	}
+	if wait {
+		return d.AccountLoginCompleteDevice(ctx, prov, loginURL, st)
+	}
 	var expiresAt int64
 	if st.ExpiresIn > 0 {
 		expiresAt = d.now().Add(time.Duration(st.ExpiresIn) * time.Second).UnixMilli()
 	}
-	res := AccountLoginResult{
+	return AccountLoginResult{
 		Provider:        prov,
 		LoginURL:        loginURL,
 		VerificationURI: st.VerificationURI,
 		UserCode:        st.UserCode,
 		DeviceCode:      st.DeviceCode,
+		Interval:        st.Interval,
 		ExpiresIn:       st.ExpiresIn,
 		ExpiresAt:       expiresAt,
 		Account:         d.AccountStatus(),
-	}
-	if !wait {
-		return res, nil
-	}
-	tok, err := cl.Wait(ctx, d.id, st)
-	if err != nil {
-		return res, err
-	}
-	meshID := d.view().MeshID
-	if meshID != "" {
-		if err := cl.Register(ctx, d.id, tok.Assertion, meshID); err != nil {
-			return res, err
-		}
-		bindAcct := &mesh.Account{
-			LoginURL:  loginURL,
-			LoginKey:  mesh.LoginKey{Kid: tok.LoginKey.Kid, Pub: tok.LoginKey.Pub},
-			Sub:       tok.Account.Sub,
-			AccountID: tok.Account.AccountID,
-			Provider:  prov,
-		}
-		if _, err := d.bindAccount(ctx, bindAcct); err != nil {
-			return res, err
-		}
-	}
-	identities := slices.Clone(tok.Account.Identities)
-	if len(identities) == 0 && tok.Account.Sub != "" {
-		identities = []login.AccountIdentity{{
-			Provider:    prov,
-			ProviderSub: tok.Account.Sub,
-			Email:       tok.Account.Email,
-			DisplayName: tok.Account.DisplayName,
-		}}
-	}
-	d.SetLocalAccountState(&LocalAccountState{
-		AccountID:  tok.Account.CanonicalAccountID(),
-		Provider:   prov,
-		LoginURL:   loginURL,
-		Identities: identities,
-	})
-	res.Account = d.AccountStatus()
-	return res, nil
+	}, nil
 }
 
 // AccountLogoutResult is the reply for control op "account.logout".
@@ -1039,6 +1211,7 @@ func (d *Daemon) AccountLogoutContext(ctx context.Context) (AccountLogoutResult,
 	var accountID string
 	var pushDevices []string
 	var hadEnt bool
+	d.acctSave.Lock()
 	d.mu.Lock()
 	if prev := d.localAcct; prev != nil {
 		accountID = prev.AccountID
@@ -1051,7 +1224,10 @@ func (d *Daemon) AccountLogoutContext(ctx context.Context) (AccountLogoutResult,
 		d.localAcct = nil
 	}
 	d.mu.Unlock()
-	if err := d.persistLocalAccountState(nil); err != nil {
+	acctErr := d.persistLocalAccountState(nil)
+	entErr := d.persistEntitlementToken(nil)
+	d.acctSave.Unlock()
+	if err := errors.Join(acctErr, entErr); err != nil {
 		return AccountLogoutResult{}, err
 	}
 	if len(pushDevices) > 0 && d.opt.OnPushRevoke != nil {
@@ -1064,12 +1240,11 @@ func (d *Daemon) AccountLogoutContext(ctx context.Context) (AccountLogoutResult,
 				}
 			}
 		}
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		if err := d.opt.OnPushRevoke(ctx, accountID, pushDevices); err != nil {
+		pctx, cancel := pushRevokeContext(ctx)
+		if err := d.opt.OnPushRevoke(pctx, accountID, pushDevices); err != nil {
 			d.opt.Logf("push revoke on logout: %v", err)
 		}
+		cancel()
 	}
 	relayMode := "relay-active"
 	if d.opt.ZeroRelayAnonymous {
@@ -1369,6 +1544,7 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 	// Step 5: clear_local_state
 	clearedForgets, forgetErr := d.forgets.clearAll()
 	_, pendErr2 := d.pending.clearAll()
+	d.acctSave.Lock()
 	d.mu.Lock()
 	if st := d.localAcct; st != nil {
 		zeroSecretBytes(st.EntitlementRaw)
@@ -1379,11 +1555,13 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 	}
 	d.mu.Unlock()
 	acctFileErr := d.persistLocalAccountState(nil)
+	entFileErr := d.persistEntitlementToken(nil)
+	d.acctSave.Unlock()
 	var intentRmErr error
 	if firstErr == nil {
 		intentRmErr = d.removeDeleteIntent()
 	}
-	if err := errors.Join(forgetErr, pendErr2, acctFileErr, intentRmErr); err != nil {
+	if err := errors.Join(forgetErr, pendErr2, acctFileErr, entFileErr, intentRmErr); err != nil {
 		recordErr(err)
 		res.Steps = append(res.Steps, DeleteAccountStep{
 			Step:   "clear_local_state",
@@ -1484,13 +1662,22 @@ func (d *Daemon) revokeAllServiceClients() (clientsRevoked, sessionsClosed int) 
 	return clientsRevoked, len(waits)
 }
 
-// notifyPushRevokeForDevices removes deviceIDs from cached local PushDeviceIDs (persisting
-// account_state.json when changed) and invokes d.opt.OnPushRevoke with no daemon locks held.
-func (d *Daemon) notifyPushRevokeForDevices(ctx context.Context, deviceIDs []string) {
-	if len(deviceIDs) == 0 {
-		return
+func pushRevokeContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		return context.WithTimeout(context.Background(), pushRevokeTimeout)
 	}
-	var unique []string
+	if _, hasDeadline := ctx.Deadline(); hasDeadline {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, pushRevokeTimeout)
+}
+
+// pruneLocalPushDevices deduplicates deviceIDs, removes them from cached local PushDeviceIDs
+// (persisting account_state.json when changed), and resolves the active account ID.
+func (d *Daemon) pruneLocalPushDevices(deviceIDs []string) (accountID string, unique []string) {
+	if len(deviceIDs) == 0 {
+		return "", nil
+	}
 	for _, id := range deviceIDs {
 		id = strings.TrimSpace(id)
 		if id != "" && !slices.Contains(unique, id) {
@@ -1498,10 +1685,10 @@ func (d *Daemon) notifyPushRevokeForDevices(ctx context.Context, deviceIDs []str
 		}
 	}
 	if len(unique) == 0 {
-		return
+		return "", nil
 	}
-	var accountID string
 	var snapshot *LocalAccountState
+	d.acctSave.Lock()
 	d.mu.Lock()
 	if st := d.localAcct; st != nil {
 		accountID = st.AccountID
@@ -1532,6 +1719,7 @@ func (d *Daemon) notifyPushRevokeForDevices(ctx context.Context, deviceIDs []str
 			d.opt.Logf("%s: %v", accountStateFile, err)
 		}
 	}
+	d.acctSave.Unlock()
 	if accountID == "" {
 		if v := d.view(); v != nil && v.Account != nil {
 			if v.Account.AccountID != "" {
@@ -1541,15 +1729,42 @@ func (d *Daemon) notifyPushRevokeForDevices(ctx context.Context, deviceIDs []str
 			}
 		}
 	}
-	if d.opt.OnPushRevoke == nil {
+	return accountID, unique
+}
+
+// notifyPushRevokeForDevices removes deviceIDs from cached local PushDeviceIDs (persisting
+// account_state.json when changed) and invokes d.opt.OnPushRevoke with no daemon locks held.
+func (d *Daemon) notifyPushRevokeForDevices(ctx context.Context, deviceIDs []string) {
+	accountID, unique := d.pruneLocalPushDevices(deviceIDs)
+	if len(unique) == 0 || d.opt.OnPushRevoke == nil {
 		return
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if err := d.opt.OnPushRevoke(ctx, accountID, unique); err != nil {
+	pctx, cancel := pushRevokeContext(ctx)
+	defer cancel()
+	if err := d.opt.OnPushRevoke(pctx, accountID, unique); err != nil {
 		d.opt.Logf("push revoke (%v): %v", unique, err)
 	}
+}
+
+// notifyPushRevokeForDevicesAsync synchronously prunes local PushDeviceIDs and persists
+// account_state.json, then dispatches the remote OnPushRevoke callback asynchronously on a
+// bounded timeout so slow push endpoints never stall the service op loop.
+func (d *Daemon) notifyPushRevokeForDevicesAsync(deviceIDs []string) {
+	accountID, unique := d.pruneLocalPushDevices(deviceIDs)
+	if len(unique) == 0 || d.opt.OnPushRevoke == nil {
+		return
+	}
+	base := d.runContext()
+	if base == nil {
+		base = context.Background()
+	}
+	d.spawn(func() {
+		pctx, cancel := context.WithTimeout(base, pushRevokeTimeout)
+		defer cancel()
+		if err := d.opt.OnPushRevoke(pctx, accountID, unique); err != nil {
+			d.opt.Logf("push revoke (%v): %v", unique, err)
+		}
+	})
 }
 
 func validPushDeviceID(id string) bool {

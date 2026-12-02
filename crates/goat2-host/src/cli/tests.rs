@@ -788,15 +788,21 @@ fn parses_all_connect_subcommands_and_flags() {
             phone: true,
         })
     );
-    assert_eq!(
-        parse_slice(&["connect", "invite", "--phone", "--ttl", "300"])
-            .unwrap()
-            .command,
-        CliCommand::Connect(ConnectCommand::Invite {
-            ttl_secs: 300,
-            phone: true,
-        })
-    );
+    // --ttl cannot be combined with --phone (phone invites use a host-managed TTL).
+    for combo in [
+        &["connect", "invite", "--phone", "--ttl", "300"][..],
+        &["connect", "invite", "--ttl", "600", "--phone"][..],
+        &["connect", "invite", "--phone", "--ttl=300"][..],
+    ] {
+        let err = parse_slice(combo).unwrap_err();
+        assert_eq!(err.code, "invalid_arguments");
+        assert!(
+            err.message
+                .contains("--ttl cannot be combined with --phone"),
+            "unexpected error: {}",
+            err.message
+        );
+    }
 
     // join with and without --name.
     assert_eq!(
@@ -1136,7 +1142,9 @@ fn formats_connect_human_and_json_outputs_cleanly() {
     assert!(login_human.stdout.contains("Login provider: github"));
     assert!(login_human.stdout.contains("User code: ABCD-EFGH"));
 
-    // Compromised revoke human output prints prominent mandatory rotation warnings.
+    // Compromised revoke human output deduplicates the rotation warning (strips single-line
+    // ACTION REQUIRED suffix before printing structured WARNING block), while JSON output keeps
+    // the full message intact.
     let revoke_cmd = CliCommand::Connect(ConnectCommand::Revoke {
         target_id: "bbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
         compromised: true,
@@ -1145,22 +1153,46 @@ fn formats_connect_human_and_json_outputs_cleanly() {
         "targetId": "bbbbbbbbbbbbbbbbbbbbbbbbbb",
         "revoked": true,
         "targetKind": "member",
-        "message": "Revoked compromised member bbbbbbbbbbbbbbbbbbbbbbbbbb."
+        "message": format!(
+            "Revoked compromised member bbbbbbbbbbbbbbbbbbbbbbbbbb. {}",
+            crate::connect::COMPROMISED_ROTATION_WARNING
+        )
     });
     let revoke_human = format_outcome(
-        &CliOutcome::Applied(revoke_payload),
+        &CliOutcome::Applied(revoke_payload.clone()),
         Some(&revoke_cmd),
         false,
     );
     assert!(
         revoke_human
             .stdout
-            .contains("WARNING: Compromised revocation completed")
+            .contains("Revoked compromised member bbbbbbbbbbbbbbbbbbbbbbbbbb.")
     );
-    assert!(revoke_human.stdout.contains("Rotate SSH keys"));
+    assert!(
+        !revoke_human.stdout.contains("ACTION REQUIRED:"),
+        "human output must not duplicate ACTION REQUIRED line alongside WARNING block: {}",
+        revoke_human.stdout
+    );
+    assert!(revoke_human.stdout.contains(
+        "WARNING: Target was revoked as COMPROMISED. Mandatory key & credential rotation required:"
+    ));
+    assert_eq!(revoke_human.stdout.matches("Rotate SSH keys").count(), 1);
     assert!(revoke_human.stdout.contains("provider API keys"));
     assert!(revoke_human.stdout.contains("webhook signing secrets"));
     assert!(revoke_human.stdout.contains("guest share links"));
+
+    let revoke_json = format_outcome(
+        &CliOutcome::Applied(revoke_payload),
+        Some(&revoke_cmd),
+        true,
+    );
+    let revoke_decoded: Value = serde_json::from_str(&revoke_json.stdout).unwrap();
+    assert!(
+        revoke_decoded["message"]
+            .as_str()
+            .unwrap()
+            .contains("ACTION REQUIRED:")
+    );
 }
 
 #[cfg(unix)]

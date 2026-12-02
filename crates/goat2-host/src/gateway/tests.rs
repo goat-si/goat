@@ -15,8 +15,8 @@ use crate::gateway::share_links::{
 };
 use crate::gateway::store::GatewayStore;
 use crate::gateway::webhooks::{
-    InboundWebhookRequest, MAX_DELIVERY_ID_LEN, MAX_FUTURE_SKEW_SECS, WebhookAuthScheme,
-    WebhookEndpoint, WebhookGatewayError, WebhookIngressGateway, WebhookSecret,
+    GITHUB_REPLAY_RETENTION_SECS, InboundWebhookRequest, MAX_DELIVERY_ID_LEN, MAX_FUTURE_SKEW_SECS,
+    WebhookAuthScheme, WebhookEndpoint, WebhookGatewayError, WebhookIngressGateway, WebhookSecret,
     compute_github_signature, compute_slack_signature, compute_webhook_signature,
 };
 use crate::secrets::approval_values::ApprovalValues;
@@ -427,7 +427,9 @@ fn guest_share_revocation_single_idempotent_and_bulk_thread() {
     assert_eq!(revoked_second.revoked_at_ms, Some(revoked_at_first));
 
     // Bulk revoke for thread_a revokes remaining active share (a2) without touching thread_b
-    let count = service.revoke_for_thread(&thread_a);
+    let count = service
+        .revoke_for_thread(&thread_a)
+        .expect("revoke for thread");
     assert_eq!(count, 1);
     assert_eq!(
         service.verify(tok_a2.as_str(), &thread_a),
@@ -1227,8 +1229,12 @@ fn webhook_registration_validation_and_unknown_endpoint() {
         ))
         .expect("register temp");
     assert!(gateway.get_config("wh-temp").is_some());
-    assert!(gateway.remove_endpoint("wh-temp"));
-    assert!(!gateway.remove_endpoint("wh-temp"));
+    assert!(gateway.remove_endpoint("wh-temp").expect("remove endpoint"));
+    assert!(
+        !gateway
+            .remove_endpoint("wh-temp")
+            .expect("remove missing endpoint")
+    );
 }
 
 #[test]
@@ -1483,8 +1489,11 @@ fn webhook_unauthenticated_flood_cannot_exhaust_authenticated_rate_limit_and_ip_
         );
     }
 
-    // 2. Flood from one attacker source_ip: hits the separate unauth IP guard after 3 failures
-    //    without spending more HMAC CPU or touching the endpoint's authenticated rate budget.
+    // 2. Flood from one shared source_ip (e.g. GitHub/Slack IP pool): further invalid requests
+    //    from that IP hit the separate unauth IP guard (HTTP 429) without touching the endpoint's
+    //    authenticated rate budget, AND without blocking legitimate signed deliveries from the
+    //    exact same IP!
+    let shared_ip = "203.0.113.77";
     for i in 0..3 {
         let bad_ip = make_signed_webhook_request(
             "wh-dos",
@@ -1493,28 +1502,35 @@ fn webhook_unauthenticated_flood_cannot_exhaust_authenticated_rate_limit_and_ip_
             format!(r#"{{"ip_bad":{i}}}"#).as_bytes(),
             None,
         )
-        .with_source_ip("203.0.113.77");
+        .with_source_ip(shared_ip);
         assert_eq!(
             gateway.verify_delivery(&bad_ip).unwrap().verdict,
             WebhookIngressVerdict::RejectedInvalidSignature
         );
     }
-    let hmacs_before_ip_block = gateway.hmac_evaluations();
     let blocked_ip = make_signed_webhook_request("wh-dos", &wrong_secret, ts, b"{}", None)
-        .with_source_ip("203.0.113.77");
+        .with_source_ip(shared_ip);
     let d_ip_limited = gateway.verify_delivery(&blocked_ip).unwrap();
     assert_eq!(
         d_ip_limited.verdict,
         WebhookIngressVerdict::RejectedRateLimited
     );
     assert!(d_ip_limited.retry_after_secs.is_some_and(|s| s >= 1));
+
+    // Also verify missing-signature probes from the flooded IP receive 429.
+    let missing_sig_flooded = InboundWebhookRequest::new("wh-dos", BTreeMap::new(), b"{}".to_vec())
+        .with_source_ip(shared_ip);
     assert_eq!(
-        gateway.hmac_evaluations(),
-        hmacs_before_ip_block,
-        "IP guard must short-circuit before HMAC"
+        gateway
+            .verify_delivery(&missing_sig_flooded)
+            .unwrap()
+            .verdict,
+        WebhookIngressVerdict::RejectedRateLimited
     );
 
-    // 3. The endpoint's authenticated rate_limit_per_minute = 2 budget is STILL completely intact!
+    // 3. Validly signed Standard, GitHub, and Slack deliveries from that EXACT SAME flooded IP
+    //    STILL pass HMAC and succeed (no shared-IP DoS!), and the endpoint's authenticated budget
+    //    remains completely intact.
     for i in 1..=2 {
         let valid = make_signed_webhook_request(
             "wh-dos",
@@ -1523,12 +1539,49 @@ fn webhook_unauthenticated_flood_cannot_exhaust_authenticated_rate_limit_and_ip_
             format!(r#"{{"ok":{i}}}"#).as_bytes(),
             Some(&format!("dlv-ok-{i}")),
         )
-        .with_source_ip("198.51.100.10");
+        .with_source_ip(shared_ip);
         assert_eq!(
             gateway.verify_delivery(&valid).unwrap().verdict,
             WebhookIngressVerdict::Accepted
         );
     }
+
+    let gh_secret = WebhookSecret::new(b"gh_shared_ip_secret").expect("gh secret");
+    gateway
+        .register_endpoint(WebhookEndpoint::github("wh-dos-gh", gh_secret.clone()))
+        .expect("register gh");
+    let gh_body = br#"{"event":"push"}"#;
+    let mut gh_headers = BTreeMap::new();
+    gh_headers.insert(
+        "X-Hub-Signature-256".to_owned(),
+        compute_github_signature(&gh_secret, gh_body),
+    );
+    gh_headers.insert("X-GitHub-Delivery".to_owned(), "gh-shared-1".to_owned());
+    let gh_valid = InboundWebhookRequest::new("wh-dos-gh", gh_headers, gh_body.to_vec())
+        .with_source_ip(shared_ip);
+    assert_eq!(
+        gateway.verify_delivery(&gh_valid).unwrap().verdict,
+        WebhookIngressVerdict::Accepted
+    );
+
+    let slack_secret = WebhookSecret::new(b"slack_shared_ip_secret").expect("slack secret");
+    gateway
+        .register_endpoint(WebhookEndpoint::slack("wh-dos-slack", slack_secret.clone()))
+        .expect("register slack");
+    let slack_body = br#"{"type":"event_callback"}"#;
+    let mut slack_headers = BTreeMap::new();
+    slack_headers.insert("X-Slack-Request-Timestamp".to_owned(), ts.to_owned());
+    slack_headers.insert(
+        "X-Slack-Signature".to_owned(),
+        compute_slack_signature(&slack_secret, ts, slack_body),
+    );
+    let slack_valid =
+        InboundWebhookRequest::new("wh-dos-slack", slack_headers, slack_body.to_vec())
+            .with_source_ip(shared_ip);
+    assert_eq!(
+        gateway.verify_delivery(&slack_valid).unwrap().verdict,
+        WebhookIngressVerdict::Accepted
+    );
 }
 
 #[test]
@@ -1949,5 +2002,183 @@ fn webhook_sqlite_persistence_across_restart_retains_endpoints_hold_and_replay_n
     assert_eq!(
         reopened.verify_delivery(&slack_req).unwrap().verdict,
         WebhookIngressVerdict::Accepted
+    );
+}
+
+#[test]
+fn webhook_github_replay_retained_for_72_hours_across_sqlite_restart() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("gateway").join("github_replay.sqlite");
+    let clock = FakeClock::new(1_764_624_000_000);
+    let secret = WebhookSecret::new(b"gh_72h_replay_secret").expect("secret");
+    let body = br#"{"action":"synchronize","number":42}"#;
+    let mut headers = BTreeMap::new();
+    headers.insert(
+        "X-Hub-Signature-256".to_owned(),
+        compute_github_signature(&secret, body),
+    );
+    headers.insert("X-GitHub-Delivery".to_owned(), "gh-dlv-72h-1".to_owned());
+    let req = InboundWebhookRequest::new("wh-gh-72h", headers, body.to_vec());
+
+    {
+        let gw = WebhookIngressGateway::open_sqlite_with_clock(&db_path, clock.clock_fn())
+            .expect("open sqlite");
+        gw.register_endpoint(WebhookEndpoint::github("wh-gh-72h", secret.clone()))
+            .expect("register gh");
+        assert_eq!(
+            gw.verify_delivery(&req).unwrap().verdict,
+            WebhookIngressVerdict::Accepted
+        );
+    }
+
+    // Advance 1 hour (well past the 300s default replay_window_secs) and reopen SQLite.
+    clock.advance_ms(3_600 * 1000);
+    {
+        let reopened = WebhookIngressGateway::open_sqlite_with_clock(&db_path, clock.clock_fn())
+            .expect("reopen after 1h");
+        assert_eq!(
+            reopened.verify_delivery(&req).unwrap().verdict,
+            WebhookIngressVerdict::RejectedReplay
+        );
+    }
+
+    // Still rejected at 71h 59m 59s.
+    clock.advance_ms((GITHUB_REPLAY_RETENTION_SECS - 3_600 - 1) * 1000);
+    {
+        let reopened = WebhookIngressGateway::open_sqlite_with_clock(&db_path, clock.clock_fn())
+            .expect("reopen before 72h expiry");
+        assert_eq!(
+            reopened.verify_delivery(&req).unwrap().verdict,
+            WebhookIngressVerdict::RejectedReplay
+        );
+    }
+
+    // At >= 72 hours, the replay entry expires.
+    clock.advance_ms(1_000);
+    let after_72h = WebhookIngressGateway::open_sqlite_with_clock(&db_path, clock.clock_fn())
+        .expect("reopen after 72h");
+    assert_eq!(
+        after_72h.verify_delivery(&req).unwrap().verdict,
+        WebhookIngressVerdict::Accepted
+    );
+}
+
+#[test]
+fn webhook_concurrent_verify_redact_and_approval_values_never_deadlock() {
+    let clock = FakeClock::new(1_764_624_000_000);
+    let approval_values = Arc::new(ApprovalValues::default());
+    let secret_str = "CONCURRENT_WH_SECRET_CANARY_8821";
+    let secret = WebhookSecret::new(secret_str.as_bytes()).expect("secret");
+    let gateway = Arc::new(
+        WebhookIngressGateway::with_clock(clock.clock_fn())
+            .with_approval_values(Arc::clone(&approval_values)),
+    );
+    let mut cfg = default_webhook_config("wh-concurrent");
+    cfg.rate_limit_per_minute = 10_000;
+    gateway
+        .register_endpoint(WebhookEndpoint::new(cfg, secret.clone()))
+        .expect("register");
+
+    let iterations = 200;
+    let gw1 = Arc::clone(&gateway);
+    let sec1 = secret.clone();
+    let t_verify = std::thread::spawn(move || {
+        for i in 0..iterations {
+            let req = make_signed_webhook_request(
+                "wh-concurrent",
+                &sec1,
+                "1764624000",
+                format!(r#"{{"i":{i}}}"#).as_bytes(),
+                Some(&format!("dlv-conc-{i}")),
+            );
+            let decision = gw1.verify_delivery(&req).expect("verify");
+            assert_eq!(decision.verdict, WebhookIngressVerdict::Accepted);
+        }
+    });
+
+    let gw2 = Arc::clone(&gateway);
+    let t_redact = std::thread::spawn(move || {
+        for i in 0..iterations {
+            let text = gw2.redact_text(&format!("iter={i} sec={secret_str}"));
+            assert!(!text.contains(secret_str));
+        }
+    });
+
+    let av3 = Arc::clone(&approval_values);
+    let t_register = std::thread::spawn(move || {
+        for i in 0..iterations {
+            let canary = format!("CONC_APPROVAL_CANARY_{i:04}_XYZ");
+            let guard = av3.register(&canary).expect("register canary");
+            std::thread::yield_now();
+            drop(guard);
+        }
+    });
+
+    t_verify.join().expect("verify thread panicked");
+    t_redact.join().expect("redact thread panicked");
+    t_register.join().expect("register thread panicked");
+}
+
+#[test]
+fn gateway_store_enables_full_sync_secure_delete_and_preserves_memory_on_storage_error() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("gateway").join("hardened.sqlite");
+    let clock = FakeClock::new(1_764_624_000_000);
+    let store = Arc::new(GatewayStore::open(&db_path).expect("open store"));
+
+    // F7: PRAGMA synchronous = FULL (2) and PRAGMA secure_delete = ON (1).
+    assert_eq!(store.query_pragma_i64_for_test("synchronous"), 2);
+    assert_eq!(store.query_pragma_i64_for_test("secure_delete"), 1);
+
+    let key = test_signing_key(0xCD);
+    let thread_id = ThreadId::from("thr-err-sync");
+    let share_svc = GuestShareService::with_store(key, clock.clock_fn(), Arc::clone(&store))
+        .expect("share service");
+    let (tok, _) = share_svc
+        .issue(GuestShareCreateInput {
+            thread_id: thread_id.clone(),
+            scope: GuestShareScope::ThreadReadOnly,
+            ttl_seconds: 600,
+            snapshot_seq: None,
+            label: None,
+        })
+        .expect("issue");
+
+    let gw = WebhookIngressGateway::with_store(clock.clock_fn(), Arc::clone(&store))
+        .expect("webhook gateway");
+    let secret = WebhookSecret::new(b"err_sync_secret").expect("secret");
+    gw.register_endpoint(WebhookEndpoint::new(
+        default_webhook_config("wh-err-sync"),
+        secret,
+    ))
+    .expect("register");
+
+    // Simulate a SQLite failure on subsequent mutations by dropping the tables externally.
+    {
+        let raw = rusqlite::Connection::open(&db_path).expect("raw sqlite open");
+        raw.execute_batch(
+            "DROP TABLE guest_shares; DROP TABLE webhook_replay_nonces; DROP TABLE webhook_endpoints;",
+        )
+        .expect("drop tables");
+    }
+
+    // F4: revoke_for_thread must fail with Storage error WITHOUT mutating in-memory shares.
+    assert!(matches!(
+        share_svc.revoke_for_thread(&thread_id),
+        Err(ShareLinkError::Storage(_))
+    ));
+    assert!(
+        share_svc.verify(tok.as_str(), &thread_id).is_ok(),
+        "failed SQLite revoke_for_thread must not mutate in-memory share state"
+    );
+
+    // F4: remove_endpoint must fail with Storage error WITHOUT removing in-memory endpoint.
+    assert!(matches!(
+        gw.remove_endpoint("wh-err-sync"),
+        Err(WebhookGatewayError::Storage(_))
+    ));
+    assert!(
+        gw.get_config("wh-err-sync").is_some(),
+        "failed SQLite remove_endpoint must not remove in-memory endpoint"
     );
 }

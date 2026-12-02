@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/goat-si/goat/apps/pen/internal/ident"
+	"github.com/goat-si/goat/apps/pen/internal/login"
 	"github.com/goat-si/goat/apps/pen/internal/mesh"
 	"github.com/goat-si/goat/apps/pen/internal/state"
 )
@@ -35,9 +36,14 @@ type Request struct {
 	// Port and Key are a service.register's loopback port and base64url key.
 	Port int    `json:"port,omitempty"`
 	Key  string `json:"key,omitempty"`
-	// Provider and LoginURL configure op "account.login".
-	Provider string `json:"provider,omitempty"`
-	LoginURL string `json:"loginUrl,omitempty"`
+	// Provider and LoginURL configure op "account.login" and "account.login.complete".
+	Provider        string `json:"provider,omitempty"`
+	LoginURL        string `json:"loginUrl,omitempty"`
+	DeviceCode      string `json:"deviceCode,omitempty"`
+	UserCode        string `json:"userCode,omitempty"`
+	VerificationURI string `json:"verificationUri,omitempty"`
+	Interval        int    `json:"interval,omitempty"`
+	ExpiresIn       int    `json:"expiresIn,omitempty"`
 	// Confirm and ConfirmPhrase allow top-level confirmation on op "account.delete".
 	Confirm       bool   `json:"confirm,omitempty"`
 	ConfirmPhrase string `json:"confirmPhrase,omitempty"`
@@ -381,6 +387,15 @@ func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 			return d.AccountLoginComplete(ctx, req.Provider, req.LoginURL)
 		}
 		return d.AccountLogin(ctx, req.Provider, req.LoginURL)
+	case "account.login.complete":
+		return d.AccountLoginCompleteDevice(ctx, req.Provider, req.LoginURL, login.Start{
+			DeviceCode:      req.DeviceCode,
+			UserCode:        req.UserCode,
+			VerificationURI: req.VerificationURI,
+			Provider:        req.Provider,
+			Interval:        req.Interval,
+			ExpiresIn:       req.ExpiresIn,
+		})
 	case "account.logout":
 		return d.AccountLogoutContext(ctx)
 	case "entitlement.set":

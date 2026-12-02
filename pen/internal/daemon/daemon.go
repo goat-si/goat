@@ -158,9 +158,10 @@ type Daemon struct {
 	accountDeleting atomic.Bool
 
 	cfgMu sync.Mutex
-	// cfgSave and versionsSave hold one save of config.json or versions.json from snapshot to file.
-	cfgSave, versionsSave sync.Mutex
-	cfg                   state.Config
+	// cfgSave, versionsSave and acctSave serialize persistence of config.json, versions.json, and
+	// account_state.json/entitlement.token from snapshot to file.
+	cfgSave, versionsSave, acctSave sync.Mutex
+	cfg                             state.Config
 
 	direct directState
 
@@ -668,14 +669,24 @@ func (d *Daemon) publishRelaysLocked() {
 	}
 }
 
-// stopUplinks ends every uplink for good.
+// runContext returns the context passed to Run, or nil before Run starts.
+func (d *Daemon) runContext() context.Context {
+	d.upMu.Lock()
+	defer d.upMu.Unlock()
+	return d.runCtx
+}
+
+// stopUplinks ends every uplink. Terminal halt reasons ("stopped", "left") are never overwritten
+// by non-terminal reasons like "anonymous" or "signed-out".
 func (d *Daemon) stopUplinks(why string) {
 	d.upMu.Lock()
 	defer d.upMu.Unlock()
 	for _, sl := range d.slots {
 		sl.cancel()
 	}
-	d.halted = why
+	if d.halted != "stopped" && d.halted != "left" {
+		d.halted = why
+	}
 }
 
 func (d *Daemon) onUplink(sl *uplinkSlot, up bool) {

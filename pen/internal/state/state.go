@@ -214,6 +214,19 @@ func (s *Store) WriteJSON(name string, v any, perm os.FileMode) error {
 	return s.WriteAtomic(name, append(b, '\n'), perm)
 }
 
+// ReadBytes reads raw bytes from name; it reports false when the file does not exist. It takes no
+// lock, so a reader never waits on another; on Windows it retries transient replace races.
+func (s *Store) ReadBytes(name string) ([]byte, bool, error) {
+	b, err := readFile(s.Path(name))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return b, true, nil
+}
+
 // ReadJSON reads name into v; it reports false when the file does not exist. It takes no lock, so a
 // reader never waits on another; on Windows it retries the moment a concurrent replace refuses the open.
 func (s *Store) ReadJSON(name string, v any) (bool, error) {

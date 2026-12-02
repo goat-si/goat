@@ -47,6 +47,8 @@ type Server struct {
 	URL string
 	// MinPoll is the shortest gap between polls before slow_down (2 s); tests set 0.
 	MinPoll time.Duration
+	// Interval is the poll interval (seconds) returned by /v1/device/start (defaults to 2 when <= 0).
+	Interval int
 	// AutoApprove, when set, approves every started device for this account at once.
 	AutoApprove *login.Account
 	clock       atomic.Pointer[func() time.Time]
@@ -57,6 +59,7 @@ type Server struct {
 	DeleteStatus atomic.Int32
 
 	mu            sync.Mutex
+	entitlement   string
 	keys          []ed25519.PrivateKey
 	devices       map[string]*device
 	byUser        map[string]*device
@@ -108,6 +111,14 @@ func (s *Server) ForgetAttempts() <-chan int { return s.attempts }
 
 // DeletedAccounts delivers each accountId deleted via DELETE /v1/account.
 func (s *Server) DeletedAccounts() <-chan string { return s.deleted }
+
+// SetEntitlement configures an optional signed relay entitlement JWT returned in /v1/device/token
+// and /v1/apple/signin responses.
+func (s *Server) SetEntitlement(tok string) {
+	s.mu.Lock()
+	s.entitlement = tok
+	s.mu.Unlock()
+}
 
 // RegisterAppleToken registers a mock Apple identityToken -> Account mapping for tests.
 func (s *Server) RegisterAppleToken(identityToken string, acct login.Account) {
@@ -353,13 +364,17 @@ func (s *Server) start(w http.ResponseWriter, r interface{ Read([]byte) (int, er
 		uri = s.URL + "/github/device"
 		uriComplete = uri + "?user_code=" + d.UserCode
 	}
+	interval := s.Interval
+	if interval < 1 {
+		interval = 2
+	}
 	reply(w, http.StatusOK, login.Start{
 		DeviceCode:              d.code,
 		UserCode:                d.UserCode,
 		VerificationURI:         uri,
 		VerificationURIComplete: uriComplete,
 		Provider:                in.Provider,
-		Interval:                2,
+		Interval:                interval,
 		ExpiresIn:               600,
 	})
 }
@@ -418,7 +433,7 @@ func (s *Server) token(w http.ResponseWriter, r interface{ Read([]byte) (int, er
 	} else if e := s.registry[d.acct.Sub]; e != nil {
 		m = &login.OfferedMesh{MeshID: e.meshID, Members: offered(e)}
 	}
-	reply(w, http.StatusOK, login.Token{Assertion: a, Account: d.acct, LoginKey: keyOf(priv), Mesh: m})
+	reply(w, http.StatusOK, login.Token{Assertion: a, Account: d.acct, LoginKey: keyOf(priv), Mesh: m, Entitlement: s.entitlement})
 }
 
 func (s *Server) appleSignIn(w http.ResponseWriter, r interface{ Read([]byte) (int, error) }) {
@@ -470,7 +485,7 @@ func (s *Server) appleSignIn(w http.ResponseWriter, r interface{ Read([]byte) (i
 	if e := s.registry[acct.CanonicalAccountID()]; e != nil {
 		m = &login.OfferedMesh{MeshID: e.meshID, Members: offered(e)}
 	}
-	reply(w, http.StatusOK, login.Token{Assertion: a, Account: acct, LoginKey: keyOf(priv), Mesh: m})
+	reply(w, http.StatusOK, login.Token{Assertion: a, Account: acct, LoginKey: keyOf(priv), Mesh: m, Entitlement: s.entitlement})
 }
 
 func (s *Server) deleteAccount(w http.ResponseWriter, r interface{ Read([]byte) (int, error) }) {

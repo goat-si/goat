@@ -83,10 +83,11 @@ type OfferedMesh struct {
 
 // Token is the device/token 200 answer.
 type Token struct {
-	Assertion *Assertion   `json:"assertion"`
-	Account   Account      `json:"account"`
-	LoginKey  Key          `json:"loginKey"`
-	Mesh      *OfferedMesh `json:"mesh"`
+	Assertion   *Assertion   `json:"assertion"`
+	Account     Account      `json:"account"`
+	LoginKey    Key          `json:"loginKey"`
+	Mesh        *OfferedMesh `json:"mesh"`
+	Entitlement string       `json:"entitlement,omitempty"`
 }
 
 // Status errors of device/token, sign-in, linking, registry, and account deletion.

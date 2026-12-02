@@ -1,17 +1,19 @@
 //! Authenticated inbound webhook ingress gateway.
 //!
 //! Enforces strict fail-closed verification ordering on every inbound delivery so unauthenticated
-//! callers can neither probe endpoint hold state nor exhaust an endpoint's authenticated rate
-//! limit:
+//! callers can neither probe endpoint hold state, exhaust an endpoint's authenticated rate limit,
+//! nor DoS validly signed deliveries from a shared IP pool:
 //! 1. Endpoint lookup
-//! 2. Optional per-source-IP unauthenticated failure guard (independent of `held` and endpoint budget)
-//! 3. Maximum payload byte limit and `delivery_id` bounds (independent of `held`)
-//! 4. Signature header presence, prefix, and encoding validation (HTTP 401 on failure)
-//! 5. Replay-window timestamp validation for timestamped schemes (`Standard`, `Slack`; skipped for `GitHub`)
-//! 6. Constant-time HMAC-SHA256 verification (BEFORE `held` and BEFORE authenticated rate limiting)
-//! 7. Post-HMAC hold rejection (`RejectedHold`, without poisoning replay cache or rate budget)
-//! 8. Post-HMAC per-endpoint authenticated sliding 60-second rate limit
-//! 9. Post-HMAC bounded replay deduplication cache (persisted to `0o600` SQLite when configured)
+//! 2. Maximum payload byte limit and `delivery_id` bounds (independent of `held`)
+//! 3. Signature header presence, prefix, and encoding validation (HTTP 401; 429 on unauth IP flood)
+//! 4. Replay-window timestamp validation for timestamped schemes (`Standard`, `Slack`; skipped for `GitHub`)
+//! 5. Constant-time HMAC-SHA256 verification (BEFORE `held` and BEFORE authenticated rate limiting;
+//!    unauthenticated failures update the per-source-IP failure window without ever blocking valid
+//!    signed deliveries from the same IP)
+//! 6. Post-HMAC hold rejection (`RejectedHold`, without poisoning replay cache or rate budget)
+//! 7. Post-HMAC per-endpoint authenticated sliding 60-second rate limit
+//! 8. Post-HMAC bounded replay deduplication cache (persisted to `0o600` SQLite when configured;
+//!    72-hour minimum retention for timestamp-less `GitHub` webhooks)
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
@@ -45,6 +47,8 @@ pub const MAX_PAYLOAD_BYTES_CAP: u32 = 10_485_760;
 pub const MAX_RATE_LIMIT_PER_MINUTE: u32 = 10_000;
 /// Maximum permitted future timestamp skew in seconds.
 pub const MAX_FUTURE_SKEW_SECS: i64 = 60;
+/// Persisted replay-key retention window for timestamp-less GitHub webhooks (72 hours).
+pub const GITHUB_REPLAY_RETENTION_SECS: u64 = 72 * 3600;
 /// Maximum replay cache entries retained per registered webhook endpoint.
 pub const MAX_REPLAY_ENTRIES: usize = 8192;
 /// Maximum byte length for an inbound webhook `delivery_id` (printable ASCII only).
@@ -113,7 +117,9 @@ pub enum WebhookAuthScheme {
     Standard,
     /// GitHub webhook scheme: `X-Hub-Signature-256: sha256=<hex>` HMAC-SHA256 over raw body.
     /// Does not require a timestamp header; uses `X-GitHub-Delivery` for replay deduplication
-    /// when `InboundWebhookRequest::delivery_id` is omitted.
+    /// when `InboundWebhookRequest::delivery_id` is omitted, and retains persisted replay keys for
+    /// at least [`GITHUB_REPLAY_RETENTION_SECS`] (72 hours) because GitHub deliveries carry no
+    /// signed timestamp.
     GitHub,
     /// Slack webhook scheme: `X-Slack-Signature: v0=<hex>` and `X-Slack-Request-Timestamp`
     /// (strict Unix seconds within replay window), HMAC-SHA256 over `"v0:{timestamp}:{raw_body}"`.
@@ -224,8 +230,9 @@ pub struct InboundWebhookRequest {
     pub headers: BTreeMap<String, String>,
     pub body: Vec<u8>,
     pub delivery_id: Option<String>,
-    /// Optional caller source IP used exclusively for the cheap pre-HMAC unauthenticated flood
-    /// guard (never consumes the endpoint's authenticated `rate_limit_per_minute` budget).
+    /// Optional caller source IP used exclusively to rate-limit repeated unauthenticated failures
+    /// (never consumes the endpoint's authenticated `rate_limit_per_minute` budget and never
+    /// blocks validly signed deliveries from a shared IP pool).
     pub source_ip: Option<String>,
 }
 
@@ -251,7 +258,7 @@ impl InboundWebhookRequest {
         self
     }
 
-    /// Attach a caller source IP for the separate pre-HMAC unauthenticated flood guard.
+    /// Attach a caller source IP for tracking repeated unauthenticated failures.
     pub fn with_source_ip(mut self, source_ip: impl Into<String>) -> Self {
         self.source_ip = Some(source_ip.into());
         self
@@ -335,30 +342,12 @@ impl Default for GatewayState {
 }
 
 impl GatewayState {
-    fn check_unauth_ip_limit(&mut self, ip: &str, now_ms: u64) -> Option<u32> {
+    /// Record an unauthenticated failure for `ip` and return `Some(retry_after_secs)` when `ip`
+    /// has exceeded `unauth_ip_limit_per_minute` within the sliding 60-second window.
+    fn record_unauth_ip_failure_and_check_limit(&mut self, ip: &str, now_ms: u64) -> Option<u32> {
         let limit = self.unauth_ip_limit_per_minute as usize;
         if limit == 0 {
             return None;
-        }
-        let window = self.unauth_ip_windows.get_mut(ip)?;
-        prune_sliding_window(window, now_ms);
-        if window.is_empty() {
-            self.unauth_ip_windows.remove(ip);
-            return None;
-        }
-        if window.len() >= limit {
-            let oldest_ms = window.front().copied().unwrap_or(now_ms);
-            let remaining_ms = oldest_ms
-                .saturating_add(RATE_LIMIT_WINDOW_MS)
-                .saturating_sub(now_ms);
-            return Some(remaining_ms.div_ceil(1000).clamp(1, u64::from(u32::MAX)) as u32);
-        }
-        None
-    }
-
-    fn record_unauth_ip_failure(&mut self, ip: &str, now_ms: u64) {
-        if self.unauth_ip_limit_per_minute == 0 {
-            return;
         }
         if !self.unauth_ip_windows.contains_key(ip)
             && self.unauth_ip_windows.len() >= MAX_TRACKED_UNAUTH_IPS
@@ -379,7 +368,15 @@ impl GatewayState {
         }
         let window = self.unauth_ip_windows.entry(ip.to_owned()).or_default();
         prune_sliding_window(window, now_ms);
+        if window.len() >= limit {
+            let oldest_ms = window.front().copied().unwrap_or(now_ms);
+            let remaining_ms = oldest_ms
+                .saturating_add(RATE_LIMIT_WINDOW_MS)
+                .saturating_sub(now_ms);
+            return Some(remaining_ms.div_ceil(1000).clamp(1, u64::from(u32::MAX)) as u32);
+        }
         window.push_back(now_ms);
+        None
     }
 }
 
@@ -511,22 +508,33 @@ impl WebhookIngressGateway {
 
     /// Redact free-form gateway text against live `ApprovalValues`, static redaction rules, and
     /// any registered UTF-8 webhook signing secrets.
+    ///
+    /// Releases `self.state` before acquiring `self.approval_values.publication()` so the two
+    /// locks are never held simultaneously.
     pub fn redact_text(&self, input: &str) -> String {
+        let secrets: Vec<String> = {
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state
+                .endpoints
+                .values()
+                .filter_map(|entry| {
+                    std::str::from_utf8(entry.endpoint.secret.as_bytes())
+                        .ok()
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                })
+                .collect()
+        };
         let _publication = self.approval_values.publication();
         let mut out = self.approval_values.redact(input);
-        let state = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        for entry in state.endpoints.values() {
-            if let Ok(secret_str) = std::str::from_utf8(entry.endpoint.secret.as_bytes())
-                && !secret_str.is_empty()
-                && out.contains(secret_str)
-            {
-                out = out.replace(secret_str, "[REDACTED]");
+        for secret_str in &secrets {
+            if out.contains(secret_str.as_str()) {
+                out = out.replace(secret_str.as_str(), "[REDACTED]");
             }
         }
-        drop(state);
         let static_redacted = redact_text(&out);
         self.approval_values.redact(&static_redacted)
     }
@@ -600,19 +608,22 @@ impl WebhookIngressGateway {
         Ok(entry.endpoint.config.clone())
     }
 
-    /// Remove a registered webhook endpoint. Returns `true` if one existed.
-    pub fn remove_endpoint(&self, webhook_id: &str) -> bool {
+    /// Remove a registered webhook endpoint. Persists deletion to SQLite first when configured so
+    /// in-memory state never diverges on storage failure. Returns `Ok(true)` if one existed.
+    pub fn remove_endpoint(&self, webhook_id: &str) -> Result<bool, WebhookGatewayError> {
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if !state.endpoints.contains_key(webhook_id) {
-            return false;
+            return Ok(false);
         }
         if let Some(store) = &self.store {
-            let _ = store.delete_webhook_endpoint(webhook_id);
+            store
+                .delete_webhook_endpoint(webhook_id)
+                .map_err(|err| WebhookGatewayError::Storage(err.kind()))?;
         }
-        state.endpoints.remove(webhook_id).is_some()
+        Ok(state.endpoints.remove(webhook_id).is_some())
     }
 
     /// Fetch wire-safe metadata for a registered webhook endpoint (never exposes secrets).
@@ -648,8 +659,20 @@ impl WebhookIngressGateway {
     }
 
     /// Verify one inbound webhook delivery following the strict fail-closed pipeline:
-    /// HMAC verification always precedes `held` and per-endpoint authenticated rate limiting.
+    /// HMAC verification always precedes `held` and per-endpoint authenticated rate limiting,
+    /// and per-source-IP unauthenticated failure tracking never blocks validly signed deliveries.
     pub fn verify_delivery(
+        &self,
+        req: &InboundWebhookRequest,
+    ) -> Result<WebhookIngressDecision, WebhookGatewayError> {
+        let mut decision = self.verify_delivery_locked(req)?;
+        // Scrub echoed `delivery_id` AFTER releasing `self.state` so `self.state` and
+        // `self.approval_values` locks are never held simultaneously.
+        decision.delivery_id = self.scrub_delivery_id(decision.delivery_id);
+        Ok(decision)
+    }
+
+    fn verify_delivery_locked(
         &self,
         req: &InboundWebhookRequest,
     ) -> Result<WebhookIngressDecision, WebhookGatewayError> {
@@ -675,37 +698,16 @@ impl WebhookIngressGateway {
         // Resolve delivery_id (for GitHub, fall back to X-GitHub-Delivery when delivery_id is None).
         let parsed_delivery_id = resolve_delivery_id(req, scheme);
         let delivery_id_for_echo = match &parsed_delivery_id {
-            DeliveryIdParse::Valid(id) => self.scrub_delivery_id(id.clone()),
+            DeliveryIdParse::Valid(id) => id.clone(),
             DeliveryIdParse::Invalid => None,
         };
 
-        // 2. Separate cheap per-source-IP unauthenticated failure guard (independent of `held`
-        //    and independent of the endpoint's authenticated `rate_limit_per_minute` budget).
-        if let Some(ip) = source_ip
-            && let Some(retry_secs) = state.check_unauth_ip_limit(ip, now_ms)
-        {
-            return Ok(build_decision(
-                WebhookIngressVerdict::RejectedRateLimited,
-                &req.webhook_id,
-                delivery_id_for_echo,
-                now_ms,
-                Some(retry_secs),
-                "unauthenticated source rate limit exceeded",
-            ));
-        }
-
-        // Snapshot endpoint configuration needed for pre-HMAC bounds, signature, and HMAC checks
-        // so we can record unauth IP failures cleanly without borrowing conflicts.
+        // 2. Hard payload & delivery_id bounds (before HMAC, independent of `held`).
         let max_payload_bytes = state.endpoints[&req.webhook_id]
             .endpoint
             .config
             .max_payload_bytes as usize;
-
-        // 3. Hard payload & delivery_id bounds (before HMAC, independent of `held`).
         if req.body.len() > max_payload_bytes {
-            if let Some(ip) = source_ip {
-                state.record_unauth_ip_failure(ip, now_ms);
-            }
             return Ok(build_decision(
                 WebhookIngressVerdict::RejectedPayloadTooLarge,
                 &req.webhook_id,
@@ -718,9 +720,6 @@ impl WebhookIngressGateway {
         let delivery_id_raw = match parsed_delivery_id {
             DeliveryIdParse::Valid(id) => id,
             DeliveryIdParse::Invalid => {
-                if let Some(ip) = source_ip {
-                    state.record_unauth_ip_failure(ip, now_ms);
-                }
                 return Ok(build_decision(
                     WebhookIngressVerdict::RejectedPayloadTooLarge,
                     &req.webhook_id,
@@ -731,11 +730,10 @@ impl WebhookIngressGateway {
                 ));
             }
         };
-        let delivery_id_echo = self.scrub_delivery_id(delivery_id_raw.clone());
 
-        // 4. Signature header presence, prefix, and 32-byte encoding validation (BEFORE `held`,
-        //    BEFORE authenticated rate limit, and BEFORE timestamp checks so missing/malformed
-        //    signatures consistently return 401 regardless of `held`).
+        // 3. Signature header presence, prefix, and 32-byte encoding validation (BEFORE `held`,
+        //    BEFORE authenticated rate limit, BEFORE timestamp checks, and BEFORE consulting
+        //    `unauth_ip_windows` so validly signed traffic from a shared IP pool is never DoSed).
         let (sig_header, sig_prefix, sig_encoding, ts_header, replay_window_secs, ts_in_signed) = {
             let ep = &state.endpoints[&req.webhook_id].endpoint;
             (
@@ -750,41 +748,35 @@ impl WebhookIngressGateway {
 
         let sig_raw = match lookup_header_ci(&req.headers, &sig_header) {
             HeaderLookup::Missing => {
-                if let Some(ip) = source_ip {
-                    state.record_unauth_ip_failure(ip, now_ms);
-                }
-                return Ok(build_decision(
-                    WebhookIngressVerdict::RejectedMissingSignature,
+                return Ok(unauth_rejection(
+                    &mut state,
+                    source_ip,
                     &req.webhook_id,
-                    delivery_id_echo,
+                    delivery_id_raw,
                     now_ms,
-                    None,
+                    WebhookIngressVerdict::RejectedMissingSignature,
                     "webhook signature header is missing",
                 ));
             }
             HeaderLookup::Duplicate => {
-                if let Some(ip) = source_ip {
-                    state.record_unauth_ip_failure(ip, now_ms);
-                }
-                return Ok(build_decision(
-                    WebhookIngressVerdict::RejectedInvalidSignature,
+                return Ok(unauth_rejection(
+                    &mut state,
+                    source_ip,
                     &req.webhook_id,
-                    delivery_id_echo,
+                    delivery_id_raw,
                     now_ms,
-                    None,
+                    WebhookIngressVerdict::RejectedInvalidSignature,
                     "webhook signature header is ambiguous",
                 ));
             }
             HeaderLookup::Single("") => {
-                if let Some(ip) = source_ip {
-                    state.record_unauth_ip_failure(ip, now_ms);
-                }
-                return Ok(build_decision(
-                    WebhookIngressVerdict::RejectedMissingSignature,
+                return Ok(unauth_rejection(
+                    &mut state,
+                    source_ip,
                     &req.webhook_id,
-                    delivery_id_echo,
+                    delivery_id_raw,
                     now_ms,
-                    None,
+                    WebhookIngressVerdict::RejectedMissingSignature,
                     "webhook signature header is empty",
                 ));
             }
@@ -795,15 +787,13 @@ impl WebhookIngressGateway {
             Some(prefix) => match sig_raw.strip_prefix(prefix) {
                 Some(rest) => rest,
                 None => {
-                    if let Some(ip) = source_ip {
-                        state.record_unauth_ip_failure(ip, now_ms);
-                    }
-                    return Ok(build_decision(
-                        WebhookIngressVerdict::RejectedInvalidSignature,
+                    return Ok(unauth_rejection(
+                        &mut state,
+                        source_ip,
                         &req.webhook_id,
-                        delivery_id_echo,
+                        delivery_id_raw,
                         now_ms,
-                        None,
+                        WebhookIngressVerdict::RejectedInvalidSignature,
                         "webhook signature prefix mismatch",
                     ));
                 }
@@ -812,20 +802,18 @@ impl WebhookIngressGateway {
         };
 
         let Some(decoded_sig) = decode_signature_32(encoded_sig, sig_encoding) else {
-            if let Some(ip) = source_ip {
-                state.record_unauth_ip_failure(ip, now_ms);
-            }
-            return Ok(build_decision(
-                WebhookIngressVerdict::RejectedInvalidSignature,
+            return Ok(unauth_rejection(
+                &mut state,
+                source_ip,
                 &req.webhook_id,
-                delivery_id_echo,
+                delivery_id_raw,
                 now_ms,
-                None,
+                WebhookIngressVerdict::RejectedInvalidSignature,
                 "webhook signature encoding or length is invalid",
             ));
         };
 
-        // 5. Replay-window timestamp validation for timestamped schemes (`Standard`, `Slack`).
+        // 4. Replay-window timestamp validation for timestamped schemes (`Standard`, `Slack`).
         //    GitHub does not carry a timestamp header and skips this check.
         //    Runs BEFORE `held` and BEFORE authenticated rate limit so responses never leak `held`.
         let timestamp_raw: Option<&str> = match scheme {
@@ -834,29 +822,25 @@ impl WebhookIngressGateway {
                 let raw = match lookup_header_ci(&req.headers, &ts_header) {
                     HeaderLookup::Single(value) => value,
                     HeaderLookup::Missing | HeaderLookup::Duplicate => {
-                        if let Some(ip) = source_ip {
-                            state.record_unauth_ip_failure(ip, now_ms);
-                        }
-                        return Ok(build_decision(
-                            WebhookIngressVerdict::RejectedTimestampOutOfWindow,
+                        return Ok(unauth_rejection(
+                            &mut state,
+                            source_ip,
                             &req.webhook_id,
-                            delivery_id_echo,
+                            delivery_id_raw,
                             now_ms,
-                            None,
+                            WebhookIngressVerdict::RejectedTimestampOutOfWindow,
                             "webhook timestamp header missing or ambiguous",
                         ));
                     }
                 };
                 let Some(ts_secs) = parse_strict_unix_seconds(raw) else {
-                    if let Some(ip) = source_ip {
-                        state.record_unauth_ip_failure(ip, now_ms);
-                    }
-                    return Ok(build_decision(
-                        WebhookIngressVerdict::RejectedTimestampOutOfWindow,
+                    return Ok(unauth_rejection(
+                        &mut state,
+                        source_ip,
                         &req.webhook_id,
-                        delivery_id_echo,
+                        delivery_id_raw,
                         now_ms,
-                        None,
+                        WebhookIngressVerdict::RejectedTimestampOutOfWindow,
                         "webhook timestamp header is malformed",
                     ));
                 };
@@ -865,15 +849,13 @@ impl WebhookIngressGateway {
                 if ts_secs < now_secs.saturating_sub(replay_window)
                     || ts_secs > now_secs.saturating_add(MAX_FUTURE_SKEW_SECS)
                 {
-                    if let Some(ip) = source_ip {
-                        state.record_unauth_ip_failure(ip, now_ms);
-                    }
-                    return Ok(build_decision(
-                        WebhookIngressVerdict::RejectedTimestampOutOfWindow,
+                    return Ok(unauth_rejection(
+                        &mut state,
+                        source_ip,
                         &req.webhook_id,
-                        delivery_id_echo,
+                        delivery_id_raw,
                         now_ms,
-                        None,
+                        WebhookIngressVerdict::RejectedTimestampOutOfWindow,
                         "webhook timestamp is outside the accepted replay window",
                     ));
                 }
@@ -881,7 +863,8 @@ impl WebhookIngressGateway {
             }
         };
 
-        // 6. Constant-time HMAC-SHA256 verification (BEFORE `held` and BEFORE endpoint rate limit).
+        // 5. Constant-time HMAC-SHA256 verification (BEFORE `held`, BEFORE endpoint rate limit,
+        //    and BEFORE consulting `unauth_ip_windows`).
         self.hmac_evaluations.fetch_add(1, Ordering::Relaxed);
         let hmac_ok = {
             let secret = &state.endpoints[&req.webhook_id].endpoint.secret;
@@ -895,15 +878,13 @@ impl WebhookIngressGateway {
             )
         };
         if !hmac_ok {
-            if let Some(ip) = source_ip {
-                state.record_unauth_ip_failure(ip, now_ms);
-            }
-            return Ok(build_decision(
-                WebhookIngressVerdict::RejectedInvalidSignature,
+            return Ok(unauth_rejection(
+                &mut state,
+                source_ip,
                 &req.webhook_id,
-                delivery_id_echo,
+                delivery_id_raw,
                 now_ms,
-                None,
+                WebhookIngressVerdict::RejectedInvalidSignature,
                 "webhook signature verification failed",
             ));
         }
@@ -914,20 +895,20 @@ impl WebhookIngressGateway {
             .get_mut(&req.webhook_id)
             .expect("endpoint presence checked above");
 
-        // 7. Post-HMAC Hold Rejection (never leaks hold state to unauthenticated callers, and
+        // 6. Post-HMAC Hold Rejection (never leaks hold state to unauthenticated callers, and
         //    never consumes authenticated rate budget or poisons the replay cache).
         if entry.endpoint.config.held {
             return Ok(build_decision(
                 WebhookIngressVerdict::RejectedHold,
                 &req.webhook_id,
-                delivery_id_echo,
+                delivery_id_raw,
                 now_ms,
                 None,
                 "webhook endpoint is currently held",
             ));
         }
 
-        // 8. Post-HMAC per-endpoint authenticated sliding 60-second rate limit.
+        // 7. Post-HMAC per-endpoint authenticated sliding 60-second rate limit.
         prune_sliding_window(&mut entry.rate_window, now_ms);
         if entry.rate_window.len() >= entry.endpoint.config.rate_limit_per_minute as usize {
             let oldest_ms = entry.rate_window.front().copied().unwrap_or(now_ms);
@@ -938,7 +919,7 @@ impl WebhookIngressGateway {
             return Ok(build_decision(
                 WebhookIngressVerdict::RejectedRateLimited,
                 &req.webhook_id,
-                delivery_id_echo,
+                delivery_id_raw,
                 now_ms,
                 Some(retry_secs),
                 "webhook rate limit exceeded",
@@ -946,7 +927,7 @@ impl WebhookIngressGateway {
         }
         entry.rate_window.push_back(now_ms);
 
-        // 9. Post-HMAC replay deduplication cache (ONLY after HMAC succeeds and endpoint is active).
+        // 8. Post-HMAC replay deduplication cache (ONLY after HMAC succeeds and endpoint is active).
         //    Always key replay on the cryptographically signed material (plus `delivery_id` as an
         //    additional key when present) so changing or stripping an unsigned `delivery_id` or
         //    unsigned timestamp header can never bypass replay protection or poison future IDs.
@@ -961,7 +942,7 @@ impl WebhookIngressGateway {
             return Ok(build_decision(
                 WebhookIngressVerdict::RejectedReplay,
                 &req.webhook_id,
-                delivery_id_echo,
+                delivery_id_raw,
                 now_ms,
                 None,
                 "webhook delivery was already accepted within replay window",
@@ -974,7 +955,7 @@ impl WebhookIngressGateway {
             return Ok(build_decision(
                 WebhookIngressVerdict::RejectedReplay,
                 &req.webhook_id,
-                delivery_id_echo,
+                delivery_id_raw,
                 now_ms,
                 None,
                 "webhook delivery was already accepted within replay window",
@@ -992,7 +973,7 @@ impl WebhookIngressGateway {
             return Ok(build_decision(
                 WebhookIngressVerdict::RejectedRateLimited,
                 &req.webhook_id,
-                delivery_id_echo,
+                delivery_id_raw,
                 now_ms,
                 Some(retry_secs),
                 "webhook replay cache capacity reached",
@@ -1002,9 +983,15 @@ impl WebhookIngressGateway {
         // Retain replay keys for `replay_window_secs + MAX_FUTURE_SKEW_SECS + 1` so a delivery
         // carrying a future-skewed timestamp can never outlive its replay entry while still
         // passing the timestamp window check, while keeping `replay_order` monotonic in `now_ms`.
-        let retention_secs = u64::from(entry.endpoint.config.replay_window_secs)
+        // Because `GitHub` webhooks carry no signed timestamp, retain persisted replay keys for
+        // at least `GITHUB_REPLAY_RETENTION_SECS` (72 hours).
+        let base_retention_secs = u64::from(entry.endpoint.config.replay_window_secs)
             .saturating_add(MAX_FUTURE_SKEW_SECS as u64)
             .saturating_add(1);
+        let retention_secs = match scheme {
+            WebhookAuthScheme::GitHub => GITHUB_REPLAY_RETENTION_SECS.max(base_retention_secs),
+            WebhookAuthScheme::Standard | WebhookAuthScheme::Slack => base_retention_secs,
+        };
         let expires_at_ms = now_ms.saturating_add(retention_secs.saturating_mul(1000));
 
         let mut keys_to_persist = Vec::with_capacity(needed_entries);
@@ -1026,12 +1013,36 @@ impl WebhookIngressGateway {
         Ok(build_decision(
             WebhookIngressVerdict::Accepted,
             &req.webhook_id,
-            delivery_id_echo,
+            delivery_id_raw,
             now_ms,
             None,
             "webhook delivery verified",
         ))
     }
+}
+
+fn unauth_rejection(
+    state: &mut GatewayState,
+    source_ip: Option<&str>,
+    webhook_id: &str,
+    delivery_id: Option<String>,
+    now_ms: u64,
+    verdict: WebhookIngressVerdict,
+    reason: &'static str,
+) -> WebhookIngressDecision {
+    if let Some(ip) = source_ip
+        && let Some(retry_secs) = state.record_unauth_ip_failure_and_check_limit(ip, now_ms)
+    {
+        return build_decision(
+            WebhookIngressVerdict::RejectedRateLimited,
+            webhook_id,
+            delivery_id,
+            now_ms,
+            Some(retry_secs),
+            "unauthenticated source rate limit exceeded",
+        );
+    }
+    build_decision(verdict, webhook_id, delivery_id, now_ms, None, reason)
 }
 
 /// Pure helper to compute an HMAC-SHA256 webhook signature header value for the `Standard` scheme.

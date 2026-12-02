@@ -12,7 +12,7 @@ use goat2_contracts::{
     GuestShareRecord, GuestShareScope, GuestShareStatus, ThreadId, WebhookIngressConfig,
     WebhookSignatureEncoding,
 };
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 
 use super::webhooks::{WebhookAuthScheme, WebhookEndpoint, WebhookSecret};
 
@@ -195,7 +195,7 @@ impl GatewayStore {
         upsert_guest_share_in_tx(&tx, record)?;
         tx.commit().map_err(|_| GatewayStoreError::Sqlite)?;
         drop(conn);
-        harden_sqlite_files(&self.path)?;
+        tighten_sqlite_files_best_effort(&self.path);
         Ok(())
     }
 
@@ -208,7 +208,7 @@ impl GatewayStore {
         upsert_guest_share_in_tx(&tx, record)?;
         tx.commit().map_err(|_| GatewayStoreError::Sqlite)?;
         drop(conn);
-        harden_sqlite_files(&self.path)?;
+        tighten_sqlite_files_best_effort(&self.path);
         Ok(())
     }
 
@@ -228,7 +228,7 @@ impl GatewayStore {
         )
         .map_err(|_| GatewayStoreError::Sqlite)?;
         drop(conn);
-        harden_sqlite_files(&self.path)?;
+        tighten_sqlite_files_best_effort(&self.path);
         Ok(())
     }
 
@@ -354,7 +354,7 @@ impl GatewayStore {
         )
         .map_err(|_| GatewayStoreError::Sqlite)?;
         drop(conn);
-        harden_sqlite_files(&self.path)?;
+        tighten_sqlite_files_best_effort(&self.path);
         Ok(())
     }
 
@@ -371,7 +371,7 @@ impl GatewayStore {
         )
         .map_err(|_| GatewayStoreError::Sqlite)?;
         drop(conn);
-        harden_sqlite_files(&self.path)?;
+        tighten_sqlite_files_best_effort(&self.path);
         Ok(())
     }
 
@@ -384,7 +384,7 @@ impl GatewayStore {
         )
         .map_err(|_| GatewayStoreError::Sqlite)?;
         drop(conn);
-        harden_sqlite_files(&self.path)?;
+        tighten_sqlite_files_best_effort(&self.path);
         Ok(())
     }
 
@@ -434,7 +434,7 @@ impl GatewayStore {
         }
         tx.commit().map_err(|_| GatewayStoreError::Sqlite)?;
         drop(conn);
-        harden_sqlite_files(&self.path)?;
+        tighten_sqlite_files_best_effort(&self.path);
         Ok(out)
     }
 
@@ -469,8 +469,15 @@ impl GatewayStore {
         }
         tx.commit().map_err(|_| GatewayStoreError::Sqlite)?;
         drop(conn);
-        harden_sqlite_files(&self.path)?;
+        tighten_sqlite_files_best_effort(&self.path);
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn query_pragma_i64_for_test(&self, pragma: &str) -> i64 {
+        let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        conn.pragma_query_value(None, pragma, |row| row.get(0))
+            .expect("query pragma")
     }
 }
 
@@ -572,10 +579,16 @@ fn open_hardened_sqlite(path: &Path) -> Result<Connection, GatewayStoreError> {
         restrict_file_0600(path)?;
     }
 
-    let conn = Connection::open(path).map_err(|_| GatewayStoreError::Sqlite)?;
+    let open_flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+        | OpenFlags::SQLITE_OPEN_CREATE
+        | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    let conn =
+        Connection::open_with_flags(path, open_flags).map_err(|_| GatewayStoreError::Sqlite)?;
     conn.pragma_update(None, "journal_mode", "WAL")
         .map_err(|_| GatewayStoreError::Sqlite)?;
-    conn.pragma_update(None, "synchronous", "NORMAL")
+    conn.pragma_update(None, "synchronous", "FULL")
+        .map_err(|_| GatewayStoreError::Sqlite)?;
+    conn.pragma_update(None, "secure_delete", "ON")
         .map_err(|_| GatewayStoreError::Sqlite)?;
     conn.pragma_update(None, "foreign_keys", "ON")
         .map_err(|_| GatewayStoreError::Sqlite)?;
@@ -670,6 +683,12 @@ fn harden_sqlite_files(db_path: &Path) -> Result<(), GatewayStoreError> {
         let _ = db_path;
     }
     Ok(())
+}
+
+/// Best-effort sidecar permission tightening run after a write has already committed so we never
+/// falsely report a committed SQLite transaction as failed (which would desync memory from disk).
+fn tighten_sqlite_files_best_effort(db_path: &Path) {
+    let _ = harden_sqlite_files(db_path);
 }
 
 fn encode_share_scope(scope: GuestShareScope) -> &'static str {

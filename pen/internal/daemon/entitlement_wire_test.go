@@ -5,8 +5,11 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -277,11 +280,13 @@ func TestOnPushRevokeWiredAcrossLogoutMemberRevokeAndDroppedServiceClientsWithou
 	defer rs.Close()
 
 	type revokeCall struct {
-		accountID string
-		devices   []string
+		accountID   string
+		devices     []string
+		hasDeadline bool
 	}
-	var mu sync.Mutex
-	var calls []revokeCall
+	revokeCh := make(chan revokeCall, 8)
+	blockDropped := make(chan struct{})
+	var blockOnce atomic.Bool
 	var a *node
 
 	st := shortDir(t)
@@ -290,19 +295,36 @@ func TestOnPushRevokeWiredAcrossLogoutMemberRevokeAndDroppedServiceClientsWithou
 		t.Fatal(err)
 	}
 	a = startWith(t, ctx, rs, st, func(o *Options) {
-		o.OnPushRevoke = func(_ context.Context, accountID string, deviceIDs []string) error {
+		o.OnPushRevoke = func(rctx context.Context, accountID string, deviceIDs []string) error {
 			// Proves no daemon locks are held during OnPushRevoke (would deadlock under d.mu/d.svc.mu).
 			_ = a.d.AccountStatus()
 			_ = a.d.ls()
-			mu.Lock()
-			calls = append(calls, revokeCall{
-				accountID: accountID,
-				devices:   slices.Clone(deviceIDs),
-			})
-			mu.Unlock()
+			_, hasDeadline := rctx.Deadline()
+			if blockOnce.CompareAndSwap(true, false) {
+				select {
+				case <-blockDropped:
+				case <-rctx.Done():
+				}
+			}
+			revokeCh <- revokeCall{
+				accountID:   accountID,
+				devices:     slices.Clone(deviceIDs),
+				hasDeadline: hasDeadline,
+			}
 			return nil
 		}
 	})
+
+	waitRevoke := func(label string) revokeCall {
+		t.Helper()
+		select {
+		case c := <-revokeCh:
+			return c
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for OnPushRevoke (%s)", label)
+			return revokeCall{}
+		}
+	}
 
 	// Join a second member b so we can test op "revoke".
 	b := joiner(t, ctx, rs, a.invite(t, time.Minute), "b")
@@ -320,17 +342,16 @@ func TestOnPushRevokeWiredAcrossLogoutMemberRevokeAndDroppedServiceClientsWithou
 	if err := Call(a.st, Request{Op: "revoke", Subject: bSignPub}, &revRes); err != nil {
 		t.Fatalf("op revoke: %v", err)
 	}
-	mu.Lock()
-	if len(calls) != 1 || calls[0].accountID != "acct_revoke_wire_01" || !slices.Equal(calls[0].devices, []string{b.d.NodeID()}) {
-		mu.Unlock()
-		t.Fatalf("revoke OnPushRevoke calls = %+v, want [{acct_revoke_wire_01 [%s]}]", calls, b.d.NodeID())
+	c1 := waitRevoke("member revoke")
+	if c1.accountID != "acct_revoke_wire_01" || !slices.Equal(c1.devices, []string{b.d.NodeID()}) || !c1.hasDeadline {
+		t.Fatalf("revoke OnPushRevoke call = %+v, want {acct_revoke_wire_01 [%s] true}", c1, b.d.NodeID())
 	}
-	mu.Unlock()
 	if devs := a.d.AccountStatus().PushDevices; slices.Contains(devs, b.d.NodeID()) {
 		t.Fatalf("revoked member %s still in PushDevices: %v", b.d.NodeID(), devs)
 	}
 
-	// 2. Dropping a phone client via service.clients invokes OnPushRevoke with the dropped client ID.
+	// 2. Dropping a phone client via service.clients prunes local PushDeviceIDs synchronously and
+	// dispatches OnPushRevoke asynchronously so slow push endpoints never stall the service op loop.
 	phoneKey := ident.B64.EncodeToString(newcomer(t).NoisePub)
 	cl, err := Dial(a.st)
 	if err != nil {
@@ -364,32 +385,32 @@ func TestOnPushRevokeWiredAcrossLogoutMemberRevokeAndDroppedServiceClientsWithou
 		"gen":     1,
 		"clients": []map[string]string{{"id": phoneID, "noisePub": phoneKey}},
 	})
+	blockOnce.Store(true)
 	sendOp(map[string]any{
 		"op":      "service.clients",
 		"gen":     2,
 		"clients": []map[string]string{},
 	})
-	mu.Lock()
-	if len(calls) != 2 || calls[1].accountID != "acct_revoke_wire_01" || !slices.Equal(calls[1].devices, []string{phoneID}) {
-		mu.Unlock()
-		t.Fatalf("dropped client OnPushRevoke calls = %+v, want second call [{acct_revoke_wire_01 [%s]}]", calls, phoneID)
-	}
-	mu.Unlock()
+	// Local PushDevices is already pruned before the async OnPushRevoke even finishes!
 	if devs := a.d.AccountStatus().PushDevices; slices.Contains(devs, phoneID) {
 		t.Fatalf("dropped phone %s still in PushDevices: %v", phoneID, devs)
 	}
+	// Unblock the async remote OnPushRevoke and wait deterministically on revokeCh.
+	close(blockDropped)
+	c2 := waitRevoke("dropped service client")
+	if c2.accountID != "acct_revoke_wire_01" || !slices.Equal(c2.devices, []string{phoneID}) || !c2.hasDeadline {
+		t.Fatalf("dropped client OnPushRevoke call = %+v, want {acct_revoke_wire_01 [%s] true}", c2, phoneID)
+	}
 
-	// 3. AccountLogout invokes OnPushRevoke for remaining cached push devices ("tablet-stay-1").
+	// 3. AccountLogout invokes OnPushRevoke for remaining cached push devices ("tablet-stay-1") with a bounded deadline.
 	var logoutRes AccountLogoutResult
 	if err := Call(a.st, Request{Op: "account.logout"}, &logoutRes); err != nil {
 		t.Fatalf("account.logout: %v", err)
 	}
-	mu.Lock()
-	if len(calls) != 3 || calls[2].accountID != "acct_revoke_wire_01" || !slices.Equal(calls[2].devices, []string{"tablet-stay-1"}) {
-		mu.Unlock()
-		t.Fatalf("logout OnPushRevoke calls = %+v, want third call [{acct_revoke_wire_01 [tablet-stay-1]}]", calls)
+	c3 := waitRevoke("logout")
+	if c3.accountID != "acct_revoke_wire_01" || !slices.Equal(c3.devices, []string{"tablet-stay-1"}) || !c3.hasDeadline {
+		t.Fatalf("logout OnPushRevoke call = %+v, want {acct_revoke_wire_01 [tablet-stay-1] true}", c3)
 	}
-	mu.Unlock()
 }
 
 func TestHTTPPushRevokerSignsDeleteAndValidatesURL(t *testing.T) {
@@ -456,5 +477,440 @@ func TestHTTPPushRevokerSignsDeleteAndValidatesURL(t *testing.T) {
 	defer mu.Unlock()
 	if !slices.Equal(gotDevices, []string{"iphone-1", "already-gone"}) {
 		t.Fatalf("server received %v, want [iphone-1 already-gone]", gotDevices)
+	}
+}
+
+func assertOwnerOnlyFile(t *testing.T, path string) {
+	t.Helper()
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat %s: %v", path, err)
+	}
+	if runtime.GOOS != "windows" {
+		if perm := fi.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("%s mode = %04o, want 0600", path, perm)
+		}
+	}
+}
+
+func TestEntitlementPreservedAcrossAccountLoginComplete(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	pub, priv := genEntKey(t)
+	rs := relaytest.NewUnstarted()
+	rs.Relay.Entitlements = &relayserver.EntitlementVerifier{
+		Keys:   map[string]ed25519.PublicKey{"k1": pub},
+		Issuer: "https://auth.example",
+	}
+	rs.Relay.RequireEntitlement = true
+	rs.Start()
+	defer rs.Close()
+
+	f := loginFake(t)
+	f.Interval = 1
+	f.AutoApprove = &login.Account{
+		AccountID: "acct_preserve_01",
+		Sub:       "sub_preserve_01",
+		Email:     "preserve@example.com",
+		Provider:  login.ProviderGoogle,
+	}
+
+	st := shortDir(t)
+	id := identity(t, st, rs.URL, "preserve-node")
+	if _, err := mesh.Found(st, id, "preserve-node", 1); err != nil {
+		t.Fatal(err)
+	}
+
+	tok, err := relayserver.SignEntitlement(priv, "k1", relayserver.Entitlement{
+		AccountID:    "acct_preserve_01",
+		JTI:          "jti_preserve_01",
+		NodeID:       id.NodeID(),
+		Tier:         "pro",
+		RelayAllowed: true,
+		IssuedAt:     time.Now().Unix(),
+		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
+		Issuer:       "https://auth.example",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	n := startDaemonNoWait(t, ctx, Options{
+		Store:              st,
+		ZeroRelayAnonymous: true,
+	})
+	n.d.SetEntitlementToken(tok)
+	if err := rs.WaitOnline(ctx, n.d.NodeID()); err != nil {
+		t.Fatalf("uplink did not come online after SetEntitlementToken: %v", err)
+	}
+	if got := rs.Relay.RoomAccount(n.d.NodeID()); got != "acct_preserve_01" {
+		t.Fatalf("RoomAccount before login = %q, want acct_preserve_01", got)
+	}
+
+	// Complete login against a login service that returns NO entitlement: the existing entitlement
+	// MUST be preserved (not wiped) and uplinks MUST keep sending Authorization: Bearer <tok>.
+	res, err := n.d.AccountLoginComplete(ctx, login.ProviderGoogle, f.URL)
+	if err != nil {
+		t.Fatalf("AccountLoginComplete: %v", err)
+	}
+	if res.Account.AccountID != "acct_preserve_01" || !res.Account.Bound {
+		t.Fatalf("unexpected login result account: %+v", res.Account)
+	}
+	if got := n.d.entitlementToken(); got != tok {
+		t.Fatalf("entitlementToken after AccountLoginComplete = %q, want preserved token", got)
+	}
+	assertOwnerOnlyFile(t, st.Path(entitlementTokenFile))
+	rawAcct, err := os.ReadFile(st.Path(accountStateFile))
+	if err != nil {
+		t.Fatalf("read account_state.json: %v", err)
+	}
+	if strings.Contains(string(rawAcct), tok) {
+		t.Fatal("account_state.json leaked raw entitlement token")
+	}
+
+	// Drain initial uplink notification, force redial, and confirm uplink still authenticates with Bearer <tok>.
+	_ = rs.NextUplink(ctx, n.d.NodeID())
+	n.d.redialUplinks()
+	if err := rs.NextUplink(ctx, n.d.NodeID()); err != nil {
+		t.Fatalf("redialed uplink failed after login without entitlement: %v", err)
+	}
+	if got := rs.Relay.RoomAccount(n.d.NodeID()); got != "acct_preserve_01" {
+		t.Fatalf("RoomAccount after redial = %q, want acct_preserve_01", got)
+	}
+
+	// Switching to a DIFFERENT non-empty account without an entitlement MUST clear the old entitlement!
+	n.d.SetLocalAccountState(&LocalAccountState{
+		AccountID: "acct_other_02",
+		Provider:  login.ProviderGoogle,
+	})
+	if got := n.d.entitlementToken(); got != "" {
+		t.Fatalf("entitlementToken after switching account = %q, want empty", got)
+	}
+	if _, err := os.Stat(st.Path(entitlementTokenFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("entitlement.token still exists after account switch: %v", err)
+	}
+}
+
+func TestTwoStepAccountLoginControlFlowReceivesEntitlementAndConnects(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	pub, priv := genEntKey(t)
+	rs := relaytest.NewUnstarted()
+	rs.Relay.Entitlements = &relayserver.EntitlementVerifier{
+		Keys:   map[string]ed25519.PublicKey{"k1": pub},
+		Issuer: "https://auth.example",
+	}
+	rs.Relay.RequireEntitlement = true
+	rs.Start()
+	defer rs.Close()
+
+	f := loginFake(t)
+	f.Interval = 1
+
+	st := shortDir(t)
+	id := identity(t, st, rs.URL, "twostep-node")
+	if _, err := mesh.Found(st, id, "twostep-node", 1); err != nil {
+		t.Fatal(err)
+	}
+
+	tok, err := relayserver.SignEntitlement(priv, "k1", relayserver.Entitlement{
+		AccountID:    "acct_twostep_01",
+		JTI:          "jti_twostep_01",
+		NodeID:       id.NodeID(),
+		Tier:         "pro",
+		RelayAllowed: true,
+		IssuedAt:     time.Now().Unix(),
+		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
+		Issuer:       "https://auth.example",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.SetEntitlement(tok)
+
+	n := startDaemonNoWait(t, ctx, Options{
+		Store:              st,
+		ZeroRelayAnonymous: true,
+	})
+	if n.d.uplinkState() != "anonymous" || rs.Online(n.d.NodeID()) {
+		t.Fatalf("expected anonymous boot with zero uplinks, got uplink=%q online=%v", n.d.uplinkState(), rs.Online(n.d.NodeID()))
+	}
+
+	// Validate account.login.complete rejects empty deviceCode, apple, and invalid providers.
+	var bad AccountLoginResult
+	if err := Call(st, Request{Op: "account.login.complete", Provider: login.ProviderGoogle, LoginURL: f.URL}, &bad); err == nil {
+		t.Fatal("account.login.complete accepted empty deviceCode")
+	}
+	if err := Call(st, Request{Op: "account.login.complete", Provider: login.ProviderApple, LoginURL: f.URL, DeviceCode: "dc"}, &bad); err == nil {
+		t.Fatal("account.login.complete accepted apple provider")
+	}
+	if err := Call(st, Request{Op: "account.login.complete", Provider: "mastodon", LoginURL: f.URL, DeviceCode: "dc"}, &bad); err == nil {
+		t.Fatal("account.login.complete accepted invalid provider")
+	}
+
+	// Step 1: account.login (Wait: false) returns verificationUri + userCode + deviceCode + interval immediately
+	// without blocking on user approval.
+	var startRes AccountLoginResult
+	if err := Call(st, Request{
+		Op:       "account.login",
+		Provider: login.ProviderGitHub,
+		LoginURL: f.URL,
+		Wait:     false,
+	}, &startRes); err != nil {
+		t.Fatalf("account.login step 1: %v", err)
+	}
+	if startRes.VerificationURI == "" || startRes.UserCode == "" || startRes.DeviceCode == "" || startRes.Interval != 1 || startRes.ExpiresIn <= 0 {
+		t.Fatalf("unexpected step 1 login result: %+v", startRes)
+	}
+
+	// Approve asynchronously after caller has printed verificationUri + userCode, then run step 2.
+	if !f.Approve(startRes.UserCode, login.Account{
+		AccountID: "acct_twostep_01",
+		Sub:       "gh_twostep_01",
+		Email:     "twostep@example.com",
+		Provider:  login.ProviderGitHub,
+	}) {
+		t.Fatalf("failed to approve userCode %q", startRes.UserCode)
+	}
+
+	// Step 2: account.login.complete completes sign-in, stores entitlement.token (0600) automatically,
+	// and connects uplink under RequireEntitlement=true with zero entitlement.set calls!
+	var completeRes AccountLoginResult
+	if err := Call(st, Request{
+		Op:              "account.login.complete",
+		Provider:        startRes.Provider,
+		LoginURL:        startRes.LoginURL,
+		DeviceCode:      startRes.DeviceCode,
+		UserCode:        startRes.UserCode,
+		VerificationURI: startRes.VerificationURI,
+		Interval:        startRes.Interval,
+		ExpiresIn:       startRes.ExpiresIn,
+	}, &completeRes); err != nil {
+		t.Fatalf("account.login.complete step 2: %v", err)
+	}
+	if !completeRes.Account.Bound || completeRes.Account.AccountID != "acct_twostep_01" || completeRes.Interval != 1 {
+		t.Fatalf("unexpected step 2 login result: %+v", completeRes)
+	}
+	if err := rs.WaitOnline(ctx, n.d.NodeID()); err != nil {
+		t.Fatalf("uplink did not connect under RequireEntitlement=true after two-step login: %v", err)
+	}
+	if got := rs.Relay.RoomAccount(n.d.NodeID()); got != "acct_twostep_01" {
+		t.Fatalf("RoomAccount = %q, want acct_twostep_01", got)
+	}
+	assertOwnerOnlyFile(t, st.Path(entitlementTokenFile))
+	diskTok, err := os.ReadFile(st.Path(entitlementTokenFile))
+	if err != nil {
+		t.Fatalf("read entitlement.token: %v", err)
+	}
+	if strings.TrimSpace(string(diskTok)) != tok {
+		t.Fatalf("entitlement.token mismatch")
+	}
+	rawAcct, err := os.ReadFile(st.Path(accountStateFile))
+	if err != nil {
+		t.Fatalf("read account_state.json: %v", err)
+	}
+	if strings.Contains(string(rawAcct), tok) {
+		t.Fatal("account_state.json must never contain entitlement token")
+	}
+}
+
+func TestEntitlementPersistsAcrossDaemonRestartAndClearsOnLogoutAndDelete(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	pub, priv := genEntKey(t)
+	var dialAttempts atomic.Int64
+	rs := relaytest.NewUnstarted()
+	rs.Relay.Entitlements = &relayserver.EntitlementVerifier{
+		Keys:   map[string]ed25519.PublicKey{"k1": pub},
+		Issuer: "https://auth.example",
+	}
+	rs.Relay.RequireEntitlement = true
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/v1/node/") {
+			dialAttempts.Add(1)
+		}
+		rs.Relay.ServeHTTP(w, r)
+	}))
+	defer func() {
+		rs.Relay.Close()
+		srv.Close()
+	}()
+	rs.URL = srv.URL
+
+	st := shortDir(t)
+	id := identity(t, st, rs.URL, "restart-node")
+	if _, err := mesh.Found(st, id, "restart-node", 1); err != nil {
+		t.Fatal(err)
+	}
+
+	tok, err := relayserver.SignEntitlement(priv, "k1", relayserver.Entitlement{
+		AccountID:    "acct_restart_01",
+		JTI:          "jti_restart_01",
+		NodeID:       id.NodeID(),
+		Tier:         "pro",
+		RelayAllowed: true,
+		IssuedAt:     time.Now().Unix(),
+		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
+		Issuer:       "https://auth.example",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	startInstance := func() (*Daemon, chan error) {
+		t.Helper()
+		ready := make(chan struct{})
+		d, err := New(Options{
+			Store:              st,
+			HostKeyGlob:        "none",
+			KnownHosts:         "none",
+			ZeroRelayAnonymous: true,
+			Ready:              func() { close(ready) },
+			Logf:               t.Logf,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- d.Run(ctx) }()
+		<-ready
+		return d, done
+	}
+	waitOffline := func(nodeID string) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for rs.Online(nodeID) {
+			if time.Now().After(deadline) {
+				t.Fatal("node stayed online after stop/logout/delete")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+
+	// 1. Start daemon 1, configure local account + entitlement, verify online & entitlement.token persisted (0600).
+	d1, done1 := startInstance()
+	d1.SetLocalAccountState(&LocalAccountState{
+		AccountID:      "acct_restart_01",
+		Provider:       login.ProviderGoogle,
+		EntitlementRaw: []byte(tok),
+	})
+	if err := rs.WaitOnline(ctx, d1.NodeID()); err != nil {
+		t.Fatalf("d1 uplink failed: %v", err)
+	}
+	assertOwnerOnlyFile(t, st.Path(entitlementTokenFile))
+	d1.Stop()
+	<-done1
+	waitOffline(id.NodeID())
+
+	// 2. Start brand-new daemon 2 on the same state.Store -> boot uplink automatically loads
+	// entitlement.token and connects under RequireEntitlement=true!
+	d2, done2 := startInstance()
+	if err := rs.WaitOnline(ctx, d2.NodeID()); err != nil {
+		d2.Stop()
+		<-done2
+		t.Fatalf("restarted daemon d2 did not connect with persisted entitlement: %v", err)
+	}
+	if got := rs.Relay.RoomAccount(d2.NodeID()); got != "acct_restart_01" {
+		d2.Stop()
+		<-done2
+		t.Fatalf("d2 RoomAccount = %q, want acct_restart_01", got)
+	}
+
+	// 3. Logout removes entitlement.token; restarting daemon 3 MUST NOT load or send the old token.
+	var logoutRes AccountLogoutResult
+	if err := Call(st, Request{Op: "account.logout"}, &logoutRes); err != nil {
+		d2.Stop()
+		<-done2
+		t.Fatalf("account.logout: %v", err)
+	}
+	if _, err := os.Stat(st.Path(entitlementTokenFile)); !errors.Is(err, os.ErrNotExist) {
+		d2.Stop()
+		<-done2
+		t.Fatalf("entitlement.token still exists after logout: %v", err)
+	}
+	d2.Stop()
+	<-done2
+	waitOffline(id.NodeID())
+
+	beforeDials := dialAttempts.Load()
+	d3, done3 := startInstance()
+	if d3.entitlementToken() != "" || d3.uplinkState() != "anonymous" || dialAttempts.Load() != beforeDials {
+		d3.Stop()
+		<-done3
+		t.Fatalf("after logout restart: ent=%q uplink=%q dials=%d (before=%d)", d3.entitlementToken(), d3.uplinkState(), dialAttempts.Load(), beforeDials)
+	}
+
+	// 4. Set entitlement again, then run account.delete -> entitlement.token MUST be removed and
+	// restarting daemon 4 MUST NOT send it!
+	var stReply AccountStatus
+	if err := Call(st, Request{Op: "entitlement.set", Token: tok}, &stReply); err != nil {
+		d3.Stop()
+		<-done3
+		t.Fatalf("entitlement.set: %v", err)
+	}
+	if err := rs.WaitOnline(ctx, d3.NodeID()); err != nil {
+		d3.Stop()
+		<-done3
+		t.Fatalf("d3 uplink failed after entitlement.set: %v", err)
+	}
+	assertOwnerOnlyFile(t, st.Path(entitlementTokenFile))
+
+	var delRes DeleteAccountResult
+	if err := Call(st, Request{
+		Op: "account.delete",
+		DeleteAccount: &DeleteAccountOptions{
+			Confirm:       true,
+			ConfirmPhrase: DeleteAccountConfirmPhrase,
+		},
+	}, &delRes); err != nil || !delRes.Completed || !delRes.Deleted {
+		d3.Stop()
+		<-done3
+		t.Fatalf("account.delete: res=%+v err=%v", delRes, err)
+	}
+	if _, err := os.Stat(st.Path(entitlementTokenFile)); !errors.Is(err, os.ErrNotExist) {
+		d3.Stop()
+		<-done3
+		t.Fatalf("entitlement.token still exists after account.delete: %v", err)
+	}
+	d3.Stop()
+	<-done3
+	waitOffline(id.NodeID())
+
+	beforeDials = dialAttempts.Load()
+	d4, done4 := startInstance()
+	defer func() { d4.Stop(); <-done4 }()
+	if d4.entitlementToken() != "" || d4.uplinkState() != "anonymous" || dialAttempts.Load() != beforeDials {
+		t.Fatalf("after delete restart: ent=%q uplink=%q dials=%d (before=%d)", d4.entitlementToken(), d4.uplinkState(), dialAttempts.Load(), beforeDials)
+	}
+}
+
+func TestStopUplinksPreservesTerminalHaltReasons(t *testing.T) {
+	d := &Daemon{}
+	d.stopUplinks("anonymous")
+	if got := d.uplinkState(); got != "anonymous" {
+		t.Fatalf("uplinkState = %q, want anonymous", got)
+	}
+	d.stopUplinks("stopped")
+	if got := d.uplinkState(); got != "stopped" {
+		t.Fatalf("uplinkState = %q, want stopped", got)
+	}
+	// Non-terminal reasons MUST NOT overwrite terminal "stopped".
+	d.stopUplinks("anonymous")
+	d.stopUplinks("signed-out")
+	d.stopUplinks("account-deleted")
+	if got := d.uplinkState(); got != "stopped" {
+		t.Fatalf("uplinkState after non-terminal calls = %q, want stopped", got)
+	}
+
+	d2 := &Daemon{}
+	d2.stopUplinks("left")
+	d2.stopUplinks("anonymous")
+	d2.stopUplinks("signed-out")
+	d2.stopUplinks("stopped")
+	if got := d2.uplinkState(); got != "left" {
+		t.Fatalf("uplinkState after left = %q, want left", got)
 	}
 }

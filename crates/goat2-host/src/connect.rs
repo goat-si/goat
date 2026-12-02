@@ -39,7 +39,7 @@ const PEN_ANSWER_CAP: u64 = 256 * 1024;
 
 /// Mandatory single-line credential-rotation warning appended to `ConnectRevokeResult::message`
 /// when `--compromised` is set.
-const COMPROMISED_ROTATION_WARNING: &str = "ACTION REQUIRED: Rotate SSH keys, provider API tokens/secrets, webhook signing secrets, and re-issue guest share links or credentials exposed to this node; review linked account sessions.";
+pub(crate) const COMPROMISED_ROTATION_WARNING: &str = "ACTION REQUIRED: Rotate SSH keys, provider API tokens/secrets, webhook signing secrets, and re-issue guest share links or credentials exposed to this node; review linked account sessions.";
 
 /// Returns the Pen control-socket request/reply timeout for a given control op.
 pub fn timeout_for_op(op: &str) -> Duration {
@@ -48,17 +48,21 @@ pub fn timeout_for_op(op: &str) -> Duration {
         "invite" => PEN_INVITE_TIMEOUT,
         "join" | "leave" | "revoke" | "account-unbind" | "login-bind" | "account.login"
         | "account.logout" | "account.delete" => PEN_MUTATION_TIMEOUT,
+        "account.login.complete" => PEN_LOGIN_WAIT_TIMEOUT,
         _ => PEN_READ_TIMEOUT,
     }
 }
 
 /// Returns the Pen control-socket request/reply timeout for a full JSON control request.
 ///
-/// Blocking `account.login` (`wait: true`) waits for browser/device approval and therefore gets
-/// [`PEN_LOGIN_WAIT_TIMEOUT`] (600s) instead of the shorter mutation timeout.
+/// `account.login.complete` and blocking `account.login` (`wait: true`) wait for browser/device
+/// approval and therefore get [`PEN_LOGIN_WAIT_TIMEOUT`] (600s) instead of the shorter mutation
+/// timeout.
 pub fn timeout_for_request(request: &Value) -> Duration {
     let op = request.get("op").and_then(Value::as_str).unwrap_or("");
-    if op == "account.login" && request.get("wait").and_then(Value::as_bool) == Some(true) {
+    if op == "account.login.complete"
+        || (op == "account.login" && request.get("wait").and_then(Value::as_bool) == Some(true))
+    {
         return PEN_LOGIN_WAIT_TIMEOUT;
     }
     timeout_for_op(op)
@@ -1151,12 +1155,10 @@ async fn execute_status(data_dir: &Path, transport: &dyn PenControlTransport) ->
 }
 
 async fn execute_phone_invite(data_dir: &Path, ttl_secs: u64) -> CliOutcome {
-    if !(MIN_INVITE_TTL_SECS..=MAX_INVITE_TTL_SECS).contains(&ttl_secs) {
+    if ttl_secs != DEFAULT_INVITE_TTL_SECS {
         return CliOutcome::error(
             "invalid_arguments",
-            format!(
-                "--ttl must be between {MIN_INVITE_TTL_SECS} and {MAX_INVITE_TTL_SECS} seconds"
-            ),
+            "--ttl cannot be combined with --phone (phone pairing invites use a host-managed TTL)",
         );
     }
 
@@ -1378,6 +1380,36 @@ fn resolve_login_url(
     validate_login_url(raw).map_err(|msg| CliOutcome::error("invalid_login_url", msg))
 }
 
+fn emit_login_prompt_stderr(verification_uri: Option<&str>, user_code: Option<&str>) {
+    match (verification_uri, user_code) {
+        (Some(uri), Some(code)) => {
+            eprintln!("Open: {uri}\nEnter code: {code}\nWaiting for sign-in approval...");
+        }
+        (Some(uri), None) => {
+            eprintln!("Open: {uri}\nWaiting for sign-in approval...");
+        }
+        (None, Some(code)) => {
+            eprintln!("Enter code: {code}\nWaiting for sign-in approval...");
+        }
+        (None, None) => {
+            eprintln!("Waiting for sign-in approval...");
+        }
+    }
+}
+
+fn serialize_login_start(start: &ConnectLoginStart, secrets: &[String]) -> CliOutcome {
+    match serde_json::to_value(start) {
+        Ok(mut val) => {
+            crate::control::redact_value(&mut val, secrets);
+            CliOutcome::Applied(val)
+        }
+        Err(err) => CliOutcome::error(
+            "serialization_error",
+            scrub_text(&format!("failed to encode login response: {err}"), secrets),
+        ),
+    }
+}
+
 async fn execute_login(
     data_dir: &Path,
     provider: AccountProvider,
@@ -1392,45 +1424,16 @@ async fn execute_login(
     };
 
     let local_account = load_local_account_state(data_dir);
-    let reply = transport
+    let step1_val = match transport
         .call(json!({
             "op": "account.login",
             "provider": provider.as_str(),
             "loginUrl": login_url,
-            "wait": wait,
+            "wait": false,
         }))
-        .await;
-
-    let start = match reply {
-        Ok(val) => {
-            let mesh_id = non_empty_id(val.get("meshId").and_then(Value::as_str));
-            let mut account = parse_account_from_pen(&val, mesh_id.as_deref(), &local_account);
-            if account.login_url.is_none() {
-                account.login_url = Some(login_url.clone());
-            }
-            if account.status == AccountAuthStatus::SignedIn && account.account_id.is_some() {
-                let _ = save_local_account_state(data_dir, &account);
-            }
-            let verification_uri = val
-                .get("verificationUri")
-                .and_then(Value::as_str)
-                .and_then(|u| validate_login_url(u).ok());
-            let user_code = val
-                .get("userCode")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty() && s.chars().count() <= 64)
-                .map(str::to_owned);
-            let expires_at = val.get("expiresAt").and_then(parse_rfc3339_or_millis);
-            ConnectLoginStart {
-                provider,
-                login_url,
-                verification_uri,
-                user_code,
-                expires_at,
-                account,
-            }
-        }
+        .await
+    {
+        Ok(val) => val,
         Err(PenControlError::UnsupportedOp(_)) => {
             return CliOutcome::error(
                 "unsupported_daemon_op",
@@ -1440,16 +1443,140 @@ async fn execute_login(
         Err(err) => return map_pen_error(err, &[]),
     };
 
-    match serde_json::to_value(&start) {
-        Ok(mut val) => {
-            crate::control::redact_value(&mut val, &[]);
-            CliOutcome::Applied(val)
+    let device_code = step1_val
+        .get("deviceCode")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let login_secrets: Vec<String> = device_code.iter().cloned().collect();
+    let native_required = step1_val
+        .get("nativeRequired")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let interval = step1_val
+        .get("interval")
+        .and_then(Value::as_u64)
+        .filter(|&n| n > 0);
+    let expires_in = step1_val
+        .get("expiresIn")
+        .and_then(Value::as_u64)
+        .filter(|&n| n > 0);
+
+    let step1_mesh_id = non_empty_id(step1_val.get("meshId").and_then(Value::as_str));
+    let step1_fallback = if device_code.is_some() {
+        AccountState {
+            mesh_id: local_account.mesh_id.clone(),
+            entitlement: local_account.entitlement.clone(),
+            ..AccountState::anonymous()
         }
-        Err(err) => CliOutcome::error(
-            "serialization_error",
-            scrub_text(&format!("failed to encode login response: {err}"), &[]),
-        ),
+    } else {
+        local_account
+    };
+    let mut step1_account =
+        parse_account_from_pen(&step1_val, step1_mesh_id.as_deref(), &step1_fallback);
+    if step1_account.login_url.is_none() {
+        step1_account.login_url = Some(login_url.clone());
     }
+    let step1_verification_uri = step1_val
+        .get("verificationUri")
+        .and_then(Value::as_str)
+        .and_then(|u| validate_login_url(u).ok());
+    let step1_user_code = step1_val
+        .get("userCode")
+        .and_then(Value::as_str)
+        .and_then(|s| valid_trimmed_field(s, 64));
+    let step1_expires_at = step1_val.get("expiresAt").and_then(parse_rfc3339_or_millis);
+
+    if !wait
+        || step1_account.status == AccountAuthStatus::SignedIn
+        || native_required
+        || device_code.is_none()
+    {
+        if step1_account.status == AccountAuthStatus::SignedIn && step1_account.account_id.is_some()
+        {
+            let _ = save_local_account_state(data_dir, &step1_account);
+        }
+        let start = ConnectLoginStart {
+            provider,
+            login_url,
+            verification_uri: step1_verification_uri,
+            user_code: step1_user_code,
+            expires_at: step1_expires_at,
+            account: step1_account,
+        };
+        return serialize_login_start(&start, &login_secrets);
+    }
+
+    let device_code = device_code.expect("checked Some above");
+    emit_login_prompt_stderr(
+        step1_verification_uri.as_deref(),
+        step1_user_code.as_deref(),
+    );
+
+    let mut complete_req = json!({
+        "op": "account.login.complete",
+        "provider": provider.as_str(),
+        "loginUrl": login_url,
+        "deviceCode": device_code,
+    });
+    if let Some(ref code) = step1_user_code {
+        complete_req["userCode"] = Value::String(code.clone());
+    }
+    if let Some(ref uri) = step1_verification_uri {
+        complete_req["verificationUri"] = Value::String(uri.clone());
+    }
+    if let Some(secs) = interval {
+        complete_req["interval"] = Value::from(secs);
+    }
+    if let Some(secs) = expires_in {
+        complete_req["expiresIn"] = Value::from(secs);
+    }
+
+    let step2_val = match transport.call(complete_req).await {
+        Ok(val) => val,
+        Err(PenControlError::UnsupportedOp(_)) => {
+            return CliOutcome::error(
+                "unsupported_daemon_op",
+                "running Pen daemon does not support account.login.complete; upgrade Pen or pass --no-wait",
+            );
+        }
+        Err(err) => return map_pen_error(err, &login_secrets),
+    };
+
+    let step2_mesh_id =
+        non_empty_id(step2_val.get("meshId").and_then(Value::as_str)).or(step1_mesh_id);
+    let mut account = parse_account_from_pen(&step2_val, step2_mesh_id.as_deref(), &step1_account);
+    if account.login_url.is_none() {
+        account.login_url = Some(login_url.clone());
+    }
+    if account.status == AccountAuthStatus::SignedIn && account.account_id.is_some() {
+        let _ = save_local_account_state(data_dir, &account);
+    }
+    let verification_uri = step2_val
+        .get("verificationUri")
+        .and_then(Value::as_str)
+        .and_then(|u| validate_login_url(u).ok())
+        .or(step1_verification_uri);
+    let user_code = step2_val
+        .get("userCode")
+        .and_then(Value::as_str)
+        .and_then(|s| valid_trimmed_field(s, 64))
+        .or(step1_user_code);
+    let expires_at = step2_val
+        .get("expiresAt")
+        .and_then(parse_rfc3339_or_millis)
+        .or(step1_expires_at);
+
+    let start = ConnectLoginStart {
+        provider,
+        login_url,
+        verification_uri,
+        user_code,
+        expires_at,
+        account,
+    };
+    serialize_login_start(&start, &login_secrets)
 }
 
 fn summarize_incomplete_delete_steps(val: &Value) -> String {
@@ -2437,27 +2564,48 @@ mod tests {
     #[tokio::test]
     async fn login_supports_google_github_apple_and_validates_url() {
         let dir = tempfile::tempdir().unwrap();
-        for provider in [
-            AccountProvider::Google,
-            AccountProvider::Github,
-            AccountProvider::Apple,
-        ] {
-            let (pen, seen) = MockPen::new(move |req| {
-                assert_eq!(req["op"], "account.login");
-                assert_eq!(req["provider"], provider.as_str());
-                assert_eq!(req["wait"], true);
-                Ok(json!({
-                    "verificationUri": "https://accounts.example.com/device",
-                    "userCode": "GOAT-9876",
-                    "expiresAt": "2026-12-01T16:00:00Z",
-                    "account": {
-                        "accountId": "acct-99",
-                        "sub": format!("{}-sub", provider.as_str()),
-                        "email": "dev@example.com",
-                        "provider": provider.as_str(),
-                        "loginUrl": "https://accounts.example.com"
-                    }
-                }))
+        for provider in [AccountProvider::Google, AccountProvider::Github] {
+            let device_code_secret = format!("devcode_secret_{}_9911", provider.as_str());
+            let expected_dc = device_code_secret.clone();
+            let (pen, seen) = MockPen::new(move |req| match req["op"].as_str() {
+                Some("account.login") => {
+                    assert_eq!(req["provider"], provider.as_str());
+                    assert_eq!(req["wait"], false);
+                    Ok(json!({
+                        "verificationUri": "https://accounts.example.com/device",
+                        "userCode": "GOAT-9876",
+                        "deviceCode": expected_dc,
+                        "interval": 5,
+                        "expiresIn": 600,
+                        "expiresAt": "2026-12-01T16:00:00Z",
+                        "account": {
+                            "status": "signedOut"
+                        }
+                    }))
+                }
+                Some("account.login.complete") => {
+                    assert_eq!(req["provider"], provider.as_str());
+                    assert_eq!(req["loginUrl"], "https://accounts.example.com");
+                    assert_eq!(req["deviceCode"], expected_dc);
+                    assert_eq!(req["userCode"], "GOAT-9876");
+                    assert_eq!(
+                        req["verificationUri"],
+                        "https://accounts.example.com/device"
+                    );
+                    assert_eq!(req["interval"], 5);
+                    assert_eq!(req["expiresIn"], 600);
+                    Ok(json!({
+                        "account": {
+                            "status": "signedIn",
+                            "accountId": "acct-99",
+                            "sub": format!("{}-sub", provider.as_str()),
+                            "email": "dev@example.com",
+                            "provider": provider.as_str(),
+                            "loginUrl": "https://accounts.example.com"
+                        }
+                    }))
+                }
+                other => panic!("unexpected op {other:?}"),
             });
 
             let outcome = execute_with_transport(
@@ -2473,12 +2621,55 @@ mod tests {
             let CliOutcome::Applied(val) = outcome else {
                 panic!("expected Applied for {provider}, got {outcome:?}");
             };
+            assert!(
+                !val.to_string().contains(&device_code_secret),
+                "deviceCode must never appear in login response"
+            );
             let start: ConnectLoginStart = serde_json::from_value(val).unwrap();
             assert_eq!(start.provider, provider);
+            assert_eq!(
+                start.verification_uri.as_deref(),
+                Some("https://accounts.example.com/device")
+            );
             assert_eq!(start.user_code.as_deref(), Some("GOAT-9876"));
+            assert_eq!(start.expires_at.as_deref(), Some("2026-12-01T16:00:00Z"));
             assert_eq!(start.account.status, AccountAuthStatus::SignedIn);
-            assert_eq!(seen.lock().unwrap().len(), 1);
+            assert_eq!(start.account.account_id.as_deref(), Some("acct-99"));
+            let ops: Vec<String> = seen
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|r| r["op"].as_str().map(str::to_owned))
+                .collect();
+            assert_eq!(ops, vec!["account.login", "account.login.complete"]);
         }
+
+        // Apple Sign-In returns nativeRequired=true on step 1 and does not call account.login.complete.
+        let (apple_pen, apple_seen) = MockPen::new(|req| {
+            assert_eq!(req["op"], "account.login");
+            assert_eq!(req["provider"], "apple");
+            assert_eq!(req["wait"], false);
+            Ok(json!({
+                "nativeRequired": true,
+                "account": { "status": "signedOut" }
+            }))
+        });
+        let apple_outcome = execute_with_transport(
+            dir.path(),
+            &ConnectCommand::Login {
+                provider: AccountProvider::Apple,
+                login_url: Some("https://accounts.example.com".into()),
+                wait: true,
+            },
+            &apple_pen,
+        )
+        .await;
+        let CliOutcome::Applied(apple_val) = apple_outcome else {
+            panic!("expected Applied for apple, got {apple_outcome:?}");
+        };
+        let apple_start: ConnectLoginStart = serde_json::from_value(apple_val).unwrap();
+        assert_eq!(apple_start.provider, AccountProvider::Apple);
+        assert_eq!(apple_seen.lock().unwrap().len(), 1);
 
         // Loopback HTTP is allowed; remote HTTP is rejected.
         assert!(validate_login_url("http://127.0.0.1:8787").is_ok());
@@ -2830,6 +3021,14 @@ mod tests {
             assert_eq!(timeout_for_op(op), Duration::from_secs(60), "op={op}");
         }
         assert_eq!(
+            timeout_for_op("account.login.complete"),
+            Duration::from_secs(600)
+        );
+        assert_eq!(
+            timeout_for_request(&json!({"op": "account.login.complete"})),
+            Duration::from_secs(600)
+        );
+        assert_eq!(
             timeout_for_request(&json!({"op": "account.login", "wait": true})),
             Duration::from_secs(600)
         );
@@ -2930,32 +3129,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn login_wait_and_no_wait_flags_pass_wait_field_to_pen() {
+    async fn login_two_step_wait_no_wait_unsupported_op_and_device_code_scrubbing() {
         let dir = tempfile::tempdir().unwrap();
-        let (pen, seen) = MockPen::new(|req| {
+
+        // 1. --no-wait (wait: false) only calls step 1 (account.login with wait: false).
+        let (no_wait_pen, no_wait_seen) = MockPen::new(|req| {
             assert_eq!(req["op"], "account.login");
+            assert_eq!(req["wait"], false);
             Ok(json!({
                 "verificationUri": "https://accounts.example.com/device",
                 "userCode": "WAIT-1234",
-                "account": {
-                    "bound": req["wait"].as_bool().unwrap_or(false),
-                    "accountId": if req["wait"].as_bool() == Some(true) { Value::String("acct-wait".into()) } else { Value::Null }
-                }
+                "deviceCode": "SECRET_DEVICE_CODE_NOWAIT_111",
+                "interval": 5,
+                "expiresIn": 600,
+                "account": { "status": "signedOut" }
             }))
         });
-
-        let blocking = execute_with_transport(
-            dir.path(),
-            &ConnectCommand::Login {
-                provider: AccountProvider::Google,
-                login_url: Some("https://accounts.example.com".into()),
-                wait: true,
-            },
-            &pen,
-        )
-        .await;
-        assert!(matches!(blocking, CliOutcome::Applied(_)));
-
         let non_blocking = execute_with_transport(
             dir.path(),
             &ConnectCommand::Login {
@@ -2963,15 +3152,93 @@ mod tests {
                 login_url: Some("https://accounts.example.com".into()),
                 wait: false,
             },
-            &pen,
+            &no_wait_pen,
         )
         .await;
-        assert!(matches!(non_blocking, CliOutcome::Applied(_)));
+        let CliOutcome::Applied(nw_val) = non_blocking else {
+            panic!("expected Applied, got {non_blocking:?}");
+        };
+        assert!(!nw_val.to_string().contains("SECRET_DEVICE_CODE_NOWAIT_111"));
+        let nw_start: ConnectLoginStart = serde_json::from_value(nw_val).unwrap();
+        assert_eq!(nw_start.user_code.as_deref(), Some("WAIT-1234"));
+        assert_eq!(nw_start.account.status, AccountAuthStatus::Anonymous);
+        {
+            let calls = no_wait_seen.lock().unwrap();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0]["op"], "account.login");
+            assert_eq!(calls[0]["wait"], false);
+        }
 
-        let calls = seen.lock().unwrap();
-        assert_eq!(calls.len(), 2);
-        assert_eq!(calls[0]["wait"], true);
-        assert_eq!(calls[1]["wait"], false);
+        // 2. UnsupportedOp on step 2 (account.login.complete) returns a clear actionable error.
+        let (old_pen, old_seen) = MockPen::new(|req| match req["op"].as_str() {
+            Some("account.login") => Ok(json!({
+                "verificationUri": "https://accounts.example.com/device",
+                "userCode": "OLD-5678",
+                "deviceCode": "SECRET_DEVICE_CODE_OLD_222",
+                "interval": 5,
+                "expiresIn": 300,
+                "account": { "status": "signedOut" }
+            })),
+            Some("account.login.complete") => {
+                Err(PenControlError::UnsupportedOp("unknown op".into()))
+            }
+            other => panic!("unexpected op {other:?}"),
+        });
+        let unsupported = execute_with_transport(
+            dir.path(),
+            &ConnectCommand::Login {
+                provider: AccountProvider::Google,
+                login_url: Some("https://accounts.example.com".into()),
+                wait: true,
+            },
+            &old_pen,
+        )
+        .await;
+        match unsupported {
+            CliOutcome::Error { code, message } => {
+                assert_eq!(code, "unsupported_daemon_op");
+                assert!(message.contains("account.login.complete"), "{message}");
+                assert!(message.contains("--no-wait"), "{message}");
+                assert!(!message.contains("SECRET_DEVICE_CODE_OLD_222"));
+            }
+            other => panic!("expected unsupported_daemon_op, got {other:?}"),
+        }
+        assert_eq!(old_seen.lock().unwrap().len(), 2);
+
+        // 3. Step 2 failure echoing deviceCode must be scrubbed so deviceCode is never leaked.
+        let (leak_pen, _) = MockPen::new(|req| match req["op"].as_str() {
+            Some("account.login") => Ok(json!({
+                "verificationUri": "https://accounts.example.com/device",
+                "userCode": "ERR-9999",
+                "deviceCode": "SECRET_DEVICE_CODE_LEAK_333",
+                "account": { "status": "signedOut" }
+            })),
+            Some("account.login.complete") => Err(PenControlError::Refused(format!(
+                "expired device code {}",
+                req["deviceCode"].as_str().unwrap_or_default()
+            ))),
+            other => panic!("unexpected op {other:?}"),
+        });
+        let leaked = execute_with_transport(
+            dir.path(),
+            &ConnectCommand::Login {
+                provider: AccountProvider::Google,
+                login_url: Some("https://accounts.example.com".into()),
+                wait: true,
+            },
+            &leak_pen,
+        )
+        .await;
+        match leaked {
+            CliOutcome::Error { code, message } => {
+                assert_eq!(code, "pen_refused");
+                assert!(
+                    !message.contains("SECRET_DEVICE_CODE_LEAK_333"),
+                    "deviceCode leaked in error: {message}"
+                );
+            }
+            other => panic!("expected pen_refused, got {other:?}"),
+        }
     }
 
     #[tokio::test]
