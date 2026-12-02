@@ -220,27 +220,29 @@ const findPenMemberInsertion = <E>(
     : undefined;
 };
 
-// The local Super room preview shipped on a complete 187 database before dev added 188–193.
+// The two local previews appended room tables after complete 187 and 193 ledgers.
 // Match only that exact ledger prefix and tail. Other mixed histories still fail preflight.
 function superRoomPreviewInsertions<E>(
   entries: ReadonlyArray<MigrationEntry<E>>,
   history: ReadonlyArray<LedgerRow>,
 ) {
+  const firstId = history.find((row) => row.name === "ProjectSuperRooms")?.migration_id;
+  if (firstId !== 188 && firstId !== 194) return undefined;
   const tail = history
-    .filter((row) => row.migration_id >= 188)
+    .filter((row) => row.migration_id >= firstId)
     .toSorted((a, b) => a.migration_id - b.migration_id);
   if (
-    tail[0]?.migration_id !== 188 ||
+    tail[0]?.migration_id !== firstId ||
     tail[0].name !== "ProjectSuperRooms" ||
     tail.length > 2 ||
     (tail.length === 2 &&
-      (tail[1]?.migration_id !== 189 || tail[1].name !== "SuperRoomMessageTimes")) ||
-    skippedV2Migrations(entries, history, 187) !== undefined
+      (tail[1]?.migration_id !== firstId + 1 || tail[1].name !== "SuperRoomMessageTimes")) ||
+    skippedV2Migrations(entries, history, firstId - 1) !== undefined
   )
     return undefined;
   const firstRoom = entries.find(([, name]) => name === "ProjectSuperRooms");
-  if (!firstRoom || firstRoom[0] <= 188) return undefined;
-  return entries.filter(([id]) => id >= 188 && id < firstRoom[0]);
+  if (!firstRoom || firstRoom[0] <= firstId) return undefined;
+  return entries.filter(([id]) => id >= firstId && id < firstRoom[0]);
 }
 
 function legacyFirstBindId<E>(
@@ -433,7 +435,10 @@ export function memoryMigrationProblem<E>(
   const memoryRows = history.filter((row) => row.name.startsWith("Memory"));
   const goatOffsets = new Set(
     history.flatMap((row) => {
-      if (row.migration_id === legacyAttention || (roomPreview && row.migration_id >= 188))
+      if (
+        row.migration_id === legacyAttention ||
+        (roomPreview && (row.name === "ProjectSuperRooms" || row.name === "SuperRoomMessageTimes"))
+      )
         return [];
       const currentId = currentIds.get(canonicalMigrationName(row.name));
       const goatRow = GOAT_MIGRATION_NAMES.has(row.name) || row.name.startsWith("Memory");

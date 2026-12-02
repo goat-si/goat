@@ -38,14 +38,19 @@ it.effect("keeps historical dispatch and completion times distinct from posting 
   }).pipe(Effect.provide(Sqlite.layer({ filename: ":memory:" }))),
 );
 
-it.effect.each([false, true])(
+it.effect.each([
+  { first: 188, hasTimes: false },
+  { first: 188, hasTimes: true },
+  { first: 194, hasTimes: false },
+  { first: 194, hasTimes: true },
+])(
   "upgrades the Super room preview with posting times %s and preserves its conversation",
-  (hasTimes) =>
+  ({ first, hasTimes }) =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations({ toMigrationInclusive: 187 });
+      yield* runMigrations({ toMigrationInclusive: first - 1 });
       yield* previewRooms;
-      yield* sql`INSERT INTO effect_sql_migrations (migration_id,name) VALUES (188,'ProjectSuperRooms')`;
+      yield* sql`INSERT INTO effect_sql_migrations (migration_id,name) VALUES (${first},'ProjectSuperRooms')`;
       yield* sql`INSERT INTO super_rooms (project,enabled,handoff_limit) VALUES ('demo',1,2)`;
       yield* sql`INSERT INTO super_room_members (project,handle,thread,model) VALUES ('demo','codex','room-a','{"instanceId":"codex","model":"default"}')`;
       yield* sql`INSERT INTO super_room_messages (seq,project,request,body) VALUES (1,'demo','person:test','@codex hello')`;
@@ -53,7 +58,7 @@ it.effect.each([false, true])(
       const postedAt = "2026-01-02T03:00:00Z";
       if (hasTimes) {
         yield* previewTimes;
-        yield* sql`INSERT INTO effect_sql_migrations (migration_id,name) VALUES (189,'SuperRoomMessageTimes')`;
+        yield* sql`INSERT INTO effect_sql_migrations (migration_id,name) VALUES (${first + 1},'SuperRoomMessageTimes')`;
         yield* sql`UPDATE super_room_messages SET posted_at=${postedAt} WHERE seq=1`;
       }
       const history = yield* sql<{
