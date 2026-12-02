@@ -54,6 +54,7 @@ pub const PAGING_METADATA_KEYS: &[&str] = &[
     "total",
     "returned",
     "hasMore",
+    "truncatedByBudget",
     "eof",
     "surfaceVersion",
 ];

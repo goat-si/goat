@@ -501,6 +501,7 @@ async fn corrupt_projects_json_is_handled_gracefully_without_overwriting() {
                     cursor: None,
                     limit: None
                 }
+                .into()
             )
             .await)["error"]["reason"],
         "projects_unavailable"

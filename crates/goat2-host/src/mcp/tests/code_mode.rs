@@ -497,11 +497,7 @@ impl McpHost for CodeModeMockHost {
     ) -> SurfaceResult {
         SurfaceResult::ok(json!({}))
     }
-    async fn project_list(
-        &self,
-        _: &api::Caller,
-        _: goat2_contracts::ProjectListInput,
-    ) -> SurfaceResult {
+    async fn project_list(&self, _: &api::Caller, _: api::ProjectListArgs) -> SurfaceResult {
         SurfaceResult::ok(json!({}))
     }
     async fn provider_list(&self, _: &api::Caller, _: api::ProviderListArgs) -> SurfaceResult {

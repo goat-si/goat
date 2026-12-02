@@ -36,7 +36,7 @@ pub(crate) mod docs;
 pub(crate) mod environment;
 pub(crate) mod extra_dispatch;
 pub(crate) mod host_status;
-mod outbound;
+pub(crate) mod outbound;
 pub mod part5_ops;
 pub mod remote_dispatch;
 pub mod schedule;
@@ -1090,7 +1090,7 @@ async fn dispatch(
                 .await
         }
         "project.list" => {
-            host.project_list(caller, decode!(args, e, goat2_contracts::ProjectListInput))
+            host.project_list(caller, decode!(args, e, api::ProjectListArgs))
                 .await
         }
         "provider.list" => {
@@ -1583,8 +1583,7 @@ impl Service {
                 );
             }
             "project.list" => {
-                serde_json::from_value::<goat2_contracts::ProjectListInput>(args.clone())
-                    .map(|_| ())
+                serde_json::from_value::<api::ProjectListArgs>(args.clone()).map(|_| ())
             }
             "provider.list" => {
                 serde_json::from_value::<api::ProviderListArgs>(args.clone()).map(|_| ())

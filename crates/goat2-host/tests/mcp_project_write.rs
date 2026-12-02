@@ -70,7 +70,8 @@ async fn creates_with_caller_scoped_receipts_and_frame_refusals() {
                 host: None,
                 cursor: None,
                 limit: None,
-            },
+            }
+            .into(),
         )
         .await,
     );

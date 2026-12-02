@@ -15,7 +15,7 @@ use goat2_contracts::{
     REQUEST_SECRET_DEFAULT_TIMEOUT_MS, RequestId, RequestKind, RequestOpened, RequestOrigin,
     RequestOutcome, RequestResolved, RequestSecret, RequestSecretDelivery, RequestSecretInput,
     SecretDelivery, SecretRequestKind, SecretRequestKindKnown, StartMode, ThreadCard, ThreadId,
-    ThreadKind, UserNotified,
+    ThreadKind, ThreadStatus, UserNotified,
 };
 use serde_json::json;
 
@@ -24,12 +24,13 @@ use super::commands::{NewThread, ask, create_thread};
 use super::{ChildOutcome, Host};
 use crate::api::{
     AskKind, Caller, DecisionRequestArgs, ErrorCode, Handoff, HandoffObservation,
-    HandoffWithdrawArgs, HtmlRenderArgs, McpGrant, McpHost, NextCall, QueuedRunStartArgs,
-    ReportResultArgs, RequestAskArgs, SurfaceError, SurfaceResult, TaskCancelArgs, TaskReadArgs,
-    ThreadListArgs, ThreadReadArgs, ThreadSearchArgs, ThreadSendArgs, ThreadStartMcpInput,
-    ThreadStopArgs, ThreadUnwatchArgs, ThreadWaitArgs, UserSendArgs, WorkspaceListArgs,
-    WorkspaceReadArgs, WorkspaceSearchArgs, WorkspaceWriteArgs,
+    HandoffWithdrawArgs, HtmlRenderArgs, ListDetail, McpGrant, McpHost, NextCall, ProjectListArgs,
+    QueuedRunStartArgs, ReportResultArgs, RequestAskArgs, SurfaceError, SurfaceResult,
+    TaskCancelArgs, TaskReadArgs, ThreadListArgs, ThreadReadArgs, ThreadSearchArgs, ThreadSendArgs,
+    ThreadStartMcpInput, ThreadStopArgs, ThreadUnwatchArgs, ThreadWaitArgs, UserSendArgs,
+    WorkspaceListArgs, WorkspaceReadArgs, WorkspaceSearchArgs, WorkspaceWriteArgs,
 };
+use crate::mcp::outbound::MCP_LIST_PAGE_MAX_BYTES;
 use crate::util::new_id;
 
 fn mcp_command_key(caller: &Caller, path: &str, id: &str) -> String {
@@ -151,6 +152,144 @@ fn attachment_target(
         )));
     }
     Ok(caller.thread_id.clone())
+}
+
+const SUMMARY_LINE_MAX_CHARS: usize = 160;
+const SUMMARY_MODEL_MAX_CHARS: usize = 80;
+const SUMMARY_BRANCH_MAX_CHARS: usize = 120;
+
+/// Return the first non-empty trimmed line of `text`, capped cleanly to `max_chars` characters.
+fn compact_single_line(text: &str, max_chars: usize) -> Option<String> {
+    let first = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+    if first.chars().count() <= max_chars {
+        return Some(first.to_owned());
+    }
+    let keep = max_chars.saturating_sub(1);
+    let prefix: String = first.chars().take(keep).collect();
+    Some(format!("{}…", prefix.trim_end()))
+}
+
+/// v1 `OrchestratorMcpThreadFoldState` (`"attention"` | `"working"` | `"finished"`).
+fn thread_fold_state(card: &ThreadCard, busy: bool) -> &'static str {
+    if card.fenced.is_some()
+        || card.needs_you.is_some()
+        || card.status == ThreadStatus::NeedsYou
+        || card.status == ThreadStatus::Failed
+        || card.children.needs_you > 0
+        || card.children.failed > 0
+    {
+        "attention"
+    } else if busy
+        || card.status == ThreadStatus::Running
+        || card.active_run_id.is_some()
+        || card.children.running > 0
+    {
+        "working"
+    } else {
+        "finished"
+    }
+}
+
+/// Compact high-signal summary for `thread.list` / `thread.search` (`detail: "summary"`).
+fn thread_summary_json(card: &ThreadCard, busy: bool) -> serde_json::Value {
+    let mut value = json!({
+        "threadId": card.id,
+        "title": compact_single_line(&card.title, SUMMARY_LINE_MAX_CHARS).unwrap_or_default(),
+        "status": card.status,
+        "foldState": thread_fold_state(card, busy),
+        "updatedAt": card.updated_at,
+    });
+    if let Some(pid) = &card.project_id {
+        value["projectId"] = json!(pid);
+    }
+    if !card.engine.model_selection.model.is_empty() {
+        let model = clamp_chars(&card.engine.model_selection.model, SUMMARY_MODEL_MAX_CHARS);
+        value["model"] = json!(model);
+    }
+    if let Some(branch) = card
+        .workspace
+        .as_ref()
+        .and_then(|w| w.branch.as_deref())
+        .filter(|b| !b.is_empty())
+    {
+        value["branch"] = json!(clamp_chars(branch, SUMMARY_BRANCH_MAX_CHARS));
+    }
+    if let Some(line) = compact_single_line(&card.latest_answer_excerpt, SUMMARY_LINE_MAX_CHARS) {
+        value["lastAnsweredLine"] = json!(line);
+    }
+    if let Some(fenced) = &card.fenced {
+        value["fenced"] = json!(fenced);
+    }
+    value
+}
+
+/// Full thread record for `thread.list` / `thread.search` (`detail: "full"`).
+fn thread_full_json(card: &ThreadCard, busy: bool) -> serde_json::Value {
+    let mut value = card_json(card);
+    value["kind"] = json!(card.kind);
+    value["foldState"] = json!(thread_fold_state(card, busy));
+    if let Some(pid) = &card.project_id {
+        value["projectId"] = json!(pid);
+    }
+    if !card.engine.model_selection.model.is_empty() {
+        value["model"] = json!(card.engine.model_selection.model);
+    }
+    if !card.engine.provider_instance_id.as_str().is_empty() {
+        value["providerInstanceId"] = json!(card.engine.provider_instance_id);
+    }
+    if let Some(branch) = card
+        .workspace
+        .as_ref()
+        .and_then(|w| w.branch.as_deref())
+        .filter(|b| !b.is_empty())
+    {
+        value["branch"] = json!(branch);
+    }
+    if let Some(line) = compact_single_line(&card.latest_answer_excerpt, SUMMARY_LINE_MAX_CHARS) {
+        value["lastAnsweredLine"] = json!(line);
+    }
+    if let Some(active) = &card.active_run_id {
+        value["activeRunId"] = json!(active);
+    }
+    if let Some(outcome) = &card.latest_run_outcome {
+        value["latestRunOutcome"] = json!(outcome);
+    }
+    if let Some(settled) = &card.settled_at {
+        value["settledAt"] = json!(settled);
+    }
+    if let Some(snoozed) = &card.snoozed_until {
+        value["snoozedUntil"] = json!(snoozed);
+    }
+    if let Some(archived) = &card.archived_at {
+        value["archivedAt"] = json!(archived);
+    }
+    value
+}
+
+/// Compact summary for `project.list` (`detail: "summary"`).
+fn project_summary_json(project: &goat2_contracts::Project) -> serde_json::Value {
+    let mut value = json!({
+        "id": project.id,
+        "title": project.title,
+        "workspaceRoot": project.workspace_root,
+        "scriptCount": project.scripts.len(),
+        "updatedAt": project.updated_at,
+    });
+    if let Some(model) = &project.default_model_selection {
+        let label = if model.instance_id.as_str().is_empty() {
+            model.model.clone()
+        } else {
+            format!("{}/{}", model.instance_id, model.model)
+        };
+        value["defaultModel"] = json!(clamp_chars(&label, SUMMARY_MODEL_MAX_CHARS));
+    }
+    if let Some(pinned) = &project.pinned_at {
+        value["pinnedAt"] = json!(pinned);
+    }
+    if let Some(archived) = &project.archived_at {
+        value["archivedAt"] = json!(archived);
+    }
+    value
 }
 
 /// A child as its parent reads it. `fenced` (C5-3, only when set): the host stopped writing the
@@ -3010,12 +3149,8 @@ impl McpHost for Host {
         }
     }
 
-    async fn project_list(
-        &self,
-        _: &Caller,
-        args: goat2_contracts::ProjectListInput,
-    ) -> SurfaceResult {
-        if args.host.is_some() {
+    async fn project_list(&self, _: &Caller, args: ProjectListArgs) -> SurfaceResult {
+        if args.input.host.is_some() {
             return err(
                 ErrorCode::InvalidRequest,
                 "invalid_params",
@@ -3032,19 +3167,52 @@ impl McpHost for Host {
                 );
             }
         };
-        let start = usize::try_from(args.cursor.unwrap_or(0)).unwrap_or(usize::MAX);
-        let end = start.saturating_add(args.limit.unwrap_or(20) as usize);
-        let page = projects
-            .iter()
-            .skip(start)
-            .take(args.limit.unwrap_or(20) as usize)
-            .cloned()
-            .collect();
-        SurfaceResult::ok(goat2_contracts::ProjectListResult {
-            projects: page,
-            next_cursor: (end < projects.len()).then_some(end as u64),
-            host: None,
-        })
+        let detail = args.detail.unwrap_or_default();
+        let total = projects.len();
+        let start = usize::try_from(args.input.cursor.unwrap_or(0)).unwrap_or(usize::MAX);
+        let limit = args.input.limit.unwrap_or(20) as usize;
+        let candidates: Vec<_> = projects.iter().skip(start).take(limit).collect();
+        let candidate_count = candidates.len();
+
+        let build_payload = |packed: &[serde_json::Value]| {
+            let returned = packed.len();
+            let end = start.saturating_add(returned);
+            let has_more = end < total;
+            let next_cursor = has_more.then_some(end as u64);
+            let truncated_by_budget = returned < candidate_count;
+            json!({
+                "projects": packed,
+                "nextCursor": next_cursor,
+                "detail": detail.as_str(),
+                "returned": returned,
+                "total": total,
+                "hasMore": has_more,
+                "truncatedByBudget": truncated_by_budget,
+            })
+        };
+
+        let mut packed: Vec<serde_json::Value> = Vec::with_capacity(candidate_count);
+        // Reserve envelope bytes plus small integer/boolean headroom for fast incremental packing.
+        let mut used_bytes = build_payload(&[]).to_string().len() + 32;
+        for project in candidates {
+            let item = match detail {
+                ListDetail::Summary => project_summary_json(project),
+                ListDetail::Full => serde_json::to_value(project).expect("project serialization"),
+            };
+            let item_bytes = item.to_string().len();
+            let added = item_bytes + usize::from(!packed.is_empty());
+            if !packed.is_empty() && used_bytes + added > MCP_LIST_PAGE_MAX_BYTES {
+                break;
+            }
+            used_bytes += added;
+            packed.push(item);
+        }
+        let mut payload = build_payload(&packed);
+        while packed.len() > 1 && payload.to_string().len() > MCP_LIST_PAGE_MAX_BYTES {
+            packed.pop();
+            payload = build_payload(&packed);
+        }
+        SurfaceResult::ok(payload)
     }
 
     async fn authorize_project_create(
@@ -4079,6 +4247,14 @@ impl McpHost for Host {
                 format!("Remote thread.list on host '{peer_host}' is not available yet"),
             );
         }
+        if args.project_id.is_some() && args.all_projects == Some(true) {
+            return err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                "Cannot pass both projectId and allProjects: true",
+            );
+        }
+        let detail = args.detail.unwrap_or_default();
         let include_finished = args.include_finished.unwrap_or(true);
         let limit = args
             .limit
@@ -4097,95 +4273,253 @@ impl McpHost for Host {
             },
             None => None,
         };
-        let workspace_scope = args.project_id.is_some()
-            || args.all_projects == Some(true)
-            || args.title_contains.is_some()
-            || args.statuses.is_some()
+
+        let title_needle = args.title_contains.as_deref().map(str::to_lowercase);
+        let status_filters: Option<Vec<String>> = {
+            let mut norm = Vec::new();
+            if let Some(single) = args.status.as_deref() {
+                let s = single.trim().to_ascii_lowercase();
+                if !s.is_empty() {
+                    norm.push(s);
+                }
+            }
+            if let Some(list) = args.statuses.as_ref() {
+                for raw in list {
+                    let s = raw.trim().to_ascii_lowercase();
+                    if !s.is_empty() && !norm.contains(&s) {
+                        norm.push(s);
+                    }
+                }
+            }
+            (!norm.is_empty()).then_some(norm)
+        };
+        let has_workspace_filters = args.title_contains.is_some()
+            || status_filters.is_some()
             || args.settled.is_some()
             || args.snoozed.is_some()
             || args.include_subagents.is_some();
-        let all_owned: Vec<_> = self
-            .inner
-            .store
-            .cards()
-            .into_iter()
-            .filter(|c| self.is_owned_child_or_launch(&caller.thread_id, c))
-            .collect();
-        let running = all_owned
+
+        let caller_card = self.inner.store.card(&caller.thread_id);
+        let caller_project = caller_card.as_ref().and_then(|c| c.project_id.clone());
+        let is_bot_caller = caller.kind == ThreadKind::Bot
+            || caller_card
+                .as_ref()
+                .is_some_and(|c| c.kind == ThreadKind::Bot);
+        let is_unbound_caller = caller_project.is_none();
+
+        // Scope resolution:
+        // - Explicit `allProjects: true` => "all_projects"
+        // - Explicit `projectId` => "project"
+        // - Explicit `allProjects: false` => "project" (if bound) else "launched_by_self"
+        // - Implicit (neither `projectId` nor `allProjects` passed):
+        //   - Bot or unbound/scratch threads default to "all_projects"
+        //   - Repo-bound non-bot threads keep "project" when workspace filters are present,
+        //     otherwise "launched_by_self" (preserving existing repo-bound parent defaults).
+        let (scope, target_project, include_own_children_in_all) =
+            if args.all_projects == Some(true) {
+                ("all_projects", None, false)
+            } else if args.project_id.is_some() {
+                ("project", args.project_id.as_ref(), false)
+            } else if args.all_projects == Some(false) {
+                if caller_project.is_some() {
+                    ("project", caller_project.as_ref(), false)
+                } else {
+                    ("launched_by_self", None, true)
+                }
+            } else if is_bot_caller || is_unbound_caller {
+                ("all_projects", None, !has_workspace_filters)
+            } else if has_workspace_filters {
+                ("project", caller_project.as_ref(), false)
+            } else {
+                ("launched_by_self", None, true)
+            };
+
+        let all_cards = self.inner.store.cards();
+        let running = all_cards
             .iter()
-            .filter(|c| self.runtime_of(&c.id).is_some_and(|rt| rt.busy))
+            .filter(|c| {
+                self.is_owned_child_or_launch(&caller.thread_id, c)
+                    && self.runtime_of(&c.id).is_some_and(|rt| rt.busy)
+            })
             .count();
-        let matching: Vec<_> = if workspace_scope {
-            let caller_project = if args.all_projects != Some(true) && args.project_id.is_none() {
-                self.inner
-                    .store
-                    .card(&caller.thread_id)
-                    .and_then(|c| c.project_id)
-            } else {
-                None
-            };
-            let target_project = if args.all_projects == Some(true) {
-                None
-            } else {
-                args.project_id.as_ref().or(caller_project.as_ref())
-            };
-            let title_needle = args.title_contains.as_deref().map(str::to_lowercase);
-            let status_filters: Option<Vec<String>> = args.statuses.as_ref().and_then(|list| {
-                let norm: Vec<String> = list
-                    .iter()
-                    .map(|s| s.trim().to_ascii_lowercase())
-                    .filter(|s| !s.is_empty())
-                    .collect();
-                (!norm.is_empty()).then_some(norm)
-            });
-            let include_subagents = args.include_subagents == Some(true);
-            self.inner
-                .store
-                .cards()
-                .into_iter()
-                .filter(|c| target_project.is_none_or(|pid| c.project_id.as_ref() == Some(pid)))
-                .filter(|c| include_subagents || c.kind != ThreadKind::Worker)
-                .filter(|c| {
-                    title_needle
-                        .as_deref()
-                        .is_none_or(|needle| c.title.to_lowercase().contains(needle))
-                })
-                .filter(|c| {
-                    args.settled
-                        .is_none_or(|want| c.settled_at.is_some() == want)
-                })
-                .filter(|c| {
-                    args.snoozed
-                        .is_none_or(|want| c.snoozed_until.is_some() == want)
-                })
-                .filter(|c| {
-                    let busy = self.runtime_of(&c.id).is_some_and(|rt| rt.busy);
-                    if !include_finished && !busy {
-                        return false;
-                    }
-                    status_filters
-                        .as_deref()
-                        .is_none_or(|wanted| card_matches_statuses(c, busy, wanted))
-                })
-                .collect()
-        } else {
-            all_owned
-                .into_iter()
-                .filter(|c| include_finished || self.runtime_of(&c.id).is_some_and(|rt| rt.busy))
-                .collect()
+
+        let matches_content = |c: &ThreadCard| -> bool {
+            let title_ok = title_needle
+                .as_deref()
+                .is_none_or(|needle| c.title.to_lowercase().contains(needle));
+            if !title_ok {
+                return false;
+            }
+            if args
+                .settled
+                .is_some_and(|want| c.settled_at.is_some() != want)
+            {
+                return false;
+            }
+            if args
+                .snoozed
+                .is_some_and(|want| c.snoozed_until.is_some() != want)
+            {
+                return false;
+            }
+            let busy = self.runtime_of(&c.id).is_some_and(|rt| rt.busy);
+            if !include_finished && !busy {
+                return false;
+            }
+            status_filters
+                .as_deref()
+                .is_none_or(|wanted| card_matches_statuses(c, busy, wanted))
         };
-        let (page, truncated, next_cursor) = paginate_thread_cards(matching, limit, after.as_ref());
-        let items: Vec<_> = page
-            .into_iter()
-            .map(|c| card_json(&self.with_fence(c)))
-            .collect();
-        SurfaceResult::ok(json!({
-            "children": items,
-            "threads": items,
-            "running": running,
-            "truncated": truncated,
-            "nextCursor": next_cursor,
-        }))
+
+        let visible_in_all_projects = |c: &ThreadCard| -> bool {
+            match args.include_subagents {
+                Some(true) => true,
+                Some(false) => c.kind != ThreadKind::Worker,
+                None => {
+                    c.kind != ThreadKind::Worker
+                        || (include_own_children_in_all
+                            && self.is_owned_child_or_launch(&caller.thread_id, c))
+                }
+            }
+        };
+
+        let total_all_projects = all_cards
+            .iter()
+            .filter(|c| visible_in_all_projects(c) && matches_content(c))
+            .count();
+
+        let matching: Vec<ThreadCard> = match scope {
+            "all_projects" => all_cards
+                .into_iter()
+                .filter(|c| visible_in_all_projects(c) && matches_content(c))
+                .collect(),
+            "project" => all_cards
+                .into_iter()
+                .filter(|c| {
+                    target_project.is_none_or(|pid| c.project_id.as_ref() == Some(pid))
+                        && visible_in_all_projects(c)
+                        && matches_content(c)
+                })
+                .collect(),
+            _ => all_cards
+                .into_iter()
+                .filter(|c| {
+                    self.is_owned_child_or_launch(&caller.thread_id, c) && matches_content(c)
+                })
+                .collect(),
+        };
+
+        let total = matching.len();
+        let hint: Option<String> = if scope != "all_projects" && total_all_projects > total {
+            let unit = |n: usize| if n == 1 { "thread" } else { "threads" };
+            let message = match scope {
+                "project" => {
+                    if let Some(pid) = args.project_id.as_ref() {
+                        format!(
+                            "Showing project '{pid}' only ({total} {}). Pass allProjects: true to list all {total_all_projects} {} across projects.",
+                            unit(total),
+                            unit(total_all_projects),
+                        )
+                    } else {
+                        format!(
+                            "Showing current project only ({total} {}). Pass allProjects: true to list all {total_all_projects} {} across projects.",
+                            unit(total),
+                            unit(total_all_projects),
+                        )
+                    }
+                }
+                _ => format!(
+                    "Showing threads launched by this thread only ({total} {}). Pass allProjects: true to list all {total_all_projects} {} across projects.",
+                    unit(total),
+                    unit(total_all_projects),
+                ),
+            };
+            Some(message)
+        } else {
+            None
+        };
+
+        let remaining = sort_and_filter_thread_cards(matching, after.as_ref());
+        let remaining_after_cursor = remaining.len();
+        let candidates: Vec<ThreadCard> = remaining.into_iter().take(limit).collect();
+        let candidate_count = candidates.len();
+
+        let build_payload = |packed: &[(ThreadCard, serde_json::Value, bool)]| {
+            let returned = packed.len();
+            let has_more = returned < remaining_after_cursor;
+            let truncated_by_budget = returned < candidate_count;
+            let next_cursor = has_more
+                .then(|| {
+                    packed.last().map(|(card, _, _)| {
+                        serde_json::to_string(&ThreadListCursor {
+                            updated_at: card.updated_at.clone(),
+                            id: card.id.as_str().to_owned(),
+                        })
+                        .expect("thread list cursor serialization")
+                    })
+                })
+                .flatten();
+            let threads: Vec<serde_json::Value> =
+                packed.iter().map(|(_, item, _)| item.clone()).collect();
+            let children: Vec<serde_json::Value> = packed
+                .iter()
+                .filter(|(_, _, owned)| *owned)
+                .map(|(_, item, _)| item.clone())
+                .collect();
+            let mut value = json!({
+                "scope": scope,
+                "detail": detail.as_str(),
+                "children": children,
+                "threads": threads,
+                "running": running,
+                "returned": returned,
+                "total": total,
+                "totalAllProjects": total_all_projects,
+                "hasMore": has_more,
+                "truncated": has_more,
+                "truncatedByBudget": truncated_by_budget,
+                "nextCursor": next_cursor,
+            });
+            if let Some(ref h) = hint {
+                value["hint"] = json!(h);
+            }
+            value
+        };
+
+        let mut packed: Vec<(ThreadCard, serde_json::Value, bool)> =
+            Vec::with_capacity(candidate_count);
+        // Reserve empty-envelope bytes plus cursor/counter headroom for O(N) packing.
+        let mut used_bytes = build_payload(&[]).to_string().len() + 192;
+        let mut children_count = 0usize;
+        for card in candidates {
+            let busy = self.runtime_of(&card.id).is_some_and(|rt| rt.busy);
+            let owned = self.is_owned_child_or_launch(&caller.thread_id, &card);
+            let fenced_card = self.with_fence(card);
+            let item = match detail {
+                ListDetail::Summary => thread_summary_json(&fenced_card, busy),
+                ListDetail::Full => thread_full_json(&fenced_card, busy),
+            };
+            let item_bytes = item.to_string().len();
+            let mut added = item_bytes + usize::from(!packed.is_empty());
+            if owned {
+                added += item_bytes + usize::from(children_count > 0);
+            }
+            if !packed.is_empty() && used_bytes + added > MCP_LIST_PAGE_MAX_BYTES {
+                break;
+            }
+            used_bytes += added;
+            if owned {
+                children_count += 1;
+            }
+            packed.push((fenced_card, item, owned));
+        }
+
+        let mut payload = build_payload(&packed);
+        while packed.len() > 1 && payload.to_string().len() > MCP_LIST_PAGE_MAX_BYTES {
+            packed.pop();
+            payload = build_payload(&packed);
+        }
+        SurfaceResult::ok(payload)
     }
 
     async fn thread_wait(&self, caller: &Caller, args: ThreadWaitArgs) -> SurfaceResult {
@@ -7653,6 +7987,13 @@ impl McpHost for Host {
                 ),
             );
         }
+        if args.project_id.is_some() && args.all_projects == Some(true) {
+            return err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                "Cannot pass both projectId and allProjects: true",
+            );
+        }
         let offset = match args.cursor.as_deref() {
             Some(raw) => match raw.trim().parse::<usize>() {
                 Ok(n) => n,
@@ -7666,21 +8007,94 @@ impl McpHost for Host {
             },
             None => 0,
         };
+        let detail = args.detail.unwrap_or_default();
         let limit = args
             .limit
             .unwrap_or(20)
             .clamp(1, goat2_contracts::THREAD_SEARCH_LIMIT_MAX) as usize;
-        // Default to the caller's project unless allProjects: true is explicitly requested (v1 parity).
+        let caller_card = self.inner.store.card(&caller.thread_id);
+        let caller_project = caller_card.as_ref().and_then(|c| c.project_id.clone());
+        let is_bot_caller = caller.kind == ThreadKind::Bot
+            || caller_card
+                .as_ref()
+                .is_some_and(|c| c.kind == ThreadKind::Bot);
         let effective_project_id = if args.all_projects == Some(true) {
             None
+        } else if args.project_id.is_some() {
+            args.project_id.clone()
+        } else if args.all_projects == Some(false) {
+            caller_project
+        } else if is_bot_caller {
+            None
         } else {
-            args.project_id.clone().or_else(|| {
-                self.inner
-                    .store
-                    .card(&caller.thread_id)
-                    .and_then(|c| c.project_id)
-            })
+            caller_project
         };
+        let scope = if effective_project_id.is_some() {
+            "project"
+        } else {
+            "all_projects"
+        };
+
+        let pack_search_page = |candidates: Vec<(serde_json::Value, serde_json::Value)>,
+                                total: usize,
+                                upstream_next_offset: Option<usize>,
+                                upstream_truncated: bool| {
+            let candidate_count = candidates.len();
+            let build_payload = |packed: &[(serde_json::Value, serde_json::Value)]| {
+                let returned = packed.len();
+                let truncated_by_budget = returned < candidate_count;
+                let next_offset = if truncated_by_budget {
+                    Some(offset.saturating_add(returned))
+                } else {
+                    upstream_next_offset
+                };
+                let next_cursor = next_offset.map(|n| n.to_string());
+                let has_more = next_cursor.is_some();
+                let hits: Vec<serde_json::Value> = packed.iter().map(|(h, _)| h.clone()).collect();
+                let threads: Vec<serde_json::Value> =
+                    packed.iter().map(|(_, t)| t.clone()).collect();
+                let mut value = json!({
+                    "scope": scope,
+                    "detail": detail.as_str(),
+                    "hits": hits,
+                    "threads": threads,
+                    "returned": returned,
+                    "total": total,
+                    "hasMore": has_more,
+                    "truncated": upstream_truncated || has_more,
+                    "truncatedByBudget": truncated_by_budget,
+                    "nextCursor": next_cursor,
+                });
+                if scope == "project" && total == 0 {
+                    value["hint"] = json!(
+                        "Showing matches in current project only (0 matches). Pass allProjects: true to search across all projects."
+                    );
+                }
+                value
+            };
+
+            let mut packed: Vec<(serde_json::Value, serde_json::Value)> =
+                Vec::with_capacity(candidate_count);
+            let mut used_bytes = build_payload(&[]).to_string().len() + 48;
+            for (hit, thread) in candidates {
+                let hit_bytes = hit.to_string().len();
+                let thread_bytes = thread.to_string().len();
+                let comma = usize::from(!packed.is_empty()) * 2;
+                let added = hit_bytes + thread_bytes + comma;
+                if !packed.is_empty() && used_bytes + added > MCP_LIST_PAGE_MAX_BYTES {
+                    break;
+                }
+                used_bytes += added;
+                packed.push((hit, thread));
+            }
+            let mut payload = build_payload(&packed);
+            while packed.len() > 1 && payload.to_string().len() > MCP_LIST_PAGE_MAX_BYTES {
+                packed.pop();
+                payload = build_payload(&packed);
+            }
+            SurfaceResult::ok(payload)
+        };
+
         if let Some(search_result) = self
             .search_threads(crate::search::SearchRequest {
                 query: query.to_owned(),
@@ -7693,19 +8107,31 @@ impl McpHost for Host {
         {
             return match search_result {
                 Ok(res) => {
-                    let hits: Vec<_> = res
+                    let candidates: Vec<(serde_json::Value, serde_json::Value)> = res
                         .matches
                         .iter()
                         .map(|m| {
+                            let snippet = match detail {
+                                ListDetail::Summary => {
+                                    compact_single_line(&m.snippet, SUMMARY_LINE_MAX_CHARS)
+                                        .unwrap_or_default()
+                                }
+                                ListDetail::Full => m.snippet.clone(),
+                            };
                             let mut hit = json!({
                                 "threadId": m.thread_id,
-                                "title": m.title,
+                                "title": match detail {
+                                    ListDetail::Summary => compact_single_line(&m.title, SUMMARY_LINE_MAX_CHARS).unwrap_or_default(),
+                                    ListDetail::Full => m.title.clone(),
+                                },
                                 "status": m.status,
                                 "updatedAt": m.updated_at,
-                                "archived": m.archived,
                                 "source": m.source,
-                                "snippet": m.snippet,
+                                "snippet": snippet,
                             });
+                            if detail == ListDetail::Full || m.archived {
+                                hit["archived"] = json!(m.archived);
+                            }
                             if let Some(ref h) = m.host {
                                 hit["host"] = json!(h);
                             }
@@ -7715,24 +8141,22 @@ impl McpHost for Host {
                             if let Some(mid) = &m.message_id {
                                 hit["messageId"] = json!(mid);
                             }
-                            if let Some(at) = &m.message_created_at {
+                            if detail == ListDetail::Full
+                                && let Some(at) = &m.message_created_at
+                            {
                                 hit["messageCreatedAt"] = json!(at);
                             }
                             if let Some(rid) = &m.run_id {
                                 hit["runId"] = json!(rid);
                             }
-                            hit
-                        })
-                        .collect();
-                    let threads: Vec<_> = res
-                        .matches
-                        .iter()
-                        .map(|m| {
-                            if let Some(ref h) = m.host {
+                            let thread = if let Some(ref h) = m.host {
                                 let mut entry = json!({
                                     "threadId": m.thread_id,
                                     "host": h,
-                                    "title": m.title,
+                                    "title": match detail {
+                                        ListDetail::Summary => compact_single_line(&m.title, SUMMARY_LINE_MAX_CHARS).unwrap_or_default(),
+                                        ListDetail::Full => m.title.clone(),
+                                    },
                                     "status": m.status,
                                     "updatedAt": m.updated_at,
                                 });
@@ -7742,7 +8166,18 @@ impl McpHost for Host {
                                 entry
                             } else {
                                 match self.inner.store.card(&m.thread_id) {
-                                    Some(card) => card_json(&self.with_fence(card)),
+                                    Some(card) => {
+                                        let busy = self
+                                            .runtime_of(&card.id)
+                                            .is_some_and(|rt| rt.busy);
+                                        let fenced = self.with_fence(card);
+                                        match detail {
+                                            ListDetail::Summary => {
+                                                thread_summary_json(&fenced, busy)
+                                            }
+                                            ListDetail::Full => thread_full_json(&fenced, busy),
+                                        }
+                                    }
                                     None => json!({
                                         "threadId": m.thread_id,
                                         "title": m.title,
@@ -7750,17 +8185,11 @@ impl McpHost for Host {
                                         "updatedAt": m.updated_at,
                                     }),
                                 }
-                            }
+                            };
+                            (hit, thread)
                         })
                         .collect();
-                    let next_cursor = res.next_offset.map(|n| n.to_string());
-                    SurfaceResult::ok(json!({
-                        "hits": hits,
-                        "threads": threads,
-                        "total": res.total,
-                        "truncated": res.truncated || next_cursor.is_some(),
-                        "nextCursor": next_cursor,
-                    }))
+                    pack_search_page(candidates, res.total, res.next_offset, res.truncated)
                 }
                 Err(e) => internal(e),
             };
@@ -7784,36 +8213,40 @@ impl McpHost for Host {
         let total = matches.len();
         let page: Vec<_> = matches.into_iter().skip(offset).take(limit).collect();
         let next_offset = offset.saturating_add(page.len());
-        let next_cursor = (next_offset < total).then(|| next_offset.to_string());
-        let hits: Vec<_> = page
-            .iter()
+        let upstream_next_offset = (next_offset < total).then_some(next_offset);
+        let candidates: Vec<(serde_json::Value, serde_json::Value)> = page
+            .into_iter()
             .map(|c| {
+                let busy = self.runtime_of(&c.id).is_some_and(|rt| rt.busy);
+                let snippet = match detail {
+                    ListDetail::Summary => {
+                        compact_single_line(&c.title, SUMMARY_LINE_MAX_CHARS).unwrap_or_default()
+                    }
+                    ListDetail::Full => c.title.clone(),
+                };
                 let mut hit = json!({
                     "threadId": c.id,
-                    "title": c.title,
+                    "title": snippet,
                     "status": c.status,
                     "updatedAt": c.updated_at,
-                    "archived": c.archived_at.is_some(),
                     "source": "title",
-                    "snippet": c.title,
+                    "snippet": snippet,
                 });
+                if detail == ListDetail::Full || c.archived_at.is_some() {
+                    hit["archived"] = json!(c.archived_at.is_some());
+                }
                 if let Some(pid) = &c.project_id {
                     hit["projectId"] = json!(pid);
                 }
-                hit
+                let fenced = self.with_fence(c);
+                let thread = match detail {
+                    ListDetail::Summary => thread_summary_json(&fenced, busy),
+                    ListDetail::Full => thread_full_json(&fenced, busy),
+                };
+                (hit, thread)
             })
             .collect();
-        let threads: Vec<_> = page
-            .into_iter()
-            .map(|c| card_json(&self.with_fence(c)))
-            .collect();
-        SurfaceResult::ok(json!({
-            "hits": hits,
-            "threads": threads,
-            "total": total,
-            "truncated": next_cursor.is_some(),
-            "nextCursor": next_cursor,
-        }))
+        pack_search_page(candidates, total, upstream_next_offset, false)
     }
 
     async fn thread_unwatch(&self, caller: &Caller, args: ThreadUnwatchArgs) -> SurfaceResult {
@@ -9725,11 +10158,10 @@ fn thread_card_order(
         .then_with(|| id.cmp(other_id))
 }
 
-fn paginate_thread_cards(
+fn sort_and_filter_thread_cards(
     mut cards: Vec<ThreadCard>,
-    limit: usize,
     after: Option<&ThreadListCursor>,
-) -> (Vec<ThreadCard>, bool, Option<String>) {
+) -> Vec<ThreadCard> {
     cards.sort_by(|a, b| {
         thread_card_order(&a.updated_at, a.id.as_str(), &b.updated_at, b.id.as_str())
     });
@@ -9743,6 +10175,16 @@ fn paginate_thread_cards(
             ) == std::cmp::Ordering::Less
         });
     }
+    cards
+}
+
+#[cfg(test)]
+fn paginate_thread_cards(
+    cards: Vec<ThreadCard>,
+    limit: usize,
+    after: Option<&ThreadListCursor>,
+) -> (Vec<ThreadCard>, bool, Option<String>) {
+    let mut cards = sort_and_filter_thread_cards(cards, after);
     let truncated = cards.len() > limit;
     cards.truncate(limit);
     let next_cursor = truncated
@@ -11001,10 +11443,7 @@ mod mcp3b_contract_tests {
                 &caller,
                 ThreadSearchArgs {
                     query: "   ".into(),
-                    project_id: None,
-                    all_projects: None,
-                    limit: None,
-                    cursor: None,
+                    ..Default::default()
                 },
             )
             .await
@@ -11022,10 +11461,8 @@ mod mcp3b_contract_tests {
                 &caller,
                 ThreadSearchArgs {
                     query: "kubernetes".into(),
-                    project_id: None,
-                    all_projects: None,
                     limit: Some(10),
-                    cursor: None,
+                    ..Default::default()
                 },
             )
             .await
@@ -11043,10 +11480,9 @@ mod mcp3b_contract_tests {
                 &caller,
                 ThreadSearchArgs {
                     query: "kubernetes".into(),
-                    project_id: None,
                     all_projects: Some(true),
                     limit: Some(10),
-                    cursor: None,
+                    ..Default::default()
                 },
             )
             .await
@@ -11061,9 +11497,8 @@ mod mcp3b_contract_tests {
                 ThreadSearchArgs {
                     query: "kubernetes".into(),
                     project_id: Some(ProjectId::new("proj-infra")),
-                    all_projects: None,
                     limit: Some(10),
-                    cursor: None,
+                    ..Default::default()
                 },
             )
             .await
@@ -11199,5 +11634,524 @@ mod mcp3b_contract_tests {
                 other => panic!("unexpected path in core_extra.json: {other}"),
             }
         }
+    }
+
+    fn make_thread_with_details(
+        host: &Host,
+        dir: &tempfile::TempDir,
+        kind: ThreadKind,
+        title: &str,
+        project_id: Option<ProjectId>,
+        branch: Option<&str>,
+        answer_text: Option<&str>,
+    ) -> ThreadId {
+        let is_bot = kind == ThreadKind::Bot;
+        let card = create_thread(
+            host,
+            None,
+            NewThread {
+                project_id,
+                kind,
+                side_chat_of: None,
+                title: title.into(),
+                bot_id: is_bot.then(|| goat2_contracts::BotId::new("bot-1")),
+                parent: None,
+                launched_by: None,
+                engine: EngineConfig {
+                    provider_instance_id: "codex".into(),
+                    model_selection: ModelSelection {
+                        instance_id: "codex".into(),
+                        model: "gpt-5.3-codex".into(),
+                        options: None,
+                    },
+                    runtime_mode: RuntimeMode::Auto,
+                    cwd: dir.path().display().to_string(),
+                },
+            },
+        )
+        .unwrap();
+        if let Some(branch_name) = branch {
+            let ws = goat2_contracts::ThreadWorkspace {
+                mode: goat2_contracts::ThreadEnvMode::Worktree,
+                root: dir.path().display().to_string(),
+                worktree_path: Some(dir.path().display().to_string()),
+                branch: Some(branch_name.into()),
+                base_ref: Some("goat2".into()),
+                managed: true,
+                preparation: None,
+                note: None,
+                repository: None,
+                same_repository: None,
+            };
+            host.store()
+                .append(
+                    &card.id,
+                    vec![LogEvent::ThreadChanged(Box::new(
+                        goat2_contracts::ThreadChanged {
+                            workspace: Some(Some(ws)),
+                            ..Default::default()
+                        },
+                    ))],
+                )
+                .unwrap();
+        }
+        if let Some(answer) = answer_text {
+            host.store()
+                .append(
+                    &card.id,
+                    vec![LogEvent::UserNotified(UserNotified {
+                        run_id: None,
+                        kind: NotifyKind::Ack,
+                        text: answer.into(),
+                        source: None,
+                    })],
+                )
+                .unwrap();
+        }
+        card.id
+    }
+
+    #[tokio::test]
+    async fn thread_list_emits_explicit_scope_counts_hint_and_bot_unbound_defaults() {
+        let (dir, host, _parent_id, repo_user_caller) = make_host();
+
+        // Populate threads across multiple projects.
+        let alpha_1 = make_thread_with_details(
+            &host,
+            &dir,
+            ThreadKind::User,
+            "Alpha Build Fix",
+            Some(ProjectId::new("proj-alpha")),
+            Some("feat/alpha-fix"),
+            Some(&format!(
+                "First line summary: {}\nSecond line ignored",
+                "a".repeat(220)
+            )),
+        );
+        let beta_1 = make_thread_with_details(
+            &host,
+            &dir,
+            ThreadKind::User,
+            "Beta Deploy",
+            Some(ProjectId::new("proj-beta")),
+            Some("feat/beta"),
+            Some("Deployed cleanly."),
+        );
+        let gamma_1 = make_thread_with_details(
+            &host,
+            &dir,
+            ThreadKind::User,
+            "Gamma Audit",
+            Some(ProjectId::new("proj-gamma")),
+            None,
+            None,
+        );
+
+        // 1. Repo-bound user thread calling thread.list({}) stays launched_by_self,
+        //    reports total=0, totalAllProjects>0, and gives a clear 1-line hint!
+        let SurfaceResult::Ok {
+            value: repo_default,
+            ..
+        } = host
+            .thread_list(&repo_user_caller, ThreadListArgs::default())
+            .await
+        else {
+            panic!("repo default thread_list failed");
+        };
+        assert_eq!(repo_default["scope"], "launched_by_self");
+        assert_eq!(repo_default["detail"], "summary");
+        assert_eq!(repo_default["total"], 0);
+        assert_eq!(repo_default["returned"], 0);
+        assert!(repo_default["totalAllProjects"].as_u64().unwrap() >= 4);
+        let hint = repo_default["hint"].as_str().expect("hint must be present");
+        assert!(hint.contains("allProjects: true"), "{hint}");
+
+        // 2. Repo-bound user thread passing explicit empty projectId gets scope="project" + hint.
+        let SurfaceResult::Ok {
+            value: empty_proj, ..
+        } = host
+            .thread_list(
+                &repo_user_caller,
+                serde_json::from_value(json!({ "projectId": "proj-empty" })).unwrap(),
+            )
+            .await
+        else {
+            panic!("empty projectId thread_list failed");
+        };
+        assert_eq!(empty_proj["scope"], "project");
+        assert_eq!(empty_proj["total"], 0);
+        assert!(empty_proj["totalAllProjects"].as_u64().unwrap() >= 4);
+        let proj_hint = empty_proj["hint"]
+            .as_str()
+            .expect("project hint must be present");
+        assert!(proj_hint.contains("allProjects: true"), "{proj_hint}");
+
+        // 3. Partial project scope (0 < total < totalAllProjects) also includes hint.
+        let SurfaceResult::Ok {
+            value: beta_only, ..
+        } = host
+            .thread_list(
+                &repo_user_caller,
+                serde_json::from_value(json!({ "projectId": "proj-beta" })).unwrap(),
+            )
+            .await
+        else {
+            panic!("beta projectId thread_list failed");
+        };
+        assert_eq!(beta_only["scope"], "project");
+        assert_eq!(beta_only["total"], 1);
+        assert!(beta_only["totalAllProjects"].as_u64().unwrap() > 1);
+        assert!(
+            beta_only["hint"]
+                .as_str()
+                .unwrap()
+                .contains("allProjects: true")
+        );
+
+        // 4. Bot thread (even when bound to its own project!) defaults to allProjects: true.
+        let bot_id = make_thread_with_details(
+            &host,
+            &dir,
+            ThreadKind::Bot,
+            "GOAT Assistant Bot",
+            Some(ProjectId::new("proj-bot-home")),
+            None,
+            None,
+        );
+        let bot_caller = Caller {
+            process_generation: 1,
+            thread_id: bot_id.clone(),
+            run_id: RunId::new("run_bot_1"),
+            kind: ThreadKind::Bot,
+        };
+        let SurfaceResult::Ok {
+            value: bot_default, ..
+        } = host
+            .thread_list(
+                &bot_caller,
+                serde_json::from_value(json!({ "includeFinished": true })).unwrap(),
+            )
+            .await
+        else {
+            panic!("bot default thread_list failed");
+        };
+        assert_eq!(bot_default["scope"], "all_projects");
+        assert!(bot_default.get("hint").is_none(), "{bot_default}");
+        assert_eq!(bot_default["total"], bot_default["totalAllProjects"]);
+        let bot_ids: BTreeSet<&str> = bot_default["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["threadId"].as_str().unwrap())
+            .collect();
+        assert!(bot_ids.contains(alpha_1.as_str()));
+        assert!(bot_ids.contains(beta_1.as_str()));
+        assert!(bot_ids.contains(gamma_1.as_str()));
+
+        // Verify compact summary fields on alpha_1 (foldState, model, branch, lastAnsweredLine <= 160 chars).
+        let alpha_row = bot_default["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["threadId"] == alpha_1.as_str())
+            .expect("alpha_1 row present");
+        assert_eq!(alpha_row["projectId"], "proj-alpha");
+        assert_eq!(alpha_row["foldState"], "finished");
+        assert_eq!(alpha_row["model"], "gpt-5.3-codex");
+        assert_eq!(alpha_row["branch"], "feat/alpha-fix");
+        let answer_line = alpha_row["lastAnsweredLine"].as_str().unwrap();
+        assert!(
+            answer_line.chars().count() <= 160,
+            "lastAnsweredLine exceeded 160 chars: {}",
+            answer_line.chars().count()
+        );
+        assert!(!answer_line.contains('\n'));
+        assert!(
+            alpha_row.get("link").is_none(),
+            "summary omits verbose link"
+        );
+
+        // 5. Bot can explicitly narrow with allProjects: false or projectId.
+        let SurfaceResult::Ok {
+            value: bot_narrow, ..
+        } = host
+            .thread_list(
+                &bot_caller,
+                serde_json::from_value(json!({ "allProjects": false })).unwrap(),
+            )
+            .await
+        else {
+            panic!("bot allProjects:false failed");
+        };
+        assert_eq!(bot_narrow["scope"], "project");
+        assert_eq!(bot_narrow["total"], 1);
+        assert!(bot_narrow["hint"].is_string());
+
+        // 6. Unbound/scratch user thread (project_id: None) defaults to all_projects.
+        let scratch_id = make_thread_with_details(
+            &host,
+            &dir,
+            ThreadKind::User,
+            "Scratch Session",
+            None,
+            None,
+            None,
+        );
+        let scratch_caller = Caller {
+            process_generation: 1,
+            thread_id: scratch_id,
+            run_id: RunId::new("run_scratch_1"),
+            kind: ThreadKind::User,
+        };
+        let SurfaceResult::Ok {
+            value: scratch_list,
+            ..
+        } = host
+            .thread_list(&scratch_caller, ThreadListArgs::default())
+            .await
+        else {
+            panic!("scratch default thread_list failed");
+        };
+        assert_eq!(scratch_list["scope"], "all_projects");
+        assert!(scratch_list["total"].as_u64().unwrap() >= 5);
+
+        // 7. Singular `status` filter and `detail: "full"` work; contradictory projectId + allProjects errors.
+        let SurfaceResult::Ok {
+            value: full_idle, ..
+        } = host
+            .thread_list(
+                &bot_caller,
+                serde_json::from_value(json!({
+                    "allProjects": true,
+                    "status": "idle",
+                    "detail": "full",
+                    "limit": 5
+                }))
+                .unwrap(),
+            )
+            .await
+        else {
+            panic!("status + full detail failed");
+        };
+        assert_eq!(full_idle["detail"], "full");
+        assert!(full_idle["threads"][0]["link"].is_string());
+
+        let conflict = host
+            .thread_list(
+                &bot_caller,
+                serde_json::from_value(json!({
+                    "projectId": "proj-alpha",
+                    "allProjects": true
+                }))
+                .unwrap(),
+            )
+            .await;
+        assert!(matches!(
+            conflict,
+            SurfaceResult::Error { ref error } if error.code == ErrorCode::InvalidRequest
+        ));
+
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn thread_list_budget_packing_stays_under_8kib_and_paginates_all_65_threads() {
+        let (dir, host, _parent_id, caller) = make_host();
+        let mut expected_ids = BTreeSet::new();
+        expected_ids.insert(caller.thread_id.as_str().to_owned());
+
+        for i in 0..64 {
+            let proj = format!("proj-{}", i % 5);
+            let title =
+                format!("Investigation thread #{i:02} — diagnosing distributed MCP sync latency");
+            let branch = format!("goat2_lane_{i:02}_pagination_verification");
+            let answer = format!(
+                "Completed verification pass #{i:02}: {}",
+                "detailed-finding-".repeat(20)
+            );
+            let id = make_thread_with_details(
+                &host,
+                &dir,
+                ThreadKind::User,
+                &title,
+                Some(ProjectId::new(proj)),
+                Some(&branch),
+                Some(&answer),
+            );
+            expected_ids.insert(id.as_str().to_owned());
+        }
+        assert_eq!(expected_ids.len(), 65);
+
+        for detail in ["summary", "full"] {
+            let mut visited = Vec::new();
+            let mut cursor: Option<String> = None;
+            let mut saw_budget_truncation = false;
+            let mut pages = 0usize;
+
+            loop {
+                pages += 1;
+                assert!(
+                    pages <= 65,
+                    "pagination loop exceeded thread count for {detail}"
+                );
+                let args: ThreadListArgs = serde_json::from_value(json!({
+                    "allProjects": true,
+                    "includeFinished": true,
+                    "detail": detail,
+                    "limit": 50,
+                    "cursor": cursor,
+                }))
+                .unwrap();
+                let res = host.thread_list(&caller, args).await;
+                let wrapped = crate::mcp::outbound::tool_result_with_cap(res, 8 * 1024).unwrap();
+                assert_eq!(wrapped.is_error, Some(false));
+                let content = serde_json::to_value(&wrapped.content).unwrap();
+                let text = content[0]["text"].as_str().unwrap();
+                assert!(
+                    text.len() < 8 * 1024,
+                    "{detail} page {pages} exceeded 8192 bytes: {}",
+                    text.len()
+                );
+                let parsed: serde_json::Value =
+                    serde_json::from_str(text).expect("valid JSON under 8 KiB");
+                assert_eq!(parsed["status"], "ok", "{parsed}");
+                assert!(
+                    parsed.get("preview").is_none(),
+                    "{detail} page {pages} must not fall back to outbound preview truncation: {parsed}"
+                );
+                let val = &parsed["value"];
+                assert_eq!(val["scope"], "all_projects");
+                assert_eq!(val["detail"], detail);
+                assert_eq!(val["total"], 65);
+                assert_eq!(val["totalAllProjects"], 65);
+                let rows = val["threads"].as_array().unwrap();
+                assert!(!rows.is_empty());
+                assert_eq!(val["returned"].as_u64().unwrap() as usize, rows.len());
+                if val["truncatedByBudget"] == true {
+                    saw_budget_truncation = true;
+                }
+                for row in rows {
+                    visited.push(row["threadId"].as_str().unwrap().to_owned());
+                }
+                if val["hasMore"] == false {
+                    assert!(val["nextCursor"].is_null());
+                    break;
+                }
+                cursor = Some(val["nextCursor"].as_str().expect("nextCursor").to_owned());
+            }
+
+            assert!(
+                saw_budget_truncation,
+                "{detail} mode with limit=50 over 65 threads should exercise budget packing"
+            );
+            let unique: BTreeSet<String> = visited.iter().cloned().collect();
+            assert_eq!(
+                visited.len(),
+                unique.len(),
+                "{detail} pagination returned duplicates"
+            );
+            assert_eq!(
+                unique, expected_ids,
+                "{detail} pagination missed or added threads"
+            );
+        }
+
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn thread_search_bot_default_and_budget_pagination_under_8kib() {
+        let (dir, host, _parent_id, _repo_caller) = make_host();
+        let bot_id = make_thread_with_details(
+            &host,
+            &dir,
+            ThreadKind::Bot,
+            "Bot coordinator",
+            Some(ProjectId::new("proj-bot")),
+            None,
+            None,
+        );
+        let bot_caller = Caller {
+            process_generation: 1,
+            thread_id: bot_id,
+            run_id: RunId::new("run_bot_search"),
+            kind: ThreadKind::Bot,
+        };
+
+        let mut expected_ids = BTreeSet::new();
+        for i in 0..36 {
+            let proj = format!("proj-search-{}", i % 4);
+            let title = format!(
+                "Pagination target #{i:02} — verifying clean cursor boundaries across projects"
+            );
+            let id = make_thread_with_details(
+                &host,
+                &dir,
+                ThreadKind::User,
+                &title,
+                Some(ProjectId::new(proj)),
+                Some("feat/search-budget"),
+                Some(&"search-answer-content-".repeat(15)),
+            );
+            expected_ids.insert(id.as_str().to_owned());
+        }
+
+        // Bot searching WITHOUT allProjects defaults to all_projects and paginates strictly < 8 KiB!
+        let mut visited = Vec::new();
+        let mut cursor: Option<String> = None;
+        let mut saw_budget_truncation = false;
+        let mut pages = 0usize;
+        loop {
+            pages += 1;
+            assert!(pages <= 40);
+            let res = host
+                .thread_search(
+                    &bot_caller,
+                    ThreadSearchArgs {
+                        query: "Pagination target".into(),
+                        limit: Some(50),
+                        cursor: cursor.clone(),
+                        ..Default::default()
+                    },
+                )
+                .await;
+            let wrapped = crate::mcp::outbound::tool_result_with_cap(res, 8 * 1024).unwrap();
+            assert_eq!(wrapped.is_error, Some(false));
+            let content = serde_json::to_value(&wrapped.content).unwrap();
+            let text = content[0]["text"].as_str().unwrap();
+            assert!(
+                text.len() < 8 * 1024,
+                "thread.search page {pages} exceeded 8192 bytes: {}",
+                text.len()
+            );
+            let parsed: serde_json::Value = serde_json::from_str(text).unwrap();
+            assert_eq!(parsed["status"], "ok");
+            assert!(parsed.get("preview").is_none());
+            let val = &parsed["value"];
+            assert_eq!(val["scope"], "all_projects");
+            assert_eq!(val["detail"], "summary");
+            assert_eq!(val["total"], 36);
+            let hits = val["hits"].as_array().unwrap();
+            assert!(!hits.is_empty());
+            assert_eq!(val["returned"].as_u64().unwrap() as usize, hits.len());
+            if val["truncatedByBudget"] == true {
+                saw_budget_truncation = true;
+            }
+            for hit in hits {
+                visited.push(hit["threadId"].as_str().unwrap().to_owned());
+            }
+            if val["hasMore"] == false {
+                assert!(val["nextCursor"].is_null());
+                break;
+            }
+            cursor = Some(val["nextCursor"].as_str().unwrap().to_owned());
+        }
+
+        assert!(saw_budget_truncation);
+        let unique: BTreeSet<String> = visited.iter().cloned().collect();
+        assert_eq!(visited.len(), unique.len(), "duplicate search hits");
+        assert_eq!(unique, expected_ids, "missing search hits");
+
+        host.shutdown().await;
     }
 }
