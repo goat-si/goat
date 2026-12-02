@@ -10,7 +10,6 @@ import type { TrayComputerUse } from "../tray/trayMenuPayload.ts";
 import {
   HIDDEN_MINI_HUD_STATE,
   type MiniHudPendingAction,
-  type MiniHudPhase,
   type MiniHudState,
   type MiniHudTargetKind,
 } from "./ComputerUseMiniHud.ts";
@@ -19,17 +18,32 @@ import {
   asRecord,
   classifyDynamicTool,
   cleanSingleLine,
+  deriveMiniHudState,
   extractTabIdFromTargetId,
+  HUD_PAUSE_REASON,
+  HUD_TAKEOVER_REASON,
   isBrowserTabTargetId,
   isCardLiveLocal,
+  isHudPauseReason,
+  isScreenResumeRequestOpened,
   mapCursorPhase,
   parseCursorLabel,
   sanitizeDesktopAppName,
+  SCREEN_RESUME_SUMMARY,
+  type PauseHoldState,
   type ThreadCuaState,
   type TrackedCard,
 } from "./computerUseFeedModel.ts";
 
-export { activateDesktopApp, isBrowserTabTargetId, sanitizeDesktopAppName };
+export {
+  activateDesktopApp,
+  HUD_PAUSE_REASON,
+  HUD_TAKEOVER_REASON,
+  isBrowserTabTargetId,
+  isScreenResumeRequestOpened,
+  sanitizeDesktopAppName,
+  SCREEN_RESUME_SUMMARY,
+};
 
 const CARDS_SUB_ID = "cua-hud-cards";
 const SETTINGS_SUB_ID = "cua-hud-settings";
@@ -62,32 +76,14 @@ export interface ComputerUseHostFeedDeps {
   readonly retryMs?: { readonly min: number; readonly max: number };
 }
 
-interface PauseHold {
-  readonly targetKind: MiniHudTargetKind;
-  readonly targetLabel: string;
-  readonly targetAppName?: string;
-  readonly targetTabId?: string;
-  readonly threadId?: string;
-  readonly reasonLabel: string;
-  readonly pausedAtMs: number;
+interface CommandResponse {
+  readonly ok: boolean;
+  readonly value?: Record<string, unknown>;
 }
 
 interface PendingCommand {
-  readonly resolve: (ok: boolean) => void;
+  readonly resolve: (response: CommandResponse) => void;
   readonly timer: unknown;
-}
-
-interface CandidateTarget {
-  readonly priority: number;
-  readonly updatedAtMs: number;
-  readonly phase: MiniHudPhase;
-  readonly targetKind: MiniHudTargetKind;
-  readonly targetLabel: string;
-  readonly actionSummary: string;
-  readonly threadId?: string;
-  readonly targetAppName?: string;
-  readonly targetTabId?: string;
-  readonly canResume: boolean;
 }
 
 /**
@@ -115,14 +111,13 @@ export class ComputerUseHostFeed {
   private stopped = false;
 
   private readonly cards = new Map<string, TrackedCard>();
-  private readonly watchedSubs = new Map<string, string>(); // threadId -> subId
+  private readonly watchedSubs = new Map<string, string>();
   private readonly threads = new Map<string, ThreadCuaState>();
   private readonly pendingCommands = new Map<string, PendingCommand>();
 
-  private cardsCaughtUp = false;
   private computerUseEnabled = true;
   private emergencyStopped = false;
-  private pauseHold: PauseHold | null = null;
+  private pauseHold: PauseHoldState | null = null;
   private pendingAction: MiniHudPendingAction | undefined;
   private trayHint: TrayComputerUse | null = null;
   private sessionStartedAtMs: number | null = null;
@@ -194,7 +189,7 @@ export class ComputerUseHostFeed {
   async pause(): Promise<boolean> {
     if (this.stopped || !this.socketOpen) return false;
     const prev = this.currentState;
-    const hold: PauseHold = {
+    const hold: PauseHoldState = {
       targetKind: prev.targetKind,
       targetLabel: prev.targetLabel || "Computer Use",
       ...(prev.targetAppName !== undefined ? { targetAppName: prev.targetAppName } : {}),
@@ -207,9 +202,9 @@ export class ComputerUseHostFeed {
     this.pendingAction = "pausing";
     this.emitState();
 
-    const ok = await this.sendCommand({
+    const { ok } = await this.sendCommand({
       type: "stop_computer_use",
-      reason: "Paused from Computer Use HUD",
+      reason: HUD_PAUSE_REASON,
     });
     if (!ok) {
       if (this.pauseHold === hold) this.pauseHold = null;
@@ -221,7 +216,11 @@ export class ComputerUseHostFeed {
     return ok;
   }
 
-  /** Resumes paused CUA directly via goat2-host (emergency stop and/or open screen_resume requests). */
+  /**
+   * Resumes paused CUA directly via goat2-host:
+   * - Approves any open "Paused, you used the screen" (`cua_*`) requests via `resolve_request`.
+   * - Resumes an active emergency stop / HUD pause hold via `resume_computer_use`.
+   */
   async resume(): Promise<boolean> {
     if (this.stopped || !this.socketOpen) return false;
     this.pendingAction = "resuming";
@@ -234,7 +233,7 @@ export class ComputerUseHostFeed {
       for (const req of thread.openRequests.values()) {
         if (!req.isScreenResume) continue;
         anyAttempted = true;
-        const ok = await this.sendCommand({
+        const { ok } = await this.sendCommand({
           type: "resolve_request",
           threadId,
           requestId: req.requestId,
@@ -250,7 +249,7 @@ export class ComputerUseHostFeed {
 
     if (this.emergencyStopped || this.pauseHold !== null || !anyAttempted) {
       anyAttempted = true;
-      const ok = await this.sendCommand({ type: "resume_computer_use" });
+      const { ok } = await this.sendCommand({ type: "resume_computer_use" });
       if (ok) {
         this.emergencyStopped = false;
         this.pauseHold = null;
@@ -271,7 +270,7 @@ export class ComputerUseHostFeed {
   async takeOver(): Promise<boolean> {
     if (this.stopped || !this.socketOpen) return false;
     const prev = this.currentState;
-    const hold: PauseHold = {
+    const hold: PauseHoldState = {
       targetKind: prev.targetKind,
       targetLabel: prev.targetLabel || "Computer Use",
       ...(prev.targetAppName !== undefined ? { targetAppName: prev.targetAppName } : {}),
@@ -284,9 +283,9 @@ export class ComputerUseHostFeed {
     this.pendingAction = "taking_over";
     this.emitState();
 
-    const ok = await this.sendCommand({
+    const { ok } = await this.sendCommand({
       type: "stop_computer_use",
-      reason: "User took over from Computer Use HUD",
+      reason: HUD_TAKEOVER_REASON,
     });
     if (!ok) {
       if (this.pauseHold === hold) this.pauseHold = null;
@@ -321,7 +320,7 @@ export class ComputerUseHostFeed {
     this.pendingAction = "stopping";
     this.emitState();
 
-    const ok = await this.sendCommand({
+    const { ok } = await this.sendCommand({
       type: "stop_computer_use",
       reason,
     });
@@ -420,7 +419,6 @@ export class ComputerUseHostFeed {
     this.cards.clear();
     this.watchedSubs.clear();
     this.threads.clear();
-    this.cardsCaughtUp = false;
     this.emergencyStopped = false;
     this.pauseHold = null;
     this.pendingAction = undefined;
@@ -429,7 +427,7 @@ export class ComputerUseHostFeed {
   private failPendingCommands(): void {
     for (const pending of this.pendingCommands.values()) {
       this.clearTimer(pending.timer);
-      pending.resolve(false);
+      pending.resolve({ ok: false });
     }
     this.pendingCommands.clear();
   }
@@ -444,14 +442,14 @@ export class ComputerUseHostFeed {
     }
   }
 
-  private sendCommand(payload: Record<string, unknown>): Promise<boolean> {
-    if (!this.socket || !this.socketOpen) return Promise.resolve(false);
+  private sendCommand(payload: Record<string, unknown>): Promise<CommandResponse> {
+    if (!this.socket || !this.socketOpen) return Promise.resolve({ ok: false });
     const reqId = `cua-hud-${this.randomId()}`;
     const clientRequestId = this.randomId();
     return new Promise((resolve) => {
       const timer = this.setTimer(() => {
         if (this.pendingCommands.delete(reqId)) {
-          resolve(false);
+          resolve({ ok: false });
         }
       }, COMMAND_TIMEOUT_MS);
       this.pendingCommands.set(reqId, { resolve, timer });
@@ -459,7 +457,7 @@ export class ComputerUseHostFeed {
       if (!sent) {
         this.pendingCommands.delete(reqId);
         this.clearTimer(timer);
-        resolve(false);
+        resolve({ ok: false });
       }
     });
   }
@@ -491,7 +489,6 @@ export class ComputerUseHostFeed {
       case "cards_reset":
         if (frame.subId === CARDS_SUB_ID) {
           this.cards.clear();
-          this.cardsCaughtUp = false;
           this.reconcileThreadWatches();
           this.emitState();
         }
@@ -510,7 +507,6 @@ export class ComputerUseHostFeed {
         return;
       case "cards_caught_up":
         if (frame.subId === CARDS_SUB_ID) {
-          this.cardsCaughtUp = true;
           this.reconcileThreadWatches();
           this.emitState();
         }
@@ -541,7 +537,11 @@ export class ComputerUseHostFeed {
     if (!pending) return;
     this.pendingCommands.delete(frame.reqId);
     this.clearTimer(pending.timer);
-    pending.resolve(frame.ok === true);
+    const value = asRecord(frame.value);
+    pending.resolve({
+      ok: frame.ok === true,
+      ...(value !== null ? { value } : {}),
+    });
   }
 
   private handleErrorFrame(frame: Record<string, unknown>): void {
@@ -550,7 +550,7 @@ export class ComputerUseHostFeed {
     if (!pending) return;
     this.pendingCommands.delete(frame.reqId);
     this.clearTimer(pending.timer);
-    pending.resolve(false);
+    pending.resolve({ ok: false });
   }
 
   private handleComputerUseState(frame: Record<string, unknown>): void {
@@ -559,8 +559,26 @@ export class ComputerUseHostFeed {
     this.emergencyStopped = nextStopped;
     if (!nextStopped) {
       this.pauseHold = null;
+    } else if (isHudPauseReason(frame.reason)) {
+      // Rebuild or preserve the HUD pause hold from the host's persisted stop reason so Resume
+      // remains available even after socket reconnects or initial connect on an already-paused host.
+      const reasonLabel = frame.reason === HUD_TAKEOVER_REASON ? "You took over" : "Paused";
+      const stoppedAtMs =
+        typeof frame.stoppedAt === "number" && Number.isFinite(frame.stoppedAt)
+          ? frame.stoppedAt
+          : this.now();
+      if (this.pauseHold === null) {
+        const fallbackApp = this.findAnyKnownAppName();
+        this.pauseHold = {
+          targetKind: "desktop",
+          targetLabel: fallbackApp ?? "Computer Use",
+          ...(fallbackApp !== undefined ? { targetAppName: fallbackApp } : {}),
+          reasonLabel,
+          pausedAtMs: stoppedAtMs,
+        };
+      }
     } else if (this.pauseHold === null) {
-      // External emergency stop (physical Esc or tray Stop): drop any cached cursors/tools immediately.
+      // External emergency stop (physical Esc or tray Stop): clear cached cursors/tools and hide HUD.
       this.trayHint = null;
       for (const thread of this.threads.values()) {
         thread.cursors.clear();
@@ -620,10 +638,6 @@ export class ComputerUseHostFeed {
         this.sendRaw({ type: "subscribe_thread", subId, threadId: card.id });
       }
     }
-
-    if (this.cardsCaughtUp && liveCards.length === 0 && this.pauseHold !== null) {
-      this.pauseHold = null;
-    }
   }
 
   private ensureThreadState(threadId: string): ThreadCuaState {
@@ -633,10 +647,67 @@ export class ComputerUseHostFeed {
         cursors: new Map(),
         runningTools: new Map(),
         openRequests: new Map(),
+        knownApps: [],
+        appsQueried: false,
       };
       this.threads.set(threadId, state);
     }
     return state;
+  }
+
+  private recordKnownApp(thread: ThreadCuaState, appName: string): void {
+    const idx = thread.knownApps.indexOf(appName);
+    if (idx !== -1) thread.knownApps.splice(idx, 1);
+    thread.knownApps.push(appName);
+    this.backfillThreadTargets(thread, appName);
+  }
+
+  private backfillThreadTargets(thread: ThreadCuaState, appName: string): void {
+    for (const [targetId, cursor] of thread.cursors) {
+      if (cursor.targetKind === "desktop" && !cursor.targetAppName && !cursor.hasExplicitLabel) {
+        thread.cursors.set(targetId, {
+          ...cursor,
+          targetLabel: cleanSingleLine(appName, 32),
+          targetAppName: appName,
+        });
+      }
+    }
+    for (const [itemId, tool] of thread.runningTools) {
+      if (tool.targetKind === "desktop" && !tool.targetAppName) {
+        thread.runningTools.set(itemId, {
+          ...tool,
+          targetLabel: cleanSingleLine(appName, 32),
+          targetAppName: appName,
+        });
+      }
+    }
+  }
+
+  private maybeQueryThreadApps(threadId: string, thread: ThreadCuaState): void {
+    if (thread.appsQueried || thread.knownApps.length > 0 || !this.socketOpen) return;
+    thread.appsQueried = true;
+    void this.sendCommand({
+      type: "list_computer_use_apps",
+      threadId,
+    }).then(({ ok, value }) => {
+      if (!ok || !value || this.stopped) return;
+      const current = this.threads.get(threadId);
+      if (!current) return;
+      const cuApps = asRecord(value.computerUseApps);
+      const list = Array.isArray(cuApps?.apps) ? cuApps.apps : [];
+      let added = false;
+      for (const entry of list) {
+        const rec = asRecord(entry);
+        const app = sanitizeDesktopAppName(typeof rec?.app === "string" ? rec.app : undefined);
+        if (app) {
+          this.recordKnownApp(current, app);
+          added = true;
+        }
+      }
+      if (added) {
+        this.emitState();
+      }
+    });
   }
 
   private handleAgentCursor(frame: Record<string, unknown>): void {
@@ -657,12 +728,14 @@ export class ComputerUseHostFeed {
 
     const targetKind: MiniHudTargetKind = isBrowserTabTargetId(targetId) ? "browser" : "desktop";
     const cardTitle = this.cards.get(frame.threadId)?.title ?? "";
+    const knownApp = thread.knownApps.at(-1);
     const parsedLabel = parseCursorLabel(
       typeof snapshot.label === "string" ? snapshot.label : undefined,
       targetId,
       targetKind,
       mappedPhase,
       cardTitle,
+      knownApp,
     );
     const targetTabId = targetKind === "browser" ? extractTabIdFromTargetId(targetId) : undefined;
     thread.cursors.set(targetId, {
@@ -673,8 +746,12 @@ export class ComputerUseHostFeed {
       ...(parsedLabel.targetAppName !== undefined ? { targetAppName: parsedLabel.targetAppName } : {}),
       ...(targetTabId !== undefined ? { targetTabId } : {}),
       actionSummary: parsedLabel.actionSummary,
+      hasExplicitLabel: parsedLabel.hasExplicitLabel,
       updatedAtMs: this.now(),
     });
+    if (targetKind === "desktop" && !parsedLabel.targetAppName) {
+      this.maybeQueryThreadApps(frame.threadId, thread);
+    }
     this.emitState();
   }
 
@@ -683,9 +760,18 @@ export class ComputerUseHostFeed {
     if (this.watchedSubs.get(frame.threadId) !== frame.subId) return;
     const item = asRecord(frame.item);
     if (!item) return;
-    const tool = classifyDynamicTool(item, this.cards.get(frame.threadId)?.title ?? "", this.now());
+    const thread = this.ensureThreadState(frame.threadId);
+    const tool = classifyDynamicTool(
+      item,
+      this.cards.get(frame.threadId)?.title ?? "",
+      this.now(),
+      thread.knownApps.at(-1),
+    );
     if (!tool) return;
-    this.ensureThreadState(frame.threadId).runningTools.set(tool.itemId, tool);
+    thread.runningTools.set(tool.itemId, tool);
+    if (tool.targetKind === "desktop" && !tool.targetAppName) {
+      this.maybeQueryThreadApps(frame.threadId, thread);
+    }
     this.emitState();
   }
 
@@ -696,17 +782,6 @@ export class ComputerUseHostFeed {
     if (!line || typeof line.type !== "string") return;
 
     const thread = this.ensureThreadState(frame.threadId);
-    if (line.type === "item.started") {
-      const item = asRecord(line.item);
-      if (item) {
-        const tool = classifyDynamicTool(item, this.cards.get(frame.threadId)?.title ?? "", this.now());
-        if (tool) {
-          thread.runningTools.set(tool.itemId, tool);
-          this.emitState();
-        }
-      }
-      return;
-    }
 
     if (line.type === "item.completed") {
       const item = asRecord(line.item);
@@ -719,12 +794,7 @@ export class ComputerUseHostFeed {
       return;
     }
 
-    if (
-      line.type === "run.completed" ||
-      line.type === "run.failed" ||
-      line.type === "run.cancelled" ||
-      line.type === "run.interrupted"
-    ) {
+    if (line.type === "run.finished") {
       if (thread.cursors.size > 0 || thread.runningTools.size > 0) {
         thread.cursors.clear();
         thread.runningTools.clear();
@@ -734,17 +804,44 @@ export class ComputerUseHostFeed {
     }
 
     if (line.type === "request.opened" && typeof line.requestId === "string") {
-      const cuApp = asRecord(line.computerUseApp);
-      const appName = sanitizeDesktopAppName(typeof cuApp?.app === "string" ? cuApp.app : undefined);
-      const toolName = typeof line.toolName === "string" ? line.toolName : "";
-      const title = typeof line.title === "string" ? line.title : undefined;
-      const isScreenResume = toolName === "cua.screen_resume";
-      if (isScreenResume || appName !== undefined) {
+      const summary = typeof line.summary === "string" ? cleanSingleLine(line.summary, 60) : undefined;
+      if (isScreenResumeRequestOpened(line)) {
         thread.openRequests.set(line.requestId, {
           requestId: line.requestId,
-          isScreenResume,
-          ...(appName !== undefined ? { appName } : {}),
-          ...(title !== undefined ? { title } : {}),
+          isScreenResume: true,
+          targetKind: "desktop",
+          ...(summary !== undefined ? { summary } : {}),
+        });
+        this.emitState();
+        return;
+      }
+
+      const cuApp = asRecord(line.computerUseApp);
+      const appName = sanitizeDesktopAppName(typeof cuApp?.app === "string" ? cuApp.app : undefined);
+      if (appName !== undefined) {
+        this.recordKnownApp(thread, appName);
+        thread.openRequests.set(line.requestId, {
+          requestId: line.requestId,
+          isScreenResume: false,
+          targetKind: "desktop",
+          appName,
+          ...(summary !== undefined ? { summary } : {}),
+        });
+        this.emitState();
+        return;
+      }
+
+      const handoff = asRecord(line.handoff);
+      const target = asRecord(handoff?.target);
+      if (line.kind === "handoff" && target && (target.kind === "browser" || target.kind === "desktop")) {
+        const handoffTitle = typeof handoff?.title === "string" ? cleanSingleLine(handoff.title, 60) : summary;
+        const tabId = typeof target.tabId === "string" ? target.tabId : undefined;
+        thread.openRequests.set(line.requestId, {
+          requestId: line.requestId,
+          isScreenResume: false,
+          targetKind: target.kind,
+          ...(tabId !== undefined ? { tabId } : {}),
+          ...(handoffTitle !== undefined ? { summary: handoffTitle } : {}),
         });
         this.emitState();
       }
@@ -758,164 +855,27 @@ export class ComputerUseHostFeed {
     }
   }
 
-  private deriveState(): MiniHudState {
-    if (this.stopped || !this.computerUseEnabled) {
-      return HIDDEN_MINI_HUD_STATE;
-    }
-
-    if (this.emergencyStopped) {
-      if (this.pauseHold !== null) {
-        const startedAtMs = this.sessionStartedAtMs ?? this.pauseHold.pausedAtMs;
-        return {
-          visible: true,
-          phase: "paused",
-          targetKind: this.pauseHold.targetKind,
-          targetLabel: this.pauseHold.targetLabel,
-          actionSummary: this.pauseHold.reasonLabel,
-          startedAtMs,
-          pausedAtMs: this.pauseHold.pausedAtMs,
-          activeCount: Math.max(1, this.watchedSubs.size),
-          ...(this.pauseHold.threadId !== undefined ? { threadId: this.pauseHold.threadId } : {}),
-          ...(this.pauseHold.targetAppName !== undefined ? { targetAppName: this.pauseHold.targetAppName } : {}),
-          ...(this.pauseHold.targetTabId !== undefined ? { targetTabId: this.pauseHold.targetTabId } : {}),
-          canResume: true,
-          ...(this.pendingAction !== undefined ? { pendingAction: this.pendingAction } : {}),
-        };
-      }
-      return HIDDEN_MINI_HUD_STATE;
-    }
-
-    const candidates: CandidateTarget[] = [];
-    const activeThreadIds = new Set<string>();
-
-    for (const [threadId, thread] of this.threads) {
-      const card = this.cards.get(threadId);
-      if (card && !isCardLiveLocal(card)) continue;
-
-      for (const req of thread.openRequests.values()) {
-        if (req.isScreenResume) {
-          activeThreadIds.add(threadId);
-          const fallbackApp = req.appName ?? this.findThreadAppName(thread);
-          candidates.push({
-            priority: 4,
-            updatedAtMs: this.now(),
-            phase: "paused",
-            targetKind: "desktop",
-            targetLabel: fallbackApp ?? (cleanSingleLine(card?.title ?? "", 32) || "Computer Use"),
-            actionSummary: "Paused for your input",
-            threadId,
-            ...(fallbackApp !== undefined ? { targetAppName: fallbackApp } : {}),
-            canResume: true,
-          });
-        } else if (req.appName) {
-          activeThreadIds.add(threadId);
-          candidates.push({
-            priority: 4,
-            updatedAtMs: this.now(),
-            phase: "needs_you",
-            targetKind: "desktop",
-            targetLabel: req.appName,
-            actionSummary: cleanSingleLine(req.title || "Waiting for approval", 60),
-            threadId,
-            targetAppName: req.appName,
-            canResume: false,
-          });
-        }
-      }
-
-      for (const cursor of thread.cursors.values()) {
-        activeThreadIds.add(threadId);
-        const priority =
-          cursor.phase === "needs_you"
-            ? 4
-            : cursor.phase === "acting" || cursor.phase === "thinking"
-              ? 3
-              : 2;
-        candidates.push({
-          priority,
-          updatedAtMs: cursor.updatedAtMs,
-          phase: cursor.phase,
-          targetKind: cursor.targetKind,
-          targetLabel: cursor.targetLabel,
-          actionSummary: cursor.actionSummary,
-          threadId,
-          ...(cursor.targetAppName !== undefined ? { targetAppName: cursor.targetAppName } : {}),
-          ...(cursor.targetTabId !== undefined ? { targetTabId: cursor.targetTabId } : {}),
-          canResume: cursor.phase === "paused",
-        });
-      }
-
-      for (const tool of thread.runningTools.values()) {
-        activeThreadIds.add(threadId);
-        candidates.push({
-          priority: 2,
-          updatedAtMs: tool.startedAtMs,
-          phase: "acting",
-          targetKind: tool.targetKind,
-          targetLabel: tool.targetLabel,
-          actionSummary: tool.actionSummary,
-          threadId,
-          ...(tool.targetAppName !== undefined ? { targetAppName: tool.targetAppName } : {}),
-          canResume: false,
-        });
-      }
-    }
-
-    if (candidates.length > 0) {
-      candidates.sort((a, b) => b.priority - a.priority || b.updatedAtMs - a.updatedAtMs);
-      const best = candidates[0] as CandidateTarget;
-      const startedAtMs = this.sessionStartedAtMs ?? this.now();
-      return {
-        visible: true,
-        phase: best.phase,
-        targetKind: best.targetKind,
-        targetLabel: best.targetLabel,
-        actionSummary: best.actionSummary,
-        startedAtMs,
-        ...(best.phase === "paused" ? { pausedAtMs: this.now() } : {}),
-        activeCount: Math.max(activeThreadIds.size, this.trayHint?.threadCount ?? 0),
-        ...(best.threadId !== undefined ? { threadId: best.threadId } : {}),
-        ...(best.targetAppName !== undefined ? { targetAppName: best.targetAppName } : {}),
-        ...(best.targetTabId !== undefined ? { targetTabId: best.targetTabId } : {}),
-        canResume: best.canResume,
-        ...(this.pendingAction !== undefined ? { pendingAction: this.pendingAction } : {}),
-      };
-    }
-
-    if (this.trayHint && this.trayHint.threadCount > 0) {
-      const startedAtMs = this.sessionStartedAtMs ?? this.now();
-      const apps = this.trayHint.appCount ?? 0;
-      return {
-        visible: true,
-        phase: "acting",
-        targetKind: "desktop",
-        targetLabel: "Computer Use",
-        actionSummary:
-          apps > 0
-            ? `${apps} ${apps === 1 ? "app" : "apps"} active`
-            : "Active",
-        startedAtMs,
-        activeCount: this.trayHint.threadCount,
-        canResume: false,
-        ...(this.pendingAction !== undefined ? { pendingAction: this.pendingAction } : {}),
-      };
-    }
-
-    return HIDDEN_MINI_HUD_STATE;
-  }
-
-  private findThreadAppName(thread: ThreadCuaState): string | undefined {
-    for (const cursor of thread.cursors.values()) {
-      if (cursor.targetAppName) return cursor.targetAppName;
-    }
-    for (const tool of thread.runningTools.values()) {
-      if (tool.targetAppName) return tool.targetAppName;
+  private findAnyKnownAppName(): string | undefined {
+    for (const thread of this.threads.values()) {
+      const app = thread.knownApps.at(-1);
+      if (app) return app;
     }
     return undefined;
   }
 
   private emitState(): void {
-    const next = this.deriveState();
+    const next = deriveMiniHudState({
+      stopped: this.stopped,
+      computerUseEnabled: this.computerUseEnabled,
+      emergencyStopped: this.emergencyStopped,
+      pauseHold: this.pauseHold,
+      pendingAction: this.pendingAction,
+      sessionStartedAtMs: this.sessionStartedAtMs,
+      trayHint: this.trayHint,
+      cards: this.cards,
+      threads: this.threads,
+      nowMs: this.now(),
+    });
     if (next.visible) {
       if (this.sessionStartedAtMs === null) {
         this.sessionStartedAtMs = next.startedAtMs;

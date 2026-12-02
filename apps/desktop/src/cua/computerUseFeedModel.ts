@@ -1,7 +1,18 @@
-// Pure parsing, target classification, and macOS app activation helpers for ComputerUseHostFeed.
+// Pure parsing, target classification, state derivation, and macOS app activation helpers for ComputerUseHostFeed.
 // No Electron imports: runs directly under `node --test`.
 import { execFile } from "node:child_process";
-import type { MiniHudPhase, MiniHudTargetKind } from "./ComputerUseMiniHud.ts";
+import type { TrayComputerUse } from "../tray/trayMenuPayload.ts";
+import {
+  HIDDEN_MINI_HUD_STATE,
+  type MiniHudPendingAction,
+  type MiniHudPhase,
+  type MiniHudState,
+  type MiniHudTargetKind,
+} from "./ComputerUseMiniHud.ts";
+
+export const HUD_PAUSE_REASON = "Paused from Computer Use HUD";
+export const HUD_TAKEOVER_REASON = "User took over from Computer Use HUD";
+export const SCREEN_RESUME_SUMMARY = "Paused, you used the screen";
 
 const DESKTOP_CUA_TOOL_PREFIXES = [
   "computer_use",
@@ -42,6 +53,7 @@ export interface TrackedCursor {
   readonly targetAppName?: string;
   readonly targetTabId?: string;
   readonly actionSummary: string;
+  readonly hasExplicitLabel: boolean;
   readonly updatedAtMs: number;
 }
 
@@ -57,14 +69,19 @@ export interface TrackedTool {
 export interface TrackedRequest {
   readonly requestId: string;
   readonly isScreenResume: boolean;
+  readonly targetKind: MiniHudTargetKind;
   readonly appName?: string;
-  readonly title?: string;
+  readonly tabId?: string;
+  readonly summary?: string;
 }
 
 export interface ThreadCuaState {
   readonly cursors: Map<string, TrackedCursor>;
   readonly runningTools: Map<string, TrackedTool>;
   readonly openRequests: Map<string, TrackedRequest>;
+  /** Most recently seen approved/requested desktop app names for this thread (newest last). */
+  readonly knownApps: string[];
+  appsQueried: boolean;
 }
 
 /** Returns true when a targetId belongs to a browser tab / page surface rather than a desktop app. */
@@ -130,6 +147,26 @@ export function cleanSingleLine(value: string, maxChars = 72): string {
   return `${collapsed.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
 }
 
+/**
+ * Matches the real `request.opened` wire shape emitted by `crates/goat2-host/src/cua/desk.rs:272-280,
+ * 606-623, 966-976` when human mouse/keyboard input pauses computer use:
+ * `requestId` starts with `"cua_"`, `kind === "approval"`, no `computerUseApp`, and
+ * `summary === "Paused, you used the screen"`.
+ */
+export function isScreenResumeRequestOpened(line: Record<string, unknown>): boolean {
+  if (line.type !== "request.opened") return false;
+  if (typeof line.requestId !== "string" || !line.requestId.startsWith("cua_")) return false;
+  if (line.kind !== "approval") return false;
+  if (line.computerUseApp != null) return false;
+  const summary = typeof line.summary === "string" ? line.summary.trim().toLowerCase() : "";
+  return summary === SCREEN_RESUME_SUMMARY.toLowerCase();
+}
+
+/** Returns true when a `computer_use_state.reason` came from the Mini-HUD Pause / Take over action. */
+export function isHudPauseReason(reason: unknown): reason is typeof HUD_PAUSE_REASON | typeof HUD_TAKEOVER_REASON {
+  return reason === HUD_PAUSE_REASON || reason === HUD_TAKEOVER_REASON;
+}
+
 function extractScreenRunSource(input: unknown): string | null {
   if (typeof input === "string") return input;
   const rec = asRecord(input);
@@ -173,7 +210,13 @@ export function parseCursorLabel(
   targetKind: MiniHudTargetKind,
   phase: MiniHudPhase,
   fallbackTitle: string,
-): { readonly targetLabel: string; readonly actionSummary: string; readonly targetAppName?: string } {
+  knownAppName?: string,
+): {
+  readonly targetLabel: string;
+  readonly actionSummary: string;
+  readonly targetAppName?: string;
+  readonly hasExplicitLabel: boolean;
+} {
   const defaultAction =
     phase === "needs_you"
       ? "Waiting for you"
@@ -185,14 +228,16 @@ export function parseCursorLabel(
             ? "Controlling tab"
             : "Controlling app";
   const fromTargetId = targetKind === "desktop" ? extractAppFromTargetId(targetId) : undefined;
+  const resolvedDesktopApp = targetKind === "desktop" ? (fromTargetId ?? knownAppName) : undefined;
   const label = typeof rawLabel === "string" ? cleanSingleLine(rawLabel, 96) : "";
   if (!label) {
     return {
       targetLabel:
-        fromTargetId ??
+        resolvedDesktopApp ??
         (cleanSingleLine(fallbackTitle, 32) || (targetKind === "browser" ? "Browser" : "Computer Use")),
       actionSummary: defaultAction,
-      ...(fromTargetId !== undefined ? { targetAppName: fromTargetId } : {}),
+      ...(resolvedDesktopApp !== undefined ? { targetAppName: resolvedDesktopApp } : {}),
+      hasExplicitLabel: fromTargetId !== undefined,
     };
   }
 
@@ -202,28 +247,31 @@ export function parseCursorLabel(
     const first = parts[0] ?? "";
     const rest = parts.slice(1).join(" · ");
     if (/^waiting for you$/iu.test(first)) {
-      const resolvedApp = sanitizeDesktopAppName(rest) ?? fromTargetId;
+      const resolvedApp = sanitizeDesktopAppName(rest) ?? resolvedDesktopApp;
       return {
         targetLabel: cleanSingleLine(rest, 32),
         actionSummary: "Waiting for you",
         ...(targetKind === "desktop" && resolvedApp !== undefined ? { targetAppName: resolvedApp } : {}),
+        hasExplicitLabel: true,
       };
     }
     const resolvedApp =
-      targetKind === "desktop" ? (sanitizeDesktopAppName(first) ?? fromTargetId) : undefined;
+      targetKind === "desktop" ? (sanitizeDesktopAppName(first) ?? resolvedDesktopApp) : undefined;
     return {
       targetLabel: cleanSingleLine(first, 32),
       actionSummary: cleanSingleLine(rest, 60),
       ...(resolvedApp !== undefined ? { targetAppName: resolvedApp } : {}),
+      hasExplicitLabel: true,
     };
   }
 
   return {
     targetLabel:
-      fromTargetId ??
+      resolvedDesktopApp ??
       (cleanSingleLine(fallbackTitle, 32) || (targetKind === "browser" ? "Browser" : "Computer Use")),
     actionSummary: cleanSingleLine(stripped || defaultAction, 60),
-    ...(fromTargetId !== undefined ? { targetAppName: fromTargetId } : {}),
+    ...(resolvedDesktopApp !== undefined ? { targetAppName: resolvedDesktopApp } : {}),
+    hasExplicitLabel: fromTargetId !== undefined,
   };
 }
 
@@ -231,6 +279,7 @@ export function classifyDynamicTool(
   item: Record<string, unknown>,
   fallbackTitle: string,
   nowMs: number,
+  knownAppName?: string,
 ): TrackedTool | null {
   if (item.type !== "dynamic_tool" || typeof item.toolName !== "string") return null;
   const itemId = typeof item.id === "string" && item.id.length > 0 ? item.id : null;
@@ -248,7 +297,8 @@ export function classifyDynamicTool(
     targetKind = "desktop";
     explicitApp =
       sanitizeDesktopAppName(typeof inputRec?.app === "string" ? inputRec.app : undefined) ??
-      sanitizeDesktopAppName(typeof inputRec?.appName === "string" ? inputRec.appName : undefined);
+      sanitizeDesktopAppName(typeof inputRec?.appName === "string" ? inputRec.appName : undefined) ??
+      knownAppName;
     actionSummary =
       typeof item.summary === "string" && item.summary.trim()
         ? cleanSingleLine(item.summary, 60)
@@ -263,29 +313,32 @@ export function classifyDynamicTool(
     const source = extractScreenRunSource(item.input);
     const targetsDesktop = source !== null && /\bscreen\.app\b/iu.test(source);
     const targetsBrowser = source !== null && /\bscreen\.tab\b/iu.test(source);
-    if (!targetsDesktop && !targetsBrowser) return null;
-    targetKind = targetsDesktop ? "desktop" : "browser";
-    if (targetsDesktop && source) {
-      const appMatch = /\bscreen\.app\(\s*["']([^"']+)["']/u.exec(source);
-      explicitApp = sanitizeDesktopAppName(appMatch?.[1]);
+    if (source !== null && !targetsDesktop && !targetsBrowser) return null;
+    // The host redacts goat_screen_run input to null on live TurnItem frames (turn_item.rs:483-505);
+    // treat redacted screen_run items as active CUA (refining target when agent_cursor arrives).
+    targetKind = targetsBrowser && !targetsDesktop ? "browser" : "desktop";
+    if (targetKind === "desktop") {
+      const appMatch = source ? /\bscreen\.app\(\s*["']([^"']+)["']/u.exec(source) : null;
+      explicitApp = sanitizeDesktopAppName(appMatch?.[1]) ?? knownAppName;
     }
     const titleStr = typeof inputRec?.title === "string" ? inputRec.title.trim() : "";
     actionSummary = titleStr
       ? cleanSingleLine(titleStr, 60)
-      : targetsDesktop
-        ? "Running screen cell"
-        : "Operating browser tab";
+      : targetKind === "browser"
+        ? "Operating browser tab"
+        : "Running screen cell";
   } else if (normalized === "goat_call" && inputRec && typeof inputRec.path === "string") {
     const pathLower = inputRec.path.trim().toLowerCase();
     if (DESKTOP_CUA_TOOL_PREFIXES.some((prefix) => pathLower.startsWith(prefix))) {
       targetKind = "desktop";
+      explicitApp = knownAppName;
       actionSummary = "Controlling app";
     } else if (SCREEN_RUN_TOOL_NAMES.has(pathLower)) {
       const source = extractScreenRunSource(inputRec.args ?? inputRec);
       if (source && /\bscreen\.app\b/iu.test(source)) {
         targetKind = "desktop";
         const appMatch = /\bscreen\.app\(\s*["']([^"']+)["']/u.exec(source);
-        explicitApp = sanitizeDesktopAppName(appMatch?.[1]);
+        explicitApp = sanitizeDesktopAppName(appMatch?.[1]) ?? knownAppName;
         actionSummary = "Running screen cell";
       } else if (source && /\bscreen\.tab\b/iu.test(source)) {
         targetKind = "browser";
@@ -328,4 +381,227 @@ export function isCardLiveLocal(card: TrackedCard): boolean {
     card.fenced == null &&
     (card.activeRunId !== null || card.status === "running" || card.status === "needs_you")
   );
+}
+
+export interface PauseHoldState {
+  readonly targetKind: MiniHudTargetKind;
+  readonly targetLabel: string;
+  readonly targetAppName?: string;
+  readonly targetTabId?: string;
+  readonly threadId?: string;
+  readonly reasonLabel: string;
+  readonly pausedAtMs: number;
+}
+
+interface CandidateTarget {
+  readonly priority: number;
+  readonly updatedAtMs: number;
+  readonly phase: MiniHudPhase;
+  readonly targetKind: MiniHudTargetKind;
+  readonly targetLabel: string;
+  readonly actionSummary: string;
+  readonly threadId?: string;
+  readonly targetAppName?: string;
+  readonly targetTabId?: string;
+  readonly canResume: boolean;
+}
+
+export interface DeriveMiniHudStateInput {
+  readonly stopped: boolean;
+  readonly computerUseEnabled: boolean;
+  readonly emergencyStopped: boolean;
+  readonly pauseHold: PauseHoldState | null;
+  readonly pendingAction: MiniHudPendingAction | undefined;
+  readonly sessionStartedAtMs: number | null;
+  readonly trayHint: TrayComputerUse | null;
+  readonly cards: ReadonlyMap<string, TrackedCard>;
+  readonly threads: ReadonlyMap<string, ThreadCuaState>;
+  readonly nowMs: number;
+}
+
+export function findThreadAppName(thread: ThreadCuaState): string | undefined {
+  const known = thread.knownApps.at(-1);
+  if (known) return known;
+  for (const cursor of thread.cursors.values()) {
+    if (cursor.targetAppName) return cursor.targetAppName;
+  }
+  for (const tool of thread.runningTools.values()) {
+    if (tool.targetAppName) return tool.targetAppName;
+  }
+  return undefined;
+}
+
+export function countActiveCuaThreads(
+  cards: ReadonlyMap<string, TrackedCard>,
+  threads: ReadonlyMap<string, ThreadCuaState>,
+): number {
+  let count = 0;
+  for (const [threadId, thread] of threads) {
+    const card = cards.get(threadId);
+    if (card && !isCardLiveLocal(card)) continue;
+    if (thread.cursors.size > 0 || thread.runningTools.size > 0 || thread.openRequests.size > 0) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+export function deriveMiniHudState(input: DeriveMiniHudStateInput): MiniHudState {
+  if (input.stopped || !input.computerUseEnabled) {
+    return HIDDEN_MINI_HUD_STATE;
+  }
+
+  if (input.emergencyStopped) {
+    if (input.pauseHold !== null) {
+      const startedAtMs = input.sessionStartedAtMs ?? input.pauseHold.pausedAtMs;
+      return {
+        visible: true,
+        phase: "paused",
+        targetKind: input.pauseHold.targetKind,
+        targetLabel: input.pauseHold.targetLabel,
+        actionSummary: input.pauseHold.reasonLabel,
+        startedAtMs,
+        pausedAtMs: input.pauseHold.pausedAtMs,
+        activeCount: Math.max(1, countActiveCuaThreads(input.cards, input.threads)),
+        ...(input.pauseHold.threadId !== undefined ? { threadId: input.pauseHold.threadId } : {}),
+        ...(input.pauseHold.targetAppName !== undefined ? { targetAppName: input.pauseHold.targetAppName } : {}),
+        ...(input.pauseHold.targetTabId !== undefined ? { targetTabId: input.pauseHold.targetTabId } : {}),
+        canResume: true,
+        ...(input.pendingAction !== undefined ? { pendingAction: input.pendingAction } : {}),
+      };
+    }
+    return HIDDEN_MINI_HUD_STATE;
+  }
+
+  const candidates: CandidateTarget[] = [];
+  const activeThreadIds = new Set<string>();
+
+  for (const [threadId, thread] of input.threads) {
+    const card = input.cards.get(threadId);
+    if (card && !isCardLiveLocal(card)) continue;
+
+    for (const req of thread.openRequests.values()) {
+      if (req.isScreenResume) {
+        activeThreadIds.add(threadId);
+        const fallbackApp = findThreadAppName(thread);
+        candidates.push({
+          priority: 4,
+          updatedAtMs: input.nowMs,
+          phase: "paused",
+          targetKind: "desktop",
+          targetLabel: fallbackApp ?? (cleanSingleLine(card?.title ?? "", 32) || "Computer Use"),
+          actionSummary: req.summary || SCREEN_RESUME_SUMMARY,
+          threadId,
+          ...(fallbackApp !== undefined ? { targetAppName: fallbackApp } : {}),
+          canResume: true,
+        });
+      } else if (req.appName) {
+        activeThreadIds.add(threadId);
+        candidates.push({
+          priority: 4,
+          updatedAtMs: input.nowMs,
+          phase: "needs_you",
+          targetKind: "desktop",
+          targetLabel: req.appName,
+          actionSummary: req.summary || "Waiting for approval",
+          threadId,
+          targetAppName: req.appName,
+          canResume: false,
+        });
+      } else {
+        activeThreadIds.add(threadId);
+        const fallbackApp = req.targetKind === "desktop" ? findThreadAppName(thread) : undefined;
+        candidates.push({
+          priority: 4,
+          updatedAtMs: input.nowMs,
+          phase: "needs_you",
+          targetKind: req.targetKind,
+          targetLabel:
+            fallbackApp ??
+            (cleanSingleLine(card?.title ?? "", 32) || (req.targetKind === "browser" ? "Browser" : "Computer Use")),
+          actionSummary: req.summary || "Waiting for you",
+          threadId,
+          ...(fallbackApp !== undefined ? { targetAppName: fallbackApp } : {}),
+          ...(req.tabId !== undefined ? { targetTabId: req.tabId } : {}),
+          canResume: false,
+        });
+      }
+    }
+
+    for (const cursor of thread.cursors.values()) {
+      activeThreadIds.add(threadId);
+      const priority =
+        cursor.phase === "needs_you"
+          ? 4
+          : cursor.phase === "acting" || cursor.phase === "thinking"
+            ? 3
+            : 2;
+      candidates.push({
+        priority,
+        updatedAtMs: cursor.updatedAtMs,
+        phase: cursor.phase,
+        targetKind: cursor.targetKind,
+        targetLabel: cursor.targetLabel,
+        actionSummary: cursor.actionSummary,
+        threadId,
+        ...(cursor.targetAppName !== undefined ? { targetAppName: cursor.targetAppName } : {}),
+        ...(cursor.targetTabId !== undefined ? { targetTabId: cursor.targetTabId } : {}),
+        canResume: cursor.phase === "paused",
+      });
+    }
+
+    for (const tool of thread.runningTools.values()) {
+      activeThreadIds.add(threadId);
+      candidates.push({
+        priority: 2,
+        updatedAtMs: tool.startedAtMs,
+        phase: "acting",
+        targetKind: tool.targetKind,
+        targetLabel: tool.targetLabel,
+        actionSummary: tool.actionSummary,
+        threadId,
+        ...(tool.targetAppName !== undefined ? { targetAppName: tool.targetAppName } : {}),
+        canResume: false,
+      });
+    }
+  }
+
+  if (candidates.length > 0) {
+    candidates.sort((a, b) => b.priority - a.priority || b.updatedAtMs - a.updatedAtMs);
+    const best = candidates[0] as CandidateTarget;
+    const startedAtMs = input.sessionStartedAtMs ?? input.nowMs;
+    return {
+      visible: true,
+      phase: best.phase,
+      targetKind: best.targetKind,
+      targetLabel: best.targetLabel,
+      actionSummary: best.actionSummary,
+      startedAtMs,
+      ...(best.phase === "paused" ? { pausedAtMs: input.nowMs } : {}),
+      activeCount: Math.max(activeThreadIds.size, input.trayHint?.threadCount ?? 0),
+      ...(best.threadId !== undefined ? { threadId: best.threadId } : {}),
+      ...(best.targetAppName !== undefined ? { targetAppName: best.targetAppName } : {}),
+      ...(best.targetTabId !== undefined ? { targetTabId: best.targetTabId } : {}),
+      canResume: best.canResume,
+      ...(input.pendingAction !== undefined ? { pendingAction: input.pendingAction } : {}),
+    };
+  }
+
+  if (input.trayHint && input.trayHint.threadCount > 0) {
+    const startedAtMs = input.sessionStartedAtMs ?? input.nowMs;
+    const apps = input.trayHint.appCount ?? 0;
+    return {
+      visible: true,
+      phase: "acting",
+      targetKind: "desktop",
+      targetLabel: "Computer Use",
+      actionSummary: apps > 0 ? `${apps} ${apps === 1 ? "app" : "apps"} active` : "Active",
+      startedAtMs,
+      activeCount: input.trayHint.threadCount,
+      canResume: false,
+      ...(input.pendingAction !== undefined ? { pendingAction: input.pendingAction } : {}),
+    };
+  }
+
+  return HIDDEN_MINI_HUD_STATE;
 }

@@ -55,7 +55,6 @@ class FakeMiniHudWindow implements MiniHudWindow {
   private destroyed = false;
   private visible = false;
   private bounds: MiniHudRect;
-  private readonly closeListeners: Array<(event: { preventDefault(): void }) => void> = [];
   private readonly closedListeners: Array<() => void> = [];
   private readonly loadDeferred: { resolve: () => void; reject: (err: Error) => void } | null;
   private readonly loadPromise: Promise<void>;
@@ -168,21 +167,14 @@ class FakeMiniHudWindow implements MiniHudWindow {
     for (const fn of this.closedListeners.splice(0)) fn();
   }
 
-  triggerClose(): boolean {
-    let prevented = false;
-    for (const fn of this.closeListeners) {
-      fn({ preventDefault: () => { prevented = true; } });
-    }
-    return prevented;
+  /** Simulates Electron closing the window during app.quit(); never prevented by the HUD. */
+  closeForQuit(): void {
+    this.destroy();
   }
 
   loadURL(url: string): Promise<void> {
     this.loadedUrls.push(url);
     return this.loadPromise;
-  }
-
-  on(event: "close", listener: (event: { preventDefault(): void }) => void): void {
-    if (event === "close") this.closeListeners.push(listener);
   }
 
   once(event: "closed", listener: () => void): void {
@@ -344,7 +336,7 @@ describe("ComputerUseMiniHud pure helpers & markup", () => {
     assert.match(html, /id="btn-toggle"/u);
     assert.match(html, /id="btn-takeover"/u);
     assert.match(html, /id="btn-stop"/u);
-    assert.match(html, />Esc</u);
+    assert.match(html, /id="stop-esc"[^>]*hidden/u);
   });
 
   it("persists enabled preference atomically and defaults to true", () => {
@@ -425,29 +417,34 @@ describe("ComputerUseMiniHud window lifecycle, non-focus-stealing, and IPC", () 
     assert.equal(win.sent.length, 2);
     assert.equal((win.sent[1]?.payload as MiniHudState).actionSummary, "Reading total");
 
-    // Hide cleanly when CUA ends
+    // Hide destroys the HUD window cleanly (matching GOAT 1 PreviewSessionPopout) so zero hidden
+    // windows linger to block window-all-closed on Windows/Linux or app quit on macOS.
     hud.update(HIDDEN_MINI_HUD_STATE);
-    assert.equal(win.hideCount, 1);
-    assert.equal(hud.isVisible(), false);
-
-    // Subsequent show reuses existing loaded window immediately via showInactive
-    hud.update(makeActiveState({ phase: "needs_you", actionSummary: "Waiting for you" }));
-    await flushMicrotasks();
-    assert.equal(fake.windows.length, 1);
-    assert.equal(win.showInactiveCount, 2);
-    assert.equal(win.showCount, 0);
-    assert.equal(win.focusCount, 0);
-
-    // Native close hides instead of destroying unless quit destroy() runs
-    assert.equal(win.triggerClose(), true);
-    assert.equal(win.destroyCount, 0);
-    assert.equal(win.isVisible(), false);
-
-    // App quit destroy removes all listeners and destroys window
-    hud.destroy();
     assert.equal(win.destroyCount, 1);
+    assert.equal(hud.isVisible(), false);
     assert.equal(fake.ipcListeners.get(IPC_CHANNELS.CUA_MINI_HUD_ACTION)?.size ?? 0, 0);
     assert.equal(fake.displayListeners.get("display-metrics-changed")?.size ?? 0, 0);
+
+    // Subsequent show recreates the floating window cleanly via showInactive (never steals focus)
+    hud.update(makeActiveState({ phase: "needs_you", actionSummary: "Waiting for you" }));
+    await flushMicrotasks();
+    assert.equal(fake.windows.length, 2);
+    const win2 = fake.windows[1]!;
+    assert.equal(win2.showInactiveCount, 1);
+    assert.equal(win2.showCount, 0);
+    assert.equal(win2.focusCount, 0);
+
+    // P0 regression check: OS/Electron quit closes the HUD window immediately without cancellation
+    // so `will-quit` fires cleanly, and listeners detach on `closed`.
+    win2.closeForQuit();
+    assert.equal(win2.isDestroyed(), true);
+    assert.equal(hud.isVisible(), false);
+    assert.equal(fake.ipcListeners.get(IPC_CHANNELS.CUA_MINI_HUD_ACTION)?.size ?? 0, 0);
+    assert.equal(fake.displayListeners.get("display-metrics-changed")?.size ?? 0, 0);
+
+    // Explicit destroy on app quit is idempotent
+    hud.destroy();
+    assert.equal(win2.destroyCount, 1);
   });
 
   it("routes trusted HUD actions, ignores untrusted IPC, and clamps dragged position across displays", async () => {
@@ -521,19 +518,29 @@ describe("ComputerUseMiniHud window lifecycle, non-focus-stealing, and IPC", () 
     win.finishLoad();
     await flushMicrotasks();
     assert.equal(win.showInactiveCount, 0);
+    assert.equal(win.isDestroyed(), true);
 
-    // Re-show after load finished
+    // Re-show creates a fresh window and displays via showInactive
     hud.update(makeActiveState());
     await flushMicrotasks();
-    assert.equal(win.showInactiveCount, 1);
+    assert.equal(fake.windows.length, 2);
+    const win2 = fake.windows[1]!;
+    win2.finishLoad();
+    await flushMicrotasks();
+    assert.equal(win2.showInactiveCount, 1);
 
-    // Disabling via preference hides immediately; re-enabling restores while state is active
+    // Disabling via preference tears down the window; re-enabling restores while state is active
     hud.setEnabled(false);
-    assert.equal(win.isVisible(), false);
+    assert.equal(win2.isDestroyed(), true);
+    assert.equal(hud.isVisible(), false);
     hud.setEnabled(true);
     await flushMicrotasks();
-    assert.equal(win.showInactiveCount, 2);
-    assert.equal(win.isVisible(), true);
+    assert.equal(fake.windows.length, 3);
+    const win3 = fake.windows[2]!;
+    win3.finishLoad();
+    await flushMicrotasks();
+    assert.equal(win3.showInactiveCount, 1);
+    assert.equal(hud.isVisible(), true);
     hud.destroy();
   });
 
@@ -594,6 +601,7 @@ describe("ComputerUseMiniHud window lifecycle, non-focus-stealing, and IPC", () 
       "icon-resume",
       "btn-takeover",
       "btn-stop",
+      "stop-esc",
     ]) {
       makeEl(id);
     }
@@ -649,6 +657,11 @@ describe("ComputerUseMiniHud window lifecycle, non-focus-stealing, and IPC", () 
     assert.equal(elements.get("count")?.hidden, false);
     assert.equal(elements.get("timer")?.textContent, "0:12");
     assert.equal(elements.get("btn-toggle-label")?.textContent, "Pause");
+    assert.equal(elements.get("stop-esc")?.hidden, true);
+
+    // Esc badge only appears when escAvailable is explicitly true
+    pushState({}, makeActiveState({ startedAtMs: 10_000, escAvailable: true }));
+    assert.equal(elements.get("stop-esc")?.hidden, false);
 
     // Click Pause
     const lastSent = () => JSON.parse(JSON.stringify(sent.at(-1))) as unknown;

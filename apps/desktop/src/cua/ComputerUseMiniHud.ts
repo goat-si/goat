@@ -35,6 +35,7 @@ export interface MiniHudState {
   readonly targetAppName?: string;
   readonly targetTabId?: string;
   readonly canResume: boolean;
+  readonly escAvailable?: boolean;
   readonly pendingAction?: MiniHudPendingAction;
 }
 
@@ -89,7 +90,6 @@ export interface MiniHudWindow {
   hide(): void;
   destroy(): void;
   loadURL(url: string): Promise<void>;
-  on(event: "close", listener: (event: { preventDefault(): void }) => void): void;
   once(event: "closed", listener: () => void): void;
 }
 
@@ -475,7 +475,7 @@ button svg {
     <button id="btn-stop" type="button" aria-label="Stop computer use">
       <svg viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1.8"/></svg>
       <span>Stop</span>
-      <span class="kbd" aria-hidden="true">Esc</span>
+      <span id="stop-esc" class="kbd" aria-hidden="true" hidden>Esc</span>
     </button>
   </div>
 </div>
@@ -500,7 +500,6 @@ export class ComputerUseMiniHud {
   private loaded = false;
   private loadingPromise: Promise<void> | undefined;
   private generation = 0;
-  private destroying = false;
   private destroyed = false;
   private customPosition: { x: number; y: number } | null = null;
   private ipcInstalled = false;
@@ -568,7 +567,7 @@ export class ComputerUseMiniHud {
     void this.ensureVisibleAndSync();
   }
 
-  /** Hides the floating HUD without destroying it (instant next show). */
+  /** Hides and tears down the floating HUD window so no hidden window lingers or blocks app quit. */
   hide(): void {
     this.state = HIDDEN_MINI_HUD_STATE;
     this.hideWindow();
@@ -578,15 +577,21 @@ export class ComputerUseMiniHud {
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
-    this.destroying = true;
     this.generation += 1;
     this.state = HIDDEN_MINI_HUD_STATE;
-    if (this.ipcInstalled) {
-      this.electron.ipcMain.removeListener(IPC_CHANNELS.CUA_MINI_HUD_ACTION, this.onIpcAction);
-      this.electron.screen.removeListener?.("display-metrics-changed", this.onDisplayChange);
-      this.electron.screen.removeListener?.("display-removed", this.onDisplayChange);
-      this.ipcInstalled = false;
-    }
+    this.teardownWindow();
+  }
+
+  private removeListeners(): void {
+    if (!this.ipcInstalled) return;
+    this.electron.ipcMain.removeListener(IPC_CHANNELS.CUA_MINI_HUD_ACTION, this.onIpcAction);
+    this.electron.screen.removeListener?.("display-metrics-changed", this.onDisplayChange);
+    this.electron.screen.removeListener?.("display-removed", this.onDisplayChange);
+    this.ipcInstalled = false;
+  }
+
+  private teardownWindow(): void {
+    this.removeListeners();
     const win = this.window;
     this.window = undefined;
     this.loaded = false;
@@ -598,14 +603,9 @@ export class ComputerUseMiniHud {
 
   private hideWindow(): void {
     this.generation += 1;
-    const win = this.window;
-    if (!win || win.isDestroyed()) return;
-    if (this.loaded) {
-      win.webContents.send(IPC_CHANNELS.CUA_MINI_HUD_STATE, HIDDEN_MINI_HUD_STATE);
-    }
-    if (win.isVisible()) {
-      win.hide();
-    }
+    // Destroy the floating window on hide (matching GOAT 1 PreviewSessionPopout.ts:174-185) so a
+    // hidden HUD window never blocks window-all-closed on Windows/Linux or app quit on macOS.
+    this.teardownWindow();
   }
 
   private targetBounds(): MiniHudRect {
@@ -690,17 +690,14 @@ export class ComputerUseMiniHud {
       created.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
       created.webContents.on("will-navigate", (event) => event.preventDefault());
       created.webContents.on("will-attach-webview", (event) => event.preventDefault());
-      created.on("close", (event) => {
-        if (!this.destroying) {
-          event.preventDefault();
-          created.hide();
-        }
-      });
+      // Never intercept `close`: Electron must be able to close the frameless HUD during app quit
+      // so `will-quit` fires cleanly on every platform.
       created.once("closed", () => {
         if (this.window === created) {
           this.window = undefined;
           this.loaded = false;
           this.loadingPromise = undefined;
+          this.removeListeners();
         }
       });
 

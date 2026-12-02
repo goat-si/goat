@@ -15,6 +15,7 @@ interface HudStatePayload {
   readonly pausedAtMs?: number;
   readonly activeCount: number;
   readonly canResume: boolean;
+  readonly escAvailable?: boolean;
   readonly pendingAction?: "pausing" | "resuming" | "taking_over" | "stopping";
 }
 
@@ -81,6 +82,7 @@ function renderState(state: HudStatePayload): void {
   const iconResume = document.getElementById("icon-resume");
   const takeOverBtn = document.getElementById("btn-takeover") as HTMLButtonElement | null;
   const stopBtn = document.getElementById("btn-stop") as HTMLButtonElement | null;
+  const stopEsc = document.getElementById("stop-esc");
 
   if (pill) {
     pill.dataset.phase = state.phase;
@@ -125,6 +127,9 @@ function renderState(state: HudStatePayload): void {
   }
   if (stopBtn) {
     stopBtn.disabled = busy;
+  }
+  if (stopEsc) {
+    stopEsc.hidden = state.escAvailable !== true;
   }
 
   updateTimerDisplay();
