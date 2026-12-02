@@ -510,6 +510,8 @@ const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
             "environment.usage",
             "provider.list",
             "provider.check",
+            "provider.diagnose",
+            "provider.addable_list",
             "provider.set_enabled",
             "provider.update",
             "provider.set_default",

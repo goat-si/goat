@@ -1986,11 +1986,14 @@ impl McpHost for Host {
                 "calling thread not found",
             );
         };
-        let Some(providers) = self.inner.providers.current() else {
+        let Some(providers) = self
+            .providers_ready(crate::providers::FIRST_LIST_WAIT)
+            .await
+        else {
             return SurfaceResult::err(
                 ErrorCode::Unavailable,
                 "providers_unavailable",
-                "Provider catalog is not available yet",
+                "Provider checks are still running; call again in a minute",
                 true,
             );
         };
@@ -7540,6 +7543,18 @@ impl McpHost for Host {
         args: crate::api::ProviderSetDefaultArgs,
     ) -> SurfaceResult {
         crate::control::provider::set_default(self, caller, args).await
+    }
+
+    async fn provider_diagnose(
+        &self,
+        _caller: &Caller,
+        args: crate::api::ProviderDiagnoseArgs,
+    ) -> SurfaceResult {
+        crate::control::provider_diagnosis::diagnose(self, args).await
+    }
+
+    async fn provider_addable_list(&self, _caller: &Caller) -> SurfaceResult {
+        crate::control::provider_diagnosis::addable_list(self).await
     }
 
     async fn provider_check(

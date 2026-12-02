@@ -42,12 +42,14 @@ fn provider_summary(host: &Host, entry: &ServerProviderEntry) -> Value {
 }
 
 #[allow(clippy::result_large_err)]
+/// Callers wait for the first list with providers_ready BEFORE taking the write fence (the
+/// thread's actor takes the same fence to end a run or stop a screen cell), then look up here.
 fn lookup_provider(host: &Host, instance_id: &str) -> Result<ServerProviderEntry, SurfaceResult> {
     let Some(entries) = host.inner.providers.current() else {
         return Err(SurfaceResult::err(
             ErrorCode::Unavailable,
             "providers_unavailable",
-            "Provider catalog is not available yet.",
+            "Provider checks are still running; call again in a minute.",
             true,
         ));
     };
@@ -82,6 +84,10 @@ pub(crate) async fn set_enabled(
         );
     }
 
+    // A headless host starts its first probes here; never wait under the fence.
+    let _ = host
+        .providers_ready(crate::providers::FIRST_LIST_WAIT)
+        .await;
     let _fenced =
         match crate::control::gate::fence_and_authorize_write(host, caller, PATH, None).await {
             Ok(guard) => guard,
@@ -142,6 +148,10 @@ pub(crate) async fn update(
         );
     }
 
+    // A headless host starts its first probes here; never wait under the fence.
+    let _ = host
+        .providers_ready(crate::providers::FIRST_LIST_WAIT)
+        .await;
     let _fenced =
         match crate::control::gate::fence_and_authorize_write(host, caller, PATH, None).await {
             Ok(guard) => guard,
@@ -226,6 +236,10 @@ pub(crate) async fn set_default(
         None => None,
     };
 
+    // A headless host starts its first probes here; never wait under the fence.
+    let _ = host
+        .providers_ready(crate::providers::FIRST_LIST_WAIT)
+        .await;
     let _fenced =
         match crate::control::gate::fence_and_authorize_write(host, caller, PATH, None).await {
             Ok(guard) => guard,
