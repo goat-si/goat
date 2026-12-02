@@ -4182,7 +4182,12 @@ impl MemoryDreamEngine {
         // Regenerate bounded MEMORY.md strictly from src:user claims (<= 2,500 chars), preserving
         // all hand-written headings, prose, numbered lists, and bullets verbatim.
         let mut pending_l1: Option<PendingL1Approval> = None;
-        if !rules_l1_candidates.is_empty() {
+        let existing_pending_l1 = if opts.require_l1_approval {
+            self.pending_l1_approval().ok().flatten()
+        } else {
+            None
+        };
+        if !rules_l1_candidates.is_empty() || existing_pending_l1.is_some() {
             let (base_content, base_revision) =
                 match service.read_file("MEMORY.md".to_owned(), false).await {
                     Ok(doc) => (doc.content, Some(doc.revision)),
@@ -4190,23 +4195,42 @@ impl MemoryDreamEngine {
                     Err(e) => return Err(e),
                 };
             let base_sha256 = sha256_str_hex(&base_content);
-            // If approval is required and a prior unapproved proposal is already staged against
-            // this same MEMORY.md base, build on top of its proposed content so earlier dreamed
-            // rules are preserved rather than silently overwritten.
-            let seed_content = if opts.require_l1_approval {
-                self.pending_l1_approval()
-                    .ok()
-                    .flatten()
-                    .filter(|existing| existing.base_sha256 == base_sha256)
-                    .map(|existing| existing.proposed_content)
-                    .unwrap_or_else(|| base_content.clone())
-            } else {
-                base_content.clone()
-            };
+            // If approval is required and a prior unapproved proposal is already staged:
+            // - On the same MEMORY.md base SHA, build on top of its proposed content.
+            // - If the user edited MEMORY.md concurrently (base SHA changed), extract the
+            //   previously proposed rule bullets from its unified diff and rebase them cleanly
+            //   onto the user's edited base_content so earlier dreamed rules are never lost.
+            let mut combined_candidates: Vec<(String, String)> = Vec::new();
+            let mut seed_content = base_content.clone();
+            if let Some(ref existing) = existing_pending_l1 {
+                if existing.base_sha256 == base_sha256 {
+                    seed_content = existing.proposed_content.clone();
+                } else {
+                    for diff_line in existing.unified_diff.lines() {
+                        if let Some(added_bullet) = diff_line.strip_prefix("+- ") {
+                            let trimmed = added_bullet.trim();
+                            if trimmed.is_empty() {
+                                continue;
+                            }
+                            if let Some(rest) = trimmed.strip_prefix('[')
+                                && let Some((date_part, body)) = rest.split_once("] ")
+                                && date_part.len() == 10
+                                && !body.trim().is_empty()
+                            {
+                                combined_candidates
+                                    .push((date_part.to_owned(), body.trim().to_owned()));
+                            } else {
+                                combined_candidates.push((today.clone(), trimmed.to_owned()));
+                            }
+                        }
+                    }
+                }
+            }
+            combined_candidates.extend(rules_l1_candidates.iter().cloned());
             let (new_content, added, budget_full) = regenerate_bounded_l1(
                 "# Global Operating Rules",
                 &seed_content,
-                &rules_l1_candidates,
+                &combined_candidates,
                 MEMORY_RULES_L1_MAX_CHARS,
                 &tombstones,
             );
@@ -7824,5 +7848,58 @@ mod tests {
             }
             other => panic!("expected Conflict on stale MEMORY.md approval, got {other:?}"),
         }
+
+        // Next dream run rebases the unconsumed pending rules onto the user's edited MEMORY.md
+        // instead of dropping them!
+        let _ = svc
+            .run_transactional_dream_now(TransactionalDreamOptions {
+                force: true,
+                require_l1_approval: true,
+                episodic_retention: MemoryEpisodicRetention::Never,
+                ..TransactionalDreamOptions::default()
+            })
+            .await
+            .unwrap();
+        let rebased = svc
+            .dream_engine()
+            .pending_l1_approval()
+            .unwrap()
+            .expect("rebased pending proposal");
+        assert!(
+            rebased.proposed_content.contains("Manual user rule."),
+            "rebased proposal must preserve manual user edit: {}",
+            rebased.proposed_content
+        );
+        assert!(
+            rebased
+                .proposed_content
+                .contains("Always run disk preflight before workspace builds."),
+            "rebased proposal must preserve earlier unapproved rule: {}",
+            rebased.proposed_content
+        );
+        assert!(
+            rebased
+                .proposed_content
+                .contains("Never enable incremental compilation with kache."),
+            "rebased proposal must preserve second unapproved rule: {}",
+            rebased.proposed_content
+        );
+
+        // Explicitly rejecting the rebased proposal consumes those entries so they are not
+        // re-proposed on a subsequent dream run.
+        assert!(svc.dream_engine().dismiss_pending_l1().unwrap());
+        let _ = svc
+            .run_transactional_dream_now(TransactionalDreamOptions {
+                force: true,
+                require_l1_approval: true,
+                episodic_retention: MemoryEpisodicRetention::Never,
+                ..TransactionalDreamOptions::default()
+            })
+            .await
+            .unwrap();
+        assert!(
+            svc.dream_engine().pending_l1_approval().unwrap().is_none(),
+            "explicitly dismissed proposal entries must not reappear on subsequent runs"
+        );
     }
 }

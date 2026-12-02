@@ -81,6 +81,16 @@ fn caller_bot_memory_scope(host: &Host, caller: &Caller) -> crate::memory::acces
             bot.bot_id.as_str(),
             bot.exclude_shared_memory,
         ),
+        None if matches!(caller.kind, ThreadKind::Bot | ThreadKind::Worker)
+            || matches!(card.kind, ThreadKind::Bot | ThreadKind::Worker) =>
+        {
+            // Fail closed for orphaned/deleted bot or worker threads whose owning bot profile
+            // can no longer be resolved.
+            crate::memory::access::BotMemoryScope {
+                bot_id: None,
+                exclude_shared_memory: true,
+            }
+        }
         None => crate::memory::access::BotMemoryScope::default(),
     }
 }

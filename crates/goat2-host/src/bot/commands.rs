@@ -370,7 +370,10 @@ pub(crate) async fn update_bot_with_memory_isolation(
 fn notes_path(host: &Host, bot_id: &BotId) -> Result<std::path::PathBuf, crate::api::CommandError> {
     host.bot(bot_id)
         .ok_or_else(|| command_error(Reason::BotNotFound, "bot not found"))?;
-    Ok(notes::notes_path(&host.options().data_dir, bot_id.as_str()))
+    Ok(notes::resolved_notes_path(
+        &host.options().data_dir,
+        bot_id.as_str(),
+    ))
 }
 
 pub(crate) async fn list_bot_notes(host: &Host, bot_id: &BotId) -> CommandReply {
@@ -401,7 +404,7 @@ pub(crate) async fn write_bot_notes(
             "this bot is archived; restore it before editing its notes",
         ));
     }
-    let path = notes::notes_path(&host.options().data_dir, bot_id.as_str());
+    let path = notes::resolved_notes_path(&host.options().data_dir, bot_id.as_str());
     // Synchronous under the lock: a dropped request cannot leave the write running unlocked.
     let written = {
         let _writer = NOTES_LOCK.lock().expect("notes lock");
@@ -1790,5 +1793,92 @@ mod tests {
         assert_eq!(missing.reason, "bot_not_found");
 
         host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn legacy_bot_notes_migrate_and_ui_list_write_delete_survives_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = open_test_host(dir.path()).await;
+        let member = create_member_bot(&host, "member-mig-restart", "Migrated Bot").await;
+        let bot_id = member.bot_id.clone();
+        host.shutdown().await;
+        drop(host);
+
+        // Seed a legacy `<dataDir>/bots/<botId>/MEMORY.md` file before host restart.
+        let legacy_path = crate::bot::notes::legacy_notes_path(dir.path(), bot_id.as_str());
+        std::fs::create_dir_all(legacy_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &legacy_path,
+            "- 2026-12-01: Keep this note across restart.\n- 2026-12-01: Delete this note permanently.\n",
+        )
+        .unwrap();
+
+        // Reopen host -> UnifiedBotNotesStore::open auto-migrates legacy file to canonical path.
+        let host2 = open_test_host(dir.path()).await;
+        assert!(!legacy_path.exists());
+        let listed = super::list_bot_notes(&host2, &bot_id)
+            .await
+            .expect("list_bot_notes after restart migration")
+            .notes
+            .expect("notes payload");
+        assert!(
+            listed
+                .notes
+                .iter()
+                .any(|n| n.text.contains("Keep this note across restart."))
+        );
+        assert!(
+            listed
+                .notes
+                .iter()
+                .any(|n| n.text.contains("Delete this note permanently."))
+        );
+
+        // Delete one note via UI `write_bot_notes` with optimistic revision check.
+        let updated = super::write_bot_notes(
+            &host2,
+            &bot_id,
+            "- 2026-12-01: Keep this note across restart.\n".to_owned(),
+            listed.revision,
+        )
+        .await
+        .expect("write_bot_notes delete")
+        .notes
+        .expect("updated notes");
+        assert!(
+            updated
+                .notes
+                .iter()
+                .any(|n| n.text.contains("Keep this note across restart."))
+        );
+        assert!(
+            !updated
+                .notes
+                .iter()
+                .any(|n| n.text.contains("Delete this note permanently."))
+        );
+        host2.shutdown().await;
+        drop(host2);
+
+        // Reopen host again -> deleted note must NEVER come back!
+        let host3 = open_test_host(dir.path()).await;
+        let listed_after = super::list_bot_notes(&host3, &bot_id)
+            .await
+            .expect("list_bot_notes after second restart")
+            .notes
+            .expect("notes payload");
+        assert!(
+            listed_after
+                .notes
+                .iter()
+                .any(|n| n.text.contains("Keep this note across restart."))
+        );
+        assert!(
+            !listed_after
+                .notes
+                .iter()
+                .any(|n| n.text.contains("Delete this note permanently."))
+        );
+        host3.shutdown().await;
     }
 }

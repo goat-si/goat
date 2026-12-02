@@ -36,7 +36,7 @@ pub(crate) async fn notes_read(
     let Some(bot) = bot_of_thread(host, &caller.thread_id) else {
         return not_a_bot();
     };
-    let path = notes::notes_path(&host.options().data_dir, bot.bot_id.as_str());
+    let path = notes::resolved_notes_path(&host.options().data_dir, bot.bot_id.as_str());
     let query = args.query.unwrap_or_default();
     match tokio::task::spawn_blocking(move || notes::snapshot(&path, &query)).await {
         Ok(Ok(snap)) => SurfaceResult::ok(json!({
@@ -72,7 +72,7 @@ pub(crate) async fn notes_change(
             false,
         );
     }
-    let path = notes::notes_path(&host.options().data_dir, bot.bot_id.as_str());
+    let path = notes::resolved_notes_path(&host.options().data_dir, bot.bot_id.as_str());
     let day = crate::util::now_rfc3339();
     // Every saved note names the call that asked (v1 "(asked in <input id>)"): a retry with the
     // same clientRequestId saves nothing twice, and a correction marker only counts after a

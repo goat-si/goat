@@ -53,10 +53,10 @@ use crate::episodic::{
     parse_shard_records, render_markdown_shard, render_merged_date,
 };
 use crate::forget::{
-    ForgetTombstone, ThreadPurgeScope, append_tombstone, check_anti_resurrection,
+    BotPurgeScope, ForgetTombstone, ThreadPurgeScope, append_tombstone, check_anti_resurrection,
     is_superseded_by_whole_path_tombstone, merge_forgotten_lines,
-    migrate_legacy_plaintext_tombstones, purge_files_and_history, read_forgotten_lines,
-    read_tombstones, scrub_content_against_tombstones,
+    migrate_legacy_plaintext_tombstones, purge_files_and_history_with_bot_scope,
+    read_forgotten_lines, read_tombstones, scrub_content_against_tombstones,
 };
 use crate::history::{
     AppendHistoryOptions, append_history_for_page, append_history_run, compute_unified_diff,
@@ -2115,6 +2115,16 @@ impl MemoryStore {
     /// `.history/`, `.index/`, and unACKed sync journal/inbox ops. Emits a synced `Forget` op.
     /// ALWAYS allowed even when over the 64 MiB hard file budget!
     pub fn forget(&mut self, req: ForgetRequest) -> Result<MemoryForgetResult, MemoryError> {
+        self.forget_with_bot_scope(req, BotPurgeScope::All)
+    }
+
+    /// Executes a permanent forget constrained by `bot_scope` so MCP callers cannot scrub or
+    /// delete another bot's private `bots/<otherBotId>/*` files or history via unscoped selectors.
+    pub fn forget_with_bot_scope(
+        &mut self,
+        req: ForgetRequest,
+        bot_scope: BotPurgeScope<'_>,
+    ) -> Result<MemoryForgetResult, MemoryError> {
         let path = match req.path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             Some(p) => {
                 let info = classify_path(p)?;
@@ -2198,11 +2208,12 @@ impl MemoryStore {
             Some(tid) => ThreadPurgeScope::OnlyThread(tid),
             None => ThreadPurgeScope::All,
         };
-        let res = self.execute_forget(
+        let res = self.execute_forget_scoped(
             &tombstone,
             !unsynced_path_target,
             !unsynced_path_target,
             thread_scope,
+            bot_scope,
             None,
             now_ms(),
         )?;
@@ -2215,6 +2226,28 @@ impl MemoryStore {
         persist_tombstone: bool,
         emit_sync_op: bool,
         thread_scope: ThreadPurgeScope<'_>,
+        remote_stamp: Option<(MemoryHlc, String)>,
+        ts_ms: u64,
+    ) -> Result<MemoryForgetResult, MemoryError> {
+        self.execute_forget_scoped(
+            tombstone,
+            persist_tombstone,
+            emit_sync_op,
+            thread_scope,
+            BotPurgeScope::All,
+            remote_stamp,
+            ts_ms,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn execute_forget_scoped(
+        &mut self,
+        tombstone: &ForgetTombstone,
+        persist_tombstone: bool,
+        emit_sync_op: bool,
+        thread_scope: ThreadPurgeScope<'_>,
+        bot_scope: BotPurgeScope<'_>,
         remote_stamp: Option<(MemoryHlc, String)>,
         ts_ms: u64,
     ) -> Result<MemoryForgetResult, MemoryError> {
@@ -2262,10 +2295,11 @@ impl MemoryStore {
         };
 
         // 2. Purge files, episodic shards, conflicts, and `.history/*.jsonl`
-        let file_outcome = purge_files_and_history(
+        let file_outcome = purge_files_and_history_with_bot_scope(
             &self.root,
             tombstone,
             thread_scope,
+            bot_scope,
             preserve_canonical_path.as_deref(),
         )?;
 

@@ -433,6 +433,12 @@ impl MemoryFsReconciler {
             ) {
                 continue;
             }
+            // If macOS iCloud Drive ("Optimize Storage") evicted the file, a `.<name>.icloud`
+            // placeholder exists alongside it. Do not treat cloud eviction as an external delete
+            // or propagate a destructive Pen 2 Delete op to peers.
+            if has_icloud_eviction_placeholder(&self.memory_root, &path) {
+                continue;
+            }
             self.pending_internal.remove(&path);
             self.tracked.remove(&path);
             changes.push(ExternalMemoryChange::Removed { path });
@@ -446,6 +452,39 @@ impl MemoryFsReconciler {
 
         changes
     }
+}
+
+/// Returns `true` when macOS iCloud Drive replaced `norm_rel` with a `.<filename>.icloud`
+/// eviction placeholder in the same directory (symlink-safe).
+fn has_icloud_eviction_placeholder(memory_root: &Path, norm_rel: &str) -> bool {
+    let mut segments: Vec<&str> = norm_rel.split('/').collect();
+    let Some(file_name) = segments.pop() else {
+        return false;
+    };
+    if file_name.is_empty() || file_name == "." || file_name == ".." {
+        return false;
+    }
+    let Ok(root_meta) = fs::symlink_metadata(memory_root) else {
+        return false;
+    };
+    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+        return false;
+    }
+    let mut dir = memory_root.to_path_buf();
+    for seg in segments {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return false;
+        }
+        dir.push(seg);
+        let Ok(meta) = fs::symlink_metadata(&dir) else {
+            return false;
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return false;
+        }
+    }
+    let placeholder = dir.join(format!(".{file_name}.icloud"));
+    fs::symlink_metadata(&placeholder).is_ok_and(|m| !m.file_type().is_symlink() && m.is_file())
 }
 
 /// Reads a single regular UTF-8 file under `memory_root` without following any symlinks.
@@ -1233,5 +1272,37 @@ mod tests {
             &changes[0],
             ExternalMemoryChange::Modified { path, .. } if path == "projects/alpha.md"
         ));
+    }
+
+    #[test]
+    fn icloud_eviction_placeholder_does_not_emit_external_removal() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("memory");
+        fs::create_dir_all(root.join("concepts")).expect("mkdir");
+        let target = root.join("concepts/cloud-note.md");
+        fs::write(&target, "# Cloud Note\n\nEvicted by iCloud.\n").expect("seed");
+
+        let mut rec = MemoryFsReconciler::with_default_coalesce(root.clone());
+        assert_eq!(rec.seed_from_disk().expect("seed"), 1);
+
+        // Simulate macOS iCloud Drive "Optimize Storage" replacing the file with `.<name>.icloud`.
+        fs::remove_file(&target).expect("remove original");
+        fs::write(root.join("concepts/.cloud-note.md.icloud"), "placeholder").expect("placeholder");
+
+        let changes = rec.reconcile_disk(Instant::now());
+        assert!(
+            changes.is_empty(),
+            "iCloud eviction placeholder must not emit ExternalMemoryChange::Removed: {changes:?}"
+        );
+
+        // Once the placeholder is also removed (genuine deletion), ExternalMemoryChange::Removed fires.
+        fs::remove_file(root.join("concepts/.cloud-note.md.icloud")).expect("remove placeholder");
+        let changes_after = rec.reconcile_disk(Instant::now());
+        assert_eq!(
+            changes_after,
+            vec![ExternalMemoryChange::Removed {
+                path: "concepts/cloud-note.md".to_owned(),
+            }]
+        );
     }
 }

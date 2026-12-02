@@ -8835,10 +8835,9 @@ mod switch_blocker_tests {
             .await
             .expect("isolate bot");
 
-        // Write bot-only Memory v2 file + legacy file containing BOTH a duplicated note (already
-        // in L1) and a distinct legacy note (saved via goat_bot_notes_change) to prove:
-        // - Duplicated lines already delivered by L1 are suppressed (zero double-injection)
-        // - Distinct legacy notes NOT in v2 L1 are preserved (zero v1 regression).
+        // Write bot-only Memory v2 file + legacy file containing BOTH a duplicated note and a
+        // distinct legacy note to prove lossless auto-migration into canonical
+        // `<dataDir>/memory/bots/<botId>/MEMORY.md` with zero double-injection in Standing notes.
         let v2_bot_path = crate::bot::notes::v2_notes_path(dir.path(), main.bot_id.as_str());
         std::fs::create_dir_all(v2_bot_path.parent().unwrap()).unwrap();
         std::fs::write(
@@ -8846,7 +8845,8 @@ mod switch_blocker_tests {
             "## Current\n<!-- fact:ops.canary observed:2026-11-30 src:user -->\n- Bot-only rule: run canary_secret_project verification in Seoul.\n",
         )
         .unwrap();
-        let legacy_bot_path = crate::bot::notes::notes_path(dir.path(), main.bot_id.as_str());
+        let legacy_bot_path =
+            crate::bot::notes::legacy_notes_path(dir.path(), main.bot_id.as_str());
         crate::bot::notes::append(
             &legacy_bot_path,
             "Bot-only rule: run canary_secret_project verification in Seoul.",
@@ -8863,6 +8863,9 @@ mod switch_blocker_tests {
             None,
         )
         .unwrap();
+        // Trigger canonical resolution/migration before rebuilding the index.
+        let _ = crate::bot::notes::resolved_notes_path(dir.path(), main.bot_id.as_str());
+        assert!(!legacy_bot_path.exists());
         host.inner.memory.rebuild_index().await.unwrap();
 
         let tid = main.session_thread_id.clone();
@@ -8894,11 +8897,15 @@ mod switch_blocker_tests {
             .expect("append_system_prompt");
         assert!(sys_prompt.contains(&format!("scope=\"bot:{}\"", main.bot_id)));
         assert!(sys_prompt.contains("Bot-only rule: run canary_secret_project verification"));
+        assert!(
+            sys_prompt.contains("DISTINCT_LEGACY_NOTE_STILL_PRESERVED"),
+            "migrated legacy note must be delivered in canonical L1: {sys_prompt}"
+        );
         assert!(!sys_prompt.contains("SHARED_USER_SECRET_42"));
         assert!(!sys_prompt.contains("SHARED_GLOBAL_RULE_42"));
 
-        // 2. First-turn brief suppresses the duplicated L1 line while preserving distinct legacy
-        //    notes; recall includes ONLY [Bot] (zero [Shared]).
+        // 2. First-turn brief suppresses lines already delivered by L1 (zero double-injection);
+        //    recall includes ONLY [Bot] (zero [Shared]).
         let turn_text = fake.turn_texts(&tid)[0].clone();
         let standing_section = turn_text
             .split("## Standing notes\n")
@@ -8910,8 +8917,8 @@ mod switch_blocker_tests {
             "duplicate L1 line must be omitted from Standing notes: {standing_section}"
         );
         assert!(
-            standing_section.contains("DISTINCT_LEGACY_NOTE_STILL_PRESERVED"),
-            "distinct legacy note must NOT be dropped: {standing_section}"
+            !standing_section.contains("DISTINCT_LEGACY_NOTE_STILL_PRESERVED"),
+            "migrated L1 line must not be double-injected in Standing notes: {standing_section}"
         );
         assert!(!turn_text.contains("projects/canary.md"));
         assert!(!turn_text.contains("[Shared"));

@@ -77,9 +77,25 @@ pub fn bot_shard_logical_path(
 /// Pen 2 sync resurrects expired raw notes over a retired shard.
 pub const PRUNED_STUB_MARKER: &str = "<!-- pruned:";
 
-/// Returns `true` if `content` is a retention-pruned episodic provenance stub.
+/// Returns `true` if `content` is a retention-pruned episodic provenance stub matching the exact
+/// two-line stub header format (`# Episodic Log — YYYY-MM-DD (pruned YYYY-MM-DD)` followed by
+/// `<!-- pruned:YYYY-MM-DD retention:... -->`). Quoting `<!-- pruned:` inside a regular note body
+/// will NOT falsely mark the shard as pruned.
 pub fn is_pruned_stub(content: &str) -> bool {
-    content.contains(PRUNED_STUB_MARKER)
+    let mut lines = content.lines();
+    let Some(first) = lines.next().map(str::trim) else {
+        return false;
+    };
+    let Some(second) = lines.next().map(str::trim) else {
+        return false;
+    };
+    let header_ok = first.starts_with("# Episodic Log — ")
+        && first.contains(" (pruned ")
+        && first.ends_with(')');
+    let marker_ok = second.starts_with(PRUNED_STUB_MARKER)
+        && second.contains(" retention:")
+        && second.ends_with("-->");
+    header_ok && marker_ok
 }
 
 /// Builds the virtual merged logical path `episodic/YYYY-MM-DD.md`.
@@ -845,5 +861,14 @@ mod tests {
                 .content
                 .contains("<!-- mem:e-2 src:t-1:m-2 path:MEMORY.md -->")
         );
+    }
+
+    #[test]
+    fn is_pruned_stub_matches_exact_header_and_rejects_quoted_markers() {
+        let real_stub = "# Episodic Log — 2025-01-01 (pruned 2026-12-02)\n<!-- pruned:2026-12-02 retention:30d original_entries:3 -->\n- [pruned] Daily notes retired.\n";
+        assert!(is_pruned_stub(real_stub));
+
+        let quoted_note = "# Episodic Log — 2026-12-02 (device: dev-a)\n\n## 10:00 UTC · thread:t1\n- User asked how `<!-- pruned:2026-12-01 retention:30d -->` works.\n";
+        assert!(!is_pruned_stub(quoted_note));
     }
 }

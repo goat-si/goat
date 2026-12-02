@@ -450,6 +450,7 @@ pub async fn handle_forget_with_scope(
         return SurfaceResult::Error { error: err.into() };
     }
     let forgotten_memory_id = args.memory_id.clone();
+    let forgotten_sentence = args.sentence.clone();
     let req = ForgetRequest {
         memory_id: args.memory_id,
         sentence: args.sentence,
@@ -458,15 +459,19 @@ pub async fn handle_forget_with_scope(
         actor: format!("thread:{}", caller.thread_id.as_str()),
         caller_thread_id: Some(caller.thread_id.as_str().to_owned()),
     };
-    match service.forget(req).await {
+    match service
+        .forget_with_bot_scope(req, bot_scope.bot_id.clone(), true)
+        .await
+    {
         Ok(res) => {
             service
                 .receipts()
                 .configure_persistence_root(service.memory_root());
             if !res.noop {
-                service.receipts().scrub_forgotten(
+                service.receipts().scrub_forgotten_with_sentence(
                     &caller.thread_id,
                     forgotten_memory_id.as_deref(),
+                    forgotten_sentence.as_deref(),
                     &res.removed_files,
                     &res.updated_files,
                 );
@@ -528,7 +533,7 @@ pub async fn handle_status(service: &MemoryService, caller: &Caller) -> SurfaceR
 pub async fn handle_status_with_scope(
     service: &MemoryService,
     caller: &Caller,
-    _bot_scope: &BotMemoryScope,
+    bot_scope: &BotMemoryScope,
 ) -> SurfaceResult {
     let ceiling = service.thread_ceiling(&caller.thread_id);
     if let Err(err) = authorize_caller(
@@ -540,7 +545,16 @@ pub async fn handle_status_with_scope(
         return SurfaceResult::Error { error: err.into() };
     }
     match service.refresh_status_now().await {
-        Ok(status) => to_ok_value(&status),
+        Ok(mut status) => {
+            // Isolated bots (`excludeSharedMemory=true`) must never see shared account
+            // `MEMORY.md` diffs/proposals, host filesystem paths, or shared tombstone IDs.
+            if bot_scope.exclude_shared_memory {
+                status.pending_l1_approval = None;
+                status.memory_root_path.clear();
+                status.tombstone_purge_progress.clear();
+            }
+            to_ok_value(&status)
+        }
         Err(e) => map_memory_error(e),
     }
 }
@@ -1041,5 +1055,105 @@ mod tests {
         };
         let filler_parsed: MemorySearchResult = serde_json::from_value(filler_val).unwrap();
         assert!(filler_parsed.hits.is_empty());
+    }
+
+    #[tokio::test]
+    async fn isolated_bot_status_redacts_pending_l1_and_unscoped_bot_forget_preserves_other_bots() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let svc = MemoryService::open(dir.path().to_path_buf(), "dev-iso-status", true, false)
+            .expect("open service");
+
+        // Stage a pending MEMORY.md approval containing sensitive global rules.
+        let shard_dir = svc.memory_root().join("episodic/2026-12-02");
+        fs::create_dir_all(&shard_dir).unwrap();
+        fs::write(
+            shard_dir.join("dev-iso-status.md"),
+            "# Episodic Log — 2026-12-02 (device: dev-iso-status)\n\n## 10:00 UTC · thread:t1 · project:goat2\n<!-- e:01JE9ISOSTATUS000000000001 src:user observed:2026-12-02 scope:shared -->\n- Always rotate SECRET_SHARED_RULE_999 before release.\n",
+        )
+        .unwrap();
+        let _ = svc
+            .run_transactional_dream_now(crate::memory::dream::TransactionalDreamOptions {
+                force: true,
+                require_l1_approval: true,
+                episodic_retention: goat2_contracts::MemoryEpisodicRetention::Never,
+                ..crate::memory::dream::TransactionalDreamOptions::default()
+            })
+            .await
+            .expect("stage pending l1");
+        assert!(svc.pending_l1_approval().unwrap().is_some());
+
+        // 1. Non-isolated caller sees pendingL1Approval in memory.status.
+        let user_caller = make_caller("thr-user", "run-u", ThreadKind::User);
+        let user_status =
+            handle_status_with_scope(&svc, &user_caller, &BotMemoryScope::default()).await;
+        let SurfaceResult::Ok {
+            value: user_val, ..
+        } = user_status
+        else {
+            panic!("expected ok user status");
+        };
+        assert!(user_val.get("pendingL1Approval").is_some());
+        assert!(!user_val["memoryRootPath"].as_str().unwrap_or("").is_empty());
+
+        // 2. Isolated bot caller (exclude_shared_memory=true) NEVER sees pendingL1Approval or
+        //    memoryRootPath in memory.status.
+        let bot_caller = make_caller("thr-bot-iso", "run-b", ThreadKind::Bot);
+        let iso_scope = BotMemoryScope::for_bot("bot-alpha", true);
+        let iso_status = handle_status_with_scope(&svc, &bot_caller, &iso_scope).await;
+        let SurfaceResult::Ok { value: iso_val, .. } = iso_status else {
+            panic!("expected ok isolated bot status");
+        };
+        assert!(
+            iso_val.get("pendingL1Approval").is_none(),
+            "isolated bot memory.status must not leak pendingL1Approval: {iso_val}"
+        );
+        assert!(
+            iso_val.get("memoryRootPath").is_none()
+                || iso_val["memoryRootPath"].as_str() == Some(""),
+            "isolated bot memory.status must not leak memoryRootPath: {iso_val}"
+        );
+
+        // 3. Non-isolated bot-alpha calling unscoped memory.forget {sentence} must NOT scrub
+        //    bot-beta's private file bots/bot-beta/MEMORY.md.
+        let alpha_path = svc.memory_root().join("bots/bot-alpha/MEMORY.md");
+        let beta_path = svc.memory_root().join("bots/bot-beta/MEMORY.md");
+        fs::create_dir_all(alpha_path.parent().unwrap()).unwrap();
+        fs::create_dir_all(beta_path.parent().unwrap()).unwrap();
+        fs::write(
+            &alpha_path,
+            "- Shared phrase ALPHA_BETA_PHRASE_77.\n- Keep alpha.\n",
+        )
+        .unwrap();
+        fs::write(
+            &beta_path,
+            "- Shared phrase ALPHA_BETA_PHRASE_77.\n- Keep beta.\n",
+        )
+        .unwrap();
+
+        let shared_alpha_scope = BotMemoryScope::for_bot("bot-alpha", false);
+        let forget_res = handle_forget_with_scope(
+            &svc,
+            &bot_caller,
+            MemoryForgetArgs {
+                memory_id: None,
+                sentence: Some("ALPHA_BETA_PHRASE_77".into()),
+                source_id: None,
+                path: None,
+                client_request_id: None,
+            },
+            &shared_alpha_scope,
+        )
+        .await;
+        assert!(matches!(forget_res, SurfaceResult::Ok { .. }));
+        let beta_after = fs::read_to_string(&beta_path).unwrap();
+        assert!(
+            beta_after.contains("ALPHA_BETA_PHRASE_77"),
+            "non-isolated bot-alpha unscoped forget must never mutate bots/bot-beta/*: {beta_after}"
+        );
+        let alpha_after = fs::read_to_string(&alpha_path).unwrap();
+        assert!(
+            !alpha_after.contains("ALPHA_BETA_PHRASE_77"),
+            "bot-alpha's own file should be scrubbed: {alpha_after}"
+        );
     }
 }

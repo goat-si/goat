@@ -483,6 +483,14 @@ pub fn migrate_all_legacy_bot_notes(
     let mut outcomes = Vec::new();
     for entry in fs::read_dir(&bots_dir)? {
         let entry = entry?;
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        // Skip regular files (e.g. `<data_dir>/bots/<botId>.json` profile files) and symlinks so
+        // only real per-bot subdirectories (`<data_dir>/bots/<botId>/MEMORY.md`) are migrated.
+        if ft.is_symlink() || !ft.is_dir() {
+            continue;
+        }
         let name = entry.file_name();
         let Some(bot_id) = name.to_str() else {
             continue;
@@ -490,9 +498,12 @@ pub fn migrate_all_legacy_bot_notes(
         if validate_bot_id(bot_id).is_err() {
             continue;
         }
-        let outcome = migrate_legacy_bot_notes(data_dir, bot_id)?;
-        if outcome != BotNotesMigrationOutcome::NoOp {
-            outcomes.push((bot_id.to_owned(), outcome));
+        match migrate_legacy_bot_notes(data_dir, bot_id) {
+            Ok(BotNotesMigrationOutcome::NoOp) => {}
+            Ok(outcome) => outcomes.push((bot_id.to_owned(), outcome)),
+            Err(err) => {
+                tracing::warn!(bot = %bot_id, %err, "skipped legacy bot-notes migration for bot");
+            }
         }
     }
     Ok(outcomes)
@@ -1309,7 +1320,7 @@ mod tests {
     #[test]
     fn migrates_legacy_bot_notes_fresh_idempotently_and_uses_canonical_path() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let legacy_path = notes::notes_path(dir.path(), "ops-bot");
+        let legacy_path = notes::legacy_notes_path(dir.path(), "ops-bot");
         let canonical_path = notes::v2_notes_path(dir.path(), "ops-bot");
         fs::create_dir_all(legacy_path.parent().unwrap()).unwrap();
         let legacy_body = format!("{NOTES_HEADER}- 2026-12-01: Run canary check before deploy.\n");
@@ -1340,7 +1351,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
 
         // 1. Identical content -> DeduplicatedIdentical.
-        let leg_same = notes::notes_path(dir.path(), "same-bot");
+        let leg_same = notes::legacy_notes_path(dir.path(), "same-bot");
         let can_same = notes::v2_notes_path(dir.path(), "same-bot");
         fs::create_dir_all(leg_same.parent().unwrap()).unwrap();
         fs::create_dir_all(can_same.parent().unwrap()).unwrap();
@@ -1355,7 +1366,7 @@ mod tests {
         );
 
         // 2. Divergent content -> lossless merge preserving all canonical + unique legacy lines.
-        let leg_div = notes::notes_path(dir.path(), "div-bot");
+        let leg_div = notes::legacy_notes_path(dir.path(), "div-bot");
         let can_div = notes::v2_notes_path(dir.path(), "div-bot");
         fs::create_dir_all(leg_div.parent().unwrap()).unwrap();
         fs::create_dir_all(can_div.parent().unwrap()).unwrap();
@@ -1415,7 +1426,7 @@ mod tests {
         );
 
         // 2. Symlink at canonical file path -> SymlinkRefused, legacy preserved, target untouched.
-        let leg2 = notes::notes_path(dir.path(), "sym-canon");
+        let leg2 = notes::legacy_notes_path(dir.path(), "sym-canon");
         fs::create_dir_all(leg2.parent().unwrap()).unwrap();
         fs::write(&leg2, "- 2026-12-01: Safe legacy note.\n").unwrap();
         let can2_dir = dir.path().join("memory").join("bots").join("sym-canon");

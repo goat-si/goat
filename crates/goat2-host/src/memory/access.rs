@@ -151,8 +151,7 @@ impl BotMemoryScope {
         else {
             return false;
         };
-        !target_bot.is_empty()
-            && (target_bot == own || target_bot == goat2_memory::paths::sanitize_slug(own))
+        !target_bot.is_empty() && target_bot == own
     }
 }
 
