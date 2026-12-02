@@ -125,6 +125,22 @@ export const makeRoomStore = Effect.gen(function* () {
     roomId?: string,
   ) {
     const p = keyFor(project, roomId);
+    if (input.kind === "duplicate") {
+      const [source] = yield* header(p);
+      if (!source) return yield* refused("Room unavailable.");
+      const dest = keyFor(project, input.destination);
+      const inserted =
+        yield* sql`INSERT INTO super_rooms(project,owner,room_id,ordinal,enabled,handoff_limit,default_handle)
+        SELECT ${dest},${project},${input.destination},COALESCE(MAX(ordinal),0)+1,1,${source.handoff_limit},${source.default_handle}
+        FROM super_rooms WHERE owner=${project} ON CONFLICT(project) DO NOTHING RETURNING project`;
+      if (inserted.length) {
+        for (const member of yield* members(p)) {
+          const thread = "room-" + (yield* randomUuidV4);
+          yield* sql`INSERT INTO super_room_members(project,handle,thread,model) VALUES (${dest},${member.handle},${thread},${member.model})`;
+        }
+      }
+      return;
+    }
     if (input.kind === "create") {
       if (!roomId) return yield* refused("A room ID is required.");
       const inserted =
@@ -138,6 +154,14 @@ export const makeRoomStore = Effect.gen(function* () {
       yield* sql`INSERT INTO super_rooms(project,enabled,handoff_limit) VALUES (${p},1,2) ON CONFLICT(project) DO NOTHING`;
     const [room] = yield* header(p);
     if (!room) return yield* refused("No room delivery to retry.");
+    if (input.kind === "archive") {
+      yield* sql`UPDATE super_rooms SET archived=${Number(input.archived)} WHERE project=${p}`;
+      return;
+    }
+    if (input.kind === "rename") {
+      yield* sql`UPDATE super_rooms SET title=${input.title} WHERE project=${p}`;
+      return;
+    }
     if (input.kind === "defaultMember") {
       const roster = yield* members(p);
       if (
@@ -355,19 +379,30 @@ export const makeRoomStore = Effect.gen(function* () {
       key: string;
       project: ProjectId;
       roomId: string | null;
+      title: string | null;
+      archived: number;
       ordinal: number | null;
       thread: ThreadId | null;
     }>`
-      SELECT r.project AS key, COALESCE(r.owner,r.project) AS project,r.room_id AS roomId,r.ordinal,m.thread FROM super_rooms r
+      SELECT r.project AS key, COALESCE(r.owner,r.project) AS project,r.room_id AS roomId,r.ordinal,r.title,r.archived,m.thread FROM super_rooms r
       LEFT JOIN super_room_members m ON m.project = r.project
       ORDER BY r.rowid DESC, m.rowid`;
     const rooms = new Map<
       string,
-      { projectId: ProjectId; roomId?: string; ordinal?: number; memberThreadIds: ThreadId[] }
+      {
+        projectId: ProjectId;
+        roomId?: string;
+        ordinal?: number;
+        archived: boolean;
+        title: string | null;
+        memberThreadIds: ThreadId[];
+      }
     >();
     for (const row of rows) {
       const room = rooms.get(row.key) ?? {
         projectId: row.project,
+        archived: !!row.archived,
+        title: row.title,
         ...(row.roomId && row.ordinal ? { roomId: row.roomId, ordinal: row.ordinal } : {}),
         memberThreadIds: [] as ThreadId[],
       };

@@ -55,6 +55,15 @@ export type SuperRoomView = typeof SuperRoomView.Type;
 export const SuperRoomChange = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("settings"), enabled: Schema.Boolean, limit: HandoffLimit }),
   Schema.Struct({ kind: Schema.Literal("create") }),
+  Schema.Struct({
+    kind: Schema.Literal("duplicate"),
+    destination: Schema.String.check(Schema.isUUID()),
+  }),
+  Schema.Struct({ kind: Schema.Literal("archive"), archived: Schema.Boolean }),
+  Schema.Struct({
+    kind: Schema.Literal("rename"),
+    title: TrimmedNonEmptyString.check(Schema.isMaxLength(120)),
+  }),
   Schema.Struct({ kind: Schema.Literal("membership"), handle: Handle, active: Schema.Boolean }),
   Schema.Struct({ kind: Schema.Literal("defaultMember"), handle: Handle }),
   Schema.Struct({
@@ -83,6 +92,8 @@ export const SuperRoomRpcs = RpcGroup.make(
         projectId: ProjectId,
         roomId: Schema.optionalKey(Schema.String),
         ordinal: Schema.optionalKey(NonNegativeInt),
+        archived: Schema.optionalKey(Schema.Boolean),
+        title: Schema.optionalKey(Schema.NullOr(Schema.String)),
         memberThreadIds: Schema.Array(ThreadId),
       }),
     ),

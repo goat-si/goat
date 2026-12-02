@@ -16,7 +16,7 @@ const roster = ["developer", "tester", "reviewer"].map((handle) => ({
   modelSelection: { instanceId: ProviderInstanceId.make(handle), model: "model" },
 }));
 const fixture = Effect.gen(function* () {
-  yield* runMigrations({ toMigrationInclusive: 201 });
+  yield* runMigrations({ toMigrationInclusive: 203 });
   const store = yield* makeRoomStore;
   yield* store.change(project, { kind: "settings", enabled: true, limit: 1 }, roster);
   const post = (requestId: string, text: string) =>
@@ -186,7 +186,7 @@ it.effect(
   "the first inline provider mention joins its own account and receives its instructions",
   () =>
     Effect.gen(function* () {
-      yield* runMigrations({ toMigrationInclusive: 201 });
+      yield* runMigrations({ toMigrationInclusive: 203 });
       const store = yield* makeRoomStore;
       const providers = ["opencode", "codex", "codex-work"].map((handle) => ({
         handle: ProviderInstanceId.make(handle),
@@ -452,6 +452,11 @@ it.effect(
       );
       yield* store.change(project, { ...post, requestId: "again" }, roster, "a");
       assert.lengthOf(yield* store.pending, 2);
+      yield* store.change(project, { kind: "rename", title: "发布讨论" }, roster, "a");
+      assert.deepEqual(
+        (yield* store.directory).map((r) => r.title),
+        [null, "发布讨论", null],
+      );
       assert.deepEqual(
         (yield* store.directory).map((r) => r.ordinal),
         [2, 1, undefined],
@@ -491,5 +496,48 @@ it.effect("routes human posts by room preference, mentions, broadcast, or note",
     assert.lengthOf((yield* store.read(project, undefined, room))!.deliveries, 5);
     yield* change({ kind: "membership", active: false, handle: "tester" });
     assert.equal((yield* store.read(project, undefined, room))?.defaultHandle, "developer");
+  }).pipe(Effect.provide(db)),
+);
+
+it.effect("starts a fresh room with the same active roster and restores archived history", () =>
+  Effect.gen(function* () {
+    const { store } = yield* fixture;
+    const source = "source";
+    const destination = "105a5032-1d1d-4b53-9e95-42aa5ff9f111";
+    yield* store.change(project, { kind: "create" }, roster, source);
+    yield* store.change(
+      project,
+      { kind: "membership", handle: "reviewer", active: false },
+      roster,
+      source,
+    );
+    yield* store.change(project, { kind: "defaultMember", handle: "tester" }, roster, source);
+    yield* store.change(project, { kind: "settings", enabled: true, limit: 5 }, roster, source);
+    yield* store.change(
+      project,
+      { kind: "post", requestId: "background", text: "Prior discussion", mode: "note" },
+      roster,
+      source,
+    );
+    yield* store.change(project, { kind: "archive", archived: true }, roster, source);
+    assert.isTrue((yield* store.directory).find((r) => r.roomId === source)?.archived);
+    for (let attempt = 0; attempt < 2; attempt++)
+      yield* store.change(project, { kind: "duplicate", destination }, roster, source);
+    const copy = (yield* store.read(project, undefined, destination))!;
+    const original = (yield* store.read(project, undefined, source))!;
+    assert.deepEqual(
+      copy.members.map((m) => m.handle),
+      original.members.map((m) => m.handle),
+    );
+    assert.isFalse(
+      copy.members.some((m) => original.members.some((o) => o.threadId === m.threadId)),
+    );
+    assert.equal(copy.defaultHandle, "tester");
+    assert.equal(copy.limit, 5);
+    assert.isEmpty(copy.messages);
+    assert.isEmpty(copy.deliveries);
+    assert.lengthOf(original.messages, 1);
+    yield* store.change(project, { kind: "archive", archived: false }, roster, source);
+    assert.isFalse((yield* store.directory).find((r) => r.roomId === source)?.archived);
   }).pipe(Effect.provide(db)),
 );
