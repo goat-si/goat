@@ -21,3 +21,12 @@ it("shows the elapsed work heading in the selected language", async () => {
   );
   await expect.element(screen.getByRole("button", { name: /^耗时 .+s$/ })).toBeVisible();
 });
+
+it("shows the empty conversation prompt in Chinese", async () => {
+  await using screen = await render(
+    <GTProvider locale="zh" translations={{ zh: chinese }}>
+      <MessagesTimeline {...baseProps()} timelineEntries={[]} />
+    </GTProvider>,
+  );
+  await expect.element(screen.getByText("发送一条消息，开始对话。")).toBeVisible();
+});

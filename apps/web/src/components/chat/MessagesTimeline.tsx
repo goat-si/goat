@@ -1,3 +1,4 @@
+import { useGT } from "gt-react";
 import { TurnFoldLabel } from "./TurnFoldLabel";
 import { useDisclosureReveal } from "./useDisclosureReveal";
 import { keyExtractor, getItemType, timelineListStateFor } from "./timelineListItems";
@@ -357,6 +358,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   topFadeEnabled = false,
   historyControls,
 }: MessagesTimelineProps) {
+  const gt = useGT();
   const canvas = useChatCanvas();
   const contentInsetEndAdjustment = resolveTimelineEndInset(composerInsetEnd, canvas);
   const listIdentityKey = displayThreadKey ?? routeThreadKey;
@@ -1322,7 +1324,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
           className="flex h-full items-center justify-center ps-(--chat-lane-inset-start) pe-(--chat-lane-inset-end)"
           style={{ paddingBottom: emptyPlaceholderInset }}
         >
-          <p className="text-sm text-muted-foreground">Send a message to start the conversation.</p>
+          <p className="text-sm text-muted-foreground">
+            {gt("Send a message to start the conversation.")}
+          </p>
         </div>
       </>
     );
