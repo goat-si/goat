@@ -3433,6 +3433,10 @@ pub enum ClaimGateFailure {
         path: String,
         missing_line: String,
     },
+    TopicContentDeleted {
+        path: String,
+        missing_line: String,
+    },
 }
 
 /// Validates a proposed topic or L1 file mutation against all Memory v2 safety gates:
@@ -3567,6 +3571,67 @@ pub fn validate_claim_level_diff_gate(
                     missing_claim: old_claim.text.clone(),
                 });
             }
+        }
+    }
+
+    // 3. Topic-page lossless line-survival check: every non-empty line from prior topic page
+    //    (headings, prose, numbered lists, sub-headings, extra sections) MUST survive verbatim
+    //    unless it was a superseded bullet moved to `## History`, its attached `<!-- fact:... -->`
+    //    comment, an `updated:` frontmatter timestamp, or tombstoned.
+    if !matches!(path, "USER.md" | "MEMORY.md") && !base_content.is_empty() {
+        let new_trimmed_lines: BTreeSet<String> = new_content
+            .lines()
+            .map(|l| l.trim().to_owned())
+            .filter(|l| !l.is_empty())
+            .collect();
+        let new_history_norms: BTreeSet<String> = new_sections
+            .history_lines
+            .iter()
+            .map(|l| normalize_for_dedup(strip_leading_date_tag(strip_bullet_prefix(l.trim()))))
+            .filter(|n| !n.is_empty())
+            .collect();
+
+        let base_lines: Vec<&str> = base_content.lines().collect();
+        for (idx, old_line) in base_lines.iter().enumerate() {
+            let trimmed = old_line.trim();
+            if trimmed.is_empty() || trimmed.starts_with("updated:") {
+                continue;
+            }
+            if new_trimmed_lines.contains(trimmed) {
+                continue;
+            }
+            if tombstones
+                .iter()
+                .any(|t| t.matches_item(Some(path), None, None, trimmed))
+            {
+                continue;
+            }
+            if is_bullet_line(old_line) {
+                let norm = normalize_for_dedup(strip_bullet_prefix(trimmed));
+                if !norm.is_empty() && new_history_norms.contains(&norm) {
+                    continue;
+                }
+            }
+            if trimmed.starts_with("<!-- fact:")
+                && trimmed.ends_with("-->")
+                && let Some(next_line) = base_lines.get(idx + 1)
+                && is_bullet_line(next_line)
+            {
+                let next_trimmed = next_line.trim();
+                let next_norm = normalize_for_dedup(strip_bullet_prefix(next_trimmed));
+                let next_moved_or_tombstoned = (!next_norm.is_empty()
+                    && new_history_norms.contains(&next_norm))
+                    || tombstones
+                        .iter()
+                        .any(|t| t.matches_item(Some(path), None, None, next_trimmed));
+                if next_moved_or_tombstoned {
+                    continue;
+                }
+            }
+            return Err(ClaimGateFailure::TopicContentDeleted {
+                path: path.to_owned(),
+                missing_line: trimmed.to_owned(),
+            });
         }
     }
 
@@ -4836,13 +4901,23 @@ struct TopicClaim {
     observed: String,
     provenance: String,
     text: String,
+    raw_comment: Option<String>,
+    raw_bullet: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+enum CurrentItem {
+    Claim(TopicClaim),
+    RawLine(String),
 }
 
 #[derive(Debug, Default)]
 struct ParsedTopicSections {
     frontmatter: Vec<String>,
     preamble: Vec<String>,
+    current_items: Vec<CurrentItem>,
     current_claims: Vec<TopicClaim>,
+    extra_sections: Vec<Vec<String>>,
     history_lines: Vec<String>,
 }
 
@@ -4869,46 +4944,82 @@ fn parse_topic_sections(content: &str) -> ParsedTopicSections {
     enum Sec {
         Preamble,
         Current,
+        Extra,
         History,
     }
     let mut sec = Sec::Preamble;
+    let mut in_current_subsection = false;
     let mut pending_comment: Option<String> = None;
 
     while i < lines.len() {
         let line = lines[i];
         let trimmed = line.trim();
-        if trimmed == "## Current" {
-            sec = Sec::Current;
-            pending_comment = None;
+        let is_h2 = trimmed.starts_with("## ") && !trimmed.starts_with("###");
+        if is_h2 {
+            if let Some(dangling) = pending_comment.take() {
+                parsed.current_items.push(CurrentItem::RawLine(dangling));
+            }
+            if trimmed == "## Current" {
+                sec = Sec::Current;
+                in_current_subsection = false;
+            } else if trimmed == "## History" {
+                sec = Sec::History;
+            } else {
+                sec = Sec::Extra;
+                parsed.extra_sections.push(vec![line.to_owned()]);
+            }
             i += 1;
             continue;
         }
-        if trimmed == "## History" {
-            sec = Sec::History;
-            pending_comment = None;
-            i += 1;
-            continue;
-        }
+
         match sec {
             Sec::Preamble => {
-                if !trimmed.is_empty() {
-                    parsed.preamble.push(line.to_owned());
-                }
+                parsed.preamble.push(line.to_owned());
             }
             Sec::Current => {
-                if trimmed.starts_with("<!-- fact:") && trimmed.ends_with("-->") {
-                    pending_comment = Some(trimmed.to_owned());
+                if trimmed.starts_with("###") {
+                    if let Some(dangling) = pending_comment.take() {
+                        parsed.current_items.push(CurrentItem::RawLine(dangling));
+                    }
+                    in_current_subsection = true;
+                    parsed
+                        .current_items
+                        .push(CurrentItem::RawLine(line.to_owned()));
+                } else if in_current_subsection {
+                    parsed
+                        .current_items
+                        .push(CurrentItem::RawLine(line.to_owned()));
+                } else if trimmed.starts_with("<!-- fact:") && trimmed.ends_with("-->") {
+                    if let Some(prev) = pending_comment.replace(line.to_owned()) {
+                        parsed.current_items.push(CurrentItem::RawLine(prev));
+                    }
                 } else if is_bullet_line(line) {
                     let text = strip_bullet_prefix(trimmed).to_owned();
+                    let raw_comment = pending_comment.take();
                     let (key, observed, provenance) =
-                        parse_fact_comment(pending_comment.as_deref(), &text);
-                    parsed.current_claims.push(TopicClaim {
+                        parse_fact_comment(raw_comment.as_deref(), &text);
+                    let claim = TopicClaim {
                         key,
                         observed,
                         provenance,
                         text,
-                    });
-                    pending_comment = None;
+                        raw_comment,
+                        raw_bullet: Some(line.to_owned()),
+                    };
+                    parsed.current_claims.push(claim.clone());
+                    parsed.current_items.push(CurrentItem::Claim(claim));
+                } else {
+                    if let Some(dangling) = pending_comment.take() {
+                        parsed.current_items.push(CurrentItem::RawLine(dangling));
+                    }
+                    parsed
+                        .current_items
+                        .push(CurrentItem::RawLine(line.to_owned()));
+                }
+            }
+            Sec::Extra => {
+                if let Some(sec_lines) = parsed.extra_sections.last_mut() {
+                    sec_lines.push(line.to_owned());
                 }
             }
             Sec::History => {
@@ -4918,6 +5029,27 @@ fn parse_topic_sections(content: &str) -> ParsedTopicSections {
             }
         }
         i += 1;
+    }
+
+    if let Some(dangling) = pending_comment.take() {
+        parsed.current_items.push(CurrentItem::RawLine(dangling));
+    }
+
+    // Trim leading/trailing blank lines on preamble and extra sections for clean spacing.
+    while parsed.preamble.first().is_some_and(|l| l.trim().is_empty()) {
+        parsed.preamble.remove(0);
+    }
+    while parsed.preamble.last().is_some_and(|l| l.trim().is_empty()) {
+        parsed.preamble.pop();
+    }
+    for sec_lines in &mut parsed.extra_sections {
+        while sec_lines.last().is_some_and(|l| l.trim().is_empty()) {
+            sec_lines.pop();
+        }
+    }
+    while matches!(parsed.current_items.last(), Some(CurrentItem::RawLine(l)) if l.trim().is_empty())
+    {
+        parsed.current_items.pop();
     }
 
     parsed
@@ -4974,11 +5106,13 @@ fn consolidate_topic_page(
                 continue;
             }
             let norm = normalize_for_dedup(&clean);
-            if parsed
-                .current_claims
-                .iter()
-                .any(|c| normalize_for_dedup(&c.text) == norm)
-            {
+            let already_present = parsed.current_items.iter().any(|item| match item {
+                CurrentItem::Claim(c) => normalize_for_dedup(&c.text) == norm,
+                CurrentItem::RawLine(l) => {
+                    is_bullet_line(l) && normalize_for_dedup(strip_bullet_prefix(l.trim())) == norm
+                }
+            });
+            if already_present {
                 continue;
             }
 
@@ -4995,15 +5129,19 @@ fn consolidate_topic_page(
 
             // Check if an existing `## Current` claim has the same key (or same subject on a
             // correction) -> move old claim into `## History` with `superseded:<today>`!
-            let supersede_idx = parsed.current_claims.iter().position(|existing| {
-                existing.key == key
-                    || (is_corr
-                        && !subject.is_empty()
-                        && extract_subject(&existing.text) == subject)
+            let supersede_idx = parsed.current_items.iter().position(|item| match item {
+                CurrentItem::Claim(existing) => {
+                    existing.key == key
+                        || (is_corr
+                            && !subject.is_empty()
+                            && extract_subject(&existing.text) == subject)
+                }
+                CurrentItem::RawLine(_) => false,
             });
 
-            if let Some(idx) = supersede_idx {
-                let old = parsed.current_claims.remove(idx);
+            if let Some(idx) = supersede_idx
+                && let CurrentItem::Claim(old) = parsed.current_items.remove(idx)
+            {
                 let old_obs = if old.observed.is_empty() {
                     today.to_owned()
                 } else {
@@ -5022,12 +5160,29 @@ fn consolidate_topic_page(
                 facts_moved = facts_moved.saturating_add(1);
             }
 
-            parsed.current_claims.push(TopicClaim {
+            let new_claim = CurrentItem::Claim(TopicClaim {
                 key,
                 observed: entry.observed_date.clone(),
                 provenance: entry.provenance.as_tag(),
                 text: clean,
+                raw_comment: None,
+                raw_bullet: None,
             });
+            // Insert new top-level `## Current` claim BEFORE any `### ` sub-heading so
+            // hand-written sub-sections stay intact in their original position.
+            if let Some(sub_pos) = parsed.current_items.iter().position(
+                |item| matches!(item, CurrentItem::RawLine(l) if l.trim().starts_with("###")),
+            ) {
+                let mut insert_at = sub_pos;
+                while insert_at > 0
+                    && matches!(parsed.current_items[insert_at - 1], CurrentItem::RawLine(ref l) if l.trim().is_empty())
+                {
+                    insert_at -= 1;
+                }
+                parsed.current_items.insert(insert_at, new_claim);
+            } else {
+                parsed.current_items.push(new_claim);
+            }
             facts_added = facts_added.saturating_add(1);
         }
     }
@@ -5065,19 +5220,44 @@ fn consolidate_topic_page(
     }
 
     out.push_str("## Current\n");
-    for claim in &parsed.current_claims {
-        let obs = if claim.observed.is_empty() {
-            today
-        } else {
-            &claim.observed
-        };
-        out.push_str(&format!(
-            "<!-- fact:{} observed:{} src:{} -->\n- {}\n",
-            sanitize_comment_token(&claim.key),
-            sanitize_comment_token(obs),
-            sanitize_comment_token(&claim.provenance),
-            claim.text
-        ));
+    for item in &parsed.current_items {
+        match item {
+            CurrentItem::RawLine(line) => {
+                out.push_str(line);
+                out.push('\n');
+            }
+            CurrentItem::Claim(claim) => {
+                if let Some(ref raw_bullet) = claim.raw_bullet {
+                    if let Some(ref raw_comment) = claim.raw_comment {
+                        out.push_str(raw_comment);
+                        out.push('\n');
+                    }
+                    out.push_str(raw_bullet);
+                    out.push('\n');
+                } else {
+                    let obs = if claim.observed.is_empty() {
+                        today
+                    } else {
+                        &claim.observed
+                    };
+                    out.push_str(&format!(
+                        "<!-- fact:{} observed:{} src:{} -->\n- {}\n",
+                        sanitize_comment_token(&claim.key),
+                        sanitize_comment_token(obs),
+                        sanitize_comment_token(&claim.provenance),
+                        claim.text
+                    ));
+                }
+            }
+        }
+    }
+
+    for sec_lines in &parsed.extra_sections {
+        out.push('\n');
+        for line in sec_lines {
+            out.push_str(line);
+            out.push('\n');
+        }
     }
 
     if !parsed.history_lines.is_empty() {
@@ -6866,6 +7046,150 @@ mod tests {
         assert_eq!(
             user_preserved.content, over_budget,
             "over-budget hand-written USER.md must remain completely untouched"
+        );
+    }
+
+    #[tokio::test]
+    async fn topic_page_dream_preserves_handwritten_prose_numbered_lists_subheadings_and_extra_sections()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, false).unwrap();
+
+        let hand_edited_topic = concat!(
+            "---\n",
+            "id: 01JE9T0P1C0000000000000001\n",
+            "kind: project\n",
+            "title: goat2\n",
+            "updated: 2026-12-01T00:00:00Z\n",
+            "provenance: user\n",
+            "---\n\n",
+            "Context paragraph written by hand in Obsidian.\n\n",
+            "## Current\n",
+            "Prose overview paragraph inside Current.\n",
+            "1. Numbered step one for release checklist.\n",
+            "<!-- fact:build-tool observed:2026-11-30 src:user -->\n",
+            "- Build tool is npm.\n\n",
+            "### Decisions\n",
+            "- Keep all hand-written subsections intact.\n\n",
+            "## Notes\n",
+            "Freeform notes paragraph that dreaming must never delete.\n\n",
+            "## History\n",
+            "<!-- fact:legacy observed:2026-11-01 superseded:2026-11-30 src:user -->\n",
+            "- [2026-11-01] Originally used yarn.\n",
+        );
+        let _ = svc
+            .write_file(EditRequest {
+                path: "projects/goat2.md".to_owned(),
+                content: hand_edited_topic.to_owned(),
+                base_revision: None,
+                require_base_if_exists: false,
+                allow_shrink: false,
+                actor: "ui".to_owned(),
+                source: None,
+            })
+            .await
+            .unwrap();
+
+        // Direct gate check: dropping prose, numbered list, or `## Notes` MUST fail with TopicContentDeleted.
+        let dropped_notes = hand_edited_topic.replace(
+            "Freeform notes paragraph that dreaming must never delete.\n",
+            "",
+        );
+        assert!(matches!(
+            validate_claim_level_diff_gate(
+                "projects/goat2.md",
+                hand_edited_topic,
+                &dropped_notes,
+                &[]
+            ),
+            Err(ClaimGateFailure::TopicContentDeleted { .. })
+        ));
+        let dropped_step =
+            hand_edited_topic.replace("1. Numbered step one for release checklist.\n", "");
+        assert!(matches!(
+            validate_claim_level_diff_gate(
+                "projects/goat2.md",
+                hand_edited_topic,
+                &dropped_step,
+                &[]
+            ),
+            Err(ClaimGateFailure::TopicContentDeleted { .. })
+        ));
+
+        // Run a forced dream adding a new fact AND superseding `build-tool`.
+        write_episodic_shard(
+            &svc,
+            "2026-12-02",
+            "home-mac",
+            concat!(
+                "# Episodic Log — 2026-12-02 (device: home-mac)\n\n",
+                "## 16:00 UTC · thread:t9 · project:goat2\n",
+                "<!-- e:01JE9T0P1C0000000000000002 src:user observed:2026-12-02 scope:shared -->\n",
+                "- Correction: build tool is pnpm.\n",
+                "- Always keep kache daemon running on lane machines.\n",
+            ),
+        );
+        let res = svc
+            .run_transactional_dream_now(TransactionalDreamOptions {
+                force: true,
+                require_l1_approval: true,
+                episodic_retention: MemoryEpisodicRetention::Never,
+                ..TransactionalDreamOptions::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(res.report.status, MemoryDreamStatus::Completed);
+        assert!(
+            res.report
+                .conflicts
+                .iter()
+                .all(|c| c.path != "projects/goat2.md"),
+            "unexpected topic conflicts: {:?}",
+            res.report.conflicts
+        );
+
+        let after = svc
+            .read_file("projects/goat2.md".to_owned(), false)
+            .await
+            .unwrap();
+        // Every single hand-written element must survive intact!
+        assert!(
+            after
+                .content
+                .contains("Context paragraph written by hand in Obsidian.")
+        );
+        assert!(
+            after
+                .content
+                .contains("Prose overview paragraph inside Current.")
+        );
+        assert!(
+            after
+                .content
+                .contains("1. Numbered step one for release checklist.")
+        );
+        assert!(
+            after
+                .content
+                .contains("### Decisions\n- Keep all hand-written subsections intact.")
+        );
+        assert!(
+            after
+                .content
+                .contains("## Notes\nFreeform notes paragraph that dreaming must never delete.")
+        );
+        // Superseded claim moved to History, prior History preserved, new facts added!
+        assert!(
+            after
+                .content
+                .contains("- [2026-11-01] Originally used yarn.")
+        );
+        assert!(after.content.contains("Build tool is npm."));
+        assert!(after.content.contains("Correction: build tool is pnpm."));
+        assert!(
+            after
+                .content
+                .contains("Always keep kache daemon running on lane machines.")
         );
     }
 }
