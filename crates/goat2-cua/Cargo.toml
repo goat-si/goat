@@ -1,0 +1,40 @@
+[package]
+name = "goat2-cua"
+version = "0.0.0"
+description = "GOAT 2 computer use (CUA) driver client, desktop observation/input engine, and permission/approval policy."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "goat2_cua"
+path = "src/lib.rs"
+
+[features]
+test-support = []
+
+[dependencies]
+goat2-contracts = { path = "../goat2-contracts" }
+goat2-screen = { path = "../goat2-screen" }
+async-trait = "0.1"
+base64 = "0.22.1"
+# Computer use (lane P3-U): the typed request/result records of goat-cu's cua-driver, the
+# driver's own source of truth, pinned to the release commit of the driver binary the host runs
+# (pin, tag cua-driver-rs-v0.69.0-goat.1). MIT; docs/PROVENANCE.md, docs/structure/40_deps.md.
+cua-driver-contract = { git = "https://github.com/goat-si/goat-cu", rev = "47b4f00f3bf3e1d96591de3e798e971123a42232" }
+regex = "1"
+rmcp = { version = "3.12", features = ["client", "transport-child-process"] }
+serde.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+sha2 = "0.10"
+thiserror.workspace = true
+tokio.workspace = true
+tracing = "0.1"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

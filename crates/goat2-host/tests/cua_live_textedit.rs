@@ -13,7 +13,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use cua_driver_contract::{
+use goat2_host::cua::cua_driver_contract::{
     GetWindowStateInput, ListAppsInput, ListAppsOutput, ListWindowsInput, ListWindowsOutput,
     WindowStateOutput,
 };

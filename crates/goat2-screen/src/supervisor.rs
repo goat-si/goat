@@ -1,0 +1,1125 @@
+//! Per-thread child ownership, capacity and cancellation.
+use super::child::{CellRequest, ChildError, ScreenChild};
+use serde_json::Value;
+use std::{
+    collections::HashMap,
+    future::Future,
+    path::PathBuf,
+    pin::Pin,
+    sync::{Arc, Mutex},
+    task::{Context, Poll},
+    time::{Duration, Instant},
+};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, watch};
+
+const IDLE: Duration = Duration::from_secs(10 * 60);
+const CAPACITY: usize = 4;
+
+#[derive(Debug, thiserror::Error)]
+pub enum SupervisorError {
+    #[error("a screen cell is already pending for this thread")]
+    PendingLimit,
+    #[error("screen cell stopped")]
+    Stopped,
+    #[error(transparent)]
+    Child(#[from] ChildError),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[cfg(unix)]
+    fn write_script(path: &std::path::Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        // Like goat2-engine-acp/tests/support/script.rs: only cp opens the executable for
+        // writing, so a concurrent fork in this test process cannot inherit that descriptor.
+        let source = path.with_extension("src");
+        std::fs::write(&source, body).unwrap();
+        let status = std::process::Command::new("cp")
+            .arg(source)
+            .arg(path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn text_busy_spawn_is_retried_but_other_errors_are_not() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let scratch = PathBuf::from(std::env::var_os("HOME").unwrap())
+            .join(".cache/goat2/scratch/screen_run_1c");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let dir = tempfile::tempdir_in(scratch).unwrap();
+        let script = dir.path().join("busy");
+        write_script(&script, "#!/bin/sh\nexit 0\n");
+        let writer = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&script)
+            .unwrap();
+        let error = std::process::Command::new(&script).spawn().unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(libc::ETXTBSY));
+        let attempted = Arc::new(Notify::new());
+        let signal = attempted.clone();
+        let task = tokio::spawn(async move {
+            let mut command = tokio::process::Command::new(script);
+            let mut child = super::super::child::spawn_retry(|| {
+                let result = command.spawn();
+                signal.notify_one();
+                result
+            })
+            .await
+            .unwrap();
+            assert!(child.wait().await.unwrap().success());
+        });
+        tokio::time::timeout(Duration::from_secs(10), attempted.notified())
+            .await
+            .unwrap();
+        drop(writer);
+        task.await.unwrap();
+        let count = AtomicUsize::new(0);
+        let error = super::super::child::spawn_retry::<()>(|| {
+            count.fetch_add(1, Ordering::Relaxed);
+            Err(std::io::Error::from_raw_os_error(libc::ENOENT))
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(libc::ENOENT));
+        assert_eq!(count.load(Ordering::Relaxed), 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn text_busy_retries_are_bounded() {
+        let mut attempts = 0;
+        let error = super::super::child::spawn_retry::<()>(|| {
+            attempts += 1;
+            Err(std::io::Error::from_raw_os_error(libc::ETXTBSY))
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(libc::ETXTBSY));
+        assert_eq!(attempts, 11);
+    }
+
+    fn path() -> PathBuf {
+        crate::test_support::ensure_helper()
+    }
+    #[tokio::test]
+    async fn installed_app_engine_receives_calls() {
+        use crate::app_port::{AppMethod, Effect, fake::FakeApp};
+        let app = Arc::new(FakeApp::new());
+        app.reply(
+            AppMethod::ListApps,
+            json!({"apps": [{"pid":42}]}),
+            Effect::NotSent,
+        );
+        let s = Supervisor::with_app_engine(path(), Some(app.clone()));
+        let result = cell(&s, "t", "a", "return await screen.list_apps()", false).await;
+        assert_eq!(result.frame["value"], json!({"apps":[{"pid":42}]}));
+        assert_eq!(app.calls().len(), 1);
+        let deadline = app.calls()[0].ctx.deadline;
+        assert!(deadline > tokio::time::Instant::now());
+        assert!(deadline <= tokio::time::Instant::now() + Duration::from_secs(60));
+    }
+    #[tokio::test]
+    async fn app_value_with_v_field_is_not_treated_as_a_wire_envelope() {
+        use crate::app_port::{AppMethod, Effect, fake::FakeApp};
+        let app = Arc::new(FakeApp::new());
+        app.reply(
+            AppMethod::ListApps,
+            json!({"v":"actual value","other":1}),
+            Effect::NotSent,
+        );
+        let s = Supervisor::with_app_engine(path(), Some(app));
+        let result = cell(&s, "t", "a", "return await screen.list_apps()", false).await;
+        assert_eq!(result.frame["value"], json!({"v":"actual value","other":1}));
+    }
+    #[tokio::test]
+    async fn not_ready_is_actionable_and_never_calls_engine() {
+        use crate::app_port::fake::FakeApp;
+        let app = Arc::new(FakeApp::new());
+        app.set_not_ready("permission_missing", "Enable access.");
+        let s = Supervisor::with_app_engine(path(), Some(app.clone()));
+        let result = cell(&s, "t", "a", "try { return await screen.list_apps() } catch(e) { return ({code:e.code, nextStep:e.nextStep, nothingSent:e.nothingSent}) }", false).await;
+        assert_eq!(
+            result.frame["value"],
+            json!({"code":"permission_missing","nextStep":"Enable access.","nothingSent":true})
+        );
+        assert!(app.calls().is_empty());
+    }
+    #[tokio::test]
+    async fn mixed_app_and_tab_calls_keep_order() {
+        use crate::app_port::{AppMethod, fake::FakeApp};
+        let app = Arc::new(FakeApp::new());
+        let s = Supervisor::with_app_engine(path(), Some(app.clone()));
+        let result = cell(&s,"t","a", "await screen.list_apps(); let code; try { await screen.listTabs() } catch(e) { code=e.code } await screen.list_windows(); return code",false).await;
+        assert_eq!(result.frame["value"], "browser_unavailable");
+        assert_eq!(
+            app.calls()
+                .iter()
+                .map(|call| call.method)
+                .collect::<Vec<_>>(),
+            vec![AppMethod::ListApps, AppMethod::ListWindows]
+        );
+    }
+    #[tokio::test]
+    async fn app_binding_is_host_owned_and_reaches_engine() {
+        use crate::app_port::{AppBinding, AppMethod, Effect, fake::FakeApp};
+        let app = Arc::new(FakeApp::new());
+        app.reply(
+            AppMethod::BindApp,
+            json!({"pid":42,"windowId":7}),
+            Effect::NotSent,
+        );
+        let s = Supervisor::with_app_engine(path(), Some(app.clone()));
+        let result = cell(
+            &s,
+            "t",
+            "a",
+            "const a=await screen.app({window_id:7}); await a.bringToFront(); screen.debug=true; await a.getWindowState({baseObservationId:'obs',delivery:'background'}); return 'ok'",
+            false,
+        )
+        .await;
+        assert_eq!(result.frame["value"], "ok", "{}", result.frame);
+        assert_eq!(
+            app.calls()[1].ctx.binding,
+            Some(AppBinding {
+                pid: 42,
+                window_id: 7
+            })
+        );
+        assert!(app.calls()[1].args.get("targetRef").is_none());
+        assert_eq!(
+            app.calls()[2].args,
+            json!({"baseObservationId":"obs","delivery":"background"})
+        );
+    }
+    #[test]
+    fn a_cells_action_label_names_what_its_calls_did() {
+        use super::super::{app_port::AppMethod, tabs::TabMethod};
+        use goat2_contracts::ScreenCellActionKind as K;
+        let label = |tabs: &[TabMethod], apps: &[AppMethod]| {
+            let mut actions = super::CellActions::default();
+            tabs.iter().for_each(|m| actions.note_tab(*m));
+            apps.iter().for_each(|m| actions.note_app(*m));
+            actions.kind()
+        };
+        assert_eq!(label(&[], &[]), K::Observe);
+        // The Dev smoke's cell: open a tab, read its title, close it.
+        assert_eq!(
+            label(
+                &[TabMethod::Open, TabMethod::Observe, TabMethod::Close],
+                &[]
+            ),
+            K::Open
+        );
+        assert_eq!(
+            label(&[], &[AppMethod::BindApp, AppMethod::Screenshot]),
+            K::Observe
+        );
+        assert_eq!(label(&[], &[AppMethod::LaunchApp]), K::Launch);
+        assert_eq!(
+            label(&[], &[AppMethod::BindApp, AppMethod::Click]),
+            K::Input
+        );
+        assert_eq!(label(&[TabMethod::Back], &[]), K::Input);
+        assert_eq!(label(&[TabMethod::Open], &[AppMethod::TypeText]), K::Mixed);
+    }
+
+    #[tokio::test]
+    async fn app_error_receipts_and_landed_calls_are_conservative() {
+        use crate::app_port::{AppMethod, Effect, fake::FakeApp};
+        let app = Arc::new(FakeApp::new());
+        for effect in [Effect::NotSent, Effect::Started, Effect::Unknown] {
+            app.fail(AppMethod::ListApps, "failed", effect);
+        }
+        let s = Supervisor::with_app_engine(path(), Some(app));
+        let result = cell(&s,"t","a", "const out=[]; for(let i=0;i<3;i++) { try { await screen.list_apps() } catch(e) { out.push(e.nothingSent) } } return out",false).await;
+        assert_eq!(result.frame["value"], json!([true, false, false]));
+        assert_eq!(result.possibly_landed_call_ids, vec![2, 3]);
+    }
+    fn request<'a>(id: &'a str, code: &'a str, reset: bool) -> CellRequest<'a> {
+        CellRequest {
+            run_id: "run",
+            turn_id: "turn",
+            cell_id: id,
+            code,
+            reset,
+            limits: json!({}),
+            wall_ms: 60_000,
+            mode: super::super::goat_port::CellMode::Screen,
+            code_ctx: None,
+        }
+    }
+    async fn cell(s: &Supervisor, thread: &str, id: &str, code: &str, reset: bool) -> CellResult {
+        s.run(s.admit(thread).unwrap(), request(id, code, reset))
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn reuses_resets_and_expires_once() {
+        let s = Supervisor::with_idle(path(), Duration::from_millis(100));
+        cell(&s, "t", "a", "return screen.state.a=5", false).await;
+        assert_eq!(
+            cell(&s, "t", "b", "return screen.state.a", false)
+                .await
+                .frame["value"],
+            5
+        );
+        let reset = cell(&s, "t", "c", "return screen.state.a", true).await;
+        assert!(reset.frame.get("value").is_none());
+        cell(&s, "t", "d", "return screen.state.a=7", false).await;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if s.threads.lock().unwrap()["t"].state.lock().unwrap().lost {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let result = cell(&s, "t", "e", "return screen.state.a", false).await;
+        assert!(result.context_reset);
+        assert!(result.frame.get("value").is_none());
+        assert!(!cell(&s, "t", "f", "return 1", false).await.context_reset);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if s.threads.lock().unwrap()["t"].state.lock().unwrap().lost {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(!cell(&s, "t", "g", "return 1", true).await.context_reset);
+        assert!(!cell(&s, "t", "h", "return 1", false).await.context_reset);
+    }
+
+    #[tokio::test]
+    async fn cancellation_drops_waiter_and_kills_running_child() {
+        let s = Arc::new(Supervisor::new(path()));
+        // Boot each child before testing the running-cell cancellation.
+        for thread in ["a", "b", "c", "d"] {
+            cell(&s, thread, "ready", "1", false).await;
+        }
+        let mut handles = Vec::new();
+        for thread in ["a", "b", "c", "d"] {
+            let ticket = s.admit(thread).unwrap();
+            let s = s.clone();
+            handles.push(tokio::spawn(async move {
+                s.run(ticket, request("loop", "while(true) {}", false))
+                    .await
+            }));
+        }
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while s.slots.available_permits() != 0
+                || ["a", "b", "c", "d"].iter().any(|id| {
+                    s.threads.lock().unwrap()[*id]
+                        .state
+                        .lock()
+                        .unwrap()
+                        .child
+                        .is_some()
+                })
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(matches!(s.admit("a"), Err(SupervisorError::PendingLimit)));
+        let ticket = s.admit("waiting").unwrap();
+        let s2 = s.clone();
+        let waiting = tokio::spawn(async move {
+            s2.run(
+                ticket,
+                request("waiting", "return screen.state.ran=true", false),
+            )
+            .await
+        });
+        s.cancel("waiting");
+        assert!(matches!(
+            waiting.await.unwrap(),
+            Err(SupervisorError::Stopped)
+        ));
+        let mut next =
+            Box::pin(s.run(s.admit("next").unwrap(), request("next", "return 2", false)));
+        assert!(futures_util::poll!(next.as_mut()).is_pending());
+        s.cancel("a");
+        let completed = tokio::time::timeout(Duration::from_secs(10), next)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(completed.waited);
+        assert_eq!(completed.frame["value"], 2);
+        for thread in ["b", "c", "d"] {
+            s.cancel(thread);
+        }
+        for handle in handles {
+            assert!(matches!(
+                handle.await.unwrap(),
+                Err(SupervisorError::Stopped)
+            ));
+        }
+        assert!(
+            cell(&s, "waiting", "after", "return screen.state.ran", false)
+                .await
+                .frame
+                .get("value")
+                .is_none()
+        );
+        assert!(
+            cell(&s, "a", "after", "return 1", false)
+                .await
+                .context_reset
+        );
+        assert!(
+            !cell(&s, "a", "after2", "return 1", false)
+                .await
+                .context_reset
+        );
+    }
+
+    #[tokio::test]
+    async fn queued_cell_gets_its_full_wall_budget() {
+        let s = Supervisor::new(path());
+        cell(&s, "queued", "ready", "return 1", false).await;
+        let mut permits = Vec::new();
+        for _ in 0..CAPACITY {
+            permits.push(s.slots.clone().acquire_owned().await.unwrap());
+        }
+        let mut req = request("queued", "return 42", false);
+        req.wall_ms = 200;
+        let mut waiting = Box::pin(s.run(s.admit("queued").unwrap(), req));
+        assert!(futures_util::poll!(waiting.as_mut()).is_pending());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        drop(permits.pop());
+        let result = waiting.await.unwrap();
+        assert!(result.waited);
+        assert_eq!(result.frame["status"], "completed");
+        assert_eq!(result.frame["value"], 42);
+    }
+
+    #[tokio::test]
+    async fn capacity_waits_in_fifo_order_and_reports_waiting() {
+        let s = Supervisor::new(path());
+        let mut permits = Vec::new();
+        for _ in 0..4 {
+            permits.push(s.slots.clone().acquire_owned().await.unwrap());
+        }
+        let mut first = Box::pin(s.run(
+            s.admit("first").unwrap(),
+            request("first", "return 1", false),
+        ));
+        let mut second = Box::pin(s.run(
+            s.admit("second").unwrap(),
+            request("second", "return 2", false),
+        ));
+        // Poll in the reverse of admission order: admission defines FIFO.
+        assert!(futures_util::poll!(second.as_mut()).is_pending());
+        assert!(futures_util::poll!(first.as_mut()).is_pending());
+        drop(permits.pop());
+        let result = tokio::select! { biased;
+            _ = &mut second => panic!("second waiter passed the first"),
+            result = &mut first => result.unwrap(),
+        };
+        assert!(result.waited);
+        assert_eq!(result.frame["value"], 1);
+        let result = second.await.unwrap();
+        assert!(result.waited);
+        assert_eq!(result.frame["value"], 2);
+    }
+
+    #[tokio::test]
+    async fn child_expires_even_while_its_next_cell_waits() {
+        let s = Supervisor::with_idle(path(), Duration::from_millis(100));
+        cell(&s, "t", "first", "return screen.state.a=1", false).await;
+        let mut permits = Vec::new();
+        for _ in 0..4 {
+            permits.push(s.slots.clone().acquire_owned().await.unwrap());
+        }
+        let mut waiting =
+            Box::pin(s.run(s.admit("t").unwrap(), request("waiting", "return 1", false)));
+        assert!(futures_util::poll!(waiting.as_mut()).is_pending());
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if s.threads.lock().unwrap()["t"].state.lock().unwrap().lost {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        s.cancel("t");
+        assert!(matches!(waiting.await, Err(SupervisorError::Stopped)));
+        drop(permits);
+        assert!(
+            cell(&s, "t", "after", "return 1", false)
+                .await
+                .context_reset
+        );
+    }
+
+    #[tokio::test]
+    async fn live_child_cap_evicts_oldest_and_drop_releases_threads() {
+        let s = Supervisor::new(path());
+        for thread in ["a", "b", "c", "d", "e"] {
+            cell(&s, thread, "first", "screen.state.saved=1", false).await;
+            assert!(CAPACITY - s.live_slots.available_permits() <= 4);
+        }
+        assert!(s.threads.lock().unwrap()["a"].state.lock().unwrap().lost);
+        assert!(
+            cell(&s, "a", "again", "return screen.state.saved", false)
+                .await
+                .context_reset
+        );
+        let weak = Arc::downgrade(&s.threads.lock().unwrap()["a"]);
+        drop(s);
+        assert!(
+            weak.upgrade().is_none(),
+            "idle timers must not retain the child owner"
+        );
+    }
+
+    #[tokio::test]
+    async fn admission_with_slot_preserves_its_child_during_eviction() {
+        let s = Supervisor::new(path());
+        for thread in ["a", "b", "c", "d"] {
+            cell(&s, thread, "first", "screen.state.saved=1", false).await;
+        }
+        let a = s.admit("a").unwrap();
+        cell(&s, "e", "new", "return 1", false).await;
+        let result = s
+            .run(a, request("again", "return screen.state.saved", false))
+            .await
+            .unwrap();
+        assert_eq!(result.frame["value"], 1);
+        assert!(!result.context_reset);
+        assert!(s.threads.lock().unwrap()["b"].state.lock().unwrap().lost);
+    }
+
+    #[tokio::test]
+    async fn eviction_selects_another_child_after_oldest_is_taken() {
+        let s = Arc::new(Supervisor::new(path()));
+        cell(&s, "a", "a", "return 1", false).await;
+        cell(&s, "b", "b", "return 1", false).await;
+        let a = s.threads.lock().unwrap()["a"].clone();
+        let (mut running, mut evicted) = {
+            let mut a_state = a.state.lock().unwrap();
+            let supervisor = s.clone();
+            let scan = std::thread::spawn(move || supervisor.evict_idle());
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while s.threads.try_lock().is_ok() {
+                assert!(Instant::now() < deadline, "eviction did not enter its scan");
+                std::thread::yield_now();
+            }
+            let running = a_state.child.take().unwrap();
+            drop(a_state);
+            (running, scan.join().unwrap().expect("b remains evictable"))
+        };
+        assert!(s.threads.lock().unwrap()["b"].state.lock().unwrap().lost);
+        running.kill().await;
+        evicted.kill().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancelled_or_dropped_stalled_startup_is_reaped() {
+        let scratch = PathBuf::from(std::env::var_os("HOME").unwrap())
+            .join(".cache/goat2/scratch/screen_run_1c");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let dir = tempfile::tempdir_in(scratch).unwrap();
+        let script = dir.path().join("stalled-child");
+        let marker = dir.path().join("stalled-child.pid");
+        write_script(
+            &script,
+            "#!/bin/sh\nprintf '%s' \"$$\" > \"$0.pid\"\nexec sleep 60\n",
+        );
+        let s = Arc::new(Supervisor::new(script));
+        for abort in [false, true] {
+            let ticket = s.admit("t").unwrap();
+            let owner = s.clone();
+            let mut task =
+                tokio::spawn(
+                    async move { owner.run(ticket, request("test", "return 1", false)).await },
+                );
+            // The fake proves it has started before the cancellation deadline is armed.
+            tokio::time::timeout(Duration::from_secs(60), async {
+                loop {
+                    if marker.exists() { break; }
+                    tokio::select! {
+                        result = &mut task => panic!("fake child ended before marker: {}", match result {
+                            Ok(Err(error)) => error.to_string(),
+                            Ok(Ok(_)) => "unexpected successful cell".to_owned(),
+                            Err(error) => error.to_string(),
+                        }),
+                        _ = tokio::time::sleep(Duration::from_millis(25)) => {},
+                    }
+                }
+            })
+            .await
+            .expect("fake child did not start within 60 seconds");
+            if abort {
+                task.abort();
+                let _ = task.await;
+            } else {
+                s.cancel("t");
+                assert!(matches!(task.await.unwrap(), Err(SupervisorError::Stopped)));
+            }
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while s.live_slots.available_permits() != CAPACITY {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("cancelled startup must kill and reap the child");
+            std::fs::remove_file(&marker).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn deadline_marks_poisoned_reports_last_good_cell_and_restarts_next_cell() {
+        let s = Supervisor::new(path());
+        let ok = cell(
+            &s,
+            "t_poison",
+            "good_cell",
+            "return screen.state.x = 1",
+            false,
+        )
+        .await;
+        assert!(!ok.poisoned);
+        assert_eq!(ok.state_restored_to, None);
+
+        let mut req = request("bad_cell", "while(true) {}", false);
+        req.wall_ms = 250;
+        let dead = s.run(s.admit("t_poison").unwrap(), req).await.unwrap();
+        assert_eq!(dead.frame["status"], "deadline");
+        assert!(dead.poisoned);
+        assert_eq!(dead.state_restored_to.as_deref(), Some("good_cell"));
+
+        // Next cell auto-restarts cleanly with context_reset = true.
+        let next = cell(&s, "t_poison", "recovered", "return screen.state.x", false).await;
+        assert!(next.context_reset);
+        assert!(!next.poisoned);
+        assert!(next.frame.get("value").is_none());
+    }
+}
+
+pub struct CellResult {
+    pub frame: Value,
+    pub waited: bool,
+    pub context_reset: bool,
+    pub possibly_landed_call_ids: Vec<u64>,
+    pub poisoned: bool,
+    pub state_restored_to: Option<String>,
+    pub needs_human: Option<Box<super::goat_port::CellNeedsHumanAbort>>,
+    pub unknown_outcome: Option<(u32, String)>,
+}
+
+#[derive(Default)]
+struct State {
+    busy: bool,
+    reserved: bool,
+    child: Option<Session>,
+    lost: bool,
+    last_good_cell_id: Option<String>,
+    idle_generation: u64,
+    last_used: Option<Instant>,
+    timer: Option<tokio::task::JoinHandle<()>>,
+}
+
+struct Session {
+    child: Option<ScreenChild>,
+    live: Option<OwnedSemaphorePermit>,
+    reaped: bool,
+}
+
+impl Session {
+    fn child(&mut self) -> &mut ScreenChild {
+        self.child.as_mut().expect("live session has a child")
+    }
+    async fn kill(&mut self) {
+        self.child().kill().await;
+        self.reaped = true;
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if self.reaped {
+            return;
+        }
+        let (Some(mut child), Some(permit)) = (self.child.take(), self.live.take()) else {
+            return;
+        };
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                child.kill().await;
+                drop(permit);
+            });
+        }
+    }
+}
+
+struct Startup {
+    cancel: watch::Sender<bool>,
+    task: tokio::task::JoinHandle<Result<Session, ChildError>>,
+}
+
+impl Drop for Startup {
+    fn drop(&mut self) {
+        self.cancel.send_replace(true);
+    }
+}
+
+struct Thread {
+    state: Mutex<State>,
+    bindings: Arc<Mutex<super::child::Bindings>>,
+    cancel: watch::Sender<u64>,
+}
+
+impl Default for Thread {
+    fn default() -> Self {
+        let (cancel, _) = watch::channel(0);
+        Self {
+            state: Mutex::new(State::default()),
+            bindings: Arc::new(Mutex::new(super::child::Bindings::default())),
+            cancel,
+        }
+    }
+}
+
+/// The ticket is reserved under the host's run fence, before that fence is released.
+pub struct Ticket {
+    thread_id: String,
+    landed: Arc<Mutex<std::collections::BTreeSet<u64>>>,
+    images: Arc<Mutex<Vec<super::app_port::AppImage>>>,
+    actions: Arc<Mutex<CellActions>>,
+    thread: Arc<Thread>,
+    cancel: watch::Receiver<u64>,
+    owns_child: bool,
+    finished: bool,
+    slot: Slot,
+    idle_ready: Arc<Notify>,
+}
+
+impl Ticket {
+    pub fn landed_calls(&self) -> Arc<Mutex<std::collections::BTreeSet<u64>>> {
+        self.landed.clone()
+    }
+
+    /// Screenshots the cell's app calls returned, in call order; the caller attaches the ones
+    /// whose imageRef the cell returned and drops the rest.
+    pub fn images(&self) -> Arc<Mutex<Vec<super::app_port::AppImage>>> {
+        self.images.clone()
+    }
+
+    /// What the cell's calls did, for its row's action label.
+    pub fn actions(&self) -> Arc<Mutex<CellActions>> {
+        self.actions.clone()
+    }
+}
+
+/// The kinds of call a cell made, for its ScreenCell row's fixed action label (no target, value
+/// or title): opening a page, launching an app, input, or only observing.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct CellActions {
+    pub open: bool,
+    pub launch: bool,
+    pub input: bool,
+    /// An app call was refused because computer-use permission is still waiting for the person
+    /// (P3-U G36: the engine opened the needs-you request and refused NotSent).
+    pub permission_pending: bool,
+}
+
+impl CellActions {
+    pub(super) fn note_tab(&mut self, method: super::tabs::TabMethod) {
+        use super::tabs::TabMethod::*;
+        match method {
+            Open | Navigate | Reload => self.open = true,
+            Back | Forward | Click | RightClick | Hover | TypeText | PressKey | Scroll
+            | SetValue | Drag | SelectText | Select | Dialog | Upload | Evaluate => {
+                self.input = true;
+            }
+            // Closing, reading, and managing tabs are not input of their own.
+            Close | Observe | Logs | Screenshot | VerifyState | WaitFor | ListTabs | SelectTab
+            | Claim | Keep | Status | ReadPage => {}
+        }
+    }
+
+    pub(super) fn note_app(&mut self, method: super::app_port::AppMethod) {
+        use super::app_port::AppMethod::*;
+        match method {
+            LaunchApp => self.launch = true,
+            Click | RightClick | Hover | Drag | Scroll | TypeText | PressKey | SetValue
+            | SelectText | InvokeMenu => self.input = true,
+            ListApps | ListWindows | ListMenuBarExtras | BindApp | BringToFront | EndForeground
+            | GetWindowState | GetAccessibilityTree | VerifyState | Screenshot => {}
+        }
+    }
+
+    /// The row's label: the one kind it did, mixed for more than one, observe for none.
+    pub fn kind(self) -> goat2_contracts::ScreenCellActionKind {
+        use goat2_contracts::ScreenCellActionKind as K;
+        match (self.open, self.launch, self.input) {
+            (false, false, false) => K::Observe,
+            (true, false, false) => K::Open,
+            (false, true, false) => K::Launch,
+            (false, false, true) => K::Input,
+            _ => K::Mixed,
+        }
+    }
+}
+
+enum Slot {
+    Ready(Option<OwnedSemaphorePermit>),
+    Waiting(
+        Pin<
+            Box<
+                dyn Future<Output = Result<OwnedSemaphorePermit, tokio::sync::AcquireError>> + Send,
+            >,
+        >,
+    ),
+}
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        if !self.finished {
+            let mut state = self.thread.state.lock().unwrap();
+            state.busy = false;
+            state.reserved = false;
+            state.lost |= self.owns_child;
+            self.idle_ready.notify_waiters();
+        }
+    }
+}
+
+pub struct Supervisor {
+    app_engine: Option<Arc<dyn super::app_port::AppEngine>>,
+    tab_port: Option<Arc<dyn super::relay::TabPort>>,
+    threads: Mutex<HashMap<String, Arc<Thread>>>,
+    slots: Arc<Semaphore>,
+    live_slots: Arc<Semaphore>,
+    idle_ready: Arc<Notify>,
+    path: PathBuf,
+    idle: Duration,
+}
+
+impl Supervisor {
+    pub fn new(path: PathBuf) -> Self {
+        Self::with_idle(path, IDLE)
+    }
+    pub fn with_app_engine(
+        path: PathBuf,
+        app_engine: Option<Arc<dyn super::app_port::AppEngine>>,
+    ) -> Self {
+        let mut supervisor = Self::new(path);
+        supervisor.app_engine = app_engine;
+        supervisor
+    }
+    /// The desktop tab relay screen cells reach tabs through.
+    pub fn with_tab_port(mut self, tab_port: Option<Arc<dyn super::relay::TabPort>>) -> Self {
+        self.tab_port = tab_port;
+        self
+    }
+    pub fn with_idle(path: PathBuf, idle: Duration) -> Self {
+        Self {
+            app_engine: None,
+            tab_port: None,
+            threads: Mutex::new(HashMap::new()),
+            slots: Arc::new(Semaphore::new(CAPACITY)),
+            live_slots: Arc::new(Semaphore::new(CAPACITY)),
+            idle_ready: Arc::new(Notify::new()),
+            path,
+            idle,
+        }
+    }
+
+    pub fn admit(&self, thread_id: &str) -> Result<Ticket, SupervisorError> {
+        let mut threads = self.threads.lock().unwrap();
+        let thread = threads.entry(thread_id.to_owned()).or_default().clone();
+        let mut state = thread.state.lock().unwrap();
+        if state.busy {
+            return Err(SupervisorError::PendingLimit);
+        }
+        state.busy = true;
+        let cancel = thread.cancel.subscribe();
+        // Poll once while serializing admissions: Tokio's semaphore queues on first poll.
+        let mut acquire = Box::pin(self.slots.clone().acquire_owned());
+        let mut cx = Context::from_waker(futures_util::task::noop_waker_ref());
+        let slot = match acquire.as_mut().poll(&mut cx) {
+            Poll::Ready(Ok(permit)) => Slot::Ready(Some(permit)),
+            Poll::Ready(Err(_)) => unreachable!("supervisor semaphore remains open"),
+            Poll::Pending => Slot::Waiting(acquire),
+        };
+        state.reserved = matches!(&slot, Slot::Ready(_));
+        drop(state);
+        drop(threads);
+        Ok(Ticket {
+            thread_id: thread_id.to_owned(),
+            landed: Arc::default(),
+            images: Arc::default(),
+            actions: Arc::default(),
+            thread,
+            cancel,
+            owns_child: false,
+            finished: false,
+            slot,
+            idle_ready: self.idle_ready.clone(),
+        })
+    }
+
+    pub fn cancel(&self, thread_id: &str) {
+        if let Some(thread) = self.threads.lock().unwrap().get(thread_id) {
+            let _state = thread.state.lock().unwrap();
+            thread.cancel.send_modify(|n| *n = n.wrapping_add(1));
+        }
+    }
+
+    /// Updates agent-requested native cursor visibility (`screen.cursor.setEnabled`) on the
+    /// configured app engine within the host's `showAgentCursor` setting.
+    pub async fn set_agent_cursor_enabled(&self, enabled: bool) -> bool {
+        match self.app_engine.as_ref() {
+            Some(engine) => engine.set_agent_cursor_enabled(enabled).await,
+            None => false,
+        }
+    }
+
+    /// Take the least recently used idle child, retaining its live permit until it is reaped.
+    fn evict_idle(&self) -> Option<Session> {
+        let threads = self.threads.lock().unwrap();
+        // Keep the candidate locks until removal. Otherwise the selected child can be taken
+        // by its own cell between the scan and removal, hiding other evictable children.
+        let mut states: Vec<_> = threads
+            .values()
+            .map(|thread| thread.state.lock().unwrap())
+            .collect();
+        let oldest = states
+            .iter()
+            .enumerate()
+            .filter_map(|(index, state)| {
+                if state.reserved {
+                    return None;
+                }
+                state.child.as_ref()?;
+                Some((state.last_used?, index))
+            })
+            .min_by_key(|(at, _)| *at)?
+            .1;
+        let state = &mut states[oldest];
+        let child = state.child.take();
+        if child.is_some() {
+            state.lost = true;
+            if let Some(timer) = state.timer.take() {
+                timer.abort();
+            }
+        }
+        child
+    }
+
+    pub async fn run(
+        &self,
+        mut ticket: Ticket,
+        request: CellRequest<'_>,
+    ) -> Result<CellResult, SupervisorError> {
+        let (permit, waited) = match &mut ticket.slot {
+            Slot::Ready(permit) => (permit.take().expect("ticket used once"), false),
+            Slot::Waiting(acquire) => {
+                let permit = tokio::select! { biased;
+                    _ = ticket.cancel.changed() => return Err(SupervisorError::Stopped),
+                    permit = acquire => permit.expect("supervisor semaphore remains open"),
+                };
+                (permit, true)
+            }
+        };
+        ticket.thread.state.lock().unwrap().reserved = true;
+        if ticket.cancel.has_changed().unwrap_or(true) {
+            return Err(SupervisorError::Stopped);
+        }
+        let mut child = {
+            let mut state = ticket.thread.state.lock().unwrap();
+            let mut child = state.child.take();
+            if let Some(existing) = child.as_mut() {
+                match existing.child().is_alive() {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        state.lost = true;
+                        child = None;
+                    }
+                    Err(error) => {
+                        state.lost = true;
+                        return Err(ChildError::Io(error).into());
+                    }
+                }
+            }
+            child
+        };
+        ticket.owns_child = child.is_some();
+        if child.is_none() {
+            let live = loop {
+                let notified = self.idle_ready.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if let Ok(permit) = self.live_slots.clone().try_acquire_owned() {
+                    break permit;
+                }
+                if let Some(mut idle) = self.evict_idle() {
+                    idle.kill().await;
+                    drop(idle);
+                    continue;
+                }
+                tokio::select! { biased;
+                    _ = ticket.cancel.changed() => return Err(SupervisorError::Stopped),
+                    permit = self.live_slots.clone().acquire_owned() => break permit.expect("live semaphore remains open"),
+                    _ = &mut notified => {},
+                }
+            };
+            // A dropped run signals startup too. The task retains the permit until the child
+            // exits; a successfully booted result owns the same reaping guard as any session.
+            let path = self.path.clone();
+            let (cancel, receiver) = watch::channel(false);
+            let task = tokio::spawn(async move {
+                let child = ScreenChild::spawn_cancellable(&path, receiver).await?;
+                Ok(Session {
+                    child: Some(child),
+                    live: Some(live),
+                    reaped: false,
+                })
+            });
+            let mut startup = Startup { cancel, task };
+            let spawned = tokio::select! { biased;
+                _ = ticket.cancel.changed() => return Err(SupervisorError::Stopped),
+                result = &mut startup.task => result.map_err(|_| ChildError::Io(std::io::Error::other("screen child startup task failed")))??,
+            };
+            ticket.owns_child = true;
+            child = Some(spawned);
+        }
+        let mut child = child.expect("child was spawned");
+        let reset = request.reset;
+        let cell_id = request.cell_id.to_owned();
+        let result = tokio::select! { biased;
+            _ = ticket.cancel.changed() => { child.kill().await; return Err(SupervisorError::Stopped); },
+            result = child.child().run_with_engine(request, &ticket.thread_id, self.app_engine.clone(), self.tab_port.clone(), ticket.thread.bindings.clone(), ticket.landed.clone(), ticket.images.clone(), ticket.actions.clone()) => result,
+        };
+        let (frame, needs_human, unknown_outcome, poisoned) = match result {
+            Ok(outcome) => {
+                let expired = outcome.poisoned
+                    || outcome.needs_human.is_some()
+                    || outcome.unknown_outcome.is_some()
+                    || matches!(
+                        outcome.frame["status"].as_str(),
+                        Some("deadline" | "stopped" | "aborted")
+                    );
+                (
+                    outcome.frame,
+                    outcome.needs_human,
+                    outcome.unknown_outcome,
+                    expired,
+                )
+            }
+            Err(ChildError::Deadline) => {
+                let has_landed = !ticket.landed.lock().unwrap().is_empty();
+                let synthetic = if has_landed {
+                    serde_json::json!({
+                        "t": "result",
+                        "cellId": cell_id,
+                        "status": "failed",
+                        "error": {
+                            "code": "unknown_outcome",
+                            "message": "The cell deadline expired after a call may have landed; inspect the target before retrying."
+                        },
+                        "console": []
+                    })
+                } else {
+                    serde_json::json!({
+                        "t": "result",
+                        "cellId": cell_id,
+                        "status": "deadline",
+                        "error": {
+                            "code": "deadline",
+                            "message": "Cell deadline exceeded."
+                        },
+                        "console": []
+                    })
+                };
+                (synthetic, None, None, true)
+            }
+            Err(other) => return Err(other.into()),
+        };
+        if poisoned {
+            child.kill().await;
+        }
+        let (context_reset, generation, state_restored_to) = {
+            let mut state = ticket.thread.state.lock().unwrap();
+            let context_reset = state.lost && !reset;
+            let state_restored_to = if poisoned {
+                state.last_good_cell_id.clone()
+            } else {
+                if frame["status"].as_str() == Some("completed") {
+                    state.last_good_cell_id = Some(cell_id);
+                }
+                None
+            };
+            state.lost = poisoned;
+            state.child = if poisoned { None } else { Some(child) };
+            state.last_used = Some(Instant::now());
+            if let Some(timer) = state.timer.take() {
+                timer.abort();
+            }
+            state.idle_generation = state.idle_generation.wrapping_add(1);
+            state.busy = false;
+            state.reserved = false;
+            (context_reset, state.idle_generation, state_restored_to)
+        };
+        ticket.finished = true;
+        self.idle_ready.notify_waiters();
+        drop(permit);
+        let thread = Arc::downgrade(&ticket.thread);
+        let idle = self.idle;
+        let timer = tokio::spawn(async move {
+            tokio::time::sleep(idle).await;
+            let Some(thread) = thread.upgrade() else {
+                return;
+            };
+            let child = {
+                let mut state = thread.state.lock().unwrap();
+                if state.idle_generation != generation {
+                    return;
+                }
+                let child = state.child.take();
+                if child.is_some() {
+                    state.lost = true;
+                }
+                child
+            };
+            if let Some(mut child) = child {
+                child.kill().await;
+            }
+        });
+        let mut state = ticket.thread.state.lock().unwrap();
+        if state.idle_generation == generation {
+            state.timer = Some(timer);
+        } else {
+            timer.abort();
+        }
+        Ok(CellResult {
+            frame,
+            waited,
+            context_reset,
+            possibly_landed_call_ids: ticket.landed.lock().unwrap().iter().copied().collect(),
+            poisoned,
+            state_restored_to,
+            needs_human,
+            unknown_outcome,
+        })
+    }
+}

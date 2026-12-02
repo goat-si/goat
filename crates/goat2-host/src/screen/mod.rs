@@ -1,11 +1,14 @@
-//! Host-side screen and code cell process management.
-pub mod app_port;
-pub mod child;
-pub mod goat_port;
-pub mod journal;
-pub mod relay;
-pub mod supervisor;
-mod tabs;
-#[doc(hidden)]
-pub mod test_support;
-pub mod win_sandbox;
+//! Host-side screen and code cell process management (re-exported from `goat2-screen`).
+
+pub use goat2_screen::*;
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn screen_reexports_preserve_host_surface() {
+        assert_eq!(super::goat_port::CellMode::Screen.as_wire(), "screen");
+        assert_eq!(super::goat_port::CellMode::Code.as_wire(), "code");
+        let relay = super::relay::TabRelay::new();
+        assert!(!relay.serves_permission_guide());
+    }
+}

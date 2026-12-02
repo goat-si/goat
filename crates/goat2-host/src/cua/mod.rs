@@ -1,38 +1,44 @@
-//! Computer use (lane P3-U): the host side of goat-cu's cua-driver.
-//!
-//! The host runs the pinned driver as its own child (`cua-driver mcp --direct --embedded`), so
-//! macOS attributes Accessibility and Screen Recording to the app the host runs in (GOAT 2 (Dev)):
-//! the driver never prompts and never relaunches itself under its own identity. Every call goes
-//! through [driver::CuaDriver]: typed requests and results come from goat-cu's own
-//! `cua-driver-contract` crate at the driver's commit ([pin]), and the capability manifest
-//! ([manifest], v1 ADR-0022) is the launch-time ceiling the driver enforces on every call. The
-//! driver carries the input guards (security prompts, Save/Open dialogs, key hand-back, screen
-//! lock, held-input journal); this module wires them to the host and never re-implements them.
+//! Computer use (lane P3-U): thin host boundary shim over `goat2-cua` plus host-specific
+//! `desk` ([desk::HostDesk] implementing [engine::ApprovalDesk]).
 
-pub mod action_outcome;
-pub mod approvals;
-pub mod cursor_sync;
 pub mod desk;
-pub mod desktop;
-pub mod desktop_apps;
-pub mod driver;
-pub mod driver_outcome;
-pub mod engine;
-pub mod helper;
-pub mod human_input;
-pub mod input_log;
-pub mod js;
-pub mod lease_messages;
-pub mod leases;
-pub mod manifest;
-pub mod permissions;
-pub mod pin;
-pub mod screen_error;
-pub mod status;
-pub mod terminal;
 
-pub use driver::{CuaDriver, CuaError, DriverLaunch, ToolReply};
-pub use permissions::{HostTcc, Permission, PermissionStatus};
+pub use goat2_cua::*;
+
+impl From<goat2_cua::CuaPermissionError> for crate::api::SurfaceError {
+    fn from(err: goat2_cua::CuaPermissionError) -> Self {
+        Self {
+            code: err.code,
+            reason: err.reason,
+            message: err.message,
+            retryable: err.retryable,
+            details: err.details,
+        }
+    }
+}
 
 #[cfg(test)]
-mod v1_reply_tests;
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn cua_permission_error_maps_to_surface_error_losslessly() {
+        let missing = permissions::not_ready_error(&[Permission::ScreenRecording], "GOAT 2 (Dev)");
+        let surface: crate::api::SurfaceError = missing.clone().into();
+        assert_eq!(surface.code, crate::api::ErrorCode::Unavailable);
+        assert_eq!(surface.reason, "computer_use_permission_missing");
+        assert_eq!(surface.message, missing.message);
+        assert!(!surface.retryable);
+        assert_eq!(surface.details, missing.details);
+
+        let src = json!({"responsible_executable": "/x/cua-driver"});
+        let unverified = permissions::identity_unverified_error(Some(&src), "GOAT 2 (Dev)");
+        let surface: crate::api::SurfaceError = unverified.clone().into();
+        assert_eq!(surface.code, crate::api::ErrorCode::Unavailable);
+        assert_eq!(surface.reason, "computer_use_identity_unverified");
+        assert_eq!(surface.message, unverified.message);
+        assert!(!surface.retryable);
+        assert_eq!(surface.details, unverified.details);
+    }
+}
