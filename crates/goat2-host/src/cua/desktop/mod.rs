@@ -37,3 +37,5 @@ pub mod windows;
 
 #[cfg(test)]
 mod v1_window_tests;
+
+pub mod settle;

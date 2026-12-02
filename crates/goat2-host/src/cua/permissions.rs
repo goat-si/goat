@@ -768,6 +768,264 @@ pub fn input_monitoring_warning(app_name: &str) -> String {
     )
 }
 
+pub const ENFORCE_GATEKEEPER_ENV: &str = "GOAT2_CUA_ENFORCE_GATEKEEPER";
+pub const AUTOMATION_SETTINGS_URL: &str =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation";
+pub const AUTOMATION_SETTINGS_PANE: &str = "Automation";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GatekeeperPolicy {
+    Advisory,
+    EnforceRelease,
+}
+impl GatekeeperPolicy {
+    pub fn from_env() -> Self {
+        if std::env::var(ENFORCE_GATEKEEPER_ENV).ok().is_some_and(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        }) {
+            Self::EnforceRelease
+        } else {
+            Self::Advisory
+        }
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GatekeeperAssessment {
+    Accepted { source: Option<String> },
+    SkippedAdHocDev,
+    Rejected { reason: String },
+    Unavailable { reason: String },
+}
+impl GatekeeperAssessment {
+    pub fn is_blocking(&self, bundle_id: &str, policy: GatekeeperPolicy) -> bool {
+        policy == GatekeeperPolicy::EnforceRelease
+            && is_release_or_nightly_goat_bundle_id(bundle_id)
+            && matches!(self, Self::Rejected { .. })
+    }
+    pub fn diagnostic_note(&self, bundle_id: &str) -> Option<String> {
+        match self {
+            Self::Rejected { reason } => Some(format!(
+                "Gatekeeper rejected {bundle_id}: {}",
+                reason.split_whitespace().collect::<Vec<_>>().join(" ")
+            )),
+            _ => None,
+        }
+    }
+}
+pub fn parse_spctl_assessment(stdout: &str, stderr: &str, success: bool) -> GatekeeperAssessment {
+    let mut lines = stderr
+        .lines()
+        .chain(stdout.lines())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if success {
+        GatekeeperAssessment::Accepted {
+            source: lines
+                .filter_map(|line| line.strip_prefix("source="))
+                .next()
+                .map(str::to_owned),
+        }
+    } else {
+        GatekeeperAssessment::Rejected {
+            reason: lines.next().unwrap_or("assessment failed").to_owned(),
+        }
+    }
+}
+pub fn assess_gatekeeper(
+    app: &std::path::Path,
+    info: &CodeSignatureInfo,
+    mode: BundleTrustMode,
+) -> GatekeeperAssessment {
+    if mode == BundleTrustMode::AllowAdHocDevOnly
+        && is_dev_goat_bundle_id(&info.bundle_id)
+        && info.team_id.is_none()
+    {
+        return GatekeeperAssessment::SkippedAdHocDev;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        match run_bounded(
+            std::process::Command::new("/usr/sbin/spctl")
+                .args(["--assess", "--type", "execute", "--verbose=4"])
+                .arg(app),
+            TOOL_TIMEOUT,
+        ) {
+            Some(out) => parse_spctl_assessment(
+                &String::from_utf8_lossy(&out.stdout),
+                &String::from_utf8_lossy(&out.stderr),
+                out.status.success(),
+            ),
+            None => GatekeeperAssessment::Unavailable {
+                reason: "spctl timed out or could not start".into(),
+            },
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        GatekeeperAssessment::Unavailable {
+            reason: "Gatekeeper assessment is macOS only".into(),
+        }
+    }
+}
+pub fn read_bundle_short_version(app: &std::path::Path) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        plist_value(app, "CFBundleShortVersionString")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        None
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutomationGrantStatus {
+    Granted,
+    Denied,
+    NotDetermined,
+    AppNotRunning,
+    Unknown,
+}
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationTargetStatus {
+    pub bundle_id: String,
+    pub status: AutomationGrantStatus,
+}
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationDiagnostics {
+    pub status: AutomationGrantStatus,
+    #[serde(default)]
+    pub targets: Vec<AutomationTargetStatus>,
+    #[serde(default = "default_automation_pane")]
+    pub settings_pane: String,
+    #[serde(default = "default_automation_url")]
+    pub settings_url: String,
+}
+fn default_automation_pane() -> String {
+    AUTOMATION_SETTINGS_PANE.into()
+}
+fn default_automation_url() -> String {
+    AUTOMATION_SETTINGS_URL.into()
+}
+impl Default for AutomationDiagnostics {
+    fn default() -> Self {
+        Self {
+            status: AutomationGrantStatus::Unknown,
+            targets: Vec::new(),
+            settings_pane: default_automation_pane(),
+            settings_url: default_automation_url(),
+        }
+    }
+}
+impl AutomationDiagnostics {
+    pub fn from_targets(targets: Vec<AutomationTargetStatus>) -> Self {
+        use AutomationGrantStatus::*;
+        let status = [Denied, Granted, NotDetermined, AppNotRunning]
+            .into_iter()
+            .find(|s| targets.iter().any(|t| t.status == *s))
+            .unwrap_or(Unknown);
+        Self {
+            status,
+            targets,
+            ..Self::default()
+        }
+    }
+    pub fn diagnostic_note(&self, app_name: &str) -> Option<String> {
+        if self.status != AutomationGrantStatus::Denied {
+            return None;
+        }
+        let ids = self
+            .targets
+            .iter()
+            .filter(|t| t.status == AutomationGrantStatus::Denied)
+            .map(|t| t.bundle_id.as_str())
+            .collect::<Vec<_>>();
+        let targets = if ids.is_empty() {
+            String::new()
+        } else {
+            format!(" for {}", ids.join(", "))
+        };
+        Some(format!(
+            "Allow {app_name} automation{targets} in System Settings > Privacy & Security > Automation."
+        ))
+    }
+}
+pub fn automation_status_from_osstatus(code: i32) -> AutomationGrantStatus {
+    match code {
+        0 => AutomationGrantStatus::Granted,
+        -1743 => AutomationGrantStatus::Denied,
+        -1744 => AutomationGrantStatus::NotDetermined,
+        -600 => AutomationGrantStatus::AppNotRunning,
+        _ => AutomationGrantStatus::Unknown,
+    }
+}
+pub fn probe_automation_tcc(target_bundle_id: &str) -> AutomationGrantStatus {
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::c_void;
+        #[repr(C)]
+        struct AEDesc {
+            descriptor_type: u32,
+            data_handle: *mut c_void,
+        }
+        #[link(name = "CoreServices", kind = "framework")]
+        unsafe extern "C" {
+            fn AECreateDesc(kind: u32, data: *const c_void, size: isize, desc: *mut AEDesc) -> i32;
+            fn AEDisposeDesc(desc: *mut AEDesc) -> i32;
+            fn AEDeterminePermissionToAutomateTarget(
+                target: *const AEDesc,
+                event_class: u32,
+                event_id: u32,
+                ask: u8,
+            ) -> i32;
+        }
+        if target_bundle_id.is_empty() || !target_bundle_id.is_ascii() {
+            return AutomationGrantStatus::Unknown;
+        }
+        let bytes = target_bundle_id.as_bytes();
+        let mut desc = AEDesc {
+            descriptor_type: 0,
+            data_handle: std::ptr::null_mut(),
+        };
+        // AEDesc is initialized by AECreateDesc and disposed exactly once on success.
+        unsafe {
+            if AECreateDesc(
+                0x62756e64,
+                bytes.as_ptr().cast(),
+                bytes.len() as isize,
+                &mut desc,
+            ) != 0
+            {
+                return AutomationGrantStatus::Unknown;
+            }
+            let result = AEDeterminePermissionToAutomateTarget(&desc, 0x2a2a2a2a, 0x2a2a2a2a, 0);
+            AEDisposeDesc(&mut desc);
+            automation_status_from_osstatus(result)
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = target_bundle_id;
+        AutomationGrantStatus::Unknown
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PermissionDiagnostics {
+    pub accessibility: bool,
+    pub screen_recording: bool,
+    pub automation: AutomationDiagnostics,
+    pub gatekeeper: Option<GatekeeperAssessment>,
+
+}
+
 /// The driver's `check_permissions` structuredContent (fields GOAT reads).
 #[derive(Debug, Clone, Deserialize)]
 pub struct PermissionStatus {
@@ -776,6 +1034,9 @@ pub struct PermissionStatus {
     /// Optional Input Monitoring grant status (non-blocking; used for physical Esc emergency stop).
     #[serde(default, alias = "inputMonitoring")]
     pub input_monitoring: Option<bool>,
+    #[serde(default)]
+    pub automation: Option<AutomationDiagnostics>,
+
     /// Who the grants belong to (`attribution`, `embedded`, responsible process).
     #[serde(default)]
     pub source: Option<Value>,
@@ -786,6 +1047,14 @@ pub struct PermissionStatus {
 }
 
 impl PermissionStatus {
+    pub fn diagnostics(&self) -> PermissionDiagnostics {
+        PermissionDiagnostics {
+            accessibility: self.accessibility,
+            screen_recording: self.screen_recording,
+            automation: self.automation.clone().unwrap_or_default(),
+            gatekeeper: None,
+        }
+    }
     /// Missing grants, Accessibility first.
     pub fn missing(&self) -> Vec<Permission> {
         let mut missing = Vec::new();
@@ -977,6 +1246,71 @@ mod tests {
     /// G36: through the helper, the grants are the helper service's: the driver must report the
     /// helper's pid as its responsible process, the helper must be a GOAT 2 helper, and the
     /// host must still run inside a GOAT app.
+    #[test]
+    fn gatekeeper_and_automation_diagnostics_are_non_breaking() {
+        let accepted =
+            parse_spctl_assessment("", "/path: accepted\nsource=Notarized Developer ID\n", true);
+        assert_eq!(
+            accepted,
+            GatekeeperAssessment::Accepted {
+                source: Some("Notarized Developer ID".into())
+            }
+        );
+        let rejected = parse_spctl_assessment("", "/path: rejected\nsource=Unnotarized\n", false);
+        assert!(!rejected.is_blocking("si.goat.goat2", GatekeeperPolicy::Advisory));
+        assert!(rejected.is_blocking("si.goat.goat2", GatekeeperPolicy::EnforceRelease));
+        assert!(!rejected.is_blocking("si.goat.goat2.dev", GatekeeperPolicy::EnforceRelease));
+        assert!(
+            rejected
+                .diagnostic_note("si.goat.goat2")
+                .unwrap()
+                .contains("rejected")
+        );
+        let info = CodeSignatureInfo {
+            bundle_id: "si.goat.goat2.dev".into(),
+            cdhash: "abc".into(),
+            team_id: None,
+        };
+        assert_eq!(
+            assess_gatekeeper(
+                std::path::Path::new("/absent"),
+                &info,
+                BundleTrustMode::AllowAdHocDevOnly
+            ),
+            GatekeeperAssessment::SkippedAdHocDev
+        );
+        for (code, expected) in [
+            (0, AutomationGrantStatus::Granted),
+            (-1743, AutomationGrantStatus::Denied),
+            (-1744, AutomationGrantStatus::NotDetermined),
+            (-600, AutomationGrantStatus::AppNotRunning),
+            (4, AutomationGrantStatus::Unknown),
+        ] {
+            assert_eq!(automation_status_from_osstatus(code), expected);
+        }
+        let diag = AutomationDiagnostics::from_targets(vec![
+            AutomationTargetStatus {
+                bundle_id: "com.example.target".into(),
+                status: AutomationGrantStatus::Denied,
+            },
+            AutomationTargetStatus {
+                bundle_id: "com.example.ok".into(),
+                status: AutomationGrantStatus::Granted,
+            },
+        ]);
+        assert_eq!(diag.status, AutomationGrantStatus::Denied);
+        let note = diag.diagnostic_note("GOAT").unwrap();
+        assert!(
+            note.contains("com.example.target")
+                && note.contains("System Settings > Privacy & Security > Automation")
+                && !note.contains("com.example.ok")
+        );
+        assert_eq!(
+            AutomationDiagnostics::default().status,
+            AutomationGrantStatus::Unknown
+        );
+    }
+
     #[test]
     fn through_the_helper_only_the_helper_service_counts() {
         let helper = |pid: u32, id: &str| super::super::driver::HelperHello {

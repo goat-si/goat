@@ -119,6 +119,9 @@ fn says_not_sent(structured: &Map<String, Value>) -> bool {
 
 /// v1 ComputerUseRefusalDetail (contracts/cua.ts), with ComputerUseControlEnd's literals.
 pub const REFUSAL_DETAILS: &[&str] = &[
+    "save_panel_restricted",
+    "security_prompt",
+    "pointer_busy",
     "target_busy",
     "invalid_target",
     "control_idle",
@@ -400,6 +403,9 @@ fn classified_safety(
             None,
         );
     }
+    if effect == EffectKind::Write && str_of(structured.get("effect")) == Some("unverifiable") {
+        return classify(effect, OutcomeStatus::Indeterminate, Some(true), None);
+    }
     let effect_absent = structured.get("effect").is_none();
     let absent_or_refused = effect_absent || str_of(structured.get("effect")) == Some("refused");
     let rpc_failed = error.is_some() || is_true(result.and_then(|r| r.get("isError")));
@@ -419,6 +425,21 @@ fn classified_safety(
         Some(refusal) => refusal.get("code"),
         None => structured.get("code"),
     };
+    if absent_or_refused
+        && str_of(refusal_code).is_some_and(|c| {
+            matches!(
+                crate::cua::refusal_routing::classify_driver_refusal_code(c),
+                Some(crate::cua::refusal_routing::StructuredDriverRefusal::PointerBusy)
+            )
+        })
+    {
+        return classify(
+            effect,
+            OutcomeStatus::Refused,
+            Some(false),
+            Some(RefusalCategory::Transient),
+        );
+    }
     if matches!(
         str_of(refusal_code),
         Some(
@@ -501,7 +522,7 @@ fn refusal_category(detail: &str) -> RefusalCategory {
         "target_busy" | "app_busy" | "invalid_target" | "wrong_display" | "app_not_approved" => {
             RefusalCategory::Reobserve
         }
-        "capture_hide_unconfirmed" => RefusalCategory::Transient,
+        "capture_hide_unconfirmed" | "pointer_busy" => RefusalCategory::Transient,
         "foreground_not_approved"
         | "desktop_capture_off"
         | "screen_shared"

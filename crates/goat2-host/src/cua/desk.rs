@@ -267,6 +267,15 @@ pub fn request_id(thread: &ThreadId, run: &RunId, app: &str) -> RequestId {
     ))
 }
 
+/// Deterministic request id for a per-run whole-desktop foreground control approval (S1-12).
+/// Never auto-inherited across runs.
+pub fn foreground_request_id(thread: &ThreadId, run: &RunId) -> RequestId {
+    RequestId::new(format!(
+        "cua_{}",
+        crate::util::stable_id(&[thread.as_str(), "cua.foreground_approval", run.as_str()])
+    ))
+}
+
 /// The "Paused, you used the screen" request's id: one per thread, run and pause (the pause's
 /// start, wall ms). The cua_ prefix makes the actor close it with its run like an approval.
 pub fn resume_request_id(thread: &ThreadId, run: &RunId, paused_at: i64) -> RequestId {
@@ -902,6 +911,16 @@ impl ApprovalDesk for HostDesk {
             Ok(RequestState::Decided(answer)) => Some(answer),
             _ => None,
         }
+    }
+
+    async fn foreground_allowed(&self, thread: &ThreadId, run: &RunId) -> bool {
+        matches!(
+            self.state(thread, &foreground_request_id(thread, run), None)
+                .await,
+            Ok(RequestState::Decided(
+                AppAnswer::AllowOnce | AppAnswer::AlwaysAllow
+            ))
+        )
     }
 
     /// Stop or the run's end: the thread has no active run (a host that is gone counts as none).

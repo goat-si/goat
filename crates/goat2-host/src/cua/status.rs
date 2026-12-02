@@ -394,6 +394,17 @@ pub fn answer_with_meta(
         (None, Some(probe_note)) => Some(probe_note.to_owned()),
         (None, None) => None,
     };
+    let auto_note = match probe {
+        Probe::Answered(status) => status
+            .automation
+            .as_ref()
+            .and_then(|a| a.diagnostic_note(app)),
+        _ => None,
+    };
+    let combined_diagnostic = match (combined_diagnostic, auto_note) {
+        (Some(a), Some(b)) => Some(format!("{a}; {b}")),
+        (a, b) => a.or(b),
+    };
     let diagnostic_reason = combined_diagnostic
         .as_deref()
         .and_then(|s| clean_wire_line(s, 1024));
@@ -531,6 +542,37 @@ mod tests {
         let back: ComputerUsePermissions = serde_json::from_value(value.clone()).unwrap();
         assert_eq!(&back, p);
         value
+    }
+
+    #[test]
+    fn automation_denial_is_diagnostic_and_does_not_change_ready() {
+        use super::super::permissions::{
+            AutomationDiagnostics, AutomationGrantStatus, AutomationTargetStatus,
+        };
+        let mut s = status(true, true, 500);
+        s.automation = Some(AutomationDiagnostics::from_targets(vec![
+            AutomationTargetStatus {
+                bundle_id: "com.example.target".into(),
+                status: AutomationGrantStatus::Denied,
+            },
+        ]));
+        let meta = StatusMeta {
+            diagnostic_reason: Some("existing".into()),
+            ..Default::default()
+        };
+        let v = wire(&answer_with_meta(
+            &Probe::Answered(s),
+            &goat("si.goat.goat2.dev"),
+            1,
+            &meta,
+        ));
+        assert_eq!(v["state"], "ready");
+        let note = v["diagnosticReason"].as_str().unwrap();
+        assert!(
+            note.contains("existing; ")
+                && note.contains("com.example.target")
+                && note.contains("Automation")
+        );
     }
 
     #[test]

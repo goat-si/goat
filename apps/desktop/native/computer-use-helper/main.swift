@@ -749,11 +749,36 @@ final class PrivateModeWatch {
   var active: (pid: Int, windowId: Int)?
   /// Last reported console screen-lock state under watchId.
   var screenLocked = false
+  var privateModeOverride: Bool? = nil
+  var allowedPids: Set<Int> = []
+  var excludedBundleIds: Set<String> = []
+  var lastRedactRects: [RedactRect] = []
 
   /// The window a focus answer holds private, or nil when nothing does.
   private func privateTarget(_ focus: FocusedSecureField) -> (pid: Int, windowId: Int)? {
-    if HelperSafety.privateModeDisabled { return nil }
-    return HelperSafety.pausingWindow(focus)
+    if !HelperSafety.isPrivateModeEnabled(override: privateModeOverride) { return nil }
+    return HelperSafety.pausingWindow(focus, disabled: false)
+  }
+
+  private func currentPrivateTarget() -> ((pid: Int, windowId: Int)?, [RedactRect]) {
+    guard HelperSafety.isPrivateModeEnabled(override: privateModeOverride) else { return (nil, []) }
+    let secureTarget = privateTarget(focusedSecureField())
+    let secureRects = secureTarget.flatMap { focusedSecureRect(pid: $0.pid) }.map { [$0] } ?? []
+    guard let app = NSWorkspace.shared.frontmostApplication,
+      let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]],
+      let window = windows.first(where: { ($0[kCGWindowOwnerPID as String] as? Int) == Int(app.processIdentifier) && ($0[kCGWindowLayer as String] as? Int) == 0 }),
+      let windowId = window[kCGWindowNumber as String] as? Int
+    else { return (secureTarget, secureRects) }
+    let pid = Int(app.processIdentifier)
+    let blocked = HelperSafety.isBlockedApp(bundleId: app.bundleIdentifier, extraBlocked: excludedBundleIds)
+      || (!allowedPids.isEmpty && !allowedPids.contains(pid))
+    guard blocked || HelperSafety.isPrivateBrowsingTitle(window[kCGWindowName as String] as? String, bundleId: app.bundleIdentifier) else { return (secureTarget, secureRects) }
+    var rects: [RedactRect] = []
+    if let bounds = window[kCGWindowBounds as String] as? NSDictionary,
+      let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary), rect.width > 0, rect.height > 0 {
+      rects = [RedactRect(x: Int(rect.minX.rounded(.down)), y: Int(rect.minY.rounded(.down)), width: Int(rect.maxX.rounded(.up) - rect.minX.rounded(.down)), height: Int(rect.maxY.rounded(.up) - rect.minY.rounded(.down)))]
+    }
+    return ((pid, windowId), rects)
   }
 
   private func currentScreenLocked() -> Bool {
@@ -768,6 +793,9 @@ final class PrivateModeWatch {
       // The old watch clears what it reported before its replacement answers.
       clear()
       clearScreenLocked()
+      self.privateModeOverride = params["privateMode"] as? Bool
+      self.allowedPids = Set(params["allowedPids"] as? [Int] ?? [])
+      self.excludedBundleIds = Set(params["excludedBundleIds"] as? [String] ?? [])
       self.watchId = watchId
       if timer == nil {
         let source = DispatchSource.makeTimerSource(queue: queue)
@@ -796,7 +824,8 @@ final class PrivateModeWatch {
   func announce() {
     queue.async { [weak self] in
       guard let self, self.watchId != nil else { return }
-      let now = self.privateTarget(focusedSecureField())
+      let (now, rects) = self.currentPrivateTarget()
+      self.lastRedactRects = rects
       self.active = now
       self.send(active: now != nil, target: now ?? (pid: 0, windowId: 0))
       let locked = self.currentScreenLocked()
@@ -810,6 +839,7 @@ final class PrivateModeWatch {
   private func clear() {
     if let previous = active { send(active: false, target: previous) }
     active = nil
+    lastRedactRects = []
   }
 
   private func clearScreenLocked() {
@@ -832,11 +862,12 @@ final class PrivateModeWatch {
       screenLocked = locked
       sendScreenLocked(active: locked)
     }
-    let now = privateTarget(focusedSecureField())
-    if now?.pid == active?.pid && now?.windowId == active?.windowId { return }
+    let (now, rects) = currentPrivateTarget()
+    if now?.pid == active?.pid && now?.windowId == active?.windowId && rects == lastRedactRects { return }
     clear()
     if let now {
       active = now
+      lastRedactRects = rects
       send(active: true, target: now)
     }
   }
@@ -847,7 +878,8 @@ final class PrivateModeWatch {
       "type": "event",
       "watchId": watchId,
       "event": HelperSafety.safetySignal(
-        type: "privateMode", active: active, pid: target.pid, windowId: target.windowId),
+        type: "privateMode", active: active, pid: target.pid, windowId: target.windowId,
+        redactRects: active ? lastRedactRects : []),
     ])
   }
 
@@ -893,6 +925,28 @@ func focusedSecureField() -> FocusedSecureField {
   var pid: pid_t = 0
   guard AXUIElementGetPid(element, &pid) == .success else { return .unknown }
   return .secure(pid: Int(pid), windowId: frontWindow(of: pid) ?? 0)
+}
+
+/// Reads only geometry of a verified secure focused element, never its value.
+func focusedSecureRect(pid: Int) -> RedactRect? {
+  var focused: CFTypeRef?
+  guard AXUIElementCopyAttributeValue(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute as CFString, &focused) == .success,
+    let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
+  let element = focused as! AXUIElement
+  var owner: pid_t = 0
+  guard AXUIElementGetPid(element, &owner) == .success, Int(owner) == pid else { return nil }
+  var role: CFTypeRef?, subrole: CFTypeRef?, position: CFTypeRef?, size: CFTypeRef?
+  _ = AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role)
+  _ = AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole)
+  guard HelperSafety.isSecureTextField(role: role as? String, subrole: subrole as? String),
+    AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &position) == .success,
+    AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &size) == .success,
+    let position, let size, CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID() else { return nil }
+  var point = CGPoint.zero, dimensions = CGSize.zero
+  guard AXValueGetValue(position as! AXValue, .cgPoint, &point), AXValueGetValue(size as! AXValue, .cgSize, &dimensions),
+    point.x.isFinite, point.y.isFinite, dimensions.width.isFinite, dimensions.height.isFinite,
+    dimensions.width > 0, dimensions.height > 0 else { return nil }
+  return RedactRect(x: Int(point.x.rounded(.down)), y: Int(point.y.rounded(.down)), width: Int((point.x + dimensions.width).rounded(.up) - point.x.rounded(.down)), height: Int((point.y + dimensions.height).rounded(.up) - point.y.rounded(.down)))
 }
 
 /// The app's frontmost ordinary window: the one its focused field almost always sits in.
