@@ -32,6 +32,11 @@ pub const MIN_INTERVAL_MS: u64 = 60_000;
 
 /// Prefix used for scheduled task firing client request IDs.
 pub(crate) const SCHEDULED_FIRING_PREFIX: &str = "fire_";
+pub(crate) const WEBHOOK_FIRING_PREFIX: &str = "whdel-";
+
+pub(crate) fn is_scheduled_firing_id(id: &str) -> bool {
+    id.starts_with(SCHEDULED_FIRING_PREFIX) || id.starts_with(WEBHOOK_FIRING_PREFIX)
+}
 
 /// Maximum number of recent run records retained per task.
 pub const MAX_RECENT_RUNS: usize = 20;
