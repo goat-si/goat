@@ -1161,6 +1161,11 @@ impl CellActions {
             SelectText => "selectText",
             VerifyState => "verify",
             WaitFor => "waitFor",
+            Fetch => "fetch",
+            FillSecret => "fillSecret",
+            FillLogin => "fillLogin",
+            FillCard => "fillCard",
+            FillOneTimeCode => "fillOneTimeCode",
         };
         self.push_step(verb);
     }
