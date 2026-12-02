@@ -1191,6 +1191,32 @@ impl ScreenChild {
                                     continue;
                                 }
 
+                                // Plan mode is strictly read-only: refuse all browser tab, cursor,
+                                // and desktop app calls from inside `code.run` (`goat_run`) or
+                                // `screen.run` before touching `tab_port`, `landed`, or `engine`.
+                                if cell_in_plan_mode(code_ctx.as_ref(), engine.as_deref(), thread)
+                                    .await
+                                {
+                                    send_frame(
+                                        input,
+                                        &json!({
+                                            "t": "reply",
+                                            "cellId": cell_id,
+                                            "callId": frame["callId"],
+                                            "error": {
+                                                "code": "plan_mode_read_only",
+                                                "message": format!(
+                                                    "{method_name} is refused while this thread is in Plan mode (read-only)."
+                                                ),
+                                                "effectStarted": false,
+                                                "nothingSent": true
+                                            }
+                                        }),
+                                    )
+                                    .await?;
+                                    continue;
+                                }
+
                                 // Host-owned cursor state / native overlay toggle (`screen.cursor.*`).
                                 if matches!(method_name, "cursor_state" | "cursor_set_enabled") {
                                     let response = handle_cursor_call(
@@ -1792,6 +1818,24 @@ impl Drop for ScreenChild {
     fn drop(&mut self) {
         self.kill_group();
     }
+}
+
+async fn cell_in_plan_mode(
+    code_ctx: Option<&super::goat_port::CodeCellRunContext>,
+    engine: Option<&dyn super::app_port::AppEngine>,
+    thread: &str,
+) -> bool {
+    if let Some(ctx) = code_ctx
+        && ctx.port.is_plan_mode().await
+    {
+        return true;
+    }
+    if let Some(engine) = engine {
+        return engine
+            .is_plan_mode(&goat2_contracts::ThreadId::new(thread))
+            .await;
+    }
+    false
 }
 
 async fn handle_cursor_call(
@@ -3163,6 +3207,178 @@ read reply
             "{}",
             replies[4]
         );
+        assert!(landed.lock().unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn code_cell_in_plan_mode_refuses_screen_tab_cursor_and_app_calls_with_plan_mode_read_only()
+     {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct PlanReadOnlyPort {
+            reads: AtomicUsize,
+        }
+        #[async_trait::async_trait]
+        impl super::super::goat_port::GoatCallPort for PlanReadOnlyPort {
+            fn is_read_only(&self, path: &str) -> Option<bool> {
+                Some(path == "thread.list")
+            }
+            async fn call(
+                &self,
+                path: &str,
+                _args: Value,
+                _idempotency_key: Option<String>,
+                _meta: super::super::goat_port::CodeCellCallMeta,
+            ) -> super::super::goat_port::GoatCallOutcome {
+                self.reads.fetch_add(1, Ordering::AcqRel);
+                super::super::goat_port::GoatCallOutcome::Ok {
+                    value: json!({ "path": path, "ok": true }),
+                }
+            }
+            fn redact_text(&self, text: &str) -> String {
+                text.to_owned()
+            }
+            async fn is_plan_mode(&self) -> bool {
+                true
+            }
+        }
+
+        struct SpyTabPort {
+            sends: AtomicUsize,
+        }
+        #[async_trait::async_trait]
+        impl super::super::relay::TabPort for SpyTabPort {
+            fn thread_key(
+                &self,
+                thread: &goat2_contracts::ThreadId,
+            ) -> Option<goat2_contracts::screen_relay::ScreenRelayThreadKey> {
+                goat2_contracts::screen_relay::ScreenRelayThreadKey::new(format!(
+                    "env:{}",
+                    thread.as_str()
+                ))
+            }
+            async fn send(
+                &self,
+                _thread: &goat2_contracts::ThreadId,
+                _request: goat2_contracts::screen_relay::ScreenTabRequest,
+                _deadline: tokio::time::Instant,
+            ) -> super::super::relay::TabSend {
+                self.sends.fetch_add(1, Ordering::AcqRel);
+                panic!("Plan mode must never dispatch tab requests to TabPort");
+            }
+        }
+
+        let record = "printf '%s\\n' \"$reply\" >> \"$0.replies\"\n";
+        let calls: String = [
+            // 1. Browser open_tab from goat_run in Plan mode -> must be refused
+            call_line(1, "open_tab", "{\"url\":\"https://example.com\"}", None),
+            // 2. Tab click on a tab target -> must be refused
+            call_line(
+                2,
+                "click",
+                "{\"ref\":1}",
+                Some("{\"kind\":\"tab\",\"id\":\"tab-1\"}"),
+            ),
+            // 3. Tab type_text -> must be refused
+            call_line(
+                3,
+                "type_text",
+                "{\"text\":\"secret\"}",
+                Some("{\"kind\":\"tab\",\"id\":\"tab-1\"}"),
+            ),
+            // 4. Tab evaluate -> must be refused
+            call_line(
+                4,
+                "tab_evaluate",
+                "{\"expression\":\"document.cookie\"}",
+                Some("{\"kind\":\"tab\",\"id\":\"tab-1\"}"),
+            ),
+            // 5. Tab upload -> must be refused
+            call_line(
+                5,
+                "tab_upload",
+                "{\"ref\":1,\"paths\":[\"/etc/passwd\"]}",
+                Some("{\"kind\":\"tab\",\"id\":\"tab-1\"}"),
+            ),
+            // 6. Cursor toggle -> must be refused
+            call_line(6, "cursor_set_enabled", "{\"enabled\":true}", None),
+            // 7. Desktop app click -> must be refused
+            call_line(
+                7,
+                "click",
+                "{\"ref\":1}",
+                Some("{\"kind\":\"app\",\"id\":\"app-1\"}"),
+            ),
+            // 8. Read-only goat.call inside the same Plan code cell -> stays allowed
+            "echo '{\"t\":\"call\",\"runId\":\"run\",\"turnId\":\"turn\",\"cellId\":\"cell\",\"callId\":8,\"method\":\"goat.call\",\"path\":\"thread.list\",\"args\":[{}]}'\nread reply\n"
+                .to_owned(),
+        ]
+        .into_iter()
+        .map(|line| line + record)
+        .collect();
+
+        let dir = tempfile::tempdir().unwrap();
+        let port = std::sync::Arc::new(PlanReadOnlyPort {
+            reads: AtomicUsize::new(0),
+        });
+        let spy_tabs = std::sync::Arc::new(SpyTabPort {
+            sends: AtomicUsize::new(0),
+        });
+        let app = std::sync::Arc::new(super::super::app_port::fake::FakeApp::new());
+        let journal = std::sync::Arc::new(super::super::journal::CellJournalStore::new());
+        journal.create_lineage("plan-thread", "lineage-plan-1");
+        let landed = std::sync::Arc::new(std::sync::Mutex::new(Default::default()));
+        let path = protocol_child(dir.path(), &calls);
+        let mut child = ScreenChild::spawn(&path).await.unwrap();
+        let result = child
+            .run_with_engine(
+                CellRequest {
+                    run_id: "run",
+                    turn_id: "turn",
+                    cell_id: "cell",
+                    code: "",
+                    reset: false,
+                    limits: json!({}),
+                    wall_ms: 30_000,
+                    mode: super::super::goat_port::CellMode::Code,
+                    code_ctx: Some(super::super::goat_port::CodeCellRunContext {
+                        lineage_id: "lineage-plan-1".to_owned(),
+                        port: port.clone(),
+                        journal,
+                        turn_task_count: std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0)),
+                    }),
+                },
+                "plan-thread",
+                Some(app),
+                Some(spy_tabs.clone()),
+                None,
+                Default::default(),
+                landed.clone(),
+                Default::default(),
+                Default::default(),
+            )
+            .await;
+        assert!(result.is_ok(), "{result:?}");
+        let replies: Vec<Value> = std::fs::read_to_string(format!("{}.replies", path.display()))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(replies.len(), 8, "expected 8 replies, got {replies:?}");
+        for reply in &replies[0..7] {
+            assert_eq!(reply["error"]["code"], "plan_mode_read_only", "{reply}");
+            assert_eq!(reply["error"]["effectStarted"], false, "{reply}");
+            assert_eq!(reply["error"]["nothingSent"], true, "{reply}");
+        }
+        assert_eq!(
+            replies[7]["result"]["v"],
+            json!({"path": "thread.list", "ok": true}),
+            "read-only goat_call must still succeed in Plan code cell: {}",
+            replies[7]
+        );
+        assert_eq!(spy_tabs.sends.load(Ordering::Acquire), 0);
+        assert_eq!(port.reads.load(Ordering::Acquire), 1);
         assert!(landed.lock().unwrap().is_empty());
     }
 }

@@ -3399,6 +3399,10 @@ fn category_name(category: DispatchCategory) -> &'static str {
 
 #[async_trait]
 impl AppEngine for CuaAppEngine {
+    async fn is_plan_mode(&self, thread: &ThreadId) -> bool {
+        self.desk.plan_mode(thread).await
+    }
+
     async fn readiness(&self, _thread: &ThreadId) -> AppReadiness {
         if !self.is_enabled() {
             return AppReadiness::NotReady {

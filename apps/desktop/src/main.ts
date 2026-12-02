@@ -606,6 +606,7 @@ function notifyTrayStopComputerUseFailed(action: TrayAction, reason: string): vo
   const title = "Could not stop computer use";
   const body = `Could not reach the GOAT host (${reason}). Opening GOAT to retry.`;
   activateTrayWindow();
+  // Intentionally queue stop retry for the newly opened window (fail-safe direction when direct stop failed).
   trayPicks.pick(action);
   try {
     if (Notification.isSupported()) {

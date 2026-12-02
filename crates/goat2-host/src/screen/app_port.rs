@@ -387,6 +387,11 @@ pub trait AppEngine: Send + Sync {
     /// not-ready answer.
     async fn readiness(&self, thread: &ThreadId) -> AppReadiness;
 
+    /// Returns `true` when `thread` is in read-only Plan mode.
+    async fn is_plan_mode(&self, _thread: &ThreadId) -> bool {
+        false
+    }
+
     /// Execute one routed app method.
     ///
     /// args is the cell's own argument object, passed through untouched except that the

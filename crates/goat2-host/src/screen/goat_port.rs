@@ -82,6 +82,12 @@ pub trait GoatCallPort: Send + Sync {
 
     /// Redact secrets from free-form text before building `CellAbortSummary` or approval metadata.
     fn redact_text(&self, text: &str) -> String;
+
+    /// Returns `true` when the calling thread is in read-only Plan mode, so `screen/child.rs`
+    /// refuses browser tab, cursor, and desktop app calls from inside `code.run` (`goat_run`).
+    async fn is_plan_mode(&self) -> bool {
+        false
+    }
 }
 
 /// Per-cell context required when running a cell in `CellMode::Code`.

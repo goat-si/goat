@@ -123,6 +123,10 @@ impl GoatCallPort for ServiceGoatCallPort {
         self.service.host.redact_text(text)
     }
 
+    async fn is_plan_mode(&self) -> bool {
+        self.service.host.is_plan_mode(&self.caller).await
+    }
+
     async fn call(
         &self,
         path: &str,
