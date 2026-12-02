@@ -3330,7 +3330,8 @@ async fn execute_1(
             {
                 return Err(command_error(Reason::NotAllowed, "unsupported runtime mode").into());
             }
-            crate::mcp::remote_dispatch::ui_start_remote(
+            // Boxed: the peer dial and handshake would otherwise grow every command future (stack overflow in debug tests).
+            Box::pin(crate::mcp::remote_dispatch::ui_start_remote(
                 host,
                 &machine,
                 crate::mcp::remote_dispatch::UiStartRequest {
@@ -3343,7 +3344,7 @@ async fn execute_1(
                     workspace_strategy,
                     project_id,
                 },
-            )
+            ))
             .await
         }
         Command::StartThread {
