@@ -17,18 +17,18 @@
 //! that cannot be written is not made (the node is tried again later), so nothing trusted on first use is lost at a
 //! restart; a forget or trust whose write fails stays in memory and the old binding returns after a restart.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{
-    FleetAlert, FleetAlertKind, FleetAlertTone, FleetMachine, MachineInterest, MachinePath,
-    MachineRef, MachineState, MachineStatus, MeshBinding, MeshCache,
+    ClientFrame, FleetAlert, FleetAlertKind, FleetAlertTone, FleetMachine, HostFrame,
+    MachineInterest, MachinePath, MachineRef, MachineState, MachineStatus, MeshBinding, MeshCache,
 };
 use goat2_fleet::admission::DrainState;
 use goat2_fleet::{FleetMachineTelemetry, RelayTrafficCounters};
@@ -42,8 +42,9 @@ use crate::remote_links::{
     HelloCheck, HelloError, PeerHello, RemoteLinks, WsConn, read_hello, start_cards,
 };
 use crate::ws::peer::{
-    PEER_CARDS_PATH, PEER_HOST_STATUS_PATH, PEER_MEMORY_PATH, PEER_USAGE_PATH, PeerHostStatus,
-    PeerHostUsage, PeerIo,
+    MESH_CAP_MUX, PEER_CARDS_PATH, PEER_HOST_STATUS_PATH, PEER_MEMORY_PATH, PEER_MUX_PATH,
+    PEER_USAGE_PATH, PeerHostStatus, PeerHostUsage, PeerIo, PeerMuxOp, PeerMuxRequest,
+    PeerMuxResponse,
 };
 
 /// A refused node is tried again this much later (it stays refused until its binding is forgotten).
@@ -60,6 +61,37 @@ const STATUS_REFRESH_INTERVAL: Duration = Duration::from_secs(15);
 
 /// Most recently opened machines retained per UI connection (docs/design/remote-commands.md §1).
 const MAX_OPENED_PER_CONN: usize = 2;
+
+/// Default maximum concurrent active peer card links and pooled mux streams kept open at once (R5).
+pub const DEFAULT_MAX_ACTIVE_LINKS: usize = 8;
+
+/// Default idle duration after which non-Focus active links and pooled mux streams are evicted (R5).
+pub const DEFAULT_IDLE_EVICT_AFTER: Duration = Duration::from_secs(120);
+
+/// Configuration for R5 LRU capacity and idle eviction of Pen 2 links and multiplexed streams.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PenLinksConfig {
+    pub max_active_links: usize,
+    pub idle_evict_after: Duration,
+}
+
+impl Default for PenLinksConfig {
+    fn default() -> Self {
+        Self {
+            max_active_links: DEFAULT_MAX_ACTIVE_LINKS,
+            idle_evict_after: DEFAULT_IDLE_EVICT_AFTER,
+        }
+    }
+}
+
+/// Telemetry for persistent multiplexed Pen 2 streams and R5 LRU evictions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PenMuxStats {
+    pub dials: u64,
+    pub reuses: u64,
+    pub active_streams: usize,
+    pub lru_evictions: u64,
+}
 
 /// After "Forget device" on a bound machine, only the node that held it may bind it again for this long, so a
 /// refused node still dialing cannot take the device id in the gap (lane C review of 6adafc66412, P2-2).
@@ -736,6 +768,216 @@ impl PeerRelayState {
     }
 }
 
+struct MuxReply {
+    resp: PeerMuxResponse,
+    bytes_in: u64,
+    bytes_out: u64,
+}
+
+type PendingMuxMap =
+    HashMap<String, tokio::sync::oneshot::Sender<Result<(PeerMuxResponse, u64), PeerStatusError>>>;
+
+fn fail_all_pending(pending: &Mutex<PendingMuxMap>, reason: &str) {
+    let waiters: Vec<_> = pending
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .drain()
+        .collect();
+    for (_, tx) in waiters {
+        let _ = tx.send(Err(PeerStatusError::Unreachable(reason.to_owned())));
+    }
+}
+
+struct PendingMuxGuard<'a> {
+    pending: &'a Mutex<PendingMuxMap>,
+    req_id: Option<String>,
+}
+
+impl<'a> PendingMuxGuard<'a> {
+    fn disarm(&mut self) {
+        self.req_id = None;
+    }
+}
+
+impl Drop for PendingMuxGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(id) = self.req_id.take() {
+            self.pending
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(&id);
+        }
+    }
+}
+
+/// One persistent multiplexed WebSocket stream to a remote peer's `/mesh/mux` endpoint.
+struct MuxPeerConn {
+    hello: PeerHello,
+    req_tx: tokio::sync::mpsc::Sender<String>,
+    pending: Arc<Mutex<PendingMuxMap>>,
+    closed: Arc<AtomicBool>,
+    last_used: Mutex<(std::time::Instant, u64)>,
+    next_req_seq: AtomicU64,
+    reader_task: tokio::task::JoinHandle<()>,
+    writer_task: tokio::task::JoinHandle<()>,
+}
+
+impl MuxPeerConn {
+    fn from_socket(
+        socket: tokio_tungstenite::WebSocketStream<PeerIo>,
+        hello: PeerHello,
+        seq: u64,
+    ) -> Arc<Self> {
+        let (mut sink, mut stream) = socket.split();
+        let (req_tx, mut req_rx) = tokio::sync::mpsc::channel::<String>(64);
+        let pending = Arc::new(Mutex::new(HashMap::new()));
+        let closed = Arc::new(AtomicBool::new(false));
+
+        let closed_w = closed.clone();
+        let pending_w = pending.clone();
+        let writer_task = tokio::spawn(async move {
+            while let Some(text) = req_rx.recv().await {
+                if sink.send(Message::Text(text.into())).await.is_err() {
+                    break;
+                }
+            }
+            closed_w.store(true, Ordering::SeqCst);
+            fail_all_pending(&pending_w, "multiplexed peer stream closed");
+            let _ = sink.close().await;
+        });
+
+        let closed_r = closed.clone();
+        let pending_r = pending.clone();
+        let pong_tx = req_tx.clone();
+        let reader_task = tokio::spawn(async move {
+            while let Some(msg) = stream.next().await {
+                match msg {
+                    Ok(Message::Text(text)) => {
+                        if let Ok(HostFrame::Ping { at }) = serde_json::from_str::<HostFrame>(&text)
+                        {
+                            if let Ok(pong) = serde_json::to_string(&ClientFrame::Pong { at }) {
+                                let _ = pong_tx.try_send(pong);
+                            }
+                            continue;
+                        }
+                        let bytes_in = text.len() as u64;
+                        if let Ok(resp) = serde_json::from_str::<PeerMuxResponse>(&text) {
+                            let waiter = pending_r
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .remove(&resp.req_id);
+                            if let Some(tx) = waiter {
+                                let _ = tx.send(Ok((resp, bytes_in)));
+                            }
+                        }
+                    }
+                    Ok(Message::Ping(_) | Message::Pong(_)) => continue,
+                    Ok(Message::Close(_)) | Err(_) => break,
+                    Ok(_) => continue,
+                }
+            }
+            closed_r.store(true, Ordering::SeqCst);
+            fail_all_pending(&pending_r, "multiplexed peer stream disconnected");
+        });
+
+        Arc::new(Self {
+            hello,
+            req_tx,
+            pending,
+            closed,
+            last_used: Mutex::new((std::time::Instant::now(), seq)),
+            next_req_seq: AtomicU64::new(1),
+            reader_task,
+            writer_task,
+        })
+    }
+
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst) || self.req_tx.is_closed()
+    }
+
+    fn last_used(&self) -> (std::time::Instant, u64) {
+        *self.last_used.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn touch(&self, seq: u64) {
+        *self.last_used.lock().unwrap_or_else(|p| p.into_inner()) =
+            (std::time::Instant::now(), seq);
+    }
+
+    async fn request(&self, op: PeerMuxOp, seq: u64) -> Result<MuxReply, PeerStatusError> {
+        self.touch(seq);
+        if self.is_closed() {
+            return Err(PeerStatusError::Unreachable(
+                "multiplexed peer stream closed".into(),
+            ));
+        }
+        let req_id = format!("mux-{}", self.next_req_seq.fetch_add(1, Ordering::Relaxed));
+        let encoded = serde_json::to_string(&PeerMuxRequest {
+            req_id: req_id.clone(),
+            op,
+        })
+        .map_err(|e| PeerStatusError::Unreachable(e.to_string()))?;
+        let bytes_out = encoded.len() as u64;
+
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        {
+            let mut map = self.pending.lock().unwrap_or_else(|p| p.into_inner());
+            if self.is_closed() {
+                return Err(PeerStatusError::Unreachable(
+                    "multiplexed peer stream closed".into(),
+                ));
+            }
+            map.insert(req_id.clone(), tx);
+        }
+        let mut guard = PendingMuxGuard {
+            pending: &self.pending,
+            req_id: Some(req_id),
+        };
+        if self.req_tx.send(encoded).await.is_err() {
+            return Err(PeerStatusError::Unreachable(
+                "multiplexed peer stream writer closed".into(),
+            ));
+        }
+        let res = rx.await.map_err(|_| {
+            PeerStatusError::Unreachable("multiplexed peer stream closed before response".into())
+        })?;
+        guard.disarm();
+        let (resp, bytes_in) = res?;
+        Ok(MuxReply {
+            resp,
+            bytes_in,
+            bytes_out,
+        })
+    }
+}
+
+impl Drop for MuxPeerConn {
+    fn drop(&mut self) {
+        self.closed.store(true, Ordering::SeqCst);
+        self.reader_task.abort();
+        self.writer_task.abort();
+        fail_all_pending(&self.pending, "multiplexed peer stream closed");
+    }
+}
+
+#[derive(Default)]
+struct MuxPoolState {
+    conns: HashMap<String, Arc<MuxPeerConn>>,
+    dial_locks: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
+    /// Active mesh member Pen node ids mirrored from `sync()` (cleared on `stop()`),
+    /// checked atomically under `mux_pool` lock before inserting a newly dialed mux stream.
+    active_members: HashSet<String>,
+    /// Peers known not to support `/mesh/mux` (refused `/mesh/mux` or hello lacked `mux/1`),
+    /// avoiding two dials per status refresh on older peers.
+    legacy_no_mux: HashSet<String>,
+    stopped: bool,
+}
+
+enum MuxFetchOutcome {
+    FallbackLegacy,
+    Error(PeerStatusError),
+}
 /// Every member's link for one Pen service run (dropped with the run: links and tasks stop).
 pub struct PenLinks {
     transport: Arc<dyn PeerTransport>,
@@ -744,6 +986,8 @@ pub struct PenLinks {
     bindings: Arc<Bindings>,
     alerts: Arc<IdentityAlerts>,
     on_change: Option<ChangeHook>,
+    config: PenLinksConfig,
+    activity_seq: AtomicU64,
     interests: Mutex<InterestState>,
     /// Folded wanted machines keyed by Pen node id (docs/design/remote-commands.md §1).
     wanted_tx: watch::Sender<BTreeMap<String, MachineInterest>>,
@@ -754,6 +998,11 @@ pub struct PenLinks {
     relay_counters: Mutex<BTreeMap<String, PeerRelayState>>,
     /// Per-device drain states observed from peer status or updated locally.
     drain_states: Mutex<BTreeMap<String, DrainState>>,
+    mux_pool: Mutex<MuxPoolState>,
+    mux_dials: AtomicU64,
+    mux_reuses: AtomicU64,
+    lru_evictions: AtomicU64,
+    reaper_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 struct Member {
@@ -766,6 +1015,8 @@ struct Member {
     last_status: Option<PeerHostStatus>,
     version_mismatch: bool,
     status_task: Option<tokio::task::JoinHandle<()>>,
+    last_activity_at: std::time::Instant,
+    last_activity_seq: u64,
 }
 
 impl PenLinks {
@@ -814,20 +1065,107 @@ impl PenLinks {
         alerts: Arc<IdentityAlerts>,
         on_change: Option<ChangeHook>,
     ) -> Arc<Self> {
-        Arc::new(PenLinks {
+        Self::with_transport_and_config(
             transport,
             self_id,
             links,
             bindings,
             alerts,
             on_change,
+            PenLinksConfig::default(),
+        )
+    }
+
+    pub fn with_transport_and_config(
+        transport: Arc<dyn PeerTransport>,
+        self_id: String,
+        links: Arc<RemoteLinks>,
+        bindings: Arc<Bindings>,
+        alerts: Arc<IdentityAlerts>,
+        on_change: Option<ChangeHook>,
+        config: PenLinksConfig,
+    ) -> Arc<Self> {
+        let this = Arc::new(PenLinks {
+            transport,
+            self_id,
+            links,
+            bindings,
+            alerts,
+            on_change,
+            config,
+            activity_seq: AtomicU64::new(1),
             interests: Mutex::new(InterestState::default()),
             wanted_tx: watch::channel(BTreeMap::new()).0,
             state_tx: watch::channel(0u64).0,
             members: Mutex::new(HashMap::new()),
             relay_counters: Mutex::new(BTreeMap::new()),
             drain_states: Mutex::new(BTreeMap::new()),
-        })
+            mux_pool: Mutex::new(MuxPoolState::default()),
+            mux_dials: AtomicU64::new(0),
+            mux_reuses: AtomicU64::new(0),
+            lru_evictions: AtomicU64::new(0),
+            reaper_task: Mutex::new(None),
+        });
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let interval = config
+                .idle_evict_after
+                .clamp(Duration::from_millis(25), Duration::from_secs(30));
+            let weak = Arc::downgrade(&this);
+            let task = handle.spawn(idle_reaper(weak, interval));
+            *this.reaper_task.lock().unwrap_or_else(|p| p.into_inner()) = Some(task);
+        }
+        this
+    }
+
+    /// Telemetry for persistent multiplexed Pen 2 stream reuse and R5 LRU evictions.
+    pub fn mux_stats(&self) -> PenMuxStats {
+        let active_streams = {
+            let mut pool = self.mux_pool.lock().unwrap_or_else(|p| p.into_inner());
+            pool.conns.retain(|_, c| !c.is_closed());
+            pool.conns.len()
+        };
+        PenMuxStats {
+            dials: self.mux_dials.load(Ordering::Relaxed),
+            reuses: self.mux_reuses.load(Ordering::Relaxed),
+            active_streams,
+            lru_evictions: self.lru_evictions.load(Ordering::Relaxed),
+        }
+    }
+
+    fn next_activity_seq(&self) -> u64 {
+        self.activity_seq.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn touch_member_activity(&self, pen_node_id: &str) -> u64 {
+        let seq = self.next_activity_seq();
+        let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(m) = held.get_mut(pen_node_id) {
+            m.last_activity_at = std::time::Instant::now();
+            m.last_activity_seq = seq;
+        }
+        seq
+    }
+
+    fn close_mux_peer(&self, pen_node_id: &str) -> bool {
+        let removed = {
+            let mut pool = self.mux_pool.lock().unwrap_or_else(|p| p.into_inner());
+            pool.dial_locks.remove(pen_node_id);
+            pool.legacy_no_mux.remove(pen_node_id);
+            pool.conns.remove(pen_node_id)
+        };
+        removed.is_some()
+    }
+
+    fn close_all_mux(&self) {
+        let drained: Vec<_> = {
+            let mut pool = self.mux_pool.lock().unwrap_or_else(|p| p.into_inner());
+            pool.stopped = true;
+            pool.active_members.clear();
+            pool.legacy_no_mux.clear();
+            pool.dial_locks.clear();
+            pool.conns.drain().collect()
+        };
+        drop(drained);
     }
 
     /// Record inbound/outbound traffic bytes for a Pen node, optionally noting a locally confirmed
@@ -1022,7 +1360,7 @@ impl PenLinks {
     /// Follow the mesh's members: a new member gets its probe task, one that left loses its link and alert (its binding
     /// stays, see the module doc).
     pub fn sync(self: &Arc<Self>, members: &[SnapshotMember]) {
-        let gone = {
+        let (gone, current_nodes) = {
             let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
             let now: HashMap<&str, &SnapshotMember> = members
                 .iter()
@@ -1050,6 +1388,7 @@ impl PenLinks {
                 if let Some(existing) = held.get_mut(node) {
                     existing.info = info.clone();
                 } else {
+                    let seq = self.next_activity_seq();
                     let task = tokio::spawn(member(Arc::downgrade(self), info.clone()));
                     held.insert(
                         node.to_owned(),
@@ -1063,14 +1402,32 @@ impl PenLinks {
                             last_status: None,
                             version_mismatch: false,
                             status_task: None,
+                            last_activity_at: std::time::Instant::now(),
+                            last_activity_seq: seq,
                         },
                     );
                 }
             }
-            gone
+            let current_nodes: HashSet<String> = held.keys().cloned().collect();
+            (gone, current_nodes)
         };
-        for node in gone {
-            self.record_connection_disconnected(&node);
+        let mut dropped_conns: Vec<Arc<MuxPeerConn>> = Vec::new();
+        {
+            let mut pool = self.mux_pool.lock().unwrap_or_else(|p| p.into_inner());
+            if !pool.stopped {
+                pool.active_members = current_nodes;
+            }
+            for node in &gone {
+                pool.dial_locks.remove(node);
+                pool.legacy_no_mux.remove(node);
+                if let Some(conn) = pool.conns.remove(node) {
+                    dropped_conns.push(conn);
+                }
+            }
+        }
+        drop(dropped_conns);
+        for node in &gone {
+            self.record_connection_disconnected(node);
         }
         self.reconcile_links();
         self.notify_change();
@@ -1095,6 +1452,7 @@ impl PenLinks {
             }
             interests.record_open(conn_id, device_id);
         }
+        self.touch_member_activity(&pen_node_id);
         // Subscribe to state changes BEFORE reconciling so we never miss a fast connect transition.
         let mut state_rx = self.state_tx.subscribe();
         state_rx.borrow_and_update();
@@ -1167,6 +1525,9 @@ impl PenLinks {
                 return Ok(());
             }
             interests.set_interest(conn_id, device_id, level.clone());
+        }
+        if matches!(level, MachineInterest::Focus | MachineInterest::Visible) {
+            self.touch_member_activity(&pen_node_id);
         }
         self.reconcile_links();
         // If elevated and a link ALREADY existed but is backing off, wake it immediately without detaching.
@@ -1262,78 +1623,335 @@ impl PenLinks {
     }
 
     /// Fetch live [PeerHostStatus] over Pen 2 for a specific authorized `(pen_node_id, device_id)`.
+    ///
+    /// Reuses a persistent multiplexed `/mesh/mux` stream per peer (bounded by R5 LRU eviction and
+    /// idle TTL) so repeated status queries cause zero socket churn; falls back seamlessly to the
+    /// legacy one-shot `/mesh/host_status` route when a peer does not serve `/mesh/mux`.
     pub async fn fetch_host_status_for_member(
         self: &Arc<Self>,
         pen_node_id: &str,
         device_id: &str,
     ) -> Result<PeerHostStatus, PeerStatusError> {
-        let target = {
+        self.fetch_host_status_for_member_inner(pen_node_id, device_id, true)
+            .await
+    }
+
+    async fn fetch_host_status_for_member_inner(
+        self: &Arc<Self>,
+        pen_node_id: &str,
+        device_id: &str,
+        count_as_activity: bool,
+    ) -> Result<PeerHostStatus, PeerStatusError> {
+        let (target, known_no_mux) = {
             let held = self.members.lock().unwrap_or_else(|p| p.into_inner());
             let Some(m) = held.get(pen_node_id) else {
                 return Err(PeerStatusError::NotFound);
             };
-            ServiceTarget {
-                node_id: m.info.node_id.clone(),
-                noise_pub: m.info.noise_pub.clone(),
-            }
+            let known_no_mux = m
+                .last_hello
+                .as_ref()
+                .is_some_and(|h| !h.hello.capabilities.iter().any(|c| c == MESH_CAP_MUX));
+            (
+                ServiceTarget {
+                    node_id: m.info.node_id.clone(),
+                    noise_pub: m.info.noise_pub.clone(),
+                },
+                known_no_mux,
+            )
         };
         if self.bindings.node_of(device_id).as_deref() != Some(pen_node_id) {
             return Err(PeerStatusError::NotFound);
         }
+        if count_as_activity {
+            self.touch_member_activity(pen_node_id);
+        }
+        if known_no_mux {
+            let mut pool = self.mux_pool.lock().unwrap_or_else(|p| p.into_inner());
+            if !pool.stopped && pool.active_members.contains(pen_node_id) {
+                pool.legacy_no_mux.insert(pen_node_id.to_owned());
+            }
+        }
         let deadline = tokio::time::Instant::now() + HOST_STATUS_RPC_TIMEOUT;
         let run = async {
-            let _slot = self.links.gate().admit(DialRank::Direct).await;
-            let mut socket = dial_path(&self.transport, &target, PEER_HOST_STATUS_PATH)
+            match self
+                .fetch_host_status_via_mux(pen_node_id, device_id, &target, count_as_activity)
                 .await
-                .map_err(|e| PeerStatusError::Unreachable(e.to_string()))?;
-            let check = HelloCheck {
-                expect_device: Some(device_id.to_owned()),
-            };
-            let hello = match read_hello(&mut socket, &check).await {
-                Ok(hello) => hello,
-                Err(HelloError::Identity) => {
-                    tracing::warn!(node = %pen_node_id, "host_status peer hello refused: device id mismatch");
-                    self.alerts.raise(
+            {
+                Ok(status) => Ok(status),
+                Err(MuxFetchOutcome::FallbackLegacy) => {
+                    self.fetch_host_status_legacy(
                         pen_node_id,
                         device_id,
-                        Refusal::NodeChanged {
-                            before: device_id.to_owned(),
-                        },
-                        None,
+                        &target,
+                        count_as_activity,
+                    )
+                    .await
+                }
+                Err(MuxFetchOutcome::Error(err)) => Err(err),
+            }
+        };
+        tokio::time::timeout_at(deadline, run)
+            .await
+            .unwrap_or_else(|_| {
+                Err(PeerStatusError::Unreachable(
+                    "remote host status request timed out".into(),
+                ))
+            })
+    }
+
+    async fn get_or_dial_mux_conn(
+        self: &Arc<Self>,
+        pen_node_id: &str,
+        device_id: &str,
+        target: &ServiceTarget,
+    ) -> Result<(Arc<MuxPeerConn>, bool), MuxFetchOutcome> {
+        // Fast path: reuse an already open, healthy persistent mux stream without taking the dial lock.
+        let dial_lock = {
+            let mut pool = self.mux_pool.lock().unwrap_or_else(|p| p.into_inner());
+            if pool.stopped || !pool.active_members.contains(pen_node_id) {
+                return Err(MuxFetchOutcome::Error(PeerStatusError::NotFound));
+            }
+            if pool.legacy_no_mux.contains(pen_node_id) {
+                return Err(MuxFetchOutcome::FallbackLegacy);
+            }
+            if let Some(existing) = pool.conns.get(pen_node_id) {
+                if !existing.is_closed() {
+                    let conn = existing.clone();
+                    drop(pool);
+                    self.mux_reuses.fetch_add(1, Ordering::Relaxed);
+                    return Ok((conn, true));
+                }
+                pool.conns.remove(pen_node_id);
+            }
+            pool.dial_locks
+                .entry(pen_node_id.to_owned())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+                .clone()
+        };
+
+        // Single-flight dial per peer so concurrent callers share ONE persistent stream.
+        let _dial_guard = dial_lock.lock().await;
+
+        // Re-check pool in case an earlier concurrent dialer already established the stream,
+        // marked the peer legacy, or membership/session ended.
+        {
+            let mut pool = self.mux_pool.lock().unwrap_or_else(|p| p.into_inner());
+            if pool.stopped || !pool.active_members.contains(pen_node_id) {
+                return Err(MuxFetchOutcome::Error(PeerStatusError::NotFound));
+            }
+            if pool.legacy_no_mux.contains(pen_node_id) {
+                return Err(MuxFetchOutcome::FallbackLegacy);
+            }
+            if let Some(existing) = pool.conns.get(pen_node_id) {
+                if !existing.is_closed() {
+                    let conn = existing.clone();
+                    drop(pool);
+                    self.mux_reuses.fetch_add(1, Ordering::Relaxed);
+                    return Ok((conn, true));
+                }
+                pool.conns.remove(pen_node_id);
+            }
+        }
+
+        let _slot = self.links.gate().admit(DialRank::Direct).await;
+        let mut socket = match dial_path(&self.transport, target, PEER_MUX_PATH).await {
+            Ok(s) => s,
+            Err(LinkError::Refused) => {
+                let mut pool = self.mux_pool.lock().unwrap_or_else(|p| p.into_inner());
+                if !pool.stopped && pool.active_members.contains(pen_node_id) {
+                    pool.legacy_no_mux.insert(pen_node_id.to_owned());
+                }
+                return Err(MuxFetchOutcome::FallbackLegacy);
+            }
+            Err(e) => {
+                return Err(MuxFetchOutcome::Error(PeerStatusError::Unreachable(
+                    e.to_string(),
+                )));
+            }
+        };
+        let check = HelloCheck {
+            expect_device: Some(device_id.to_owned()),
+        };
+        let hello = match read_hello(&mut socket, &check).await {
+            Ok(hello) => hello,
+            Err(HelloError::Identity) => {
+                tracing::warn!(node = %pen_node_id, "mux peer hello refused: device id mismatch");
+                self.alerts.raise(
+                    pen_node_id,
+                    device_id,
+                    Refusal::NodeChanged {
+                        before: device_id.to_owned(),
+                    },
+                    None,
+                );
+                self.on_link_identity_refused(pen_node_id);
+                return Err(MuxFetchOutcome::Error(PeerStatusError::IdentityMismatch));
+            }
+            Err(HelloError::Version) => {
+                self.on_link_version_mismatch(pen_node_id);
+                return Err(MuxFetchOutcome::Error(PeerStatusError::VersionMismatch));
+            }
+            Err(e) => {
+                return Err(MuxFetchOutcome::Error(PeerStatusError::Unreachable(
+                    e.to_string(),
+                )));
+            }
+        };
+
+        let seq = self.next_activity_seq();
+        let conn = MuxPeerConn::from_socket(socket, hello, seq);
+        let focus_nodes = self.focus_pen_nodes();
+        let mut evicted_conns: Vec<Arc<MuxPeerConn>> = Vec::new();
+        {
+            let mut pool = self.mux_pool.lock().unwrap_or_else(|p| p.into_inner());
+            if pool.stopped || !pool.active_members.contains(pen_node_id) {
+                drop(pool);
+                drop(conn);
+                return Err(MuxFetchOutcome::Error(PeerStatusError::NotFound));
+            }
+            pool.legacy_no_mux.remove(pen_node_id);
+            pool.conns.retain(|_, c| !c.is_closed());
+            if self.config.max_active_links > 0 {
+                while pool.conns.len() >= self.config.max_active_links
+                    && !pool.conns.contains_key(pen_node_id)
+                {
+                    let victim = pool
+                        .conns
+                        .iter()
+                        .min_by(|(a_node, a_conn), (b_node, b_conn)| {
+                            let a_focus = focus_nodes.contains(*a_node);
+                            let b_focus = focus_nodes.contains(*b_node);
+                            a_focus
+                                .cmp(&b_focus)
+                                .then_with(|| a_conn.last_used().cmp(&b_conn.last_used()))
+                                .then_with(|| a_node.cmp(b_node))
+                        })
+                        .map(|(k, _)| k.clone());
+                    let Some(victim_node) = victim else {
+                        break;
+                    };
+                    if let Some(removed) = pool.conns.remove(&victim_node) {
+                        evicted_conns.push(removed);
+                    }
+                }
+                pool.conns.insert(pen_node_id.to_owned(), conn.clone());
+            }
+        }
+        let evicted_count = evicted_conns.len();
+        drop(evicted_conns);
+        if evicted_count > 0 {
+            self.lru_evictions
+                .fetch_add(evicted_count as u64, Ordering::Relaxed);
+        }
+        self.mux_dials.fetch_add(1, Ordering::Relaxed);
+        Ok((conn, false))
+    }
+
+    async fn fetch_host_status_via_mux(
+        self: &Arc<Self>,
+        pen_node_id: &str,
+        device_id: &str,
+        target: &ServiceTarget,
+        count_as_activity: bool,
+    ) -> Result<PeerHostStatus, MuxFetchOutcome> {
+        for attempt in 0..2 {
+            let (conn, reused) = self
+                .get_or_dial_mux_conn(pen_node_id, device_id, target)
+                .await?;
+            let seq = if count_as_activity {
+                self.touch_member_activity(pen_node_id)
+            } else {
+                self.next_activity_seq()
+            };
+            match conn.request(PeerMuxOp::HostStatus, seq).await {
+                Ok(MuxReply {
+                    resp,
+                    bytes_in,
+                    bytes_out,
+                }) => {
+                    if !resp.ok {
+                        return Err(MuxFetchOutcome::Error(PeerStatusError::Unsupported(
+                            resp.error
+                                .unwrap_or_else(|| "remote host returned mux error".into()),
+                        )));
+                    }
+                    let Some(status) = resp.status else {
+                        return Err(MuxFetchOutcome::Error(PeerStatusError::Unsupported(
+                            "remote host returned an empty mux status payload".into(),
+                        )));
+                    };
+                    // Defense-in-depth: payload machine id must match the bound device id verified in mesh_hello.
+                    if status.machine.node_id != device_id {
+                        tracing::warn!(node = %pen_node_id, "mux host_status payload machine id did not match bound device id");
+                        self.close_mux_peer(pen_node_id);
+                        self.alerts.raise(
+                            pen_node_id,
+                            device_id,
+                            Refusal::NodeChanged {
+                                before: device_id.to_owned(),
+                            },
+                            None,
+                        );
+                        self.on_link_identity_refused(pen_node_id);
+                        return Err(MuxFetchOutcome::Error(PeerStatusError::IdentityMismatch));
+                    }
+                    self.record_host_status(
+                        pen_node_id,
+                        device_id,
+                        conn.hello.clone(),
+                        &status,
+                        bytes_in,
+                        bytes_out,
+                        count_as_activity,
                     );
-                    self.on_link_identity_refused(pen_node_id);
-                    return Err(PeerStatusError::IdentityMismatch);
+                    return Ok(status);
                 }
-                Err(HelloError::Version) => {
-                    self.on_link_version_mismatch(pen_node_id);
-                    return Err(PeerStatusError::VersionMismatch);
-                }
-                Err(e) => return Err(PeerStatusError::Unreachable(e.to_string())),
-            };
-            let payload_text = loop {
-                match socket.next().await {
-                    Some(Ok(Message::Text(text))) => break text,
-                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
-                    Some(Ok(Message::Close(_))) | None => {
-                        return Err(PeerStatusError::Unsupported(
-                            "remote host closed before returning status".into(),
-                        ));
+                Err(PeerStatusError::Unreachable(reason)) => {
+                    // Evict this dead connection from the pool; if we reused a stale stream, retry once on a fresh dial.
+                    let removed = {
+                        let mut pool = self.mux_pool.lock().unwrap_or_else(|p| p.into_inner());
+                        if pool
+                            .conns
+                            .get(pen_node_id)
+                            .is_some_and(|cur| Arc::ptr_eq(cur, &conn))
+                        {
+                            pool.conns.remove(pen_node_id)
+                        } else {
+                            None
+                        }
+                    };
+                    drop(removed);
+                    if reused && attempt == 0 {
+                        continue;
                     }
-                    Some(Ok(_)) => continue,
-                    Some(Err(e)) => {
-                        return Err(PeerStatusError::Unreachable(e.to_string()));
-                    }
+                    return Err(MuxFetchOutcome::Error(PeerStatusError::Unreachable(reason)));
                 }
-            };
-            let payload_bytes = payload_text.len() as u64;
-            let status: PeerHostStatus = serde_json::from_str(&payload_text).map_err(|_| {
-                PeerStatusError::Unsupported(
-                    "remote host returned an unreadable status payload".into(),
-                )
-            })?;
-            // Defense-in-depth: payload machine id must match the bound device id verified in mesh_hello.
-            if status.machine.node_id != device_id {
-                tracing::warn!(node = %pen_node_id, "host_status payload machine id did not match bound device id");
+                Err(other) => return Err(MuxFetchOutcome::Error(other)),
+            }
+        }
+        Err(MuxFetchOutcome::Error(PeerStatusError::Unreachable(
+            "multiplexed peer stream unavailable".into(),
+        )))
+    }
+
+    async fn fetch_host_status_legacy(
+        self: &Arc<Self>,
+        pen_node_id: &str,
+        device_id: &str,
+        target: &ServiceTarget,
+        count_as_activity: bool,
+    ) -> Result<PeerHostStatus, PeerStatusError> {
+        let _slot = self.links.gate().admit(DialRank::Direct).await;
+        let mut socket = dial_path(&self.transport, target, PEER_HOST_STATUS_PATH)
+            .await
+            .map_err(|e| PeerStatusError::Unreachable(e.to_string()))?;
+        let check = HelloCheck {
+            expect_device: Some(device_id.to_owned()),
+        };
+        let hello = match read_hello(&mut socket, &check).await {
+            Ok(hello) => hello,
+            Err(HelloError::Identity) => {
+                tracing::warn!(node = %pen_node_id, "host_status peer hello refused: device id mismatch");
                 self.alerts.raise(
                     pen_node_id,
                     device_id,
@@ -1345,42 +1963,113 @@ impl PenLinks {
                 self.on_link_identity_refused(pen_node_id);
                 return Err(PeerStatusError::IdentityMismatch);
             }
-            let reported_relay_url = status
-                .relay_telemetry
-                .as_deref()
-                .and_then(|t| t.active_relay_url.clone());
-            // Record inbound status bytes without trusting an unverified remote self-report to
-            // mark the local transport link as relayed.
-            self.record_relay_traffic(pen_node_id, payload_bytes, 0, None);
-            self.record_reported_relay_url(pen_node_id, reported_relay_url);
-            if let Some(reported_drain) = status.drain_state {
-                let mut map = self.drain_states.lock().unwrap_or_else(|p| p.into_inner());
-                if reported_drain == DrainState::Active {
-                    map.remove(device_id);
-                } else {
-                    map.insert(device_id.to_owned(), reported_drain);
-                }
+            Err(HelloError::Version) => {
+                self.on_link_version_mismatch(pen_node_id);
+                return Err(PeerStatusError::VersionMismatch);
             }
-            let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-            {
-                let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
-                if let Some(m) = held.get_mut(pen_node_id) {
-                    m.last_hello = Some(hello);
-                    m.last_seen_at = Some(now);
-                    m.last_status = Some(status.clone());
-                    m.version_mismatch = false;
-                }
-            }
-            self.notify_change();
-            Ok(status)
+            Err(e) => return Err(PeerStatusError::Unreachable(e.to_string())),
         };
-        tokio::time::timeout_at(deadline, run)
-            .await
-            .unwrap_or_else(|_| {
-                Err(PeerStatusError::Unreachable(
-                    "remote host status request timed out".into(),
-                ))
-            })
+        let payload_text = loop {
+            match socket.next().await {
+                Some(Ok(Message::Text(text))) => break text,
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                Some(Ok(Message::Close(_))) | None => {
+                    return Err(PeerStatusError::Unsupported(
+                        "remote host closed before returning status".into(),
+                    ));
+                }
+                Some(Ok(_)) => continue,
+                Some(Err(e)) => {
+                    return Err(PeerStatusError::Unreachable(e.to_string()));
+                }
+            }
+        };
+        let payload_bytes = payload_text.len() as u64;
+        let status: PeerHostStatus = serde_json::from_str(&payload_text).map_err(|_| {
+            PeerStatusError::Unsupported("remote host returned an unreadable status payload".into())
+        })?;
+        // Defense-in-depth: payload machine id must match the bound device id verified in mesh_hello.
+        if status.machine.node_id != device_id {
+            tracing::warn!(node = %pen_node_id, "host_status payload machine id did not match bound device id");
+            self.alerts.raise(
+                pen_node_id,
+                device_id,
+                Refusal::NodeChanged {
+                    before: device_id.to_owned(),
+                },
+                None,
+            );
+            self.on_link_identity_refused(pen_node_id);
+            return Err(PeerStatusError::IdentityMismatch);
+        }
+        self.record_host_status(
+            pen_node_id,
+            device_id,
+            hello,
+            &status,
+            payload_bytes,
+            0,
+            count_as_activity,
+        );
+        Ok(status)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_host_status(
+        &self,
+        pen_node_id: &str,
+        device_id: &str,
+        hello: PeerHello,
+        status: &PeerHostStatus,
+        bytes_in: u64,
+        bytes_out: u64,
+        count_as_activity: bool,
+    ) {
+        let reported_relay_url = status
+            .relay_telemetry
+            .as_deref()
+            .and_then(|t| t.active_relay_url.clone());
+        // Record status frame bytes without trusting an unverified remote self-report to
+        // mark the local transport link as relayed.
+        self.record_relay_traffic(pen_node_id, bytes_in, bytes_out, None);
+        self.record_reported_relay_url(pen_node_id, reported_relay_url);
+        if let Some(reported_drain) = status.drain_state {
+            let mut map = self.drain_states.lock().unwrap_or_else(|p| p.into_inner());
+            if reported_drain == DrainState::Active {
+                map.remove(device_id);
+            } else {
+                map.insert(device_id.to_owned(), reported_drain);
+            }
+        }
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let seq = count_as_activity.then(|| self.next_activity_seq());
+        {
+            let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(m) = held.get_mut(pen_node_id) {
+                m.last_hello = Some(hello);
+                m.last_seen_at = Some(now);
+                m.last_status = Some(status.clone());
+                m.version_mismatch = false;
+                if let Some(seq) = seq {
+                    m.last_activity_at = std::time::Instant::now();
+                    m.last_activity_seq = seq;
+                }
+            }
+        }
+        self.notify_change();
+    }
+
+    fn focus_pen_nodes(&self) -> HashSet<String> {
+        let folded = self
+            .interests
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .folded();
+        folded
+            .into_iter()
+            .filter(|(_, level)| matches!(level, MachineInterest::Focus))
+            .filter_map(|(device_id, _)| self.bindings.node_of(&device_id))
+            .collect()
     }
 
     /// Fetch live [PeerHostUsage] over Pen 2 for a specific authorized `(pen_node_id, device_id)`.
@@ -1579,7 +2268,7 @@ impl PenLinks {
                 // Wanted/subscribed link currently disconnected.
                 MachineState::Offline
             } else if m.info.online {
-                MachineState::GoatOff
+                MachineState::Online
             } else {
                 MachineState::Offline
             };
@@ -1621,6 +2310,7 @@ impl PenLinks {
             return false;
         };
         self.links.remove(device);
+        self.close_mux_peer(&node);
         {
             let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(m) = held.get_mut(&node) {
@@ -1653,7 +2343,9 @@ impl PenLinks {
         self.bindings.rebind(device, pen_node, &now);
         self.alerts.clear(pen_node);
         self.links.remove(device);
+        self.close_mux_peer(pen_node);
         if let Some(former) = holder.as_deref() {
+            self.close_mux_peer(former);
             {
                 let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
                 for id in [pen_node, former] {
@@ -1676,7 +2368,8 @@ impl PenLinks {
         Trust::Done
     }
 
-    /// Reconcile active [RemoteLinks] and status monitors against the folded UI interest table.
+    /// Reconcile active [RemoteLinks] and status monitors against the folded UI interest table,
+    /// enforcing R5 LRU `max_active_links` capacity eviction.
     fn reconcile_links(self: &Arc<Self>) {
         let folded_by_device = self
             .interests
@@ -1687,8 +2380,41 @@ impl PenLinks {
         let mut to_attach: Vec<(String, SnapshotMember)> = Vec::new();
         let mut to_detach: Vec<String> = Vec::new();
         let mut disconnected_nodes: Vec<String> = Vec::new();
+        let mut capacity_evicted: Vec<(String, bool)> = Vec::new();
         {
             let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
+
+            // Collect all bound wanted candidates (`Focus` or `Visible`) and enforce `max_active_links`
+            // keeping `Focus` first, then most recently active peers (tie-break by `device_id`).
+            let mut candidates: Vec<(String, String, u8, std::time::Instant, u64)> = Vec::new();
+            for (node_id, m) in held.iter() {
+                let Some(device_id) = self.bindings.device_of(node_id) else {
+                    continue;
+                };
+                if let Some(level) = folded_by_device.get(&device_id)
+                    && matches!(level, MachineInterest::Focus | MachineInterest::Visible)
+                {
+                    candidates.push((
+                        node_id.clone(),
+                        device_id,
+                        interest_rank(level),
+                        m.last_activity_at,
+                        m.last_activity_seq,
+                    ));
+                }
+            }
+            candidates.sort_by(|a, b| {
+                b.2.cmp(&a.2)
+                    .then_with(|| b.3.cmp(&a.3))
+                    .then_with(|| b.4.cmp(&a.4))
+                    .then_with(|| a.1.cmp(&b.1))
+            });
+            let admitted: HashSet<String> = candidates
+                .into_iter()
+                .take(self.config.max_active_links)
+                .map(|(node_id, _, _, _, _)| node_id)
+                .collect();
+
             for (node_id, m) in held.iter_mut() {
                 let Some(device_id) = self.bindings.device_of(node_id) else {
                     if let Some(st) = m.status_task.take() {
@@ -1696,10 +2422,14 @@ impl PenLinks {
                     }
                     continue;
                 };
-                if let Some(level) = folded_by_device.get(&device_id)
-                    && matches!(level, MachineInterest::Focus | MachineInterest::Visible)
-                {
-                    wanted_by_node.insert(node_id.clone(), level.clone());
+                let level_opt = folded_by_device.get(&device_id);
+                let is_wanted = level_opt.is_some_and(|l| {
+                    matches!(l, MachineInterest::Focus | MachineInterest::Visible)
+                });
+                if is_wanted && admitted.contains(node_id) {
+                    if let Some(level) = level_opt {
+                        wanted_by_node.insert(node_id.clone(), level.clone());
+                    }
                     if !self.links.has_link(&device_id) {
                         to_attach.push((device_id.clone(), m.info.clone()));
                     }
@@ -1710,15 +2440,20 @@ impl PenLinks {
                         m.status_task = Some(tokio::spawn(status_monitor(links, nid, did)));
                     }
                 } else {
+                    let had_status_task = m.status_task.is_some();
                     if let Some(st) = m.status_task.take() {
                         st.abort();
                     }
-                    if self.links.has_link(&device_id) {
+                    let had_link = self.links.has_link(&device_id);
+                    if had_link {
                         to_detach.push(device_id);
                     }
                     if m.connected {
                         m.connected = false;
                         disconnected_nodes.push(node_id.clone());
+                    }
+                    if is_wanted {
+                        capacity_evicted.push((node_id.clone(), had_link || had_status_task));
                     }
                 }
             }
@@ -1734,9 +2469,122 @@ impl PenLinks {
         for device_id in to_detach {
             self.links.remove(&device_id);
         }
+        let mut evicted_count = 0u64;
+        for (node_id, had_link_or_task) in capacity_evicted {
+            let closed_mux = self.close_mux_peer(&node_id);
+            if had_link_or_task || closed_mux {
+                evicted_count += 1;
+            }
+        }
+        if evicted_count > 0 {
+            self.lru_evictions
+                .fetch_add(evicted_count, Ordering::Relaxed);
+        }
         for (device_id, info) in to_attach {
             self.attach_link(&device_id, &info);
         }
+    }
+
+    /// Evict idle pooled multiplexed streams (non-`Focus` streams unused for at least
+    /// `config.idle_evict_after`) and detach any stale links no live client currently wants.
+    ///
+    /// Never mutates client-held `InterestState` and never stops wanted-but-offline links from
+    /// continuing to back off and reconnect when the peer returns.
+    pub fn evict_idle_links(&self) -> usize {
+        let folded_by_device = self
+            .interests
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .folded();
+        let wanted_devices: HashSet<String> = folded_by_device
+            .iter()
+            .filter(|(_, level)| matches!(level, MachineInterest::Focus | MachineInterest::Visible))
+            .map(|(device_id, _)| device_id.clone())
+            .collect();
+        let focus_nodes: HashSet<String> = folded_by_device
+            .iter()
+            .filter(|(_, level)| matches!(level, MachineInterest::Focus))
+            .filter_map(|(device_id, _)| self.bindings.node_of(device_id))
+            .collect();
+
+        // Only detach card links that NO live client currently wants.
+        let mut detached_links: Vec<(String, String)> = Vec::new();
+        let mut disconnected_nodes: Vec<String> = Vec::new();
+        {
+            let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
+            for (node_id, m) in held.iter_mut() {
+                let Some(device_id) = self.bindings.device_of(node_id) else {
+                    continue;
+                };
+                if wanted_devices.contains(&device_id) {
+                    continue;
+                }
+                if m.last_activity_at.elapsed() < self.config.idle_evict_after {
+                    continue;
+                }
+                let had_active = self.links.has_link(&device_id) || m.status_task.is_some();
+                if had_active {
+                    if let Some(st) = m.status_task.take() {
+                        st.abort();
+                    }
+                    if m.connected {
+                        m.connected = false;
+                        disconnected_nodes.push(node_id.clone());
+                    }
+                    detached_links.push((node_id.clone(), device_id));
+                }
+            }
+        }
+        for node_id in disconnected_nodes {
+            self.record_connection_disconnected(&node_id);
+        }
+
+        let detached_link_nodes: HashSet<String> =
+            detached_links.iter().map(|(n, _)| n.clone()).collect();
+        let mut evicted_mux_nodes: Vec<String> = Vec::new();
+        let mut dropped_conns: Vec<Arc<MuxPeerConn>> = Vec::new();
+        {
+            let mut pool = self.mux_pool.lock().unwrap_or_else(|p| p.into_inner());
+            pool.conns.retain(|_, c| !c.is_closed());
+            let candidates: Vec<String> = pool
+                .conns
+                .iter()
+                .filter(|(node_id, conn)| {
+                    detached_link_nodes.contains(*node_id)
+                        || (!focus_nodes.contains(*node_id)
+                            && conn.last_used().0.elapsed() >= self.config.idle_evict_after)
+                })
+                .map(|(node_id, _)| node_id.clone())
+                .collect();
+            for node_id in candidates {
+                if let Some(conn) = pool.conns.remove(&node_id) {
+                    dropped_conns.push(conn);
+                    evicted_mux_nodes.push(node_id);
+                }
+            }
+        }
+        drop(dropped_conns);
+
+        if !detached_links.is_empty() {
+            for (_, device_id) in &detached_links {
+                self.links.remove(device_id);
+            }
+            self.wanted_tx.send_if_modified(|cur| {
+                let before = cur.len();
+                cur.retain(|node_id, _| !detached_link_nodes.contains(node_id));
+                cur.len() != before
+            });
+        }
+
+        let mut all_evicted = detached_link_nodes;
+        all_evicted.extend(evicted_mux_nodes);
+        let count = all_evicted.len();
+        if count > 0 {
+            self.lru_evictions
+                .fetch_add(count as u64, Ordering::Relaxed);
+            self.notify_change();
+        }
+        count
     }
 
     fn attach_link(self: &Arc<Self>, device_id: &str, info: &SnapshotMember) {
@@ -1766,6 +2614,7 @@ impl PenLinks {
         hello: PeerHello,
     ) -> u64 {
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let seq = self.next_activity_seq();
         let conn_gen = {
             let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
             let Some(m) = held.get_mut(pen_node_id) else {
@@ -1776,6 +2625,8 @@ impl PenLinks {
             m.version_mismatch = false;
             m.last_hello = Some(hello);
             m.last_seen_at = Some(now);
+            m.last_activity_at = std::time::Instant::now();
+            m.last_activity_seq = seq;
             m.conn_gen
         };
         if self.active_path_for_node(pen_node_id) != Some(MachinePath::Relay) {
@@ -1787,7 +2638,9 @@ impl PenLinks {
         let nid = pen_node_id.to_owned();
         let did = device_id.to_owned();
         tokio::spawn(async move {
-            let _ = this.fetch_host_status_for_member(&nid, &did).await;
+            let _ = this
+                .fetch_host_status_for_member_inner(&nid, &did, false)
+                .await;
         });
         conn_gen
     }
@@ -1812,6 +2665,7 @@ impl PenLinks {
     }
 
     fn on_link_identity_refused(&self, pen_node_id: &str) {
+        self.close_mux_peer(pen_node_id);
         {
             let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(m) = held.get_mut(pen_node_id) {
@@ -1888,9 +2742,19 @@ impl PenLinks {
         }
     }
 
-    /// Explicitly stop every background probe/status task and detach all remote links held by this
-    /// Pen session (called on session end in `pen_service::ClearOnDrop` and on [Drop]).
+    /// Explicitly stop every background probe/status task, close all pooled mux streams, and detach
+    /// all remote links held by this Pen session (called on session end in `pen_service::ClearOnDrop`
+    /// and on [Drop]).
     pub fn stop(&self) {
+        if let Some(reaper) = self
+            .reaper_task
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            reaper.abort();
+        }
+        self.close_all_mux();
         let drained: Vec<(String, Member)> = {
             let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
             held.drain().collect()
@@ -2007,6 +2871,20 @@ impl Drop for PenLinks {
     }
 }
 
+/// Periodically reaps idle non-`Focus` links and pooled multiplexed streams (R5).
+/// Holds only a [Weak] reference so it never prevents [PenLinks] from dropping when a session ends.
+async fn idle_reaper(links: Weak<PenLinks>, interval: Duration) {
+    let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tick.tick().await;
+        let Some(links) = links.upgrade() else {
+            return;
+        };
+        let _ = links.evict_idle_links();
+    }
+}
+
 /// Periodically refreshes live [PeerHostStatus] while a remote machine has elevated UI interest.
 /// Holds only a [Weak] reference so it never prevents [PenLinks] from dropping when a Pen session ends.
 async fn status_monitor(links: Weak<PenLinks>, pen_node_id: String, device_id: String) {
@@ -2019,7 +2897,7 @@ async fn status_monitor(links: Weak<PenLinks>, pen_node_id: String, device_id: S
         };
         if links.is_member_connected(&pen_node_id) {
             let _ = links
-                .fetch_host_status_for_member(&pen_node_id, &device_id)
+                .fetch_host_status_for_member_inner(&pen_node_id, &device_id, false)
                 .await;
         }
     }

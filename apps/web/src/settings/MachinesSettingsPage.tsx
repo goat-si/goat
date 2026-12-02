@@ -450,11 +450,15 @@ function MachineList(props: {
       </button>
     );
   };
-
   const remoteSubtitle = (m: FleetMachine) => {
     if (!props.live) return webT("settings.machines.status.reconnecting");
     if (m.status.state !== "online") return machineStateText(m, false, true, webT);
-    return formatOnlineCounts(m, webT) ?? webT("settings.machines.status.online");
+    const counts = formatOnlineCounts(m, webT);
+    if (counts !== null) return counts;
+    if (m.status.path != null && m.sample != null) {
+      return webT("settings.machines.runningCount", { count: m.sample.admission.running });
+    }
+    return webT("settings.machines.status.online");
   };
 
   const localSubtitle = (m: FleetMachine) => {

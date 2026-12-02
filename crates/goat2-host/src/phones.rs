@@ -158,8 +158,8 @@ struct PairingState {
 /// How many ended pairing ids are remembered for already_answered.
 const ENDED_KEPT: usize = 64;
 
-/// An invite lives this long (Pen allows at most 10 minutes past the node's clock; a margin for clock skew).
-const INVITE_LIFETIME_MS: u64 = 9 * 60_000 + 30_000;
+/// An invite lives 2 minutes (tight short-lived pairing window, well below Pen's 10-minute cap).
+const INVITE_LIFETIME_MS: u64 = 2 * 60_000;
 
 /// The relays a phone of this channel may dial (pen/internal/relays, R-A): one URL per line, "#" starts a comment
 /// anywhere on the line, blank lines skipped, whitespace (CR included) trimmed.
@@ -691,11 +691,12 @@ impl Phones {
             );
         }
         // the invite ends at its expiry with every pairing still waiting on it
+        let deadline = tokio::time::Instant::now()
+            + std::time::Duration::from_millis(expires_at_ms.saturating_sub(now_ms()));
         let phones = self.clone();
         let invite = id.clone();
         tokio::spawn(async move {
-            let left = expires_at_ms.saturating_sub(now_ms());
-            tokio::time::sleep(std::time::Duration::from_millis(left)).await;
+            tokio::time::sleep_until(deadline).await;
             phones.expire_invite(&invite);
         });
         Ok(PhoneInvite {
@@ -728,7 +729,7 @@ impl Phones {
     }
 
     /// A phone's POST /api/pen/pair on the current invite: a pairing waits for the person (phone_pairing). None when
-    /// the invite is not this machine's live one.
+    /// the invite is not this machine's live one or has already expired.
     pub fn start_pairing(
         &self,
         invite: &str,
@@ -738,9 +739,27 @@ impl Phones {
         platform: String,
         replaces: Option<String>,
     ) -> Option<(String, watch::Receiver<Option<Decision>>)> {
+        self.start_pairing_at(invite, noise_pub, code, name, platform, replaces, now_ms())
+    }
+
+    /// Fail-closed pairing start checked against an explicit wall-clock timestamp `now_ms`.
+    #[allow(clippy::too_many_arguments)]
+    fn start_pairing_at(
+        &self,
+        invite: &str,
+        noise_pub: &str,
+        code: String,
+        name: String,
+        platform: String,
+        replaces: Option<String>,
+        now_ms: u64,
+    ) -> Option<(String, watch::Receiver<Option<Decision>>)> {
         let (view, rx) = {
             let mut state = self.pairing.lock().unwrap_or_else(|p| p.into_inner());
-            let live = state.invite.as_ref().filter(|i| i.id == invite)?;
+            let live = state
+                .invite
+                .as_ref()
+                .filter(|i| i.id == invite && i.expires_at_ms > now_ms)?;
             let view = PairingView {
                 pairing_id: random_id(),
                 invite_id: invite.to_owned(),

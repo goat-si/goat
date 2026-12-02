@@ -438,3 +438,53 @@ async fn relay_telemetry_tracks_active_links_without_reconnect_inflation_or_unve
     assert_eq!(agg_both_direct.direct_connections, 2);
     assert_eq!(agg_both_direct.relayed_connections, 0);
 }
+
+#[tokio::test]
+async fn unlinked_fleet_machines_state_reflects_pen_online_flag() {
+    assert_eq!(
+        PenLinksConfig::default().max_active_links,
+        DEFAULT_MAX_ACTIVE_LINKS
+    );
+    assert_eq!(
+        PenLinksConfig::default().idle_evict_after,
+        DEFAULT_IDLE_EVICT_AFTER
+    );
+
+    let (bindings, alerts) = (
+        Arc::new(Bindings::in_memory()),
+        Arc::new(IdentityAlerts::default()),
+    );
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    bindings.check_and_bind("device-b", B, T).unwrap();
+    let pen = links(bindings, alerts);
+    pen.sync(&[
+        SnapshotMember {
+            node_id: A.into(),
+            noise_pub: "x".into(),
+            name: "Online Peer".into(),
+            online: true,
+        },
+        SnapshotMember {
+            node_id: B.into(),
+            noise_pub: "y".into(),
+            name: "Offline Peer".into(),
+            online: false,
+        },
+    ]);
+
+    let machines = pen.fleet_machines();
+    assert_eq!(machines.len(), 2);
+    let a = machines
+        .iter()
+        .find(|m| m.status.machine.node_id == "device-a")
+        .unwrap();
+    let b = machines
+        .iter()
+        .find(|m| m.status.machine.node_id == "device-b")
+        .unwrap();
+    assert_eq!(a.status.state, MachineState::Online);
+    assert!(a.status.path.is_none());
+    assert_eq!(b.status.state, MachineState::Offline);
+    assert!(b.status.path.is_none());
+    pen.stop();
+}

@@ -3484,6 +3484,71 @@
       ],
       "type": "object"
     },
+    "FleetMachineSummary": {
+      "description": "Compact per-machine summary carried by `HostFrame::FleetSummary` and `HostFrame::FleetDelta`.\nCount fields are omitted when unknown (never fabricated as a measured 0).",
+      "properties": {
+        "agents": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cached": {
+          "type": "boolean"
+        },
+        "lastSeenAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef"
+        },
+        "path": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MachinePath"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "running": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/MachineState"
+        },
+        "threads": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "waiting": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "machine",
+        "state"
+      ],
+      "type": "object"
+    },
     "FleetMachineWork": {
       "description": "Counts maintained by the host. Each thread counts once: attention wins over running.\nAttention means openAsks + openResends > 0 (usage_limit excluded); running means a live run.\nAgent rows use card.engine.providerInstanceId, with labels supplied by the providers feed.\nAgents are sorted by running descending, then instanceId ascending; at most 32 are sent.",
       "properties": {
@@ -17015,6 +17080,86 @@
         "type",
         "subId",
         "snapshot"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Initial compact fleet summary snapshot (`subscribe_fleet_summary`); never stored.",
+      "properties": {
+        "alertCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "machines": {
+          "items": {
+            "$ref": "#/$defs/FleetMachineSummary"
+          },
+          "type": "array"
+        },
+        "seq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "fleet_summary",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "seq",
+        "machines",
+        "alertCount"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Incremental delta for a compact fleet summary subscription; never stored.",
+      "properties": {
+        "alertCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "removed": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "seq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "fleet_delta",
+          "type": "string"
+        },
+        "updated": {
+          "items": {
+            "$ref": "#/$defs/FleetMachineSummary"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "seq"
       ],
       "type": "object"
     },

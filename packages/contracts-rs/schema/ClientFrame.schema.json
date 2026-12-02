@@ -2632,6 +2632,26 @@
     },
     {
       "additionalProperties": false,
+      "description": "Subscribe to compact fleet summaries and incremental deltas (`fleet_summary` then `fleet_delta`).",
+      "properties": {
+        "subId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "subscribe_fleet_summary",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "Subscribe to this machine's paired phones (R-D, docs/design/mesh-phones.md): `phones` with the whole list on\nsubscribe and on every change, `phone_pairing` when a phone is waiting for the person, `phone_pairing_ended`\nfor every pairing's outcome (answered here, answered in another window, expired, full). On every subscribe\n(a reconnect included) the host sends the whole list, then one phone_pairing for each pairing still waiting, so\na client that drops its pending pairings when it subscribes and shows what follows neither loses nor repeats a\ncode; a pairing that ended while the client was away is simply not replayed. Local UI socket\nonly: refused on a Pen-delivered stream (peer or phone). A host that serves no phones answers\n`not_available`; host_status.phones says whether it does.",
       "properties": {
         "subId": {

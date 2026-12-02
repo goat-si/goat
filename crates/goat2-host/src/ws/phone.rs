@@ -185,6 +185,12 @@ pub(super) struct PhoneSession {
 }
 
 impl PhoneSession {
+    /// Synchronous membership and gate check so a frame racing with revocation or Pen session end
+    /// can never execute (even if the socket arm wins a `tokio::select!` poll).
+    pub(super) fn is_still_active(&self) -> bool {
+        !*self.gate.borrow() && self.phones.lists(&self.client.id, &self.client.noise_pub)
+    }
+
     /// Resolves immediately when the Pen service session ends or this phone is removed/replaced
     /// in [Phones]. Cancel-safe for use inside `tokio::select!`.
     pub(super) async fn wait_closed(&mut self) {
@@ -214,10 +220,18 @@ impl PhoneSession {
 async fn upgrade(
     State(app): State<PhoneApp>,
     ConnectInfo(PhoneAddr(client)): ConnectInfo<PhoneAddr>,
+    headers: axum::http::HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
     if app.gate.is_closed() {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    if headers.contains_key(axum::http::header::ORIGIN) {
+        tracing::warn!(
+            phone = %client.id,
+            "phone stream refused: browser Origin header is not allowed"
+        );
+        return StatusCode::FORBIDDEN.into_response();
     }
     if !app.phones.lists(&client.id, &client.noise_pub) {
         return StatusCode::FORBIDDEN.into_response();
@@ -297,7 +311,8 @@ async fn phone_connection(
 /// security decision before it can compile.
 pub fn phone_frame_allowed(frame: &ClientFrame) -> bool {
     match frame {
-        // Allowed: mobile workspace, thread, chat, inbox, diff, terminal, search, project, bot, PR
+        // Allowed: mobile workspace, thread, chat, inbox, diff, terminal, search, project, bot, PR,
+        // fleet summary/interest, memory read/write/search/forget, and usage ledger
         ClientFrame::SubscribeCards { .. }
         | ClientFrame::SubscribeThread { .. }
         | ClientFrame::Unsubscribe { .. }
@@ -310,7 +325,18 @@ pub fn phone_frame_allowed(frame: &ClientFrame) -> bool {
         | ClientFrame::RefreshProviders { .. }
         | ClientFrame::SubscribeHostStatus { .. }
         | ClientFrame::SubscribeFleet { .. }
+        | ClientFrame::SubscribeFleetSummary { .. }
+        | ClientFrame::OpenMachine { .. }
+        | ClientFrame::SetMachineInterest { .. }
         | ClientFrame::SubscribeSettings { .. }
+        | ClientFrame::SubscribeMemory { .. }
+        | ClientFrame::MemoryListFiles { .. }
+        | ClientFrame::MemoryReadFile { .. }
+        | ClientFrame::MemoryWriteFile { .. }
+        | ClientFrame::MemorySearch { .. }
+        | ClientFrame::MemoryForget { .. }
+        | ClientFrame::SubscribeUsage { .. }
+        | ClientFrame::QueryUsage { .. }
         | ClientFrame::Pong { .. }
         | ClientFrame::SendInput { .. }
         | ClientFrame::StartThread { .. }
@@ -426,27 +452,16 @@ pub fn phone_frame_allowed(frame: &ClientFrame) -> bool {
         | ClientFrame::SubscribeStorageCleanup { .. }
         | ClientFrame::ForgetMachine { .. }
         | ClientFrame::TrustMachine { .. }
-        | ClientFrame::OpenMachine { .. }
-        | ClientFrame::SetMachineInterest { .. }
         | ClientFrame::ComputerUsePermissions { .. }
         | ClientFrame::ListComputerUseApps { .. }
         | ClientFrame::ListDesktopApps { .. }
         | ClientFrame::RevokeComputerUseApp { .. }
         | ClientFrame::StopComputerUse { .. }
         | ClientFrame::ResumeComputerUse { .. }
-        // Denied: host-local memory subsystem administration & file access
-        | ClientFrame::SubscribeMemory { .. }
-        | ClientFrame::MemoryListFiles { .. }
-        | ClientFrame::MemoryReadFile { .. }
-        | ClientFrame::MemoryWriteFile { .. }
-        | ClientFrame::MemorySearch { .. }
-        | ClientFrame::MemoryForget { .. }
+        // Denied: host-local memory subsystem maintenance
         | ClientFrame::MemorySyncNow { .. }
         | ClientFrame::MemoryCompact { .. }
         | ClientFrame::MemoryRebuildIndex { .. }
-        // Denied: host-local CLI usage ledger (no phone consumer; the mobile Usage tab reads providers and cards)
-        | ClientFrame::SubscribeUsage { .. }
-        | ClientFrame::QueryUsage { .. }
         // Denied: git branch create/checkout/delete (no phone consumer yet; allow explicitly once
         // the mobile app ships a branch picker)
         | ClientFrame::GitCreateBranch { .. }
@@ -560,7 +575,50 @@ mod tests {
             json!({"type": "subscribe_inbox", "subId": "i1"}),
             json!({"type": "subscribe_host_status", "subId": "h1"}),
             json!({"type": "subscribe_fleet", "subId": "f1"}),
+            json!({"type": "subscribe_fleet_summary", "subId": "fs1"}),
+            json!({
+                "type": "open_machine",
+                "reqId": "r-om",
+                "clientRequestId": "c-om",
+                "machine": {"nodeId": "node-1", "name": "Mac Studio"}
+            }),
+            json!({
+                "type": "set_machine_interest",
+                "reqId": "r-smi",
+                "clientRequestId": "c-smi",
+                "machine": {"nodeId": "node-1", "name": "Mac Studio"},
+                "level": "visible"
+            }),
             json!({"type": "subscribe_settings", "subId": "s1"}),
+            json!({"type": "subscribe_memory", "subId": "m1"}),
+            json!({"type": "memory_list_files", "reqId": "r-ml", "clientRequestId": "c-ml"}),
+            json!({
+                "type": "memory_read_file",
+                "reqId": "r-mr",
+                "clientRequestId": "c-mr",
+                "path": "USER.md"
+            }),
+            json!({
+                "type": "memory_write_file",
+                "reqId": "r-mw",
+                "clientRequestId": "c-mw",
+                "path": "USER.md",
+                "content": "hello"
+            }),
+            json!({
+                "type": "memory_search",
+                "reqId": "r-ms",
+                "clientRequestId": "c-ms",
+                "query": "hello"
+            }),
+            json!({
+                "type": "memory_forget",
+                "reqId": "r-mf",
+                "clientRequestId": "c-mf",
+                "sentence": "hello"
+            }),
+            json!({"type": "subscribe_usage", "subId": "u1"}),
+            json!({"type": "query_usage", "reqId": "r-qu", "refresh": true}),
             json!({"type": "archive_bot", "reqId": "r9", "clientRequestId": "c9", "botId": "bot-1"}),
             json!({"type": "restore_bot", "reqId": "r10", "clientRequestId": "c10", "botId": "bot-1"}),
         ];
@@ -593,12 +651,31 @@ mod tests {
                 "phoneIds": ["aaaaaaaaaaaaaaaaaaaaaaaaaa"]
             }),
             json!({"type": "subscribe_storage_cleanup", "subId": "sc1"}),
-            json!({"type": "subscribe_memory", "subId": "m1"}),
-            json!({"type": "subscribe_usage", "subId": "u1"}),
-            json!({"type": "query_usage", "reqId": "r8", "refresh": true}),
+            json!({"type": "memory_sync_now", "reqId": "r-msync", "clientRequestId": "c-msync"}),
+            json!({"type": "memory_compact", "reqId": "r-mc", "clientRequestId": "c-mc"}),
+            json!({"type": "memory_rebuild_index", "reqId": "r-mri", "clientRequestId": "c-mri"}),
+            json!({
+                "type": "forget_machine",
+                "reqId": "r-fm",
+                "clientRequestId": "c-fm",
+                "nodeId": "node-1"
+            }),
+            json!({
+                "type": "trust_machine",
+                "reqId": "r-tm",
+                "clientRequestId": "c-tm",
+                "penNodeId": "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "deviceId": "node-1"
+            }),
             json!({"type": "delete_provider_instance", "reqId": "r5", "clientRequestId": "c5", "instanceId": "codex"}),
             json!({"type": "computer_use_permissions", "reqId": "r6", "clientRequestId": "c6"}),
             json!({"type": "list_desktop_apps", "reqId": "r7", "clientRequestId": "c7"}),
+            json!({"type": "stop_computer_use", "reqId": "r8", "clientRequestId": "c8"}),
+            json!({"type": "resume_computer_use", "reqId": "r9", "clientRequestId": "c9"}),
+            json!({"type": "git_create_branch", "reqId": "r10", "clientRequestId": "c10", "cwd": "/tmp", "branch": "feat/x"}),
+            json!({"type": "git_checkout_branch", "reqId": "r11", "clientRequestId": "c11", "cwd": "/tmp", "branch": "main"}),
+            json!({"type": "git_delete_branch", "reqId": "r12", "clientRequestId": "c12", "cwd": "/tmp", "branch": "feat/x"}),
+            json!({"type": "revert_checkpoint", "reqId": "r13", "clientRequestId": "c13", "threadId": "th-1", "restoreFiles": true}),
             json!({"type": "delete_bot", "reqId": "r11", "clientRequestId": "c11", "botId": "bot-1"}),
         ];
         for sample in denied_samples {

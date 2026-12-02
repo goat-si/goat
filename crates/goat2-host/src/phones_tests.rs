@@ -536,3 +536,152 @@ async fn connect_guard_tracks_connected_count_and_last_seen_at_and_membership_fi
     membership.changed().await.unwrap();
     assert!(!phones.lists(A, KEY_A));
 }
+
+#[test]
+fn invite_lifetime_is_two_minutes() {
+    assert_eq!(INVITE_LIFETIME_MS, 120_000);
+}
+
+#[tokio::test]
+async fn create_invite_sets_two_minute_ttl_and_start_pairing_fails_closed_after_expiry() {
+    let dir = tempfile::tempdir().unwrap();
+    let phones = Arc::new(Phones::load(dir.path()));
+    let (reg, mut lines) = node().await;
+    phones.attach(reg).await;
+    lines.recv().await.unwrap();
+    phones.set_node(Some(node_info(&[RELAY])));
+
+    let before_ms = now_ms();
+    let invite = phones.create_invite().await.unwrap();
+    let after_ms = now_ms();
+
+    let op = lines.recv().await.unwrap();
+    assert_eq!(op["op"], "service.invite");
+    assert_eq!(op["id"], invite.invite_id.as_str());
+
+    let node_expires_at_ms = op["expiresAt"].as_u64().expect("expiresAt ms sent to node");
+    assert!(
+        node_expires_at_ms >= before_ms + INVITE_LIFETIME_MS
+            && node_expires_at_ms <= after_ms + INVITE_LIFETIME_MS,
+        "invite TTL must be ~2m (not 9.5m): node_expires_at_ms={node_expires_at_ms}, before={before_ms}, after={after_ms}"
+    );
+    assert_eq!(
+        invite.expires_at,
+        rfc3339_ms(node_expires_at_ms),
+        "PhoneInvite.expires_at must match the exact expiresAt sent to Pen"
+    );
+
+    // Fail-closed check: at or past expires_at_ms, start_pairing_at refuses even if the
+    // background expiry task has not fired yet.
+    assert!(
+        phones
+            .start_pairing_at(
+                &invite.invite_id,
+                KEY_A,
+                "111111".into(),
+                "Expired At Boundary".into(),
+                "ios".into(),
+                None,
+                node_expires_at_ms,
+            )
+            .is_none(),
+        "pairing at exact expiry boundary must fail closed"
+    );
+    assert!(
+        phones
+            .start_pairing_at(
+                &invite.invite_id,
+                KEY_A,
+                "222222".into(),
+                "Expired Past Boundary".into(),
+                "ios".into(),
+                None,
+                node_expires_at_ms + 1,
+            )
+            .is_none(),
+        "pairing after 2m expiry must fail closed"
+    );
+    assert!(
+        phones.waiting().is_empty(),
+        "refused expired pairings must not enter waiting set"
+    );
+
+    // Strictly before expiry still succeeds.
+    assert!(
+        phones
+            .start_pairing_at(
+                &invite.invite_id,
+                KEY_A,
+                "333333".into(),
+                "Valid Before Expiry".into(),
+                "ios".into(),
+                None,
+                node_expires_at_ms - 1,
+            )
+            .is_some(),
+        "pairing before expiry must succeed"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn invite_timer_expires_pending_pairings_after_two_minutes() {
+    let dir = tempfile::tempdir().unwrap();
+    let phones = Arc::new(Phones::load(dir.path()));
+    let (reg, mut lines) = node().await;
+    phones.attach(reg).await;
+    lines.recv().await.unwrap();
+    phones.set_node(Some(node_info(&[RELAY])));
+
+    let invite = phones.create_invite().await.unwrap();
+    let _op = lines.recv().await.unwrap();
+
+    let mut events = phones.pairing_events();
+    let (pairing_id, decided) = phones
+        .start_pairing(
+            &invite.invite_id,
+            KEY_A,
+            "654321".into(),
+            "Expiring iPhone".into(),
+            "ios".into(),
+            None,
+        )
+        .expect("live invite accepts pairing");
+    assert!(matches!(
+        events.recv().await.unwrap(),
+        PairingEvent::Started(v) if v.pairing_id == pairing_id
+    ));
+    assert_eq!(phones.waiting().len(), 1);
+    assert!(decided.borrow().is_none());
+
+    // Advance paused tokio clock just past the 2-minute TTL.
+    tokio::time::advance(std::time::Duration::from_millis(INVITE_LIFETIME_MS + 1)).await;
+    tokio::task::yield_now().await;
+
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(1), events.recv())
+        .await
+        .expect("expiry event emitted promptly after 2m")
+        .unwrap();
+    assert_eq!(
+        ended,
+        PairingEvent::Ended {
+            pairing_id: pairing_id.clone(),
+            outcome: PhonePairingOutcome::Expired,
+        }
+    );
+    assert_eq!(*decided.borrow(), Some(Decision::Refused("expired")));
+    assert!(phones.waiting().is_empty());
+
+    // After timer-driven expiry, no new pairings can start on the expired invite.
+    assert!(
+        phones
+            .start_pairing(
+                &invite.invite_id,
+                KEY_B,
+                "999999".into(),
+                "Late iPhone".into(),
+                "ios".into(),
+                None,
+            )
+            .is_none()
+    );
+}

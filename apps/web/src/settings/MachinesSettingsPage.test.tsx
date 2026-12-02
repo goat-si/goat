@@ -68,6 +68,11 @@ const baseSample: HostSample = {
   admission: { running: 2, waiting: 0, waitingThreadIds: [], maxRuns: null },
 };
 
+const sampleWithRunning = (running: number): HostSample => ({
+  ...baseSample,
+  admission: { running, waiting: 0, waitingThreadIds: [], maxRuns: null },
+});
+
 type AdditiveSnapshot = FleetSnapshot & {
   readonly home?: {
     readonly nodeId: string;
@@ -227,6 +232,11 @@ function mountMachines(
   emitFleet(snapshot);
 
   return { transport, client, container, emitFleet, emitSettings, emitHostStatusPhones };
+}
+
+function findMachineRow(container: HTMLElement, name: string): HTMLButtonElement | undefined {
+  const nav = container.querySelector('nav[aria-label="Machines"]');
+  return [...(nav?.querySelectorAll("button") ?? [])].find((btn) => btn.textContent?.includes(name));
 }
 
 describe("Settings › Machines", () => {
@@ -568,5 +578,122 @@ describe("Settings › Machines", () => {
       (f): f is Extract<ClientFrame, { type: "update_settings" }> => f.type === "update_settings",
     );
     expect(updateFrame?.newWorktreesStartFromOrigin).toBe(false);
+  });
+
+  it("renders Online · N threads · M agents for reachable unlinked peers and preserves linked/offline copy", () => {
+    const snapshot: FleetSnapshot = {
+      machines: [
+        {
+          status: { machine: { nodeId: "local-0", name: "This Mac" }, state: "online", version: "2.0.0" },
+          sample: sampleWithRunning(1),
+        },
+        {
+          status: {
+            machine: { nodeId: "peer-busy", name: "Build Studio" },
+            state: "online",
+            path: null,
+            version: "2.0.0",
+          },
+          work: {
+            running: 3,
+            attention: 1,
+            agents: [
+              { instanceId: "codex", running: 2, attention: 0 },
+              { instanceId: "claude", running: 1, attention: 1 },
+            ],
+          },
+        },
+        {
+          status: {
+            machine: { nodeId: "peer-measured-zero", name: "Quiet Box" },
+            state: "online",
+            path: null,
+          },
+          work: {
+            running: 0,
+            attention: 0,
+            agents: [],
+          },
+        },
+        {
+          status: {
+            machine: { nodeId: "peer-idle", name: "Mac Mini" },
+            state: "online",
+            path: null,
+          },
+        },
+        {
+          status: {
+            machine: { nodeId: "peer-linked", name: "Linux Box" },
+            state: "online",
+            path: "direct",
+            version: "2.0.0",
+          },
+          sample: sampleWithRunning(2),
+        },
+        {
+          status: {
+            machine: { nodeId: "peer-offline", name: "Sleepy Laptop" },
+            state: "offline",
+            path: null,
+          },
+        },
+      ],
+    };
+
+    const { container } = mountMachines(snapshot);
+
+    // Local machine keeps "This machine · 1 running".
+    const localRow = findMachineRow(container, "This Mac");
+    expect(localRow?.textContent).toContain("This machine · 1 running");
+
+    // Unlinked online peer with work counts renders "Online · 4 threads · 2 agents" and NEVER "Switched off".
+    const busyRow = findMachineRow(container, "Build Studio");
+    expect(busyRow?.textContent).toContain("Online · 4 threads · 2 agents");
+    expect(busyRow?.textContent).not.toContain("Switched off");
+
+    // Unlinked online peer with explicit zero work renders "Online · 0 threads · 0 agents".
+    const zeroRow = findMachineRow(container, "Quiet Box");
+    expect(zeroRow?.textContent).toContain("Online · 0 threads · 0 agents");
+    expect(zeroRow?.textContent).not.toContain("Switched off");
+
+    // Unlinked online peer with unknown counts (no work) renders "Online" without fabricating 0s or "Switched off".
+    const idleRow = findMachineRow(container, "Mac Mini");
+    expect(idleRow?.textContent).toContain("Online");
+    expect(idleRow?.textContent).not.toContain("0 threads");
+    expect(idleRow?.textContent).not.toContain("Switched off");
+
+    // Linked online peer without work summary keeps "2 running".
+    const linkedRow = findMachineRow(container, "Linux Box");
+    expect(linkedRow?.textContent).toContain("2 running");
+
+    // Offline peer renders "Offline".
+    const offlineRow = findMachineRow(container, "Sleepy Laptop");
+    expect(offlineRow?.textContent).toContain("Offline");
+
+    // Selecting unlinked online peers shows the summary in Detail's status line too (with version when present).
+    act(() => {
+      busyRow?.click();
+    });
+    expect(container.querySelector('[role="status"]')?.textContent).toBe("Online · 4 threads · 2 agents · GOAT 2.0.0");
+    expect(container.textContent).not.toContain("Switched off");
+
+    act(() => {
+      zeroRow?.click();
+    });
+    expect(container.querySelector('[role="status"]')?.textContent).toBe("Online · 0 threads · 0 agents");
+    expect(container.textContent).not.toContain("Switched off");
+
+    act(() => {
+      idleRow?.click();
+    });
+    expect(container.querySelector('[role="status"]')?.textContent).toBe("Online");
+    expect(container.textContent).not.toContain("Switched off");
+
+    // Selecting linked online peer shows standard "Online · GOAT 2.0.0".
+    act(() => {
+      linkedRow?.click();
+    });
+    expect(container.querySelector('[role="status"]')?.textContent).toBe("Online · GOAT 2.0.0");
   });
 });

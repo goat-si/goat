@@ -165,6 +165,7 @@ export type * from "./FleetAlertActionKind.ts";
 export type * from "./FleetAlertKind.ts";
 export type * from "./FleetAlertTone.ts";
 export type * from "./FleetMachine.ts";
+export type * from "./FleetMachineSummary.ts";
 export type * from "./FleetMachineWork.ts";
 export type * from "./FleetSnapshot.ts";
 export type * from "./FleetSummary.ts";

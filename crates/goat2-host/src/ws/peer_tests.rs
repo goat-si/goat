@@ -574,7 +574,7 @@ async fn dial_status_code(
 #[tokio::test]
 async fn live_peer_streams_enforce_roles_cordon_and_revocation() {
     use crate::ws::peer::{
-        PEER_HOST_STATUS_PATH, PEER_MEMORY_PATH, PEER_RPC_PATH, PeerRole,
+        PEER_HOST_STATUS_PATH, PEER_MEMORY_PATH, PEER_MUX_PATH, PEER_RPC_PATH, PeerRole,
     };
     use goat2_fleet::admission::DrainState;
 
@@ -612,6 +612,7 @@ async fn live_peer_streams_enforce_roles_cordon_and_revocation() {
     for path in [
         PEER_CARDS_PATH,
         PEER_HOST_STATUS_PATH,
+        PEER_MUX_PATH,
         PEER_RPC_PATH,
         PEER_MEMORY_PATH,
     ] {
@@ -1093,5 +1094,144 @@ async fn peer_remote_update_enforces_member_auth_and_runs_stage_apply_rollback()
         next_frame(&mut ws).await,
         None,
         "revoked peer stream closes"
+    );
+}
+/// Persistent `/mesh/mux`: serves multiple sequential & concurrent HostStatus/Ping requests on ONE
+/// WebSocket stream with matching reqIds, propagates authoritative drainState, rejects self/non-members
+/// (403), is absent on UI (404), and closes immediately when membership is revoked.
+#[tokio::test]
+async fn peer_mux_multiplexes_requests_rejects_unauthorized_and_closes_on_revocation() {
+    use crate::ws::peer::{MESH_CAP_MUX, PEER_MUX_PATH, PeerMuxOp, PeerMuxRequest, PeerMuxResponse};
+    use goat2_fleet::admission::DrainState;
+
+    let (_dir, host, url) = setup().await;
+    let http = url
+        .replace("ws://", "http://")
+        .replace("/ws", PEER_MUX_PATH);
+    let ui_status = reqwest::Client::new()
+        .get(http)
+        .bearer_auth("secret")
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(ui_status, 404, "/mesh/mux must never be exposed on UI listener");
+
+    let access = PeerAccess::new("self");
+    access.set_members(members(&["self", "p"]));
+    let streams = serve(&host, &access);
+
+    // Self and non-member are rejected with HTTP 403.
+    for bad in ["self", "stranger"] {
+        let err = dial(&streams, bad, PEER_MUX_PATH)
+            .await
+            .expect_err("self/stranger must be rejected");
+        match err {
+            tokio_tungstenite::tungstenite::Error::Http(resp) => {
+                assert_eq!(resp.status(), 403, "{bad} must get 403");
+            }
+            other => panic!("expected HTTP 403 for {bad}, got {other:?}"),
+        }
+    }
+
+    // Open ONE persistent /mesh/mux stream.
+    let mut ws = dial(&streams, "p", PEER_MUX_PATH).await.unwrap();
+
+    // 1. Sequential requests over the same stream.
+    for seq_id in ["seq-1", "seq-2"] {
+        let req = PeerMuxRequest {
+            req_id: seq_id.to_owned(),
+            op: PeerMuxOp::HostStatus,
+        };
+        ws.send(ClientMessage::Text(serde_json::to_string(&req).unwrap().into()))
+            .await
+            .unwrap();
+        let frame = next_frame(&mut ws).await.expect("mux response");
+        let resp: PeerMuxResponse = serde_json::from_value(frame).unwrap();
+        assert_eq!(resp.req_id, seq_id);
+        assert!(resp.ok, "{resp:?}");
+        let status = resp.status.expect("host status");
+        assert_eq!(status.machine.node_id, "this-host");
+        assert!(status.capabilities.iter().any(|c| c == MESH_CAP_MUX));
+    }
+
+    // 1b. Authoritative drain_state updates are reflected live on /mesh/mux HostStatus.
+    access.set_drain_state(DrainState::Cordoned);
+    ws.send(ClientMessage::Text(
+        serde_json::to_string(&PeerMuxRequest {
+            req_id: "drain-check".to_owned(),
+            op: PeerMuxOp::HostStatus,
+        })
+        .unwrap()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let drain_resp: PeerMuxResponse =
+        serde_json::from_value(next_frame(&mut ws).await.expect("mux drain response")).unwrap();
+    assert_eq!(drain_resp.req_id, "drain-check");
+    assert!(drain_resp.ok);
+    assert_eq!(
+        drain_resp.status.expect("status").drain_state,
+        Some(DrainState::Cordoned)
+    );
+    access.set_drain_state(DrainState::Active);
+
+    // 2. Concurrent pipelined requests over the same stream (mix of HostStatus and Ping).
+    let expected_ids = ["conc-1", "conc-2", "conc-3", "conc-4", "conc-ping"];
+    for id in expected_ids {
+        let op = if id == "conc-ping" {
+            PeerMuxOp::Ping
+        } else {
+            PeerMuxOp::HostStatus
+        };
+        let req = PeerMuxRequest {
+            req_id: id.to_owned(),
+            op,
+        };
+        ws.send(ClientMessage::Text(serde_json::to_string(&req).unwrap().into()))
+            .await
+            .unwrap();
+    }
+    let mut seen = BTreeSet::new();
+    for _ in 0..expected_ids.len() {
+        let frame = next_frame(&mut ws).await.expect("concurrent mux response");
+        let resp: PeerMuxResponse = serde_json::from_value(frame).unwrap();
+        assert!(resp.ok, "{resp:?}");
+        if resp.req_id == "conc-ping" {
+            assert!(resp.status.is_none());
+        } else {
+            assert_eq!(resp.status.expect("status").machine.node_id, "this-host");
+        }
+        assert!(seen.insert(resp.req_id), "duplicate req_id");
+    }
+    assert_eq!(
+        seen,
+        expected_ids.into_iter().map(str::to_owned).collect::<BTreeSet<_>>()
+    );
+
+    // 3. Unrelated member churn does NOT close the stream.
+    access.set_members(members(&["self", "p", "other"]));
+    ws.send(ClientMessage::Text(
+        serde_json::to_string(&PeerMuxRequest {
+            req_id: "after-churn".to_owned(),
+            op: PeerMuxOp::Ping,
+        })
+        .unwrap()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let after_churn: PeerMuxResponse =
+        serde_json::from_value(next_frame(&mut ws).await.expect("ping after churn")).unwrap();
+    assert_eq!(after_churn.req_id, "after-churn");
+    assert!(after_churn.ok);
+
+    // 4. Revoking membership immediately closes the open /mesh/mux stream.
+    access.set_members(members(&["self"]));
+    assert_eq!(
+        next_frame(&mut ws).await,
+        None,
+        "revoking membership must immediately close /mesh/mux"
     );
 }

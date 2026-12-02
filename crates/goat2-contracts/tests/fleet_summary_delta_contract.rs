@@ -1,0 +1,245 @@
+//! Wire and schema contract tests for compact `SubscribeFleetSummary`, `HostFrame::FleetSummary`,
+//! `HostFrame::FleetDelta`, and `FleetMachineSummary`.
+
+use goat2_contracts::{
+    ClientFrame, FleetMachineSummary, FleetSummary, HostFrame, MachinePath, MachineRef,
+    MachineState, codegen, limits,
+};
+use serde_json::{Value, json};
+
+fn sample_machine_summary(node_id: &str, name: &str, running: u32) -> FleetMachineSummary {
+    FleetMachineSummary {
+        machine: MachineRef {
+            node_id: node_id.into(),
+            name: name.into(),
+        },
+        state: MachineState::Online,
+        path: Some(MachinePath::Direct),
+        running: Some(running),
+        waiting: Some(1),
+        threads: Some(running + 1),
+        agents: Some(2),
+        cached: None,
+        last_seen_at: Some("2026-12-01T12:00:00Z".into()),
+        version: Some("0.9.0".into()),
+    }
+}
+
+#[test]
+fn subscribe_fleet_summary_is_closed_and_validated_by_schema() {
+    let schema = codegen::schema_value::<ClientFrame>();
+    let validator = jsonschema::validator_for(&schema).expect("ClientFrame schema compiles");
+
+    let valid = json!({
+        "type": "subscribe_fleet_summary",
+        "subId": "fs-1"
+    });
+    assert!(validator.is_valid(&valid), "valid frame must match schema");
+    let frame: ClientFrame = serde_json::from_value(valid.clone()).expect("decodes");
+    assert_eq!(
+        frame,
+        ClientFrame::SubscribeFleetSummary {
+            sub_id: "fs-1".into()
+        }
+    );
+    assert!(frame.client_request_id().is_none());
+    assert_eq!(serde_json::to_value(&frame).unwrap(), valid);
+
+    // additionalProperties: false — unknown field rejected by both serde and JSON Schema.
+    let extra = json!({
+        "type": "subscribe_fleet_summary",
+        "subId": "fs-1",
+        "extra": true
+    });
+    assert!(
+        serde_json::from_value::<ClientFrame>(extra.clone()).is_err(),
+        "unknown field must be rejected by serde"
+    );
+    assert!(
+        !validator.is_valid(&extra),
+        "unknown field must be rejected by JSON Schema"
+    );
+
+    // Empty and overlong subId rejected.
+    for bad_sub in ["".to_owned(), "x".repeat(257)] {
+        let bad = json!({
+            "type": "subscribe_fleet_summary",
+            "subId": bad_sub
+        });
+        assert!(serde_json::from_value::<ClientFrame>(bad.clone()).is_err());
+        assert!(!validator.is_valid(&bad));
+    }
+}
+
+#[test]
+fn fleet_machine_summary_roundtrips_and_omits_optional_none_fields() {
+    let schema = codegen::schema_value::<FleetMachineSummary>();
+    let validator =
+        jsonschema::validator_for(&schema).expect("FleetMachineSummary schema compiles");
+
+    let full = sample_machine_summary("mac-1", "Mac Studio", 3);
+    let full_val = serde_json::to_value(&full).unwrap();
+    assert!(validator.is_valid(&full_val));
+    assert_eq!(
+        full_val,
+        json!({
+            "machine": {"nodeId": "mac-1", "name": "Mac Studio"},
+            "state": "online",
+            "path": "direct",
+            "running": 3,
+            "waiting": 1,
+            "threads": 4,
+            "agents": 2,
+            "lastSeenAt": "2026-12-01T12:00:00Z",
+            "version": "0.9.0"
+        })
+    );
+    assert_eq!(
+        serde_json::from_value::<FleetMachineSummary>(full_val).unwrap(),
+        full
+    );
+
+    let minimal = FleetMachineSummary {
+        machine: MachineRef {
+            node_id: "mac-2".into(),
+            name: "Mac mini".into(),
+        },
+        state: MachineState::Online,
+        path: None,
+        running: None,
+        waiting: None,
+        threads: None,
+        agents: None,
+        cached: None,
+        last_seen_at: None,
+        version: None,
+    };
+    let min_val = serde_json::to_value(&minimal).unwrap();
+    assert!(validator.is_valid(&min_val));
+    assert!(min_val.get("path").is_none());
+    assert!(min_val.get("running").is_none());
+    assert!(min_val.get("waiting").is_none());
+    assert!(min_val.get("threads").is_none());
+    assert!(min_val.get("agents").is_none());
+    assert!(min_val.get("cached").is_none());
+    assert!(min_val.get("lastSeenAt").is_none());
+    assert!(min_val.get("version").is_none());
+    assert_eq!(
+        serde_json::from_value::<FleetMachineSummary>(min_val).unwrap(),
+        minimal
+    );
+
+    // Null count or cached fields are rejected by present_nonnull and by JSON Schema.
+    for field in ["running", "waiting", "threads", "agents", "cached"] {
+        let mut bad = json!({
+            "machine": {"nodeId": "mac-2", "name": "Mac mini"},
+            "state": "online",
+        });
+        bad[field] = Value::Null;
+        assert!(
+            serde_json::from_value::<FleetMachineSummary>(bad.clone()).is_err(),
+            "{field}: null must fail serde"
+        );
+        assert!(!validator.is_valid(&bad), "{field}: null must fail schema");
+    }
+
+    // Existing goat2-fleet FleetSummary struct remains untouched.
+    let legacy = FleetSummary {
+        waiting: 2,
+        running: 3,
+        goat_running: true,
+    };
+    assert_eq!(
+        serde_json::to_value(&legacy).unwrap(),
+        json!({"waiting": 2, "running": 3, "goatRunning": true})
+    );
+}
+
+#[test]
+fn host_frame_fleet_summary_and_delta_roundtrip_and_enforce_safe_u64() {
+    let schema = codegen::schema_value::<HostFrame>();
+    let validator = jsonschema::validator_for(&schema).expect("HostFrame schema compiles");
+
+    let summary_frame = HostFrame::FleetSummary {
+        sub_id: "fs-1".into(),
+        seq: 1,
+        machines: vec![sample_machine_summary("node-a", "Node A", 2)],
+        alert_count: 1,
+    };
+    let summary_val = serde_json::to_value(&summary_frame).unwrap();
+    assert_eq!(summary_val["type"], "fleet_summary");
+    assert_eq!(summary_val["subId"], "fs-1");
+    assert_eq!(summary_val["seq"], 1);
+    assert_eq!(summary_val["alertCount"], 1);
+    assert!(validator.is_valid(&summary_val));
+    assert_eq!(
+        serde_json::from_value::<HostFrame>(summary_val).unwrap(),
+        summary_frame
+    );
+
+    // FleetDelta with updated, removed, and alertCount.
+    let full_delta = HostFrame::FleetDelta {
+        sub_id: "fs-1".into(),
+        seq: 2,
+        updated: vec![sample_machine_summary("node-a", "Node A", 4)],
+        removed: vec!["node-z".into()],
+        alert_count: Some(0),
+    };
+    let delta_val = serde_json::to_value(&full_delta).unwrap();
+    assert_eq!(delta_val["type"], "fleet_delta");
+    assert_eq!(delta_val["seq"], 2);
+    assert_eq!(delta_val["removed"], json!(["node-z"]));
+    assert_eq!(delta_val["alertCount"], 0);
+    assert!(validator.is_valid(&delta_val));
+    assert_eq!(
+        serde_json::from_value::<HostFrame>(delta_val).unwrap(),
+        full_delta
+    );
+
+    // FleetDelta omits empty updated/removed and None alertCount.
+    let sparse_delta = HostFrame::FleetDelta {
+        sub_id: "fs-1".into(),
+        seq: limits::MAX_SAFE_WIRE_INTEGER,
+        updated: Vec::new(),
+        removed: vec!["node-b".into()],
+        alert_count: None,
+    };
+    let sparse_val = serde_json::to_value(&sparse_delta).unwrap();
+    assert!(sparse_val.get("updated").is_none());
+    assert!(sparse_val.get("alertCount").is_none());
+    assert!(validator.is_valid(&sparse_val));
+    assert_eq!(
+        serde_json::from_value::<HostFrame>(sparse_val).unwrap(),
+        sparse_delta
+    );
+
+    // alertCount: null is rejected by present_nonnull and by schema.
+    let null_alert = json!({
+        "type": "fleet_delta",
+        "subId": "fs-1",
+        "seq": 3,
+        "alertCount": Value::Null
+    });
+    assert!(serde_json::from_value::<HostFrame>(null_alert.clone()).is_err());
+    assert!(!validator.is_valid(&null_alert));
+
+    // seq above MAX_SAFE_WIRE_INTEGER is rejected on both FleetSummary and FleetDelta.
+    let unsafe_seq = limits::MAX_SAFE_WIRE_INTEGER + 1;
+    let bad_summary = json!({
+        "type": "fleet_summary",
+        "subId": "fs-1",
+        "seq": unsafe_seq,
+        "machines": [],
+        "alertCount": 0
+    });
+    assert!(serde_json::from_value::<HostFrame>(bad_summary.clone()).is_err());
+    assert!(!validator.is_valid(&bad_summary));
+
+    let bad_delta = json!({
+        "type": "fleet_delta",
+        "subId": "fs-1",
+        "seq": unsafe_seq
+    });
+    assert!(serde_json::from_value::<HostFrame>(bad_delta.clone()).is_err());
+    assert!(!validator.is_valid(&bad_delta));
+}

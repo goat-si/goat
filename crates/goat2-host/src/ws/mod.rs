@@ -825,6 +825,9 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
         tokio::select! {
             incoming = stream.next() => {
                 let Some(Ok(msg)) = incoming else { break }; last_seen = Instant::now();
+                if phone.as_ref().is_some_and(|session| !session.is_still_active()) {
+                    break;
+                }
                 match msg {
                     Message::Text(text) => {
                         let value: Value = match serde_json::from_str(&text) { Ok(v) => v, Err(e) => { error(&tx,None,None,"bad_frame",bad_frame_message(None,Some(&e))); continue; } };
@@ -1055,6 +1058,16 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     Some(rx) => {
                                         let host=app.host.clone(); let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone();
                                         let handle=tokio::spawn(async move { fleet(host,rx,tx,id).await }); subs.insert(sub_id,Sub::new(handle,None,live));
+                                    }
+                                    None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
+                                }
+                            }
+                            ClientFrame::SubscribeFleetSummary { sub_id } => {
+                                subs.remove(&sub_id);
+                                match app.host.watch_host_status() {
+                                    Some(rx) => {
+                                        let host=app.host.clone(); let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone();
+                                        let handle=tokio::spawn(async move { fleet_summary(host,rx,tx,id).await }); subs.insert(sub_id,Sub::new(handle,None,live));
                                     }
                                     None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
                                 }
@@ -2120,6 +2133,176 @@ async fn fleet(
                 return;
             }
             _ => {}
+        }
+        if rx.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+/// Pure projection from a full [goat2_contracts::FleetSnapshot] to compact per-machine summaries
+/// (sorted deterministically by `machine.node_id`) and the snapshot's alert count.
+/// Unknown counts stay `None` (never fabricated as a measured 0).
+pub(crate) fn project_fleet_summary(
+    snapshot: &goat2_contracts::FleetSnapshot,
+) -> (Vec<goat2_contracts::FleetMachineSummary>, u32) {
+    let mut machines: Vec<goat2_contracts::FleetMachineSummary> = snapshot
+        .machines
+        .iter()
+        .map(|m| {
+            let running = m
+                .work
+                .as_ref()
+                .map(|w| w.running)
+                .or_else(|| m.sample.as_ref().map(|s| s.admission.running));
+            let waiting = m
+                .work
+                .as_ref()
+                .map(|w| w.attention)
+                .or_else(|| m.sample.as_ref().map(|s| s.admission.waiting));
+            let threads = m
+                .work
+                .as_ref()
+                .map(|w| w.running.saturating_add(w.attention))
+                .or_else(|| {
+                    m.sample
+                        .as_ref()
+                        .map(|s| s.admission.running.saturating_add(s.admission.waiting))
+                });
+            let agents = m.work.as_ref().map(|w| w.agents.len() as u32);
+            let cached = m.cached.filter(|c| *c);
+            goat2_contracts::FleetMachineSummary {
+                machine: m.status.machine.clone(),
+                state: m.status.state.clone(),
+                path: m.status.path.clone(),
+                running,
+                waiting,
+                threads,
+                agents,
+                cached,
+                last_seen_at: m.status.last_seen_at.clone(),
+                version: m.status.version.clone(),
+            }
+        })
+        .collect();
+    machines.sort_by(|a, b| a.machine.node_id.cmp(&b.machine.node_id));
+    (machines, snapshot.alerts.len() as u32)
+}
+
+/// Compare two compact machine summaries ignoring `last_seen_at` ticks alone so periodic
+/// status refreshes that only bump the heartbeat timestamp never trigger spurious deltas.
+fn summary_eq_for_delta(
+    a: &goat2_contracts::FleetMachineSummary,
+    b: &goat2_contracts::FleetMachineSummary,
+) -> bool {
+    a.machine == b.machine
+        && a.state == b.state
+        && a.path == b.path
+        && a.running == b.running
+        && a.waiting == b.waiting
+        && a.threads == b.threads
+        && a.agents == b.agents
+        && a.cached == b.cached
+        && a.version == b.version
+}
+
+/// Pure incremental diff between two compact fleet summaries. Returns `None` when nothing in the
+/// compact summary changed (zero churn on telemetry-only or `lastSeenAt`-only ticks).
+pub(crate) fn diff_fleet_summary(
+    prev_machines: &BTreeMap<String, goat2_contracts::FleetMachineSummary>,
+    prev_alert_count: u32,
+    next_machines: &BTreeMap<String, goat2_contracts::FleetMachineSummary>,
+    next_alert_count: u32,
+) -> Option<(
+    Vec<goat2_contracts::FleetMachineSummary>,
+    Vec<String>,
+    Option<u32>,
+)> {
+    let updated: Vec<goat2_contracts::FleetMachineSummary> = next_machines
+        .iter()
+        .filter(|(id, summary)| {
+            prev_machines
+                .get(*id)
+                .is_none_or(|prev| !summary_eq_for_delta(prev, summary))
+        })
+        .map(|(_, summary)| summary.clone())
+        .collect();
+    let removed: Vec<String> = prev_machines
+        .keys()
+        .filter(|id| !next_machines.contains_key(*id))
+        .cloned()
+        .collect();
+    let alert_count = (next_alert_count != prev_alert_count).then_some(next_alert_count);
+    if updated.is_empty() && removed.is_empty() && alert_count.is_none() {
+        None
+    } else {
+        Some((updated, removed, alert_count))
+    }
+}
+
+/// Compact fleet feed (`subscribe_fleet_summary`): sends `fleet_summary` on the first snapshot,
+/// then incremental `fleet_delta` frames only when a machine's summary fields, membership, or
+/// alert count actually change.
+async fn fleet_summary(
+    host: Arc<dyn WsHost>,
+    mut rx: tokio::sync::watch::Receiver<u64>,
+    tx: Tx,
+    sub_id: String,
+) {
+    let mut state: Option<(
+        BTreeMap<String, goat2_contracts::FleetMachineSummary>,
+        u32,
+        u64,
+    )> = None;
+    loop {
+        rx.borrow_and_update();
+        match host.fleet() {
+            Some(Ok(snapshot)) => {
+                let (machines, alert_count) = project_fleet_summary(&snapshot);
+                let next_map: BTreeMap<String, goat2_contracts::FleetMachineSummary> = machines
+                    .iter()
+                    .cloned()
+                    .map(|m| (m.machine.node_id.clone(), m))
+                    .collect();
+                match &mut state {
+                    None => {
+                        send(
+                            &tx,
+                            HostFrame::FleetSummary {
+                                sub_id: sub_id.clone(),
+                                seq: 1,
+                                machines,
+                                alert_count,
+                            },
+                        );
+                        state = Some((next_map, alert_count, 1));
+                    }
+                    Some((prev_map, prev_alerts, seq)) => {
+                        if let Some((updated, removed, delta_alert_count)) =
+                            diff_fleet_summary(prev_map, *prev_alerts, &next_map, alert_count)
+                        {
+                            *seq = seq.saturating_add(1);
+                            send(
+                                &tx,
+                                HostFrame::FleetDelta {
+                                    sub_id: sub_id.clone(),
+                                    seq: *seq,
+                                    updated,
+                                    removed,
+                                    alert_count: delta_alert_count,
+                                },
+                            );
+                            *prev_map = next_map;
+                            *prev_alerts = alert_count;
+                        }
+                    }
+                }
+            }
+            Some(Err(reason)) => {
+                error(&tx, Some(sub_id), None, "not_available", &reason);
+                return;
+            }
+            None => {}
         }
         if rx.changed().await.is_err() {
             return;
@@ -3909,6 +4092,9 @@ mod tests {
         screen_relay: Arc<crate::screen::relay::TabRelay>,
         /// What [WsHost::search_index] answers (P5-S `search_threads`).
         search: std::sync::Mutex<Option<Arc<crate::search::SearchIndex>>>,
+        /// Optional fleet snapshot for `subscribe_fleet` / `subscribe_fleet_summary` tests.
+        fleet_snapshot: std::sync::Mutex<Option<Result<goat2_contracts::FleetSnapshot, String>>>,
+        host_status_tick: tokio::sync::watch::Sender<u64>,
     }
     /// The start of the large answers the fake host gives, so a test can tell content in a log.
     const ANSWER_MARK: &str = "ANSWER-CONTENT-";
@@ -4015,6 +4201,16 @@ mod tests {
         }
         fn watch_providers(&self) -> tokio::sync::watch::Receiver<crate::providers::ProviderList> {
             self.providers.subscribe()
+        }
+        fn watch_host_status(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+            self.fleet_snapshot
+                .lock()
+                .unwrap()
+                .is_some()
+                .then(|| self.host_status_tick.subscribe())
+        }
+        fn fleet(&self) -> Option<Result<goat2_contracts::FleetSnapshot, String>> {
+            self.fleet_snapshot.lock().unwrap().clone()
         }
         fn watch_inbox(
             &self,
@@ -4181,6 +4377,8 @@ mod tests {
             answer_bytes: std::sync::atomic::AtomicUsize::new(0),
             store_override: std::sync::Mutex::new(None),
             search: Default::default(),
+            fleet_snapshot: std::sync::Mutex::new(None),
+            host_status_tick: tokio::sync::watch::channel(0).0,
             screen_relay: Arc::new(crate::screen::relay::TabRelay::with_credential(
                 crate::screen::relay::new_credential(),
             )),
@@ -6965,6 +7163,8 @@ mod tests {
             answer_bytes: std::sync::atomic::AtomicUsize::new(0),
             store_override: std::sync::Mutex::new(None),
             search: Default::default(),
+            fleet_snapshot: std::sync::Mutex::new(None),
+            host_status_tick: tokio::sync::watch::channel(0).0,
             screen_relay: Arc::new(crate::screen::relay::TabRelay::with_credential(
                 crate::screen::relay::new_credential(),
             )),
@@ -11242,5 +11442,230 @@ mod tests {
         drop(ws);
         server.abort();
         host.shutdown().await;
+    }
+
+    fn test_fleet_machine(
+        node_id: &str,
+        name: &str,
+        running: u32,
+        attention: u32,
+        cpu_percent: u32,
+    ) -> goat2_contracts::FleetMachine {
+        goat2_contracts::FleetMachine {
+            status: goat2_contracts::MachineStatus {
+                machine: MachineRef {
+                    node_id: node_id.into(),
+                    name: name.into(),
+                },
+                state: goat2_contracts::MachineState::Online,
+                path: Some(goat2_contracts::MachinePath::Direct),
+                direct_route: None,
+                last_seen_at: Some("2026-12-01T12:00:00Z".into()),
+                version: Some("0.9.0".into()),
+            },
+            sample: Some(goat2_contracts::HostSample {
+                cpu_percent,
+                memory_used_bytes: 1024 * 1024 * (cpu_percent as u64 + 1),
+                memory_total_bytes: 16 * 1024 * 1024 * 1024,
+                load_per_core: Some(0.5),
+                disk: goat2_contracts::HostDiskPressure {
+                    level: goat2_contracts::HostPressureLevel::Ok,
+                    since: "2026-12-01T12:00:00Z".into(),
+                    available_bytes: 100_000_000_000,
+                    total_bytes: 200_000_000_000,
+                },
+                max_threads: Some(16),
+                heavy_slots: 2,
+                pressure: goat2_contracts::HostPressure {
+                    level: goat2_contracts::HostPressureLevel::Ok,
+                    since: "2026-12-01T12:00:00Z".into(),
+                    reasons: Vec::new(),
+                    load_per_core: Some(0.5),
+                    event_loop_delay_ms: Some(1),
+                },
+                admission: goat2_contracts::HostAdmission {
+                    running,
+                    waiting: attention,
+                    waiting_thread_ids: Vec::new(),
+                    max_runs: None,
+                },
+            }),
+            cached: None,
+            work: Some(goat2_contracts::FleetMachineWork {
+                running,
+                attention,
+                agents: if running > 0 {
+                    vec![goat2_contracts::FleetAgentWork {
+                        instance_id: "codex".into(),
+                        running,
+                        attention,
+                    }]
+                } else {
+                    Vec::new()
+                },
+            }),
+        }
+    }
+
+    #[test]
+    fn project_fleet_summary_falls_back_to_sample_admission_and_omits_unknown_counts() {
+        let mut m_b = test_fleet_machine("node-b", "Node B", 3, 2, 20);
+        m_b.work = None; // exercises admission fallback (running + waiting)
+        let mut m_c = test_fleet_machine("node-c", "Node C", 0, 0, 0);
+        m_c.work = None;
+        m_c.sample = None; // unknown counts stay None, never fabricated 0
+        let m_a = test_fleet_machine("node-a", "Node A", 2, 1, 10);
+        let snap = goat2_contracts::FleetSnapshot {
+            machines: vec![m_c, m_b, m_a],
+            alerts: Vec::new(),
+        };
+        let (summaries, alerts) = super::project_fleet_summary(&snap);
+        assert_eq!(alerts, 0);
+        assert_eq!(summaries.len(), 3);
+        assert_eq!(summaries[0].machine.node_id, "node-a");
+        assert_eq!(summaries[0].running, Some(2));
+        assert_eq!(summaries[0].waiting, Some(1));
+        assert_eq!(summaries[0].threads, Some(3));
+        assert_eq!(summaries[0].agents, Some(1));
+        assert_eq!(summaries[1].machine.node_id, "node-b");
+        assert_eq!(summaries[1].running, Some(3));
+        assert_eq!(summaries[1].waiting, Some(2));
+        assert_eq!(summaries[1].threads, Some(5));
+        assert_eq!(summaries[1].agents, None);
+        assert_eq!(summaries[2].machine.node_id, "node-c");
+        assert_eq!(summaries[2].running, None);
+        assert_eq!(summaries[2].waiting, None);
+        assert_eq!(summaries[2].threads, None);
+        assert_eq!(summaries[2].agents, None);
+    }
+
+    #[tokio::test]
+    async fn subscribe_fleet_summary_30_machines_delta_removal_and_zero_churn_on_telemetry() {
+        let (_dir, host, url) = setup().await;
+        // Seed 30 machines in reverse order to verify deterministic sorting by node_id.
+        let mut machines: Vec<goat2_contracts::FleetMachine> = (0..30u32)
+            .rev()
+            .map(|i| {
+                test_fleet_machine(
+                    &format!("node-{i:02}"),
+                    &format!("Machine {i:02}"),
+                    i % 3,
+                    0,
+                    15,
+                )
+            })
+            .collect();
+        *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
+            machines: machines.clone(),
+            alerts: Vec::new(),
+        }));
+        host.host_status_tick.send_modify(|n| *n += 1);
+
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type": "subscribe_fleet_summary", "subId": "fs-30"}),
+        )
+        .await;
+
+        // 1. Initial FleetSummary has all 30 machines sorted by node_id and seq == 1.
+        let first = read_until(&mut ws, |f| {
+            f["type"] == "fleet_summary" && f["subId"] == "fs-30"
+        })
+        .await;
+        assert_eq!(first["seq"], 1, "{first}");
+        assert_eq!(first["alertCount"], 0, "{first}");
+        let arr = first["machines"].as_array().unwrap();
+        assert_eq!(arr.len(), 30);
+        assert_eq!(arr[0]["machine"]["nodeId"], "node-00");
+        assert_eq!(arr[29]["machine"]["nodeId"], "node-29");
+        let parsed: HostFrame =
+            serde_json::from_value(first).expect("valid HostFrame::FleetSummary");
+        assert!(matches!(parsed, HostFrame::FleetSummary { seq: 1, .. }));
+
+        // 2. Telemetry-only and lastSeenAt-only ticks on all 30 machines -> 0 delta frames!
+        for m in &mut machines {
+            m.status.last_seen_at = Some("2026-12-01T12:00:15Z".into());
+            if let Some(s) = m.sample.as_mut() {
+                s.cpu_percent = 88;
+                s.memory_used_bytes += 4096;
+            }
+        }
+        *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
+            machines: machines.clone(),
+            alerts: Vec::new(),
+        }));
+        host.host_status_tick.send_modify(|n| *n += 1);
+
+        // Send a ping-like marker? Use an unsubscribe of a non-existent id or a command to flush,
+        // or assert no frame arrives before the next real delta (and verify seq == 2 on next delta!).
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        // 3. Mutate 1 machine (node-12) -> FleetDelta with seq == 2 and ONLY 1 updated entry (not 30!).
+        let target = machines
+            .iter_mut()
+            .find(|m| m.status.machine.node_id == "node-12")
+            .unwrap();
+        target.work.as_mut().unwrap().running = 7;
+        target.work.as_mut().unwrap().attention = 2;
+        *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
+            machines: machines.clone(),
+            alerts: Vec::new(),
+        }));
+        host.host_status_tick.send_modify(|n| *n += 1);
+
+        let delta1 = read_until(&mut ws, |f| {
+            f["type"] == "fleet_delta" && f["subId"] == "fs-30"
+        })
+        .await;
+        assert_eq!(
+            delta1["seq"], 2,
+            "telemetry-only tick must NOT have bumped seq or emitted a frame: {delta1}"
+        );
+        let updated = delta1["updated"].as_array().unwrap();
+        assert_eq!(
+            updated.len(),
+            1,
+            "only 1 changed machine in delta: {delta1}"
+        );
+        assert_eq!(updated[0]["machine"]["nodeId"], "node-12");
+        assert_eq!(updated[0]["running"], 7);
+        assert_eq!(updated[0]["waiting"], 2);
+        assert_eq!(updated[0]["threads"], 9);
+        assert!(delta1.get("removed").is_none());
+        assert!(delta1.get("alertCount").is_none());
+
+        // 4. Remove 1 machine (node-05) and add 1 alert -> FleetDelta with seq == 3.
+        machines.retain(|m| m.status.machine.node_id != "node-05");
+        let alert = goat2_contracts::FleetAlert {
+            kind: goat2_contracts::FleetAlertKind::Identity,
+            tone: goat2_contracts::FleetAlertTone::Warning,
+            machine: MachineRef {
+                node_id: "aaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+                name: "Unknown machine".into(),
+            },
+            key: "aaaaaaaaaaaaaaaaaaaaaaaaaa:identity".into(),
+            label: "Unknown machine".into(),
+            detail: "Refused".into(),
+            action: None,
+            lines: None,
+            holder: None,
+        };
+        *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
+            machines: machines.clone(),
+            alerts: vec![alert],
+        }));
+        host.host_status_tick.send_modify(|n| *n += 1);
+
+        let delta2 = read_until(&mut ws, |f| {
+            f["type"] == "fleet_delta" && f["subId"] == "fs-30" && f["seq"] == 3
+        })
+        .await;
+        assert!(delta2.get("updated").is_none(), "{delta2}");
+        assert_eq!(delta2["removed"], json!(["node-05"]));
+        assert_eq!(delta2["alertCount"], 1);
+        let parsed_delta: HostFrame =
+            serde_json::from_value(delta2).expect("valid HostFrame::FleetDelta");
+        assert!(matches!(parsed_delta, HostFrame::FleetDelta { seq: 3, .. }));
     }
 }

@@ -1,0 +1,121 @@
+{
+  "$defs": {
+    "MachinePath": {
+      "anyOf": [
+        {
+          "enum": [
+            "direct",
+            "relay"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "MachineRef": {
+      "properties": {
+        "name": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029][^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*$",
+          "type": "string"
+        },
+        "nodeId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId",
+        "name"
+      ],
+      "type": "object"
+    },
+    "MachineState": {
+      "anyOf": [
+        {
+          "enum": [
+            "online",
+            "goat_off",
+            "offline",
+            "blocked",
+            "update_needed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Compact per-machine summary carried by `HostFrame::FleetSummary` and `HostFrame::FleetDelta`.\nCount fields are omitted when unknown (never fabricated as a measured 0).",
+  "properties": {
+    "agents": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "cached": {
+      "type": "boolean"
+    },
+    "lastSeenAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "machine": {
+      "$ref": "#/$defs/MachineRef"
+    },
+    "path": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MachinePath"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "running": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "state": {
+      "$ref": "#/$defs/MachineState"
+    },
+    "threads": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "version": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "waiting": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "machine",
+    "state"
+  ],
+  "title": "FleetMachineSummary",
+  "type": "object"
+}

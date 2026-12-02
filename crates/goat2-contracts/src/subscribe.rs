@@ -380,6 +380,14 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         sub_id: String,
     },
+    /// Subscribe to compact fleet summaries and incremental deltas (`fleet_summary` then `fleet_delta`).
+    #[serde(deserialize_with = "closed_subscribe_fleet_summary")]
+    #[schemars(extend("additionalProperties" = false))]
+    SubscribeFleetSummary {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        sub_id: String,
+    },
     /// Subscribe to this machine's paired phones (R-D, docs/design/mesh-phones.md): `phones` with the whole list on
     /// subscribe and on every change, `phone_pairing` when a phone is waiting for the person, `phone_pairing_ended`
     /// for every pairing's outcome (answered here, answered in another window, expired, full). On every subscribe
@@ -4468,6 +4476,38 @@ pub enum HostFrame {
         sub_id: String,
         snapshot: crate::FleetSnapshot,
     },
+    /// Initial compact fleet summary snapshot (`subscribe_fleet_summary`); never stored.
+    FleetSummary {
+        sub_id: String,
+        #[serde(with = "crate::serde_util::safe_u64")]
+        #[ts(as = "u64")]
+        #[schemars(with = "u64")]
+        seq: u64,
+        machines: Vec<crate::FleetMachineSummary>,
+        alert_count: u32,
+    },
+    /// Incremental delta for a compact fleet summary subscription; never stored.
+    FleetDelta {
+        sub_id: String,
+        #[serde(with = "crate::serde_util::safe_u64")]
+        #[ts(as = "u64")]
+        #[schemars(with = "u64")]
+        seq: u64,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(optional, as = "Option<Vec<crate::FleetMachineSummary>>")]
+        updated: Vec<crate::FleetMachineSummary>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(optional, as = "Option<Vec<String>>")]
+        removed: Vec<String>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "u32")]
+        alert_count: Option<u32>,
+    },
     /// Live memory subsystem and Pen sync status snapshot, sent on subscribe and on change.
     MemoryStatus {
         sub_id: String,
@@ -5404,6 +5444,7 @@ closed_frame!(closed_set_machine_interest, (String, String, crate::MachineRef, M
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, #[serde(deserialize_with = "closed_machine_ref")] machine: crate::MachineRef, level: MachineInterest
 }, |r: Raw| (r.req_id, r.client_request_id, r.machine, r.level));
 closed_frame!(closed_subscribe_fleet, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
+closed_frame!(closed_subscribe_fleet_summary, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
 fn screen_relay_version_out<S: serde::Serializer>(version: &u8, s: S) -> Result<S::Ok, S::Error> {
     if *version != crate::screen_relay::SCREEN_RELAY_VERSION {
         return Err(serde::ser::Error::custom("invalid client frame"));

@@ -74,8 +74,14 @@ fn seed_phones(dir: &std::path::Path, phones: &[StoredPhone]) {
 }
 
 async fn setup_harness() -> PhoneHarness {
+    setup_harness_with_script(FakeScript::default()).await
+}
+
+async fn setup_harness_with_script(script: FakeScript) -> PhoneHarness {
     let dir = tempfile::tempdir().unwrap();
     let data_dir = dir.path().to_path_buf();
+    let fake_home = data_dir.join("fake-home");
+    std::fs::create_dir_all(&fake_home).unwrap();
     seed_phones(
         &data_dir,
         &[StoredPhone {
@@ -90,8 +96,12 @@ async fn setup_harness() -> PhoneHarness {
 
     let mut opts = HostOptions::new(data_dir.clone(), 1, "ui-token".into(), "/tmp".into());
     opts.memory_sample = Duration::from_secs(3600);
+    opts.usage_ledger_config = Some(goat2_host::providers::usage_ledger::UsageLedgerConfig::new(
+        &fake_home,
+        Some(data_dir.clone()),
+    ));
     let (store, _) = LaneAStore::open(&data_dir).unwrap();
-    let fake = FakeEngine::new(FakeScript::default());
+    let fake = FakeEngine::new(script);
     let stall = StallRecorder::open(&data_dir).unwrap();
     let host = Arc::new(Host::open(opts, Arc::new(store), Arc::new(fake), stall).unwrap());
     let machine: MachineRef =
@@ -229,6 +239,26 @@ async fn dial_phone_ws(
     let stream = pen_client_stream(port, key, phone_id, noise_pub).await;
     let (ws, _) =
         tokio_tungstenite::client_async(format!("ws://pen{PHONE_WS_PATH}"), stream).await?;
+    Ok(ws)
+}
+
+async fn dial_phone_ws_with_origin(
+    port: u16,
+    key: &ServiceKey,
+    phone_id: &str,
+    noise_pub: &str,
+    origin: &str,
+) -> Result<WebSocketStream<TcpStream>, tokio_tungstenite::tungstenite::Error> {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+    let stream = pen_client_stream(port, key, phone_id, noise_pub).await;
+    let mut req = format!("ws://pen{PHONE_WS_PATH}")
+        .into_client_request()
+        .unwrap();
+    req.headers_mut().insert(
+        tokio_tungstenite::tungstenite::http::header::ORIGIN,
+        origin.parse().unwrap(),
+    );
+    let (ws, _) = tokio_tungstenite::client_async(req, stream).await?;
     Ok(ws)
 }
 
@@ -624,4 +654,345 @@ async fn local_ui_ws_never_sends_phone_hello() {
         }
     }
     server.abort();
+}
+
+#[tokio::test]
+async fn phone_ws_rejects_any_browser_origin_header_with_403_forbidden() {
+    let h = setup_harness().await;
+
+    for origin in ["https://evil.example", "http://localhost:5733", "null"] {
+        let err = dial_phone_ws_with_origin(h.port, &h.key, PHONE_ID, PHONE_KEY, origin)
+            .await
+            .expect_err("browser Origin header must be rejected before WebSocket upgrade");
+        match err {
+            tokio_tungstenite::tungstenite::Error::Http(resp) => {
+                assert_eq!(
+                    resp.status().as_u16(),
+                    403,
+                    "expected HTTP 403 Forbidden for Origin={origin}, got {}",
+                    resp.status()
+                );
+            }
+            other => panic!("expected HTTP 403 response for Origin={origin}, got {other:?}"),
+        }
+        let rows = h.phones.rows();
+        assert_eq!(rows.len(), 1);
+        assert!(
+            !rows[0].connected,
+            "refused Origin={origin} attempt must leave phone disconnected"
+        );
+        assert!(
+            rows[0].last_seen_at.is_none(),
+            "refused Origin={origin} attempt must never record last_seen_at"
+        );
+    }
+
+    // Native mobile client with NO Origin header upgrades normally and receives PhoneHello.
+    let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)
+        .await
+        .expect("native phone without Origin upgrades cleanly");
+    let hello = next_json(&mut ws).await.expect("phone_hello");
+    assert_eq!(hello["type"], "phone_hello");
+    assert!(h.phones.rows()[0].connected);
+}
+
+#[tokio::test]
+async fn paired_phone_succeeds_on_machine_memory_usage_and_compact_fleet_summary_delta_frames() {
+    let h = setup_harness_with_script(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    })
+    .await;
+
+    let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)
+        .await
+        .expect("paired phone without Origin upgrades");
+    assert_eq!(next_json(&mut ws).await.unwrap()["type"], "phone_hello");
+
+    // 1. OpenMachine (local machine ref) -> ok: true.
+    ws.send(Message::text(
+        json!({
+            "type": "open_machine",
+            "reqId": "req-om",
+            "clientRequestId": "cid-om",
+            "machine": { "nodeId": ENV_ID, "name": ENV_LABEL }
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    let (res, _) = until(&mut ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == "req-om"
+    })
+    .await;
+    assert_eq!(res["ok"], true, "{res}");
+
+    // 2. SetMachineInterest (local machine ref) -> ok: true.
+    ws.send(Message::text(
+        json!({
+            "type": "set_machine_interest",
+            "reqId": "req-smi",
+            "clientRequestId": "cid-smi",
+            "machine": { "nodeId": ENV_ID, "name": ENV_LABEL },
+            "level": "visible"
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    let (res, _) = until(&mut ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == "req-smi"
+    })
+    .await;
+    assert_eq!(res["ok"], true, "{res}");
+
+    // 3. SubscribeMemory -> memory_status.
+    ws.send(Message::text(
+        json!({"type": "subscribe_memory", "subId": "sub-mem"}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let (mem_status, _) = until(&mut ws, |f| {
+        f["type"] == "memory_status" && f["subId"] == "sub-mem"
+    })
+    .await;
+    assert_eq!(mem_status["status"]["enabled"], true, "{mem_status}");
+
+    // 4. MemoryWriteFile -> ok: true.
+    ws.send(Message::text(
+        json!({
+            "type": "memory_write_file",
+            "reqId": "req-mw",
+            "clientRequestId": "cid-mw",
+            "path": "MEMORY.md",
+            "content": "# Memory\n\n- Phone memory write entry.\n"
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    let (res, _) = until(&mut ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == "req-mw"
+    })
+    .await;
+    assert_eq!(res["ok"], true, "{res}");
+
+    // 5. MemoryListFiles -> ok: true, contains MEMORY.md.
+    ws.send(Message::text(
+        json!({
+            "type": "memory_list_files",
+            "reqId": "req-ml",
+            "clientRequestId": "cid-ml"
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    let (res, _) = until(&mut ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == "req-ml"
+    })
+    .await;
+    assert_eq!(res["ok"], true, "{res}");
+    assert!(
+        res["value"]["memoryFiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["path"] == "MEMORY.md"),
+        "{res}"
+    );
+
+    // 6. MemoryReadFile -> ok: true, returns content.
+    ws.send(Message::text(
+        json!({
+            "type": "memory_read_file",
+            "reqId": "req-mr",
+            "clientRequestId": "cid-mr",
+            "path": "MEMORY.md"
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    let (res, _) = until(&mut ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == "req-mr"
+    })
+    .await;
+    assert_eq!(res["ok"], true, "{res}");
+    assert!(
+        res["value"]["memoryFile"]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Phone memory write entry"),
+        "{res}"
+    );
+
+    // 7. MemorySearch -> ok: true, finds entry.
+    ws.send(Message::text(
+        json!({
+            "type": "memory_search",
+            "reqId": "req-ms",
+            "clientRequestId": "cid-ms",
+            "query": "Phone memory write"
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    let (res, _) = until(&mut ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == "req-ms"
+    })
+    .await;
+    assert_eq!(res["ok"], true, "{res}");
+    assert!(
+        !res["value"]["memorySearch"]["hits"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "{res}"
+    );
+
+    // 8. MemoryForget -> ok: true.
+    ws.send(Message::text(
+        json!({
+            "type": "memory_forget",
+            "reqId": "req-mf",
+            "clientRequestId": "cid-mf",
+            "sentence": "Phone memory write entry"
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    let (res, _) = until(&mut ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == "req-mf"
+    })
+    .await;
+    assert_eq!(res["ok"], true, "{res}");
+
+    // 9. SubscribeUsage -> usage frame.
+    ws.send(Message::text(
+        json!({"type": "subscribe_usage", "subId": "sub-usage"}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let (usage_frame, _) = until(&mut ws, |f| {
+        f["type"] == "usage" && f["subId"] == "sub-usage"
+    })
+    .await;
+    assert!(usage_frame["snapshot"].is_object(), "{usage_frame}");
+
+    // 10. QueryUsage -> command_result with usageLedger.
+    ws.send(Message::text(
+        json!({"type": "query_usage", "reqId": "req-qu", "refresh": true}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let (res, _) = until(&mut ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == "req-qu"
+    })
+    .await;
+    assert_eq!(res["ok"], true, "{res}");
+    assert!(res["value"]["usageLedger"].is_object(), "{res}");
+
+    // 11. SubscribeFleetSummary -> fleet_summary (seq == 1), then start a running thread -> fleet_delta!
+    ws.send(Message::text(
+        json!({"type": "subscribe_fleet_summary", "subId": "sub-fs"}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let (summary, _) = until(&mut ws, |f| {
+        f["type"] == "fleet_summary" && f["subId"] == "sub-fs"
+    })
+    .await;
+    assert_eq!(summary["seq"], 1, "{summary}");
+    assert_eq!(
+        summary["machines"][0]["machine"]["nodeId"], ENV_ID,
+        "{summary}"
+    );
+    let typed_summary: HostFrame =
+        serde_json::from_value(summary.clone()).expect("decodes as HostFrame::FleetSummary");
+    assert!(matches!(
+        typed_summary,
+        HostFrame::FleetSummary { seq: 1, .. }
+    ));
+
+    // Trigger a live running count change by starting a thread that stays running.
+    ws.send(Message::text(
+        json!({
+            "type": "start_thread",
+            "reqId": "req-st-delta",
+            "clientRequestId": "cid-st-delta",
+            "kind": "user",
+            "title": "Fleet delta trigger",
+            "modelSelection": { "instanceId": "codex", "model": "m" },
+            "runtimeMode": "full-access",
+            "cwd": "/tmp",
+            "text": "keep running"
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    let (delta, _) = until(&mut ws, |f| {
+        f["type"] == "fleet_delta"
+            && f["subId"] == "sub-fs"
+            && f["updated"]
+                .as_array()
+                .is_some_and(|u| u.iter().any(|m| m["running"] == 1))
+    })
+    .await;
+    assert!(delta["seq"].as_u64().unwrap() >= 2, "{delta}");
+    assert_eq!(delta["updated"].as_array().unwrap().len(), 1, "{delta}");
+    assert_eq!(delta["updated"][0]["machine"]["nodeId"], ENV_ID, "{delta}");
+    assert_eq!(delta["updated"][0]["running"], 1, "{delta}");
+    let typed_delta: HostFrame =
+        serde_json::from_value(delta).expect("decodes as HostFrame::FleetDelta");
+    assert!(matches!(typed_delta, HostFrame::FleetDelta { .. }));
+}
+
+#[tokio::test]
+async fn admin_memory_and_machine_trust_frames_stay_denied_and_revoked_phone_fails_closed() {
+    let h = setup_harness().await;
+    let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)
+        .await
+        .unwrap();
+    assert_eq!(next_json(&mut ws).await.unwrap()["type"], "phone_hello");
+
+    let denied_commands = [
+        json!({"type": "memory_sync_now", "reqId": "req-msync", "clientRequestId": "cid-msync"}),
+        json!({"type": "memory_compact", "reqId": "req-mc", "clientRequestId": "cid-mc"}),
+        json!({"type": "memory_rebuild_index", "reqId": "req-mri", "clientRequestId": "cid-mri"}),
+        json!({"type": "forget_machine", "reqId": "req-fm", "clientRequestId": "cid-fm", "nodeId": ENV_ID}),
+        json!({
+            "type": "trust_machine",
+            "reqId": "req-tm",
+            "clientRequestId": "cid-tm",
+            "penNodeId": SELF_NODE_ID,
+            "deviceId": ENV_ID
+        }),
+    ];
+    for cmd in denied_commands {
+        let req_id = cmd["reqId"].as_str().unwrap().to_owned();
+        ws.send(Message::text(cmd.to_string())).await.unwrap();
+        let res = next_json(&mut ws).await.unwrap();
+        assert_eq!(res["type"], "command_result", "{res}");
+        assert_eq!(res["reqId"], req_id);
+        assert_eq!(res["ok"], false);
+        assert_eq!(res["error"]["code"], "permission_denied");
+        assert_eq!(res["error"]["reason"], "not_authorized");
+    }
+
+    // Revoke phone -> active stream terminates and future dials fail closed.
+    h.phones.remove(&[PHONE_ID.into()]).await.unwrap();
+    let closed = tokio::time::timeout(Duration::from_secs(5), next_json(&mut ws))
+        .await
+        .expect("revoked phone closes promptly");
+    assert!(closed.is_none());
+    assert!(
+        dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)
+            .await
+            .is_err(),
+        "revoked phone cannot reconnect to access any frames"
+    );
 }

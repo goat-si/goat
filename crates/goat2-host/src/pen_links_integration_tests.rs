@@ -3,8 +3,10 @@
 //! and `host.status` (local + remote over Pen 2 peer RPC).
 
 use std::collections::BTreeSet;
+use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -15,6 +17,7 @@ use goat2_contracts::{
 use goat2_mesh::link::LinkError;
 use goat2_mesh::pen::{ServiceTarget, SnapshotMember};
 use serde_json::{Value, json};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
@@ -23,7 +26,7 @@ use crate::api::{ErrorCode, HostStatusArgs, HostStatusPlacementArgs, SurfaceResu
 use crate::core::{Host, HostOptions};
 use crate::engine::fake::{FakeEngine, FakeScript};
 use crate::mcp::host_status;
-use crate::pen_links::{Bindings, PeerTransport, PenLinks, TransportFuture};
+use crate::pen_links::{Bindings, PeerTransport, PenLinks, PenLinksConfig, TransportFuture};
 use crate::remote_links::RemoteLinks;
 use crate::stall::StallRecorder;
 use crate::store::LaneAStore;
@@ -39,6 +42,59 @@ const LOCAL_DEVICE_ID: &str = "local-dev-01";
 const REMOTE_DEVICE_ID: &str = "remote-dev-02";
 const UI_TOKEN: &str = "bridge1-ui-token";
 
+/// Duplex wrapper that breaks reads/writes immediately when `online` is flipped to `false`,
+/// matching real Pen/TCP stream teardown when a peer drops offline.
+struct SwitchableDuplex {
+    inner: tokio::io::DuplexStream,
+    online: Arc<AtomicBool>,
+}
+
+impl AsyncRead for SwitchableDuplex {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        if !self.online.load(Ordering::SeqCst) {
+            return Poll::Ready(Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "peer offline",
+            )));
+        }
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for SwitchableDuplex {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        data: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        if !self.online.load(Ordering::SeqCst) {
+            return Poll::Ready(Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "peer offline",
+            )));
+        }
+        Pin::new(&mut self.inner).poll_write(cx, data)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        if !self.online.load(Ordering::SeqCst) {
+            return Poll::Ready(Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "peer offline",
+            )));
+        }
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
 /// Deterministic in-process Pen 2 transport that hands duplex streams straight to a peer host's
 /// `serve_peers` loop (guarded by `PeerAccess` + an atomic `online` switch for disconnect/reconnect tests).
 struct LoopbackPeerTransport {
@@ -48,16 +104,19 @@ struct LoopbackPeerTransport {
     streams: mpsc::Sender<(PeerIo, Peer)>,
     access: Arc<PeerAccess>,
     online: Arc<AtomicBool>,
+    opens: Arc<AtomicUsize>,
 }
 
 impl PeerTransport for LoopbackPeerTransport {
     fn open(&self, target: ServiceTarget) -> TransportFuture {
         let matches = target.node_id == self.target_node;
-        let online = self.online.load(Ordering::SeqCst);
+        let online_flag = self.online.clone();
+        let online = online_flag.load(Ordering::SeqCst);
         let streams = self.streams.clone();
         let access = self.access.clone();
         let caller_node = self.caller_node.clone();
         let caller_name = self.caller_name.clone();
+        let opens = self.opens.clone();
         Box::pin(async move {
             if !matches || !online {
                 return Err(LinkError::Unreachable);
@@ -65,6 +124,7 @@ impl PeerTransport for LoopbackPeerTransport {
             if !access.peer_may(&caller_node, PeerCapability::ReadCards) {
                 return Err(LinkError::Refused);
             }
+            opens.fetch_add(1, Ordering::SeqCst);
             let (client, server) = tokio::io::duplex(1 << 16);
             streams
                 .send((
@@ -76,7 +136,10 @@ impl PeerTransport for LoopbackPeerTransport {
                 ))
                 .await
                 .map_err(|_| LinkError::Unreachable)?;
-            Ok(Box::pin(client) as PeerIo)
+            Ok(Box::pin(SwitchableDuplex {
+                inner: client,
+                online: online_flag,
+            }) as PeerIo)
         })
     }
 }
@@ -92,6 +155,7 @@ struct TwoHostFixture {
     bindings: Arc<Bindings>,
     remote_access: Arc<PeerAccess>,
     remote_online: Arc<AtomicBool>,
+    transport_opens: Arc<AtomicUsize>,
     peer_server: tokio::task::JoinHandle<()>,
     ui_server: tokio::task::JoinHandle<()>,
 }
@@ -211,6 +275,7 @@ async fn setup_two_hosts() -> TwoHostFixture {
     let peer_server = tokio::spawn(serve_peers(peer_rx, peer_app));
 
     let remote_online = Arc::new(AtomicBool::new(true));
+    let transport_opens = Arc::new(AtomicUsize::new(0));
     let transport = Arc::new(LoopbackPeerTransport {
         target_node: REMOTE_PEN_NODE.to_owned(),
         caller_node: LOCAL_PEN_NODE.to_owned(),
@@ -218,6 +283,7 @@ async fn setup_two_hosts() -> TwoHostFixture {
         streams: peer_tx,
         access: remote_access.clone(),
         online: remote_online.clone(),
+        opens: transport_opens.clone(),
     });
 
     let remote_links = RemoteLinks::new();
@@ -268,6 +334,7 @@ async fn setup_two_hosts() -> TwoHostFixture {
         bindings,
         remote_access,
         remote_online,
+        transport_opens,
         peer_server,
         ui_server,
     }
@@ -342,10 +409,10 @@ async fn wait_for_fleet_state(host: &Host, device_id: &str, want: MachineState) 
 async fn open_machine_connects_to_remote_peer_and_transitions_fleet_state_to_online() {
     let fx = setup_two_hosts().await;
 
-    // Before open_machine, Remote is bound and visible in FleetSnapshot but NOT Online yet.
+    // Before open_machine, Remote is bound, reachable, and visible in FleetSnapshot as Online (unlinked).
     assert_eq!(
         remote_state_in_fleet(&fx.local, REMOTE_DEVICE_ID),
-        Some(MachineState::GoatOff)
+        Some(MachineState::Online)
     );
     assert!(!fx.remote_links.has_link(REMOTE_DEVICE_ID));
 
@@ -363,7 +430,8 @@ async fn open_machine_connects_to_remote_peer_and_transitions_fleet_state_to_onl
         .iter()
         .find(|m| m["status"]["machine"]["nodeId"] == REMOTE_DEVICE_ID)
         .expect("remote machine in initial fleet snapshot");
-    assert_eq!(initial_remote["status"]["state"], "goat_off");
+    assert_eq!(initial_remote["status"]["state"], "online");
+    assert!(initial_remote["status"]["path"].is_null());
 
     // Subscribe to cards with includeRemote to verify remote cards flow once opened.
     send_json(
@@ -542,7 +610,16 @@ async fn set_machine_interest_subscribes_handles_disconnect_reconnect_and_unsubs
         !fx.remote_links.has_link(REMOTE_DEVICE_ID),
         "summary interest must unsubscribe and remove card link"
     );
-    wait_for_fleet_state(&fx.local, REMOTE_DEVICE_ID, MachineState::GoatOff).await;
+    wait_for_fleet_state(&fx.local, REMOTE_DEVICE_ID, MachineState::Online).await;
+    let summary_row = WsHost::fleet(&fx.local)
+        .unwrap()
+        .unwrap()
+        .machines
+        .into_iter()
+        .find(|m| m.status.machine.node_id == REMOTE_DEVICE_ID)
+        .unwrap();
+    assert_eq!(summary_row.status.state, MachineState::Online);
+    assert!(summary_row.status.path.is_none());
 
     // Disconnect cleanup: a second UI connection sets Focus, then closes -> link & interest clean up.
     let mut ws2 = connect_ui(&fx.local_ws_url).await;
@@ -567,11 +644,23 @@ async fn set_machine_interest_subscribes_handles_disconnect_reconnect_and_unsubs
         MachineInterest::Focus
     );
     wait_for_fleet_state(&fx.local, REMOTE_DEVICE_ID, MachineState::Online).await;
+    assert!(fx.remote_links.has_link(REMOTE_DEVICE_ID));
 
     // Close ws2: UiConnGuard calls disconnect_ui, dropping interest back to Summary & closing link.
     let _ = ws2.close(None).await;
     drop(ws2);
-    wait_for_fleet_state(&fx.local, REMOTE_DEVICE_ID, MachineState::GoatOff).await;
+    let unlink_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while fx.remote_links.has_link(REMOTE_DEVICE_ID) {
+        assert!(
+            tokio::time::Instant::now() < unlink_deadline,
+            "closing ws2 must drop remote card link"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        remote_state_in_fleet(&fx.local, REMOTE_DEVICE_ID),
+        Some(MachineState::Online)
+    );
     assert_eq!(
         fx.pen_links.interest_level(REMOTE_DEVICE_ID),
         MachineInterest::Summary
@@ -911,6 +1000,7 @@ async fn spoofed_device_id_on_peer_host_status_is_refused_with_identity_alert() 
         streams: peer_tx,
         access: remote_access,
         online: Arc::new(AtomicBool::new(true)),
+        opens: Arc::new(AtomicUsize::new(0)),
     });
 
     let bindings = Arc::new(Bindings::in_memory());
@@ -1077,4 +1167,787 @@ async fn host_status_times_out_strictly_on_hung_peer() {
         "hung peer must hit strict per-peer timeout promptly, took {elapsed:?}"
     );
     assert_eq!(value["hosts"][0]["reachability"], "unreachable");
+}
+
+/// CORE-P9-HOST: Reachable unlinked peer reports `Online` (never `GoatOff`), while unreachable
+/// (`online: false`) unlinked peer reports `Offline`.
+#[tokio::test]
+async fn reachable_unlinked_peer_is_online_and_unreachable_is_offline() {
+    let fx = setup_two_hosts().await;
+
+    // Reachable unlinked peer -> Online with path == None.
+    let machines = fx.pen_links.fleet_machines();
+    let remote = machines
+        .iter()
+        .find(|m| m.status.machine.node_id == REMOTE_DEVICE_ID)
+        .expect("remote machine");
+    assert_eq!(remote.status.state, MachineState::Online);
+    assert!(remote.status.path.is_none());
+    assert!(!fx.remote_links.has_link(REMOTE_DEVICE_ID));
+
+    // Unreachable (online: false) unlinked peer -> Offline.
+    fx.pen_links.sync(&[
+        member(LOCAL_PEN_NODE, "Local Mac", true),
+        member(REMOTE_PEN_NODE, "Remote Box", false),
+    ]);
+    let machines = fx.pen_links.fleet_machines();
+    let remote = machines
+        .iter()
+        .find(|m| m.status.machine.node_id == REMOTE_DEVICE_ID)
+        .expect("remote machine");
+    assert_eq!(remote.status.state, MachineState::Offline);
+    assert!(remote.status.path.is_none());
+}
+
+/// CORE-P9-HOST: 10 sequential + concurrent `fetch_host_status_for_member` calls to the same peer
+/// open exactly 1 persistent multiplexed Pen stream (`dials == 1`, `reuses >= 9`, transport `open` == 1).
+#[tokio::test]
+async fn persistent_mux_stream_reuses_one_pen_stream_across_sequential_and_concurrent_calls() {
+    let fx = setup_two_hosts().await;
+
+    // Reset transport open count after TOFU probe completed.
+    fx.transport_opens.store(0, Ordering::SeqCst);
+
+    // 5 concurrent calls (first dials once via single-flight; other 4 reuse).
+    let mut futs = Vec::new();
+    for _ in 0..5 {
+        let links = fx.pen_links.clone();
+        futs.push(tokio::spawn(async move {
+            links
+                .fetch_host_status_for_member(REMOTE_PEN_NODE, REMOTE_DEVICE_ID)
+                .await
+        }));
+    }
+    for fut in futs {
+        let status = fut.await.unwrap().expect("concurrent mux status ok");
+        assert_eq!(status.machine.node_id, REMOTE_DEVICE_ID);
+        assert_eq!(status.threads.running, 1);
+    }
+
+    // 5 more sequential calls over the same persistent stream.
+    for _ in 0..5 {
+        let status = fx
+            .pen_links
+            .fetch_host_status_for_member(REMOTE_PEN_NODE, REMOTE_DEVICE_ID)
+            .await
+            .expect("sequential mux status ok");
+        assert_eq!(status.machine.node_id, REMOTE_DEVICE_ID);
+    }
+
+    let stats = fx.pen_links.mux_stats();
+    assert_eq!(stats.dials, 1, "must open exactly 1 mux stream: {stats:?}");
+    assert!(
+        stats.reuses >= 9,
+        "must reuse the 1 mux stream at least 9 times: {stats:?}"
+    );
+    assert_eq!(stats.active_streams, 1, "{stats:?}");
+    assert_eq!(
+        fx.transport_opens.load(Ordering::SeqCst),
+        1,
+        "transport.open must be invoked exactly once across all 10 calls"
+    );
+
+    // Revoking membership on remote closes the open mux stream cleanly.
+    fx.remote_access
+        .set_members(BTreeSet::from([REMOTE_PEN_NODE.to_owned()]));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while fx.pen_links.mux_stats().active_streams > 0 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "revoking membership must close pooled mux stream"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // Restore membership, open a fresh mux stream, then verify stop() closes all pooled mux streams.
+    fx.remote_access.set_members(BTreeSet::from([
+        LOCAL_PEN_NODE.to_owned(),
+        REMOTE_PEN_NODE.to_owned(),
+    ]));
+    fx.pen_links
+        .fetch_host_status_for_member(REMOTE_PEN_NODE, REMOTE_DEVICE_ID)
+        .await
+        .expect("re-dial after membership restored");
+    assert_eq!(fx.pen_links.mux_stats().active_streams, 1);
+    fx.pen_links.stop();
+    assert_eq!(fx.pen_links.mux_stats().active_streams, 0);
+}
+
+/// CORE-P9-HOST: Mixed-version fallback — a peer that serves `/mesh/host_status` but NOT `/mesh/mux`
+/// falls back seamlessly without breaking `fetch_host_status_for_member`.
+#[tokio::test]
+async fn mux_falls_back_to_legacy_host_status_when_peer_lacks_mux_route() {
+    use axum::Router;
+    use axum::extract::ws::Message as AxumMessage;
+    use axum::extract::{State, WebSocketUpgrade};
+    use axum::response::Response;
+
+    let (_local_dir, local) = open_host_with_id(LOCAL_DEVICE_ID, "Local Mac");
+    let (_remote_dir, remote) = open_host_with_id(REMOTE_DEVICE_ID, "Legacy Box");
+    let remote_access = PeerAccess::new(REMOTE_PEN_NODE);
+    remote_access.set_members(BTreeSet::from([
+        LOCAL_PEN_NODE.to_owned(),
+        REMOTE_PEN_NODE.to_owned(),
+    ]));
+
+    // Build a legacy peer router that ONLY serves `/mesh/host_status` (404 on `/mesh/mux`).
+    async fn legacy_upgrade(State(host): State<Arc<dyn WsHost>>, ws: WebSocketUpgrade) -> Response {
+        let machine = host.this_machine().unwrap();
+        ws.on_upgrade(move |mut socket| async move {
+            let hello = goat2_contracts::HostFrame::MeshHello {
+                hello: crate::ws::peer::this_hello(),
+                machine: machine.clone(),
+            };
+            let _ = socket
+                .send(AxumMessage::Text(
+                    serde_json::to_string(&hello).unwrap().into(),
+                ))
+                .await;
+            let status = crate::ws::peer::build_peer_host_status(host.as_ref(), machine);
+            let _ = socket
+                .send(AxumMessage::Text(
+                    serde_json::to_string(&status).unwrap().into(),
+                ))
+                .await;
+            let _ = socket.close().await;
+        })
+    }
+
+    // Wrap the legacy router on a local TcpListener and proxy via PeerTransport.
+    let legacy_router = Router::new()
+        .route(PEER_HOST_STATUS_PATH, axum::routing::get(legacy_upgrade))
+        .with_state(Arc::new(remote) as Arc<dyn WsHost>);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            legacy_router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await;
+    });
+
+    let opens = Arc::new(AtomicUsize::new(0));
+    struct TcpPeerTransport {
+        addr: std::net::SocketAddr,
+        opens: Arc<AtomicUsize>,
+    }
+    impl PeerTransport for TcpPeerTransport {
+        fn open(&self, _target: ServiceTarget) -> TransportFuture {
+            let addr = self.addr;
+            self.opens.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                let stream = tokio::net::TcpStream::connect(addr)
+                    .await
+                    .map_err(|_| LinkError::Unreachable)?;
+                Ok(Box::pin(stream) as PeerIo)
+            })
+        }
+    }
+
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings
+        .check_and_bind(REMOTE_DEVICE_ID, REMOTE_PEN_NODE, "2026-12-01T00:00:00Z")
+        .unwrap();
+    let pen_links = PenLinks::with_transport(
+        Arc::new(TcpPeerTransport {
+            addr,
+            opens: opens.clone(),
+        }),
+        LOCAL_PEN_NODE.to_owned(),
+        RemoteLinks::new(),
+        bindings,
+        local.inner.identity_alerts.clone(),
+        None,
+    );
+    pen_links.sync(&[member(REMOTE_PEN_NODE, "Legacy Box", true)]);
+
+    // First call probes `/mesh/mux` (404), caches no-mux, and falls back to `/mesh/host_status` (2 dials).
+    let status = pen_links
+        .fetch_host_status_for_member(REMOTE_PEN_NODE, REMOTE_DEVICE_ID)
+        .await
+        .expect("legacy fallback must succeed");
+    assert_eq!(status.machine.node_id, REMOTE_DEVICE_ID);
+    assert_eq!(pen_links.mux_stats().dials, 0);
+    assert_eq!(pen_links.mux_stats().active_streams, 0);
+    assert_eq!(opens.load(Ordering::SeqCst), 2);
+
+    // Second call skips `/mesh/mux` via cached legacy capability (only 1 additional dial).
+    let status2 = pen_links
+        .fetch_host_status_for_member(REMOTE_PEN_NODE, REMOTE_DEVICE_ID)
+        .await
+        .expect("second legacy status fetch must succeed");
+    assert_eq!(status2.machine.node_id, REMOTE_DEVICE_ID);
+    assert_eq!(
+        opens.load(Ordering::SeqCst),
+        3,
+        "cached legacy peer must cost only 1 dial per refresh"
+    );
+
+    pen_links.stop();
+    server.abort();
+}
+
+/// CORE-P9-HOST: R5 LRU capacity eviction on a 30-machine mesh (`max_active_links = 4`):
+/// activating 30 machines keeps `active_links <= 4` and `active_streams <= 4`, evicts LRU peers,
+/// keeps `Focus` peer pinned, and evicted reachable peers continue reporting `MachineState::Online`.
+#[tokio::test]
+async fn r5_lru_capacity_eviction_on_30_machine_mesh_pins_focus_and_keeps_evicted_online() {
+    use std::collections::HashMap;
+
+    const PEER_COUNT: usize = 30;
+    const CAP: usize = 4;
+
+    struct MultiPeerTransport {
+        caller_node: String,
+        routes: HashMap<String, mpsc::Sender<(PeerIo, Peer)>>,
+    }
+
+    impl PeerTransport for MultiPeerTransport {
+        fn open(&self, target: ServiceTarget) -> TransportFuture {
+            let tx = self.routes.get(&target.node_id).cloned();
+            let caller = self.caller_node.clone();
+            Box::pin(async move {
+                let Some(tx) = tx else {
+                    return Err(LinkError::Unreachable);
+                };
+                let (client, server) = tokio::io::duplex(1 << 16);
+                tx.send((
+                    peer_io(Vec::new(), server),
+                    Peer {
+                        node_id: caller.clone(),
+                        name: "Local".into(),
+                    },
+                ))
+                .await
+                .map_err(|_| LinkError::Unreachable)?;
+                Ok(Box::pin(client) as PeerIo)
+            })
+        }
+    }
+
+    let mut dirs = Vec::new();
+    let mut servers = Vec::new();
+    let mut routes = HashMap::new();
+    let mut snapshot = vec![member(LOCAL_PEN_NODE, "Local", true)];
+    let bindings = Arc::new(Bindings::in_memory());
+
+    fn test_pen_node_id(i: usize) -> String {
+        let hi = (b'a' + (i / 26) as u8) as char;
+        let lo = (b'a' + (i % 26) as u8) as char;
+        format!("peer{hi}{lo}aaaaaaaaaaaaaaaaaaaa")
+    }
+
+    for i in 1..=PEER_COUNT {
+        let pen_id = test_pen_node_id(i);
+        let dev_id = format!("peer-dev-{i:02}");
+        let name = format!("Worker {i:02}");
+        let (dir, host) = open_host_with_id(&dev_id, &name);
+        dirs.push(dir);
+
+        let access = PeerAccess::new(&pen_id);
+        access.set_members(BTreeSet::from([LOCAL_PEN_NODE.to_owned(), pen_id.clone()]));
+        let (tx, rx) = mpsc::channel(16);
+        let srv = tokio::spawn(serve_peers(
+            rx,
+            peer_router(Arc::new(host), access, WsOptions::default()),
+        ));
+        servers.push(srv);
+        routes.insert(pen_id.clone(), tx);
+        snapshot.push(member(&pen_id, &name, true));
+        bindings
+            .check_and_bind(&dev_id, &pen_id, "2026-12-01T00:00:00Z")
+            .unwrap();
+    }
+
+    let remote_links = RemoteLinks::new();
+    let pen_links = PenLinks::with_transport_and_config(
+        Arc::new(MultiPeerTransport {
+            caller_node: LOCAL_PEN_NODE.to_owned(),
+            routes,
+        }),
+        LOCAL_PEN_NODE.to_owned(),
+        remote_links.clone(),
+        bindings,
+        Arc::new(crate::pen_links::IdentityAlerts::default()),
+        None,
+        PenLinksConfig {
+            max_active_links: CAP,
+            idle_evict_after: Duration::from_secs(300),
+        },
+    );
+    pen_links.sync(&snapshot);
+
+    // Pin peer-dev-01 as Focus.
+    pen_links
+        .set_machine_interest(1, None, "peer-dev-01", MachineInterest::Focus)
+        .unwrap();
+
+    // Activate all remaining 29 machines as Visible and fetch mux status on several peers.
+    for i in 2..=PEER_COUNT {
+        let dev_id = format!("peer-dev-{i:02}");
+        let pen_id = test_pen_node_id(i);
+        pen_links
+            .set_machine_interest(1, None, &dev_id, MachineInterest::Visible)
+            .unwrap();
+        let active_count = (1..=PEER_COUNT)
+            .filter(|n| remote_links.has_link(&format!("peer-dev-{n:02}")))
+            .count();
+        assert!(
+            active_count <= CAP,
+            "active card links ({active_count}) must never exceed cap ({CAP}) at step {i}"
+        );
+        if i <= 10 {
+            let status = pen_links
+                .fetch_host_status_for_member(&pen_id, &dev_id)
+                .await
+                .expect("mux status ok");
+            assert_eq!(status.machine.node_id, dev_id);
+            assert!(
+                pen_links.mux_stats().active_streams <= CAP,
+                "active mux streams must never exceed cap ({CAP})"
+            );
+        }
+    }
+
+    // Final invariant checks across all 30 machines:
+    let active_devices: Vec<String> = (1..=PEER_COUNT)
+        .map(|n| format!("peer-dev-{n:02}"))
+        .filter(|d| remote_links.has_link(d))
+        .collect();
+    assert_eq!(active_devices.len(), CAP, "active: {active_devices:?}");
+    assert!(
+        active_devices.contains(&"peer-dev-01".to_owned()),
+        "Focus peer must stay pinned: {active_devices:?}"
+    );
+    assert!(
+        active_devices.contains(&"peer-dev-30".to_owned()),
+        "most recently active Visible peer must stay active: {active_devices:?}"
+    );
+    let stats = pen_links.mux_stats();
+    assert!(stats.active_streams <= CAP, "{stats:?}");
+    assert!(
+        stats.lru_evictions >= (PEER_COUNT - CAP) as u64,
+        "expected LRU evictions across 30 machines: {stats:?}"
+    );
+
+    // Every evicted reachable peer continues reporting MachineState::Online (never GoatOff)!
+    let fleet = pen_links.fleet_machines();
+    assert_eq!(fleet.len(), PEER_COUNT);
+    for m in &fleet {
+        if !remote_links.has_link(&m.status.machine.node_id) {
+            assert_eq!(
+                m.status.state,
+                MachineState::Online,
+                "evicted reachable peer {} must stay Online",
+                m.status.machine.node_id
+            );
+            assert!(m.status.path.is_none());
+        }
+    }
+
+    pen_links.stop();
+    for srv in servers {
+        srv.abort();
+    }
+    drop(dirs);
+}
+
+/// CORE-P9-HOST: R5 idle eviction reaps idle non-Focus links & pooled mux streams after
+/// `idle_evict_after` while leaving `Focus` peers intact.
+#[tokio::test]
+async fn r5_evict_idle_links_reaps_idle_visible_and_mux_streams_but_preserves_focus() {
+    let (_dir_a, host_a) = open_host_with_id("dev-focus", "Focus Box");
+    let (_dir_b, host_b) = open_host_with_id("dev-idle", "Idle Box");
+    let (_dir_c, host_c) = open_host_with_id("dev-mux-only", "Mux Only Box");
+
+    let node_a = "focusnodeaaaaaaaaaaaaaaaaa";
+    let node_b = "idlenodebbbbbbbbbbbbbbbbbb";
+    let node_c = "muxnodeccccccccccccccccccc";
+
+    let mut servers = Vec::new();
+    let mut routes = std::collections::HashMap::new();
+    for (nid, host) in [(node_a, host_a), (node_b, host_b), (node_c, host_c)] {
+        let access = PeerAccess::new(nid);
+        access.set_members(BTreeSet::from([LOCAL_PEN_NODE.to_owned(), nid.to_owned()]));
+        let (tx, rx) = mpsc::channel(16);
+        servers.push(tokio::spawn(serve_peers(
+            rx,
+            peer_router(Arc::new(host), access, WsOptions::default()),
+        )));
+        routes.insert(nid.to_owned(), tx);
+    }
+
+    struct MapTransport(std::collections::HashMap<String, mpsc::Sender<(PeerIo, Peer)>>);
+    impl PeerTransport for MapTransport {
+        fn open(&self, target: ServiceTarget) -> TransportFuture {
+            let tx = self.0.get(&target.node_id).cloned();
+            Box::pin(async move {
+                let tx = tx.ok_or(LinkError::Unreachable)?;
+                let (client, server) = tokio::io::duplex(1 << 16);
+                tx.send((
+                    peer_io(Vec::new(), server),
+                    Peer {
+                        node_id: LOCAL_PEN_NODE.to_owned(),
+                        name: "Local".into(),
+                    },
+                ))
+                .await
+                .map_err(|_| LinkError::Unreachable)?;
+                Ok(Box::pin(client) as PeerIo)
+            })
+        }
+    }
+
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings
+        .check_and_bind("dev-focus", node_a, "2026-12-01T00:00:00Z")
+        .unwrap();
+    bindings
+        .check_and_bind("dev-idle", node_b, "2026-12-01T00:00:00Z")
+        .unwrap();
+    bindings
+        .check_and_bind("dev-mux-only", node_c, "2026-12-01T00:00:00Z")
+        .unwrap();
+
+    let remote_links = RemoteLinks::new();
+    let pen_links = PenLinks::with_transport_and_config(
+        Arc::new(MapTransport(routes)),
+        LOCAL_PEN_NODE.to_owned(),
+        remote_links.clone(),
+        bindings,
+        Arc::new(crate::pen_links::IdentityAlerts::default()),
+        None,
+        PenLinksConfig {
+            max_active_links: 8,
+            idle_evict_after: Duration::from_millis(400),
+        },
+    );
+    pen_links.sync(&[
+        member(LOCAL_PEN_NODE, "Local", true),
+        member(node_a, "Focus Box", true),
+        member(node_b, "Idle Box", true),
+        member(node_c, "Mux Only Box", true),
+    ]);
+
+    // Attach Focus on dev-focus and Visible on dev-idle, and wait for their initial connect +
+    // on_link_connected status fetch to settle before measuring idle mux eviction.
+    pen_links
+        .set_machine_interest(1, None, "dev-focus", MachineInterest::Focus)
+        .unwrap();
+    pen_links
+        .set_machine_interest(1, None, "dev-idle", MachineInterest::Visible)
+        .unwrap();
+    let ready_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if remote_links.is_connected("dev-focus")
+            && remote_links.is_connected("dev-idle")
+            && pen_links.cached_host_status("dev-focus").is_some()
+            && pen_links.cached_host_status("dev-idle").is_some()
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < ready_deadline,
+            "timed out waiting for Focus/Visible peers to connect and complete initial status fetch"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // Also open an ad-hoc mux stream on Summary-only peer dev-mux-only.
+    pen_links
+        .fetch_host_status_for_member(node_c, "dev-mux-only")
+        .await
+        .unwrap();
+
+    assert!(remote_links.has_link("dev-focus"));
+    assert!(remote_links.has_link("dev-idle"));
+    assert_eq!(pen_links.mux_stats().active_streams, 3);
+
+    // Wait past idle_evict_after (400ms) and invoke evict_idle_links() directly.
+    tokio::time::sleep(Duration::from_millis(450)).await;
+    let _ = pen_links.evict_idle_links();
+
+    // Focus peer's card link and mux stream remain intact!
+    assert!(
+        remote_links.has_link("dev-focus"),
+        "Focus peer card link must NOT be evicted"
+    );
+    // Client-held Visible interest is NEVER silently mutated or dropped by host-side idle eviction
+    // (so wanted-but-offline peers continue backing off and reconnecting when they return).
+    assert_eq!(
+        pen_links.interest_level("dev-idle"),
+        MachineInterest::Visible,
+        "idle eviction must never mutate client-held interest"
+    );
+    assert!(
+        remote_links.has_link("dev-idle"),
+        "client-wanted Visible card link must remain active"
+    );
+    // Idle non-Focus mux streams (dev-idle & dev-mux-only) ARE reaped cleanly!
+    let stats = pen_links.mux_stats();
+    assert_eq!(
+        stats.active_streams, 1,
+        "only Focus peer's mux stream should remain active: {stats:?}"
+    );
+    assert!(stats.lru_evictions >= 2, "{stats:?}");
+
+    // Unlinked peer whose idle mux stream was evicted continues to report MachineState::Online!
+    let fleet = pen_links.fleet_machines();
+    let mux_only_row = fleet
+        .iter()
+        .find(|m| m.status.machine.node_id == "dev-mux-only")
+        .unwrap();
+    assert_eq!(mux_only_row.status.state, MachineState::Online);
+    assert!(mux_only_row.status.path.is_none());
+
+    pen_links.stop();
+    for srv in servers {
+        srv.abort();
+    }
+}
+
+/// Semantic-conflict regression: `/mesh/mux` status fetches accurately record serialized request/response
+/// byte counts and propagate peer `drain_state` updates (Cordoned/Draining -> Active) identically to
+/// the legacy `/mesh/host_status` path.
+#[tokio::test]
+async fn mux_status_fetch_records_frame_bytes_and_updates_peer_drain_state() {
+    use goat2_fleet::admission::DrainState;
+
+    let fx = setup_two_hosts().await;
+    assert_eq!(
+        fx.pen_links.machine_drain_state(REMOTE_DEVICE_ID),
+        DrainState::Active
+    );
+
+    // 1. Cordoned peer fetched over `/mesh/mux` updates drain_state and records both bytes_in & bytes_out.
+    fx.remote_access.set_drain_state(DrainState::Cordoned);
+    let status1 = fx
+        .pen_links
+        .fetch_host_status_for_member(REMOTE_PEN_NODE, REMOTE_DEVICE_ID)
+        .await
+        .expect("mux status fetch ok");
+    assert_eq!(status1.drain_state, Some(DrainState::Cordoned));
+    assert_eq!(
+        fx.pen_links.machine_drain_state(REMOTE_DEVICE_ID),
+        DrainState::Cordoned
+    );
+    let c1 = fx.pen_links.relay_counters_for_node(REMOTE_PEN_NODE);
+    assert!(
+        c1.bytes_in > 0,
+        "mux response bytes must be recorded: {c1:?}"
+    );
+    assert!(
+        c1.bytes_out > 0,
+        "mux request bytes must be recorded: {c1:?}"
+    );
+    assert_eq!(fx.pen_links.mux_stats().dials, 1);
+
+    // 2. Second call reuses the same mux stream, increases bytes monotonically, and updates drain_state to Draining.
+    fx.remote_access.set_drain_state(DrainState::Draining);
+    let status2 = fx
+        .pen_links
+        .fetch_host_status_for_member(REMOTE_PEN_NODE, REMOTE_DEVICE_ID)
+        .await
+        .expect("reused mux status fetch ok");
+    assert_eq!(status2.drain_state, Some(DrainState::Draining));
+    assert_eq!(
+        fx.pen_links.machine_drain_state(REMOTE_DEVICE_ID),
+        DrainState::Draining
+    );
+    let c2 = fx.pen_links.relay_counters_for_node(REMOTE_PEN_NODE);
+    assert!(
+        c2.bytes_in > c1.bytes_in,
+        "bytes_in must grow monotonically: {c1:?} -> {c2:?}"
+    );
+    assert!(
+        c2.bytes_out > c1.bytes_out,
+        "bytes_out must grow monotonically: {c1:?} -> {c2:?}"
+    );
+    assert_eq!(fx.pen_links.mux_stats().dials, 1);
+    assert!(fx.pen_links.mux_stats().reuses >= 1);
+
+    // 3. Returning peer to Active clears the drain-state override cleanly.
+    fx.remote_access.set_drain_state(DrainState::Active);
+    let status3 = fx
+        .pen_links
+        .fetch_host_status_for_member(REMOTE_PEN_NODE, REMOTE_DEVICE_ID)
+        .await
+        .expect("active mux status fetch ok");
+    assert_eq!(status3.drain_state, Some(DrainState::Active));
+    assert_eq!(
+        fx.pen_links.machine_drain_state(REMOTE_DEVICE_ID),
+        DrainState::Active
+    );
+
+    fx.pen_links.stop();
+}
+
+/// Semantic-conflict regression: `reconcile_links` reconciles `disconnected_nodes` and `capacity_evicted`
+/// cleanly — un-interest clears active connection path without counting as an LRU eviction, while
+/// capacity eviction clears active connection path, preserves monotonic byte totals, closes the evicted
+/// peer's mux stream, and increments `lru_evictions`.
+#[tokio::test]
+async fn reconcile_links_clears_connection_path_on_both_uninterest_and_capacity_eviction() {
+    use goat2_contracts::MachinePath;
+
+    let (_dir_1, host_1) = open_host_with_id("dev-evict-1", "Evict Peer 1");
+    let (_dir_2, host_2) = open_host_with_id("dev-evict-2", "Evict Peer 2");
+
+    let node_1 = "evictnodeaaaaaaaaaaaaaaaaa";
+    let node_2 = "evictnodebbbbbbbbbbbbbbbbb";
+
+    let mut servers = Vec::new();
+    let mut routes = std::collections::HashMap::new();
+    for (nid, host) in [(node_1, host_1), (node_2, host_2)] {
+        let access = PeerAccess::new(nid);
+        access.set_members(BTreeSet::from([LOCAL_PEN_NODE.to_owned(), nid.to_owned()]));
+        let (tx, rx) = mpsc::channel(16);
+        servers.push(tokio::spawn(serve_peers(
+            rx,
+            peer_router(Arc::new(host), access, WsOptions::default()),
+        )));
+        routes.insert(nid.to_owned(), tx);
+    }
+
+    struct MapTransport(std::collections::HashMap<String, mpsc::Sender<(PeerIo, Peer)>>);
+    impl PeerTransport for MapTransport {
+        fn open(&self, target: ServiceTarget) -> TransportFuture {
+            let tx = self.0.get(&target.node_id).cloned();
+            Box::pin(async move {
+                let tx = tx.ok_or(LinkError::Unreachable)?;
+                let (client, server) = tokio::io::duplex(1 << 16);
+                tx.send((
+                    peer_io(Vec::new(), server),
+                    Peer {
+                        node_id: LOCAL_PEN_NODE.to_owned(),
+                        name: "Local".into(),
+                    },
+                ))
+                .await
+                .map_err(|_| LinkError::Unreachable)?;
+                Ok(Box::pin(client) as PeerIo)
+            })
+        }
+    }
+
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings
+        .check_and_bind("dev-evict-1", node_1, "2026-12-01T00:00:00Z")
+        .unwrap();
+    bindings
+        .check_and_bind("dev-evict-2", node_2, "2026-12-01T00:00:00Z")
+        .unwrap();
+
+    let remote_links = RemoteLinks::new();
+    let pen_links = PenLinks::with_transport_and_config(
+        Arc::new(MapTransport(routes)),
+        LOCAL_PEN_NODE.to_owned(),
+        remote_links.clone(),
+        bindings,
+        Arc::new(crate::pen_links::IdentityAlerts::default()),
+        None,
+        PenLinksConfig {
+            max_active_links: 1,
+            idle_evict_after: Duration::from_secs(300),
+        },
+    );
+    pen_links.sync(&[
+        member(LOCAL_PEN_NODE, "Local", true),
+        member(node_1, "Evict Peer 1", true),
+        member(node_2, "Evict Peer 2", true),
+    ]);
+
+    // 1. Connect dev-evict-1 with Visible interest and wait for active connection path + status bytes.
+    pen_links
+        .set_machine_interest(1, None, "dev-evict-1", MachineInterest::Visible)
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !(remote_links.is_connected("dev-evict-1")
+        && pen_links.active_path_for_node(node_1) == Some(MachinePath::Direct)
+        && pen_links.cached_host_status("dev-evict-1").is_some())
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for dev-evict-1 to connect"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let before_uninterest = pen_links.relay_counters_for_node(node_1);
+    assert_eq!(before_uninterest.direct_connections, 1);
+    assert!(before_uninterest.bytes_in > 0);
+
+    // 2. Drop interest to Summary -> disconnected_nodes clears active_path, lru_evictions stays 0.
+    pen_links
+        .set_machine_interest(1, None, "dev-evict-1", MachineInterest::Summary)
+        .unwrap();
+    assert!(!remote_links.has_link("dev-evict-1"));
+    assert_eq!(pen_links.active_path_for_node(node_1), None);
+    let after_uninterest = pen_links.relay_counters_for_node(node_1);
+    assert_eq!(after_uninterest.direct_connections, 0);
+    assert_eq!(after_uninterest.bytes_in, before_uninterest.bytes_in);
+    assert_eq!(pen_links.mux_stats().lru_evictions, 0);
+
+    // 3. Re-connect dev-evict-1 as Visible, then promote dev-evict-2 as Focus to trigger capacity eviction.
+    pen_links
+        .set_machine_interest(1, None, "dev-evict-1", MachineInterest::Visible)
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !(remote_links.is_connected("dev-evict-1")
+        && pen_links.active_path_for_node(node_1) == Some(MachinePath::Direct))
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for dev-evict-1 to reconnect"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let _ = pen_links
+        .fetch_host_status_for_member(node_1, "dev-evict-1")
+        .await
+        .expect("mux status ok before eviction");
+    let before_evict = pen_links.relay_counters_for_node(node_1);
+    assert_eq!(before_evict.direct_connections, 1);
+    assert!(before_evict.bytes_in > before_uninterest.bytes_in);
+    assert_eq!(pen_links.mux_stats().active_streams, 1);
+
+    // Focus on dev-evict-2 evicts connected dev-evict-1 under max_active_links = 1.
+    pen_links
+        .set_machine_interest(1, None, "dev-evict-2", MachineInterest::Focus)
+        .unwrap();
+    assert!(!remote_links.has_link("dev-evict-1"));
+    assert!(remote_links.has_link("dev-evict-2"));
+    assert_eq!(
+        pen_links.active_path_for_node(node_1),
+        None,
+        "capacity eviction must clear evicted peer's active connection path"
+    );
+    let after_evict = pen_links.relay_counters_for_node(node_1);
+    assert_eq!(after_evict.direct_connections, 0);
+    assert_eq!(after_evict.bytes_in, before_evict.bytes_in);
+    assert_eq!(after_evict.bytes_out, before_evict.bytes_out);
+    assert_eq!(pen_links.mux_stats().lru_evictions, 1);
+    assert_eq!(
+        pen_links.mux_stats().active_streams,
+        0,
+        "evicted peer's pooled mux stream must be closed"
+    );
+
+    // Wait for dev-evict-2 to connect and confirm its active connection count is 1 (aggregate == 1).
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !(remote_links.is_connected("dev-evict-2")
+        && pen_links.active_path_for_node(node_2) == Some(MachinePath::Direct))
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for dev-evict-2 to connect"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let agg = pen_links.aggregate_relay_counters();
+    assert_eq!(agg.direct_connections, 1);
+
+    pen_links.stop();
+    for srv in servers {
+        srv.abort();
+    }
 }

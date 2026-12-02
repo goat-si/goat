@@ -38,13 +38,15 @@ pub const MESH_CAP_REMOTE_DISPATCH_LINEAGE: &str = "remote_dispatch.lineage/1";
 pub const MESH_CAP_MEMORY_SYNC: &str = goat2_mesh::memory_sync::MESH_CAP_MEMORY_SYNC;
 /// Capability advertised only when a live remote-update transport executor is configured.
 pub const MESH_CAP_REMOTE_UPDATE: &str = "remote_update/1";
-pub const MESH_CAPABILITIES: [&str; 6] = [
+pub const MESH_CAP_MUX: &str = "mux/1";
+pub const MESH_CAPABILITIES: [&str; 7] = [
     "cards",
     "host_status",
     "usage",
     MESH_CAP_REMOTE_DISPATCH,
     MESH_CAP_REMOTE_DISPATCH_LINEAGE,
     MESH_CAP_MEMORY_SYNC,
+    MESH_CAP_MUX,
 ];
 
 /// This host's default `mesh_hello` (does not advertise `remote_update/1` unless a live
@@ -74,6 +76,9 @@ pub const MAX_PEER_SUBSCRIPTIONS: usize = 4;
 /// Maximum concurrent in-flight peer RPC calls on one `/mesh/rpc` stream.
 pub const MAX_PEER_RPC_IN_FLIGHT: usize = 32;
 
+/// Maximum concurrent in-flight multiplexed requests on one `/mesh/mux` stream.
+pub const MAX_PEER_MUX_IN_FLIGHT: usize = 32;
+
 /// The peer router's card stream path; the UI listener has no such route (and the peer router has no `/ws`).
 pub const PEER_CARDS_PATH: &str = "/mesh/cards";
 
@@ -90,6 +95,37 @@ pub struct PeerHostUsage {
     pub machine: goat2_contracts::MachineRef,
     pub collected_at: String,
     pub snapshot: goat2_contracts::UsageLedgerSnapshot,
+}
+
+/// The peer router's persistent multiplexed request/response path (Pen 2 authenticated members only; never on UI listener).
+pub const PEER_MUX_PATH: &str = "/mesh/mux";
+
+/// One multiplexed request sent over a persistent [PEER_MUX_PATH] stream.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerMuxRequest {
+    pub req_id: String,
+    pub op: PeerMuxOp,
+}
+
+/// Operation requested over a persistent [PEER_MUX_PATH] stream.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PeerMuxOp {
+    HostStatus,
+    Ping,
+}
+
+/// Multiplexed response returned over a persistent [PEER_MUX_PATH] stream.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerMuxResponse {
+    pub req_id: String,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<PeerHostStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// Active thread counts reported by a host over Pen 2 peer status RPC.
@@ -804,6 +840,7 @@ pub fn peer_router(host: Arc<dyn WsHost>, access: Arc<PeerAccess>, options: WsOp
             axum::routing::get(upgrade_host_status),
         )
         .route(PEER_USAGE_PATH, axum::routing::get(upgrade_usage))
+        .route(PEER_MUX_PATH, axum::routing::get(upgrade_mux))
         .route(PEER_RPC_PATH, axum::routing::get(upgrade_rpc))
         .route(PEER_MEMORY_PATH, axum::routing::get(upgrade_memory))
         .route(
@@ -1493,4 +1530,208 @@ async fn remote_update_connection(
         }
     }
     let _ = tokio::time::timeout(std::time::Duration::from_secs(1), sink.close()).await;
+}
+
+async fn upgrade_mux(
+    State(app): State<PeerApp>,
+    ConnectInfo(PeerAddr(peer)): ConnectInfo<PeerAddr>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if !app
+        .access
+        .peer_may(&peer.node_id, PeerCapability::ReadHostStatus)
+    {
+        return axum::http::StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(machine) = app.host.this_machine() else {
+        tracing::warn!(
+            node = %peer.node_id,
+            "peer mux refused: this host's machine id is not known yet"
+        );
+        return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    ws.max_message_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
+        .max_frame_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
+        .on_upgrade(move |socket| mux_connection(socket, app, peer, machine))
+}
+
+/// Maximum time a `/mesh/mux` socket write may block before closing the stalled peer stream.
+const PEER_MUX_WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+async fn mux_connection(
+    socket: WebSocket,
+    app: PeerApp,
+    peer: Arc<Peer>,
+    machine: goat2_contracts::MachineRef,
+) {
+    let (mut sink, mut stream) = socket.split();
+    // Subscribe BEFORE checking membership so a revocation between upgrade and hello cannot be missed.
+    let mut members = app.access.members.subscribe();
+    if !app
+        .access
+        .peer_may(&peer.node_id, PeerCapability::ReadHostStatus)
+    {
+        let _ = tokio::time::timeout(PEER_MUX_WRITE_TIMEOUT, sink.close()).await;
+        return;
+    }
+    let hello = HostFrame::MeshHello {
+        hello: this_hello(),
+        machine: machine.clone(),
+    };
+    let Ok(hello_text) = serde_json::to_string(&hello) else {
+        let _ = tokio::time::timeout(PEER_MUX_WRITE_TIMEOUT, sink.close()).await;
+        return;
+    };
+
+    let (out_tx, mut out_rx) = mpsc::channel::<String>(MAX_PEER_MUX_IN_FLIGHT * 2 + 2);
+    if out_tx.try_send(hello_text).is_err() {
+        return;
+    }
+    let (writer_done_tx, mut writer_done_rx) = tokio::sync::oneshot::channel::<()>();
+    let writer = tokio::spawn(async move {
+        while let Some(text) = out_rx.recv().await {
+            match tokio::time::timeout(
+                PEER_MUX_WRITE_TIMEOUT,
+                sink.send(Message::Text(text.into())),
+            )
+            .await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) | Err(_) => break,
+            }
+        }
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(1), sink.close()).await;
+        let _ = writer_done_tx.send(());
+    });
+
+    let sem = Arc::new(tokio::sync::Semaphore::new(MAX_PEER_MUX_IN_FLIGHT));
+    let mut last_seen = Instant::now();
+    let mut timer = tokio::time::interval_at(
+        tokio::time::Instant::now() + app.options.ping_interval,
+        app.options.ping_interval,
+    );
+    let mut in_flight = Vec::<tokio::task::AbortHandle>::new();
+
+    loop {
+        tokio::select! {
+            _ = &mut writer_done_rx => break,
+            incoming = stream.next() => {
+                let Some(Ok(msg)) = incoming else { break };
+                last_seen = Instant::now();
+                match msg {
+                    Message::Text(text) => {
+                        if matches!(serde_json::from_str::<ClientFrame>(&text), Ok(ClientFrame::Pong { .. })) {
+                            continue;
+                        }
+                        let req = match serde_json::from_str::<PeerMuxRequest>(&text) {
+                            Ok(req) if !req.req_id.trim().is_empty() && req.req_id.len() <= 256 => req,
+                            _ => {
+                                let resp = PeerMuxResponse {
+                                    req_id: String::new(),
+                                    ok: false,
+                                    status: None,
+                                    error: Some("Invalid peer mux request".to_owned()),
+                                };
+                                if let Ok(encoded) = serde_json::to_string(&resp)
+                                    && out_tx.try_send(encoded).is_err()
+                                {
+                                    break;
+                                }
+                                continue;
+                            }
+                        };
+                        // Re-check ReadHostStatus per frame so a request read in the same select!
+                        // poll as a revocation or role demotion is never dispatched.
+                        if !app
+                            .access
+                            .peer_may(&peer.node_id, PeerCapability::ReadHostStatus)
+                        {
+                            tracing::info!(
+                                node = %peer.node_id,
+                                "peer lost host_status access before mux frame dispatch: closing mux stream"
+                            );
+                            break;
+                        }
+                        let Ok(permit) = sem.clone().try_acquire_owned() else {
+                            let resp = PeerMuxResponse {
+                                req_id: req.req_id,
+                                ok: false,
+                                status: None,
+                                error: Some("Too many in-flight peer mux requests on this stream".to_owned()),
+                            };
+                            if let Ok(encoded) = serde_json::to_string(&resp)
+                                && out_tx.try_send(encoded).is_err()
+                            {
+                                break;
+                            }
+                            continue;
+                        };
+                        let host = app.host.clone();
+                        let access = app.access.clone();
+                        let machine = machine.clone();
+                        let tx = out_tx.clone();
+                        let handle = tokio::spawn(async move {
+                            let _permit = permit;
+                            let resp = match req.op {
+                                PeerMuxOp::HostStatus => PeerMuxResponse {
+                                    req_id: req.req_id,
+                                    ok: true,
+                                    status: Some(build_peer_host_status_with_telemetry(
+                                        host.as_ref(),
+                                        machine,
+                                        access.reported_drain_state(),
+                                        None,
+                                    )),
+                                    error: None,
+                                },
+                                PeerMuxOp::Ping => PeerMuxResponse {
+                                    req_id: req.req_id,
+                                    ok: true,
+                                    status: None,
+                                    error: None,
+                                },
+                            };
+                            let encoded = match serde_json::to_string(&resp) {
+                                Ok(s) if s.len() <= goat2_contracts::limits::HOST_FRAME_MAX_BYTES => s,
+                                Ok(_) => serde_json::to_string(&PeerMuxResponse {
+                                    req_id: resp.req_id,
+                                    ok: false,
+                                    status: None,
+                                    error: Some("Peer mux response exceeded maximum frame size".to_owned()),
+                                })
+                                .unwrap_or_default(),
+                                Err(_) => return,
+                            };
+                            let _ = tokio::time::timeout(PEER_MUX_WRITE_TIMEOUT, tx.send(encoded)).await;
+                        })
+                        .abort_handle();
+                        in_flight.retain(|h| !h.is_finished());
+                        in_flight.push(handle);
+                    }
+                    Message::Close(_) => break,
+                    _ => {}
+                }
+            }
+            changed = members.changed() => {
+                if changed.is_err() || !app.access.peer_may(&peer.node_id, PeerCapability::ReadHostStatus) {
+                    tracing::info!(node = %peer.node_id, "peer left the mesh: its mux stream is closed");
+                    break;
+                }
+            }
+            _ = timer.tick() => {
+                if last_seen.elapsed() >= app.options.ping_interval.saturating_mul(3) {
+                    break;
+                }
+                if let Ok(ping) = serde_json::to_string(&HostFrame::Ping { at: crate::util::now_rfc3339() })
+                    && out_tx.try_send(ping).is_err()
+                {
+                    break;
+                }
+            }
+        }
+    }
+    for h in in_flight {
+        h.abort();
+    }
+    writer.abort();
 }

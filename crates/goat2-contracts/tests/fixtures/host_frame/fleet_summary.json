@@ -1,0 +1,22 @@
+{
+  "type": "fleet_summary",
+  "subId": "fleet-summary",
+  "seq": 1,
+  "machines": [
+    {
+      "machine": {
+        "nodeId": "node-1",
+        "name": "Mac Studio"
+      },
+      "state": "online",
+      "path": "direct",
+      "running": 2,
+      "waiting": 1,
+      "threads": 3,
+      "agents": 1,
+      "lastSeenAt": "2026-12-01T12:00:00Z",
+      "version": "0.9.0"
+    }
+  ],
+  "alertCount": 0
+}

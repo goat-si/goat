@@ -2204,6 +2204,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::UpsertMcpServer { .. } => 9,
         Command::RemoveGlobalSkill { .. }
         | Command::SubscribeFleet { .. }
+        | Command::SubscribeFleetSummary { .. }
         | Command::SubscribePhones { .. }
         | Command::SubscribeStorageCleanup { .. }
         | Command::SubscribeProviders { .. }
