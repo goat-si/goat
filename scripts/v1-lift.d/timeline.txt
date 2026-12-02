@@ -98,7 +98,7 @@ apps/web/src/components/chat/TimelineV2EventRow.logic.ts
 # Needs-you dock at the composer (owner rule 2026-11-29, docs/structure/70_needs_you_dock.md)
 apps/web/src/components/chat/ComposerPendingApprovalPanel.tsx
 apps/web/src/components/chat/ComposerPendingApprovalActions.tsx
-apps/web/src/components/chat/ComposerPendingUserInputPanel.tsx
+adapted:apps/web/src/components/chat/ComposerPendingUserInputPanel.tsx 1a3cb556ad536d64f96845e80a2a332c7f7a969cbc5d6f5bf83603cc0d3071b1  # GOAT 2: restart-resumed message-mode question shows a continued-after-restart note (orch O1, D-2026-12-03-A)
 # SecretRequestCard: next step (sign-in dock over provider_auth_respond)
 apps/web/src/components/chat/ComposerPrimaryActions.tsx
 apps/web/src/composerPlaceholder.ts
