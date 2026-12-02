@@ -905,6 +905,9 @@ impl Supervisor {
                 }
             }
         }
+        if let Some(engine) = &self.app_engine {
+            engine.clear_thread_cursors(thread_id);
+        }
     }
 
     /// Updates agent-requested native cursor visibility (`screen.cursor.setEnabled`) on the

@@ -330,7 +330,7 @@ describe("SpacesChip anchored at bottom-left of V1ThreadRightPanel", () => {
     // Waiting dot #0169CC is shown because background thread B needs attention.
     const dot = chip?.querySelector<HTMLElement>("[data-spaces-waiting-dot]");
     expect(dot).not.toBeNull();
-    expect(dot?.style.backgroundColor).toBe("rgb(1, 105, 204)");
+    expect(dot?.style.backgroundColor).toBe("var(--goat2-accent-blue, #0169CC)");
 
     // Hovering chip opens ThreadHoverPreviewCard above chip with Waiting for you status and click-to-jump.
     act(() => {
@@ -513,6 +513,31 @@ describe("Thumbnail privacy, retention, age badge, and sidebar a11y polish", () 
     expect(captured).toBeNull();
     expect(webview.capturePage).not.toHaveBeenCalled();
     expect(useSpaceThumbnailStore.getState().byKey[spaceThumbnailKey(THREAD_A, "tab-2")]).toBeUndefined();
+
+    // Fail closed when executeJavaScript is missing or throws (must NOT capture unverified page).
+    setSpacePreviewThumbnail(THREAD_A, "tab-2", "data:image/jpeg;base64,STALE");
+    webview.executeJavaScript = vi.fn().mockRejectedValue(new Error("detached"));
+    const onThrow = await captureSpacePreviewThumbnail({
+      threadId: THREAD_A,
+      tabId: "tab-2",
+      runtimeTabId: "rt-pw",
+      url: "https://docs.example.test/settings",
+      isPrivate: false,
+    });
+    expect(onThrow).toBeNull();
+    expect(webview.capturePage).not.toHaveBeenCalled();
+    expect(useSpaceThumbnailStore.getState().byKey[spaceThumbnailKey(THREAD_A, "tab-2")]).toBeUndefined();
+
+    delete webview.executeJavaScript;
+    const onMissing = await captureSpacePreviewThumbnail({
+      threadId: THREAD_A,
+      tabId: "tab-2",
+      runtimeTabId: "rt-pw",
+      url: "https://docs.example.test/settings",
+      isPrivate: false,
+    });
+    expect(onMissing).toBeNull();
+    expect(webview.capturePage).not.toHaveBeenCalled();
 
     // Render card with stale thumbnail (> 60s old) vs clean private fallback (zero fake macOS dots).
     vi.useFakeTimers();

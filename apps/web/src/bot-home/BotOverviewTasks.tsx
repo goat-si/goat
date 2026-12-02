@@ -1,6 +1,6 @@
 // Bot Home Overview > Tasks priority list: single flat list sorted needs_you -> failed -> running -> done
 // (newest first within each group), with quiet remote peer pills and done-row collapse after 5 items.
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { botTaskBucket, sortBotTasks, type BotTaskBucket } from "../host/cardSelectors.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import { useWebT } from "../i18n/index.ts";
@@ -77,13 +77,52 @@ export function BotOverviewTasks({
     else activeRows.push({ card, bucket });
   }
 
+  const hasRunning = activeRows.some((row) => row.bucket === "running");
+  const baseNowMs = now.getTime();
+  const [elapsedTickMs, setElapsedTickMs] = useState(0);
+
+  // ratchet-allow react-effect-hooks -- ticks live elapsed duration every second while a running task row is visible
+  useEffect(() => {
+    setElapsedTickMs(0);
+    if (!hasRunning) return;
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const stop = () => {
+      if (timer !== null) {
+        clearInterval(timer);
+        timer = null;
+      }
+    };
+    const start = () => {
+      stop();
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      timer = setInterval(() => {
+        setElapsedTickMs((prev) => prev + 1000);
+      }, 1000);
+    };
+    start();
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") stop();
+      else start();
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibility);
+    }
+    return () => {
+      stop();
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibility);
+      }
+    };
+  }, [hasRunning, baseNowMs]);
+
   const hiddenDoneCount = Math.max(0, doneRows.length - BOT_TASKS_DONE_LIMIT);
   const visibleDone = showAllDone ? doneRows : doneRows.slice(0, BOT_TASKS_DONE_LIMIT);
   const visibleRows: Array<{ card: ThreadCard; bucket: BotTaskBucket }> = [
     ...activeRows,
     ...visibleDone.map((card) => ({ card, bucket: "done" as const })),
   ];
-  const nowIso = now.toISOString();
+  const effectiveNow = elapsedTickMs > 0 ? new Date(baseNowMs + elapsedTickMs) : now;
+  const nowIso = effectiveNow.toISOString();
 
   const statusLabel = (bucket: BotTaskBucket): string => {
     switch (bucket) {

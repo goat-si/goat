@@ -380,6 +380,26 @@ impl PhaseState {
     /// v1 `ended` (`ScreenCursorPhases.ts:145-159`). The whole transition (mark ended, clear pending,
     /// remove the target, record the terminal generation) completes before the event is built.
     fn ended(&mut self, r: &ScreenTargetRef, reason: CursorHideReason) -> Option<CursorPhaseEvent> {
+        self.hide_target(r, reason, true)
+    }
+
+    /// Temporary hide/yield (e.g. human-input pause or browser tab takeover) that raises the
+    /// published generation floor without marking `r.generation` terminal, so resuming in the same
+    /// turn can re-show the cursor with a strictly higher published generation.
+    fn paused(
+        &mut self,
+        r: &ScreenTargetRef,
+        reason: CursorHideReason,
+    ) -> Option<CursorPhaseEvent> {
+        self.hide_target(r, reason, false)
+    }
+
+    fn hide_target(
+        &mut self,
+        r: &ScreenTargetRef,
+        reason: CursorHideReason,
+        terminal: bool,
+    ) -> Option<CursorPhaseEvent> {
         let key = target_key(r);
         match self.targets.get(&key) {
             Some(state) if !state.ended && state.ref_generation == r.generation => {}
@@ -391,7 +411,9 @@ impl PhaseState {
         self.call_tokens.retain(|(k, _), _| *k != key);
         self.published_floor
             .insert(key.clone(), state.owner.generation);
-        self.terminal_generations.insert(key, r.generation);
+        if terminal {
+            self.terminal_generations.insert(key, r.generation);
+        }
         let phase = if reason == CursorHideReason::Takeover {
             AgentCursorPhase::Yielded
         } else {
@@ -605,6 +627,12 @@ impl ScreenCursorPhases {
     /// v1 `ended`: hide (`yielded` on takeover) and keep this generation down.
     pub fn ended(&self, r: &ScreenTargetRef, reason: CursorHideReason) {
         self.apply(|s| s.ended(r, reason));
+    }
+
+    /// Temporary hide (`yielded` on takeover, `hidden` on human input pause) that keeps the
+    /// generation resumable within the same turn with a strictly rising published generation.
+    pub fn paused(&self, r: &ScreenTargetRef, reason: CursorHideReason) {
+        self.apply(|s| s.paused(r, reason));
     }
 
     /// Turn the run's native overlay cursor on or off (`screen.cursor.setEnabled` in a `screen_run`
@@ -1329,5 +1357,41 @@ mod tests {
             "generation {}",
             shown.identity.generation
         );
+    }
+
+    #[test]
+    fn paused_hides_or_yields_and_allows_same_generation_resume_at_higher_published_generation() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = events.clone();
+        let p = ScreenCursorPhases::new(move |e| sink.lock().unwrap().push(e));
+        let t = target("win-1", 1);
+
+        {
+            let _g = p.track(&t, 1.into());
+            p.pointed(&t, AgentCursorPoint { fx: 0.4, fy: 0.5 }, true);
+        }
+        p.paused(&t, CursorHideReason::HumanInput);
+
+        // Same generation resumes cleanly at a strictly higher published generation.
+        {
+            let _g = p.track(&t, 2.into());
+            p.pointed(&t, AgentCursorPoint { fx: 0.6, fy: 0.2 }, true);
+        }
+        p.paused(&t, CursorHideReason::Takeover);
+        p.host_call_started(&t, 3.into());
+
+        let log = events.lock().unwrap();
+        let hidden = log
+            .iter()
+            .find(|e| e.snapshot.phase == AgentCursorPhase::Hidden)
+            .expect("human-input pause emits hidden");
+        let yielded = log
+            .iter()
+            .find(|e| e.snapshot.phase == AgentCursorPhase::Yielded)
+            .expect("takeover pause emits yielded");
+        let final_state = replay(&log);
+        assert_eq!(final_state.phase, AgentCursorPhase::Thinking);
+        assert!(yielded.snapshot.identity.generation > hidden.snapshot.identity.generation);
+        assert!(final_state.identity.generation > yielded.snapshot.identity.generation);
     }
 }

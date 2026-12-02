@@ -437,6 +437,9 @@ pub trait AppEngine: Send + Sync {
 
     /// Attaches the host-owned agent cursor phase tracker for live cursor snapshot emissions.
     fn set_cursor_phases(&self, _phases: crate::cursor::ScreenCursorPhases) {}
+
+    /// Hide and forget any app-engine-tracked cursor targets belonging to `thread_id`.
+    fn clear_thread_cursors(&self, _thread_id: &str) {}
 }
 
 /// Scripted app engine for P3-S dispatcher tests. Not used by production code.

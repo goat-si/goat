@@ -243,7 +243,7 @@ export function SpacesChip(props: SpacesChipProps) {
             data-spaces-waiting-dot=""
             aria-hidden="true"
             className="size-1.5 shrink-0 rounded-full"
-            style={{ backgroundColor: "#0169CC" }}
+            style={{ backgroundColor: "var(--goat2-accent-blue, #0169CC)" }}
           />
           <span className="tabular-nums">{spacesLabel}</span>
           <span aria-hidden="true" className="text-muted-foreground">
@@ -304,7 +304,7 @@ export function SpacesChip(props: SpacesChipProps) {
           data-spaces-waiting-dot=""
           aria-hidden="true"
           className="size-1.5 shrink-0 rounded-full"
-          style={{ backgroundColor: "#0169CC" }}
+          style={{ backgroundColor: "var(--goat2-accent-blue, #0169CC)" }}
         />
       ) : null}
       {badgeText !== null ? (

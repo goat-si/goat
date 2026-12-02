@@ -13,12 +13,17 @@ import { useEffect } from "react";
 import { create } from "zustand";
 
 import { useOptionalHostClient } from "../../../../host/HostProvider";
+import {
+  resolveComputerUseCursorSettings,
+  type HostSettingsWithCursor,
+} from "../../../../host/computerUseViewModel";
 import { handlePreviewFindShortcut, hasActiveBrowserPreview } from "../../../../ui-state/shortcuts";
 import { HostedBrowserWebview } from "../../../browser/HostedBrowserWebview";
 import { useBrowserDefaults } from "../../../browser/browserDefaults";
 import { useBrowserSurfaceStore } from "../../../browser/browserSurfaceStore";
 import { previewRuntimeTabId } from "../../../browser/previewRuntimeTabId";
 import { type Goat2AgentTabRequest, previewBridge } from "../../../components/preview/previewBridge";
+import { isBrowserSurfaceFocused } from "../../../lib/previewFocus";
 import { randomUUID } from "../../../lib/utils";
 import { AppAtomRegistryProvider } from "../../../rpc/atomRegistry";
 import {
@@ -30,6 +35,7 @@ import {
 import { type RightPanelSurface, selectThreadRightPanelState, useRightPanelStore } from "../../../rightPanelStore";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { isViewedRightPanelThread } from "../rightPanel/viewedRightPanelThreads";
+import { updateAgentCursorSettings } from "./agentCursorSettings";
 import { clearThreadAgentCursors, subscribeHostAgentCursors } from "./agentCursorStore";
 
 /** Runtime tab ids shown in this app session (their guest may start); app start = none. */
@@ -203,15 +209,25 @@ function handleAgentTab(request: Goat2AgentTabRequest): void {
 function useBrowserHostLifetime(): void {
   const client = useOptionalHostClient();
 
-  // ratchet-allow react-effect-hooks -- wires app-lifetime browser surface, right-panel close, desktop link/agent-tab, forwarded shortcuts, and host agent_cursor subscriptions
+  // ratchet-allow react-effect-hooks -- wires app-lifetime browser surface, right-panel close, desktop link/agent-tab, forwarded shortcuts, host cursor settings, and host agent_cursor subscriptions
   useEffect(() => {
     const unsubscribeCursors = client ? subscribeHostAgentCursors(client) : undefined;
+    const unsubscribeSettings = client?.watchSettings((settings) => {
+      if (!settings) return;
+      const resolved = resolveComputerUseCursorSettings(settings as HostSettingsWithCursor);
+      updateAgentCursorSettings({
+        showAgentCursor: resolved.showAgentCursor,
+        nameLabel: resolved.cursorNameLabel,
+        windowBorder: resolved.cursorWindowBorder,
+      });
+    });
     const onWindowKeyDown = (event: KeyboardEvent) => {
       const hasVisibleSurface = Object.values(useBrowserSurfaceStore.getState().byTabId).some(
         (entry) => entry?.visible === true,
       );
       handlePreviewFindShortcut(event, {
-        hasActivePreview: hasVisibleSurface || hasActiveBrowserPreview(document),
+        hasActivePreview:
+          (hasVisibleSurface || hasActiveBrowserPreview(document)) && isBrowserSurfaceFocused(),
       });
     };
     window.addEventListener("keydown", onWindowKeyDown);
@@ -219,6 +235,7 @@ function useBrowserHostLifetime(): void {
     if (!bridge) {
       return () => {
         window.removeEventListener("keydown", onWindowKeyDown);
+        unsubscribeSettings?.();
         unsubscribeCursors?.();
       };
     }
@@ -262,6 +279,7 @@ function useBrowserHostLifetime(): void {
     const unsubscribeAgentTabs = bridge.onAgentTab?.(handleAgentTab) ?? (() => undefined);
     return () => {
       window.removeEventListener("keydown", onWindowKeyDown);
+      unsubscribeSettings?.();
       unsubscribeCursors?.();
       unsubscribeSurface();
       unsubscribePanel();

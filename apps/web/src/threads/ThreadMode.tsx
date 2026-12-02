@@ -214,7 +214,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
     const onFind = (event: Event) => setUi({ threadId: (event as CustomEvent<string>).detail });
     const onMarkUnread = (event: Event) => markUnreadRef.current((event as CustomEvent<string>).detail);
     const onKey = (event: KeyboardEvent) => {
-      if (isImeComposingEvent(event)) return;
+      if (event.defaultPrevented || isImeComposingEvent(event)) return;
       if (selected && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "f") {
         event.preventDefault();
         openThreadFindForId(selected.id);

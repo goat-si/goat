@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
+import { isBrowserSurfaceFocused } from "../v1/lib/previewFocus.ts";
 import {
   handlePreviewFindShortcut,
   hasActiveBrowserPreview,
@@ -133,5 +134,57 @@ describe("browser preview find shortcut", () => {
     expect(hasActiveBrowserPreview(makeDoc([{ hidden: true }]))).toBe(false);
     expect(hasActiveBrowserPreview(makeDoc([{ insideHidden: true }]))).toBe(false);
     expect(hasActiveBrowserPreview(makeDoc([{}]))).toBe(true);
+  });
+
+  it("only opens browser find when the browser surface has focus, preventing double-handling with thread find", () => {
+    const composer = document.createElement("textarea");
+    const panel = document.createElement("div");
+    panel.setAttribute("data-preview-panel-mode", "inline");
+    const previewView = document.createElement("div");
+    previewView.setAttribute("data-preview-view", "");
+    previewView.setAttribute("data-goat2-browser-tab", "tab-1");
+    const previewControl = document.createElement("button");
+    panel.append(previewView, previewControl);
+    document.body.append(composer, panel);
+
+    try {
+      const dispatched: string[] = [];
+      const dispatch = (action: "find") => {
+        dispatched.push(action);
+      };
+
+      // Focus in chat composer while browser panel is visible -> browser find MUST NOT intercept.
+      composer.focus();
+      expect(isBrowserSurfaceFocused()).toBe(false);
+      const composerFind = dispatchableEvent("f", { metaKey: true, code: "KeyF" });
+      expect(
+        handlePreviewFindShortcut(composerFind, {
+          platform: "MacIntel",
+          hasActivePreview: hasActiveBrowserPreview(document) && isBrowserSurfaceFocused(),
+          doc: document,
+          dispatch,
+        }),
+      ).toBe(false);
+      expect(composerFind.prevented()).toBe(false);
+      expect(dispatched).toEqual([]);
+
+      // Focus inside browser panel -> browser find intercepts and sets defaultPrevented so ThreadMode skips.
+      previewControl.focus();
+      expect(isBrowserSurfaceFocused()).toBe(true);
+      const browserFind = dispatchableEvent("f", { metaKey: true, code: "KeyF" });
+      expect(
+        handlePreviewFindShortcut(browserFind, {
+          platform: "MacIntel",
+          hasActivePreview: hasActiveBrowserPreview(document) && isBrowserSurfaceFocused(),
+          doc: document,
+          dispatch,
+        }),
+      ).toBe(true);
+      expect(browserFind.prevented()).toBe(true);
+      expect(dispatched).toEqual(["find"]);
+    } finally {
+      composer.remove();
+      panel.remove();
+    }
   });
 });

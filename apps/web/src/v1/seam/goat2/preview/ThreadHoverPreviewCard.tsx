@@ -151,7 +151,7 @@ function SpaceStatusPill({
           data-waiting-dot=""
           aria-hidden="true"
           className="size-1.5 shrink-0 rounded-full"
-          style={{ backgroundColor: "#0169CC" }}
+          style={{ backgroundColor: "var(--goat2-accent-blue, #0169CC)" }}
         />
       ) : null}
       <span>{label}</span>
@@ -343,7 +343,7 @@ export function ThreadHoverPreviewCard(props: ThreadHoverPreviewCardProps) {
                       data-waiting-dot=""
                       aria-hidden="true"
                       className="size-1.5 shrink-0 rounded-full"
-                      style={{ backgroundColor: "#0169CC" }}
+                      style={{ backgroundColor: "var(--goat2-accent-blue, #0169CC)" }}
                     />
                   ) : null}
                   <span className="shrink-0 text-[10px] text-muted-foreground">{rowStatusLabel}</span>

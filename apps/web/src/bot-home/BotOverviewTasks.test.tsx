@@ -209,4 +209,34 @@ describe("BotOverviewTasks", () => {
     expect(appSource).not.toContain('<Planned id="routines"');
     expect(appSource).not.toContain("<P.RoutinesSection");
   });
+
+  it("ticks elapsed duration every second while a running row exists and does not tick when idle", () => {
+    vi.useFakeTimers();
+    try {
+      setWebLocaleForTest("en");
+      const now = new Date("2026-12-01T12:00:10Z");
+      const host = render(
+        createElement(BotOverviewTasks, {
+          tasks: [
+            makeTask("t-run-live", {
+              title: "Live worker",
+              status: "running",
+              activeRunStartedAt: "2026-12-01T12:00:05Z",
+              updatedAt: "2026-12-01T12:00:10Z",
+            }),
+          ],
+          now,
+          onOpenTask: vi.fn(),
+        }),
+      );
+      expect(host.querySelector('[data-task="t-run-live"] [data-task-meta]')?.textContent).toContain("5s");
+
+      act(() => {
+        vi.advanceTimersByTime(3000);
+      });
+      expect(host.querySelector('[data-task="t-run-live"] [data-task-meta]')?.textContent).toContain("8s");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

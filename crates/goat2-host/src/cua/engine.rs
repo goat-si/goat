@@ -918,25 +918,36 @@ impl CuaAppEngine {
     }
 
     fn hide_thread_cursors(&self, thread: &ThreadId, reason: CursorHideReason) {
-        let targets: Vec<ScreenTargetRef> = {
-            let mut active = self
-                .active_cursor_targets
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            let keys: Vec<_> = active
-                .keys()
-                .filter(|(t, _)| t == thread)
-                .cloned()
-                .collect();
-            keys.into_iter()
-                .filter_map(|key| active.remove(&key))
-                .collect()
-        };
+        let targets = self.take_thread_cursor_targets(thread);
         if let Some(phases) = self.cursor_phases() {
             for target in &targets {
                 phases.ended(target, reason);
             }
         }
+    }
+
+    fn pause_thread_cursors(&self, thread: &ThreadId, reason: CursorHideReason) {
+        let targets = self.take_thread_cursor_targets(thread);
+        if let Some(phases) = self.cursor_phases() {
+            for target in &targets {
+                phases.paused(target, reason);
+            }
+        }
+    }
+
+    fn take_thread_cursor_targets(&self, thread: &ThreadId) -> Vec<ScreenTargetRef> {
+        let mut active = self
+            .active_cursor_targets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let keys: Vec<_> = active
+            .keys()
+            .filter(|(t, _)| t == thread)
+            .cloned()
+            .collect();
+        keys.into_iter()
+            .filter_map(|key| active.remove(&key))
+            .collect()
     }
 
     fn hide_all_cursors(&self, reason: CursorHideReason) {
@@ -2674,7 +2685,7 @@ impl CuaAppEngine {
                 return Err(Self::emergency_stopped_error());
             }
             Err(Refusal::Paused) => {
-                self.hide_thread_cursors(&ctx.thread, CursorHideReason::HumanInput);
+                self.pause_thread_cursors(&ctx.thread, CursorHideReason::HumanInput);
                 let paused_at = self.pause().paused_at();
                 if let Some(at) = paused_at {
                     let _ = self.desk.ask_resume(&ctx.thread, &ctx.run_id, at).await;
@@ -3332,6 +3343,10 @@ impl AppEngine for CuaAppEngine {
 
     fn set_cursor_phases(&self, phases: ScreenCursorPhases) {
         CuaAppEngine::set_cursor_phases(self, phases);
+    }
+
+    fn clear_thread_cursors(&self, thread_id: &str) {
+        self.hide_thread_cursors(&ThreadId(thread_id.to_owned()), CursorHideReason::Ended);
     }
 
     async fn availability_diagnostic(&self, thread: &ThreadId) -> AppAvailabilityDiagnostic {

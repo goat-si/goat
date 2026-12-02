@@ -2203,7 +2203,7 @@ pub(super) async fn call(
                     .and_then(Value::as_str)
                 {
                     Some("user_in_control" | "not_in_control") => {
-                        phases.ended(cursor_ref, CursorHideReason::Takeover);
+                        phases.paused(cursor_ref, CursorHideReason::Takeover);
                     }
                     Some("tab_closed") => {
                         phases.ended(cursor_ref, CursorHideReason::Ended);

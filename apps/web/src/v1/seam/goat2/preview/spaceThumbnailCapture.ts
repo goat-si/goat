@@ -20,11 +20,24 @@ const MIN_CAPTURE_INTERVAL_MS = 1_500;
 
 const SENSITIVE_DOM_CHECK_SCRIPT = `(() => {
   try {
-    return Boolean(document.querySelector(
-      'input[type="password"], input[autocomplete*="cc-"], input[autocomplete="one-time-code"], [data-sensitive], [data-private]'
-    ));
-  } catch {
+    const sel = 'input[type="password"], input[autocomplete*="cc-"], input[autocomplete="one-time-code"], [data-sensitive], [data-private]';
+    if (document.querySelector(sel)) return true;
+    const frames = document.querySelectorAll('iframe');
+    for (const frame of frames) {
+      try {
+        const doc = frame.contentDocument;
+        if (doc && doc.querySelector(sel)) return true;
+      } catch {
+        // Cross-origin frame: check src conservatively for auth/payment paths.
+        const src = String(frame.getAttribute('src') || '').toLowerCase();
+        if (/(login|signin|sign-in|auth|oauth|checkout|payment|billing|bank|password|vault)/.test(src)) {
+          return true;
+        }
+      }
+    }
     return false;
+  } catch {
+    return true;
   }
 })()`;
 
@@ -61,18 +74,18 @@ function uint8ToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-async function renderBlurredThumbnailDataUrl(sourceDataUrl: string): Promise<string> {
+async function renderBlurredThumbnailDataUrl(sourceDataUrl: string): Promise<string | null> {
   if (typeof document === "undefined" || typeof Image === "undefined") {
-    return sourceDataUrl;
+    return null;
   }
-  return new Promise<string>((resolve) => {
+  return new Promise<string | null>((resolve) => {
     const img = new Image();
     img.onload = () => {
       try {
         const naturalWidth = img.naturalWidth || img.width;
         const naturalHeight = img.naturalHeight || img.height;
         if (naturalWidth <= 0 || naturalHeight <= 0) {
-          resolve(sourceDataUrl);
+          resolve(null);
           return;
         }
         const targetWidth = Math.min(SPACE_THUMBNAIL_MAX_WIDTH, naturalWidth);
@@ -82,7 +95,7 @@ async function renderBlurredThumbnailDataUrl(sourceDataUrl: string): Promise<str
         canvas.height = targetHeight;
         const ctx = canvas.getContext("2d");
         if (!ctx) {
-          resolve(sourceDataUrl);
+          resolve(null);
           return;
         }
         if ("filter" in ctx) {
@@ -90,12 +103,12 @@ async function renderBlurredThumbnailDataUrl(sourceDataUrl: string): Promise<str
         }
         ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
         const jpeg = canvas.toDataURL("image/jpeg", SPACE_THUMBNAIL_JPEG_QUALITY);
-        resolve(jpeg.startsWith("data:image/") ? jpeg : sourceDataUrl);
+        resolve(jpeg.startsWith("data:image/jpeg") ? jpeg : null);
       } catch {
-        resolve(sourceDataUrl);
+        resolve(null);
       }
     };
-    img.onerror = () => resolve(sourceDataUrl);
+    img.onerror = () => resolve(null);
     img.src = sourceDataUrl;
   });
 }
@@ -144,16 +157,21 @@ export async function captureSpacePreviewThumbnail(
     return null;
   }
 
-  if (typeof webview.executeJavaScript === "function") {
-    try {
-      const hasSensitiveFields = await webview.executeJavaScript(SENSITIVE_DOM_CHECK_SCRIPT, false);
-      if (hasSensitiveFields === true) {
-        setSpacePreviewPrivate(threadId, tabId, true);
-        return null;
-      }
-    } catch {
-      // Ignore guest evaluation errors on unloaded/detached webviews.
+  if (typeof webview.executeJavaScript !== "function") {
+    clearSpacePreviewThumbnail(threadId, tabId);
+    return null;
+  }
+
+  try {
+    const hasSensitiveFields = await webview.executeJavaScript(SENSITIVE_DOM_CHECK_SCRIPT, false);
+    if (hasSensitiveFields !== false) {
+      setSpacePreviewPrivate(threadId, tabId, true);
+      return null;
     }
+  } catch {
+    // Fail closed when sensitive-field inspection cannot be verified.
+    clearSpacePreviewThumbnail(threadId, tabId);
+    return null;
   }
 
   if (isStillCurrent && !isStillCurrent()) return null;
