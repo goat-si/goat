@@ -824,6 +824,8 @@
   "browser.preview.statusRunning": "Running",
   "browser.preview.statusIdle": "Idle",
   "browser.preview.stallTitle": "Page not responding",
+  "browser.preview.slowLoading": "Still loading {host}…",
+  "browser.preview.stopLoading": "Stop loading",
   "browser.preview.stallWarning": "Unsaved changes may be lost.",
   "browser.preview.stallReload": "Reload page",
   "browser.preview.ageMinutes": "{count}m ago",
