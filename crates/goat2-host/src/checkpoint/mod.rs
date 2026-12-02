@@ -1316,6 +1316,15 @@ impl CheckpointService {
                 thread_list(thread, &cwd, &index, ignore_whitespace, &mut list).await
             }
             DiffScope::Uncommitted => uncommitted_list(&cwd, ignore_whitespace, &mut list).await,
+            DiffScope::Staged | DiffScope::Unstaged => {
+                index_scope_list(
+                    &cwd,
+                    matches!(scope, DiffScope::Unstaged),
+                    ignore_whitespace,
+                    &mut list,
+                )
+                .await
+            }
             DiffScope::Branch => branch_list(&cwd, base_ref, ignore_whitespace, &mut list).await,
             _ => {
                 list.state = DiffListState::Unavailable;
@@ -2148,6 +2157,31 @@ async fn thread_list(
     list.files = turn_files(cwd, &from, &snapshot.commit, ignore_whitespace).await?;
     list.from = Some(from);
     list.to = Some(snapshot.commit);
+    Ok(())
+}
+
+async fn index_scope_list(
+    cwd: &Path,
+    worktree: bool,
+    ignore_whitespace: bool,
+    list: &mut DiffList,
+) -> Result<(), GitError> {
+    let (root, from, to) = capture::review_snapshots(cwd, worktree)
+        .await
+        .map_err(capture_to_git)?;
+    let (out, _) = diff_checkpoints(
+        &root,
+        &from,
+        &to,
+        ignore_whitespace,
+        DiffFormat::RawNumstat,
+        CHECKPOINT_DIFF_MAX_OUTPUT_BYTES,
+        None,
+    )
+    .await?;
+    list.files = parse_raw_numstat(&out);
+    list.from = Some(from);
+    list.to = Some(to);
     Ok(())
 }
 

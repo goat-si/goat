@@ -146,8 +146,16 @@ describe("V1ChangesSurface live invalidation & all-scope file-jump routing", () 
     const scopes: Array<{
       readonly label: string;
       readonly activate: () => void;
-      readonly scope: "uncommitted" | "thread" | "branch" | "turn";
+      readonly scope: "uncommitted" | "staged" | "unstaged" | "thread" | "branch" | "turn";
     }> = [
+      ...(["staged", "unstaged"] as const).map((scope) => ({
+        label: scope,
+        scope,
+        activate: () => {
+          useChangesScopeStore.getState().setThreadScope(threadKey, false);
+          useDiffPanelStore.getState().selectGitScope(threadRef, scope);
+        },
+      })),
       {
         label: "uncommitted",
         scope: "uncommitted",

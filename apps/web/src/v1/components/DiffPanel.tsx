@@ -3,8 +3,8 @@
 // changes, each marked "GOAT 2" below: the thread, its folder and its running run come in as props (GOAT 2 has no v1
 // route or thread shell); every scope reads the host's list first and each file's patch when it is shown or opened
 // (v1's patchesDeferred path, now for turns too: PRD diff.md section 5); the scopes are This turn (the default, following
-// the newest turn), a chosen turn, Thread (new) and Uncommitted; branch, staged and unstaged wait for the host (P3-D
-// later slices); full-file context loading and the branch base picker are off until the host serves them.
+// the newest turn), a chosen turn, Thread, Uncommitted, Staged, Unstaged and Branch vs base;
+// full-file context loading is not available yet.
 import { DiffFileCollapseToggle } from "./diffs/DiffFileCollapseToggle";
 import { useWordWrap } from "~/hooks/useWordWrap";
 import { DiffFileHeaderSuffix } from "./diffs/DiffFileHeaderSuffix";
@@ -702,8 +702,7 @@ export default function DiffPanel({
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start">
             <DropdownMenuRadioGroup value={selectedScopeValue} onValueChange={selectScopeValue}>
-              {/* GOAT 2 (PRD diff.md section 3): This turn / Thread / Uncommitted / Branch vs base (v1's Changes);
-                  Staged and Unstaged return when the host serves them, PR with the forge (P3-G). */}
+              {/* GOAT 2 scopes; PR waits for the forge (P3-G). */}
               <DropdownMenuRadioItem value="latest" closeOnClick>
                 <span>This turn</span>
               </DropdownMenuRadioItem>
@@ -712,6 +711,12 @@ export default function DiffPanel({
               </DropdownMenuRadioItem>
               <DropdownMenuRadioItem value="uncommitted" closeOnClick>
                 <span>Uncommitted</span>
+              </DropdownMenuRadioItem>
+              <DropdownMenuRadioItem value="staged" closeOnClick>
+                <span>Staged</span>
+              </DropdownMenuRadioItem>
+              <DropdownMenuRadioItem value="unstaged" closeOnClick>
+                <span>Unstaged</span>
               </DropdownMenuRadioItem>
               <DropdownMenuRadioItem value="branch" closeOnClick>
                 <span>Branch vs base</span>

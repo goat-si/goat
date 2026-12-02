@@ -96,7 +96,7 @@ function source(list: DiffList): ReviewDiffPreviewSource {
   return {
     id: list.turn === undefined ? list.scope : list.scope + ":" + list.turn,
     // The branch scope names its base and head as v1's branch-range source does (the header's comparison).
-    kind: list.scope === "branch" ? "branch-range" : "working-tree",
+    kind: list.scope === "branch" ? "branch-range" : list.scope === "staged" ? "staged" : list.scope === "unstaged" ? "unstaged" : "working-tree",
     title: list.scope,
     baseRef: list.scope === "branch" ? (list.baseRef ?? null) : null,
     headRef: list.scope === "branch" ? (list.headRef ?? null) : null,

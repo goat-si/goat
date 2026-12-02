@@ -204,6 +204,218 @@ fn set_mtime(path: &Path, secs: u64) -> std::io::Result<()> {
     file.set_times(std::fs::FileTimes::new().set_accessed(at).set_modified(at))
 }
 
+/// Snapshot the real index, optionally followed by the worktree, without writing the real index.
+pub async fn review_snapshots(
+    cwd: &Path,
+    worktree: bool,
+) -> Result<(PathBuf, String, String), CaptureError> {
+    let root = PathBuf::from(
+        Git::new(
+            cwd,
+            ["rev-parse", "--path-format=absolute", "--show-toplevel"],
+        )
+        .run()
+        .await?
+        .line(),
+    );
+    let real = PathBuf::from(
+        Git::new(
+            &root,
+            ["rev-parse", "--path-format=absolute", "--git-path", "index"],
+        )
+        .run()
+        .await?
+        .line(),
+    );
+    let temp = git_common_dir(&root)
+        .await?
+        .join(format!("goat-review-index-{}", uuid::Uuid::new_v4()));
+    let _cleanup = TempIndex(temp.clone());
+    let env: Vec<(OsString, OsString)> = [
+        ("GIT_INDEX_FILE", temp.as_os_str()),
+        ("GIT_AUTHOR_NAME", "GOAT".as_ref()),
+        ("GIT_AUTHOR_EMAIL", "checkpoint@goat.invalid".as_ref()),
+        ("GIT_COMMITTER_NAME", "GOAT".as_ref()),
+        ("GIT_COMMITTER_EMAIL", "checkpoint@goat.invalid".as_ref()),
+    ]
+    .into_iter()
+    .map(|(k, v)| (OsString::from(k), v.to_os_string()))
+    .collect();
+    let cfg = index_config();
+    let durable = durable_write();
+    let head = resolve_head(&root).await?;
+    match std::fs::metadata(&real) {
+        Ok(meta) => {
+            let ms = meta
+                .modified()?
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis();
+            std::fs::copy(&real, &temp)?;
+            set_mtime(&temp, (ms.saturating_sub(1) / 1000) as u64)?;
+            Git::new(&root, cat(&[&cfg], &["update-index", "--no-split-index"]))
+                .envs(&env)
+                .run()
+                .await?;
+            set_mtime(&temp, (ms.saturating_sub(1) / 1000) as u64)?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if !worktree {
+                let empty = super::empty_commit(&root).await?;
+                return Ok((root, head.unwrap_or_else(|| empty.clone()), empty));
+            }
+            Git::new(&root, cat(&[&cfg], &["read-tree", "--empty"]))
+                .envs(&env)
+                .run()
+                .await?;
+        }
+        Err(e) => return Err(e.into()),
+    }
+    let unmerged = Git::new(&root, cat(&[&cfg], &["ls-files", "--unmerged", "-z"]))
+        .envs(&env)
+        .max_output(WORKSPACE_FILES_MAX_OUTPUT_BYTES, Overflow::Error)
+        .run()
+        .await?;
+    let mut paths: Vec<String> = unmerged
+        .nul_records()
+        .into_iter()
+        .filter_map(|record| record.split_once('\t').map(|(_, p)| p.to_owned()))
+        .collect();
+    paths.sort();
+    paths.dedup();
+    if !paths.is_empty() {
+        // reset restores HEAD's version where present, and removes conflict-only additions.
+        if let Some(head) = &head {
+            let mut args = vec!["--literal-pathspecs".to_owned()];
+            args.extend(cat(&[&cfg], &["reset", "-q", head, "--"]));
+            args.extend(paths);
+            Git::new(&root, args).envs(&env).run().await?;
+        } else {
+            let mut args = vec!["--literal-pathspecs".to_owned()];
+            args.extend(cat(&[&cfg], &["update-index", "--force-remove", "--"]));
+            args.extend(paths);
+            Git::new(&root, args).envs(&env).run().await?;
+        }
+    }
+    async fn commit(
+        root: &Path,
+        cfg: &[String],
+        durable: &[String],
+        env: &[(OsString, OsString)],
+        parent: Option<&str>,
+        message: &str,
+    ) -> Result<String, CaptureError> {
+        let tree = Git::new(root, cat(&[cfg, durable], &["write-tree"]))
+            .envs(env)
+            .run()
+            .await?
+            .line();
+        let mut args = cat(&[durable], &["commit-tree", &tree]);
+        if let Some(parent) = parent {
+            args.extend(["-p".into(), parent.into()]);
+        }
+        args.extend(["-m".into(), message.into()]);
+        Ok(Git::new(root, args).envs(env).run().await?.line())
+    }
+    let index_commit = commit(
+        &root,
+        &cfg,
+        &durable,
+        &env,
+        head.as_deref(),
+        "goat review index",
+    )
+    .await?;
+    if !worktree {
+        let from = match head {
+            Some(head) => head,
+            None => super::empty_commit(&root).await?,
+        };
+        return Ok((root, from, index_commit));
+    }
+    let stage_cfg = strings(&[
+        "-c",
+        "core.safecrlf=false",
+        "-c",
+        "core.sparseCheckout=false",
+    ]);
+    let stage = |exclusions: Vec<String>, ignore_errors: bool| {
+        let mut args = cat(&[&cfg, &durable, &stage_cfg], &["add"]);
+        if ignore_errors {
+            args.push("--ignore-errors".into());
+        }
+        args.extend(strings(&["-A", "--", "."]));
+        args.extend(exclusions);
+        Git::new(&root, args).envs(&env).allow_nonzero()
+    };
+    let staged = stage(Vec::new(), false).run().await?;
+    if staged.code != 0 {
+        let error = GitError::Exit {
+            command: "add".into(),
+            code: staged.code,
+            detail: staged.stderr.trim().to_owned(),
+        };
+        let recovery = async {
+            let untracked = Git::new(
+                &root,
+                cat(
+                    &[&long_paths()],
+                    &[
+                        "ls-files",
+                        "--others",
+                        "--exclude-standard",
+                        "-z",
+                        "--",
+                        ".",
+                    ],
+                ),
+            )
+            .envs(&env)
+            .max_output(WORKSPACE_FILES_MAX_OUTPUT_BYTES, Overflow::Truncate)
+            .run()
+            .await?;
+            if untracked.truncated {
+                return Ok::<bool, GitError>(false);
+            }
+            let candidates: Vec<_> = untracked
+                .nul_records()
+                .into_iter()
+                .filter(|p| p.ends_with('/'))
+                .collect();
+            if candidates.len() > CHECKPOINT_RECOVERY_MAX_CANDIDATES {
+                return Ok::<bool, GitError>(false);
+            }
+            let mut exclusions = Vec::new();
+            for entry in candidates {
+                let nested = root.join(&entry);
+                if nested.join(".git").exists()
+                    && resolve_head(&nested).await.ok().flatten().is_none()
+                {
+                    exclusions.push(format!(":(exclude,literal){entry}"));
+                }
+            }
+            let retried = stage(exclusions, true).run().await?;
+            Ok(retried.code == 0 || retried.code == 1)
+        };
+        if !matches!(
+            tokio::time::timeout(CHECKPOINT_RECOVERY_TIMEOUT, recovery).await,
+            Ok(Ok(true))
+        ) {
+            return Err(error.into());
+        }
+    }
+    let worktree_commit = commit(
+        &root,
+        &cfg,
+        &durable,
+        &env,
+        Some(&index_commit),
+        "goat review worktree",
+    )
+    .await?;
+    Ok((root, index_commit, worktree_commit))
+}
+
 /// Seed the private index from a copy of the real one so unchanged files keep their stat data and
 /// `add -A` does not hash them again (v1 `:984-1112`). False when the copy cannot be used.
 async fn reuse_index(

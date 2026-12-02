@@ -105,6 +105,324 @@ fn paths(list: &DiffList) -> Vec<(String, String)> {
 }
 
 #[tokio::test]
+async fn staged_and_unstaged_use_the_real_index_boundary() {
+    let fx = Fixture::new();
+    write(&fx.repo, "a.txt", "staged\n");
+    git(&fx.repo, &["add", "a.txt"]);
+    write(&fx.repo, "a.txt", "unstaged\n");
+    write(&fx.repo, "new.txt", "new\n");
+    let index = std::fs::read(fx.repo.join(".git/index")).unwrap();
+    let staged = fx.list(DiffScope::Staged).await;
+    let unstaged = fx.list(DiffScope::Unstaged).await;
+    assert_eq!(staged.state, DiffListState::Ready, "{:?}", staged.message);
+    assert_eq!(paths(&staged), vec![("a.txt".into(), "change".into())]);
+    assert_eq!(
+        paths(&unstaged),
+        vec![
+            ("a.txt".into(), "change".into()),
+            ("new.txt".into(), "new".into())
+        ]
+    );
+    for (list, path, expected) in [
+        (&staged, "a.txt", "+staged"),
+        (&unstaged, "a.txt", "+unstaged"),
+        (&unstaged, "new.txt", "+new"),
+    ] {
+        let patch = fx
+            .svc
+            .patch(
+                &fx.thread,
+                fx.cwd(),
+                list.from.as_deref().unwrap(),
+                list.to.as_deref().unwrap(),
+                &[path.into()],
+                false,
+            )
+            .await
+            .unwrap();
+        assert!(patch.patch.contains(expected), "{}", patch.patch);
+    }
+    assert_eq!(index, std::fs::read(fx.repo.join(".git/index")).unwrap());
+}
+
+#[tokio::test]
+async fn index_scopes_handle_renames_deletions_and_ignored_files() {
+    let fx = Fixture::new();
+    git(&fx.repo, &["mv", "b.txt", "renamed.txt"]);
+    git(&fx.repo, &["rm", "gone.txt"]);
+    write(&fx.repo, "gone.txt", "replacement\n");
+    write(&fx.repo, "forced.log", "staged\n");
+    git(&fx.repo, &["add", "-f", "forced.log"]);
+    write(&fx.repo, "forced.log", "modified\n");
+    write(&fx.repo, "renamed.txt", "changed\n");
+    let before = std::fs::read(fx.repo.join(".git/index")).unwrap();
+    let staged = fx.list(DiffScope::Staged).await;
+    assert_eq!(staged.state, DiffListState::Ready, "{:?}", staged.message);
+    assert!(paths(&staged).contains(&("renamed.txt".into(), "rename-pure".into())));
+    assert!(paths(&staged).contains(&("gone.txt".into(), "deleted".into())));
+    let renamed = staged
+        .files
+        .iter()
+        .find(|f| f.path == "renamed.txt")
+        .unwrap();
+    assert_eq!(renamed.previous_path.as_deref(), Some("b.txt"));
+    let patch = fx
+        .svc
+        .patch(
+            &fx.thread,
+            fx.cwd(),
+            staged.from.as_deref().unwrap(),
+            staged.to.as_deref().unwrap(),
+            &["b.txt".into(), "renamed.txt".into()],
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(patch.patch.contains("rename from b.txt"));
+    let unstaged = fx.list(DiffScope::Unstaged).await;
+    assert_eq!(
+        unstaged.state,
+        DiffListState::Ready,
+        "{:?}",
+        unstaged.message
+    );
+    assert!(paths(&unstaged).contains(&("renamed.txt".into(), "change".into())));
+    assert!(paths(&unstaged).contains(&("gone.txt".into(), "new".into())));
+    assert!(paths(&unstaged).contains(&("forced.log".into(), "change".into())));
+    for list in [&staged, &unstaged] {
+        for file in &list.files {
+            let mut names = Vec::new();
+            if let Some(previous) = &file.previous_path {
+                names.push(previous.clone());
+            }
+            names.push(file.path.clone());
+            let patch = fx
+                .svc
+                .patch(
+                    &fx.thread,
+                    fx.cwd(),
+                    list.from.as_deref().unwrap(),
+                    list.to.as_deref().unwrap(),
+                    &names,
+                    false,
+                )
+                .await
+                .unwrap();
+            assert!(!patch.patch.is_empty(), "{}", file.path);
+        }
+    }
+    std::fs::remove_file(fx.repo.join("renamed.txt")).unwrap();
+    assert!(
+        paths(&fx.list(DiffScope::Unstaged).await)
+            .contains(&("renamed.txt".into(), "deleted".into()))
+    );
+    assert_eq!(before, std::fs::read(fx.repo.join(".git/index")).unwrap());
+}
+
+#[tokio::test]
+async fn index_scopes_expand_split_index_privately() {
+    let fx = Fixture::new();
+    write(&fx.repo, "a.txt", "staged\n");
+    git(&fx.repo, &["add", "a.txt"]);
+    git(&fx.repo, &["update-index", "--split-index"]);
+    let before = std::fs::read(fx.repo.join(".git/index")).unwrap();
+    write(&fx.repo, "a.txt", "unstaged\n");
+    assert_eq!(
+        paths(&fx.list(DiffScope::Staged).await),
+        vec![("a.txt".into(), "change".into())]
+    );
+    assert_eq!(
+        paths(&fx.list(DiffScope::Unstaged).await),
+        vec![("a.txt".into(), "change".into())]
+    );
+    assert_eq!(before, std::fs::read(fx.repo.join(".git/index")).unwrap());
+}
+
+#[tokio::test]
+async fn unstaged_scope_detects_renames_from_the_index() {
+    let fx = Fixture::new();
+    let before = std::fs::read(fx.repo.join(".git/index")).unwrap();
+    std::fs::rename(fx.repo.join("b.txt"), fx.repo.join("moved.txt")).unwrap();
+    let list = fx.list(DiffScope::Unstaged).await;
+    assert_eq!(
+        paths(&list),
+        vec![("moved.txt".into(), "rename-pure".into())]
+    );
+    assert_eq!(list.files[0].previous_path.as_deref(), Some("b.txt"));
+    let patch = fx
+        .svc
+        .patch(
+            &fx.thread,
+            fx.cwd(),
+            list.from.as_deref().unwrap(),
+            list.to.as_deref().unwrap(),
+            &["b.txt".into(), "moved.txt".into()],
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(patch.patch.contains("rename from b.txt"));
+    assert_eq!(before, std::fs::read(fx.repo.join(".git/index")).unwrap());
+}
+
+#[tokio::test]
+async fn staged_scope_with_head_and_no_index_uses_an_empty_tree() {
+    let fx = Fixture::new();
+    std::fs::remove_file(fx.repo.join(".git/index")).unwrap();
+    let list = fx.list(DiffScope::Staged).await;
+    assert_eq!(list.state, DiffListState::Ready, "{:?}", list.message);
+    assert!(
+        paths(&list)
+            .iter()
+            .any(|(path, kind)| path == "a.txt" && kind == "deleted")
+    );
+    assert!(!fx.repo.join(".git/index").exists());
+}
+
+#[tokio::test]
+async fn index_scopes_work_in_unborn_repositories_without_creating_the_index() {
+    let fx = Fixture::new();
+    let repo = fx._dir.path().join("unborn");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    write(&repo, "only.txt", "only\n");
+    let cwd = repo.to_str().unwrap();
+    let staged = fx
+        .svc
+        .diff_list(&fx.thread, cwd, &DiffScope::Staged, None, false, None)
+        .await;
+    let unstaged = fx
+        .svc
+        .diff_list(&fx.thread, cwd, &DiffScope::Unstaged, None, false, None)
+        .await;
+    assert_eq!(staged.state, DiffListState::Ready, "{:?}", staged.message);
+    assert!(staged.files.is_empty());
+    assert_eq!(paths(&unstaged), vec![("only.txt".into(), "new".into())]);
+    assert!(!repo.join(".git/index").exists());
+    git(&repo, &["add", "only.txt"]);
+    let before = std::fs::read(repo.join(".git/index")).unwrap();
+    write(&repo, "only.txt", "edit\n");
+    write(&repo, "other.txt", "other\n");
+    let staged = fx
+        .svc
+        .diff_list(&fx.thread, cwd, &DiffScope::Staged, None, false, None)
+        .await;
+    let unstaged = fx
+        .svc
+        .diff_list(&fx.thread, cwd, &DiffScope::Unstaged, None, false, None)
+        .await;
+    assert_eq!(paths(&staged), vec![("only.txt".into(), "new".into())]);
+    assert_eq!(
+        paths(&unstaged),
+        vec![
+            ("only.txt".into(), "change".into()),
+            ("other.txt".into(), "new".into())
+        ]
+    );
+    assert_eq!(before, std::fs::read(repo.join(".git/index")).unwrap());
+}
+
+#[tokio::test]
+async fn index_scopes_resolve_subdirectories_and_ignore_whitespace() {
+    let fx = Fixture::new();
+    std::fs::create_dir(fx.repo.join("sub")).unwrap();
+    write(&fx.repo, "a.txt", "one \ntwo\nthree\n");
+    git(&fx.repo, &["add", "a.txt"]);
+    write(&fx.repo, "b.txt", "bee \n");
+    let cwd = fx.repo.join("sub");
+    let visible = fx
+        .svc
+        .diff_list(
+            &fx.thread,
+            cwd.to_str().unwrap(),
+            &DiffScope::Staged,
+            None,
+            false,
+            None,
+        )
+        .await;
+    assert_eq!(paths(&visible), vec![("a.txt".into(), "change".into())]);
+    let patch = fx
+        .svc
+        .patch(
+            &fx.thread,
+            cwd.to_str().unwrap(),
+            visible.from.as_deref().unwrap(),
+            visible.to.as_deref().unwrap(),
+            &["a.txt".into()],
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(patch.patch.contains("+one "));
+    for scope in [DiffScope::Staged, DiffScope::Unstaged] {
+        let list = fx
+            .svc
+            .diff_list(&fx.thread, cwd.to_str().unwrap(), &scope, None, true, None)
+            .await;
+        assert_eq!(list.state, DiffListState::Ready, "{:?}", list.message);
+        assert!(list.files.is_empty(), "{:?}", paths(&list));
+    }
+}
+
+#[tokio::test]
+async fn index_scopes_keep_conflicted_paths_out_of_staged_deletions() {
+    let fx = Fixture::new();
+    git(&fx.repo, &["checkout", "-q", "-b", "side"]);
+    write(&fx.repo, "a.txt", "side\n");
+    git(&fx.repo, &["commit", "-qam", "side"]);
+    git(&fx.repo, &["checkout", "-q", "-"]);
+    write(&fx.repo, "a.txt", "main\n");
+    git(&fx.repo, &["commit", "-qam", "main"]);
+    let status = Command::new("git")
+        .current_dir(&fx.repo)
+        .args(["merge", "side"])
+        .output()
+        .unwrap();
+    assert!(!status.status.success());
+    let before = std::fs::read(fx.repo.join(".git/index")).unwrap();
+    let staged = fx.list(DiffScope::Staged).await;
+    let unstaged = fx.list(DiffScope::Unstaged).await;
+    assert_eq!(staged.state, DiffListState::Ready, "{:?}", staged.message);
+    assert!(!paths(&staged).iter().any(|(p, _)| p == "a.txt"));
+    assert_eq!(
+        unstaged.state,
+        DiffListState::Ready,
+        "{:?}",
+        unstaged.message
+    );
+    assert!(paths(&unstaged).contains(&("a.txt".into(), "change".into())));
+    assert_eq!(before, std::fs::read(fx.repo.join(".git/index")).unwrap());
+}
+
+#[tokio::test]
+async fn index_scopes_issue_large_truncated_patches() {
+    let fx = Fixture::new();
+    write(&fx.repo, "large.txt", &"0123456789abcdef\n".repeat(650_000));
+    git(&fx.repo, &["add", "large.txt"]);
+    write(&fx.repo, "large.txt", &"fedcba9876543210\n".repeat(650_000));
+    for (scope, change) in [(DiffScope::Staged, "new"), (DiffScope::Unstaged, "change")] {
+        let list = fx.list(scope).await;
+        assert_eq!(list.state, DiffListState::Ready, "{:?}", list.message);
+        assert_eq!(paths(&list), vec![("large.txt".into(), change.into())]);
+        let patch = fx
+            .svc
+            .patch(
+                &fx.thread,
+                fx.cwd(),
+                list.from.as_deref().unwrap(),
+                list.to.as_deref().unwrap(),
+                &["large.txt".into()],
+                false,
+            )
+            .await
+            .unwrap();
+        assert!(patch.truncated);
+        assert!(patch.patch.contains(CHECKPOINT_DIFF_TRUNCATED_MARKER));
+    }
+}
+
+#[tokio::test]
 async fn a_turn_that_changes_three_files_lists_exactly_those_three() {
     let fx = Fixture::new();
     let status_before = git(&fx.repo, &["status", "--porcelain"]);
