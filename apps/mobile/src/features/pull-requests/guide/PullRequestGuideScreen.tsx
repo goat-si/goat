@@ -1,3 +1,4 @@
+import { useGT } from "../../../i18n/I18nProvider";
 import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
 import { Toolbar } from "../../../components/ui/Toolbar";
 import { parsePatchFiles } from "@pierre/diffs/utils/parsePatchFiles";
@@ -56,12 +57,13 @@ export function PullRequestGuideContent({
   readonly visible?: boolean;
 }) {
   const navigation = useNavigation();
+  const gt = useGT();
   const state = useReviewGuide(params, visible);
   const { guide, stale } = reviewGuideState(state.data);
   return (
     <Animated.View layout={PR_ROW_LAYOUT} className="w-full max-w-[760px] self-center">
       {!state.enabled ? (
-        <Text>Review guides are disabled for this server.</Text>
+        <Text>{gt("Review guides are disabled for this server.")}</Text>
       ) : (
         <>
           <GuideNotice state={state} />
@@ -100,6 +102,7 @@ export function PullRequestGuideContent({
 
 export function PullRequestGuideStopScreen({ route }: StaticScreenProps<GuideStopParams>) {
   const navigation = useNavigation();
+  const gt = useGT();
   const state = useReviewGuide(route.params);
   const detail = useEnvironmentQuery(composerPullRequests.detail(pullRequestTarget(route.params)));
   const permissions = usePullRequestPermissions(route.params, detail.data);
@@ -178,7 +181,7 @@ export function PullRequestGuideStopScreen({ route }: StaticScreenProps<GuideSto
         >
           <View className="w-full max-w-[760px] self-center gap-5">
             {!state.enabled ? (
-              <Text>Review guides are disabled for this server.</Text>
+              <Text>{gt("Review guides are disabled for this server.")}</Text>
             ) : changedGuide ? (
               <Text>This guide was rewritten. Go back to start the new tour.</Text>
             ) : !stop ? (
