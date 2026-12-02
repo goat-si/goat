@@ -34,6 +34,7 @@ import type {
 import type { UpdateActionResult } from "./updates/DesktopUpdates.ts";
 import type { DesktopUpdateChannel } from "./updates/updateChannels.ts";
 import type { DesktopUpdateState } from "./updates/updateMachine.ts";
+import type { MacSnapShotIpcResult, MacSnapShotOptions } from "./snapShot/index.ts";
 
 interface Goat2Build {
   readonly commit: string;
@@ -501,6 +502,8 @@ const trustedDesktopApi = Object.freeze({
     ipcRenderer.invoke("goat2:update-download"),
   installUpdate: (): Promise<UpdateActionResult> =>
     ipcRenderer.invoke("goat2:update-install"),
+  captureMacSnapShot: (options: MacSnapShotOptions): Promise<MacSnapShotIpcResult> =>
+    ipcRenderer.invoke("goat2:mac-snapshot-capture", options),
   onUpdateState: (listener: (state: DesktopUpdateState) => void): (() => void) => {
     const wrappedListener = (_event: Electron.IpcRendererEvent, payload: unknown) => {
       if (!isDesktopUpdateStatePayload(payload)) return;

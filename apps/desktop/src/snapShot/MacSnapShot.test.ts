@@ -7,8 +7,10 @@ import { test } from "node:test";
 import {
   MacSnapShotCapturer,
   MacSnapShotError,
+  PNG_MAGIC_BYTES,
   SCREENCAPTURE_BINARY,
   captureMacSnapShot,
+  isPngBuffer,
   type ScreenRecordingAccessStatus,
 } from "./index.ts";
 
@@ -318,5 +320,57 @@ test("sub-pixel rect dimensions that round to zero are rejected before TCC or di
 
     assert.equal(tccChecked, false);
     assert.equal(mkdtempCalled, false);
+  }
+});
+
+test("isPngBuffer validates the exact 8-byte PNG signature", () => {
+  assert.equal(isPngBuffer(new Uint8Array(PNG_MAGIC_BYTES)), true);
+  assert.equal(isPngBuffer(FAKE_PNG), true);
+  assert.equal(isPngBuffer(new Uint8Array(0)), false);
+  assert.equal(isPngBuffer(PNG_MAGIC_BYTES.slice(0, 7)), false);
+  // JPEG SOI header
+  assert.equal(isPngBuffer(new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46])), false);
+  // HTML payload
+  assert.equal(isPngBuffer(new TextEncoder().encode("<html>not a png</html>")), false);
+  // Single flipped byte in PNG signature
+  const corrupted = new Uint8Array(FAKE_PNG);
+  corrupted[7] = 0x0b;
+  assert.equal(isPngBuffer(corrupted), false);
+});
+
+test("rejects truncated (<8 bytes) and non-PNG buffers with CAPTURE_INVALID_PNG and cleans temp dir", async () => {
+  const invalidPayloads: ReadonlyArray<{ readonly label: string; readonly data: Uint8Array }> = [
+    { label: "truncated 4 bytes", data: new Uint8Array([0x89, 0x50, 0x4e, 0x47]) },
+    { label: "truncated 7 bytes", data: PNG_MAGIC_BYTES.slice(0, 7) },
+    { label: "jpeg magic", data: new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]) },
+    { label: "html error page", data: new TextEncoder().encode("<!doctype html><html>error</html>") },
+  ];
+
+  for (const payload of invalidPayloads) {
+    let dir = "";
+    await assert.rejects(
+      () =>
+        captureMacSnapShot(
+          { mode: "display" },
+          {
+            platform: "darwin",
+            checkScreenRecordingAccess: () => "granted",
+            mkdtemp: async (prefix) => {
+              dir = await NodeFS.mkdtemp(prefix);
+              return dir;
+            },
+            execFile: async (_file, args) => {
+              const outputPath = args[args.length - 1];
+              assert.ok(outputPath !== undefined, payload.label);
+              await NodeFS.writeFile(outputPath, payload.data);
+              return { stdout: "", stderr: "" };
+            },
+          },
+        ),
+      (err: unknown) => err instanceof MacSnapShotError && err.code === "CAPTURE_INVALID_PNG",
+      payload.label,
+    );
+    assert.notEqual(dir, "", payload.label);
+    await assert.rejects(() => NodeFS.stat(dir));
   }
 });

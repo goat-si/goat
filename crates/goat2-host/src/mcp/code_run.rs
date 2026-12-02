@@ -50,6 +50,8 @@ impl Drop for ReadInflightGuard<'_> {
 
 struct ServiceGoatCallPort {
     service: Service,
+    /// Circuit breaker for this cell's inner calls (the MCP call path requires one).
+    breaker: super::circuit_breaker::McpCircuitBreaker,
     grant: McpGrant,
     caller: api::Caller,
     cell_id: String,
@@ -220,7 +222,12 @@ impl GoatCallPort for ServiceGoatCallPort {
         let res = ACTIVE_CODE_CELL_CALL
             .scope(
                 active_call,
-                Box::pin(self.service.call(self.grant.clone(), canonical_path, args)),
+                Box::pin(self.service.call(
+                    &self.breaker,
+                    self.grant.clone(),
+                    canonical_path,
+                    args,
+                )),
             )
             .await;
         Self::surface_to_outcome(res, is_read)
@@ -315,6 +322,7 @@ pub(super) async fn execute_code_run(
 
     let port = Arc::new(ServiceGoatCallPort {
         service: service.clone(),
+        breaker: super::circuit_breaker::McpCircuitBreaker::default(),
         grant: grant.clone(),
         caller: caller.clone(),
         cell_id: cell_id.clone(),

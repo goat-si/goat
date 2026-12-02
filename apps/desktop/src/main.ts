@@ -142,6 +142,10 @@ import {
 import { createHostRunningWorkAdapter } from "./updates/HostRunningWorkPort.ts";
 import { detectUpdateEnvironment } from "./updates/detectUpdateEnvironment.ts";
 import { resolveDefaultDesktopUpdateChannel } from "./updates/updateChannels.ts";
+import {
+  installMacSnapShotIpc,
+  normalizeScreenRecordingAccessStatus,
+} from "./snapShot/index.ts";
 
 /** Shown in the menu, About and the title bar. */
 const DISPLAY_NAME = "GOAT 2 (Dev)";
@@ -957,6 +961,15 @@ const desktopUpdaterController = installDesktopUpdaterIpc({
   onInstallPolicyChanged: (policy) => updateStorage.writeSavedInstallPolicy(policy),
   onDispose: () => runningWorkAdapter.dispose(),
   log,
+});
+installMacSnapShotIpc({
+  ipcMain,
+  isTrustedInvoke: trustedInvoke,
+  deps: {
+    platform: process.platform,
+    checkScreenRecordingAccess: () =>
+      normalizeScreenRecordingAccessStatus(systemPreferences.getMediaAccessStatus("screen")),
+  },
 });
 installPreviewEventForwarding(previewManager, (channel, ...args) => {
   for (const win of liveAppWindows()) {

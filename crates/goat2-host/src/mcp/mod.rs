@@ -480,6 +480,145 @@ pub fn router(host: Arc<dyn McpHost>) -> Router {
     )
 }
 
+#[derive(Clone)]
+struct CircuitGuardedService {
+    inner: Service,
+    breaker: circuit_breaker::McpCircuitBreaker,
+}
+
+/// Derive a deterministic `(provider, tool)` circuit key for an MCP dispatch path, or `None` for
+/// introspection / operation polling paths that must never be circuit-broken.
+pub(crate) fn circuit_key_for_call(
+    path: &str,
+    args: &Value,
+) -> Option<circuit_breaker::CircuitKey> {
+    if matches!(
+        path,
+        "surface.describe"
+            | "surface.call"
+            | "operation.read"
+            | "operation.wait"
+            | "operation.cancel"
+    ) {
+        return None;
+    }
+    let explicit_target = ["host", "instanceId", "provider", "server"]
+        .into_iter()
+        .find_map(|field| {
+            args.get(field)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        });
+    let provider = explicit_target
+        .or_else(|| path.split('.').next())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("mcp");
+    Some(circuit_breaker::CircuitKey::new(provider, path))
+}
+
+/// Returns `true` when an MCP failure represents a downstream transient/execution failure that
+/// should trip the circuit breaker (excluding caller/domain errors and static feature gates).
+pub(crate) fn should_trip_circuit(result: &SurfaceResult) -> bool {
+    let SurfaceResult::Error { error } = result else {
+        return false;
+    };
+    if matches!(
+        error.reason.as_str(),
+        "not_available"
+            | "self_settling_operation_unavailable"
+            | "screen_engine_not_ready"
+            | circuit_breaker::CIRCUIT_OPEN_ERROR_CODE
+    ) {
+        return false;
+    }
+    let code = failure_classes::class_of(&error.reason).map_or(error.code, |class| class.code);
+    matches!(
+        code,
+        ErrorCode::Unavailable
+            | ErrorCode::Timeout
+            | ErrorCode::Internal
+            | ErrorCode::UnknownOutcome
+    )
+}
+
+fn circuit_open_result(err: circuit_breaker::CircuitOpenError) -> SurfaceResult {
+    let mut surface = api::SurfaceError::new(
+        ErrorCode::Unavailable,
+        circuit_breaker::CIRCUIT_OPEN_ERROR_CODE,
+        err.to_string(),
+        true,
+    );
+    surface.details = Some(err.to_json_value());
+    surface.into()
+}
+
+fn settle_circuit_permit(permit: circuit_breaker::CircuitPermit, result: &SurfaceResult) {
+    match result {
+        SurfaceResult::Ok { .. } | SurfaceResult::NeedsHuman { .. } => {
+            permit.record_success();
+        }
+        SurfaceResult::Error { .. } if should_trip_circuit(result) => {
+            permit.record_failure();
+        }
+        SurfaceResult::Error { .. } => {
+            // Caller or domain refusal (InvalidRequest, PermissionDenied, NotFound, etc.):
+            // never count against downstream health; half-open permits safely re-open on Drop.
+        }
+    }
+}
+
+async fn run_guarded_call<F, Fut>(
+    breaker: &circuit_breaker::McpCircuitBreaker,
+    path: &str,
+    args: &Value,
+    call: F,
+) -> SurfaceResult
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = SurfaceResult>,
+{
+    let permit = if let Some(key) = circuit_key_for_call(path, args) {
+        match breaker.acquire(key) {
+            Ok(permit) => Some(permit),
+            Err(open_err) => return circuit_open_result(open_err),
+        }
+    } else {
+        None
+    };
+    let result = call().await;
+    if let Some(permit) = permit {
+        settle_circuit_permit(permit, &result);
+    }
+    result
+}
+
+/// Build the authenticated streamable HTTP MCP router backed by a caller-supplied
+/// [circuit_breaker::McpCircuitBreaker].
+pub fn router_with_circuit_breaker(
+    host: Arc<dyn McpHost>,
+    breaker: circuit_breaker::McpCircuitBreaker,
+) -> Router {
+    let server = Service {
+        host: host.clone(),
+        reservations: Arc::new(Mutex::new(HashMap::new())),
+        own_keys: match host.keys() {
+            Some(_) => Keys::Memory,
+            None => keys::open_handle(host.data_dir()).0,
+        },
+        operations: operations::OperationRegistry::new(host.data_dir()),
+        #[cfg(test)]
+        producer_entry: None,
+    };
+    router_with_service_challenges_and_breaker(
+        host,
+        server,
+        Arc::new(crate::http_guard::McpChallengeStore::new()),
+        crate::http_guard::require_mcp_challenge_from_env(),
+        breaker,
+    )
+}
+
 /// Build the authenticated streamable HTTP MCP router backed by a caller-supplied
 /// [crate::http_guard::McpChallengeStore].
 pub fn router_with_challenge_store(
@@ -498,27 +637,39 @@ pub fn router_with_challenge_store(
         #[cfg(test)]
         producer_entry: None,
     };
-    router_with_service_and_challenges(host, server, challenges, require_challenge)
+    router_with_service_challenges_and_breaker(
+        host,
+        server,
+        challenges,
+        require_challenge,
+        circuit_breaker::McpCircuitBreaker::with_default_config(),
+    )
 }
 
 #[cfg(test)]
 fn router_with_service(host: Arc<dyn McpHost>, server: Service) -> Router {
-    router_with_service_and_challenges(
+    router_with_service_challenges_and_breaker(
         host,
         server,
         Arc::new(crate::http_guard::McpChallengeStore::new()),
         crate::http_guard::require_mcp_challenge_from_env(),
+        circuit_breaker::McpCircuitBreaker::with_default_config(),
     )
 }
 
-fn router_with_service_and_challenges(
+fn router_with_service_challenges_and_breaker(
     host: Arc<dyn McpHost>,
     server: Service,
     challenges: Arc<crate::http_guard::McpChallengeStore>,
     require_challenge: bool,
+    breaker: circuit_breaker::McpCircuitBreaker,
 ) -> Router {
+    let guarded = CircuitGuardedService {
+        inner: server,
+        breaker,
+    };
     let service = StreamableHttpService::new(
-        move || Ok(server.clone()),
+        move || Ok(guarded.clone()),
         Arc::new(NeverSessionManager::default()),
         StreamableHttpServerConfig::default()
             .with_legacy_session_mode(false)
@@ -1059,6 +1210,7 @@ impl Service {
     #[allow(clippy::too_many_arguments)]
     async fn execute(
         &self,
+        breaker: &circuit_breaker::McpCircuitBreaker,
         caller: api::Caller,
         screen_capable: bool,
         code_mode_exposed: bool,
@@ -1068,6 +1220,14 @@ impl Service {
         settled: Option<Arc<tokio::sync::Notify>>,
     ) -> (SurfaceResult, Option<watch::Receiver<operations::Snapshot>>) {
         if let Some(kind) = e.get("operation") {
+            let permit = if let Some(key) = circuit_key_for_call(path, &args) {
+                match breaker.acquire(key) {
+                    Ok(permit) => Some(permit),
+                    Err(open_err) => return (circuit_open_result(open_err), None),
+                }
+            } else {
+                None
+            };
             if !matches!(self.keys(), Keys::Durable(_)) {
                 return (storage_failed(), None);
             }
@@ -1088,7 +1248,7 @@ impl Service {
             return self
                 .operations
                 .start(kind, &principal, self.host.clone(), settled, async move {
-                    dispatch(
+                    let result = dispatch(
                         &svc,
                         &caller,
                         screen_capable,
@@ -1097,25 +1257,35 @@ impl Service {
                         args,
                         e,
                     )
-                    .await
+                    .await;
+                    if let Some(permit) = permit {
+                        settle_circuit_permit(permit, &result);
+                    }
+                    result
                 })
                 .await;
         }
-        (
+        let result = run_guarded_call(breaker, path, &args, || {
             dispatch(
                 self,
                 &caller,
                 screen_capable,
                 code_mode_exposed,
                 path,
-                args,
+                args.clone(),
                 e,
             )
-            .await,
-            None,
-        )
+        })
+        .await;
+        (result, None)
     }
-    async fn call(&self, grant: McpGrant, path: &str, args: Value) -> SurfaceResult {
+    async fn call(
+        &self,
+        breaker: &circuit_breaker::McpCircuitBreaker,
+        grant: McpGrant,
+        path: &str,
+        args: Value,
+    ) -> SurfaceResult {
         #[cfg(test)]
         let selected = self
             .producer_entry
@@ -2275,7 +2445,7 @@ impl Service {
                     "This tool cannot run inside goat_call. Call it directly.".into(),
                 );
             }
-            return Box::pin(self.call(grant, &nested_path, nested_args)).await;
+            return Box::pin(self.call(breaker, grant, &nested_path, nested_args)).await;
         }
         // thread.start clamps its wait in the host (C5-41); thread.wait refuses above 60 s.
         if path == "thread.wait"
@@ -2352,6 +2522,7 @@ impl Service {
             map.insert(key.clone(), (args.clone(), rx.clone()));
             drop(map);
             let svc = self.clone();
+            let breaker = breaker.clone();
             let path = path.to_owned();
             let active_code_cell = code_run::current_active_code_cell();
             let run_keyed = async move {
@@ -2387,6 +2558,7 @@ impl Service {
                 let settled = Arc::new(tokio::sync::Notify::new());
                 let (result, operation) = svc
                     .execute(
+                        &breaker,
                         caller,
                         screen_capable,
                         code_mode_exposed,
@@ -2519,6 +2691,7 @@ impl Service {
             }
         }
         self.execute(
+            breaker,
             caller,
             screen_capable,
             code_mode_exposed,
@@ -2602,7 +2775,7 @@ fn core_signatures(entries: &[Value]) -> Vec<String> {
         .map(|e| compact_signature(e, 3))
         .collect()
 }
-impl ServerHandler for Service {
+impl ServerHandler for CircuitGuardedService {
     fn get_info(&self) -> ServerConfig {
         {
             let mut info = ServerConfig::default();
@@ -2621,7 +2794,8 @@ impl ServerHandler for Service {
             .and_then(|p| p.extensions.get::<McpGrant>())
         {
             let (client_name, has_native) = code_mode::detect_mcp_init_native_code_mode(&request);
-            self.host
+            self.inner
+                .host
                 .record_mcp_initialize(grant, client_name.as_deref(), has_native);
         }
         ctx.peer.set_peer_info(request.clone());
@@ -2639,7 +2813,7 @@ impl ServerHandler for Service {
             .cloned();
         let screen_capable = grant.as_ref().is_some_and(|g| g.screen_capable);
         let code_mode_exposed = match grant.as_ref() {
-            Some(g) => self.host.resolve_code_mode_exposed(g).await,
+            Some(g) => self.inner.host.resolve_code_mode_exposed(g).await,
             None => false,
         };
         let mut tools = listed_tools(registry());
@@ -2697,7 +2871,9 @@ impl ServerHandler for Service {
         let args = Value::Object(req.arguments.unwrap_or_default());
         let (result, is_write) = match entry(req.name.as_ref()).and_then(|e| e["path"].as_str()) {
             Some("screen.run") => (
-                self.call(grant, "screen.run", args).await,
+                self.inner
+                    .call(&self.breaker, grant, "screen.run", args)
+                    .await,
                 uses_write_receipt_cap(entry("screen.run")),
             ),
             // `code.run` returns arbitrary JS results and enforces its own per-call write receipts
@@ -2705,13 +2881,16 @@ impl ServerHandler for Service {
             // `max_bytes` cap (e.g. 8 KiB for Antigravity, 32 KiB default) both directly and via
             // `goat_call`.
             Some("code.run") => (
-                self.call(grant, "code.run", args).await,
+                self.inner
+                    .call(&self.breaker, grant, "code.run", args)
+                    .await,
                 uses_write_receipt_cap(entry("code.run")),
             ),
             Some("surface.describe") => (
-                match self.host.caller(&grant).await {
+                match self.inner.host.caller(&grant).await {
                     Ok(caller) => {
-                        let code_mode_exposed = self.host.resolve_code_mode_exposed(&grant).await;
+                        let code_mode_exposed =
+                            self.inner.host.resolve_code_mode_exposed(&grant).await;
                         describe(&args, &caller, grant.screen_capable, code_mode_exposed)
                     }
                     Err(e) => e.into(),
@@ -2735,7 +2914,9 @@ impl ServerHandler for Service {
                     } else {
                         let target_is_write = uses_write_receipt_cap(entry(&target_path));
                         (
-                            self.call(grant, &target_path, target_args).await,
+                            self.inner
+                                .call(&self.breaker, grant, &target_path, target_args)
+                                .await,
                             target_is_write,
                         )
                     }
@@ -2749,12 +2930,123 @@ impl ServerHandler for Service {
                 ),
             },
             Some(path) => (
-                self.call(grant, path, args).await,
+                self.inner.call(&self.breaker, grant, path, args).await,
                 uses_write_receipt_cap(entry(path)),
             ),
             None => return Err(ErrorData::invalid_params("Unknown tool", None)),
         };
         Ok(tool_result_with_policy(result, max_bytes, is_write)?.into())
+    }
+}
+
+#[cfg(test)]
+mod circuit_breaker_wiring_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn live_dispatch_trips_circuit_on_repeated_downstream_failures_and_fails_fast() {
+        let cfg = circuit_breaker::CircuitBreakerConfig {
+            failure_threshold: 3,
+            window: Duration::from_secs(600),
+            cooldown: Duration::from_secs(600),
+            half_open_max_probes: 1,
+            half_open_success_threshold: 1,
+            max_tracked_keys: 64,
+        };
+        let breaker = circuit_breaker::McpCircuitBreaker::new(cfg).unwrap();
+        let invocations = Arc::new(AtomicUsize::new(0));
+        let args = json!({"instanceId": "external-mcp-a"});
+
+        // First 3 downstream Unavailable failures hit the handler and open the circuit.
+        for _ in 0..3 {
+            let count = invocations.clone();
+            let res = run_guarded_call(&breaker, "provider.check", &args, || async move {
+                count.fetch_add(1, Ordering::SeqCst);
+                SurfaceResult::err(
+                    ErrorCode::Unavailable,
+                    "provider_unavailable",
+                    "simulated downstream outage",
+                    true,
+                )
+            })
+            .await;
+            match res {
+                SurfaceResult::Error { error } => assert_eq!(error.reason, "provider_unavailable"),
+                other => panic!("expected provider_unavailable, got {other:?}"),
+            }
+        }
+        assert_eq!(invocations.load(Ordering::SeqCst), 3);
+
+        // 4th call fails fast with `circuit_open` without invoking the downstream handler again.
+        let count = invocations.clone();
+        let fast_fail = run_guarded_call(&breaker, "provider.check", &args, || async move {
+            count.fetch_add(1, Ordering::SeqCst);
+            SurfaceResult::ok(json!({}))
+        })
+        .await;
+        assert_eq!(settlement(&fast_fail), Settle::Release);
+        match fast_fail {
+            SurfaceResult::Error { error } => {
+                assert_eq!(error.code, ErrorCode::Unavailable);
+                assert_eq!(error.reason, circuit_breaker::CIRCUIT_OPEN_ERROR_CODE);
+                assert!(error.retryable);
+                let details = error.details.expect("structured circuit_open details");
+                assert_eq!(details["code"], "circuit_open");
+                assert_eq!(details["provider"], "external-mcp-a");
+                assert_eq!(details["tool"], "provider.check");
+                assert_eq!(details["state"], "open");
+                assert_eq!(details["failure_count"], 3);
+                assert!(details["retry_after_ms"].as_u64().unwrap() > 0);
+            }
+            other => panic!("expected circuit_open error, got {other:?}"),
+        }
+        assert_eq!(invocations.load(Ordering::SeqCst), 3);
+
+        // A distinct provider target remains isolated and succeeds cleanly.
+        let other_args = json!({"instanceId": "external-mcp-b"});
+        let other_res = run_guarded_call(&breaker, "provider.check", &other_args, || async move {
+            SurfaceResult::ok(json!({"healthy": true}))
+        })
+        .await;
+        assert!(matches!(other_res, SurfaceResult::Ok { .. }));
+    }
+
+    #[tokio::test]
+    async fn live_dispatch_does_not_trip_circuit_on_caller_errors() {
+        let cfg = circuit_breaker::CircuitBreakerConfig {
+            failure_threshold: 2,
+            window: Duration::from_secs(600),
+            cooldown: Duration::from_secs(600),
+            half_open_max_probes: 1,
+            half_open_success_threshold: 1,
+            max_tracked_keys: 64,
+        };
+        let breaker = circuit_breaker::McpCircuitBreaker::new(cfg).unwrap();
+        let invocations = Arc::new(AtomicUsize::new(0));
+        let args = json!({});
+
+        for _ in 0..4 {
+            let count = invocations.clone();
+            let res = run_guarded_call(&breaker, "provider.list", &args, || async move {
+                count.fetch_add(1, Ordering::SeqCst);
+                SurfaceResult::err(
+                    ErrorCode::PermissionDenied,
+                    "permission_denied",
+                    "caller lacks grant",
+                    false,
+                )
+            })
+            .await;
+            match res {
+                SurfaceResult::Error { error } => assert_eq!(error.reason, "permission_denied"),
+                other => panic!("expected permission_denied, got {other:?}"),
+            }
+        }
+        assert_eq!(invocations.load(Ordering::SeqCst), 4);
+        assert_eq!(breaker.stats().open_count, 0);
     }
 }
 

@@ -12,6 +12,7 @@ import {
   SETTINGS_ROUTINES_PATH,
   SETTINGS_SECRETS_PATH,
   SETTINGS_SOURCE_CONTROL_PATH,
+  SETTINGS_VOICE_PATH,
 } from "./SettingsMode.tsx";
 import { SETTINGS_GROUPS, SettingsNav, searchSettingsNav, settingsSection } from "./SettingsNav.tsx";
 import { ChannelsSettingsMain } from "./ChannelsSettingsPage.tsx";
@@ -241,5 +242,24 @@ describe("SettingsNav keyword search & Planned badge", () => {
     expect(host.textContent).toContain("시크릿");
     expect(host.textContent).toContain("자동화");
     expect(host.textContent).toContain("루틴");
+  });
+
+  it("includes live Voice nav section under General and indexes voice/dictation/microphone keywords", () => {
+    const onOpen = vi.fn();
+    const host = render(createElement(SettingsNav, { path: SETTINGS_GENERAL_PATH, onOpen }));
+
+    expect(settingsSection(SETTINGS_VOICE_PATH)?.live).toBe(true);
+    const voiceBtn = host.querySelector<HTMLButtonElement>(`[data-settings-section="${SETTINGS_VOICE_PATH}"]`);
+    expect(voiceBtn).not.toBeNull();
+    expect(voiceBtn?.querySelector("[data-settings-planned]")).toBeNull();
+
+    expect(searchSettingsNav("voice").some((i) => i.path === SETTINGS_VOICE_PATH)).toBe(true);
+    expect(searchSettingsNav("dictation").some((i) => i.path === SETTINGS_VOICE_PATH)).toBe(true);
+    expect(searchSettingsNav("microphone").some((i) => i.path === SETTINGS_VOICE_PATH)).toBe(true);
+
+    act(() => {
+      voiceBtn?.click();
+    });
+    expect(onOpen).toHaveBeenCalledWith(SETTINGS_VOICE_PATH);
   });
 });

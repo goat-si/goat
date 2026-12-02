@@ -46,6 +46,7 @@ import { AppearanceSettingsMain, SETTINGS_APPEARANCE_PATH } from "./settings/App
 import { ComputerUseSettingsMain, SETTINGS_COMPUTER_USE_PATH } from "./settings/ComputerUseSettingsPage.tsx";
 import { DeveloperSettingsMain, SETTINGS_DEVELOPER_PATH } from "./settings/DeveloperSettingsPage.tsx";
 import { NotificationsSettingsMain, SETTINGS_NOTIFICATIONS_PATH } from "./settings/NotificationsPage.tsx";
+import { SETTINGS_VOICE_PATH, VoiceSettingsMain } from "./settings/VoiceSettingsPage.tsx";
 import { SETTINGS_KEYBINDINGS_PATH, ShortcutsSettingsMain } from "./settings/ShortcutsSettingsPage.tsx";
 import { SETTINGS_STORAGE_PATH, StorageSettingsMain } from "./settings/StorageSettingsPage.tsx";
 import { MemorySettingsMain, SETTINGS_MEMORY_PATH } from "./settings/MemorySettingsPage.tsx";
@@ -838,6 +839,8 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
           ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<PermissionsSettingsMain onOpenComputerUse={() => setUi({ settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} />} />
         : ui.settingsPath === SETTINGS_NOTIFICATIONS_PATH
           ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<NotificationsSettingsMain />} />
+        : ui.settingsPath === SETTINGS_VOICE_PATH
+          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<VoiceSettingsMain />} />
         : ui.settingsPath === SETTINGS_KEYBINDINGS_PATH
           ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<ShortcutsSettingsMain hash={settingsHash} />} />
         : ui.settingsPath === SETTINGS_ABOUT_PATH

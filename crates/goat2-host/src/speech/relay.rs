@@ -1,22 +1,29 @@
 //! Authenticated WebSocket PCM16 audio relay (`/ws/speech/{session_id}`) with strict 128 KiB
-//! per-session backpressure accounting.
+//! per-session backpressure accounting, plus authenticated HTTP speech status, models, and
+//! bounded one-shot transcription endpoints.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
+use axum::Json;
 use axum::Router;
+use axum::body::Body;
+use axum::extract::DefaultBodyLimit;
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use axum::extract::{Path, Query, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
+use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, mpsc, watch};
 
 use crate::http_guard::constant_time_token_eq;
 use crate::speech::{
-    SPEECH_PCM_BACKPRESSURE_MAX_BYTES, SPEECH_WS_PATH, SpeechBackendError, SpeechService,
+    SPEECH_HTTP_TRANSCRIBE_MAX_AUDIO_BYTES, SPEECH_HTTP_TRANSCRIBE_MAX_BODY_BYTES,
+    SPEECH_MODELS_PATH, SPEECH_PCM_BACKPRESSURE_MAX_BYTES, SPEECH_STATUS_PATH,
+    SPEECH_TRANSCRIBE_PATH, SPEECH_WS_PATH, SpeechBackend, SpeechBackendError, SpeechService,
     SpeechSessionConfig,
 };
 
@@ -26,6 +33,8 @@ const MIN_SAMPLE_RATE_HZ: u32 = 8_000;
 const MAX_SAMPLE_RATE_HZ: u32 = 48_000;
 /// Maximum WebSocket control/audio frame size accepted on the speech socket.
 const MAX_WS_FRAME_BYTES: usize = 256 * 1024;
+/// Maximum allowed length for a BCP-47 locale tag.
+const MAX_LOCALE_LEN: usize = 64;
 
 #[derive(Deserialize)]
 struct AuthQuery {
@@ -33,10 +42,71 @@ struct AuthQuery {
     ticket: Option<String>,
 }
 
+impl axum::extract::FromRef<SpeechRouteState> for Arc<SpeechService> {
+    fn from_ref(state: &SpeechRouteState) -> Self {
+        state.service.clone()
+    }
+}
+
 #[derive(Clone)]
 struct SpeechRouteState {
     service: Arc<SpeechService>,
     ws_tickets: Option<crate::auth::ws_ticket::WsTicketStore>,
+}
+
+#[derive(Deserialize)]
+struct TranscribeQuery {
+    #[serde(rename = "sampleRateHz")]
+    sample_rate_hz: Option<u32>,
+    locale: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct HttpTranscribeJsonRequest {
+    #[serde(rename = "audioBase64")]
+    audio_base64: String,
+    #[serde(rename = "sampleRateHz")]
+    sample_rate_hz: Option<u32>,
+    locale: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HttpSpeechErrorBody {
+    ok: bool,
+    code: &'static str,
+    message: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HttpTranscribeSuccessBody {
+    ok: bool,
+    text: String,
+    accelerator: String,
+    fallback_active: bool,
+    total_bytes: u64,
+}
+
+fn json_error(status: StatusCode, code: &'static str, message: impl Into<String>) -> Response {
+    (
+        status,
+        Json(HttpSpeechErrorBody {
+            ok: false,
+            code,
+            message: message.into(),
+        }),
+    )
+        .into_response()
+}
+
+fn is_bearer_authorized(service: &SpeechService, headers: &HeaderMap) -> bool {
+    let bearer = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "));
+    let expected = service.ui_token();
+    bearer.is_some_and(|t| constant_time_token_eq(t, expected))
 }
 
 /// Validates a speech `session_id` path parameter (1..=128 ASCII `[A-Za-z0-9._-]`).
@@ -48,7 +118,7 @@ pub fn is_valid_session_id(session_id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-/// Builds the Axum router mounting `/ws/speech/{session_id}`.
+/// Builds the Axum router mounting `/ws/speech/{session_id}` and `/api/speech/*` endpoints.
 pub fn router(service: Arc<SpeechService>) -> Router {
     router_inner(service, None)
 }
@@ -66,12 +136,440 @@ fn router_inner(
     service: Arc<SpeechService>,
     ws_tickets: Option<crate::auth::ws_ticket::WsTicketStore>,
 ) -> Router {
+    let transcribe_route = Router::new()
+        .route(SPEECH_TRANSCRIBE_PATH, post(transcribe_http))
+        .layer(DefaultBodyLimit::disable());
+
     Router::new()
         .route(SPEECH_WS_PATH, get(upgrade))
+        .route(SPEECH_STATUS_PATH, get(status_http))
+        .route(SPEECH_MODELS_PATH, get(models_http))
+        .merge(transcribe_route)
         .with_state(SpeechRouteState {
             service,
             ws_tickets,
         })
+}
+
+async fn status_http(State(service): State<Arc<SpeechService>>, headers: HeaderMap) -> Response {
+    if !is_bearer_authorized(&service, &headers) {
+        return json_error(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "valid bearer token is required",
+        );
+    }
+    Json(service.capability_status()).into_response()
+}
+
+async fn models_http(State(service): State<Arc<SpeechService>>, headers: HeaderMap) -> Response {
+    if !is_bearer_authorized(&service, &headers) {
+        return json_error(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "valid bearer token is required",
+        );
+    }
+    Json(service.models_snapshot()).into_response()
+}
+
+fn validate_locale(locale: Option<String>) -> Result<Option<String>, &'static str> {
+    match locale {
+        None => Ok(None),
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            if trimmed.len() > MAX_LOCALE_LEN
+                || !trimmed
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            {
+                return Err("locale must be a valid BCP-47 tag up to 64 characters");
+            }
+            Ok(Some(trimmed.to_owned()))
+        }
+    }
+}
+
+/// Extracts PCM16 bytes and sample rate from either a RIFF/WAVE container or raw PCM16 bytes.
+fn extract_pcm16_audio(
+    raw: &[u8],
+    requested_sample_rate: Option<u32>,
+) -> Result<(Vec<u8>, u32), String> {
+    if raw.is_empty() {
+        return Err("audio payload must not be empty".to_owned());
+    }
+    if raw.len() > SPEECH_HTTP_TRANSCRIBE_MAX_AUDIO_BYTES {
+        return Err(format!(
+            "decoded audio exceeds maximum {} bytes",
+            SPEECH_HTTP_TRANSCRIBE_MAX_AUDIO_BYTES
+        ));
+    }
+
+    if raw.len() >= 12 && &raw[0..4] == b"RIFF" && &raw[8..12] == b"WAVE" {
+        let mut offset = 12usize;
+        let mut wav_sample_rate: Option<u32> = None;
+        let mut pcm_data: Option<&[u8]> = None;
+
+        while offset + 8 <= raw.len() {
+            let chunk_id = &raw[offset..offset + 4];
+            let chunk_size = u32::from_le_bytes([
+                raw[offset + 4],
+                raw[offset + 5],
+                raw[offset + 6],
+                raw[offset + 7],
+            ]) as usize;
+            let data_start = offset + 8;
+            let Some(data_end) = data_start.checked_add(chunk_size) else {
+                return Err("invalid WAV chunk length".to_owned());
+            };
+            if data_end > raw.len() {
+                return Err("truncated WAV chunk payload".to_owned());
+            }
+            if chunk_id == b"fmt " {
+                if chunk_size < 16 {
+                    return Err("WAV fmt chunk is too short".to_owned());
+                }
+                let audio_format = u16::from_le_bytes([raw[data_start], raw[data_start + 1]]);
+                let channels = u16::from_le_bytes([raw[data_start + 2], raw[data_start + 3]]);
+                let sample_rate = u32::from_le_bytes([
+                    raw[data_start + 4],
+                    raw[data_start + 5],
+                    raw[data_start + 6],
+                    raw[data_start + 7],
+                ]);
+                let bits_per_sample =
+                    u16::from_le_bytes([raw[data_start + 14], raw[data_start + 15]]);
+                if audio_format != 1 || bits_per_sample != 16 || channels == 0 || channels > 2 {
+                    return Err("WAV audio must be uncompressed 16-bit PCM".to_owned());
+                }
+                wav_sample_rate = Some(sample_rate);
+            } else if chunk_id == b"data" {
+                pcm_data = Some(&raw[data_start..data_end]);
+            }
+            // RIFF chunks are word-aligned (pad byte when chunk_size is odd).
+            offset = data_end.saturating_add(chunk_size & 1);
+        }
+
+        let Some(rate) = requested_sample_rate.or(wav_sample_rate) else {
+            return Err("WAV payload is missing fmt chunk".to_owned());
+        };
+        if !(MIN_SAMPLE_RATE_HZ..=MAX_SAMPLE_RATE_HZ).contains(&rate) {
+            return Err(format!(
+                "sampleRateHz must be between {MIN_SAMPLE_RATE_HZ} and {MAX_SAMPLE_RATE_HZ}"
+            ));
+        }
+        let Some(data) = pcm_data else {
+            return Err("WAV payload is missing data chunk".to_owned());
+        };
+        if data.is_empty() || !data.len().is_multiple_of(2) {
+            return Err(
+                "WAV PCM16 data chunk must be non-empty with an even byte length".to_owned(),
+            );
+        }
+        return Ok((data.to_vec(), rate));
+    }
+
+    let rate = requested_sample_rate.unwrap_or(SpeechSessionConfig::DEFAULT_SAMPLE_RATE_HZ);
+    if !(MIN_SAMPLE_RATE_HZ..=MAX_SAMPLE_RATE_HZ).contains(&rate) {
+        return Err(format!(
+            "sampleRateHz must be between {MIN_SAMPLE_RATE_HZ} and {MAX_SAMPLE_RATE_HZ}"
+        ));
+    }
+    if !raw.len().is_multiple_of(2) {
+        return Err("PCM16 audio payload must have an even byte length".to_owned());
+    }
+    Ok((raw.to_vec(), rate))
+}
+
+async fn transcribe_http(
+    State(service): State<Arc<SpeechService>>,
+    Query(query): Query<TranscribeQuery>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if !is_bearer_authorized(&service, &headers) {
+        return json_error(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "valid bearer token is required",
+        );
+    }
+
+    if let Some(len) = headers
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<usize>().ok())
+        && len > SPEECH_HTTP_TRANSCRIBE_MAX_BODY_BYTES
+    {
+        return json_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "payload_too_large",
+            format!(
+                "request body exceeds maximum {} bytes",
+                SPEECH_HTTP_TRANSCRIBE_MAX_BODY_BYTES
+            ),
+        );
+    }
+
+    let raw_body = match axum::body::to_bytes(body, SPEECH_HTTP_TRANSCRIBE_MAX_BODY_BYTES).await {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            return json_error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "payload_too_large",
+                format!(
+                    "request body exceeds maximum {} bytes",
+                    SPEECH_HTTP_TRANSCRIBE_MAX_BODY_BYTES
+                ),
+            );
+        }
+    };
+
+    let content_type = headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/json")
+        .split(';')
+        .next()
+        .unwrap_or("application/json")
+        .trim()
+        .to_ascii_lowercase();
+
+    let (raw_audio, sample_rate_opt, locale_raw) = match content_type.as_str() {
+        "audio/wav" | "audio/x-wav" | "audio/pcm" | "application/octet-stream" => {
+            (raw_body.to_vec(), query.sample_rate_hz, query.locale)
+        }
+        "application/json" | "" => {
+            let parsed = match serde_json::from_slice::<HttpTranscribeJsonRequest>(&raw_body) {
+                Ok(req) => req,
+                Err(_) => {
+                    return json_error(
+                        StatusCode::BAD_REQUEST,
+                        "invalid_request",
+                        "expected JSON body with audioBase64",
+                    );
+                }
+            };
+            let decoded = match base64::engine::general_purpose::STANDARD
+                .decode(parsed.audio_base64.trim())
+            {
+                Ok(bytes) => bytes,
+                Err(_) => {
+                    return json_error(
+                        StatusCode::BAD_REQUEST,
+                        "invalid_audio",
+                        "audioBase64 is not valid base64",
+                    );
+                }
+            };
+            (decoded, parsed.sample_rate_hz, parsed.locale)
+        }
+        other => {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                "unsupported_content_type",
+                format!("unsupported content-type: {other}"),
+            );
+        }
+    };
+
+    if raw_audio.len() > SPEECH_HTTP_TRANSCRIBE_MAX_AUDIO_BYTES {
+        return json_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "payload_too_large",
+            format!(
+                "decoded audio exceeds maximum {} bytes",
+                SPEECH_HTTP_TRANSCRIBE_MAX_AUDIO_BYTES
+            ),
+        );
+    }
+
+    let locale = match validate_locale(locale_raw) {
+        Ok(val) => val,
+        Err(msg) => return json_error(StatusCode::BAD_REQUEST, "invalid_request", msg),
+    };
+
+    let (pcm16, sample_rate_hz) = match extract_pcm16_audio(&raw_audio, sample_rate_opt) {
+        Ok(val) => val,
+        Err(msg) => return json_error(StatusCode::BAD_REQUEST, "invalid_audio", msg),
+    };
+
+    if service.is_shutting_down() {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "speech_unavailable",
+            "Speech service is shutting down.",
+        );
+    }
+
+    let Some(backend) = service.current_backend() else {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "speech_unavailable",
+            "No local speech transcription engine is attached yet.",
+        );
+    };
+
+    let session_id = format!("http-{}", uuid::Uuid::new_v4());
+    let Some(_session_guard) = service.try_register_session(session_id.clone()) else {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "speech_unavailable",
+            "Speech service is shutting down.",
+        );
+    };
+
+    let cfg = SpeechSessionConfig {
+        sample_rate_hz,
+        locale,
+    };
+    let mut shutdown_rx = service.subscribe_shutdown();
+    let total_bytes = pcm16.len() as u64;
+
+    for chunk in pcm16.chunks(SPEECH_PCM_BACKPRESSURE_MAX_BYTES) {
+        match http_transcribe_chunk_with_fallback(
+            &service,
+            backend.as_ref(),
+            &session_id,
+            &cfg,
+            chunk,
+            &mut shutdown_rx,
+        )
+        .await
+        {
+            Ok(()) => {}
+            Err(ConsumerStop::Cancelled) => {
+                backend.cancel_session(&session_id).await;
+                return json_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "speech_unavailable",
+                    "Speech service is shutting down.",
+                );
+            }
+            Err(ConsumerStop::Error(msg)) => {
+                backend.cancel_session(&session_id).await;
+                return json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "transcription_failed",
+                    msg,
+                );
+            }
+        }
+    }
+
+    match http_finish_with_fallback(
+        &service,
+        backend.as_ref(),
+        &session_id,
+        &cfg,
+        total_bytes,
+        &mut shutdown_rx,
+    )
+    .await
+    {
+        Ok((text, accelerator)) => {
+            let fallback_active = service.fallback().snapshot().fallback_active;
+            Json(HttpTranscribeSuccessBody {
+                ok: true,
+                text,
+                accelerator,
+                fallback_active,
+                total_bytes,
+            })
+            .into_response()
+        }
+        Err(ConsumerStop::Cancelled) => {
+            backend.cancel_session(&session_id).await;
+            json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "speech_unavailable",
+                "Speech service is shutting down.",
+            )
+        }
+        Err(ConsumerStop::Error(msg)) => {
+            backend.cancel_session(&session_id).await;
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "transcription_failed",
+                msg,
+            )
+        }
+    }
+}
+
+async fn http_transcribe_chunk_with_fallback(
+    service: &SpeechService,
+    backend: &dyn SpeechBackend,
+    session_id: &str,
+    cfg: &SpeechSessionConfig,
+    pcm16: &[u8],
+    cancel_rx: &mut watch::Receiver<bool>,
+) -> Result<(), ConsumerStop> {
+    let mut accel = service.fallback().active_backend();
+    for attempt in 0..2 {
+        let fut = backend.transcribe_chunk(session_id, cfg, pcm16, &accel);
+        let outcome = tokio::select! {
+            biased;
+            () = wait_true(cancel_rx) => return Err(ConsumerStop::Cancelled),
+            res = fut => res,
+        };
+        match outcome {
+            Ok(_) => return Ok(()),
+            Err(SpeechBackendError::Crash(kind)) if attempt == 0 && accel.is_gpu() => {
+                let fallback_label = kind.reason_label();
+                let decision = service.fallback().record_crash(kind);
+                if decision.fallback_triggered || decision.active_backend.is_cpu() {
+                    accel = decision.active_backend;
+                    continue;
+                }
+                return Err(ConsumerStop::Error(
+                    decision.reason.unwrap_or(fallback_label),
+                ));
+            }
+            Err(err) => return Err(ConsumerStop::Error(err.to_string())),
+        }
+    }
+    Err(ConsumerStop::Error(
+        "speech transcription failed".to_owned(),
+    ))
+}
+
+async fn http_finish_with_fallback(
+    service: &SpeechService,
+    backend: &dyn SpeechBackend,
+    session_id: &str,
+    cfg: &SpeechSessionConfig,
+    total_bytes: u64,
+    cancel_rx: &mut watch::Receiver<bool>,
+) -> Result<(String, String), ConsumerStop> {
+    let mut accel = service.fallback().active_backend();
+    for attempt in 0..2 {
+        let fut = backend.finish_session(session_id, cfg, total_bytes, &accel);
+        let outcome = tokio::select! {
+            biased;
+            () = wait_true(cancel_rx) => return Err(ConsumerStop::Cancelled),
+            res = fut => res,
+        };
+        match outcome {
+            Ok(text) => return Ok((text, accel.label().to_owned())),
+            Err(SpeechBackendError::Crash(kind)) if attempt == 0 && accel.is_gpu() => {
+                let fallback_label = kind.reason_label();
+                let decision = service.fallback().record_crash(kind);
+                if decision.fallback_triggered || decision.active_backend.is_cpu() {
+                    accel = decision.active_backend;
+                    continue;
+                }
+                return Err(ConsumerStop::Error(
+                    decision.reason.unwrap_or(fallback_label),
+                ));
+            }
+            Err(err) => return Err(ConsumerStop::Error(err.to_string())),
+        }
+    }
+    Err(ConsumerStop::Error("speech finish failed".to_owned()))
 }
 
 async fn upgrade(
@@ -115,20 +613,20 @@ async fn upgrade(
         return (StatusCode::BAD_REQUEST, "invalid speech session_id").into_response();
     }
 
-    if !service.is_backend_attached() {
-        return (
+    let Some(backend) = service.current_backend() else {
+        return json_error(
             StatusCode::SERVICE_UNAVAILABLE,
+            "speech_unavailable",
             "speech transcription backend is not available",
-        )
-            .into_response();
-    }
+        );
+    };
 
     if service.is_shutting_down() {
-        return (
+        return json_error(
             StatusCode::SERVICE_UNAVAILABLE,
+            "speech_unavailable",
             "speech service is shutting down",
-        )
-            .into_response();
+        );
     }
 
     let Some(session_guard) = service.try_register_session(session_id.clone()) else {
@@ -137,7 +635,7 @@ async fn upgrade(
 
     ws.max_message_size(MAX_WS_FRAME_BYTES)
         .max_frame_size(MAX_WS_FRAME_BYTES)
-        .on_upgrade(move |socket| run_session(socket, service, session_id, session_guard))
+        .on_upgrade(move |socket| run_session(socket, service, backend, session_id, session_guard))
 }
 
 /// Client JSON control frames sent over `/ws/speech/{session_id}`.
@@ -397,6 +895,7 @@ async fn wait_true(rx: &mut watch::Receiver<bool>) {
 async fn run_session(
     socket: WebSocket,
     service: Arc<SpeechService>,
+    backend: Arc<dyn SpeechBackend>,
     session_id: String,
     _session_guard: crate::speech::ActiveSessionGuard,
 ) {
@@ -409,6 +908,7 @@ async fn run_session(
 
     let consumer_task = tokio::spawn(run_consumer(
         service.clone(),
+        backend,
         session_id.clone(),
         queue.clone(),
         config_slot.clone(),
@@ -595,6 +1095,7 @@ async fn run_session(
 
 async fn run_consumer(
     service: Arc<SpeechService>,
+    backend: Arc<dyn SpeechBackend>,
     session_id: String,
     queue: Arc<PcmBackpressureQueue>,
     config_slot: Arc<Mutex<SpeechSessionConfig>>,
@@ -619,6 +1120,7 @@ async fn run_consumer(
                 let chunk_len = data.len() as u64;
                 let res = transcribe_with_fallback(
                     &service,
+                    backend.as_ref(),
                     &session_id,
                     &cfg,
                     &data,
@@ -645,7 +1147,7 @@ async fn run_consumer(
                         total_bytes = total_bytes.saturating_add(chunk_len);
                     }
                     Err(ConsumerStop::Cancelled) => {
-                        service.backend().cancel_session(&session_id).await;
+                        backend.cancel_session(&session_id).await;
                         return;
                     }
                     Err(ConsumerStop::Error(msg)) => {
@@ -667,6 +1169,7 @@ async fn run_consumer(
                     .clone();
                 match finish_with_fallback(
                     &service,
+                    backend.as_ref(),
                     &session_id,
                     &cfg,
                     total_bytes,
@@ -696,7 +1199,7 @@ async fn run_consumer(
                         .await;
                     }
                     Err(ConsumerStop::Cancelled) => {
-                        service.backend().cancel_session(&session_id).await;
+                        backend.cancel_session(&session_id).await;
                     }
                     Err(ConsumerStop::Error(msg)) => {
                         send_event(
@@ -720,7 +1223,7 @@ async fn run_consumer(
                 return;
             }
             QueueWork::Cancel => {
-                service.backend().cancel_session(&session_id).await;
+                backend.cancel_session(&session_id).await;
                 return;
             }
         }
@@ -734,6 +1237,7 @@ enum ConsumerStop {
 
 async fn transcribe_with_fallback(
     service: &SpeechService,
+    backend: &dyn SpeechBackend,
     session_id: &str,
     cfg: &SpeechSessionConfig,
     pcm16: &[u8],
@@ -742,9 +1246,7 @@ async fn transcribe_with_fallback(
 ) -> Result<Option<(String, String)>, ConsumerStop> {
     let mut accel = service.fallback().active_backend();
     for attempt in 0..2 {
-        let fut = service
-            .backend()
-            .transcribe_chunk(session_id, cfg, pcm16, &accel);
+        let fut = backend.transcribe_chunk(session_id, cfg, pcm16, &accel);
         let outcome = tokio::select! {
             biased;
             () = wait_true(cancel_rx) => return Err(ConsumerStop::Cancelled),
@@ -785,6 +1287,7 @@ async fn transcribe_with_fallback(
 
 async fn finish_with_fallback(
     service: &SpeechService,
+    backend: &dyn SpeechBackend,
     session_id: &str,
     cfg: &SpeechSessionConfig,
     total_bytes: u64,
@@ -793,9 +1296,7 @@ async fn finish_with_fallback(
 ) -> Result<(String, String), ConsumerStop> {
     let mut accel = service.fallback().active_backend();
     for attempt in 0..2 {
-        let fut = service
-            .backend()
-            .finish_session(session_id, cfg, total_bytes, &accel);
+        let fut = backend.finish_session(session_id, cfg, total_bytes, &accel);
         let outcome = tokio::select! {
             biased;
             () = wait_true(cancel_rx) => return Err(ConsumerStop::Cancelled),

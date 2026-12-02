@@ -10,11 +10,12 @@ mod tests;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::Router;
+use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, watch};
 
 pub use fallback::{
@@ -22,16 +23,61 @@ pub use fallback::{
     CrashKind, FallbackConfig, FallbackDecision,
 };
 pub use models::{
-    DownloadOutcome, ModelByteSource, ModelByteStream, ModelDownloadError, ModelDownloadManager,
-    SpeechModelEntry, SpeechModelManifest, sha256_hex, verify_file_sha256,
+    DownloadOutcome, InstalledSpeechModel, ModelByteSource, ModelByteStream, ModelDownloadError,
+    ModelDownloadManager, SpeechModelEntry, SpeechModelManifest, sha256_hex, verify_file_sha256,
 };
 pub use relay::{EnqueueOutcome, PcmBackpressureQueue, SpeechServerEvent, is_valid_session_id};
 
 /// Hard per-session PCM16 backpressure bound (128 KiB = 131,072 bytes).
 pub const SPEECH_PCM_BACKPRESSURE_MAX_BYTES: usize = 128 * 1024;
 
+/// Maximum decoded audio payload accepted by `POST /api/speech/transcribe` (15 MiB).
+pub const SPEECH_HTTP_TRANSCRIBE_MAX_AUDIO_BYTES: usize = 15 * 1024 * 1024;
+
+/// Maximum HTTP request body accepted by `POST /api/speech/transcribe` (22 MiB, fits 15 MiB base64 JSON).
+pub const SPEECH_HTTP_TRANSCRIBE_MAX_BODY_BYTES: usize = 22 * 1024 * 1024;
+
 /// Axum 0.8 route path for the authenticated voice PCM16 WebSocket relay.
 pub const SPEECH_WS_PATH: &str = "/ws/speech/{session_id}";
+
+/// Authenticated HTTP endpoint returning honest speech engine & installed model capability status.
+pub const SPEECH_STATUS_PATH: &str = "/api/speech/status";
+
+/// Authenticated HTTP endpoint returning installed local speech models from [ModelDownloadManager].
+pub const SPEECH_MODELS_PATH: &str = "/api/speech/models";
+
+/// Authenticated HTTP endpoint for bounded one-shot speech transcription.
+pub const SPEECH_TRANSCRIBE_PATH: &str = "/api/speech/transcribe";
+
+/// Honest availability state reported by `GET /api/speech/status`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpeechCapabilityState {
+    Ready,
+    Unavailable,
+}
+
+/// Structured response returned by `GET /api/speech/status`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeechCapabilityStatus {
+    pub backend_attached: bool,
+    pub state: SpeechCapabilityState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub accelerator: AccelerationSnapshot,
+    pub active_sessions: usize,
+    pub models_dir: String,
+    pub models: Vec<InstalledSpeechModel>,
+}
+
+/// Structured response returned by `GET /api/speech/models`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeechModelsResponse {
+    pub models_dir: String,
+    pub models: Vec<InstalledSpeechModel>,
+}
 
 /// Bounded wait when draining active speech sessions during host shutdown.
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -145,26 +191,26 @@ pub struct SpeechService {
     sessions_empty_notify: Notify,
     models: ModelDownloadManager,
     fallback: AccelerationStateMachine,
-    backend: Arc<dyn SpeechBackend>,
-    backend_attached: bool,
+    backend: RwLock<Option<Arc<dyn SpeechBackend>>>,
     shutdown_tx: watch::Sender<bool>,
     high_water_bytes: AtomicUsize,
 }
 
 impl SpeechService {
     /// Creates a new speech service. By default no live transcription backend is attached (so
-    /// `/ws/speech/{session_id}` fails closed with `503 Service Unavailable`) unless
-    /// `GOAT2_ENABLE_SPEECH_RELAY=1` is explicitly set for local dev/testing.
+    /// `/ws/speech/{session_id}` and `POST /api/speech/transcribe` fail closed with
+    /// `503 Service Unavailable`) unless `GOAT2_ENABLE_SPEECH_RELAY=1` is explicitly set for local
+    /// dev/testing or a backend is later attached via [Self::attach_backend].
     pub fn new(data_dir: PathBuf, ui_token: String) -> Arc<Self> {
-        let backend_attached = std::env::var("GOAT2_ENABLE_SPEECH_RELAY")
-            .map(|v| v == "1")
-            .unwrap_or(false);
-        Self::with_components_attached(
+        let backend: Option<Arc<dyn SpeechBackend>> = std::env::var("GOAT2_ENABLE_SPEECH_RELAY")
+            .ok()
+            .filter(|v| v == "1")
+            .map(|_| Arc::new(LocalRelaySpeechBackend) as Arc<dyn SpeechBackend>);
+        Self::with_optional_backend(
             data_dir,
             ui_token,
-            Arc::new(LocalRelaySpeechBackend),
+            backend,
             AccelerationStateMachine::new(AccelerationPreference::Cpu, false, "cpu"),
-            backend_attached,
         )
     }
 
@@ -175,15 +221,14 @@ impl SpeechService {
         backend: Arc<dyn SpeechBackend>,
         fallback: AccelerationStateMachine,
     ) -> Arc<Self> {
-        Self::with_components_attached(data_dir, ui_token, backend, fallback, true)
+        Self::with_optional_backend(data_dir, ui_token, Some(backend), fallback)
     }
 
-    fn with_components_attached(
+    fn with_optional_backend(
         data_dir: PathBuf,
         ui_token: String,
-        backend: Arc<dyn SpeechBackend>,
+        backend: Option<Arc<dyn SpeechBackend>>,
         fallback: AccelerationStateMachine,
-        backend_attached: bool,
     ) -> Arc<Self> {
         let models = ModelDownloadManager::new(&data_dir);
         let (shutdown_tx, _shutdown_rx) = watch::channel(false);
@@ -194,15 +239,73 @@ impl SpeechService {
             sessions_empty_notify: Notify::new(),
             models,
             fallback,
-            backend,
-            backend_attached,
+            backend: RwLock::new(backend),
             shutdown_tx,
             high_water_bytes: AtomicUsize::new(0),
         })
     }
 
+    /// Dynamically attaches (or replaces) the live [SpeechBackend] used for WebSocket and HTTP
+    /// transcription requests.
+    pub fn attach_backend(&self, backend: Arc<dyn SpeechBackend>) {
+        let mut slot = self.backend.write().unwrap_or_else(|p| p.into_inner());
+        *slot = Some(backend);
+    }
+
+    /// Detaches any active [SpeechBackend], causing new requests to fail closed with `503`.
+    pub fn detach_backend(&self) {
+        let mut slot = self.backend.write().unwrap_or_else(|p| p.into_inner());
+        *slot = None;
+    }
+
     pub fn is_backend_attached(&self) -> bool {
-        self.backend_attached
+        self.backend
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_some()
+    }
+
+    pub(crate) fn current_backend(&self) -> Option<Arc<dyn SpeechBackend>> {
+        self.backend
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// Builds an honest capability and installed-model status snapshot for `GET /api/speech/status`.
+    pub fn capability_status(&self) -> SpeechCapabilityStatus {
+        let backend_attached = self.is_backend_attached();
+        let shutting_down = self.is_shutting_down();
+        let (state, reason) = if shutting_down {
+            (
+                SpeechCapabilityState::Unavailable,
+                Some("Speech service is shutting down.".to_owned()),
+            )
+        } else if !backend_attached {
+            (
+                SpeechCapabilityState::Unavailable,
+                Some("No local speech transcription engine is attached yet.".to_owned()),
+            )
+        } else {
+            (SpeechCapabilityState::Ready, None)
+        };
+        SpeechCapabilityStatus {
+            backend_attached,
+            state,
+            reason,
+            accelerator: self.fallback.snapshot(),
+            active_sessions: self.active_session_count(),
+            models_dir: self.models.models_dir().display().to_string(),
+            models: self.models.list_installed_models(),
+        }
+    }
+
+    /// Returns installed models snapshot for `GET /api/speech/models`.
+    pub fn models_snapshot(&self) -> SpeechModelsResponse {
+        SpeechModelsResponse {
+            models_dir: self.models.models_dir().display().to_string(),
+            models: self.models.list_installed_models(),
+        }
     }
 
     pub fn data_dir(&self) -> &Path {
@@ -219,10 +322,6 @@ impl SpeechService {
 
     pub fn fallback(&self) -> &AccelerationStateMachine {
         &self.fallback
-    }
-
-    pub(crate) fn backend(&self) -> &Arc<dyn SpeechBackend> {
-        &self.backend
     }
 
     /// Returns the number of currently active `/ws/speech/{session_id}` sessions.

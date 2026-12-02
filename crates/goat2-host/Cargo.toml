@@ -41,6 +41,7 @@ goat2-engine-sdk = { path = "../goat2-engine-sdk" }
 goat2-fleet = { path = "../goat2-fleet" }
 goat2-mesh = { path = "../goat2-mesh" }
 goat2-memory = { path = "../goat2-memory" }
+goat2-sandbox = { path = "../goat2-sandbox" }
 goat2-thread-store = { path = "../goat2-thread-store" }
 # Client side of the remote card links (R-D S10; owner 2026-11-30, docs/structure/40_deps); default features: no TLS.
 tokio-tungstenite = "0.28"

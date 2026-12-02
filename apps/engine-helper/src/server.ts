@@ -13,9 +13,18 @@ import {
   type InitializeParams,
   type LogLevel,
   type ProbeParams,
+  type SpeechCancelResult,
+  type SpeechFeedResponse,
+  type SpeechFinishResult,
+  type SpeechStartResult,
+  type SpeechStatusResult,
 } from "./protocol.ts";
+import { SpeechWorkerBridge, type SpeechWorkerBridgeOptions } from "./speech/index.ts";
 
 export type EngineLoaders = Readonly<Record<EngineKind, () => Promise<EngineModule>>>;
+
+const NO_SPEECH_ENGINE_REASON = "No local speech engine configured";
+const STRICT_BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u;
 
 export interface ServerOptions {
   readonly engines: EngineLoaders;
@@ -26,6 +35,8 @@ export interface ServerOptions {
   readonly now?: () => string;
   /** How long `shutdown` waits for the engine before exiting anyway. */
   readonly shutdownGraceMs?: number;
+  /** Optional local speech transcription bridge or configuration. */
+  readonly speech?: SpeechWorkerBridge | Omit<SpeechWorkerBridgeOptions, "onEvent">;
 }
 
 export interface HelperServer {
@@ -65,6 +76,119 @@ export function createServer(options: ServerOptions): HelperServer {
 
   const emit = (event: EngineEvent) => {
     if (!ended) send({ event });
+  };
+
+  let speechBridge: SpeechWorkerBridge | undefined;
+  let unsubscribeSpeechEvents: (() => void) | undefined;
+  if (options.speech !== undefined) {
+    if (options.speech instanceof SpeechWorkerBridge) {
+      speechBridge = options.speech;
+      unsubscribeSpeechEvents = speechBridge.addEventListener((event) => {
+        emit({ type: "speech_event", event });
+      });
+    } else {
+      speechBridge = new SpeechWorkerBridge({
+        ...options.speech,
+        onEvent: (event) => emit({ type: "speech_event", event }),
+      });
+    }
+  }
+
+  const requireSpeechBridge = (): SpeechWorkerBridge => {
+    if (speechBridge === undefined) {
+      throw new HelperError("unavailable", NO_SPEECH_ENGINE_REASON);
+    }
+    return speechBridge;
+  };
+
+  const requireSpeechSessionId = (params: Record<string, unknown>): string => {
+    const raw = params.sessionId;
+    if (typeof raw !== "string" || raw.trim().length === 0) {
+      throw new HelperError("bad_request", "speech request requires non-empty sessionId");
+    }
+    return raw.trim();
+  };
+
+  const speechStatus = (): SpeechStatusResult => {
+    if (speechBridge === undefined) {
+      return {
+        available: false,
+        state: "unavailable",
+        reason: NO_SPEECH_ENGINE_REASON,
+        activeSessions: 0,
+      };
+    }
+    return speechBridge.status();
+  };
+
+  const speechStart = (params: Record<string, unknown>): SpeechStartResult => {
+    const bridge = requireSpeechBridge();
+    const sessionId = requireSpeechSessionId(params);
+    const sampleRateHz = params.sampleRateHz;
+    if (sampleRateHz !== undefined && typeof sampleRateHz !== "number") {
+      throw new HelperError("bad_request", "sampleRateHz must be a number");
+    }
+    const locale = params.locale;
+    if (locale !== undefined && typeof locale !== "string") {
+      throw new HelperError("bad_request", "locale must be a string");
+    }
+    try {
+      bridge.startSession({
+        sessionId,
+        ...(sampleRateHz !== undefined ? { sampleRateHz } : {}),
+        ...(locale !== undefined ? { locale } : {}),
+      });
+    } catch (cause) {
+      throw new HelperError("bad_request", errorMessage(cause));
+    }
+    return {
+      sessionId,
+      activeMode: bridge.activeMode(),
+      maxBufferedBytes: bridge.maxBufferedBytes(),
+    };
+  };
+
+  const speechFeed = (params: Record<string, unknown>): SpeechFeedResponse => {
+    const bridge = requireSpeechBridge();
+    const sessionId = requireSpeechSessionId(params);
+    const rawBase64 = params.audioBase64;
+    if (typeof rawBase64 !== "string") {
+      throw new HelperError("bad_request", "speech/feed requires audioBase64 string");
+    }
+    const trimmed = rawBase64.trim();
+    if (trimmed.length === 0 || !STRICT_BASE64_RE.test(trimmed)) {
+      throw new HelperError("bad_request", "audioBase64 must be non-empty valid base64");
+    }
+    const bytes = new Uint8Array(Buffer.from(trimmed, "base64"));
+    try {
+      return bridge.feedPcm16(sessionId, bytes);
+    } catch (cause) {
+      throw new HelperError("bad_request", errorMessage(cause));
+    }
+  };
+
+  const speechFinish = async (params: Record<string, unknown>): Promise<SpeechFinishResult> => {
+    const bridge = requireSpeechBridge();
+    const sessionId = requireSpeechSessionId(params);
+    try {
+      const text = await bridge.finishSession(sessionId);
+      return {
+        sessionId,
+        text,
+        activeMode: bridge.activeMode(),
+        fallbackActive: bridge.isFallbackActive(),
+      };
+    } catch (cause) {
+      if (cause instanceof HelperError) throw cause;
+      throw new HelperError("bad_request", errorMessage(cause));
+    }
+  };
+
+  const speechCancel = async (params: Record<string, unknown>): Promise<SpeechCancelResult> => {
+    const bridge = requireSpeechBridge();
+    const sessionId = requireSpeechSessionId(params);
+    await bridge.cancelSession(sessionId);
+    return { sessionId, cancelled: true };
   };
 
   const fail = (reason: string) => {
@@ -226,6 +350,16 @@ export function createServer(options: ServerOptions): HelperServer {
         await current.setConfig(params.settings as never);
         return {};
       }
+      case "speech/status":
+        return speechStatus();
+      case "speech/start":
+        return speechStart(params);
+      case "speech/feed":
+        return speechFeed(params);
+      case "speech/finish":
+        return speechFinish(params);
+      case "speech/cancel":
+        return speechCancel(params);
       case "shutdown":
         await stopSession();
         return {};
@@ -245,6 +379,19 @@ export function createServer(options: ServerOptions): HelperServer {
     if (current !== undefined) {
       pending.push(
         current.shutdown().catch((cause) => log("warn", `engine shutdown failed: ${errorMessage(cause)}`)),
+      );
+    }
+    if (speechBridge !== undefined) {
+      const bridgeToDispose = speechBridge;
+      speechBridge = undefined;
+      pending.push(
+        bridgeToDispose
+          .dispose()
+          .catch((cause) => log("warn", `speech bridge dispose failed: ${errorMessage(cause)}`))
+          .finally(() => {
+            unsubscribeSpeechEvents?.();
+            unsubscribeSpeechEvents = undefined;
+          }),
       );
     }
     if (pending.length === 0) return;

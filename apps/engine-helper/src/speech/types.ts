@@ -112,3 +112,14 @@ export interface SpeechWorkerBridgeOptions {
   readonly maxBufferedBytes?: number;
   readonly onEvent?: (event: SpeechBridgeEvent) => void;
 }
+
+export interface SpeechBridgeStatus {
+  readonly available: true;
+  readonly state: "ready";
+  readonly activeMode: SpeechBackendMode;
+  readonly fallbackActive: boolean;
+  readonly activeSessions: number;
+  readonly maxBufferedBytes: number;
+}
+
+export type SpeechBridgeEventListener = (event: SpeechBridgeEvent) => void;

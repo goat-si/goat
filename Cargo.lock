@@ -1142,6 +1142,7 @@ dependencies = [
  "goat2-fleet",
  "goat2-memory",
  "goat2-mesh",
+ "goat2-sandbox",
  "goat2-secret-redaction",
  "goat2-thread-store",
  "hmac",

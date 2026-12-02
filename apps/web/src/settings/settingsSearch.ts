@@ -9,6 +9,7 @@ export type SettingsPagePath =
   | "/settings/computer-use"
   | "/settings/permissions"
   | "/settings/notifications"
+  | "/settings/voice"
   | "/settings/keybindings"
   | "/settings/providers"
   | "/settings/goat-bot"
@@ -542,6 +543,16 @@ export const OTHER_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> =
     pageLabel: "Notifications",
     scope: "page",
     keywords: ["alerts", "sound", "banners", "dock", "needs you", "bot alerts", "thread alerts"],
+  },
+  {
+    id: "page-voice",
+    title: "Voice",
+    description: "Local speech engine status, installed speech models, dictation language, and push-to-talk preferences.",
+    section: "General",
+    path: "/settings/voice",
+    pageLabel: "Voice",
+    scope: "page",
+    keywords: ["voice", "speech", "dictation", "microphone", "mic", "transcribe", "whisper", "push to talk", "audio"],
   },
   {
     id: "page-keybindings",

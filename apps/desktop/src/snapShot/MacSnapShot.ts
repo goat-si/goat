@@ -5,6 +5,24 @@ import * as NodePath from "node:path";
 
 export const SCREENCAPTURE_BINARY = "/usr/sbin/screencapture";
 export const DEFAULT_SNAPSHOT_TIMEOUT_MS = 60_000;
+export const PNG_MAGIC_BYTES: Readonly<Uint8Array> = new Uint8Array([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+]);
+
+/**
+ * Returns true iff `bytes` begins with the exact 8-byte PNG signature.
+ */
+export function isPngBuffer(bytes: Uint8Array): boolean {
+  if (bytes.byteLength < PNG_MAGIC_BYTES.byteLength) {
+    return false;
+  }
+  for (let i = 0; i < PNG_MAGIC_BYTES.byteLength; i += 1) {
+    if (bytes[i] !== PNG_MAGIC_BYTES[i]) {
+      return false;
+    }
+  }
+  return true;
+}
 
 export type MacSnapShotMode = "interactive" | "window" | "display" | "rect";
 
@@ -21,7 +39,8 @@ export type MacSnapShotErrorCode =
   | "CAPTURE_CANCELLED"
   | "CAPTURE_TIMEOUT"
   | "CAPTURE_FAILED"
-  | "CAPTURE_EMPTY";
+  | "CAPTURE_EMPTY"
+  | "CAPTURE_INVALID_PNG";
 
 export class MacSnapShotError extends Error {
   readonly code: MacSnapShotErrorCode;
@@ -290,6 +309,12 @@ export async function captureMacSnapShot(
     }
 
     const bytes = new Uint8Array(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength);
+    if (!isPngBuffer(bytes)) {
+      throw new MacSnapShotError(
+        "CAPTURE_INVALID_PNG",
+        "screencapture did not produce a valid PNG signature",
+      );
+    }
     return {
       bytes,
       mimeType: "image/png",

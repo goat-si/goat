@@ -5,6 +5,7 @@ export const IPC_CHANNELS = Object.freeze({
   GET_AVAILABLE_EDITORS: "goat2:get-available-editors",
   HOST_INFO: "goat2:host-info",
   MAC_PERMISSION_HELPER: "goat2:mac-permission-helper",
+  MAC_SNAPSHOT_CAPTURE: "goat2:mac-snapshot-capture",
   OPEN_PERMISSION_GUIDE: "goat2:open-permission-guide",
   OPEN_SYSTEM_SETTINGS: "goat2:open-system-settings",
   OPEN_FILE: "goat2:open-file",

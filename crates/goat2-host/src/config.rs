@@ -45,6 +45,16 @@ pub enum HostOwner {
     Service,
 }
 
+/// Which update pipeline `goat2-host update` runs.
+#[derive(Debug, Clone)]
+pub enum UpdateCommand {
+    /// Archive-based release staging (`--archive` / `--base-url`).
+    Archive(crate::update::Options),
+    /// Ed25519-signed atomic binary update (`--manifest` + `--candidate` + `--target` +
+    /// `--keyring` / `--public-key`).
+    Signed(crate::service::updater::SignedUpdateCliOptions),
+}
+
 /// What the command line asks for.
 #[derive(Debug, Clone)]
 pub enum Command {
@@ -66,7 +76,7 @@ pub enum Command {
     /// Show local attachment information without exposing the token.
     Connect { data_dir: PathBuf, json: bool },
     /// Install a verified host release.
-    Update(crate::update::Options),
+    Update(UpdateCommand),
 }
 
 #[derive(Debug, Clone)]
@@ -111,7 +121,17 @@ impl Command {
             _ => None,
         };
         match verb.as_deref() {
-            Some("update") => Ok(Self::Update(crate::update::Options::parse(args)?)),
+            Some("update") => {
+                if crate::service::updater::has_signed_update_args(&args) {
+                    Ok(Self::Update(UpdateCommand::Signed(
+                        crate::service::updater::parse_signed_update_args(args)?,
+                    )))
+                } else {
+                    Ok(Self::Update(UpdateCommand::Archive(
+                        crate::update::Options::parse(args)?,
+                    )))
+                }
+            }
             Some("service") => {
                 let (command, data_dir) = crate::service::systemd::parse_args(args)?;
                 Ok(Self::Service { command, data_dir })
@@ -332,5 +352,107 @@ mod tests {
                 .unwrap(),
             Command::Connect { json: true, .. }
         ));
+    }
+
+    #[test]
+    fn update_command_wires_signed_ed25519_updater_and_fails_closed_on_missing_keys() {
+        use base64::Engine as _;
+        use base64::engine::general_purpose::STANDARD;
+        use ring::rand::SystemRandom;
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+        use sha2::{Digest, Sha256};
+
+        use super::{Command, UpdateCommand};
+        use crate::service::updater::{
+            UpdateManifest, current_target_triple, run_signed_cli_update_with_health_check,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("goat2-host");
+        let candidate = dir.path().join("goat2-host.new");
+        let manifest_path = dir.path().join("manifest.json");
+        let old_bytes = b"old-v2.0.0";
+        let new_bytes = b"new-v2.1.0-signed";
+        std::fs::write(&target, old_bytes).unwrap();
+        std::fs::write(&candidate, new_bytes).unwrap();
+
+        let rng = SystemRandom::new();
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+        let pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let pub_b64 = STANDARD.encode(pair.public_key().as_ref());
+
+        let digest = Sha256::digest(new_bytes);
+        let mut sha_hex = String::with_capacity(64);
+        for b in digest {
+            use std::fmt::Write as _;
+            let _ = write!(&mut sha_hex, "{b:02x}");
+        }
+        let triple = current_target_triple();
+        let mut manifest = UpdateManifest {
+            version: "2.1.0".to_owned(),
+            target_triple: triple.clone(),
+            size_bytes: new_bytes.len() as u64,
+            sha256: sha_hex,
+            key_id: "release-2026".to_owned(),
+            signature_ed25519: String::new(),
+        };
+        let sig = pair.sign(&manifest.canonical_signing_bytes());
+        manifest.signature_ed25519 = STANDARD.encode(sig.as_ref());
+        std::fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+
+        // Missing --keyring / --public-key fails closed (cannot silently bypass Ed25519 verification).
+        assert!(
+            Command::from_env_and_args([
+                "update".to_owned(),
+                "--manifest".to_owned(),
+                manifest_path.to_string_lossy().into_owned(),
+                "--candidate".to_owned(),
+                candidate.to_string_lossy().into_owned(),
+                "--target".to_owned(),
+                target.to_string_lossy().into_owned(),
+            ])
+            .is_err()
+        );
+
+        // Mixing signed --manifest with unsigned --archive fails closed.
+        assert!(
+            Command::from_env_and_args([
+                "update".to_owned(),
+                "--manifest".to_owned(),
+                manifest_path.to_string_lossy().into_owned(),
+                "--archive".to_owned(),
+                candidate.to_string_lossy().into_owned(),
+            ])
+            .is_err()
+        );
+
+        // Full signed update parses cleanly and applies atomically through service::updater.
+        let Command::Update(UpdateCommand::Signed(opts)) = Command::from_env_and_args([
+            "update".to_owned(),
+            "--manifest".to_owned(),
+            manifest_path.to_string_lossy().into_owned(),
+            "--candidate".to_owned(),
+            candidate.to_string_lossy().into_owned(),
+            "--target".to_owned(),
+            target.to_string_lossy().into_owned(),
+            "--public-key".to_owned(),
+            format!("release-2026={pub_b64}"),
+            "--current-version".to_owned(),
+            "2.0.0".to_owned(),
+            "--target-triple".to_owned(),
+            triple,
+        ])
+        .unwrap() else {
+            panic!("expected Command::Update(UpdateCommand::Signed(..))");
+        };
+
+        let receipt = run_signed_cli_update_with_health_check(&opts, |installed| {
+            assert_eq!(std::fs::read(installed).unwrap(), new_bytes);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(receipt.version, "2.1.0");
+        assert_eq!(receipt.key_id, "release-2026");
+        assert_eq!(std::fs::read(&target).unwrap(), new_bytes);
     }
 }

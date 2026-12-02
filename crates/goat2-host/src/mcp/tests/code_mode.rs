@@ -716,7 +716,14 @@ const detail = await goat.call("thread.read", { threadId: list.threads[0].id });
 const mem = await goat.call("memory.search", { query: detail.title });
 return { title: detail.title, hitCount: mem.hits.length };
 "#;
-    let res = svc.call(grant, "code.run", json!({ "code": script })).await;
+    let res = svc
+        .call(
+            &crate::mcp::circuit_breaker::McpCircuitBreaker::default(),
+            grant,
+            "code.run",
+            json!({ "code": script }),
+        )
+        .await;
     let SurfaceResult::Ok { value, .. } = res else {
         panic!("expected Ok, got {res:?}");
     };
@@ -753,7 +760,14 @@ try {
 }
 return { titles: [a.title, b.title, c.title], writeErr };
 "#;
-    let res = svc.call(grant, "code.run", json!({ "code": script })).await;
+    let res = svc
+        .call(
+            &crate::mcp::circuit_breaker::McpCircuitBreaker::default(),
+            grant,
+            "code.run",
+            json!({ "code": script }),
+        )
+        .await;
     let SurfaceResult::Ok { value, .. } = res else {
         panic!("expected Ok, got {res:?}");
     };
@@ -799,7 +813,12 @@ try {
 return { waitErr, ids, fifthErr };
 "#;
     let SurfaceResult::Ok { value, .. } = svc
-        .call(grant.clone(), "code.run", json!({ "code": cell1 }))
+        .call(
+            &crate::mcp::circuit_breaker::McpCircuitBreaker::default(),
+            grant.clone(),
+            "code.run",
+            json!({ "code": cell1 }),
+        )
         .await
     else {
         panic!("cell 1 failed");
@@ -824,7 +843,12 @@ for (let i = 0; i < 4; i++) {
 return ids.length;
 "#;
     let SurfaceResult::Ok { value: v2, .. } = svc
-        .call(grant.clone(), "code.run", json!({ "code": cell2 }))
+        .call(
+            &crate::mcp::circuit_breaker::McpCircuitBreaker::default(),
+            grant.clone(),
+            "code.run",
+            json!({ "code": cell2 }),
+        )
         .await
     else {
         panic!("cell 2 failed");
@@ -840,8 +864,14 @@ try {
   return e.code;
 }
 "#;
-    let SurfaceResult::Ok { value: v3, .. } =
-        svc.call(grant, "code.run", json!({ "code": cell3 })).await
+    let SurfaceResult::Ok { value: v3, .. } = svc
+        .call(
+            &crate::mcp::circuit_breaker::McpCircuitBreaker::default(),
+            grant,
+            "code.run",
+            json!({ "code": cell3 }),
+        )
+        .await
     else {
         panic!("cell 3 failed");
     };
@@ -874,7 +904,12 @@ const upd = await goat.call(\"provider.update\", { instanceId: \"claude\", codeM
 return { count: list.threads.length, upd };";
 
     let first = svc
-        .call(grant.clone(), "code.run", json!({ "code": script }))
+        .call(
+            &crate::mcp::circuit_breaker::McpCircuitBreaker::default(),
+            grant.clone(),
+            "code.run",
+            json!({ "code": script }),
+        )
         .await;
     let SurfaceResult::NeedsHuman {
         handoff,
@@ -933,6 +968,7 @@ return { count: list.threads.length, upd };";
 
     let resumed = svc
         .call(
+            &crate::mcp::circuit_breaker::McpCircuitBreaker::default(),
             grant.clone(),
             "code.run",
             json!({ "code": script, "lineageId": lineage_id }),
@@ -959,6 +995,7 @@ try {
 "#;
     let conflict = svc
         .call(
+            &crate::mcp::circuit_breaker::McpCircuitBreaker::default(),
             grant,
             "code.run",
             json!({ "code": mutated, "lineageId": lineage_id }),
@@ -1200,7 +1237,12 @@ return {
 };
 "#;
     let res = svc
-        .call(grant.clone(), "code.run", json!({ "code": script }))
+        .call(
+            &crate::mcp::circuit_breaker::McpCircuitBreaker::default(),
+            grant.clone(),
+            "code.run",
+            json!({ "code": script }),
+        )
         .await;
     let SurfaceResult::Ok { value, .. } = res else {
         panic!("expected Ok, got {res:?}");
@@ -1235,7 +1277,12 @@ for (let i = 0; i < 4; i++) {
 return "ok";
 "#;
     let SurfaceResult::Ok { value: v2, .. } = svc
-        .call(grant.clone(), "code.run", json!({ "code": cell2 }))
+        .call(
+            &crate::mcp::circuit_breaker::McpCircuitBreaker::default(),
+            grant.clone(),
+            "code.run",
+            json!({ "code": cell2 }),
+        )
         .await
     else {
         panic!("cell 2 failed");
@@ -1252,7 +1299,12 @@ try {
 }
 "#;
     let SurfaceResult::Ok { value: v3, .. } = svc
-        .call(grant.clone(), "code.run", json!({ "code": cell3 }))
+        .call(
+            &crate::mcp::circuit_breaker::McpCircuitBreaker::default(),
+            grant.clone(),
+            "code.run",
+            json!({ "code": cell3 }),
+        )
         .await
     else {
         panic!("cell 3 failed");
@@ -1264,7 +1316,12 @@ try {
     // `tools/list` was already frozen to exposed!
     host.live_disabled.store(true, Ordering::SeqCst);
     let disabled_res = svc
-        .call(grant, "code.run", json!({ "code": "return 1;" }))
+        .call(
+            &crate::mcp::circuit_breaker::McpCircuitBreaker::default(),
+            grant,
+            "code.run",
+            json!({ "code": "return 1;" }),
+        )
         .await;
     match disabled_res {
         SurfaceResult::Error { error } => {
@@ -1295,7 +1352,12 @@ return { terms, upd };
 "#;
 
     let first = svc
-        .call(grant.clone(), "code.run", json!({ "code": script }))
+        .call(
+            &crate::mcp::circuit_breaker::McpCircuitBreaker::default(),
+            grant.clone(),
+            "code.run",
+            json!({ "code": script }),
+        )
         .await;
     let SurfaceResult::NeedsHuman { cell_abort, .. } = first else {
         panic!("expected NeedsHuman from terminal.list, got {first:?}");
@@ -1324,6 +1386,7 @@ return { terms, upd };
     host.provider_update_delay_ms.store(0, Ordering::SeqCst);
     let resumed = svc
         .call(
+            &crate::mcp::circuit_breaker::McpCircuitBreaker::default(),
             grant.clone(),
             "code.run",
             json!({ "code": script, "lineageId": lineage_id }),
@@ -1354,6 +1417,7 @@ return { terms, upd };
 
     let first2 = svc2
         .call(
+            &crate::mcp::circuit_breaker::McpCircuitBreaker::default(),
             grant2.clone(),
             "code.run",
             json!({ "code": script, "limits": { "cellWallMs": 1_000 } }),
@@ -1380,6 +1444,7 @@ return { terms, upd };
     host2.provider_update_delay_ms.store(0, Ordering::SeqCst);
     let resumed2 = svc2
         .call(
+            &crate::mcp::circuit_breaker::McpCircuitBreaker::default(),
             grant2,
             "code.run",
             json!({ "code": script, "lineageId": lineage_id2 }),
@@ -1419,7 +1484,14 @@ return { count: list.threads.length, upd };
         let svc = host.service();
         let grant = host.grant("claude").unwrap();
 
-        let res = svc.call(grant, "code.run", json!({ "code": script })).await;
+        let res = svc
+            .call(
+                &crate::mcp::circuit_breaker::McpCircuitBreaker::default(),
+                grant,
+                "code.run",
+                json!({ "code": script }),
+            )
+            .await;
         let SurfaceResult::NeedsHuman { cell_abort, .. } = res else {
             panic!("expected NeedsHuman, got {res:?}");
         };
@@ -1440,6 +1512,7 @@ return { count: list.threads.length, upd };
     // Unknown / expired lineageId MUST fail closed immediately with `journal_missing`!
     let missing = svc2
         .call(
+            &crate::mcp::circuit_breaker::McpCircuitBreaker::default(),
             grant2.clone(),
             "code.run",
             json!({ "code": script, "lineageId": "lin_unknown_expired_999" }),
@@ -1458,6 +1531,7 @@ return { count: list.threads.length, upd };
     // Resuming with the persisted lineageId replays step 0 from SQLite without calling thread.list!
     let resumed = svc2
         .call(
+            &crate::mcp::circuit_breaker::McpCircuitBreaker::default(),
             grant2,
             "code.run",
             json!({ "code": script, "lineageId": lineage_id }),

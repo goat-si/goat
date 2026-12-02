@@ -15,6 +15,7 @@ import type {
   TurnItemKnown,
 } from "@goat2/contracts-rs";
 import type { ProviderSkill, ProviderSlashCommand } from "./catalog.ts";
+import type { SpeechBackendMode, SpeechBridgeEvent, SpeechFeedResult } from "./speech/index.ts";
 
 export const PROTOCOL_VERSION = 1;
 
@@ -204,6 +205,57 @@ export type TurnOutcome =
   | { readonly type: "failed"; readonly reason: string }
   | { readonly type: "interrupted" };
 
+export interface SpeechStartParams {
+  readonly sessionId: string;
+  readonly sampleRateHz?: number;
+  readonly locale?: string;
+}
+
+export interface SpeechStartResult {
+  readonly sessionId: string;
+  readonly activeMode: SpeechBackendMode;
+  readonly maxBufferedBytes: number;
+}
+
+export interface SpeechFeedParams {
+  readonly sessionId: string;
+  readonly audioBase64: string;
+}
+
+export type SpeechFeedResponse = SpeechFeedResult;
+
+export interface SpeechSessionParams {
+  readonly sessionId: string;
+}
+
+export interface SpeechFinishResult {
+  readonly sessionId: string;
+  readonly text: string;
+  readonly activeMode: SpeechBackendMode;
+  readonly fallbackActive: boolean;
+}
+
+export interface SpeechCancelResult {
+  readonly sessionId: string;
+  readonly cancelled: true;
+}
+
+export type SpeechStatusResult =
+  | {
+      readonly available: false;
+      readonly state: "unavailable";
+      readonly reason: string;
+      readonly activeSessions: 0;
+    }
+  | {
+      readonly available: true;
+      readonly state: "ready";
+      readonly activeMode: SpeechBackendMode;
+      readonly fallbackActive: boolean;
+      readonly activeSessions: number;
+      readonly maxBufferedBytes: number;
+    };
+
 export type RequestKind = "approval" | "question" | "signin";
 
 export type EngineEvent =
@@ -268,6 +320,7 @@ export type EngineEvent =
       readonly inputIds: ReadonlyArray<string>;
       readonly status: { readonly type: "completed" } | { readonly type: "cancelled"; readonly reason: string };
     }
+  | { readonly type: "speech_event"; readonly event: SpeechBridgeEvent }
   | { readonly type: "exited"; readonly reason: string };
 
 export type ErrorCode = "bad_request" | "unavailable" | "start_failed" | "unsupported" | "transport" | "refused";

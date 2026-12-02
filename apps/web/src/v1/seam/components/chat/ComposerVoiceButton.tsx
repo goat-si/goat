@@ -1,11 +1,40 @@
-// Seam (lane F): replaces v1 apps/web/src/components/chat/ComposerVoiceButton.tsx @916b5cc. Voice input (dictation, speech models, environment speech) is not in GOAT 2. The lifted ComposerPrimaryActions only
-// draws the button when given voiceControl, which GOAT 2 never passes; the props type is v1's.
-// Listed in docs/PROVENANCE.md (v1 bridge table).
+// Seam: replaces v1 apps/web/src/components/chat/ComposerVoiceButton.tsx with an honest,
+// accessible GOAT 2 microphone button wired to GET /api/speech/status & POST /api/speech/transcribe.
+import { useId, useState, useSyncExternalStore } from "react";
 import type { EnvironmentId } from "@goat/contracts";
+import { hostHttpBase } from "../../../../host/hostHttpBase.ts";
+import { useWebT } from "../../../../i18n/index.ts";
+
+export interface ComposerSpeechCapability {
+  readonly backendAttached: boolean;
+  readonly state: "ready" | "unavailable";
+  readonly reason?: string;
+}
+
+export interface SpeechTranscribeRequest {
+  readonly audioBase64: string;
+  readonly sampleRateHz: number;
+  readonly locale?: string;
+}
+
+export type SpeechTranscribeResponse =
+  | {
+      readonly ok: true;
+      readonly text: string;
+      readonly accelerator: string;
+      readonly fallbackActive: boolean;
+      readonly totalBytes: number;
+    }
+  | {
+      readonly ok: false;
+      readonly code: string;
+      readonly message: string;
+    };
 
 export interface ComposerVoiceButtonProps {
   readonly disabled?: boolean;
   readonly onClick: () => void;
+  readonly speechStatusOverride?: ComposerSpeechCapability | null;
   readonly environmentSpeech?: {
     readonly label: string;
     readonly selected: boolean;
@@ -21,6 +50,286 @@ export interface ComposerVoiceButtonProps {
   };
 }
 
-export function ComposerVoiceButton(_props: ComposerVoiceButtonProps) {
-  return null;
+type ComposerSpeechProbeState =
+  | { readonly phase: "idle" }
+  | { readonly phase: "loading" }
+  | { readonly phase: "resolved"; readonly capability: ComposerSpeechCapability };
+
+const UNAVAILABLE_CAPABILITY: ComposerSpeechCapability = {
+  backendAttached: false,
+  state: "unavailable",
+};
+
+function resolveHostToken(): string | null {
+  if (typeof window === "undefined") return null;
+  const host = (window as { goat2Host?: { readonly token?: string | null } }).goat2Host;
+  if (typeof host?.token === "string" && host.token.length > 0) {
+    return host.token;
+  }
+  const fromQuery = new URLSearchParams(window.location.search).get("token");
+  return fromQuery && fromQuery.length > 0 ? fromQuery : null;
+}
+
+function parseCapability(raw: unknown): ComposerSpeechCapability | null {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  if (typeof record["backendAttached"] !== "boolean") return null;
+  if (record["state"] !== "ready" && record["state"] !== "unavailable") return null;
+  const reason = typeof record["reason"] === "string" ? record["reason"] : undefined;
+  return {
+    backendAttached: record["backendAttached"],
+    state: record["state"],
+    ...(reason !== undefined ? { reason } : {}),
+  };
+}
+
+export async function transcribeSpeechAudio(
+  input: SpeechTranscribeRequest,
+  fetchImpl: typeof fetch = fetch,
+): Promise<SpeechTranscribeResponse> {
+  const base = hostHttpBase();
+  if (!base) {
+    return {
+      ok: false,
+      code: "speech_unavailable",
+      message: "No GOAT host connected.",
+    };
+  }
+  const token = resolveHostToken();
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    Accept: "application/json",
+  };
+  if (token) {
+    headers["Authorization"] = `Bearer ${token}`;
+  }
+  const response = await fetchImpl(`${base}/api/speech/transcribe`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      audioBase64: input.audioBase64,
+      sampleRateHz: input.sampleRateHz,
+      ...(input.locale !== undefined ? { locale: input.locale } : {}),
+    }),
+  });
+  const payload: unknown = await response.json().catch(() => null);
+  if (typeof payload === "object" && payload !== null && !Array.isArray(payload)) {
+    const rec = payload as Record<string, unknown>;
+    if (response.ok && rec["ok"] === true && typeof rec["text"] === "string") {
+      return {
+        ok: true,
+        text: rec["text"],
+        accelerator: typeof rec["accelerator"] === "string" ? rec["accelerator"] : "cpu",
+        fallbackActive: rec["fallbackActive"] === true,
+        totalBytes: typeof rec["totalBytes"] === "number" ? rec["totalBytes"] : 0,
+      };
+    }
+    if (typeof rec["code"] === "string" && typeof rec["message"] === "string") {
+      return {
+        ok: false,
+        code: rec["code"],
+        message: rec["message"],
+      };
+    }
+  }
+  return {
+    ok: false,
+    code: response.status === 503 ? "speech_unavailable" : "transcription_failed",
+    message: `Speech transcription failed (${response.status}).`,
+  };
+}
+
+let probeState: ComposerSpeechProbeState = { phase: "idle" };
+let probeInFlight: Promise<void> | null = null;
+const probeListeners = new Set<() => void>();
+
+function notifyProbeListeners(): void {
+  for (const listener of probeListeners) {
+    listener();
+  }
+}
+
+export function refreshComposerSpeechCapability(fetchImpl: typeof fetch = fetch): Promise<void> {
+  if (probeInFlight !== null) return probeInFlight;
+  const base = hostHttpBase();
+  if (!base) {
+    probeState = { phase: "resolved", capability: UNAVAILABLE_CAPABILITY };
+    notifyProbeListeners();
+    return Promise.resolve();
+  }
+  probeState = { phase: "loading" };
+  notifyProbeListeners();
+
+  const token = resolveHostToken();
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (token) {
+    headers["Authorization"] = `Bearer ${token}`;
+  }
+  probeInFlight = fetchImpl(`${base}/api/speech/status`, { method: "GET", headers })
+    .then(async (response) => {
+      if (!response.ok) {
+        probeState = { phase: "resolved", capability: UNAVAILABLE_CAPABILITY };
+        return;
+      }
+      const parsed = parseCapability(await response.json().catch(() => null));
+      probeState = {
+        phase: "resolved",
+        capability: parsed ?? UNAVAILABLE_CAPABILITY,
+      };
+    })
+    .catch(() => {
+      probeState = { phase: "resolved", capability: UNAVAILABLE_CAPABILITY };
+    })
+    .finally(() => {
+      probeInFlight = null;
+      notifyProbeListeners();
+    });
+
+  return probeInFlight;
+}
+
+export function resetComposerSpeechCapabilityForTest(): void {
+  probeState = { phase: "idle" };
+  probeInFlight = null;
+  notifyProbeListeners();
+}
+
+function subscribeProbe(listener: () => void): () => void {
+  probeListeners.add(listener);
+  if (probeState.phase === "idle" && probeInFlight === null) {
+    void refreshComposerSpeechCapability();
+  }
+  return () => {
+    probeListeners.delete(listener);
+  };
+}
+
+function getProbeSnapshot(): ComposerSpeechProbeState {
+  return probeState;
+}
+
+function useComposerSpeechCapability(override?: ComposerSpeechCapability | null): ComposerSpeechProbeState {
+  const probed = useSyncExternalStore(
+    subscribeProbe,
+    getProbeSnapshot,
+    () => ({ phase: "idle" as const }),
+  );
+  if (override !== undefined && override !== null) {
+    return { phase: "resolved", capability: override };
+  }
+  return probed;
+}
+
+export function ComposerVoiceButton(props: ComposerVoiceButtonProps) {
+  const webT = useWebT();
+  const tooltipId = useId();
+  const [tooltipVisible, setTooltipVisible] = useState(false);
+  const state = useComposerSpeechCapability(props.speechStatusOverride);
+
+  const isChecking = state.phase === "idle" || state.phase === "loading";
+  const isReady =
+    state.phase === "resolved" &&
+    state.capability.state === "ready" &&
+    state.capability.backendAttached;
+  const isInteractive = isReady && !props.disabled;
+
+  const tooltipText = isChecking
+    ? webT("composer.voice.checkingTooltip")
+    : isReady
+      ? webT("composer.voice.readyTooltip")
+      : webT("composer.voice.unavailableTooltip");
+
+  const voiceStateAttr = isChecking ? "checking" : isReady ? "ready" : "unavailable";
+
+  return (
+    <span
+      style={{
+        position: "relative",
+        display: "inline-flex",
+        alignItems: "center",
+      }}
+      onMouseEnter={() => setTooltipVisible(true)}
+      onMouseLeave={() => setTooltipVisible(false)}
+    >
+      <button
+        type="button"
+        data-composer-voice-button=""
+        data-voice-state={voiceStateAttr}
+        aria-label={webT("composer.voice.ariaLabel")}
+        aria-disabled={!isInteractive ? "true" : undefined}
+        aria-describedby={tooltipVisible ? tooltipId : undefined}
+        onFocus={() => setTooltipVisible(true)}
+        onBlur={() => setTooltipVisible(false)}
+        onClick={() => {
+          if (!isInteractive) {
+            setTooltipVisible(true);
+            return;
+          }
+          props.onClick();
+        }}
+        style={{
+          display: "inline-flex",
+          alignItems: "center",
+          justifyContent: "center",
+          width: 28,
+          height: 28,
+          borderRadius: 999,
+          border: "1px solid var(--goat2-border, transparent)",
+          backgroundColor: isInteractive
+            ? "var(--goat2-surface-muted, rgba(127, 127, 127, 0.12))"
+            : "transparent",
+          color: isInteractive
+            ? "var(--goat2-ink, currentColor)"
+            : "var(--goat2-faint, #8F8F8F)",
+          opacity: isInteractive ? 1 : 0.6,
+          cursor: isInteractive ? "pointer" : "not-allowed",
+          padding: 0,
+        }}
+      >
+        <svg
+          width="15"
+          height="15"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.75"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <rect x="9" y="3" width="6" height="11" rx="3" />
+          <path d="M5 11a7 7 0 0 0 14 0" />
+          <path d="M12 18v3" />
+          <path d="M8.5 21h7" />
+        </svg>
+      </button>
+
+      {tooltipVisible ? (
+        <span
+          id={tooltipId}
+          role="tooltip"
+          data-composer-voice-tooltip=""
+          style={{
+            position: "absolute",
+            bottom: "calc(100% + 6px)",
+            right: 0,
+            zIndex: 40,
+            maxWidth: 260,
+            width: "max-content",
+            padding: "6px 9px",
+            borderRadius: 8,
+            backgroundColor: "var(--goat2-ink, #1A1A1A)",
+            color: "var(--goat2-surface, #FFFFFF)",
+            fontSize: 12,
+            lineHeight: "16px",
+            fontWeight: 400,
+            boxShadow: "0 4px 14px rgba(0, 0, 0, 0.16)",
+            pointerEvents: "none",
+          }}
+        >
+          {tooltipText}
+        </span>
+      ) : null}
+    </span>
+  );
 }

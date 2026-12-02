@@ -58,6 +58,7 @@ pub mod providers;
 pub mod remote_links;
 pub mod remote_update;
 pub mod remote_update_dispatch;
+pub mod sandbox;
 pub mod scheduled_tasks;
 pub mod screen;
 pub mod search;

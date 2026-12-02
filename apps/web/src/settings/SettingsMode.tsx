@@ -14,6 +14,8 @@ export const SETTINGS_APPEARANCE_PATH = "/settings/appearance";
 export const SETTINGS_COMPUTER_USE_PATH = "/settings/computer-use";
 /** Settings > Shortcuts: verbatim GOAT 1 KeybindingsSettingsPanel (Wave 6-W4). */
 export const SETTINGS_KEYBINDINGS_PATH = "/settings/keybindings";
+/** Settings > Voice: local speech capability status, installed models, and dictation preferences. */
+export const SETTINGS_VOICE_PATH = "/settings/voice";
 /** Settings > Archived threads: v1's archived thread list with Unarchive (P5-T, settings/ArchivedThreadsPage.tsx). */
 export const SETTINGS_ARCHIVED_PATH = "/settings/archived";
 export const SETTINGS_PROJECTS_PATH = "/settings/projects";

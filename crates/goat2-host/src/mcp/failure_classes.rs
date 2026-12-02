@@ -60,6 +60,8 @@ pub(crate) fn class_of(reason: &str) -> Option<FailureClass> {
         "thread_not_interruptible" => before(Conflict),
         "not_home" => before(Conflict),
         "conflict" => before(Conflict),
+        // Circuit breaker refused the call before invoking the downstream tool/provider.
+        "circuit_open" => before(Unavailable),
         "provider_unavailable" => before(Unavailable),
         // A launch refused because the provider's CLI is missing there; install it, then retry.
         "provider_cli_missing" => fixable(FailedPrecondition),
@@ -392,6 +394,18 @@ mod tests {
         assert_eq!(
             class_of("run_not_found"),
             Some(before(ErrorCode::FailedPrecondition))
+        );
+    }
+
+    #[test]
+    fn circuit_open_is_unavailable_before_effects() {
+        assert_eq!(
+            class_of("circuit_open"),
+            Some(super::FailureClass {
+                code: ErrorCode::Unavailable,
+                nothing_ran: true,
+                releases_key: false,
+            })
         );
     }
 }

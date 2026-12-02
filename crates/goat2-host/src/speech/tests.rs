@@ -1344,3 +1344,337 @@ async fn speech_ws_accepts_single_use_ticket_and_rejects_replay_or_origin_mismat
     service.shutdown().await;
     server.abort();
 }
+
+fn build_pcm16_wav(sample_rate_hz: u32, pcm16: &[u8]) -> Vec<u8> {
+    let data_len = u32::try_from(pcm16.len()).expect("wav data len");
+    let riff_size = 36u32 + data_len;
+    let byte_rate = sample_rate_hz * 2;
+    let mut out = Vec::with_capacity(44 + pcm16.len());
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&riff_size.to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    out.extend_from_slice(&1u16.to_le_bytes()); // mono
+    out.extend_from_slice(&sample_rate_hz.to_le_bytes());
+    out.extend_from_slice(&byte_rate.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes()); // block align
+    out.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_len.to_le_bytes());
+    out.extend_from_slice(pcm16);
+    out
+}
+
+#[tokio::test]
+async fn speech_http_status_and_models_require_auth_and_report_honest_availability() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let service = SpeechService::new(tmp.path().to_path_buf(), "tok-status".to_owned());
+    // Ensure default unattached state even if host env had GOAT2_ENABLE_SPEECH_RELAY set.
+    service.detach_backend();
+
+    // Populate models dir with one installed model, one `.part` staging file, and one hidden file.
+    tokio::fs::create_dir_all(service.models().models_dir())
+        .await
+        .expect("mkdir models");
+    tokio::fs::write(
+        service.models().models_dir().join("whisper-tiny.gguf"),
+        vec![0xAB; 2048],
+    )
+    .await
+    .expect("write installed model");
+    tokio::fs::write(
+        service
+            .models()
+            .models_dir()
+            .join("whisper-base.gguf.0123456789ab.part"),
+        vec![0xCD; 512],
+    )
+    .await
+    .expect("write part file");
+    tokio::fs::write(service.models().models_dir().join(".hidden"), b"ignore")
+        .await
+        .expect("write hidden file");
+
+    let (port, server) = spawn_speech_server(service.clone()).await;
+    let client = reqwest::Client::new();
+
+    // Unauthenticated status & models -> 401
+    let unauth_status = client
+        .get(format!("http://127.0.0.1:{port}{SPEECH_STATUS_PATH}"))
+        .send()
+        .await
+        .expect("unauth status req");
+    assert_eq!(unauth_status.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    let unauth_models = client
+        .get(format!("http://127.0.0.1:{port}{SPEECH_MODELS_PATH}"))
+        .send()
+        .await
+        .expect("unauth models req");
+    assert_eq!(unauth_models.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    // Authenticated status when unattached -> 200 with honest unavailable state + installed models
+    let resp = client
+        .get(format!("http://127.0.0.1:{port}{SPEECH_STATUS_PATH}"))
+        .bearer_auth("tok-status")
+        .send()
+        .await
+        .expect("auth status req");
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    let status: SpeechCapabilityStatus = resp.json().await.expect("parse capability status");
+    assert!(!status.backend_attached);
+    assert_eq!(status.state, SpeechCapabilityState::Unavailable);
+    assert!(status.reason.is_some());
+    assert_eq!(status.active_sessions, 0);
+    assert_eq!(
+        status.models,
+        vec![InstalledSpeechModel {
+            filename: "whisper-tiny.gguf".to_owned(),
+            size_bytes: 2048,
+        }]
+    );
+
+    // Authenticated GET /api/speech/models returns only installed models (no .part or dotfiles)
+    let models_resp = client
+        .get(format!("http://127.0.0.1:{port}{SPEECH_MODELS_PATH}"))
+        .bearer_auth("tok-status")
+        .send()
+        .await
+        .expect("auth models req");
+    assert_eq!(models_resp.status(), reqwest::StatusCode::OK);
+    let models_body: SpeechModelsResponse = models_resp.json().await.expect("parse models");
+    assert_eq!(models_body.models, status.models);
+
+    // Dynamically attach a backend -> status transitions cleanly to ready
+    service.attach_backend(MockSpeechBackend::simple());
+    let ready_resp = client
+        .get(format!("http://127.0.0.1:{port}{SPEECH_STATUS_PATH}"))
+        .bearer_auth("tok-status")
+        .send()
+        .await
+        .expect("ready status req");
+    assert_eq!(ready_resp.status(), reqwest::StatusCode::OK);
+    let ready_status: SpeechCapabilityStatus = ready_resp.json().await.expect("parse ready status");
+    assert!(ready_status.backend_attached);
+    assert_eq!(ready_status.state, SpeechCapabilityState::Ready);
+    assert_eq!(ready_status.reason, None);
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn speech_http_transcribe_enforces_auth_bounds_honest_503_and_gpu_fallback() {
+    use base64::Engine as _;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let service = SpeechService::with_components(
+        tmp.path().to_path_buf(),
+        "tok-http".to_owned(),
+        MockSpeechBackend::gpu_crashing(),
+        AccelerationStateMachine::new(AccelerationPreference::Auto, true, "gpu0"),
+    );
+    service.detach_backend();
+
+    let (port, server) = spawn_speech_server(service.clone()).await;
+    let client = reqwest::Client::new();
+    let url = format!("http://127.0.0.1:{port}{SPEECH_TRANSCRIBE_PATH}");
+
+    let pcm16 = vec![0x34u8; 3200];
+    let audio_b64 = base64::engine::general_purpose::STANDARD.encode(&pcm16);
+
+    // 1. Unauthenticated -> 401
+    let resp = client
+        .post(&url)
+        .json(&json!({ "audioBase64": audio_b64, "sampleRateHz": 16000, "locale": "en" }))
+        .send()
+        .await
+        .expect("unauth transcribe");
+    assert_eq!(resp.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    // 2. Unattached backend -> honest 503 with structured JSON error
+    let resp = client
+        .post(&url)
+        .bearer_auth("tok-http")
+        .json(&json!({ "audioBase64": audio_b64, "sampleRateHz": 16000, "locale": "en" }))
+        .send()
+        .await
+        .expect("unavailable transcribe");
+    assert_eq!(resp.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
+    let err_json: serde_json::Value = resp.json().await.expect("503 json");
+    assert_eq!(err_json["ok"], false);
+    assert_eq!(err_json["code"], "speech_unavailable");
+
+    // 3. Invalid payloads -> 400 (bad base64, odd PCM16 length, bad sampleRateHz)
+    let bad_b64 = client
+        .post(&url)
+        .bearer_auth("tok-http")
+        .json(&json!({ "audioBase64": "!!!not-base64!!!", "sampleRateHz": 16000 }))
+        .send()
+        .await
+        .expect("bad base64");
+    assert_eq!(bad_b64.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    let odd_pcm = base64::engine::general_purpose::STANDARD.encode([0x01u8, 0x02, 0x03]);
+    let bad_odd = client
+        .post(&url)
+        .bearer_auth("tok-http")
+        .json(&json!({ "audioBase64": odd_pcm, "sampleRateHz": 16000 }))
+        .send()
+        .await
+        .expect("odd pcm");
+    assert_eq!(bad_odd.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    let bad_rate = client
+        .post(&url)
+        .bearer_auth("tok-http")
+        .json(&json!({ "audioBase64": audio_b64, "sampleRateHz": 1234 }))
+        .send()
+        .await
+        .expect("bad rate");
+    assert_eq!(bad_rate.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    // 4. Oversized body (> 22 MiB) -> 413 Payload Too Large
+    let oversized_body = vec![b'A'; SPEECH_HTTP_TRANSCRIBE_MAX_BODY_BYTES + 128];
+    let too_large = client
+        .post(&url)
+        .bearer_auth("tok-http")
+        .header("Content-Type", "audio/pcm")
+        .body(oversized_body)
+        .send()
+        .await
+        .expect("oversized body");
+    assert_eq!(too_large.status(), reqwest::StatusCode::PAYLOAD_TOO_LARGE);
+    let too_large_json: serde_json::Value = too_large.json().await.expect("413 json");
+    assert_eq!(too_large_json["ok"], false);
+    assert_eq!(too_large_json["code"], "payload_too_large");
+
+    // 5. Attach GPU-crashing mock backend -> triggers GPU->CPU fallback and returns 200 transcript
+    service.attach_backend(MockSpeechBackend::gpu_crashing());
+    let ok_resp = client
+        .post(&url)
+        .bearer_auth("tok-http")
+        .json(&json!({ "audioBase64": audio_b64, "sampleRateHz": 16000, "locale": "ko" }))
+        .send()
+        .await
+        .expect("attached transcribe");
+    assert_eq!(ok_resp.status(), reqwest::StatusCode::OK);
+    let ok_json: serde_json::Value = ok_resp.json().await.expect("200 json");
+    assert_eq!(ok_json["ok"], true);
+    assert_eq!(ok_json["text"], "final:3200b:16000:ko:cpu");
+    assert_eq!(ok_json["accelerator"], "cpu");
+    assert_eq!(ok_json["fallbackActive"], true);
+    assert_eq!(ok_json["totalBytes"], 3200);
+
+    // 6. WAV container binary POST extracts PCM16 data and WAV sample rate cleanly
+    let wav_bytes = build_pcm16_wav(24_000, &pcm16);
+    let wav_resp = client
+        .post(format!("{url}?locale=en"))
+        .bearer_auth("tok-http")
+        .header("Content-Type", "audio/wav")
+        .body(wav_bytes)
+        .send()
+        .await
+        .expect("wav transcribe");
+    assert_eq!(wav_resp.status(), reqwest::StatusCode::OK);
+    let wav_json: serde_json::Value = wav_resp.json().await.expect("wav json");
+    assert_eq!(wav_json["ok"], true);
+    assert_eq!(wav_json["text"], "final:3200b:24000:en:cpu");
+    assert_eq!(wav_json["totalBytes"], 3200);
+
+    assert_eq!(service.active_session_count(), 0);
+    server.abort();
+}
+
+#[tokio::test]
+async fn speech_ws_works_end_to_end_after_dynamic_attach_and_fails_closed_after_detach() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let service = SpeechService::new(tmp.path().to_path_buf(), "tok-dyn".to_owned());
+    service.detach_backend();
+
+    let (port, server) = spawn_speech_server(service.clone()).await;
+
+    // Before attach -> 503
+    let err = tokio_tungstenite::connect_async(format!(
+        "ws://127.0.0.1:{port}/ws/speech/dyn-1?token=tok-dyn"
+    ))
+    .await
+    .expect_err("unattached ws must fail with 503");
+    match err {
+        tokio_tungstenite::tungstenite::Error::Http(resp) => {
+            assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        }
+        other => panic!("expected HTTP 503, got {other:?}"),
+    }
+
+    // Dynamically attach backend -> WS works end-to-end
+    service.attach_backend(MockSpeechBackend::simple());
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!(
+        "ws://127.0.0.1:{port}/ws/speech/dyn-2?token=tok-dyn"
+    ))
+    .await
+    .expect("ws connects after attach_backend");
+
+    ws.send(ClientMsg::Text(
+        json!({"type": "start", "sampleRateHz": 16000, "locale": "en"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .expect("send start");
+    assert!(matches!(
+        recv_json_event(&mut ws).await,
+        SpeechServerEvent::Ready { .. }
+    ));
+
+    ws.send(ClientMsg::Binary(vec![0x55u8; 640].into()))
+        .await
+        .expect("send audio");
+    assert_eq!(
+        recv_json_event(&mut ws).await,
+        SpeechServerEvent::Partial {
+            session_id: "dyn-2".to_owned(),
+            text: "chunk-1:640b:cpu".to_owned(),
+            accelerator: "cpu".to_owned(),
+        }
+    );
+
+    ws.send(ClientMsg::Text(
+        json!({"type": "finish"}).to_string().into(),
+    ))
+    .await
+    .expect("send finish");
+    assert_eq!(
+        recv_json_event(&mut ws).await,
+        SpeechServerEvent::Final {
+            session_id: "dyn-2".to_owned(),
+            text: "final:640b:16000:en:cpu".to_owned(),
+            total_bytes: 640,
+            accelerator: "cpu".to_owned(),
+        }
+    );
+    assert_eq!(
+        recv_json_event(&mut ws).await,
+        SpeechServerEvent::Closed {
+            session_id: "dyn-2".to_owned(),
+            reason: "finished".to_owned(),
+        }
+    );
+
+    // Detach -> subsequent WS upgrade fails closed again with 503
+    service.detach_backend();
+    let err = tokio_tungstenite::connect_async(format!(
+        "ws://127.0.0.1:{port}/ws/speech/dyn-3?token=tok-dyn"
+    ))
+    .await
+    .expect_err("detached ws must fail with 503");
+    match err {
+        tokio_tungstenite::tungstenite::Error::Http(resp) => {
+            assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        }
+        other => panic!("expected HTTP 503, got {other:?}"),
+    }
+
+    server.abort();
+}

@@ -5,7 +5,7 @@ mod shell_environment;
 
 use std::io::Read;
 
-use goat2_host::config::Command;
+use goat2_host::config::{Command, UpdateCommand};
 use goat2_host::server::{ALREADY_RUNNING_EXIT, StartError};
 
 /// Runs the calling thread at macOS QoS user-initiated, so the host stays responsive when the
@@ -33,6 +33,10 @@ fn main() {
         }
     }
     shell_environment::restore_home();
+    // Best-effort cleanup of any stale `.old` binary left behind after a Windows self-update swap.
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = goat2_host::service::updater::cleanup_stale_old_binary(&exe);
+    }
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     match goat2_host::service::env::take_service_unit(&mut args) {
         Ok(Some(unit)) => {
@@ -90,16 +94,33 @@ fn main() {
             println!("{report}");
             std::process::exit(if running { 0 } else { 1 });
         }
-        Ok(Command::Update(options)) => match goat2_host::update::run(&options) {
-            Ok(report) => {
-                println!("{report}");
-                return;
+        Ok(Command::Update(UpdateCommand::Archive(options))) => {
+            match goat2_host::update::run(&options) {
+                Ok(report) => {
+                    println!("{report}");
+                    return;
+                }
+                Err(err) => {
+                    eprintln!("goat2-host update: {err}");
+                    std::process::exit(1);
+                }
             }
-            Err(err) => {
-                eprintln!("goat2-host update: {err}");
-                std::process::exit(1);
+        }
+        Ok(Command::Update(UpdateCommand::Signed(options))) => {
+            match goat2_host::service::updater::run_signed_cli_update(&options) {
+                Ok(receipt) => {
+                    println!(
+                        "{}",
+                        serde_json::to_string(&receipt).expect("signed update receipt json")
+                    );
+                    return;
+                }
+                Err(err) => {
+                    eprintln!("goat2-host update: {err}");
+                    std::process::exit(1);
+                }
             }
-        },
+        }
         Ok(Command::Stop { data_dir }) => match goat2_host::server::request_stop(&data_dir) {
             Ok(report) => {
                 println!("{report}");

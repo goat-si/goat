@@ -508,8 +508,6 @@ impl ProjectScripts {
         let script_id = script_id.into();
         let wt_path = PathBuf::from(&worktree_path);
 
-        let mut cmd = tokio::process::Command::new(shell);
-        cmd.arg("-c").arg(command).current_dir(&wt_path);
         let home = std::env::var_os("HOME")
             .filter(|s| !s.is_empty())
             .map(PathBuf::from);
@@ -527,13 +525,47 @@ impl ProjectScripts {
             scratch_dir: scratch_dir.as_deref(),
             home: home.as_deref(),
         };
-        for (k, v) in crate::worktree::setup_script::setup_script_env_with_options(
+        let env_overrides = crate::worktree::setup_script::setup_script_env_with_options(
             project_root,
             Some(&wt_path),
             &env_opts,
-        ) {
-            cmd.env(k, v);
-        }
+        );
+        let sandbox_cfg = crate::sandbox::HostSandboxConfig::from_env()
+            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
+        let mut sandboxed = if sandbox_cfg.mode.is_enabled() {
+            let policy = crate::sandbox::build_workspace_policy(
+                &wt_path,
+                &[project_root.to_path_buf()],
+                &[],
+                &sandbox_cfg,
+            )
+            .map_err(|err| std::io::Error::new(std::io::ErrorKind::PermissionDenied, err))?;
+            Some(
+                crate::sandbox::prepare_sandboxed_tokio_command(
+                    shell,
+                    ["-c", command],
+                    &wt_path,
+                    &env_overrides,
+                    &policy,
+                    sandbox_cfg.launcher_bin.as_deref(),
+                )
+                .map_err(|err| std::io::Error::new(std::io::ErrorKind::PermissionDenied, err))?,
+            )
+        } else {
+            None
+        };
+
+        let mut plain_cmd;
+        let cmd = if let Some(prepared) = sandboxed.as_mut() {
+            prepared.command_mut()
+        } else {
+            plain_cmd = tokio::process::Command::new(shell);
+            plain_cmd.arg("-c").arg(command).current_dir(&wt_path);
+            for (k, v) in env_overrides {
+                plain_cmd.env(k, v);
+            }
+            &mut plain_cmd
+        };
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -543,6 +575,7 @@ impl ProjectScripts {
         goat2_engine_api::node_inspector::remove_inspector_node_options(cmd.as_std_mut(), true);
 
         let child = cmd.spawn()?;
+        drop(sandboxed);
         let pid = child.id().ok_or_else(|| {
             std::io::Error::other("spawned script child exited before reporting a PID")
         })?;

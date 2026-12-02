@@ -6,6 +6,8 @@ export {
   SpeechBackendCrashError,
   type SpeechBackendMode,
   type SpeechBridgeEvent,
+  type SpeechBridgeEventListener,
+  type SpeechBridgeStatus,
   type SpeechFallbackReason,
   type SpeechFeedResult,
   type SpeechSessionOptions,

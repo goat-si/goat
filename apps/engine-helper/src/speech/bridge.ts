@@ -5,6 +5,8 @@ import {
   SpeechBackendCrashError,
   type SpeechBackendMode,
   type SpeechBridgeEvent,
+  type SpeechBridgeEventListener,
+  type SpeechBridgeStatus,
   type SpeechFeedResult,
   type SpeechSessionOptions,
   type SpeechTranscriptionBackend,
@@ -66,7 +68,8 @@ export class SpeechWorkerBridge {
   readonly #gpuBackend: SpeechTranscriptionBackend | undefined;
   readonly #cpuBackend: SpeechTranscriptionBackend;
   readonly #maxBufferedBytes: number;
-  readonly #onEvent: ((event: SpeechBridgeEvent) => void) | undefined;
+  readonly #onEvent: SpeechBridgeEventListener | undefined;
+  readonly #listeners = new Set<SpeechBridgeEventListener>();
   readonly #sessions = new Map<string, SessionState>();
   #activeMode: SpeechBackendMode;
   #fallbackActive = false;
@@ -82,6 +85,24 @@ export class SpeechWorkerBridge {
     this.#maxBufferedBytes = Math.min(configuredLimit, SPEECH_BACKPRESSURE_LIMIT_BYTES);
     this.#onEvent = options.onEvent;
     this.#activeMode = options.gpuBackend !== undefined ? "gpu" : "cpu";
+  }
+
+  addEventListener(listener: SpeechBridgeEventListener): () => void {
+    this.#listeners.add(listener);
+    return () => {
+      this.#listeners.delete(listener);
+    };
+  }
+
+  status(): SpeechBridgeStatus {
+    return {
+      available: true,
+      state: "ready",
+      activeMode: this.#activeMode,
+      fallbackActive: this.#fallbackActive,
+      activeSessions: this.#sessions.size,
+      maxBufferedBytes: this.#maxBufferedBytes,
+    };
   }
 
   activeMode(): SpeechBackendMode {
@@ -323,6 +344,9 @@ export class SpeechWorkerBridge {
 
   #emit(event: SpeechBridgeEvent): void {
     this.#onEvent?.(event);
+    for (const listener of this.#listeners) {
+      listener(event);
+    }
   }
 
   #ensurePump(state: SessionState): void {

@@ -134,6 +134,14 @@ pub enum DownloadOutcome {
     },
 }
 
+/// Summary of a verified/installed model file present in the local speech models directory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledSpeechModel {
+    pub filename: String,
+    pub size_bytes: u64,
+}
+
 /// Manages resumable, SHA-256-verified speech model downloads under `<data_dir>/speech/models`.
 #[derive(Debug, Clone)]
 pub struct ModelDownloadManager {
@@ -159,6 +167,35 @@ impl ModelDownloadManager {
 
     pub fn models_dir(&self) -> &Path {
         &self.models_dir
+    }
+
+    /// Lists regular, non-hidden, non-`.part` model files currently installed in `models_dir`.
+    pub fn list_installed_models(&self) -> Vec<InstalledSpeechModel> {
+        let Ok(entries) = std::fs::read_dir(&self.models_dir) else {
+            return Vec::new();
+        };
+        let mut installed = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if !meta.file_type().is_file() {
+                continue;
+            }
+            let Some(filename) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if filename.starts_with('.') || filename.ends_with(".part") {
+                continue;
+            }
+            installed.push(InstalledSpeechModel {
+                filename,
+                size_bytes: meta.len(),
+            });
+        }
+        installed.sort_by(|a, b| a.filename.cmp(&b.filename));
+        installed
     }
 
     /// Validated final path for a model file.

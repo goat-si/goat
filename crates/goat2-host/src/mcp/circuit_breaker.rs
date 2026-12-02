@@ -21,11 +21,11 @@ pub const PROVIDER_WIDE_TOOL: &str = "*";
 /// Default consecutive/windowed failure count that opens a circuit.
 pub const DEFAULT_FAILURE_THRESHOLD: usize = 5;
 
-/// Default sliding failure window duration.
-pub const DEFAULT_FAILURE_WINDOW: Duration = Duration::from_secs(60);
+/// Default sliding failure window duration (10 minutes).
+pub const DEFAULT_FAILURE_WINDOW: Duration = Duration::from_secs(600);
 
-/// Default open-state cooldown duration before admitting a half-open probe.
-pub const DEFAULT_COOLDOWN: Duration = Duration::from_secs(30);
+/// Default open-state cooldown duration before admitting a half-open probe (10 minutes).
+pub const DEFAULT_COOLDOWN: Duration = Duration::from_secs(600);
 
 /// Default number of concurrent probes admitted in half-open state.
 pub const DEFAULT_HALF_OPEN_MAX_PROBES: usize = 1;
@@ -1184,5 +1184,51 @@ mod tests {
         );
         assert_eq!(breaker.stats().tracked_keys, 2);
         assert_eq!(breaker.stats().evictions, 2);
+    }
+
+    #[test]
+    fn default_config_uses_ten_minute_window_and_open_cooldown() {
+        assert_eq!(DEFAULT_FAILURE_WINDOW, Duration::from_secs(600));
+        assert_eq!(DEFAULT_COOLDOWN, Duration::from_secs(600));
+
+        let breaker = McpCircuitBreaker::with_default_config();
+        assert_eq!(breaker.config().window, Duration::from_secs(600));
+        assert_eq!(breaker.config().cooldown, Duration::from_secs(600));
+        assert_eq!(
+            breaker.config().failure_threshold,
+            DEFAULT_FAILURE_THRESHOLD
+        );
+
+        let key = CircuitKey::new("external-mcp", "query");
+        let t0 = Instant::now();
+        for i in 0..DEFAULT_FAILURE_THRESHOLD {
+            breaker
+                .acquire_at(key.clone(), t0 + Duration::from_secs(i as u64))
+                .unwrap()
+                .record_failure_at(t0 + Duration::from_secs(i as u64));
+        }
+
+        let opened_at = t0 + Duration::from_secs((DEFAULT_FAILURE_THRESHOLD - 1) as u64);
+        // Still open at 599s into the 10-minute (600s) cooldown.
+        let err = breaker
+            .acquire_at(key.clone(), opened_at + Duration::from_secs(599))
+            .unwrap_err();
+        assert_eq!(err.code, CIRCUIT_OPEN_ERROR_CODE);
+        assert_eq!(err.state, "open");
+        assert_eq!(err.retry_after_ms, 1_000);
+
+        // At 600s, a half-open probe is admitted and recovery closes the circuit.
+        let probe = breaker
+            .acquire_at(key.clone(), opened_at + Duration::from_secs(600))
+            .unwrap();
+        assert!(probe.is_half_open_probe());
+        probe.record_success_at(opened_at + Duration::from_secs(601));
+        assert_eq!(
+            breaker
+                .snapshot_at(&key, opened_at + Duration::from_secs(601))
+                .unwrap()
+                .state,
+            CircuitState::Closed
+        );
     }
 }

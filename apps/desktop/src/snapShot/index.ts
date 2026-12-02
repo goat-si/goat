@@ -2,9 +2,11 @@ export {
   DEFAULT_SNAPSHOT_TIMEOUT_MS,
   MacSnapShotCapturer,
   MacSnapShotError,
+  PNG_MAGIC_BYTES,
   SCREENCAPTURE_BINARY,
   buildScreenCaptureArgs,
   captureMacSnapShot,
+  isPngBuffer,
   type ExecFileOutput,
   type MacSnapShotDeps,
   type MacSnapShotErrorCode,
@@ -14,3 +16,14 @@ export {
   type MacSnapShotResult,
   type ScreenRecordingAccessStatus,
 } from "./MacSnapShot.ts";
+export {
+  installMacSnapShotIpc,
+  normalizeScreenRecordingAccessStatus,
+  parseMacSnapShotOptions,
+  type InstallMacSnapShotIpcOptions,
+  type MacSnapShotIpcController,
+  type MacSnapShotIpcErrorCode,
+  type MacSnapShotIpcEvent,
+  type MacSnapShotIpcMain,
+  type MacSnapShotIpcResult,
+} from "./ipc.ts";
