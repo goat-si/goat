@@ -10073,6 +10073,8 @@ mod tests {
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let url = format!("ws://{addr}/ws");
         let mut ws = connect(&url).await;
+        // A local UI connection to a core Host first receives the computer-use emergency stop state.
+        assert_eq!(read(&mut ws).await["type"], "computer_use_state");
 
         // 1. subscribe_settings reports defaults and externalMcpInjectionEnabled: true.
         write(
@@ -10387,6 +10389,8 @@ mod tests {
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let url = format!("ws://{addr}/ws");
         let mut ws = connect(&url).await;
+        // A local UI connection to a core Host first receives the computer-use emergency stop state.
+        assert_eq!(read(&mut ws).await["type"], "computer_use_state");
 
         // 1. Unified rescan_global_skills returns all roots in exact precedence + built-ins.
         write(
