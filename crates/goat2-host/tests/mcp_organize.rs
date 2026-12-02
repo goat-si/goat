@@ -33,6 +33,7 @@ async fn organize_checks_ownership_and_pins_child() {
     .unwrap();
     let parent = host
         .command(ClientFrame::StartThread {
+            context_records: None,
             attachments: None,
             machine: None,
             req_id: "r".into(),

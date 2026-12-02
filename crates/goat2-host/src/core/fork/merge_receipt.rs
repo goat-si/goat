@@ -403,6 +403,7 @@ mod tests {
                     mode: InputMode::Followup,
                     text: "merge".into(),
                     attachments: vec![],
+                    context_records: vec![],
                     client_request_id: "found".into(),
                     created_by: None,
                     sender_thread_id: None,

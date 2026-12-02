@@ -3,6 +3,7 @@ import type { RequestOutcome, RuntimeMode } from "@goat2/contracts-rs";
 import type { PermissionRequest, PermissionRule, PermissionReplyInput } from "@opencode/client";
 import { HelperError } from "../../protocol.ts";
 import { knownRuntimeMode } from "../../runtimeMode.ts";
+import { detectGoatScreenCall, formatGoatScreenApproval, isNonCacheableGoatApproval, sanitizeApprovalPart, type FormattedApproval } from "../../screenApproval.ts";
 
 // Adapted from v2/sessionRules.ts and v2/mcpNames.ts at 916b5ccc1b.
 export type Rule = PermissionRule;
@@ -22,6 +23,25 @@ export const goatMcpServerName = (threadId: string): string => {
   return sanitized === threadId && sanitized.length <= 56 ? `goat-${sanitized}` : `goat-${digest(threadId)}`;
 };
 export const cuaMcpServerName = (threadId: string): string => `cua-driver-${digest(threadId)}`;
+
+export const isScreenPermissionAction = (action: string): boolean => {
+  const lower = action.trim().toLowerCase();
+  return lower === "goat_screen_run" || lower.endsWith("_goat_screen_run");
+};
+
+export const isNonCacheablePermissionAction = (action: string): boolean => {
+  const lower = action.trim().toLowerCase();
+  return (
+    lower === "goat_screen_run" ||
+    lower === "goat_call" ||
+    lower === "goat_run" ||
+    lower === "goat_code_run" ||
+    lower.endsWith("_goat_screen_run") ||
+    lower.endsWith("_goat_call") ||
+    lower.endsWith("_goat_run") ||
+    lower.endsWith("_goat_code_run")
+  );
+};
 
 export function sessionRules(policy: RulesPolicy, paths: ReadonlyArray<Rule>, grants: ReadonlyArray<Rule>, names: McpServerNames | null, subagentsOff: boolean): Rule[] {
   const mode = knownRuntimeMode(policy.runtimeMode);
@@ -76,10 +96,46 @@ export function permissionReply(request: PermissionRequest, outcome: RequestOutc
   if (!["accept", "acceptForSession", "acceptAlways", "decline", "cancel"].includes(outcome)) throw new HelperError("bad_request", "OpenCode permission requires an approval decision");
   const approved = outcome === "accept" || outcome === "acceptForSession" || outcome === "acceptAlways";
   const next = [...grants];
-  if (outcome === "acceptForSession" || outcome === "acceptAlways") {
+  if ((outcome === "acceptForSession" || outcome === "acceptAlways") && !isNonCacheablePermissionAction(request.action)) {
     for (const resource of request.save ?? []) {
       if (!next.some((entry) => entry.action === request.action && entry.resource === resource)) next.push({ action: request.action, resource, effect: "allow" });
     }
   }
   return { reply: { sessionID: request.sessionID, requestID: request.id, decision: approved ? "once" : "reject", ...(outcome === "decline" ? { message: "The user declined this request." } : {}) }, grants: next };
+}
+
+export function formatOpenCode2Approval(
+  request: PermissionRequest,
+  tool?: { readonly name: string; readonly input: Record<string, unknown> },
+  goatServer?: string,
+): FormattedApproval {
+  const callId = request.source?.id ?? request.id;
+  const candidates = [request.action, tool?.name];
+  const screen = detectGoatScreenCall({
+    candidates,
+    inputs: [tool?.input, request.metadata],
+    ...(goatServer === undefined ? {} : { goatServer }),
+  });
+  if (screen !== undefined) {
+    return formatGoatScreenApproval(screen, callId);
+  }
+  if (isScreenPermissionAction(request.action) && goatServer === undefined) {
+    return formatGoatScreenApproval("direct", callId);
+  }
+  const verified = tool?.name ?? request.action;
+  const cleanVerified = sanitizeApprovalPart(verified);
+  const cleanCallId = sanitizeApprovalPart(callId);
+  const nonCacheable =
+    isNonCacheablePermissionAction(request.action) ||
+    isNonCacheableGoatApproval({
+      candidates,
+      ...(goatServer === undefined ? {} : { goatServer }),
+    });
+  return {
+    summary: `OpenCode ${request.action} approval`,
+    prompt: `OpenCode ${cleanVerified || request.action} approval`,
+    ...(tool?.name ? { reason: cleanCallId.length > 0 ? `Tool: ${sanitizeApprovalPart(tool.name)}; call ${cleanCallId}` : `Tool: ${sanitizeApprovalPart(tool.name)}` } : {}),
+    isScreen: false,
+    nonCacheable,
+  };
 }

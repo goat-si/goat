@@ -220,6 +220,7 @@ impl T {
         let id = self
             .host
             .command(ClientFrame::StartThread {
+                context_records: None,
                 machine: None,
                 req_id: key.into(),
                 client_request_id: key.into(),

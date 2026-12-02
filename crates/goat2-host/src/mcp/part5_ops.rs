@@ -3321,6 +3321,7 @@ mod tests {
             .unwrap();
         let resp = host
             .command(ClientFrame::StartThread {
+                context_records: None,
                 attachments: None,
                 machine: None,
                 req_id: "bot-clone".into(),

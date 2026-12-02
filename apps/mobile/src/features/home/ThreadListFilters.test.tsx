@@ -107,6 +107,7 @@ vi.mock("../../state/threads", () => ({
 import { PROJECT_PICKER_SHEET_THRESHOLD, ThreadListFilters } from "./ThreadListFilters";
 import { useHomeListOptions } from "./home-list-options";
 import { resetFleetUiState, selectFleetMachine } from "../fleet/fleetModel";
+import { remoteMachineKey } from "../fleet/threadMachine";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -135,6 +136,9 @@ describe("ThreadListFilters project picker scaling", () => {
     expect(host.textContent).toBe("env-mac");
     act(() => host.querySelector("button")?.click());
     expect(host.textContent).toBe("env-linux");
+    const remote = remoteMachineKey(mac, "peer-1");
+    act(() => selectFleetMachine(remote));
+    expect(host.textContent).toBe(remote);
     act(() => selectFleetMachine(null));
     expect(host.textContent).toBe("all");
     act(() => root.unmount());

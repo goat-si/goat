@@ -2678,20 +2678,82 @@ impl CuaAppEngine {
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned)
         };
-        let bundle_id = string("bundle_id").or_else(|| string("bundleId"));
+        let mut bundle_id = string("bundle_id").or_else(|| string("bundleId"));
         let name = string("name");
-        let requested = args
-            .get("window_id")
-            .or_else(|| args.get("windowId"))
-            .and_then(Value::as_u64)
-            .filter(|w| *w > 0)
-            .ok_or_else(|| {
-                not_sent(
+        let raw_bundle_arg = args.get("bundle_id").or_else(|| args.get("bundleId"));
+        let raw_window_arg = args.get("window_id").or_else(|| args.get("windowId"));
+        let mut requested = raw_window_arg.and_then(Value::as_u64).filter(|w| *w > 0);
+        if let Some(raw_mention) = args.get("mentionId").or_else(|| args.get("mention_id")) {
+            let Some(mention_id) = raw_mention.as_str().filter(|s| {
+                !s.is_empty() && !s.trim().is_empty() && !s.chars().any(char::is_control)
+            }) else {
+                return Err(not_sent(
                     "invalid_argument",
-                    "bind_app needs a window_id.",
-                    "Pass window_id from screen.discover(), with or without a name.",
-                )
-            })?;
+                    "mentionId must be a non-empty string without control characters.",
+                    "Pass a mentionId from the turn's @app or @window context.",
+                ));
+            };
+            if let Some(win_hint) = ctx.binding_hints.window_by_mention_id(mention_id) {
+                if let Some(raw_bundle) = raw_bundle_arg
+                    && raw_bundle.as_str() != Some(win_hint.app_bundle_id.as_str())
+                {
+                    return Err(not_sent(
+                        "invalid_argument",
+                        "bundleId does not match the server-provided window mention.",
+                        "Pass either mentionId or its matching bundleId.",
+                    ));
+                }
+                let hint_window_id = win_hint
+                    .window_id
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|w| *w > 0)
+                    .ok_or_else(|| {
+                        not_sent(
+                            "invalid_argument",
+                            "The server-provided window mention has an invalid window_id.",
+                            "Pass window_id from screen.discover().",
+                        )
+                    })?;
+                if let Some(raw_win) = raw_window_arg {
+                    let matches_u64 = raw_win.as_u64() == Some(hint_window_id);
+                    let matches_str = raw_win.as_str() == Some(win_hint.window_id.as_str());
+                    if !matches_u64 && !matches_str {
+                        return Err(not_sent(
+                            "invalid_argument",
+                            "windowId does not match the server-provided window mention.",
+                            "Pass either mentionId or its matching windowId.",
+                        ));
+                    }
+                }
+                bundle_id = Some(win_hint.app_bundle_id.clone());
+                requested = Some(hint_window_id);
+            } else if let Some(app_hint) = ctx.binding_hints.app_by_mention_id(mention_id) {
+                if let Some(raw_bundle) = raw_bundle_arg
+                    && raw_bundle.as_str() != Some(app_hint.app_bundle_id.as_str())
+                {
+                    return Err(not_sent(
+                        "invalid_argument",
+                        "bundleId does not match the server-provided app mention.",
+                        "Pass either mentionId or its matching bundleId.",
+                    ));
+                }
+                bundle_id = Some(app_hint.app_bundle_id.clone());
+            } else {
+                return Err(not_sent(
+                    "unsupported",
+                    "The current turn has no matching server-provided app or window mention.",
+                    "Pass a mentionId from the turn's @app/@window context or use screen.discover().",
+                ));
+            }
+        }
+        let requested = requested.ok_or_else(|| {
+            not_sent(
+                "invalid_argument",
+                "bind_app needs a window_id.",
+                "Pass window_id from screen.discover(), with or without a name.",
+            )
+        })?;
         let apps = self
             .driver(inner, None, ctx.deadline)
             .await?
@@ -5638,6 +5700,7 @@ read line
 
     fn ctx(binding: Option<AppBinding>, target: Option<Value>) -> AppCallCtx {
         AppCallCtx {
+            binding_hints: crate::screen::ScreenBindingHints::default(),
             thread: ThreadId::new("thread-a"),
             run_id: RunId::new("run-1"),
             turn_id: "turn-1".into(),
@@ -8065,6 +8128,7 @@ for raw in sys.stdin:
         let engine = CuaAppEngine::new(Some(launch), None, desk).with_cursor_phases(phases);
 
         let make_ctx = |call_id: u64, binding, target_ref| AppCallCtx {
+            binding_hints: crate::screen::ScreenBindingHints::default(),
             thread: ThreadId::new("thread-1"),
             run_id: RunId::new("run-1"),
             turn_id: "turn-1".into(),
@@ -8249,6 +8313,7 @@ for raw in sys.stdin:
         engine.set_cursor_phases(phases);
 
         let make_ctx = |call_id: u64, binding, target_ref| AppCallCtx {
+            binding_hints: crate::screen::ScreenBindingHints::default(),
             thread: ThreadId::new("thread-1"),
             run_id: RunId::new("run-1"),
             turn_id: "turn-1".into(),
@@ -8783,6 +8848,127 @@ for raw in sys.stdin:
             json!("hide"),
             "emergency-stopped engine must send hide instead of show: {overlay_cmds:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn screen_binding_cua_bind_by_mention_id_resolves_and_preserves_approval_gate() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("driver.log");
+        let bundle_id = "si.goat.goat2.dev.computer-use";
+        let script =
+            fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, Some(bundle_id), &log, "");
+        let exe = write_fake_mcp_executable(dir.path(), "fake-helper-mention-bind", &script);
+        let helper = super::super::driver::HelperApp {
+            app: dir.path().join("FakeHelper.app"),
+            executable: exe,
+            bundle_id: bundle_id.to_owned(),
+            source: super::super::helper::HelperSource::Bundled,
+        };
+        let launch = DriverLaunch::through(helper, dir.path().join("cua"));
+        let desk = Arc::new(Desk::default());
+        // Deny approval on first attempt to prove mentionId NEVER bypasses CUA approval!
+        *desk.answer.lock().unwrap() = Some(AppAnswer::Deny);
+        let engine = CuaAppEngine::new(Some(launch), None, desk.clone());
+
+        let hints = crate::screen::ScreenBindingHints::from_context_records(&[
+            goat2_contracts::ComposerContextRecord::Window {
+                mention_id: "win_te".into(),
+                app_bundle_id: "com.apple.TextEdit".into(),
+                window_id: "7".into(),
+                app_name: Some("TextEdit".into()),
+                window_title: Some("Notes".into()),
+            },
+            goat2_contracts::ComposerContextRecord::App {
+                mention_id: "app_te".into(),
+                app_bundle_id: "com.apple.TextEdit".into(),
+                name: Some("TextEdit".into()),
+            },
+        ]);
+        let mut call_ctx = ctx(None, None);
+        call_ctx.binding_hints = hints;
+
+        // 1. Unknown mentionId is refused with unsupported (before approval/driver).
+        let err = engine
+            .call(
+                call_ctx.clone(),
+                AppMethod::BindApp,
+                json!({"mentionId": "win_missing"}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), "unsupported");
+        assert!(err.nothing_sent());
+
+        // 2. Mismatched bundleId fails closed with invalid_argument.
+        let err = engine
+            .call(
+                call_ctx.clone(),
+                AppMethod::BindApp,
+                json!({"mentionId": "win_te", "bundleId": "com.evil.Other"}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), "invalid_argument");
+        assert!(err.nothing_sent());
+
+        // 3. Mismatched windowId fails closed with invalid_argument.
+        let err = engine
+            .call(
+                call_ctx.clone(),
+                AppMethod::BindApp,
+                json!({"mentionId": "win_te", "windowId": 999}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), "invalid_argument");
+        assert!(err.nothing_sent());
+
+        // 4. Valid window mentionId still hits CUA approval gate (denied while desk returns Deny).
+        let err = engine
+            .call(
+                call_ctx.clone(),
+                AppMethod::BindApp,
+                json!({"mentionId": "win_te"}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), "app_denied");
+        assert!(err.nothing_sent());
+
+        // 5. On a new run where the person approves, valid window mentionId binds authoritative
+        // bundle_id + window_id.
+        *desk.answer.lock().unwrap() = Some(AppAnswer::AllowOnce);
+        call_ctx.run_id = RunId::new("run-2");
+        let bound = engine
+            .call(
+                call_ctx.clone(),
+                AppMethod::BindApp,
+                json!({"mentionId": "win_te"}),
+            )
+            .await
+            .expect("approved window mentionId should bind");
+        assert_eq!(bound.value["binding"]["windowId"], json!(7));
+
+        // 6. Valid app mentionId + window_id also binds once approved, while mismatched bundleId fails.
+        let err = engine
+            .call(
+                call_ctx.clone(),
+                AppMethod::BindApp,
+                json!({"mentionId": "app_te", "bundleId": "com.other.App", "window_id": 7}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), "invalid_argument");
+
+        let bound_app = engine
+            .call(
+                call_ctx,
+                AppMethod::BindApp,
+                json!({"mentionId": "app_te", "window_id": 7}),
+            )
+            .await
+            .expect("approved app mentionId + window_id should bind");
+        assert_eq!(bound_app.value["binding"]["windowId"], json!(7));
     }
 
     #[cfg(unix)]

@@ -93,6 +93,7 @@ fn start_thread_frame(
         workspace_strategy: None,
         project_id: None,
         attachments: None,
+        context_records: None,
         machine: None,
     }
 }
@@ -225,6 +226,7 @@ async fn b3_durable_receipts_replay_and_conflict_across_host_restart() {
             text: "second turn".into(),
             mode: InputMode::Followup,
             attachments: None,
+            context_records: None,
             workspace_strategy: None,
         })
         .await
@@ -336,6 +338,7 @@ async fn b3_durable_receipts_replay_and_conflict_across_host_restart() {
         text: "third turn".into(),
         mode: InputMode::Followup,
         attachments: None,
+        context_records: None,
         workspace_strategy: None,
     })
     .await
@@ -443,6 +446,7 @@ async fn b6_merge_back_receipt_recovers_after_crash_across_restart() {
             text: "fork work".into(),
             mode: InputMode::Followup,
             attachments: None,
+            context_records: None,
             workspace_strategy: None,
         })
         .await
@@ -650,6 +654,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
             text: "human first".into(),
             mode: InputMode::Followup,
             attachments: None,
+            context_records: None,
             workspace_strategy: None,
         })
         .await
@@ -665,6 +670,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
             text: "human second".into(),
             mode: InputMode::Followup,
             attachments: None,
+            context_records: None,
             workspace_strategy: None,
         })
         .await
@@ -836,6 +842,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
             text: "urgent steer".into(),
             mode: InputMode::Steer,
             attachments: None,
+            context_records: None,
             workspace_strategy: None,
         })
         .await
@@ -922,6 +929,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
             text: "human third".into(),
             mode: InputMode::Followup,
             attachments: None,
+            context_records: None,
             workspace_strategy: None,
         })
         .await
@@ -1023,6 +1031,7 @@ async fn c2_promote_to_steer_fails_closed_after_stop_and_non_steerable_with_zero
             text: "later".into(),
             mode: InputMode::Followup,
             attachments: None,
+            context_records: None,
             workspace_strategy: None,
         })
         .await
@@ -1131,6 +1140,7 @@ async fn c2_promote_to_steer_fails_closed_after_stop_and_non_steerable_with_zero
             text: "queued on non-steerable".into(),
             mode: InputMode::Followup,
             attachments: None,
+            context_records: None,
             workspace_strategy: None,
         })
         .await

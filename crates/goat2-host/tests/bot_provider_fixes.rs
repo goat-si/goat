@@ -333,6 +333,7 @@ async fn switch_provider_defer_if_busy_defers_on_held_inputs_and_open_resend_the
     // Start and complete one turn so the bot thread is started (`counters.runs >= 1`, `engine_ref` set).
     host.command(ClientFrame::SendInput {
         machine: None,
+        context_records: None,
         req_id: "turn-1".into(),
         client_request_id: "turn-1".into(),
         thread_id: tid.clone(),
@@ -370,6 +371,7 @@ async fn switch_provider_defer_if_busy_defers_on_held_inputs_and_open_resend_the
     );
     host.command(ClientFrame::SendInput {
         machine: None,
+        context_records: None,
         req_id: "turn-2-unknown".into(),
         client_request_id: "turn-2-unknown".into(),
         thread_id: tid.clone(),
@@ -475,6 +477,7 @@ async fn switch_provider_defer_if_busy_defers_on_held_inputs_and_open_resend_the
     );
     host.command(ClientFrame::SendInput {
         machine: None,
+        context_records: None,
         req_id: "turn-3-unknown".into(),
         client_request_id: "turn-3-unknown".into(),
         thread_id: tid.clone(),

@@ -50,9 +50,11 @@ use crate::engine::{
 use crate::terminal::TerminalInfo;
 use crate::util::new_id;
 
-/// Codex and Claude by name; other drivers through EngineFactory::screen_approval_identity (P2-B).
-fn screen_capable_driver(driver: &str) -> bool {
-    matches!(driver, "codex" | "claudeAgent")
+/// True when a queued input is locally authored by a person or explicitly sent by an agent via
+/// GOAT tools, and therefore allowed to carry `$skill` expansions and structured composer context.
+fn is_trusted_context_input(q: &QueuedInput) -> bool {
+    matches!(q.source, InputSource::User)
+        || matches!(q.created_by, Some(goat2_contracts::Actor::Agent))
 }
 
 fn ensure_compact_output_writable(meta: &mut goat2_contracts::CompactToolOutput) {
@@ -384,21 +386,84 @@ pub(super) fn json_values_redacted(
 
 #[cfg(test)]
 mod screen_driver_tests {
+    use std::sync::Arc;
+
+    use async_trait::async_trait;
+    use goat2_contracts::ProviderCapabilities;
+
+    use crate::engine::{EngineError, EngineFactory, EngineHandle, SessionSpec, fake::FakeEngine};
+
+    struct BareCustomFactory;
+
+    #[async_trait]
+    impl EngineFactory for BareCustomFactory {
+        async fn start(&self, _spec: SessionSpec) -> Result<EngineHandle, EngineError> {
+            Err(EngineError::Unsupported("start".into()))
+        }
+
+        fn capabilities(&self) -> ProviderCapabilities {
+            crate::engine::codex::codex_capabilities()
+        }
+    }
+
     #[test]
     fn only_engines_with_trustworthy_approval_identity_get_screen() {
-        for driver in ["codex", "claudeAgent"] {
-            assert!(super::screen_capable_driver(driver));
-        }
-        for driver in [
-            "antigravity",
-            "grok",
-            "fx",
-            "acpRegistry",
-            "pi",
-            "muse",
-            "unknown",
-        ] {
-            assert!(!super::screen_capable_driver(driver));
+        // Fail-closed default for any custom/third-party factory that does not opt in.
+        assert!(!BareCustomFactory.screen_approval_identity());
+
+        // FakeEngine defaults to true and respects builder/setter overrides.
+        let fake = FakeEngine::default();
+        assert!(fake.screen_approval_identity());
+        fake.set_screen_approval_identity(false);
+        assert!(!fake.screen_approval_identity());
+        fake.set_screen_approval_identity(true);
+        assert!(fake.screen_approval_identity());
+        let untrusted_fake = FakeEngine::default().with_screen_approval_identity(false);
+        assert!(!untrusted_fake.screen_approval_identity());
+
+        // Every built-in engine factory across all 11 drivers reports screen_approval_identity() == true.
+        let dir = tempfile::tempdir().unwrap();
+        let registry = crate::engine::acp::RegistrySource::new(dir.path()).unwrap();
+        let sdk = crate::engine::sdk::sdk_factories(
+            dir.path(),
+            Some(goat2_engine_sdk::HelperLaunch::new(
+                "node",
+                "/opt/engine-helper/dist/main.js",
+            )),
+        );
+        let built_ins: Vec<(&str, Arc<dyn EngineFactory>)> = vec![
+            (
+                "codex",
+                Arc::new(crate::engine::codex::codex_factory(dir.path(), None)),
+            ),
+            (
+                "claudeAgent",
+                Arc::new(crate::engine::claude::claude_factory(dir.path(), None)),
+            ),
+            (
+                "antigravity",
+                Arc::new(crate::engine::acp::antigravity_factory(dir.path(), None)),
+            ),
+            (
+                "grok",
+                Arc::new(crate::engine::acp::grok_factory(dir.path(), None)),
+            ),
+            (
+                "fx",
+                Arc::new(crate::engine::acp::fx_factory(dir.path(), None)),
+            ),
+            ("acpRegistry", registry.factory("test-agent")),
+            ("pi", sdk["pi"].clone()),
+            ("omo", sdk["omo"].clone()),
+            ("cursor", sdk["cursor"].clone()),
+            ("opencode", sdk["opencode"].clone()),
+            ("muse", sdk["muse"].clone()),
+        ];
+        for (driver, factory) in built_ins {
+            assert!(
+                factory.screen_approval_identity(),
+                "{driver} must report screen_approval_identity() == true"
+            );
         }
     }
 }
@@ -417,6 +482,7 @@ pub struct NewInput {
     pub creation_source: Option<CreationSource>,
     pub text: String,
     pub attachments: Vec<ChatAttachment>,
+    pub context_records: Vec<goat2_contracts::ComposerContextRecord>,
     /// `None` = the thread's follow-up mode.
     pub mode: Option<InputMode>,
     pub client_request_id: String,
@@ -2399,6 +2465,7 @@ impl Actor {
             mode: mode.clone(),
             text: input.text.clone(),
             attachments: input.attachments.clone(),
+            context_records: input.context_records.clone(),
             client_request_id: input.client_request_id,
             kind: input.kind,
             source: input.source,
@@ -2593,6 +2660,7 @@ impl Actor {
             mode: mode.clone(),
             source: input.from.clone(),
             attachments: input.attachments,
+            context_records: input.context_records,
         };
         let mut run_id = None;
         match mode {
@@ -2675,6 +2743,19 @@ impl Actor {
         // Bound before the engine can answer for it (the steer window).
         let one = std::slice::from_ref(&q.input_id);
         crate::bot::inputs_bound(&self.host, &run_id, one);
+        // Merge trusted steer hints before calling `session.steer` so the engine cannot observe
+        // a race where `screen.tab({ mentionId })` arrives before `SteerResult::Accepted` returns.
+        if is_trusted_context_input(q) && !q.context_records.is_empty() {
+            let steer_hints =
+                crate::screen::ScreenBindingHints::from_context_records(&q.context_records);
+            if !steer_hints.is_empty() {
+                self.host.runtime_update(&self.id, |rt| {
+                    if rt.active_run.as_ref() == Some(&run_id) {
+                        rt.screen_binding_hints.merge(steer_hints);
+                    }
+                });
+            }
+        }
         match session.steer(&turn_id, inputs).await {
             SteerResult::Accepted => {
                 // Persisted before the input is acknowledged as steered.
@@ -3115,6 +3196,7 @@ impl Actor {
                     creation_source: None,
                     text,
                     attachments: Vec::new(),
+                    context_records: Vec::new(),
                     mode: Some(InputMode::Followup),
                     client_request_id: format!("{CONTINUATION_PREFIX}{key}"),
                     kind: None,
@@ -4041,8 +4123,7 @@ impl Actor {
                 Ok((factory, mut target, driver)) => {
                     let mut spec = spec;
                     let has_goat_tools = !spec.mcp.url.is_empty();
-                    let screen_capable =
-                        screen_capable_driver(&driver) || factory.screen_approval_identity();
+                    let screen_capable = factory.screen_approval_identity();
                     spec.mcp.bearer_token = host.issue_token(&spec.thread_id, pgen, screen_capable);
                     let card_workspace = host
                         .inner
@@ -4570,16 +4651,28 @@ impl Actor {
                     // (`InputSource::Slack`), child completion wakes (`InputSource::Child`), and
                     // host-generated system wakes (`InputSource::System` with `created_by: None`)
                     // embed untrusted text and must never expand `$skill` tokens.
-                    let allow_skills = matches!(q.source, InputSource::User)
-                        || matches!(q.created_by, Some(goat2_contracts::Actor::Agent));
+                    let allow_skills = is_trusted_context_input(&q);
                     let with_skills = if allow_skills {
                         skills.prepare_turn_text(&q.text, &ctx, crate::mcp::listed)
                     } else {
                         q.text.clone()
                     };
+                    let with_context = if allow_skills
+                        && !q.context_records.is_empty()
+                        && let Some(block) =
+                            crate::screen::format_context_records_for_prompt(&q.context_records)
+                    {
+                        if with_skills.is_empty() {
+                            block
+                        } else {
+                            format!("{with_skills}\n\n{block}")
+                        }
+                    } else {
+                        with_skills
+                    };
                     let sender = super::instructions::MessageSender::from_queued(&q);
                     let framed =
-                        super::instructions::with_message_sender_note(&sender, &with_skills);
+                        super::instructions::with_message_sender_note(&sender, &with_context);
                     if leading_prefix.is_empty() {
                         framed
                     } else {
@@ -4926,6 +5019,14 @@ impl Actor {
         }
         // Bound before the engine can call goat_send_to_user for this run (the start window).
         crate::bot::inputs_bound(&self.host, &run_id, &input_ids);
+        let mut binding_hints = crate::screen::ScreenBindingHints::default();
+        for q in &batch {
+            if is_trusted_context_input(q) && !q.context_records.is_empty() {
+                binding_hints.merge(crate::screen::ScreenBindingHints::from_context_records(
+                    &q.context_records,
+                ));
+            }
+        }
         let (pgen, slot) = (self.pgen, permit.slot());
         // The TurnStarted promise covers start_turn only; a continuation start publishes early.
         if continuation.is_none() && session.reports_turn_started() {
@@ -4935,7 +5036,8 @@ impl Actor {
             // stopped can still call with this engine process's token (E-RACE). Residual: such
             // a call that arrives within turn_started_hold before this turn's TurnStarted is
             // bound to this run.
-            self.host.open_start_gate(&self.id, &run_id, pgen, slot);
+            self.host
+                .open_start_gate(&self.id, &run_id, pgen, slot, binding_hints);
         } else {
             // The engine can call GOAT's MCP as soon as its turn starts, before start_turn
             // answers: publish this run (and the live session) for the MCP checks now, not
@@ -4953,6 +5055,7 @@ impl Actor {
                 rt.active_run = Some(run_id.clone());
                 rt.stopping = false;
                 rt.screen_turn_id = None;
+                rt.screen_binding_hints = binding_hints;
                 rt.run_slot = Some(slot);
                 rt.session_alive = true;
                 rt.process_generation = pgen;
@@ -6111,9 +6214,11 @@ impl Actor {
                 rt.active_run = None;
                 rt.stopping = false;
                 rt.run_slot = None;
+                rt.screen_binding_hints = crate::screen::ScreenBindingHints::default();
             }
             // A late TurnStarted must not republish the ended run.
             if let Some(gate) = rt.start_gate.take_if(|g| g.run_id == *run_id) {
+                rt.screen_binding_hints = crate::screen::ScreenBindingHints::default();
                 gate.state.send_if_modified(super::refuse);
             }
         });
@@ -6174,6 +6279,7 @@ impl Actor {
             rt.active_run = None;
             rt.stopping = false;
             rt.run_slot = None;
+            rt.screen_binding_hints = crate::screen::ScreenBindingHints::default();
             if let Some(gate) = rt.start_gate.take() {
                 gate.state.send_if_modified(super::refuse);
             }
@@ -7167,6 +7273,7 @@ impl Actor {
                 creation_source: None,
                 text,
                 attachments: Vec::new(),
+                context_records: Vec::new(),
                 mode: Some(InputMode::Followup),
                 client_request_id: format!("answer:{}", r.request_id),
                 kind: None,
@@ -7205,6 +7312,7 @@ impl Actor {
                 creation_source: None,
                 text,
                 attachments: Vec::new(),
+                context_records: Vec::new(),
                 mode: Some(InputMode::Followup),
                 client_request_id: format!("answer:{}", r.request_id),
                 kind: None,
@@ -7631,6 +7739,7 @@ impl Actor {
                 rt.active_run = None;
                 rt.stopping = false;
                 rt.run_slot = None;
+                rt.screen_binding_hints = crate::screen::ScreenBindingHints::default();
             });
             if let Some(run_id) = run_id {
                 // The run gets no run.finished (the log takes no writes until restart), but a
@@ -7855,6 +7964,7 @@ pub(crate) fn wake_input(outcome: &ChildOutcome, child_title: &str) -> NewInput 
         creation_source: None,
         text,
         attachments: Vec::new(),
+        context_records: Vec::new(),
         mode: None,
         client_request_id: format!(
             "child:{}:{}",
@@ -8164,6 +8274,7 @@ mod fork_guard_tests {
                     creation_source: None,
                     text: "merged result".into(),
                     attachments: vec![],
+                    context_records: vec![],
                     mode: Some(InputMode::Followup),
                     client_request_id: "archived-merge-input".into(),
                     kind: Some(InputKind::MergeBack),
@@ -8198,6 +8309,7 @@ mod fork_guard_tests {
                     creation_source: None,
                     text: "merged result".into(),
                     attachments: vec![],
+                    context_records: vec![],
                     mode: Some(InputMode::Followup),
                     client_request_id: "merge-input".into(),
                     kind: Some(InputKind::MergeBack),
@@ -8239,6 +8351,7 @@ mod fork_guard_tests {
                     creation_source: None,
                     text: "normal send".into(),
                     attachments: vec![],
+                    context_records: vec![],
                     mode: Some(InputMode::Followup),
                     client_request_id: "normal-input".into(),
                     kind: None,
@@ -8373,6 +8486,7 @@ mod fork_guard_tests {
             .unwrap();
         host.command(goat2_contracts::ClientFrame::SendInput {
             machine: None,
+            context_records: None,
             req_id: "fork-failed-reply-req".into(),
             client_request_id: "fork-failed-reply-input".into(),
             thread_id: source.clone(),
@@ -8529,6 +8643,7 @@ mod external_mcp_session_tests {
         // Send an input so the actor starts an engine session.
         host.command(goat2_contracts::ClientFrame::SendInput {
             machine: None,
+            context_records: None,
             req_id: "mcp-send-1".into(),
             client_request_id: "mcp-input-1".into(),
             thread_id: thread_id.clone(),
@@ -8626,6 +8741,7 @@ mod external_mcp_session_tests {
         });
         host.command(goat2_contracts::ClientFrame::SendInput {
             machine: None,
+            context_records: None,
             req_id: "mcp-send-2".into(),
             client_request_id: "mcp-input-2".into(),
             thread_id: thread_id.clone(),
@@ -8781,6 +8897,7 @@ mod switch_blocker_tests {
 
         let thread_id = host
             .command(ClientFrame::StartThread {
+                context_records: None,
                 attachments: None,
                 machine: None,
                 req_id: "r".into(),
@@ -8979,6 +9096,7 @@ mod switch_blocker_tests {
 
         host.command(ClientFrame::SendInput {
             machine: None,
+            context_records: None,
             req_id: "r".into(),
             client_request_id: "drop-in-1".into(),
             thread_id: tid.clone(),
@@ -9132,6 +9250,7 @@ mod switch_blocker_tests {
         let _ack = crate::core::commands::ask(&host, &tid, |tx| {
             Msg::Input(
                 NewInput {
+                    context_records: Vec::new(),
                     created_by: None,
                     sender_thread_id: None,
                     creation_source: None,
@@ -9239,6 +9358,7 @@ mod switch_blocker_tests {
 
         let created = host
             .command(ClientFrame::StartThread {
+                context_records: None,
                 attachments: None,
                 machine: None,
                 req_id: "r".into(),
@@ -9267,6 +9387,7 @@ mod switch_blocker_tests {
         // Turn 1: triggers session start (frozen L1) + per-turn recall of projects/goat2.md.
         host.command(ClientFrame::SendInput {
             machine: None,
+            context_records: None,
             req_id: "r".into(),
             client_request_id: "mem-v2-in-1".into(),
             thread_id: tid.clone(),
@@ -9342,6 +9463,7 @@ mod switch_blocker_tests {
         // Turn 2: asking the same query again must NOT re-inject the already-injected chunk ID!
         host.command(ClientFrame::SendInput {
             machine: None,
+            context_records: None,
             req_id: "r".into(),
             client_request_id: "mem-v2-in-2".into(),
             thread_id: tid.clone(),
@@ -9384,6 +9506,7 @@ mod switch_blocker_tests {
         // Turn 3: bare `/compact` slash command skips recall completely.
         host.command(ClientFrame::SendInput {
             machine: None,
+            context_records: None,
             req_id: "r".into(),
             client_request_id: "mem-v2-in-3".into(),
             thread_id: tid.clone(),
@@ -9482,6 +9605,7 @@ mod switch_blocker_tests {
         let tid = main.session_thread_id.clone();
         host.command(ClientFrame::SendInput {
             machine: None,
+            context_records: None,
             req_id: "r".into(),
             client_request_id: "iso-bot-in-1".into(),
             thread_id: tid.clone(),
@@ -9669,6 +9793,7 @@ mod switch_blocker_tests {
         // Launch a Worker thread whose parent is the isolated bot's session thread.
         let worker_tid = host
             .command(ClientFrame::StartThread {
+                context_records: None,
                 attachments: None,
                 machine: None,
                 req_id: "r".into(),
@@ -9766,6 +9891,7 @@ mod switch_blocker_tests {
 
         let tid = host
             .command(ClientFrame::StartThread {
+                context_records: None,
                 attachments: None,
                 machine: None,
                 req_id: "r".into(),
@@ -9839,6 +9965,7 @@ mod switch_blocker_tests {
         // original fact) and MUST NOT re-inject the already-recalled Quartz chunk!
         host.command(ClientFrame::SendInput {
             machine: None,
+            context_records: None,
             req_id: "r".into(),
             client_request_id: "resume-in-2".into(),
             thread_id: tid.clone(),
@@ -9949,6 +10076,7 @@ mod switch_blocker_tests {
         let resp = host
             .command(ClientFrame::StartThread {
                 attachments: None,
+                context_records: None,
                 machine: None,
                 req_id: "start-dyn".into(),
                 client_request_id: "start-dyn".into(),
@@ -10020,6 +10148,7 @@ mod switch_blocker_tests {
                             mode: Some(InputMode::Followup),
                             text: txt,
                             attachments: Vec::new(),
+                            context_records: Vec::new(),
                             client_request_id: req,
                             caller_run: None,
                             target_boundary: None,
@@ -10255,6 +10384,7 @@ mod switch_blocker_tests {
         let _resp = host
             .command(ClientFrame::StartThread {
                 attachments: None,
+                context_records: None,
                 machine: None,
                 req_id: "start-claude-cm".into(),
                 client_request_id: "start-claude-cm".into(),

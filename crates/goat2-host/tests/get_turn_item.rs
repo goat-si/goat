@@ -39,6 +39,7 @@ impl Fixture {
         host.start(&[]).await.unwrap();
         let thread = host
             .command(ClientFrame::StartThread {
+                context_records: None,
                 attachments: None,
                 machine: None,
                 req_id: "start".into(),
@@ -243,6 +244,7 @@ async fn kept_output_is_read_from_its_blob_and_not_from_the_engine() {
     f.host
         .command(ClientFrame::SendInput {
             machine: None,
+            context_records: None,
             req_id: "go".into(),
             client_request_id: "go".into(),
             thread_id: f.thread.clone(),
@@ -334,6 +336,7 @@ async fn omitted_output_is_read_from_the_live_session() {
     f.host
         .command(ClientFrame::SendInput {
             machine: None,
+            context_records: None,
             req_id: "go".into(),
             client_request_id: "go".into(),
             thread_id: f.thread.clone(),
@@ -392,6 +395,7 @@ async fn the_engines_full_input_replaces_the_logged_target() {
     f.host
         .command(ClientFrame::SendInput {
             machine: None,
+            context_records: None,
             req_id: "go".into(),
             client_request_id: "go".into(),
             thread_id: f.thread.clone(),
@@ -449,6 +453,7 @@ async fn goat_call_read(engine_body: serde_json::Value) -> TurnItemBody {
     f.host
         .command(ClientFrame::SendInput {
             machine: None,
+            context_records: None,
             req_id: "go".into(),
             client_request_id: "go".into(),
             thread_id: f.thread.clone(),
@@ -567,6 +572,7 @@ async fn a_run_addressed_read_asks_the_engine_with_that_runs_locator() {
     f.host
         .command(ClientFrame::SendInput {
             machine: None,
+            context_records: None,
             req_id: "go".into(),
             client_request_id: "go".into(),
             thread_id: f.thread.clone(),
@@ -657,6 +663,7 @@ async fn a_subagent_item_carries_its_runs_activity_from_the_live_session() {
     f.host
         .command(ClientFrame::SendInput {
             machine: None,
+            context_records: None,
             req_id: "go".into(),
             client_request_id: "go".into(),
             thread_id: f.thread.clone(),
@@ -730,6 +737,7 @@ impl Fixture {
         self.host
             .command(ClientFrame::SendInput {
                 machine: None,
+                context_records: None,
                 req_id: format!("send-{key}"),
                 client_request_id: key.into(),
                 thread_id: self.thread.clone(),

@@ -110,6 +110,7 @@ async fn code_mode_end_to_end_approval_ephemeral_script_purge_resume_and_cli() {
     let thread_id = running
         .host
         .command(ClientFrame::StartThread {
+            context_records: None,
             attachments: None,
             machine: None,
             req_id: "r1".into(),
@@ -456,6 +457,7 @@ async fn start_code_mode_thread(
     let thread_id = running
         .host
         .command(ClientFrame::StartThread {
+            context_records: None,
             attachments: None,
             machine: None,
             req_id: "r1".into(),
@@ -970,6 +972,7 @@ async fn p1_6_sandbox_probe_failure_gates_exposure_and_surfaces_note() {
     // 2. Start a `claudeAgent` thread and obtain its MCP token.
     let thread_id = host
         .command(ClientFrame::StartThread {
+            context_records: None,
             attachments: None,
             machine: None,
             req_id: "r-p1-6".into(),
@@ -1203,6 +1206,7 @@ async fn s3_02_code_cell_appearance_theme_approval_never_unlocks_provider_drain_
         .host
         .command(ClientFrame::StartThread {
             attachments: None,
+            context_records: None,
             machine: None,
             req_id: "r-s302-1".into(),
             client_request_id: "start-s302-1".into(),
@@ -1462,6 +1466,7 @@ return { a, p, m };
         .host
         .command(ClientFrame::StartThread {
             attachments: None,
+            context_records: None,
             machine: None,
             req_id: "r-s302-2".into(),
             client_request_id: "start-s302-2".into(),
@@ -1588,6 +1593,7 @@ async fn s3_02_code_cell_schedule_write_is_strictly_single_call_scoped_and_ignor
         .host
         .command(ClientFrame::StartThread {
             attachments: None,
+            context_records: None,
             machine: None,
             req_id: "r-s302-sched".into(),
             client_request_id: "start-s302-sched".into(),
@@ -1849,6 +1855,7 @@ async fn s3_01_host_plan_mode_blocks_writes_via_goat_run_and_goat_call_end_to_en
         .host
         .command(ClientFrame::StartThread {
             attachments: None,
+            context_records: None,
             machine: None,
             req_id: "r-s301".into(),
             client_request_id: "start-s301".into(),

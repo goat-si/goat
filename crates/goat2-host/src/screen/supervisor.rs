@@ -291,6 +291,7 @@ mod tests {
     }
     fn request<'a>(id: &'a str, code: &'a str, reset: bool) -> CellRequest<'a> {
         CellRequest {
+            binding_hints: crate::screen::ScreenBindingHints::empty(),
             run_id: "run",
             turn_id: "turn",
             cell_id: id,

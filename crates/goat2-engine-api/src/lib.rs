@@ -708,9 +708,15 @@ pub trait EngineFactory: Send + Sync + 'static {
     /// Every approval this driver raises for a GOAT tool names its target tool (server, tool, call
     /// id) from sources the driver checked against each other, or is refused; an approval no source
     /// routes to an MCP tool at all shows no tool and is never a screen approval. So the host may
-    /// let its sessions run screen cells. Default false (P2-B, docs/gaps/acp-screen-identity.md).
-    /// A factory that serves several agents must answer for the agent it starts (the ACP registry
-    /// factory is built per agent flavor). Read once per start: a running session keeps its token.
+    /// let its sessions run screen cells.
+    ///
+    /// The host queries this trait method directly (rather than maintaining a hardcoded driver
+    /// allowlist) across all engines (Codex, Claude, ACP including Antigravity/Grok/fx/registry,
+    /// Pi/OmO, OpenCode, Muse, and Cursor). Defaults to `false` (fail-closed) for unknown or
+    /// third-party factories until they enforce verified, scrubbed screen approval identity
+    /// (P2-B, docs/gaps/acp-screen-identity.md). A factory that serves several agents must answer
+    /// for the agent it starts (e.g. the ACP factory is built per agent flavor; helper factories
+    /// answer per `EngineDriver`). Read once per start: a running session keeps its token.
     fn screen_approval_identity(&self) -> bool {
         false
     }

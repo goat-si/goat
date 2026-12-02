@@ -1,5 +1,6 @@
 //! Host-side screen and code cell process management.
 pub mod app_port;
+pub mod binding_hints;
 pub mod child;
 pub mod goat_port;
 pub mod journal;
@@ -9,3 +10,8 @@ mod tabs;
 #[doc(hidden)]
 pub mod test_support;
 pub mod win_sandbox;
+
+pub use binding_hints::{
+    AppBindingHint, ScreenBindingHints, TabBindingHint, WindowBindingHint,
+    format_context_records_for_prompt,
+};

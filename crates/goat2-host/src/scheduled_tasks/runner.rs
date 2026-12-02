@@ -1316,6 +1316,7 @@ impl ScheduledTaskService {
         let (live_rx, _) = host.watch(&target_tid);
 
         let input = NewInput {
+            context_records: Vec::new(),
             caller_run: None,
             from: InputSource::System,
             created_by: None,

@@ -121,6 +121,7 @@ pub fn command_for_step(step: &Step, ctx: &StepContext<'_>) -> Result<Option<Cli
                 },
                 attachments: None,
                 workspace_strategy: None,
+                context_records: None,
             },
             // A thread's first send starts it, as v1's first message does.
             None => {
@@ -142,6 +143,7 @@ pub fn command_for_step(step: &Step, ctx: &StepContext<'_>) -> Result<Option<Cli
                     mode: None,
                     workspace_strategy: None,
                     project_id: None,
+                    context_records: None,
                 }
             }
         },
@@ -185,6 +187,7 @@ pub fn command_for_step(step: &Step, ctx: &StepContext<'_>) -> Result<Option<Cli
                 mode: None,
                 workspace_strategy: None,
                 project_id: None,
+                context_records: None,
             }
         }
         Step::Archive {

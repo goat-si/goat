@@ -33,6 +33,7 @@ fn no_live(_: &ThreadId) -> Vec<LiveAnswer> {
 
 fn input(text: &str) -> QueuedInput {
     QueuedInput {
+        context_records: Vec::new(),
         created_by: None,
         sender_thread_id: None,
         creation_source: None,

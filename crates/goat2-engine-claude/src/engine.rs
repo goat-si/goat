@@ -266,6 +266,12 @@ impl EngineFactory for ClaudeEngineFactory {
         crate::capabilities::claude_capabilities()
     }
 
+    /// Claude `can_use_tool` approvals carry verified tool identity, redact screen tool payloads,
+    /// and suppress `always_allow` caching for screen calls.
+    fn screen_approval_identity(&self) -> bool {
+        true
+    }
+
     async fn probe(&self) -> Result<ProviderProbeResult, EngineError> {
         Ok(crate::probe::probe(&self.options.launch).await)
     }

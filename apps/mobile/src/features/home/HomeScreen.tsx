@@ -1,4 +1,5 @@
 import { useEnvironmentHues } from "../threads/useEnvironmentHues";
+import { machineTransportId, threadMachineLabel } from "../fleet/threadMachine";
 import { useActiveNewTask } from "../../state/active-new-task";
 import { NonBlockingSyncStrip, ThreadListSkeleton } from "../../components/ui/ShimmerSkeleton";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
@@ -248,10 +249,10 @@ export function HomeScreen(props: HomeScreenProps) {
           .map((environment) => environment.environmentId)
       : props.environments.some(
             (environment) =>
-              environment.environmentId === props.selectedEnvironmentId &&
+              environment.environmentId === machineTransportId(props.selectedEnvironmentId!) &&
               environment.connectionState === "connected",
           )
-        ? [props.selectedEnvironmentId]
+        ? [machineTransportId(props.selectedEnvironmentId)]
         : [];
   const handleSwipeableWillOpen = (methods: SwipeableMethods) => {
     if (openSwipeableRef.current !== methods) {
@@ -329,7 +330,8 @@ export function HomeScreen(props: HomeScreenProps) {
     () =>
       buildHomeProjectScopes({
         projects,
-        environmentId: selectedEnvironmentId,
+        environmentId:
+          selectedEnvironmentId === null ? null : machineTransportId(selectedEnvironmentId),
         projectGroupingMode,
       }),
     [projects, selectedEnvironmentId, projectGroupingMode],
@@ -624,13 +626,18 @@ export function HomeScreen(props: HomeScreenProps) {
           }
           providerInstance={resolveProviderInstance(thread)}
           providers={providersByEnvironmentId.get(thread.environmentId)}
-          environmentLabel={
+          environmentLabel={threadMachineLabel(
+            thread,
             Object.keys(props.savedConnectionsById).length > 1
               ? (props.savedConnectionsById[thread.environmentId]?.environmentLabel ?? null)
-              : null
-          }
+              : null,
+          )}
           environmentHue={environmentHues.get(thread.environmentId)}
-          environmentMachine={machineByEnvironmentId.get(thread.environmentId)}
+          environmentMachine={
+            thread.source.remoteMachine
+              ? undefined
+              : machineByEnvironmentId.get(thread.environmentId)
+          }
           searchMatch={
             // Only rows listed for their messages show one and open at it.
             contentOnlyThreadKeys.has(

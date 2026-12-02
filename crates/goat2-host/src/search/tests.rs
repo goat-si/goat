@@ -47,6 +47,7 @@ fn created(title: &str, project: Option<&str>) -> ThreadCreated {
 
 fn input(id: &str, text: &str) -> LogEvent {
     LogEvent::InputAccepted(InputAccepted {
+        context_records: Vec::new(),
         created_by: None,
         sender_thread_id: None,
         creation_source: None,

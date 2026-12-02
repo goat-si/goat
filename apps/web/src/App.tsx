@@ -1090,6 +1090,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
         alternateModifier: options?.alternateModifier,
       }),
       sentAttachments.length > 0 ? sentAttachments : undefined,
+      snapshot.contextRecords.length > 0 ? snapshot.contextRecords : undefined,
     );
     // Text typed while the approval was being declined stays.
     if (expanded) composer.recordSent(expanded);
@@ -1284,6 +1285,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
               disabled={dock.inputDisabled}
               isRunning={running && editing === null && dock.active !== "question"}
               largePastes={editing !== null ? [] : composer.largePastes}
+              {...(editing === null ? { contextRecords: composer.contextRecords, onContextRecordsChange: composer.setContextRecords } : {})}
               onChange={editing !== null ? setEditingDraft : dock.onInput}
               onSubmit={(opts) => void send(opts)}
               onTriggerEvent={triggers.onTriggerEvent}

@@ -350,6 +350,7 @@ async fn eventually(what: &str, f: impl Fn() -> bool) {
 async fn start_thread(t: &T, key: &str, text: Option<&str>) -> ThreadId {
     t.host
         .command(ClientFrame::StartThread {
+            context_records: None,
             attachments: None,
             machine: None,
             req_id: format!("r-{key}"),
@@ -892,6 +893,7 @@ async fn send_text(t: &T, id: &ThreadId, key: &str) {
     t.host
         .command(ClientFrame::SendInput {
             machine: None,
+            context_records: None,
             req_id: format!("r-{key}"),
             client_request_id: key.into(),
             thread_id: id.clone(),
@@ -1780,6 +1782,7 @@ async fn an_end_of_turn_settle_leaves_the_thread_active_after_a_failure_or_a_ste
         let send = || {
             t.host.command(ClientFrame::SendInput {
                 machine: None,
+                context_records: None,
                 req_id: format!("r-{key}-more"),
                 client_request_id: format!("{key}-more"),
                 thread_id: id.clone(),
@@ -2232,6 +2235,7 @@ async fn deleting_a_running_thread_stops_it_and_removes_its_card_everywhere() {
         .host
         .command(ClientFrame::SendInput {
             machine: None,
+            context_records: None,
             req_id: "r-after".into(),
             client_request_id: "after-delete".into(),
             thread_id: id.clone(),
@@ -2297,6 +2301,7 @@ async fn a_command_racing_a_delete_is_refused_and_starts_nothing() {
                     .unwrap();
                 let result = rt.block_on(host.command(ClientFrame::SendInput {
                     machine: None,
+                    context_records: None,
                     req_id: "r-race".into(),
                     client_request_id: "race-input".into(),
                     thread_id: target,
@@ -2347,6 +2352,7 @@ async fn a_failed_delete_hands_the_thread_to_a_fresh_actor() {
                 let result = host
                     .command(ClientFrame::SendInput {
                         machine: None,
+                        context_records: None,
                         req_id: format!("r-race-{i}"),
                         client_request_id: format!("race-{i}"),
                         thread_id: target.clone(),
@@ -2384,6 +2390,7 @@ async fn a_failed_delete_hands_the_thread_to_a_fresh_actor() {
     t.host
         .command(ClientFrame::SendInput {
             machine: None,
+            context_records: None,
             req_id: "r-after".into(),
             client_request_id: "after-failed-delete".into(),
             thread_id: id.clone(),
@@ -2457,6 +2464,7 @@ async fn deleting_a_thread_never_spawns_hc_when_no_core_is_running() {
 
     let id = host
         .command(ClientFrame::StartThread {
+            context_records: None,
             attachments: None,
             machine: None,
             req_id: "r-del".into(),

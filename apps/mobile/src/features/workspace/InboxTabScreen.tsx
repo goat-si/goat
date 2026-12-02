@@ -1,3 +1,4 @@
+import { threadMachineKey } from "../fleet/threadMachine";
 import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@goat/client-runtime/environment";
 import {
@@ -591,7 +592,12 @@ function FocusedInboxContent(props: {
   });
 
   const filteredQueue = queue.filter((item) => {
-    if (machineFilterId !== null && item.ref.environmentId !== machineFilterId) return false;
+    if (
+      machineFilterId !== null &&
+      threadMachineKey({ environmentId: item.ref.environmentId, id: item.ref.threadId }) !==
+        machineFilterId
+    )
+      return false;
     if (kindFilter !== "all" && item.kind !== kindFilter) return false;
     return true;
   });
@@ -606,14 +612,18 @@ function FocusedInboxContent(props: {
     }
   >();
   for (const item of filteredQueue) {
-    const key = String(item.ref.environmentId);
+    const key = String(
+      threadMachineKey({ environmentId: item.ref.environmentId, id: item.ref.threadId }),
+    );
     const existing = groupedMachineMap.get(key);
     if (existing) {
       existing.items.push(item);
     } else {
       groupedMachineMap.set(key, {
-        environmentId: item.ref.environmentId,
-        label: resolveMachineLabel(item.ref.environmentId),
+        environmentId: key as EnvironmentId,
+        label:
+          fleetMachines.find((machine) => machine.environmentId === key)?.label ??
+          resolveMachineLabel(item.ref.environmentId),
         items: [item],
       });
     }
@@ -686,11 +696,17 @@ function FocusedInboxContent(props: {
 
   const currentMatchesFilters =
     current !== null &&
-    (machineFilterId === null || current.ref.environmentId === machineFilterId) &&
+    (machineFilterId === null ||
+      threadMachineKey({ environmentId: current.ref.environmentId, id: current.ref.threadId }) ===
+        machineFilterId) &&
     (kindFilter === "all" || current.kind === kindFilter);
 
   const onlineMachineCount = computeFleetCounts(fleetMachines).online;
-  const activeMachineLabel = machineFilterId !== null ? resolveMachineLabel(machineFilterId) : null;
+  const activeMachineLabel =
+    machineFilterId !== null
+      ? (fleetMachines.find((machine) => machine.environmentId === machineFilterId)?.label ??
+        resolveMachineLabel(machineFilterId))
+      : null;
 
   const itemTitleOf = (item: DecisionItem): string =>
     item.kind === "approval"

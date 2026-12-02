@@ -115,6 +115,7 @@ async fn say(t: &T, id: &ThreadId, key: &str, text: &str) {
     t.host
         .command(ClientFrame::SendInput {
             machine: None,
+            context_records: None,
             req_id: format!("r-{key}"),
             client_request_id: key.into(),
             thread_id: id.clone(),
@@ -300,6 +301,7 @@ async fn resend_holds_and_usage_limits_on_quiet_threads_are_in_the_feed() {
         let held = ThreadId::new("resend-held");
         store.create(&held, quiet_thread("resend-held")).unwrap();
         let input = goat2_contracts::LogEvent::InputAccepted(goat2_contracts::InputAccepted {
+            context_records: Vec::new(),
             created_by: None,
             sender_thread_id: None,
             creation_source: None,

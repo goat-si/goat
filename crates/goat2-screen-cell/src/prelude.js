@@ -1145,21 +1145,25 @@ const __app = async (rawQuery) => {
     throw new ScreenError('invalid_argument', 'Name the app to bind.', true);
   if (typeof rawQuery !== 'string' && (rawQuery === null || typeof rawQuery !== 'object' || Array.isArray(rawQuery)))
     throw new ScreenError('invalid_argument', 'Pass an app name or {bundle_id, name, path, window_id}.', true);
-  const query = typeof rawQuery === 'string' ? { name: rawQuery.trim() } : __only('app query', rawQuery, ['bundle_id', 'bundleId', 'name', 'path', 'window_id', 'windowId']);
+  const query = typeof rawQuery === 'string' ? { name: rawQuery.trim() } : __only('app query', rawQuery, ['bundle_id', 'bundleId', 'name', 'path', 'window_id', 'windowId', 'mentionId', 'mention_id']);
   if (query.window_id !== undefined && query.windowId !== undefined && query.window_id !== query.windowId)
     throw new ScreenError('invalid_argument', 'Pass either window_id or windowId, not conflicting values; nothing was sent.', true);
   if (query.bundle_id !== undefined && query.bundleId !== undefined && query.bundle_id !== query.bundleId)
     throw new ScreenError('invalid_argument', 'Pass either bundle_id or bundleId, not conflicting values; nothing was sent.', true);
+  if (query.mention_id !== undefined && query.mentionId !== undefined && query.mention_id !== query.mentionId)
+    throw new ScreenError('invalid_argument', 'Pass either mention_id or mentionId, not conflicting values; nothing was sent.', true);
   const windowId = query.window_id ?? query.windowId;
   const bundle = query.bundle_id ?? query.bundleId;
+  const mentionId = query.mentionId ?? query.mention_id;
   const { name, path } = query;
-  if ((windowId !== undefined && path === undefined) || (bundle === undefined && name === undefined && path === undefined)) {
+  if (mentionId !== undefined || (windowId !== undefined && path === undefined) || (bundle === undefined && name === undefined && path === undefined)) {
     const normalizedBind = {
       ...(bundle !== undefined ? { bundle_id: bundle } : {}),
       ...(name !== undefined ? { name } : {}),
       ...(windowId !== undefined ? { window_id: windowId } : {}),
+      ...(mentionId !== undefined ? { mentionId } : {}),
     };
-    return __appTarget(await __call('bind_app', normalizedBind), bundle ?? name, false, windowId);
+    return __appTarget(await __call('bind_app', normalizedBind), bundle ?? name ?? mentionId, false, windowId);
   }
   const listed = await __call('list_apps', {});
   // A reply cut at the channel's cap lists nothing: that is not "not running", so nothing launches.

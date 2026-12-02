@@ -940,7 +940,7 @@ export type V1ComposerChipInsertion =
   | { readonly type: "composer-mention"; readonly attrs: { readonly path: string; readonly pathKind: "file" | "directory"; readonly label: string; readonly source: string } }
   | { readonly type: "composer-skill"; readonly attrs: { readonly name: string; readonly label: string; readonly source: string } }
   | { readonly type: "composer-model"; readonly attrs: { readonly instanceId: string; readonly model: string; readonly label: string; readonly source: string } }
-  | { readonly type: "composer-tab"; readonly attrs: { readonly tabId: string; readonly title: string; readonly url: string; readonly source: string } }
+  | { readonly type: "composer-tab"; readonly attrs: { readonly tabId: string; readonly title: string; readonly url: string; readonly source: string; readonly isPullRequest?: boolean; readonly mentionId?: string } }
   | { readonly type: "composer-thread"; readonly attrs: { readonly threadId: string; readonly title: string; readonly source: string } }
   | { readonly type: "composer-app"; readonly attrs: { readonly bundleId: string; readonly name: string; readonly bundlePath?: string | undefined; readonly iconUrl?: string | undefined; readonly windowId: string; readonly windowTitle: string; readonly label: string; readonly source: string } }
   | { readonly type: "composer-capability"; readonly attrs: { readonly capability: "browser" | "computer-use"; readonly contextId: "capability_browser" | "capability_computer-use"; readonly label: "Browser" | "Computer"; readonly source: string } };
@@ -1010,6 +1010,7 @@ export interface V1ComposerEditorHandle {
   readonly insertText: (text: string) => void;
   readonly insertChips: (chips: ReadonlyArray<V1ComposerChipInsertion>) => void;
   readonly getValue: () => string;
+  readonly getContextRecords: () => import("@goat2/contracts-rs").ComposerContextRecord[];
   readonly setValue: (markdown: string, options?: { readonly focus?: "start" | "end" | false }) => void;
   readonly isCaretAtVisualEdge: (edge: "start" | "end") => boolean;
   readonly replaceTriggerWithChip: (trigger: V1ComposerTriggerMatch, chip: V1ComposerChipInsertion) => void;
@@ -1030,8 +1031,10 @@ export declare const V1ComposerEditor: import("react").ForwardRefExoticComponent
     readonly isRunning?: boolean;
     readonly enableInlineChips?: boolean;
     readonly largePastes?: ReadonlyArray<V1LargePasteChip>;
+    readonly contextRecords?: ReadonlyArray<import("@goat2/contracts-rs").ComposerContextRecord>;
     readonly className?: string;
     readonly onChange: (nextValue: string) => void;
+    readonly onContextRecordsChange?: (records: ReadonlyArray<import("@goat2/contracts-rs").ComposerContextRecord>) => void;
     readonly onSubmit: (options?: { readonly alternateModifier?: boolean }) => void;
     readonly onHistoryNavigate?: (direction: "backward" | "forward") => boolean;
     readonly onStash?: () => boolean;
@@ -1132,13 +1135,23 @@ export declare function useV1ThreadComposerState(input: {
   readonly setDraft: (update: string | ((current: string) => string)) => void;
   readonly largePastes: ReadonlyArray<V1LargePasteChip>;
   readonly setLargePastes: (next: ReadonlyArray<V1LargePasteChip>) => void;
+  readonly contextRecords: ReadonlyArray<import("@goat2/contracts-rs").ComposerContextRecord>;
+  readonly setContextRecords: (next: ReadonlyArray<import("@goat2/contracts-rs").ComposerContextRecord>) => void;
   readonly hasContent: boolean;
   readonly handleLargePaste: (pastedText: string) => void;
   readonly removeLargePaste: (chipId: string) => void;
   readonly expandLargePaste: (chipId: string) => void;
   readonly buildSubmitPayload: (textOverride?: string) => string;
-  readonly snapshotForSend: () => { readonly text: string; readonly largePastes: ReadonlyArray<V1LargePasteChip> };
-  readonly restoreAfterFailedSend: (snapshot: { readonly text: string; readonly largePastes: ReadonlyArray<V1LargePasteChip> }) => void;
+  readonly snapshotForSend: () => {
+    readonly text: string;
+    readonly largePastes: ReadonlyArray<V1LargePasteChip>;
+    readonly contextRecords: ReadonlyArray<import("@goat2/contracts-rs").ComposerContextRecord>;
+  };
+  readonly restoreAfterFailedSend: (snapshot: {
+    readonly text: string;
+    readonly largePastes: ReadonlyArray<V1LargePasteChip>;
+    readonly contextRecords?: ReadonlyArray<import("@goat2/contracts-rs").ComposerContextRecord>;
+  }) => void;
   readonly clearAfterSend: (sentText: string, sentPastes?: ReadonlyArray<V1LargePasteChip>) => void;
   readonly recordSent: (prompt: string) => void;
   readonly navigateHistory: (direction: "backward" | "forward") => boolean;

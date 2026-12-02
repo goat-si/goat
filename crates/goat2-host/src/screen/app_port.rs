@@ -191,6 +191,9 @@ pub struct AppCallCtx {
     pub target_ref: Option<Value>,
     /// The cell's effective tree and return limits, set on every call.
     pub limits: AppLimits,
+    /// Server-provided binding hints for the current turn (derived only from validated
+    /// `ComposerContextRecord`s).
+    pub binding_hints: super::ScreenBindingHints,
     /// The engine must give up (and report the effect honestly) by this instant.
     pub deadline: tokio::time::Instant,
 }
@@ -686,6 +689,7 @@ mod tests {
 
     fn ctx(call_id: u64) -> AppCallCtx {
         AppCallCtx {
+            binding_hints: crate::screen::ScreenBindingHints::default(),
             thread: ThreadId::new("t"),
             run_id: RunId::new("r"),
             turn_id: "turn".into(),

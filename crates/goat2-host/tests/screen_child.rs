@@ -14,6 +14,7 @@ async fn real_child_runs_reuses_state_and_refuses_targets() {
     let mut child = ScreenChild::spawn(&binary()).await.unwrap();
     let result = child
         .run(CellRequest {
+            binding_hints: goat2_host::screen::ScreenBindingHints::empty(),
             run_id: "run",
             turn_id: "turn",
             cell_id: "one",
@@ -29,6 +30,7 @@ async fn real_child_runs_reuses_state_and_refuses_targets() {
     assert_eq!(result["value"], 2);
     child
         .run(CellRequest {
+            binding_hints: goat2_host::screen::ScreenBindingHints::empty(),
             run_id: "run",
             turn_id: "turn",
             cell_id: "two",
@@ -43,6 +45,7 @@ async fn real_child_runs_reuses_state_and_refuses_targets() {
         .unwrap();
     let result = child
         .run(CellRequest {
+            binding_hints: goat2_host::screen::ScreenBindingHints::empty(),
             run_id: "run2",
             turn_id: "turn2",
             cell_id: "three",
@@ -58,6 +61,7 @@ async fn real_child_runs_reuses_state_and_refuses_targets() {
     assert_eq!(result["value"], 42);
     let result = child
         .run(CellRequest {
+            binding_hints: goat2_host::screen::ScreenBindingHints::empty(),
             run_id: "run2",
             turn_id: "turn2",
             cell_id: "four",
@@ -87,6 +91,7 @@ async fn real_child_stops_an_infinite_loop_at_deadline() {
     let result = tokio::time::timeout(
         Duration::from_secs(10),
         child.run(CellRequest {
+            binding_hints: goat2_host::screen::ScreenBindingHints::empty(),
             run_id: "run",
             turn_id: "turn",
             cell_id: "loop",

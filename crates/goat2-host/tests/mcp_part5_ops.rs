@@ -152,6 +152,7 @@ async fn start_thread_with_kind(
     };
     let resp = host
         .command(ClientFrame::StartThread {
+            context_records: None,
             attachments: None,
             machine: None,
             req_id: req_id.into(),
@@ -670,6 +671,7 @@ async fn worktree_handoff_detaches_and_restarts_engine_session_in_new_worktree()
     env.host
         .command(ClientFrame::SendInput {
             machine: None,
+            context_records: None,
             req_id: "turn2-parent".into(),
             client_request_id: "turn2-parent-key".into(),
             thread_id: parent_tid.clone(),
@@ -750,6 +752,7 @@ async fn worktree_handoff_detaches_and_restarts_engine_session_in_new_worktree()
     env.host
         .command(ClientFrame::SendInput {
             machine: None,
+            context_records: None,
             req_id: "turn2-child".into(),
             client_request_id: "turn2-child-key".into(),
             thread_id: child_tid.clone(),
@@ -1562,6 +1565,7 @@ async fn queue_promote_to_steer_promotes_pending_input_and_rejects_unknown_id() 
         .host
         .command(ClientFrame::SendInput {
             machine: None,
+            context_records: None,
             req_id: "q-1".into(),
             client_request_id: "queue-followup-1".into(),
             thread_id: tid.clone(),
@@ -1889,6 +1893,7 @@ async fn project_delete_requires_single_call_human_confirmation_refuses_bot_thre
     env2.host
         .command(ClientFrame::SendInput {
             machine: None,
+            context_records: None,
             req_id: "bot-after-restart".into(),
             client_request_id: "bot-after-restart-key".into(),
             thread_id: bot_tid.clone(),
@@ -1966,6 +1971,7 @@ async fn queue_promote_to_steer_gates_approval_required_and_preserves_key_and_al
         .host
         .command(ClientFrame::SendInput {
             machine: None,
+            context_records: None,
             req_id: "q-approval-1".into(),
             client_request_id: "queue-approval-followup-1".into(),
             thread_id: approval_tid.clone(),
@@ -2032,6 +2038,7 @@ async fn queue_promote_to_steer_gates_approval_required_and_preserves_key_and_al
         .host
         .command(ClientFrame::SendInput {
             machine: None,
+            context_records: None,
             req_id: "q-auto-1".into(),
             client_request_id: "queue-auto-followup-1".into(),
             thread_id: auto_tid.clone(),

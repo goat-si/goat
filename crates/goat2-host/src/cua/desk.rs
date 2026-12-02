@@ -1512,6 +1512,7 @@ mod tests {
             "generation": 1
         });
         let ctx = AppCallCtx {
+            binding_hints: crate::screen::ScreenBindingHints::default(),
             thread: t.clone(),
             run_id: run.clone(),
             turn_id: "turn-1".into(),
@@ -1845,6 +1846,7 @@ mod tests {
         let card = store.card(&t).unwrap();
         let mk_input = |id: &str, from: InputSource, kind: Option<InputKind>| {
             LogEvent::InputAccepted(InputAccepted {
+                context_records: Vec::new(),
                 input_id: InputId::new(id),
                 from,
                 mode: InputMode::Collect,
@@ -2460,6 +2462,7 @@ mod tests {
 
         let engine = CuaAppEngine::new(None, None, desk.clone());
         let mk_ctx = |thread: &ThreadId, run: &RunId| AppCallCtx {
+            binding_hints: crate::screen::ScreenBindingHints::default(),
             thread: thread.clone(),
             run_id: run.clone(),
             turn_id: "turn-1".into(),
@@ -2667,6 +2670,7 @@ mod tests {
 
         let engine = CuaAppEngine::new(None, None, desk.clone());
         let mk_ctx = |thread: &ThreadId, run: &RunId| AppCallCtx {
+            binding_hints: crate::screen::ScreenBindingHints::default(),
             thread: thread.clone(),
             run_id: run.clone(),
             turn_id: "turn-1".into(),
@@ -2841,6 +2845,7 @@ mod tests {
 
         let engine = CuaAppEngine::new(None, None, desk.clone());
         let mk_ctx = |thread: &ThreadId, run: &RunId| AppCallCtx {
+            binding_hints: crate::screen::ScreenBindingHints::default(),
             thread: thread.clone(),
             run_id: run.clone(),
             turn_id: "turn-1".into(),

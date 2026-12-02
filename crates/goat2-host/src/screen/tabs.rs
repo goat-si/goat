@@ -235,6 +235,7 @@ pub(super) struct TabCallCtx<'a> {
     pub image_bytes: usize,
     pub cursor_phases: Option<&'a ScreenCursorPhases>,
     pub secret_requests: Option<&'a crate::secrets::SecretRequests>,
+    pub binding_hints: &'a super::ScreenBindingHints,
 }
 
 fn tab_cursor_ref(ctx: &TabCallCtx<'_>, tab_ref: &ScreenTabRef) -> ScreenTargetRef {
@@ -2179,7 +2180,7 @@ pub(super) async fn call(
                     }
                 },
             };
-            let url = match args.get("url") {
+            let mut url = match args.get("url") {
                 None => None,
                 Some(v) => match v.as_str().and_then(ScreenRelayUrl::new) {
                     Some(u) => Some(u),
@@ -2216,6 +2217,40 @@ pub(super) async fn call(
                     }
                 },
             };
+            if let Some(ref mention) = mention_id {
+                let Some(hint) = ctx.binding_hints.tab_by_mention_id(mention.as_str()) else {
+                    return (
+                        refused(
+                            "unsupported",
+                            "The current turn has no matching server-provided tab mention; nothing was sent.",
+                            "Pass a mentionId from the turn's @tab context or use tabId/url from screen.listTabs().",
+                        ),
+                        false,
+                    );
+                };
+                if let Some(ref existing) = tab_id
+                    && existing.as_str() != hint.tab_id.as_str()
+                {
+                    return (
+                        invalid_arg(
+                            "tabId does not match the server-provided tab mention; nothing was sent.",
+                            "Pass either mentionId or its matching tabId.",
+                        ),
+                        false,
+                    );
+                }
+                let Some(resolved_tab_id) = ScreenRelayTabId::new(&hint.tab_id) else {
+                    return (
+                        invalid_arg(
+                            "The server-provided tab mention has an invalid tabId; nothing was sent.",
+                            "Use tabId or url from screen.listTabs().",
+                        ),
+                        false,
+                    );
+                };
+                tab_id = Some(resolved_tab_id);
+                url = None;
+            }
             if tab_id.is_none()
                 && let Some(ref ident) = identity
             {
@@ -3624,6 +3659,7 @@ mod tests {
         limits: Value,
     ) -> crate::screen::supervisor::CellResult {
         let request = CellRequest {
+            binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
             run_id: "run",
             turn_id: turn,
             cell_id: id,
@@ -3827,6 +3863,7 @@ mod tests {
         let ticket = s.admit("t").unwrap();
         let ticket_images = ticket.images();
         let request = CellRequest {
+            binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
             run_id: "run",
             turn_id: "turn",
             cell_id: "golden",
@@ -3898,24 +3935,45 @@ mod tests {
         let relay = relay();
         let desktop = FakeDesktop::attach(&relay, desktop);
         let s = supervisor(&relay, None);
-        let result = cell(
-            &s,
-            "turn",
-            "unsupported-opts",
-            "const t = await screen.openTab({url:'http://localhost:3000'}); \
-            const out = []; \
-            for (const step of [ \
-                () => t.waitFor({download: true}), \
-                () => t.waitFor({value: 'abc'}), \
-                () => t.click('#box', {checked: true}), \
-                () => screen.tab({mentionId: 'm-1'}) \
-            ]) { \
-                try { await step(); out.push(['ok', false]); } \
-                catch (e) { out.push([e.code, e.nothingSent]); } \
-            } \
-            return out",
-        )
-        .await;
+        let hints = crate::screen::ScreenBindingHints::from_context_records(&[
+            goat2_contracts::ComposerContextRecord::Tab {
+                mention_id: "m-1".into(),
+                tab_id: "tab-1".into(),
+                title: None,
+                url: None,
+                environment_id: None,
+                browser_instance_id: None,
+            },
+        ]);
+        let result = s
+            .run(
+                s.admit("t").unwrap(),
+                CellRequest {
+                    binding_hints: &hints,
+                    run_id: "run",
+                    turn_id: "turn",
+                    cell_id: "unsupported-opts",
+                    code: "const t = await screen.openTab({url:'http://localhost:3000'}); \
+                    const out = []; \
+                    for (const step of [ \
+                        () => t.waitFor({download: true}), \
+                        () => t.waitFor({value: 'abc'}), \
+                        () => t.click('#box', {checked: true}), \
+                        () => screen.tab({mentionId: 'm-1'}) \
+                    ]) { \
+                        try { await step(); out.push(['ok', false]); } \
+                        catch (e) { out.push([e.code, e.nothingSent]); } \
+                    } \
+                    return out",
+                    reset: false,
+                    limits: json!({}),
+                    wall_ms: 30_000,
+                    mode: crate::screen::goat_port::CellMode::Screen,
+                    code_ctx: None,
+                },
+            )
+            .await
+            .unwrap();
         assert_eq!(
             result.frame["value"],
             json!([
@@ -4079,6 +4137,7 @@ mod tests {
         let forged_ref = json!({"kind":"tab","id":"forged","environmentId":"t","runId":"run","turnId":"turn-sec","generation":1});
         let forged_frame = json!({"method":"click","targetRef":forged_ref,"args":[{"targetRef":forged_ref,"selector":"#btn"}]});
         let ctx = super::TabCallCtx {
+            binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
             thread: "t",
             run_id: "run",
             turn_id: "turn-sec",
@@ -4286,6 +4345,7 @@ mod tests {
         let bindings = std::sync::Mutex::new(b);
         let images = std::sync::Mutex::new(Vec::new());
         let ctx = super::TabCallCtx {
+            binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
             thread: "t",
             run_id: "run",
             turn_id: "turn-direct",
@@ -4363,6 +4423,7 @@ mod tests {
         let (target_ref, bindings) = open_tab_directly(&relay, 65_536).await;
         let images = std::sync::Mutex::new(Vec::new());
         let ctx = super::TabCallCtx {
+            binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
             thread: "t",
             run_id: "run",
             turn_id: "turn-direct",
@@ -4472,6 +4533,7 @@ mod tests {
         let (target_ref, bindings) = open_tab_directly(&relay, return_bytes).await;
         let images = std::sync::Mutex::new(Vec::new());
         let ctx = super::TabCallCtx {
+            binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
             thread: "t",
             run_id: "run",
             turn_id: "turn-direct",
@@ -4552,6 +4614,7 @@ mod tests {
             let (target_ref, bindings) = open_tab_directly(&relay, return_bytes).await;
             let images = std::sync::Mutex::new(Vec::new());
             let ctx = super::TabCallCtx {
+                binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
                 thread: "t",
                 run_id: "run",
                 turn_id: "turn-direct",
@@ -4640,6 +4703,7 @@ mod tests {
         let (target_ref, bindings) = open_tab_directly(&relay, return_bytes).await;
         let images = std::sync::Mutex::new(Vec::new());
         let ctx = super::TabCallCtx {
+            binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
             thread: "t",
             run_id: "run",
             turn_id: "turn-direct",
@@ -4736,6 +4800,7 @@ mod tests {
         let (target_ref, bindings) = open_tab_directly(&relay, 65_536).await;
         let images = std::sync::Mutex::new(Vec::new());
         let tiny_ctx = super::TabCallCtx {
+            binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
             thread: "t",
             run_id: "run",
             turn_id: "turn-direct",
@@ -4817,6 +4882,7 @@ mod tests {
         let (target_ref, bindings) = open_tab_directly(&relay, return_bytes).await;
         let images = std::sync::Mutex::new(Vec::new());
         let ctx = super::TabCallCtx {
+            binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
             thread: "t",
             run_id: "run",
             turn_id: "turn-direct",
@@ -5062,6 +5128,191 @@ mod tests {
             events.lock().unwrap().last().map(|e| &e.snapshot.phase),
             Some(&AgentCursorPhase::Yielded)
         );
+    }
+
+    #[tokio::test]
+    async fn screen_binding_select_tab_by_mention_id_resolves_authoritative_tab_id_and_ignores_url()
+    {
+        let relay = relay();
+        type SeenSelect = (Option<String>, Option<String>);
+        let seen: Arc<std::sync::Mutex<Vec<SeenSelect>>> = Arc::default();
+        let seen_ref = seen.clone();
+        let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+            ScreenTabRequest::SelectTab { tab_id, url, .. } => {
+                seen_ref.lock().unwrap().push((
+                    tab_id.as_ref().map(|t| t.as_str().to_owned()),
+                    url.as_ref().map(|u| u.as_str().to_owned()),
+                ));
+                Some(ScreenTabOutcome::Ok {
+                    tab_ref: Some(goat2_contracts::screen_relay::ScreenTabRef {
+                        thread_id: goat2_contracts::ThreadId::new("env:t"),
+                        tab_id: tab_id.clone().unwrap_or_else(|| {
+                            goat2_contracts::screen_relay::ScreenRelayTabId::new("tab-auth-42")
+                                .unwrap()
+                        }),
+                        generation: 1,
+                    }),
+                    value: Some(
+                        ScreenRelayValue::new(json!({"url": "https://navigated.example.com/new"}))
+                            .unwrap(),
+                    ),
+                    truncated: false,
+                    receipt: None,
+                })
+            }
+            other => desktop(other),
+        });
+
+        let hints = crate::screen::ScreenBindingHints::from_context_records(&[
+            goat2_contracts::ComposerContextRecord::Tab {
+                mention_id: "tab_ctx_1".into(),
+                tab_id: "tab-auth-42".into(),
+                title: Some("Old Title".into()),
+                url: Some("https://old.example.com".into()),
+                environment_id: None,
+                browser_instance_id: None,
+            },
+        ]);
+        let mut b = crate::screen::child::Bindings::default();
+        b.turn = "turn-mention".into();
+        let bindings = std::sync::Mutex::new(b);
+        let images = std::sync::Mutex::new(Vec::new());
+        let ctx = super::TabCallCtx {
+            thread: "t",
+            run_id: "run",
+            turn_id: "turn-mention",
+            cell_id: "cell-mention",
+            call_id: 1,
+            deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+            return_bytes: 65_536,
+            image_bytes: 1_048_576,
+            cursor_phases: None,
+            secret_requests: None,
+            binding_hints: &hints,
+        };
+
+        // Selecting by mentionId (even if caller also passed a url) resolves strictly by
+        // authoritative tabId with url: None.
+        let frame = json!({
+            "method": "select_tab",
+            "args": [{"mentionId": "tab_ctx_1", "url": "https://spoofed.example.com"}]
+        });
+        let (reply, may_have_landed) = super::call(
+            Some(relay.as_ref()),
+            &ctx,
+            super::TabMethod::SelectTab,
+            &frame,
+            &bindings,
+            &images,
+        )
+        .await;
+        assert!(!may_have_landed);
+        assert!(reply["result"]["v"]["targetRef"].is_object(), "{reply}");
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            &[(Some("tab-auth-42".to_owned()), None)]
+        );
+
+        // Matching mentionId + tabId also succeeds.
+        let frame_match = json!({
+            "method": "select_tab",
+            "args": [{"mentionId": "tab_ctx_1", "tabId": "tab-auth-42"}]
+        });
+        let (reply_match, _) = super::call(
+            Some(relay.as_ref()),
+            &ctx,
+            super::TabMethod::SelectTab,
+            &frame_match,
+            &bindings,
+            &images,
+        )
+        .await;
+        assert!(
+            reply_match["result"]["v"]["targetRef"].is_object(),
+            "{reply_match}"
+        );
+    }
+
+    #[tokio::test]
+    async fn screen_binding_select_tab_by_mention_id_refuses_unknown_and_mismatched_tab_id() {
+        let relay = relay();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_ref = calls.clone();
+        let _desktop = FakeDesktop::attach(&relay, move |req| {
+            calls_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            desktop(req)
+        });
+
+        let hints = crate::screen::ScreenBindingHints::from_context_records(&[
+            goat2_contracts::ComposerContextRecord::Tab {
+                mention_id: "tab_ctx_1".into(),
+                tab_id: "tab-auth-42".into(),
+                title: None,
+                url: None,
+                environment_id: None,
+                browser_instance_id: None,
+            },
+        ]);
+        let mut b = crate::screen::child::Bindings::default();
+        b.turn = "turn-mention".into();
+        let bindings = std::sync::Mutex::new(b);
+        let images = std::sync::Mutex::new(Vec::new());
+        let ctx = super::TabCallCtx {
+            thread: "t",
+            run_id: "run",
+            turn_id: "turn-mention",
+            cell_id: "cell-mention",
+            call_id: 1,
+            deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+            return_bytes: 65_536,
+            image_bytes: 1_048_576,
+            cursor_phases: None,
+            secret_requests: None,
+            binding_hints: &hints,
+        };
+
+        // 1. Unknown mentionId is refused with unsupported.
+        let (unknown_reply, landed) = super::call(
+            Some(relay.as_ref()),
+            &ctx,
+            super::TabMethod::SelectTab,
+            &json!({"method": "select_tab", "args": [{"mentionId": "tab_unknown"}]}),
+            &bindings,
+            &images,
+        )
+        .await;
+        assert!(!landed);
+        assert_eq!(unknown_reply["error"]["code"], json!("unsupported"));
+        assert_eq!(unknown_reply["error"]["effectStarted"], json!(false));
+
+        // 2. Mismatched mentionId + tabId fails closed with invalid_argument.
+        let (mismatch_reply, landed) = super::call(
+            Some(relay.as_ref()),
+            &ctx,
+            super::TabMethod::SelectTab,
+            &json!({"method": "select_tab", "args": [{"mentionId": "tab_ctx_1", "tabId": "tab-other"}]}),
+            &bindings,
+            &images,
+        )
+        .await;
+        assert!(!landed);
+        assert_eq!(mismatch_reply["error"]["code"], json!("invalid_argument"));
+        assert_eq!(mismatch_reply["error"]["effectStarted"], json!(false));
+
+        // 3. Invalid mentionId (control character) fails closed with invalid_argument.
+        let (bad_id_reply, _) = super::call(
+            Some(relay.as_ref()),
+            &ctx,
+            super::TabMethod::SelectTab,
+            &json!({"method": "select_tab", "args": [{"mentionId": "bad\nid"}]}),
+            &bindings,
+            &images,
+        )
+        .await;
+        assert_eq!(bad_id_reply["error"]["code"], json!("invalid_argument"));
+
+        // Zero calls ever reached the browser relay.
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
     #[tokio::test]
@@ -5845,18 +6096,39 @@ mod tests {
         });
         let s = supervisor(&relay, None);
 
-        let res = cell(
-            &s,
-            "turn-s6",
-            "c-s6",
-            r#"
-            const t = await screen.openTab({url: 'http://localhost:3000'});
-            await screen.tab({ mentionId: 'm-42' });
-            await screen.tab({ identity: t.identity });
-            return t.identity;
-            "#,
-        )
-        .await;
+        let hints = crate::screen::ScreenBindingHints::from_context_records(&[
+            goat2_contracts::ComposerContextRecord::Tab {
+                mention_id: "m-42".into(),
+                tab_id: "tab-1".into(),
+                title: None,
+                url: None,
+                environment_id: None,
+                browser_instance_id: None,
+            },
+        ]);
+        let res = s
+            .run(
+                s.admit("t").unwrap(),
+                CellRequest {
+                    binding_hints: &hints,
+                    run_id: "run",
+                    turn_id: "turn-s6",
+                    cell_id: "c-s6",
+                    code: r#"
+                    const t = await screen.openTab({url: 'http://localhost:3000'});
+                    await screen.tab({ mentionId: 'm-42' });
+                    await screen.tab({ identity: t.identity });
+                    return t.identity;
+                    "#,
+                    reset: false,
+                    limits: json!({}),
+                    wall_ms: 30_000,
+                    mode: crate::screen::goat_port::CellMode::Screen,
+                    code_ctx: None,
+                },
+            )
+            .await
+            .unwrap();
         assert_eq!(res.frame["status"], "completed", "{}", res.frame);
         let identity = res.frame["value"].as_str().unwrap();
         let caps = captured.lock().unwrap();
@@ -6025,6 +6297,7 @@ mod tests {
                     wall_ms: 30_000,
                     mode: crate::screen::goat_port::CellMode::Screen,
                     code_ctx: None,
+                    binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
                 },
             )
             .await

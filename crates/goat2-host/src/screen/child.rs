@@ -437,6 +437,7 @@ pub struct CellRequest<'a> {
     pub wall_ms: u64,
     pub mode: super::goat_port::CellMode,
     pub code_ctx: Option<super::goat_port::CodeCellRunContext>,
+    pub binding_hints: &'a super::ScreenBindingHints,
 }
 
 /// The packaged helper sits next to the host executable.
@@ -1121,6 +1122,7 @@ impl ScreenChild {
             wall_ms,
             mode,
             code_ctx,
+            binding_hints,
         } = request;
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1714,6 +1716,7 @@ impl ScreenChild {
                                         image_bytes: app_limits.image_bytes as usize,
                                         cursor_phases: cursor_phases.as_ref(),
                                         secret_requests: secret_requests.as_deref(),
+                                        binding_hints,
                                     };
                                     let (body, may_have_landed) = super::tabs::call(
                                         tab_port.as_deref(),
@@ -1870,6 +1873,7 @@ impl ScreenChild {
                                                 deadline,
                                                 target_ref: accepted.clone(),
                                                 limits: app_limits,
+                                                binding_hints: binding_hints.clone(),
                                             };
                                             let (req_app_name, req_bundle_id) = if matches!(
                                                 method,
