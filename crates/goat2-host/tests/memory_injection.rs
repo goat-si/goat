@@ -1,13 +1,14 @@
 //! Integration tests for session-start `<goat_memory>` L1 prompt block injection:
-//! - Injects `<goat_memory>` with untrusted-data framing when memory is enabled.
-//! - Enforces <= 60 lines and <= 2,500 chars with explicit truncation marker.
+//! - Injects the frozen Memory v2 `<goat_memory l1_hash=.. scope=..>` block with two-axis
+//!   precedence framing when memory is enabled.
+//! - Caps `MEMORY.md` to its independent 2,500-char slot with an explicit truncation marker.
 //! - Skips `provenance: unverified` L1 files.
 //! - Suppresses injection when `memoryEnabled = false`.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use goat2_contracts::limits::{MEMORY_INJECT_L1_MAX_CHARS, MEMORY_INJECT_L1_MAX_LINES};
+use goat2_contracts::limits::MEMORY_RULES_L1_MAX_CHARS;
 use goat2_contracts::{ClientFrame, ModelSelection, ThreadId, ThreadKind};
 use goat2_host::api::WsHost;
 use goat2_host::core::{Host, HostOptions};
@@ -110,9 +111,13 @@ async fn injects_l1_goat_memory_block_skips_unverified_and_respects_caps() {
 
     let _t1 = start_user_thread(&host, "t1").await;
     let prompt1 = wait_nth_instructions(&fake, 0).await;
-    assert!(prompt1.contains("<goat_memory>"), "{prompt1}");
     assert_eq!(
-        prompt1.matches("<goat_memory>").count(),
+        prompt1.matches("<goat_memory l1_hash=").count(),
+        1,
+        "exactly one frozen L1 block: {prompt1}"
+    );
+    assert_eq!(
+        prompt1.matches("<goat_memory").count(),
         1,
         "stored <goat_memory> must be neutralized: {prompt1}"
     );
@@ -135,7 +140,7 @@ async fn injects_l1_goat_memory_block_skips_unverified_and_respects_caps() {
         "orchestration instructions should guide agents to memory.search: {prompt1}"
     );
 
-    // Overfill MEMORY.md (>60 lines and >2500 chars) and verify strict cap + truncation marker.
+    // Overfill MEMORY.md (>2,500 chars) and verify its independent slot cap + truncation marker.
     let mut big = String::from("# Big L1\n");
     for i in 0..90 {
         big.push_str(&format!(
@@ -155,23 +160,22 @@ async fn injects_l1_goat_memory_block_skips_unverified_and_respects_caps() {
 
     let _t2 = start_user_thread(&host, "t2").await;
     let prompt2 = wait_nth_instructions(&fake, 1).await;
-    let start_idx = prompt2.find("<goat_memory>").expect("<goat_memory> start");
-    let end_idx =
-        prompt2.find("</goat_memory>").expect("</goat_memory> end") + "</goat_memory>".len();
-    let block = &prompt2[start_idx..end_idx];
+    let heading = "## Global Operating Rules (MEMORY.md";
+    let slot_start = prompt2.find(heading).expect("MEMORY.md slot");
+    let body_start = slot_start + prompt2[slot_start..].find('\n').expect("slot heading line") + 1;
+    let body_end = body_start
+        + prompt2[body_start..]
+            .find("</goat_memory>")
+            .expect("</goat_memory> end");
+    let slot_body = prompt2[body_start..body_end].trim_end();
     assert!(
-        block.lines().count() <= MEMORY_INJECT_L1_MAX_LINES,
-        "lines {} > {MEMORY_INJECT_L1_MAX_LINES}",
-        block.lines().count()
+        slot_body.chars().count() <= MEMORY_RULES_L1_MAX_CHARS,
+        "MEMORY.md slot chars {} > {MEMORY_RULES_L1_MAX_CHARS}",
+        slot_body.chars().count()
     );
     assert!(
-        block.chars().count() <= MEMORY_INJECT_L1_MAX_CHARS,
-        "chars {} > {MEMORY_INJECT_L1_MAX_CHARS}",
-        block.chars().count()
-    );
-    assert!(
-        block.contains("truncated"),
-        "expected explicit truncation marker in {block}"
+        slot_body.contains("[truncated:"),
+        "expected explicit truncation marker in {slot_body}"
     );
 
     // Disable memoryEnabled -> no <goat_memory> block injected.
@@ -186,5 +190,5 @@ async fn injects_l1_goat_memory_block_skips_unverified_and_respects_caps() {
 
     let _t3 = start_user_thread(&host, "t3").await;
     let prompt3 = wait_nth_instructions(&fake, 2).await;
-    assert!(!prompt3.contains("<goat_memory>"), "{prompt3}");
+    assert!(!prompt3.contains("<goat_memory"), "{prompt3}");
 }

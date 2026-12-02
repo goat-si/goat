@@ -744,32 +744,58 @@ fn clip_excerpt(line: &str) -> String {
     }
 }
 
+/// English temporal cues that unlock `## History` chunks (single words match whole tokens only,
+/// so "ago" never matches "chicago"; multi-word cues match as phrases).
+const TEMPORAL_CUES_EN: &[&str] = &[
+    "when",
+    "before",
+    "used to",
+    "previously",
+    "history",
+    "historical",
+    "earlier",
+    "ago",
+    "originally",
+    "former",
+    "formerly",
+    "superseded",
+    "last year",
+    "last month",
+    "last week",
+    "yesterday",
+];
+
+/// Korean temporal cues (substring match: they attach to particles such as `전에는`).
+const TEMPORAL_CUES_KO: &[&str] = &[
+    "언제",
+    "전에",
+    "이전",
+    "예전",
+    "과거",
+    "옛날",
+    "원래",
+    "기존",
+    "작년",
+    "지난달",
+    "어제",
+];
+
 /// Returns `true` when `query` explicitly asks about historical/past state (unlocking `## History`
-/// chunks in per-turn recall).
+/// chunks in hybrid search and per-turn recall).
 pub fn has_temporal_cue(query: &str) -> bool {
     let lower: String = query.nfc().collect::<String>().to_lowercase();
-    const CUES: &[&str] = &[
-        "when ",
-        "when?",
-        "before",
-        "used to",
-        "previously",
-        "formerly",
-        "earlier",
-        "history",
-        "historical",
-        "superseded",
-        "언제",
-        "전에",
-        "이전",
-        "예전",
-        "과거",
-        "옛날",
-    ];
-    if lower == "when" {
+    if TEMPORAL_CUES_KO.iter().any(|cue| lower.contains(cue)) {
         return true;
     }
-    CUES.iter().any(|cue| lower.contains(cue))
+    TEMPORAL_CUES_EN.iter().any(|cue| {
+        if cue.contains(' ') {
+            lower.contains(cue)
+        } else {
+            lower
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|tok| tok == *cue)
+        }
+    })
 }
 
 /// Executes 3-lane RRF hybrid search (`Exact/2-char Korean` + `FTS5` + `Bekko` semantic)

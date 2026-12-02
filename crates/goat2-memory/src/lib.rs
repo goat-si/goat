@@ -2052,6 +2052,29 @@ impl MemoryStore {
         )
     }
 
+    /// Runs several hybrid searches (e.g. a per-turn query plan) over ONE load of the searchable
+    /// documents, so a multi-probe recall costs one disk scan instead of one per probe.
+    pub fn search_v2_batch(
+        &mut self,
+        reqs: Vec<HybridSearchV2Request>,
+        embedder: Option<&dyn Embedder>,
+    ) -> Result<Vec<HybridSearchV2Result>, MemoryError> {
+        let docs = self.load_searchable_docs()?;
+        reqs.iter()
+            .map(|req| {
+                run_hybrid_search_v2(
+                    req,
+                    &docs,
+                    &mut self.index,
+                    &self.vector_index,
+                    embedder,
+                    self.config.search_time_budget_ms,
+                    self.config.search_byte_budget,
+                )
+            })
+            .collect()
+    }
+
     /// Rebuilds `.index/fts.sqlite` from scratch from all Markdown files and virtual episodic views.
     pub fn rebuild_index(&mut self) -> Result<MemoryRebuildIndexResult, MemoryError> {
         let searchable = self.load_searchable_docs()?;
@@ -2171,6 +2194,7 @@ impl MemoryStore {
             &L1ContextV2Options {
                 bot_id: bot_id.map(str::to_owned),
                 exclude_shared_memory,
+                ..Default::default()
             },
         )
     }

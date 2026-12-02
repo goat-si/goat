@@ -87,9 +87,9 @@ impl BekkoOnnxConfig {
     }
 }
 
-/// Pluggable ONNX inference session backend injected by the host runtime (`goat2-host` M3
-/// `model_manager.rs` wires `ort` + `tokenizers` behind the `semantic-onnx` feature without
-/// mutating `Cargo.lock` during Lane M1).
+/// Pluggable ONNX inference session backend (an `ort` + `tokenizers` session) that the host attaches
+/// with `BekkoModelManager::set_inference_backend`. No backend ships in this build yet, so the
+/// embedder reports `FallbackFtsOnly` and hybrid search runs its Exact + FTS5 lanes.
 pub trait BekkoInferenceBackend: Send + Sync {
     /// Loads the verified ONNX model and `tokenizer.json`, returning estimated resident RAM bytes.
     fn load(&self, model_path: &Path, tokenizer_path: &Path) -> Result<u64, MemoryError>;
@@ -105,9 +105,8 @@ pub trait BekkoInferenceBackend: Send + Sync {
 /// and SHA-256), `prewarm()` / `unload()` lifecycle (`ReadyWarm` / `ReadyUnloaded`), and graceful
 /// Exact+FTS5 fallback (`Disabled` / `NotDownloaded` / `FallbackFtsOnly` / `Error`).
 ///
-/// Note: concrete `ort` + `tokenizers` crate dependencies are wired by Lane M3
-/// (`crates/goat2-host/Cargo.toml` & `model_manager.rs`) via [`BekkoOnnxEmbedder::with_backend`]
-/// so Lane M1 keeps `Cargo.lock` untouched under `--locked`.
+/// The inference session itself is injected via [`BekkoOnnxEmbedder::with_backend`]; without one the
+/// embedder never reports `ReadyWarm`.
 #[derive(Clone)]
 pub struct BekkoOnnxEmbedder {
     config: BekkoOnnxConfig,

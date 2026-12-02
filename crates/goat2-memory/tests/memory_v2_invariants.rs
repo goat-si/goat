@@ -72,6 +72,7 @@ fn invariant_2_bounded_l1_v2_independent_slots_and_no_taxonomy() {
         .build_l1_context_v2(&L1ContextV2Options {
             bot_id: Some("ops-bot".to_owned()),
             exclude_shared_memory: false,
+            ..Default::default()
         })
         .unwrap()
         .expect("l1 v2 context");

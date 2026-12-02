@@ -5778,28 +5778,28 @@ impl Actor {
                         .runtime_of(&self.id)
                         .map(|rt| rt.last_answer)
                         .unwrap_or_default();
-                    let digest = crate::memory::recall::CompletedTurnDigest {
-                        thread_id: self.id.clone(),
-                        run_id: run.run_id.clone(),
-                        thread_kind: card.kind.clone(),
-                        bot_id: bot_profile.as_ref().map(|b| b.bot_id.clone()),
+                    let digest = crate::memory::TurnDigest {
+                        thread_id: self.id.as_str().to_owned(),
+                        run_id: run.run_id.as_str().to_owned(),
+                        project_key: card.project_id.as_ref().map(|p| p.as_str().to_owned()),
+                        bot_id: bot_profile.as_ref().map(|b| b.bot_id.as_str().to_owned()),
                         exclude_shared_memory: bot_profile
                             .as_ref()
                             .is_some_and(|b| b.exclude_shared_memory),
-                        memory_enabled: settings.memory_enabled,
-                        effective_ceiling: ceiling,
-                        incognito: false,
-                        project_id: card.project_id.clone(),
-                        cwd: card.engine.cwd.clone(),
+                        is_incognito: false,
+                        access_ceiling: ceiling,
                         user_messages: run.digest_capture.user_messages.clone(),
-                        final_assistant_answer: final_answer,
+                        final_assistant_answer: Some(final_answer)
+                            .filter(|answer| !answer.trim().is_empty()),
+                        explicit_decisions: Vec::new(),
                         touched_paths: run.digest_capture.touched_paths.clone(),
-                        completed_at: now.clone(),
+                        observed_at: chrono::Utc::now(),
                     };
-                    crate::memory::recall::dispatch_post_run_digest(
-                        self.host.inner.memory.memory_root(),
-                        digest,
-                    );
+                    // Enqueues onto M3's extraction queue with `try_send`: never awaits or blocks
+                    // `finish_run`; the extractor applies the incognito/ceiling/zero-signal guards.
+                    if settings.memory_enabled {
+                        self.host.inner.memory.on_session_run_completed(digest);
+                    }
                 }
             } else {
                 self.host
@@ -8704,43 +8704,19 @@ mod switch_blocker_tests {
         host.shutdown().await;
     }
 
-    /// Memory v2 bidirectional bot isolation + zero duplicate standing notes + non-blocking
-    /// post-run structured turn digest hook proof.
+    /// Memory v2 bidirectional bot isolation + zero duplicate standing notes + post-run extraction
+    /// proof: the completed run's digest reaches M3's extractor and lands ONLY in bot-local
+    /// episodic memory.
     #[tokio::test]
-    async fn memory_v2_isolated_bot_and_non_blocking_post_run_digest_hook() {
+    async fn memory_v2_isolated_bot_and_post_run_extraction_stays_bot_local() {
         use crate::api::WsHost;
         use crate::core::HostOptions;
         use crate::engine::fake::FakeEngine;
-        use crate::memory::recall::{
-            CompletedTurnDigest, PostRunMemoryHook, register_post_run_memory_hook,
-            unregister_post_run_memory_hook,
-        };
         use goat2_contracts::{
             ClientFrame, FileChangeDetail, InputMode, ItemId, ThreadStatus, TurnItem, TurnItemBody,
             TurnItemStatus,
         };
-        use std::future::Future;
-        use std::pin::Pin;
-        use std::sync::Mutex;
         use std::time::Duration;
-
-        struct CaptureHook {
-            digests: Arc<Mutex<Vec<CompletedTurnDigest>>>,
-            notify: Arc<tokio::sync::Notify>,
-        }
-        impl PostRunMemoryHook for CaptureHook {
-            fn on_turn_completed(
-                &self,
-                digest: CompletedTurnDigest,
-            ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
-                let digests = Arc::clone(&self.digests);
-                let notify = Arc::clone(&self.notify);
-                Box::pin(async move {
-                    digests.lock().unwrap().push(digest);
-                    notify.notify_one();
-                })
-            }
-        }
 
         let dir = tempfile::tempdir().unwrap();
         let mem_root = dir.path().join("memory");
@@ -8764,16 +8740,6 @@ mod switch_blocker_tests {
         .unwrap();
         host.set_mcp_url("http://127.0.0.1:1/mcp".into());
         host.start(&[]).await.unwrap();
-
-        let captured = Arc::new(Mutex::new(Vec::new()));
-        let notify = Arc::new(tokio::sync::Notify::new());
-        register_post_run_memory_hook(
-            host.inner.memory.memory_root().to_path_buf(),
-            Arc::new(CaptureHook {
-                digests: Arc::clone(&captured),
-                notify: Arc::clone(&notify),
-            }),
-        );
 
         let main = host.bots_snapshot()[0].clone();
         // Enable bidirectional shared-memory isolation on this bot.
@@ -8816,7 +8782,8 @@ mod switch_blocker_tests {
             req_id: "r".into(),
             client_request_id: "iso-bot-in-1".into(),
             thread_id: tid.clone(),
-            text: "Check canary_secret_project verification steps".into(),
+            text: "Check canary_secret_project verification steps; always verify in Seoul first."
+                .into(),
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
@@ -8910,26 +8877,40 @@ mod switch_blocker_tests {
         .await
         .expect("bot turn settled");
 
-        // 4. Non-blocking post-run hook received structured digest with exclude_shared_memory == true
-        //    and touched_paths (zero raw diff/tool dump).
-        tokio::time::timeout(Duration::from_secs(3), notify.notified())
-            .await
-            .expect("post-run hook notified");
-        let digests = captured.lock().unwrap().clone();
-        assert_eq!(digests.len(), 1);
-        let d = &digests[0];
-        assert_eq!(d.thread_id, tid);
-        assert_eq!(d.bot_id.as_ref(), Some(&main.bot_id));
-        assert!(d.exclude_shared_memory);
-        assert!(!d.allows_shared_episodic_write());
-        assert_eq!(
-            d.user_messages,
-            vec!["Check canary_secret_project verification steps".to_owned()]
-        );
-        assert_eq!(d.final_assistant_answer, "Canary verification complete.");
-        assert_eq!(d.touched_paths, vec!["deploy/canary.yaml".to_owned()]);
+        // 4. The completed run's digest reached M3's extractor: the durable user statement lands in
+        //    bot-local episodic memory with its touched path (never the raw diff) and nothing is
+        //    written to shared `episodic/`.
+        let bot_episodic = mem_root
+            .join("bots")
+            .join(goat2_memory::paths::sanitize_slug(main.bot_id.as_str()))
+            .join("episodic");
+        let read_tree = |root: &std::path::Path| -> String {
+            let mut out = String::new();
+            let Ok(days) = std::fs::read_dir(root) else {
+                return out;
+            };
+            for day in days.flatten() {
+                if let Ok(files) = std::fs::read_dir(day.path()) {
+                    for file in files.flatten() {
+                        out.push_str(&std::fs::read_to_string(file.path()).unwrap_or_default());
+                    }
+                }
+            }
+            out
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !read_tree(&bot_episodic).contains("always verify in Seoul first") {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("post-run extraction wrote bot-local episodic memory");
+        let bot_shards = read_tree(&bot_episodic);
+        assert!(bot_shards.contains("src:user"));
+        assert!(bot_shards.contains("deploy/canary.yaml"));
+        assert!(!bot_shards.contains("RAW_DIFF_SHOULD_NEVER_BE_IN_DIGEST"));
+        assert!(!read_tree(&mem_root.join("episodic")).contains("always verify in Seoul first"));
 
-        unregister_post_run_memory_hook(host.inner.memory.memory_root());
         host.shutdown().await;
     }
 

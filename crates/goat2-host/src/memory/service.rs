@@ -604,6 +604,18 @@ impl MemoryService {
             .await
     }
 
+    /// Runs a batch of hybrid searches over one document load (per-turn recall query plans).
+    pub async fn search_hybrid_batch(
+        &self,
+        reqs: Vec<HybridSearchV2Request>,
+    ) -> Result<Vec<HybridSearchV2Result>, MemoryError> {
+        let mm = Arc::clone(&self.model_manager);
+        self.run_blocking(move |s| {
+            mm.with_ready_embedder(|embedder| s.search_v2_batch(reqs, embedder))
+        })
+        .await
+    }
+
     /// Registers a trusted bound peer device ID for per-device tombstone purge ACK tracking.
     pub fn register_trusted_peer(&self, peer_device_id: &str) {
         let peer = peer_device_id.trim();

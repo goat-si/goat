@@ -6,6 +6,7 @@
 //! `TAXONOMY.md` exclusion, two-axis precedence framing, deterministic `l1_hash`, and
 //! `provenance: unverified` + boundary-tag protection.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use goat2_contracts::limits::{
@@ -37,6 +38,9 @@ const V2_PRECEDENCE_COMMENT: &str = "\
 pub struct L1ContextV2Options {
     pub bot_id: Option<String>,
     pub exclude_shared_memory: bool,
+    /// Raw bot-note lines superseded by a later note (`(replaces: ...)`), computed by the host's
+    /// bot-notes parser; they are left out of the bot slot.
+    pub superseded_bot_lines: BTreeSet<String>,
 }
 
 /// Rendered Memory v2 L1 context block, its deterministic SHA-256 hash, and per-slot accounting.
@@ -44,6 +48,8 @@ pub struct L1ContextV2Options {
 pub struct L1ContextV2Result {
     pub rendered: String,
     pub l1_hash: String,
+    /// Scope attribute of the block (`shared`, `bot:<id>|shared`, `bot:<id>`, or `none`).
+    pub scope: String,
     pub slots: Vec<MemoryEffectivePromptSlot>,
 }
 
@@ -61,7 +67,7 @@ pub fn build_l1_context_block(root: &Path) -> Result<Option<String>, MemoryError
             continue;
         }
         let body = &raw[fm.body_start_offset..];
-        let filtered = filter_unverified_lines(body);
+        let filtered = filter_unverified_lines(body, SlotFilter::default());
         if filtered.is_empty() {
             continue;
         }
@@ -142,6 +148,10 @@ pub fn build_l1_context_v2(
         Some((rendered, l1_hash)) => Ok(Some(L1ContextV2Result {
             rendered,
             l1_hash,
+            scope: format_l1_scope(
+                evaluated.normalized_bot_id.as_deref(),
+                opts.exclude_shared_memory,
+            ),
             slots: evaluated.slots,
         })),
         None => Ok(None),
@@ -188,7 +198,16 @@ fn evaluate_l1_context_v2(
             "excluded_shared_memory",
         ));
     } else {
-        let (slot, body) = load_v2_slot(root, "user", "USER.md", MEMORY_USER_L1_MAX_CHARS)?;
+        let (slot, body) = load_v2_slot(
+            root,
+            "user",
+            "USER.md",
+            MEMORY_USER_L1_MAX_CHARS,
+            SlotFilter {
+                strip_role_prefixes: true,
+                superseded: None,
+            },
+        );
         if let Some(body) = body {
             included_sections.push(format!(
                 "## User Profile (USER.md · {}/{} chars)\n{body}",
@@ -207,8 +226,13 @@ fn evaluate_l1_context_v2(
             "excluded_shared_memory",
         ));
     } else {
-        let (slot, body) =
-            load_v2_slot(root, "global_rules", "MEMORY.md", MEMORY_RULES_L1_MAX_CHARS)?;
+        let (slot, body) = load_v2_slot(
+            root,
+            "global_rules",
+            "MEMORY.md",
+            MEMORY_RULES_L1_MAX_CHARS,
+            SlotFilter::default(),
+        );
         if let Some(body) = body {
             included_sections.push(format!(
                 "## Global Operating Rules (MEMORY.md · {}/{} chars)\n{body}",
@@ -221,7 +245,16 @@ fn evaluate_l1_context_v2(
     // 3. Per-Bot Memory slot (`bots/<botId>/MEMORY.md`, budget 2,000 chars)
     if let Some(bot_id) = &normalized_bot_id {
         let bot_path = format!("bots/{bot_id}/MEMORY.md");
-        let (slot, body) = load_v2_slot(root, "bot", &bot_path, MEMORY_BOT_L1_MAX_CHARS)?;
+        let (slot, body) = load_v2_slot(
+            root,
+            "bot",
+            &bot_path,
+            MEMORY_BOT_L1_MAX_CHARS,
+            SlotFilter {
+                strip_role_prefixes: false,
+                superseded: Some(&opts.superseded_bot_lines),
+            },
+        );
         if let Some(body) = body {
             included_sections.push(format!(
                 "## Bot Memory ({bot_path} · {}/{} chars)\n{body}",
@@ -308,38 +341,70 @@ fn excluded_slot(
     }
 }
 
+/// Role prefixes stripped from reference-data-only slots (`USER.md`) so stored text can never
+/// pose as a system, assistant, or user turn.
+const FORBIDDEN_ROLE_PREFIXES: &[&str] = &[
+    "system:",
+    "assistant:",
+    "human:",
+    "user:",
+    "developer:",
+    "tool:",
+    "model:",
+    "<|",
+];
+
+/// Per-slot line filtering beyond the shared unverified/boundary rules.
+#[derive(Default, Clone, Copy)]
+struct SlotFilter<'a> {
+    strip_role_prefixes: bool,
+    superseded: Option<&'a BTreeSet<String>>,
+}
+
+/// Loads one slot. A read failure (symlink refusal, I/O error) excludes only that slot with
+/// reason `read_error` so healthy slots still reach the session.
 fn load_v2_slot(
     root: &Path,
     slot_name: &str,
     rel_path: &str,
     chars_budget: usize,
-) -> Result<(MemoryEffectivePromptSlot, Option<String>), MemoryError> {
-    let Some(raw) = safe_read_to_string(root, Path::new(rel_path))? else {
-        return Ok((
-            excluded_slot(slot_name, rel_path, chars_budget, "missing"),
-            None,
-        ));
+    filter: SlotFilter<'_>,
+) -> (MemoryEffectivePromptSlot, Option<String>) {
+    let raw = match safe_read_to_string(root, Path::new(rel_path)) {
+        Ok(Some(raw)) => raw,
+        Ok(None) => {
+            return (
+                excluded_slot(slot_name, rel_path, chars_budget, "missing"),
+                None,
+            );
+        }
+        Err(_) => {
+            return (
+                excluded_slot(slot_name, rel_path, chars_budget, "read_error"),
+                None,
+            );
+        }
     };
     let fm = parse_frontmatter(&raw);
     if fm.is_unverified() {
-        return Ok((
+        return (
             excluded_slot(slot_name, rel_path, chars_budget, "unverified"),
             None,
-        ));
+        );
     }
     let body = &raw[fm.body_start_offset..];
     if body.trim().is_empty() {
-        return Ok((
+        return (
             excluded_slot(slot_name, rel_path, chars_budget, "empty"),
             None,
-        ));
+        );
     }
-    let filtered = filter_unverified_lines(body);
+    let filtered = filter_unverified_lines(body, filter);
     if filtered.is_empty() {
-        return Ok((
+        return (
             excluded_slot(slot_name, rel_path, chars_budget, "unverified"),
             None,
-        ));
+        );
     }
 
     let (slot_body, chars_used, truncated_chars) = truncate_slot_lines(filtered, chars_budget);
@@ -352,7 +417,7 @@ fn load_v2_slot(
         included: true,
         reason: None,
     };
-    Ok((slot, Some(slot_body)))
+    (slot, Some(slot_body))
 }
 
 fn slot_truncation_suffix(truncated_chars: usize) -> String {
@@ -459,7 +524,7 @@ fn truncate_slot_lines(lines: Vec<String>, chars_budget: usize) -> (String, usiz
     (final_body, final_chars, truncated_chars)
 }
 
-fn filter_unverified_lines(body: &str) -> Vec<String> {
+fn filter_unverified_lines(body: &str, filter: SlotFilter<'_>) -> Vec<String> {
     let mut out = Vec::new();
     let mut skip_block = false;
     for line in body.lines() {
@@ -483,40 +548,41 @@ fn filter_unverified_lines(body: &str) -> Vec<String> {
                 continue;
             }
         }
-        if !trimmed.is_empty() {
-            out.push(neutralize_boundary_tags(line));
+        if trimmed.is_empty() {
+            continue;
         }
+        // Metadata comments (`<!-- fact:... -->`, `<!-- mem:... -->`) are storage bookkeeping.
+        if trimmed.starts_with("<!--") && trimmed.ends_with("-->") {
+            continue;
+        }
+        if filter.superseded.is_some_and(|set| set.contains(trimmed)) {
+            continue;
+        }
+        if filter.strip_role_prefixes {
+            let probe = trimmed
+                .trim_start_matches(['>', '-', '*', ' '])
+                .to_ascii_lowercase();
+            if FORBIDDEN_ROLE_PREFIXES
+                .iter()
+                .any(|prefix| probe.starts_with(prefix))
+            {
+                continue;
+            }
+        }
+        out.push(neutralize_boundary_tags(line));
     }
     out
 }
 
-/// Neutralizes any `<goat_memory` or `</goat_memory` tag (case-insensitive) inside stored L1
-/// content so untrusted data can never break out of the `<goat_memory>...</goat_memory>` wrapper.
+/// Escapes every `<` in stored L1 content so untrusted data can never close the
+/// `<goat_memory>` wrapper (whitespace variants such as `< /goat_memory>` included) or open a
+/// sibling system tag (`<runtime_info>`, `<system>`, `<|...|>`).
 fn neutralize_boundary_tags(line: &str) -> String {
-    let lower = line.to_ascii_lowercase();
-    if !lower.contains("<goat_memory") && !lower.contains("</goat_memory") {
-        return line.to_owned();
+    if line.contains('<') {
+        line.replace('<', "&lt;")
+    } else {
+        line.to_owned()
     }
-    let mut out = String::with_capacity(line.len() + 8);
-    let bytes = line.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        let rest_lower = &lower[i..];
-        if rest_lower.starts_with("<goat_memory") {
-            out.push_str("&lt;");
-            out.push_str(&line[i + 1..i + 12]);
-            i += 12;
-        } else if rest_lower.starts_with("</goat_memory") {
-            out.push_str("&lt;/");
-            out.push_str(&line[i + 2..i + 13]);
-            i += 13;
-        } else {
-            let ch = line[i..].chars().next().expect("valid utf8 boundary");
-            out.push(ch);
-            i += ch.len_utf8();
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -557,6 +623,7 @@ mod tests {
             &L1ContextV2Options {
                 bot_id: Some("ops-bot".to_owned()),
                 exclude_shared_memory: false,
+                ..Default::default()
             },
         )
         .expect("build v2")
@@ -681,6 +748,7 @@ mod tests {
         let opts = L1ContextV2Options {
             bot_id: Some("isolated-bot".to_owned()),
             exclude_shared_memory: true,
+            ..Default::default()
         };
         let res = build_l1_context_v2(dir.path(), &opts)
             .expect("build v2")
@@ -709,6 +777,7 @@ mod tests {
         let no_bot_opts = L1ContextV2Options {
             bot_id: None,
             exclude_shared_memory: true,
+            ..Default::default()
         };
         assert!(
             build_l1_context_v2(dir.path(), &no_bot_opts)
@@ -776,6 +845,7 @@ mod tests {
             &L1ContextV2Options {
                 bot_id: Some("../escape".to_owned()),
                 exclude_shared_memory: false,
+                ..Default::default()
             },
         )
         .unwrap_err();
