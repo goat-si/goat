@@ -45,12 +45,14 @@ const EMPTY_CARD = {
   name: "",
 };
 
-const CARD_FIELDS: ReadonlyArray<readonly [keyof typeof EMPTY_CARD, WebTranslationKey, boolean]> = [
-  ["number", "secret.field.cardNumber", true],
-  ["expiryMonth", "secret.field.expiryMonth", false],
-  ["expiryYear", "secret.field.expiryYear", false],
-  ["cvc", "secret.field.cvc", true],
-  ["name", "secret.field.nameOnCard", false],
+const CARD_FIELDS: ReadonlyArray<
+  readonly [keyof typeof EMPTY_CARD, WebTranslationKey, boolean, string]
+> = [
+  ["number", "secret.field.cardNumber", true, "cc-number"],
+  ["expiryMonth", "secret.field.expiryMonth", false, "cc-exp-month"],
+  ["expiryYear", "secret.field.expiryYear", false, "cc-exp-year"],
+  ["cvc", "secret.field.cvc", true, "cc-csc"],
+  ["name", "secret.field.nameOnCard", false, "cc-name"],
 ];
 
 type ResolvedOutcome = "saved" | "declined" | "cancelled";
@@ -305,9 +307,13 @@ function SecretRequestCardContent({
         </span>
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-1.5">
-            <label htmlFor={isLogin ? usernameId : secretId} className="text-sm font-medium text-foreground">
-              {item.label}
-            </label>
+            {isCard || isLogin ? (
+              <h3 className="text-sm font-medium text-foreground">{item.label}</h3>
+            ) : (
+              <label htmlFor={secretId} className="text-sm font-medium text-foreground">
+                {item.label}
+              </label>
+            )}
             <Badge size="sm" variant="info">
               {isCard
                 ? t("secret.badge.card")
@@ -324,7 +330,7 @@ function SecretRequestCardContent({
 
       {isCard ? (
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          {CARD_FIELDS.map(([key, labelKey, masked]) => (
+          {CARD_FIELDS.map(([key, labelKey, masked, autoCompleteToken]) => (
             <div key={key} className={key === "number" || key === "name" ? "sm:col-span-2" : undefined}>
               <label htmlFor={`${secretId}-${key}`} className="mb-1 block text-xs text-muted-foreground">
                 {t(labelKey)}
@@ -332,13 +338,10 @@ function SecretRequestCardContent({
               <Input
                 id={`${secretId}-${key}`}
                 type={masked && !showSecret ? "password" : "text"}
-                autoComplete="off"
+                autoComplete={autoCompleteToken}
                 autoCorrect="off"
                 autoCapitalize="off"
                 spellCheck={false}
-                data-1p-ignore
-                data-lpignore="true"
-                data-bwignore
                 value={cardValues[key]}
                 disabled={!canInteract || submitting}
                 onChange={(event) => {
@@ -358,13 +361,10 @@ function SecretRequestCardContent({
             <Input
               id={usernameId}
               type="text"
-              autoComplete="off"
+              autoComplete="username"
               autoCorrect="off"
               autoCapitalize="off"
               spellCheck={false}
-              data-1p-ignore
-              data-lpignore="true"
-              data-bwignore
               value={username}
               disabled={!canInteract || submitting}
               onChange={(event) => setUsername(event.currentTarget.value)}
@@ -379,13 +379,10 @@ function SecretRequestCardContent({
                 <Input
                   id={secretId}
                   type={showSecret ? "text" : "password"}
-                  autoComplete="off"
+                  autoComplete="current-password"
                   autoCorrect="off"
                   autoCapitalize="off"
                   spellCheck={false}
-                  data-1p-ignore
-                  data-lpignore="true"
-                  data-bwignore
                   value={secret}
                   disabled={!canInteract || submitting}
                   aria-invalid={error !== null || undefined}
@@ -418,13 +415,9 @@ function SecretRequestCardContent({
             <Input
               id={setupKeyId}
               type={showSecret ? "text" : "password"}
-              autoComplete="off"
               autoCorrect="off"
               autoCapitalize="off"
               spellCheck={false}
-              data-1p-ignore
-              data-lpignore="true"
-              data-bwignore
               value={setupKey}
               disabled={!canInteract || submitting}
               onChange={(event) => setSetupKey(event.currentTarget.value)}
@@ -437,13 +430,10 @@ function SecretRequestCardContent({
             <Input
               id={secretId}
               type={showSecret ? "text" : "password"}
-              autoComplete="off"
+              autoComplete="current-password"
               autoCorrect="off"
               autoCapitalize="off"
               spellCheck={false}
-              data-1p-ignore
-              data-lpignore="true"
-              data-bwignore
               placeholder={item.placeholder ?? t("secret.field.placeholder")}
               value={secret}
               disabled={!canInteract || submitting}
@@ -478,7 +468,7 @@ function SecretRequestCardContent({
       ) : null}
 
       <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-        <p id={privacyId} className="flex min-w-0 items-center gap-1.5 text-2xs text-muted-foreground">
+        <p id={privacyId} className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
           <ShieldCheckIcon aria-hidden="true" className="size-3.5 shrink-0" />
           <span>{privacyText}</span>
         </p>

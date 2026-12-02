@@ -16,6 +16,13 @@ it('accepts a valid payload and rejects malformed or oversized input', () => {
   };
   assert.deepEqual(parseTrayMenuPayload(extended), extended);
   assert.deepEqual(parseTrayMenuPayload({ ...valid, computerUse: null }), { ...valid, computerUse: null });
+  const fiveBots = Array.from({ length: 5 }, (_, i) => ({
+    botId: `b${i}`,
+    threadId: `t${i}`,
+    name: `Bot ${i}`,
+    role: (i === 0 ? 'main' : 'member') as 'main' | 'member',
+  }));
+  assert.deepEqual(parseTrayMenuPayload({ ...valid, bots: fiveBots }), { ...valid, bots: fiveBots });
 
   for (const input of [
     null,
@@ -30,6 +37,7 @@ it('accepts a valid payload and rejects malformed or oversized input', () => {
     { ...valid, computerUse: { threadCount: -1 } },
     { ...valid, computerUse: { threadCount: 1, appCount: 1.5 } },
     { ...valid, bots: 'not-array' },
+    { ...valid, bots: Array(6).fill(extended.bots[0]) },
     { ...valid, bots: Array(21).fill(extended.bots[0]) },
     { ...valid, bots: [{ botId: '', threadId: 't', name: 'Bot', role: 'main' }] },
     { ...valid, bots: [{ botId: 'b', threadId: '', name: 'Bot', role: 'main' }] },

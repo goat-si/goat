@@ -508,7 +508,13 @@ describe("Branch Delete UI (BranchPickerDeletableItem + Command Palette Delete b
     }
     await flush();
 
-    const forceOption = [...document.body.querySelectorAll<HTMLElement>('[role="option"]')].find(
+    const confirmOptions = [...document.body.querySelectorAll<HTMLElement>('[role="option"]')];
+    expect(confirmOptions.length).toBeGreaterThanOrEqual(2);
+    // Cancel MUST be first (default focused) — never Force delete!
+    expect(confirmOptions[0]?.textContent).toContain("Cancel");
+    expect(confirmOptions[1]?.textContent).toContain("Force delete feat/cleanup");
+
+    const forceOption = confirmOptions.find(
       (el) => el.textContent?.includes("Force delete feat/cleanup"),
     );
     expect(forceOption).toBeDefined();
@@ -543,5 +549,111 @@ describe("Branch Delete UI (BranchPickerDeletableItem + Command Palette Delete b
           call[0].actionProps?.children === "Undo",
       ),
     ).toBe(true);
+  });
+
+  it("focuses Cancel on inline unmerged confirm, restores focus on dismiss, supports Shift+F10/Escape/outside-click on ⋯ menu, and avoids micro-text or border+shadow-md stacking", async () => {
+    const h = makeHarness();
+    h.open();
+    setGoat2RefsClient(h.client);
+
+    const ref = makeRef("feat/focus-safe", { worktreePath: "/repo-wt" });
+    await act(async () => {
+      root.render(
+        <V1Boundary>
+          <Combobox items={[ref.name]} open value="main">
+            <ComboboxPopup>
+              <BranchPickerDeletableItem
+                branch={ref}
+                projectCwd="/repo"
+                branchCwd="/repo"
+                currentBranch="main"
+                canWriteSourceControl
+                index={0}
+                onClick={() => {}}
+              />
+            </ComboboxPopup>
+          </Combobox>
+        </V1Boundary>,
+      );
+    });
+    await flush();
+
+    const trigger = document.body.querySelector<HTMLButtonElement>('[data-branch-actions-trigger="feat/focus-safe"]');
+    expect(trigger).not.toBeNull();
+
+    // No micro-text classes (text-2xs / text-3xs) on row or worktree badge.
+    expect(document.body.innerHTML).not.toContain("text-2xs");
+    expect(document.body.innerHTML).not.toContain("text-3xs");
+
+    // Shift+F10 on the trigger opens the ⋯ menu and moves focus to the menuitem.
+    act(() => {
+      trigger?.focus();
+      trigger?.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true, cancelable: true }));
+    });
+    const menu = document.body.querySelector<HTMLElement>('[data-branch-actions-menu="feat/focus-safe"]');
+    expect(menu).not.toBeNull();
+    // Menu must not stack border + shadow-md.
+    expect(menu?.className).not.toContain("shadow-md");
+    const deleteAction = document.body.querySelector<HTMLButtonElement>('[data-branch-delete-action="feat/focus-safe"]');
+    expect(document.activeElement).toBe(deleteAction);
+
+    // Escape closes the ⋯ menu and reliably restores focus to the trigger button.
+    act(() => {
+      deleteAction?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(document.body.querySelector('[data-branch-actions-menu="feat/focus-safe"]')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+
+    // Outside click closes the ⋯ menu.
+    act(() => {
+      trigger?.click();
+    });
+    expect(document.body.querySelector('[data-branch-actions-menu="feat/focus-safe"]')).not.toBeNull();
+    act(() => {
+      document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    });
+    expect(document.body.querySelector('[data-branch-actions-menu="feat/focus-safe"]')).toBeNull();
+
+    // Entering inline unmerged confirm moves focus to Cancel (never Force delete or document.body).
+    act(() => {
+      trigger?.click();
+    });
+    act(() => {
+      document.body.querySelector<HTMLButtonElement>('[data-branch-delete-action="feat/focus-safe"]')?.click();
+    });
+    const req = h.sent.find((f) => f.type === "git_delete_branch");
+    if (req?.type === "git_delete_branch") {
+      await act(async () => {
+        h.emit({
+          type: "command_result",
+          reqId: req.reqId,
+          ok: false,
+          error: {
+            code: "precondition",
+            message: "Branch 'feat/focus-safe' has 2 unmerged commits and is not fully merged.",
+            retryable: false,
+          },
+        });
+      });
+    }
+    await flush();
+
+    const confirmRow = document.body.querySelector<HTMLElement>('[data-branch-delete-confirm="feat/focus-safe"]');
+    expect(confirmRow).not.toBeNull();
+    expect(confirmRow?.innerHTML).not.toContain("text-2xs");
+    expect(confirmRow?.innerHTML).not.toContain("text-3xs");
+    const cancelBtn = document.body.querySelector<HTMLButtonElement>('[data-branch-delete-cancel="feat/focus-safe"]');
+    expect(cancelBtn).not.toBeNull();
+    expect(document.activeElement).toBe(cancelBtn);
+    expect(document.activeElement).not.toBe(document.body);
+
+    // Cancelling inline confirm restores focus cleanly to the ⋯ trigger button.
+    act(() => {
+      cancelBtn?.click();
+    });
+    await flush();
+    expect(document.body.querySelector('[data-branch-delete-confirm="feat/focus-safe"]')).toBeNull();
+    const restoredTrigger = document.body.querySelector<HTMLButtonElement>('[data-branch-actions-trigger="feat/focus-safe"]');
+    expect(document.activeElement).toBe(restoredTrigger);
   });
 });

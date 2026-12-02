@@ -1,15 +1,15 @@
 // GOAT 2 seam: thread header PR status chip (`#123` or `#123 · +2`) with single worst-state dot,
 // multi-PR popover switcher, lazy checks loading, and live `subscribe_pull_request` updates.
 // Strictly gated on host forge capability (`host_status.forge === true`).
-import { useEffect, useRef, useState } from "react";
-import type { PullRequestDetail, PullRequestSummary } from "@goat2/contracts-rs";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import type { PullRequestChecksState, PullRequestDetail, PullRequestSummary } from "@goat2/contracts-rs";
 import { ArrowUpRightIcon, ChevronDownIcon, ExternalLinkIcon } from "../../../components/solar";
 import { Button } from "../../../components/ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../../components/ui/popover";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import { cn } from "../../../lib/utils";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
-import { useWebT } from "../../../../i18n/index.ts";
+import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
 import { V1Boundary } from "../../V1Boundary";
 import {
   pullRequestKey,
@@ -22,10 +22,27 @@ import {
   deriveChecksState,
   deriveWorstPullRequestStatus,
   PullRequestChecksList,
-  pullRequestChecksStatePresentation,
-  resolvePrStatePresentation,
   summarizePullRequestChecks,
 } from "./pullRequestPresentation.tsx";
+
+const CHECKS_STATE_LABEL_KEYS: Readonly<Partial<Record<PullRequestChecksState, WebTranslationKey>>> = {
+  passing: "threadPr.checks.passingLabel",
+  failing: "threadPr.checks.failingLabel",
+  pending: "threadPr.checks.pendingLabel",
+};
+
+const CHECKS_STATE_SHORT_KEYS: Readonly<Partial<Record<PullRequestChecksState, WebTranslationKey>>> = {
+  passing: "threadPr.worst.checksPassed",
+  failing: "threadPr.worst.checksFailed",
+  pending: "threadPr.worst.checksPending",
+};
+
+function prStateLabelKey(summary: Pick<PullRequestSummary, "state" | "isDraft">): WebTranslationKey {
+  if (summary.state === "merged") return "threadPr.state.merged";
+  if (summary.state === "closed") return "threadPr.state.closed";
+  if (summary.isDraft) return "threadPr.state.draft";
+  return "threadPr.state.open";
+}
 
 export interface V1ThreadPrChipProps {
   readonly threadId: string;
@@ -80,6 +97,8 @@ export function V1ThreadPrChip({
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
   const scopeRef = useRef(currentScope);
+  const checksTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const switcherItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const scopeMatches = prEntry.scope === currentScope;
   const effectiveCurrentBranch =
     workspaceBranch ?? (gitStatusBranch.scope === currentScope ? gitStatusBranch.branch : null);
@@ -227,29 +246,26 @@ export function V1ThreadPrChip({
   const activeSummary = matchingDetail?.summary ?? inspectedSummary;
   const primaryKey = pullRequestKey(summaryToRef(primarySummary));
   const primaryEffective = detailsByKey[primaryKey]?.summary ?? primarySummary;
-  const primaryStatePresentation = resolvePrStatePresentation({
-    state: primaryEffective.state,
-    isDraft: primaryEffective.isDraft,
-  });
+  const primaryStateLabel = webT(prStateLabelKey(primaryEffective));
   const activeChecksState =
     (matchingDetail?.checks ? deriveChecksState(matchingDetail.checks) : null) ??
     activeSummary.checksState ??
     null;
-  const activeChecksPresentation = activeChecksState
-    ? pullRequestChecksStatePresentation(activeChecksState)
-    : null;
+  const activeChecksLabelKey = activeChecksState
+    ? CHECKS_STATE_LABEL_KEYS[activeChecksState]
+    : undefined;
+  const activeChecksLabel = webT(activeChecksLabelKey ?? "threadPr.checks.heading");
   const primaryChecksState =
     (detailsByKey[primaryKey]?.checks ? deriveChecksState(detailsByKey[primaryKey].checks) : null) ??
     primaryEffective.checksState ??
     null;
-  const primaryChecksPresentation = primaryChecksState
-    ? pullRequestChecksStatePresentation(primaryChecksState)
-    : null;
+  const primaryChecksShortKey = primaryChecksState
+    ? CHECKS_STATE_SHORT_KEYS[primaryChecksState]
+    : undefined;
+  const primaryChecksShortLabel = primaryChecksShortKey ? webT(primaryChecksShortKey) : null;
 
   const chipStatusText =
-    extraCount > 0
-      ? worstStatus.label
-      : (primaryChecksPresentation?.shortLabel ?? primaryStatePresentation.label);
+    extraCount > 0 ? worstStatus.label : (primaryChecksShortLabel ?? primaryStateLabel);
   const openChipAriaLabel =
     extraCount > 0
       ? webT("threadPr.chipOpenMultiAria", {
@@ -270,15 +286,61 @@ export function V1ThreadPrChip({
           count: linkedPullRequests.length,
           status: worstStatus.label,
         })
-      : primaryChecksPresentation
+      : primaryChecksShortLabel
         ? webT("threadPr.chipChecksSingleAria", {
             number: primaryEffective.number,
-            status: primaryChecksPresentation.shortLabel,
+            status: primaryChecksShortLabel,
           })
         : webT("threadPr.chipChecksFallbackAria", {
             number: primaryEffective.number,
             status: worstStatus.label,
           });
+
+  const inspectedIndex = Math.max(
+    0,
+    linkedPullRequests.findIndex((pr) => pullRequestKey(summaryToRef(pr)) === inspectedKey),
+  );
+
+  const openPickedPullRequest = (pr: PullRequestSummary) => {
+    const pickedKey = pullRequestKey(summaryToRef(pr));
+    setSelectedKeyEntry({ scope: currentScope, key: pickedKey });
+    setPopoverOpen(false);
+    onOpenPullRequest(detailsByKey[pickedKey]?.summary ?? pr);
+  };
+
+  const focusSwitcherAt = (index: number) => {
+    const target = linkedPullRequests[index];
+    if (!target) return;
+    setSelectedKeyEntry({ scope: currentScope, key: pullRequestKey(summaryToRef(target)) });
+    switcherItemRefs.current[index]?.focus();
+  };
+
+  const handleSwitcherKeyDown = (event: KeyboardEvent<HTMLElement>, currentIndex: number) => {
+    const count = linkedPullRequests.length;
+    if (count === 0) return;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      focusSwitcherAt((currentIndex + 1) % count);
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      focusSwitcherAt((currentIndex - 1 + count) % count);
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      focusSwitcherAt(0);
+    } else if (event.key === "End") {
+      event.preventDefault();
+      focusSwitcherAt(count - 1);
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      const target = linkedPullRequests[currentIndex];
+      if (target) openPickedPullRequest(target);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      setPopoverOpen(false);
+      checksTriggerRef.current?.focus();
+    }
+  };
 
   return (
     <V1Boundary style={{ display: "inline-flex", alignItems: "center", flexShrink: 0 }}>
@@ -334,6 +396,7 @@ export function V1ThreadPrChip({
           <PopoverTrigger
             render={
               <button
+                ref={checksTriggerRef}
                 type="button"
                 data-thread-pr-checks-trigger=""
                 aria-label={checksTriggerAriaLabel}
@@ -346,69 +409,88 @@ export function V1ThreadPrChip({
             </span>
             <ChevronDownIcon aria-hidden className="size-3 text-muted-foreground" />
           </PopoverTrigger>
-          <PopoverPopup align="end" width="md" side="bottom" data-thread-pr-popover="">
+          <PopoverPopup
+            align="end"
+            width="md"
+            side="bottom"
+            data-thread-pr-popover=""
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                setPopoverOpen(false);
+                checksTriggerRef.current?.focus();
+              } else if (
+                linkedPullRequests.length > 1 &&
+                (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "Home" || event.key === "End") &&
+                !(event.target instanceof HTMLElement && event.target.hasAttribute("data-thread-pr-switcher-item"))
+              ) {
+                handleSwitcherKeyDown(event, inspectedIndex);
+              }
+            }}
+          >
             <div className="space-y-3">
               {linkedPullRequests.length > 1 ? (
                 <div
                   data-thread-pr-switcher=""
                   className="space-y-1 border-b border-border/60 pb-2"
                 >
-                  <p className="font-medium text-2xs uppercase tracking-wide text-muted-foreground">
+                  <p className="font-medium text-xs uppercase tracking-wide text-muted-foreground">
                     {webT("threadPr.linkedHeading", { count: linkedPullRequests.length })}
                   </p>
-                  <div className="space-y-0.5">
-                    {linkedPullRequests.map((pr) => {
+                  <div
+                    role="listbox"
+                    aria-label={webT("threadPr.switcherAria")}
+                    className="space-y-0.5"
+                  >
+                    {linkedPullRequests.map((pr, index) => {
                       const itemKey = pullRequestKey(summaryToRef(pr));
                       const isSelected = itemKey === inspectedKey;
                       const itemStatus = deriveWorstPullRequestStatus([pr], detailsByKey);
                       const isCurrentBranch =
                         effectiveCurrentBranch !== null && pr.headBranch === effectiveCurrentBranch;
                       return (
-                        <div
+                        <button
                           key={itemKey}
+                          ref={(node) => {
+                            switcherItemRefs.current[index] = node;
+                          }}
+                          type="button"
+                          role="option"
+                          aria-selected={isSelected}
+                          tabIndex={isSelected ? 0 : -1}
+                          data-thread-pr-switcher-item={String(pr.number)}
+                          aria-label={webT("threadPr.openDetailsAria", { number: pr.number })}
+                          onMouseEnter={() =>
+                            setSelectedKeyEntry({ scope: currentScope, key: itemKey })
+                          }
+                          onFocus={() =>
+                            setSelectedKeyEntry({ scope: currentScope, key: itemKey })
+                          }
+                          onKeyDown={(event) => handleSwitcherKeyDown(event, index)}
+                          onClick={() => openPickedPullRequest(pr)}
                           className={cn(
-                            "flex items-center gap-1 rounded-md transition-colors",
+                            "flex w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-xs transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring",
                             isSelected ? "bg-accent/70" : "hover:bg-accent/40",
                           )}
                         >
-                          <button
-                            type="button"
-                            data-thread-pr-switcher-item={String(pr.number)}
-                            aria-pressed={isSelected}
-                            onClick={() =>
-                              setSelectedKeyEntry({ scope: currentScope, key: itemKey })
-                            }
-                            className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 px-1.5 py-1 text-left text-xs focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring rounded-md"
-                          >
-                            <span
-                              aria-hidden="true"
-                              className={cn("size-2 shrink-0 rounded-full", itemStatus.dotClassName)}
-                            />
-                            <span className="shrink-0 font-mono tabular-nums font-medium">
-                              #{pr.number}
+                          <span
+                            aria-hidden="true"
+                            className={cn("size-2 shrink-0 rounded-full", itemStatus.dotClassName)}
+                          />
+                          <span className="shrink-0 font-mono tabular-nums font-medium">
+                            #{pr.number}
+                          </span>
+                          <span className="min-w-0 flex-1 truncate text-foreground">
+                            {pr.title}
+                          </span>
+                          {isCurrentBranch ? (
+                            <span className="shrink-0 text-xs text-muted-foreground">
+                              {webT("threadPr.currentBranch")}
                             </span>
-                            <span className="min-w-0 flex-1 truncate text-foreground">
-                              {pr.title}
-                            </span>
-                            {isCurrentBranch ? (
-                              <span className="shrink-0 text-2xs text-muted-foreground">
-                                {webT("threadPr.currentBranch")}
-                              </span>
-                            ) : null}
-                          </button>
-                          <button
-                            type="button"
-                            data-thread-pr-switcher-open={String(pr.number)}
-                            aria-label={webT("threadPr.openDetailsAria", { number: pr.number })}
-                            onClick={() => {
-                              setPopoverOpen(false);
-                              onOpenPullRequest(pr);
-                            }}
-                            className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
-                          >
-                            <ArrowUpRightIcon aria-hidden className="size-3" />
-                          </button>
-                        </div>
+                          ) : null}
+                          <ArrowUpRightIcon aria-hidden className="size-3 shrink-0 text-muted-foreground" />
+                        </button>
                       );
                     })}
                   </div>
@@ -420,7 +502,7 @@ export function V1ThreadPrChip({
                   <p className="truncate font-medium text-sm">
                     #{activeSummary.number} {activeSummary.title}
                   </p>
-                  <p className="truncate font-mono text-2xs text-muted-foreground">
+                  <p className="truncate font-mono text-xs text-muted-foreground">
                     {activeSummary.headBranch} → {activeSummary.baseBranch}
                   </p>
                 </div>
@@ -436,9 +518,7 @@ export function V1ThreadPrChip({
               </div>
 
               <div className="space-y-1.5 border-t border-border/60 pt-2">
-                <p className="font-medium text-xs">
-                  {activeChecksPresentation?.label ?? "Checks"}
-                </p>
+                <p className="font-medium text-xs">{activeChecksLabel}</p>
                 {matchingDetail?.checks ? (
                   <p className="text-muted-foreground text-xs">
                     {summarizePullRequestChecks(matchingDetail.checks)}
@@ -447,11 +527,11 @@ export function V1ThreadPrChip({
                 {detailLoading && !matchingDetail ? (
                   <div
                     role="status"
-                    aria-label="Loading checks"
+                    aria-label={webT("threadPr.loadingChecksAria")}
                     data-pr-checks-skeleton=""
                     className="space-y-1.5 py-0.5"
                   >
-                    <span className="sr-only">Loading checks…</span>
+                    <span className="sr-only">{webT("threadPr.loadingChecks")}</span>
                     <div className="flex items-center gap-2">
                       <span aria-hidden="true" className="size-3.5 shrink-0 animate-pulse rounded-full bg-muted" />
                       <span aria-hidden="true" className="h-3 flex-1 animate-pulse rounded bg-muted" />
@@ -466,13 +546,13 @@ export function V1ThreadPrChip({
                 ) : matchingDetail?.checks ? (
                   <PullRequestChecksList checks={matchingDetail.checks} />
                 ) : (
-                  <p className="text-muted-foreground text-xs">No checks reported</p>
+                  <p className="text-muted-foreground text-xs">{webT("threadPr.noChecks")}</p>
                 )}
               </div>
 
               {activeSummary.mergeability === "conflicting" ? (
                 <p className="rounded-md bg-destructive/10 px-2 py-1.5 text-xs text-destructive">
-                  Conflicts with {activeSummary.baseBranch}. Resolve conflicts before merging.
+                  {webT("threadPr.conflictsNotice", { baseBranch: activeSummary.baseBranch })}
                 </p>
               ) : null}
 
@@ -485,7 +565,7 @@ export function V1ThreadPrChip({
                   className="inline-flex h-6 items-center gap-1 rounded-md border border-border/70 px-2 text-xs text-foreground transition-colors hover:bg-accent/60 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <ExternalLinkIcon aria-hidden className="size-3" />
-                  <span>Open on {activeSummary.host}</span>
+                  <span>{webT("threadPr.openOnHost", { host: activeSummary.host })}</span>
                 </a>
                 <Button
                   size="xs"
@@ -495,7 +575,7 @@ export function V1ThreadPrChip({
                     onOpenPullRequest(activeSummary);
                   }}
                 >
-                  Details
+                  {webT("threadPr.details")}
                 </Button>
               </div>
             </div>

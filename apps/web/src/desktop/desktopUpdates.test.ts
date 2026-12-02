@@ -1,6 +1,11 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DesktopUpdateState } from "../env.d.ts";
+import { setWebLocaleForTest } from "../i18n/index.ts";
 import { createDesktopUpdatesStore, describeDesktopUpdateStatus } from "./desktopUpdates.ts";
+
+afterEach(() => {
+  setWebLocaleForTest(null);
+});
 
 function makeState(overrides: Partial<DesktopUpdateState> = {}): DesktopUpdateState {
   return {
@@ -36,10 +41,13 @@ describe("describeDesktopUpdateStatus", () => {
       busy: false,
     });
     expect(describeDesktopUpdateStatus(makeState({ enabled: false, status: "disabled", channel: "dev" }))).toMatchObject({
-      description: "Automatic updates are not available in this build. Install a newer Dev build to update.",
+      description: "Automatic updates are not available in this build.",
       actionLabel: null,
       busy: false,
     });
+    expect(
+      describeDesktopUpdateStatus(makeState({ enabled: false, status: "disabled", channel: "dev" })).description,
+    ).not.toContain("Dev build");
     expect(describeDesktopUpdateStatus(makeState({ status: "checking" }))).toEqual({
       description: "Checking for updates…",
       actionLabel: "Checking…",
@@ -86,12 +94,68 @@ describe("describeDesktopUpdateStatus", () => {
     });
     expect(
       describeDesktopUpdateStatus(
+        makeState({ status: "downloaded", downloadedVersion: "1.2.0", installPolicy: "install-on-quit" }),
+      ),
+    ).toEqual({
+      description: "Update v1.2.0 is downloaded and will install when you quit GOAT.",
+      actionLabel: "Install & restart",
+      actionKind: "install",
+      busy: false,
+    });
+    expect(
+      describeDesktopUpdateStatus(
+        makeState({ status: "downloaded", downloadedVersion: "1.2.0", installPolicy: "paused", pendingRestartReason: "paused" }),
+      ),
+    ).toEqual({
+      description: "Update v1.2.0 is downloaded. Automatic installation is paused.",
+      actionLabel: "Install & restart",
+      actionKind: "install",
+      busy: false,
+    });
+    expect(
+      describeDesktopUpdateStatus(
         makeState({ status: "error", message: "Offline", errorContext: "check", canRetry: true }),
       ),
     ).toEqual({
       description: "Offline",
       actionLabel: "Retry",
       actionKind: "check",
+      busy: false,
+    });
+  });
+
+  it("localizes update status descriptions and action labels in Korean", () => {
+    setWebLocaleForTest("ko");
+    expect(describeDesktopUpdateStatus(null)).toEqual({
+      description: "이 빌드에서는 자동 업데이트를 사용할 수 없어요.",
+      actionLabel: null,
+      actionKind: null,
+      busy: false,
+    });
+    expect(describeDesktopUpdateStatus(makeState({ status: "up-to-date" }))).toEqual({
+      description: "GOAT가 최신 상태예요 (v1.0.0).",
+      actionLabel: "업데이트 확인",
+      actionKind: "check",
+      busy: false,
+    });
+    expect(
+      describeDesktopUpdateStatus(
+        makeState({ status: "downloaded", downloadedVersion: "1.2.0", installPolicy: "install-on-quit" }),
+      ),
+    ).toEqual({
+      description: "업데이트 v1.2.0 다운로드가 완료되었고 GOAT를 종료할 때 설치돼요.",
+      actionLabel: "설치 후 재시작",
+      actionKind: "install",
+      busy: false,
+    });
+    expect(
+      describeDesktopUpdateStatus(
+        makeState({ status: "downloaded", downloadedVersion: "1.2.0", installPolicy: "paused" }),
+      ),
+    ).toEqual({
+      description: "업데이트 v1.2.0 다운로드가 완료되었어요. 자동 설치가 일시 중지되어 있어요.",
+      actionLabel: "설치 후 재시작",
+      actionKind: "install",
       busy: false,
     });
   });
@@ -119,6 +183,7 @@ describe("createDesktopUpdatesStore", () => {
       downloadUpdate: vi.fn().mockResolvedValue({ accepted: true, completed: true, state: downloadedState }),
       installUpdate: vi.fn().mockResolvedValue({ accepted: true, completed: true, state: downloadedState }),
       setUpdateChannel: vi.fn().mockResolvedValue(makeState({ channel: "nightly" })),
+      setInstallPolicy: vi.fn().mockResolvedValue(makeState({ channel: "nightly", installPolicy: "paused" })),
       onUpdateState: vi.fn((listener: (state: DesktopUpdateState) => void) => {
         listeners.push(listener);
         return unsubscribeMock;
@@ -153,7 +218,11 @@ describe("createDesktopUpdatesStore", () => {
     await store.setUpdateChannel("nightly");
     expect(store.getSnapshot()?.channel).toBe("nightly");
 
-    expect(seen).toEqual(["idle", "checking", "available", "downloading", "downloaded", "idle"]);
+    await store.setInstallPolicy("paused");
+    expect(bridge.setInstallPolicy).toHaveBeenCalledWith("paused");
+    expect(store.getSnapshot()?.installPolicy).toBe("paused");
+
+    expect(seen).toEqual(["idle", "checking", "available", "downloading", "downloaded", "idle", "idle"]);
 
     stop();
     expect(unsubscribeMock).toHaveBeenCalledOnce();
@@ -167,6 +236,7 @@ describe("createDesktopUpdatesStore", () => {
     expect(await store.downloadUpdate()).toBeNull();
     expect(await store.installUpdate()).toBeNull();
     expect(await store.setUpdateChannel("nightly")).toBeNull();
+    expect(await store.setInstallPolicy("install-on-quit")).toBeNull();
     stop();
   });
 });

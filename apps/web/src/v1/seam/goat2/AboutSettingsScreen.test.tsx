@@ -1,0 +1,116 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setWebLocaleForTest } from "../../../i18n/index.ts";
+import { AboutSettingsScreen, buildDescription, type AboutUpdateStatusView } from "./AboutSettingsScreen.tsx";
+import { V1I18n } from "./i18n.tsx";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+let container: HTMLDivElement | null = null;
+let root: Root | null = null;
+
+function mountScreen(updateStatus?: AboutUpdateStatusView): HTMLDivElement {
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+  act(() => {
+    root?.render(
+      createElement(
+        V1I18n,
+        null,
+        createElement(AboutSettingsScreen, updateStatus ? { updateStatus } : {}),
+      ),
+    );
+  });
+  return container;
+}
+
+beforeEach(() => {
+  setWebLocaleForTest("en");
+});
+
+afterEach(() => {
+  if (root) {
+    act(() => {
+      root?.unmount();
+    });
+    root = null;
+  }
+  if (container) {
+    container.remove();
+    container = null;
+  }
+  setWebLocaleForTest(null);
+});
+
+describe("AboutSettingsScreen", () => {
+  it("formats buildDescription in EN and KO without Dev build metacopy", () => {
+    expect(buildDescription(null, "en")).toBe("Build details are unavailable outside the desktop app.");
+    expect(buildDescription(null, "ko")).toBe("데스크톱 앱 외부에서는 빌드 정보를 확인할 수 없어요.");
+    expect(
+      buildDescription({ commit: "abc123", branch: "main", builtAt: null, dirty: false }, "en"),
+    ).toBe("Branch main, running from source.");
+    expect(
+      buildDescription({ commit: "abc123", branch: "main", builtAt: null, dirty: false }, "ko"),
+    ).toBe("main 브랜치, 소스에서 실행 중.");
+  });
+
+  it("renders localized About copy without Dev build metacopy when updates are disabled", () => {
+    const el = mountScreen();
+    expect(el.textContent).toContain("About");
+    expect(el.textContent).toContain("Updates");
+    expect(el.textContent).toContain("Automatic updates are not available in this build.");
+    expect(el.textContent).not.toContain("Dev build");
+    expect(el.querySelector("#app-update-install-policy")).toBeNull();
+
+    act(() => {
+      setWebLocaleForTest("ko");
+    });
+    expect(el.textContent).toContain("정보");
+    expect(el.textContent).toContain("업데이트");
+    expect(el.textContent).toContain("이 빌드에서는 자동 업데이트를 사용할 수 없어요.");
+    expect(el.textContent).toContain("오픈 소스 라이선스");
+  });
+
+  it("renders the 3-way install policy control and fires onInstallPolicyChange in EN and KO", () => {
+    const onInstallPolicyChange = vi.fn();
+    const el = mountScreen({
+      description: "Automatic updates are enabled (latest channel).",
+      actionLabel: "Check for updates",
+      busy: false,
+      onAction: vi.fn(),
+      installPolicy: "restart-when-idle",
+      onInstallPolicyChange,
+    });
+
+    const row = el.querySelector("#app-update-install-policy");
+    expect(row).not.toBeNull();
+    expect(row?.textContent).toContain("Install updates");
+    expect(row?.textContent).toContain("Restart when idle");
+    expect(row?.textContent).toContain("Install on quit");
+    expect(row?.textContent).toContain("Paused");
+
+    const idleBtn = el.querySelector<HTMLButtonElement>('[data-install-policy="restart-when-idle"]');
+    const quitBtn = el.querySelector<HTMLButtonElement>('[data-install-policy="install-on-quit"]');
+    const pausedBtn = el.querySelector<HTMLButtonElement>('[data-install-policy="paused"]');
+    expect(idleBtn?.getAttribute("aria-checked")).toBe("true");
+    expect(quitBtn?.getAttribute("aria-checked")).toBe("false");
+    expect(pausedBtn?.getAttribute("aria-checked")).toBe("false");
+
+    act(() => {
+      quitBtn?.click();
+      pausedBtn?.click();
+    });
+    expect(onInstallPolicyChange.mock.calls).toEqual([["install-on-quit"], ["paused"]]);
+
+    act(() => {
+      setWebLocaleForTest("ko");
+    });
+    expect(row?.textContent).toContain("업데이트 설치 방식");
+    expect(row?.textContent).toContain("유휴 시 재시작");
+    expect(row?.textContent).toContain("종료 시 설치");
+    expect(row?.textContent).toContain("일시 중지");
+  });
+});

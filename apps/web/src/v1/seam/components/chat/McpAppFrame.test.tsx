@@ -528,4 +528,65 @@ describe("McpAppFrame", () => {
     });
     expect(container.querySelector("iframe")).not.toBeNull();
   });
+
+  it("keeps useSyncExternalStore subscription stable across re-renders without unsubscribe/resubscribe thrash", () => {
+    const unsubscribe = vi.fn();
+    const subscribe = vi.fn(() => unsubscribe);
+    const { client } = makeMockClient();
+    const trackedClient = {
+      ...client,
+      subscribe,
+    } as unknown as HostClient;
+
+    const { container, root, rerender } = mount(
+      <McpAppFrame
+        threadId={THREAD_ID}
+        itemId={TurnItemId.make("item-stable-sub")}
+        title="Stable Sub App"
+        src="https://app.example.com/stable"
+        height={320}
+      />,
+      trackedClient,
+    );
+
+    // One subscription from McpAppFrame (threadLines) and one from useAssetUrlState (connection).
+    const initialSubscribes = subscribe.mock.calls.length;
+    expect(initialSubscribes).toBe(2);
+    expect(unsubscribe).toHaveBeenCalledTimes(0);
+
+    // Re-render with unrelated prop changes and state toggles while hostClient is unchanged.
+    rerender(
+      <McpAppFrame
+        threadId={THREAD_ID}
+        itemId={TurnItemId.make("item-stable-sub")}
+        title="Stable Sub App v2"
+        src="https://app.example.com/stable"
+        height={400}
+      />,
+    );
+    const fsBtn = container.querySelector<HTMLButtonElement>("[data-mcp-app-fullscreen-toggle]");
+    act(() => {
+      fsBtn?.click();
+    });
+    rerender(
+      <McpAppFrame
+        threadId={THREAD_ID}
+        itemId={TurnItemId.make("item-stable-sub")}
+        title="Stable Sub App v3"
+        src="https://app.example.com/stable"
+        height={480}
+        awaitingUser={true}
+      />,
+    );
+
+    // Zero resubscribe/unsubscribe thrash across re-renders.
+    expect(subscribe).toHaveBeenCalledTimes(initialSubscribes);
+    expect(unsubscribe).toHaveBeenCalledTimes(0);
+
+    // Unmount cleanly tears down each active subscription exactly once.
+    act(() => {
+      root.unmount();
+    });
+    expect(unsubscribe).toHaveBeenCalledTimes(initialSubscribes);
+  });
 });

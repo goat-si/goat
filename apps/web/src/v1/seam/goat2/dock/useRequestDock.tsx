@@ -14,7 +14,7 @@
 // - sending while an approval is open declines it, then the typed text goes to the agent (v1's decline + redirect);
 // - answers go back once (guarded) with resolve_request; a dismiss sends cancel; a request whose item is not loaded
 //   is never answered (requests.ts unloaded).
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import "./dock.css";
 import * as DateTime from "effect/DateTime";
 import { decodeMsg } from "gt-react";
@@ -34,12 +34,15 @@ import {
   togglePendingUserInputOptionSelection,
   type PendingUserInputDraftAnswer,
 } from "@goat/client-runtime/state/user-input-draft";
-import { seedUserInputDraftAnswers } from "@goat/client-runtime/state/thread-requests";
+import {
+  seedUserInputDraftAnswers,
+  type ThreadPendingApproval,
+  type ThreadPendingUserInput,
+} from "@goat/client-runtime/state/thread-requests";
 import { readComputerUsePermissions } from "../../../../host/computerUsePermissions.ts";
 import { isHelperUnreachable } from "../../../../host/computerUseViewModel.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
-import { useWebT } from "../../../../i18n/index.ts";
-import { webT } from "../../../../i18n/index.ts";
+import { useWebT, webT, type WebTranslationKey } from "../../../../i18n/index.ts";
 import { derivePendingUserInputProgress } from "../../../pendingUserInput.ts";
 import { composerPlaceholder } from "../../../composerPlaceholder.ts";
 import { ComposerBanner } from "../../../components/chat/ComposerBanner.tsx";
@@ -47,7 +50,13 @@ import { ComposerPendingApprovalPanel } from "../../../components/chat/ComposerP
 import { ComposerPendingApprovalActions } from "../../../components/chat/ComposerPendingApprovalActions.tsx";
 import { ComposerPendingUserInputPanel } from "../../../components/chat/ComposerPendingUserInputPanel.tsx";
 import { ComposerPrimaryActions } from "../../../components/chat/ComposerPrimaryActions.tsx";
-import { ExternalLinkIcon, LockIcon, ShieldIcon } from "../../../components/solar/index.tsx";
+import {
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  ExternalLinkIcon,
+  LockIcon,
+  ShieldIcon,
+} from "../../../components/solar/index.tsx";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { HandoffCard, type HandoffResolveAction } from "../../components/chat/HandoffCard.tsx";
 import { SecretRequestCard, type SecretRequestTurnItem } from "../../components/chat/SecretRequestCard.tsx";
@@ -65,7 +74,10 @@ import {
   dockRequests,
   KNOWN_APPROVAL_DECISIONS,
   resolveBody,
+  type ComputerUsePermissionDockItem,
+  type ComputerUseResumeDockItem,
   type Goat2DockHandoffEntry,
+  type Goat2DockRequests,
   type Goat2DockSecretEntry,
   SINGLE_CALL_APPROVAL_DECISIONS,
   type Goat2OpenRequest,
@@ -239,6 +251,48 @@ export interface V1RequestDock {
 }
 
 type Drafts = Record<string, Record<string, PendingUserInputDraftAnswer>>;
+type UserInputQueueKind = "secret" | "handoff" | "signin" | "decision" | "resend" | "question" | "request";
+type DockQueueKind = "permission" | "resume" | "approval" | UserInputQueueKind;
+type DockQueueEntry =
+  | { readonly kind: "permission"; readonly requestId: RuntimeRequestId; readonly item: ComputerUsePermissionDockItem }
+  | { readonly kind: "resume"; readonly requestId: RuntimeRequestId; readonly item: ComputerUseResumeDockItem }
+  | { readonly kind: "approval"; readonly requestId: RuntimeRequestId; readonly item: ThreadPendingApproval }
+  | { readonly kind: UserInputQueueKind; readonly requestId: RuntimeRequestId; readonly item: ThreadPendingUserInput };
+
+const DOCK_QUEUE_TYPE_LABEL_KEYS: Readonly<Record<DockQueueKind, WebTranslationKey>> = {
+  permission: "dock.pager.type.permission", resume: "dock.pager.type.resume",
+  approval: "dock.approval.header", secret: "dock.secret.header",
+  handoff: "dock.handoff.header", signin: "dock.pager.type.signin",
+  decision: "dock.decision.header", resend: "dock.pager.type.resend",
+  question: "dock.question.header", request: "dock.request.header",
+};
+const USER_INPUT_PRIORITY: Readonly<Record<UserInputQueueKind, number>> = {
+  secret: 3, handoff: 4, signin: 5, decision: 6, resend: 7, question: 8, request: 9,
+};
+
+function classifyUserInputKind(requestId: string, dock: Goat2DockRequests): UserInputQueueKind {
+  if (dock.secretRequests.has(requestId)) return "secret";
+  if (dock.handoffRequests.has(requestId)) return "handoff";
+  if (dock.signinRequests.has(requestId)) return "signin";
+  if (dock.decisionOptionIds.has(requestId)) return "decision";
+  if (dock.resendRequests.has(requestId)) return "resend";
+  return dock.unloaded.has(requestId) ? "request" : "question";
+}
+
+function buildUnifiedDockQueue(dock: Goat2DockRequests): ReadonlyArray<DockQueueEntry> {
+  const sortedInputs = dock.userInputs
+    .map((item, order) => {
+      const kind = classifyUserInputKind(item.requestId, dock);
+      return { kind, requestId: item.requestId, item, priority: USER_INPUT_PRIORITY[kind], order };
+    })
+    .sort((a, b) => a.priority - b.priority || a.order - b.order);
+  return [
+    ...dock.computerUsePermissions.map((item) => ({ kind: "permission" as const, requestId: item.requestId, item })),
+    ...dock.computerUseResumes.map((item) => ({ kind: "resume" as const, requestId: item.requestId, item })),
+    ...dock.approvals.map((item) => ({ kind: "approval" as const, requestId: item.requestId, item })),
+    ...sortedInputs.map(({ kind, requestId, item }) => ({ kind, requestId, item })),
+  ];
+}
 
 function openDefaultComputerUseSettings(): void {
   const desktop = typeof window !== "undefined" ? window.goat2Desktop : undefined;
@@ -257,21 +311,49 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   const t = useWebT();
   const suspended = input.suspended === true;
   const dock = dockRequests(input.openRequests, input.requestItems);
+  const queue = buildUnifiedDockQueue(dock);
   const [drafts, setDrafts] = useState<Drafts>({});
   const draftsRef = useRef<Drafts>(drafts);
   draftsRef.current = drafts;
   const [indexes, setIndexes] = useState<Record<string, number>>({});
+  const [selection, setSelection] = useState<{
+    readonly threadId: string | null;
+    readonly requestId: string | null;
+  }>({ threadId, requestId: null });
+  const activeIndexRef = useRef(0);
+  const prevPagerBtnRef = useRef<HTMLButtonElement | null>(null);
+  const nextPagerBtnRef = useRef<HTMLButtonElement | null>(null);
   const [responding, setResponding] = useState<ReadonlyArray<string>>([]);
   const [checkingPermissions, setCheckingPermissions] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inFlight = useRef(new Set<string>());
   const checkSeqRef = useRef(0);
 
-  const permissionRequest = dock.computerUsePermissions[0] ?? null;
-  const resumeRequest = permissionRequest ? null : (dock.computerUseResumes[0] ?? null);
-  const approval = permissionRequest || resumeRequest ? null : (dock.approvals[0] ?? null);
+  const scopedSelection =
+    selection.threadId === threadId ? selection : { threadId, requestId: null };
+  const activeIndex = (() => {
+    if (queue.length === 0) return -1;
+    if (scopedSelection.requestId !== null) {
+      const found = queue.findIndex((entry) => entry.requestId === scopedSelection.requestId);
+      if (found !== -1) return found;
+      return Math.min(activeIndexRef.current, queue.length - 1);
+    }
+    return 0;
+  })();
+  activeIndexRef.current = activeIndex >= 0 ? activeIndex : 0;
+  const activeEntry = activeIndex >= 0 ? (queue[activeIndex] ?? null) : null;
+
+  const permissionRequest = activeEntry?.kind === "permission" ? activeEntry.item : null;
+  const resumeRequest = activeEntry?.kind === "resume" ? activeEntry.item : null;
+  const approval = activeEntry?.kind === "approval" ? activeEntry.item : null;
   const cuaApprovalMeta = approval ? (dock.computerUseApprovals.get(approval.requestId) ?? null) : null;
-  const userInput = permissionRequest || resumeRequest || approval ? null : (dock.userInputs[0] ?? null);
+  const userInput =
+    activeEntry &&
+    activeEntry.kind !== "permission" &&
+    activeEntry.kind !== "resume" &&
+    activeEntry.kind !== "approval"
+      ? activeEntry.item
+      : null;
   const isSignin = userInput !== null && dock.signinRequests.has(userInput.requestId);
   const secretEntry = userInput !== null ? (dock.secretRequests.get(userInput.requestId) ?? null) : null;
   const handoffEntry = userInput !== null ? (dock.handoffRequests.get(userInput.requestId) ?? null) : null;
@@ -578,15 +660,107 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
       (typeof hostClient.handoffTakeOver === "function" || typeof hostClient.command === "function"),
   );
   const resolvedBotName = input.botName && input.botName.trim().length > 0 ? input.botName.trim() : "GOAT";
+  const selectQueueIndex = (nextIndex: number, focusEdge?: "prev" | "next") => {
+    if (queue.length === 0) return;
+    const clamped = Math.max(0, Math.min(nextIndex, queue.length - 1));
+    const target = queue[clamped];
+    if (!target) return;
+    setSelection({ threadId, requestId: target.requestId });
+    if (focusEdge === "next" && clamped === queue.length - 1) {
+      queueMicrotask(() => prevPagerBtnRef.current?.focus());
+    } else if (focusEdge === "prev" && clamped === 0) {
+      queueMicrotask(() => nextPagerBtnRef.current?.focus());
+    }
+  };
+  const canPagePrev = activeIndex > 0;
+  const canPageNext = activeIndex >= 0 && activeIndex < queue.length - 1;
+  const handlePagerKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      if (canPagePrev) selectQueueIndex(activeIndex - 1, "prev");
+    } else if (event.key === "ArrowRight") {
+      event.preventDefault();
+      if (canPageNext) selectQueueIndex(activeIndex + 1, "next");
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      selectQueueIndex(0, "prev");
+    } else if (event.key === "End") {
+      event.preventDefault();
+      selectQueueIndex(queue.length - 1, "next");
+    }
+  };
+  const pagerBtnClass =
+    "inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40";
+  const pagerHeader =
+    queue.length > 1 && activeEntry !== null ? (
+      <div
+        role="group"
+        aria-label={t("dock.pager.aria")}
+        data-dock-pager=""
+        data-dock-pager-index={String(activeIndex + 1)}
+        data-dock-pager-total={String(queue.length)}
+        onKeyDown={handlePagerKeyDown}
+        className="flex items-center justify-between gap-2 border-b border-border/60 px-3 py-1.5 text-xs text-muted-foreground"
+      >
+        <button
+          ref={prevPagerBtnRef}
+          type="button"
+          data-dock-pager-prev=""
+          aria-label={t("dock.pager.prevAria")}
+          disabled={!canPagePrev}
+          onClick={() => selectQueueIndex(activeIndex - 1, "prev")}
+          className={pagerBtnClass}
+        >
+          <ChevronLeftIcon aria-hidden="true" className="size-3.5" />
+        </button>
+        <span
+          data-dock-pager-label=""
+          aria-live="polite"
+          className="min-w-0 truncate font-medium tabular-nums text-foreground/90"
+        >
+          {t("dock.pager.label", {
+            index: activeIndex + 1,
+            total: queue.length,
+            type: t(DOCK_QUEUE_TYPE_LABEL_KEYS[activeEntry.kind]),
+          })}
+        </span>
+        <button
+          ref={nextPagerBtnRef}
+          type="button"
+          data-dock-pager-next=""
+          aria-label={t("dock.pager.nextAria")}
+          disabled={!canPageNext}
+          onClick={() => selectQueueIndex(activeIndex + 1, "next")}
+          className={pagerBtnClass}
+        >
+          <ChevronRightIcon aria-hidden="true" className="size-3.5" />
+        </button>
+      </div>
+    ) : null;
 
-  const drawer = permissionRequest ? (
+  const wrapDrawer = (
+    body: ReactNode,
+    opts: {
+      readonly variant: "default" | "warning" | "info";
+      readonly density?: "default" | "spacious";
+      readonly attrs?: Readonly<Record<string, string>>;
+    },
+  ) => (
     <ComposerBanner.Attachment>
       <ComposerBanner.Root
         data-chat-composer-top-drawer="true"
-        data-goat2-cua-dock="permission"
-        variant="default"
-        density="spacious"
+        variant={opts.variant}
+        density={opts.density ?? "spacious"}
+        {...opts.attrs}
       >
+        {pagerHeader}
+        {body}
+      </ComposerBanner.Root>
+    </ComposerBanner.Attachment>
+  );
+
+  const drawer = permissionRequest
+    ? wrapDrawer(
         <ComputerUsePermissionDock
           request={{
             requestId: permissionRequest.requestId,
@@ -608,199 +782,172 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
           }}
           onNotNow={() => onDismiss(permissionRequest.requestId)}
           {...(input.locale ? { locale: input.locale } : {})}
-        />
-      </ComposerBanner.Root>
-    </ComposerBanner.Attachment>
-  ) : resumeRequest ? (
-    <ComposerBanner.Attachment>
-      <ComposerBanner.Root
-        data-chat-composer-top-drawer="true"
-        data-goat2-cua-dock="resume"
-        variant="default"
-        density="spacious"
-      >
-        <ComputerUseResumeDock
-          request={{
-            requestId: resumeRequest.requestId,
-            summary: resumeRequest.summary,
-            detail: resumeRequest.detail,
-          }}
-          disabled={disabled}
-          responding={responding.includes(resumeRequest.requestId)}
-          onResume={(requestId) => void send({ requestId, outcome: "accept" })}
-          onKeepPaused={(requestId) => void send({ requestId, outcome: "decline" })}
-          {...(input.locale ? { locale: input.locale } : {})}
-        />
-      </ComposerBanner.Root>
-    </ComposerBanner.Attachment>
-  ) : approval && cuaApprovalMeta ? (
-    <ComposerBanner.Attachment>
-      <ComposerBanner.Root
-        data-chat-composer-top-drawer="true"
-        data-goat2-cua-dock="approval"
-        variant="default"
-        density="spacious"
-      >
-        <ComputerUseApprovalDock
-          request={{
-            requestId: cuaApprovalMeta.requestId,
-            category: cuaApprovalMeta.category,
-            botName: resolvedBotName,
-            target: cuaApprovalMeta.target,
-            actionLabel: cuaApprovalMeta.actionLabel,
-            detail: cuaApprovalMeta.detail,
-            allowAlways: cuaApprovalMeta.allowAlways,
-            pendingCount: dock.approvals.length,
-          }}
-          disabled={disabled}
-          responding={responding.includes(approval.requestId)}
-          onDecision={onRespondToCuaApproval}
-          {...(input.locale ? { locale: input.locale } : {})}
-        />
-      </ComposerBanner.Root>
-    </ComposerBanner.Attachment>
-  ) : approval ? (
-    <ComposerBanner.Attachment>
-      <ComposerBanner.Root data-chat-composer-top-drawer="true" variant="warning" density="spacious">
-        <ComposerBanner.Row layout="approval" data-chat-composer-collapsed-controls="true">
-          <ComposerBanner.Icon>
-            <ShieldIcon />
-          </ComposerBanner.Icon>
-          <ComposerBanner.Content>
-            <ComposerPendingApprovalPanel approval={approval} pendingCount={dock.approvals.length} />
-          </ComposerBanner.Content>
-          <ComposerBanner.Actions>
-            <ComposerPendingApprovalActions
-              requestId={approval.requestId}
+        />,
+        { variant: "default", attrs: { "data-goat2-cua-dock": "permission" } },
+      )
+    : resumeRequest
+      ? wrapDrawer(
+          <ComputerUseResumeDock
+            request={{
+              requestId: resumeRequest.requestId,
+              summary: resumeRequest.summary,
+              detail: resumeRequest.detail,
+            }}
+            disabled={disabled}
+            responding={responding.includes(resumeRequest.requestId)}
+            onResume={(requestId) => void send({ requestId, outcome: "accept" })}
+            onKeepPaused={(requestId) => void send({ requestId, outcome: "decline" })}
+            {...(input.locale ? { locale: input.locale } : {})}
+          />,
+          { variant: "default", attrs: { "data-goat2-cua-dock": "resume" } },
+        )
+      : approval && cuaApprovalMeta
+        ? wrapDrawer(
+            <ComputerUseApprovalDock
+              request={{
+                requestId: cuaApprovalMeta.requestId,
+                category: cuaApprovalMeta.category,
+                botName: resolvedBotName,
+                target: cuaApprovalMeta.target,
+                actionLabel: cuaApprovalMeta.actionLabel,
+                detail: cuaApprovalMeta.detail,
+                allowAlways: cuaApprovalMeta.allowAlways,
+                pendingCount: queue.length > 1 ? 1 : dock.approvals.length,
+              }}
               disabled={disabled}
-              isResponding={responding.includes(approval.requestId)}
-              {...(approval.options ? { options: approval.options } : {})}
-              canRespond={approval.responseCapability === "live"}
-              onRespondToApproval={onRespondToApproval}
-            />
-          </ComposerBanner.Actions>
-        </ComposerBanner.Row>
-        {activeCodeCellMeta && input.renderCodeCellApproval ? (
-          <div data-code-cell-approval-drawer="" style={{ paddingInline: 12, paddingBottom: 10 }}>
-            {input.renderCodeCellApproval(activeCodeCellMeta)}
-          </div>
-        ) : null}
-      </ComposerBanner.Root>
-    </ComposerBanner.Attachment>
-  ) : userInput && secretEntry ? (
-    <ComposerBanner.Attachment>
-      <ComposerBanner.Root
-        data-chat-composer-top-drawer="true"
-        data-chat-composer-secret-drawer="true"
-        variant="info"
-        density="spacious"
-      >
-        <SecretRequestCard
-          key={userInput.requestId}
-          environmentId={GOAT2_ENVIRONMENT_ID}
-          item={toDockSecretItem(threadId ?? "pending", secretEntry, t("dock.secret.header"))}
-          visibility="local"
-          layout="dock"
-          disabled={disabled}
-          onSubmit={submitSecretAnswer}
-          onDecline={declineSecretRequest}
-        />
-      </ComposerBanner.Root>
-    </ComposerBanner.Attachment>
-  ) : userInput && handoffEntry ? (
-    <ComposerBanner.Attachment>
-      <ComposerBanner.Root
-        data-chat-composer-top-drawer="true"
-        data-chat-composer-handoff-drawer="true"
-        variant="info"
-        density="spacious"
-      >
-        <HandoffCard
-          key={userInput.requestId}
-          environmentId={GOAT2_ENVIRONMENT_ID}
-          handoff={toDockHandoff(threadId ?? "pending", handoffEntry, t("dock.handoff.header"))}
-          inherited={false}
-          layout="dock"
-          offline={disabled}
-          location={handoffEntry.handoff.location}
-          {...(canTakeOverHandoff ? { onTakeOver: takeOverHandoff } : {})}
-          onResolve={resolveHandoff}
-        />
-      </ComposerBanner.Root>
-    </ComposerBanner.Attachment>
-  ) : userInput && isSignin ? (
-    <ComposerBanner.Attachment>
-      <ComposerBanner.Root
-        data-chat-composer-top-drawer="true"
-        data-chat-composer-signin-drawer="true"
-        variant="info"
-        density="spacious"
-      >
-        <div className="flex w-full flex-col gap-2 px-3 py-2.5">
-          <div className="flex items-start gap-2">
-            <span className="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center text-muted-foreground">
-              <LockIcon className="size-4" aria-hidden />
-            </span>
-            <div className="min-w-0 flex-1">
-              <p className="text-xs font-medium text-foreground">{t("dock.signin.header")}</p>
-              <p className="mt-0.5 whitespace-pre-wrap break-words text-xs text-muted-foreground">
-                {signinPrompt}
-              </p>
-            </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {signinUrl ? (
-              <a
-                href={signinUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                data-signin-open-url=""
-                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <ExternalLinkIcon className="size-3.5" aria-hidden />
-                <span>{t("dock.signin.openPage")}</span>
-              </a>
-            ) : null}
-            <button
-              type="button"
-              data-signin-accept=""
-              disabled={disabled || isResponding}
-              onClick={() => void acceptSignin()}
-              className="inline-flex h-8 shrink-0 cursor-pointer items-center rounded-lg border border-foreground bg-foreground px-3 text-xs font-medium text-background transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              {isResponding ? t("dock.signin.continuing") : t("dock.signin.continue")}
-            </button>
-            <button
-              type="button"
-              data-signin-cancel=""
-              disabled={disabled || isResponding}
-              onClick={() => onDismiss(userInput.requestId)}
-              className="inline-flex h-8 shrink-0 cursor-pointer items-center rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {t("dock.signin.cancel")}
-            </button>
-          </div>
-        </div>
-      </ComposerBanner.Root>
-    </ComposerBanner.Attachment>
-  ) : userInput && threadRef ? (
-    <ComposerBanner.Attachment>
-      <ComposerBanner.Root data-chat-composer-top-drawer="true" variant="info" density="default">
-        <ComposerPendingUserInputPanel
-          pendingUserInputs={[...dock.userInputs]}
-          cwd={undefined}
-          threadRef={threadRef}
-          disabled={disabled}
-          respondingRequestIds={responding as RuntimeRequestId[]}
-          answers={answers}
-          questionIndex={progress?.questionIndex ?? 0}
-          onToggleOption={onToggleOption}
-          onAdvance={onAdvance}
-          onDismiss={onDismiss}
-        />
-      </ComposerBanner.Root>
-    </ComposerBanner.Attachment>
-  ) : null;
+              responding={responding.includes(approval.requestId)}
+              onDecision={onRespondToCuaApproval}
+              {...(input.locale ? { locale: input.locale } : {})}
+            />,
+            { variant: "default", attrs: { "data-goat2-cua-dock": "approval" } },
+          )
+        : approval
+          ? wrapDrawer(
+              <>
+              <ComposerBanner.Row layout="approval" data-chat-composer-collapsed-controls="true">
+                <ComposerBanner.Icon>
+                  <ShieldIcon />
+                </ComposerBanner.Icon>
+                <ComposerBanner.Content>
+                  <ComposerPendingApprovalPanel
+                    approval={approval}
+                    pendingCount={queue.length > 1 ? 1 : dock.approvals.length}
+                  />
+                </ComposerBanner.Content>
+                <ComposerBanner.Actions>
+                  <ComposerPendingApprovalActions
+                    requestId={approval.requestId}
+                    disabled={disabled}
+                    isResponding={responding.includes(approval.requestId)}
+                    {...(approval.options ? { options: approval.options } : {})}
+                    canRespond={approval.responseCapability === "live"}
+                    onRespondToApproval={onRespondToApproval}
+                  />
+                </ComposerBanner.Actions>
+              </ComposerBanner.Row>
+              {activeCodeCellMeta && input.renderCodeCellApproval ? (
+                <div data-code-cell-approval-drawer="" style={{ paddingInline: 12, paddingBottom: 10 }}>
+                  {input.renderCodeCellApproval(activeCodeCellMeta)}
+                </div>
+              ) : null}
+              </>,
+              { variant: "warning" },
+            )
+          : userInput && secretEntry
+            ? wrapDrawer(
+                <SecretRequestCard
+                  key={userInput.requestId}
+                  environmentId={GOAT2_ENVIRONMENT_ID}
+                  item={toDockSecretItem(threadId ?? "pending", secretEntry, t("dock.secret.header"))}
+                  visibility="local"
+                  layout="dock"
+                  disabled={disabled}
+                  onSubmit={submitSecretAnswer}
+                  onDecline={declineSecretRequest}
+                />,
+                { variant: "info", attrs: { "data-chat-composer-secret-drawer": "true" } },
+              )
+            : userInput && handoffEntry
+              ? wrapDrawer(
+                  <HandoffCard
+                    key={userInput.requestId}
+                    environmentId={GOAT2_ENVIRONMENT_ID}
+                    handoff={toDockHandoff(threadId ?? "pending", handoffEntry, t("dock.handoff.header"))}
+                    inherited={false}
+                    layout="dock"
+                    offline={disabled}
+                    location={handoffEntry.handoff.location}
+                    {...(canTakeOverHandoff ? { onTakeOver: takeOverHandoff } : {})}
+                    onResolve={resolveHandoff}
+                  />,
+                  { variant: "info", attrs: { "data-chat-composer-handoff-drawer": "true" } },
+                )
+              : userInput && isSignin
+                ? wrapDrawer(
+                    <div className="flex w-full flex-col gap-2 px-3 py-2.5">
+                      <div className="flex items-start gap-2">
+                        <span className="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center text-muted-foreground">
+                          <LockIcon className="size-4" aria-hidden />
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-medium text-foreground">{t("dock.signin.header")}</p>
+                          <p className="mt-0.5 whitespace-pre-wrap break-words text-xs text-muted-foreground">
+                            {signinPrompt}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {signinUrl ? (
+                          <a
+                            href={signinUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            data-signin-open-url=""
+                            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          >
+                            <ExternalLinkIcon className="size-3.5" aria-hidden />
+                            <span>{t("dock.signin.openPage")}</span>
+                          </a>
+                        ) : null}
+                        <button
+                          type="button"
+                          data-signin-accept=""
+                          disabled={disabled || isResponding}
+                          onClick={() => void acceptSignin()}
+                          className="inline-flex h-8 shrink-0 cursor-pointer items-center rounded-lg border border-foreground bg-foreground px-3 text-xs font-medium text-background transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          {isResponding ? t("dock.signin.continuing") : t("dock.signin.continue")}
+                        </button>
+                        <button
+                          type="button"
+                          data-signin-cancel=""
+                          disabled={disabled || isResponding}
+                          onClick={() => onDismiss(userInput.requestId)}
+                          className="inline-flex h-8 shrink-0 cursor-pointer items-center rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          {t("dock.signin.cancel")}
+                        </button>
+                      </div>
+                    </div>,
+                    { variant: "info", attrs: { "data-chat-composer-signin-drawer": "true" } },
+                  )
+                : userInput && threadRef
+                  ? wrapDrawer(
+                      <ComposerPendingUserInputPanel
+                        pendingUserInputs={[userInput]}
+                        cwd={undefined}
+                        threadRef={threadRef}
+                        disabled={disabled}
+                        respondingRequestIds={responding as RuntimeRequestId[]}
+                        answers={answers}
+                        questionIndex={progress?.questionIndex ?? 0}
+                        onToggleOption={onToggleOption}
+                        onAdvance={onAdvance}
+                        onDismiss={onDismiss}
+                      />,
+                      { variant: "info", density: "default" },
+                    )
+                  : null;
 
   const placeholder = isSecret
     ? t("dock.secret.placeholder")
@@ -892,11 +1039,13 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     return true;
   };
 
-  const cuaState: ThreadComputerUseDockState = permissionRequest
+  const cuaPermissionOpen = permissionRequest ?? dock.computerUsePermissions[0] ?? null;
+  const cuaResumeOpen = resumeRequest ?? dock.computerUseResumes[0] ?? null;
+  const cuaState: ThreadComputerUseDockState = cuaPermissionOpen
     ? "permission_needed"
-    : resumeRequest
+    : cuaResumeOpen
       ? "human_paused"
-      : cuaApprovalMeta
+      : cuaApprovalMeta || dock.computerUseApprovals.size > 0
         ? "approval"
         : "idle";
 
@@ -911,12 +1060,8 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     missingItems: dock.unloaded.size > 0,
     error,
     cuaState,
-    ...(resumeRequest
-      ? {
-          resumeComputerUsePause: () => {
-            void send({ requestId: resumeRequest.requestId, outcome: "accept" });
-          },
-        }
+    ...(cuaResumeOpen
+      ? { resumeComputerUsePause: () => void send({ requestId: cuaResumeOpen.requestId, outcome: "accept" }) }
       : {}),
   };
 }

@@ -27,6 +27,10 @@ export function AboutSettingsMain() {
             }
           : undefined;
 
+  const showInstallPolicy = Boolean(
+    updates.state !== null && updates.state.enabled && updates.state.status !== "disabled",
+  );
+
   return (
     <V1Boundary
       data-settings-page="about"
@@ -38,6 +42,15 @@ export function AboutSettingsMain() {
           actionLabel: updates.summary.actionLabel,
           busy: updates.summary.busy,
           ...(onAction !== undefined ? { onAction } : {}),
+          ...(showInstallPolicy && updates.state !== null
+            ? {
+                installPolicy: updates.state.installPolicy,
+                installPolicyDisabled: updates.summary.busy,
+                onInstallPolicyChange: (policy) => {
+                  void updates.setInstallPolicy(policy);
+                },
+              }
+            : {}),
         }}
       />
     </V1Boundary>

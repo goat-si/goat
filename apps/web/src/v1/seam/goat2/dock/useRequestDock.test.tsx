@@ -8,6 +8,7 @@ import { FakeHost, item } from "../../../../host/fakeHost.ts";
 import { HostProvider } from "../../../../host/HostProvider.tsx";
 import { memoryStorage } from "../../../../host/outbox.ts";
 import type { CommandResult, TurnItem } from "../../../../host/wire.ts";
+import { setWebLocaleForTest } from "../../../../i18n/index.ts";
 import {
   useV1RequestDock,
   type Goat2ResolveRequest,
@@ -23,6 +24,7 @@ let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 
 afterEach(() => {
+  setWebLocaleForTest(null);
   if (root) {
     act(() => root?.unmount());
     root = null;
@@ -614,5 +616,137 @@ describe("useV1RequestDock", () => {
       openBtn?.click();
     });
     expect(onOpenSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it("orders mixed requests by priority, pages via buttons and keyboard with EN/KO labels, and keeps selection stable when items resolve", () => {
+    const approvalItem = item("t-1", "r1", "it-ap", T, {
+      type: "approval_request",
+      requestId: "req-ap",
+      requestKind: "command",
+      prompt: "npm run deploy",
+      options: [
+        { decision: "accept", label: "Approve" },
+        { decision: "decline", label: "Decline" },
+      ],
+    });
+    const questionItem = item("t-1", "r1", "it-q", T, {
+      type: "user_input_request",
+      requestId: "req-q",
+      questions: [
+        { id: "env", header: "Environment", question: "Which region?", options: [], allowCustomAnswer: true },
+      ],
+    });
+
+    const reqQuestion: Goat2OpenRequest = {
+      requestId: "req-q",
+      runId: "r1",
+      itemId: "it-q",
+      kind: "question",
+      summary: "Which region?",
+      at: T,
+    };
+    const reqDecision: Goat2OpenRequest = {
+      requestId: "req-dec",
+      runId: null,
+      itemId: null,
+      kind: "decision",
+      summary: "Ship today?",
+      options: [
+        { id: "yes", label: "Ship", consequence: "Releases now" },
+        { id: "no", label: "Wait", consequence: "Holds release" },
+      ],
+      at: T,
+    };
+    const reqHandoff: Goat2OpenRequest = {
+      requestId: "req-ho",
+      runId: "r1",
+      itemId: null,
+      kind: "handoff",
+      summary: "Complete SSO",
+      at: T,
+      handoff: { target: { kind: "browser", tabId: "tab-1" }, title: "Complete SSO", location: "Browser" },
+    };
+    const reqSecret: Goat2OpenRequest = {
+      requestId: "req-sec",
+      runId: "r1",
+      itemId: null,
+      kind: "secret",
+      summary: "Need token",
+      at: T,
+      secret: { kind: "secret", label: "Release Token", reason: "Needed for deploy" },
+    };
+    const reqApproval: Goat2OpenRequest = {
+      requestId: "req-ap",
+      runId: "r1",
+      itemId: "it-ap",
+      kind: "approval",
+      summary: "Run deploy?",
+      at: T,
+    };
+
+    // Intentionally pass in reverse-priority order: question, decision, handoff, secret, approval.
+    const { container: host, rerender } = mountDock({
+      openRequests: [reqQuestion, reqDecision, reqHandoff, reqSecret, reqApproval],
+      requestItems: { "req-ap": approvalItem, "req-q": questionItem },
+    });
+
+    const label = () => host.querySelector("[data-dock-pager-label]")?.textContent ?? "";
+    const prevBtn = () => host.querySelector<HTMLButtonElement>("[data-dock-pager-prev]");
+    const nextBtn = () => host.querySelector<HTMLButtonElement>("[data-dock-pager-next]");
+    const pager = () => host.querySelector<HTMLElement>("[data-dock-pager]");
+
+    // Priority order: Approval (1) -> Secret (2) -> Handoff (3) -> Decision (4) -> Question (5).
+    expect(label()).toBe("1 of 5 · Approval");
+    expect(prevBtn()?.disabled).toBe(true);
+    expect(nextBtn()?.disabled).toBe(false);
+
+    act(() => nextBtn()?.click());
+    expect(label()).toBe("2 of 5 · Secret");
+    expect(host.querySelector("[data-chat-composer-secret-drawer]")).not.toBeNull();
+    expect(prevBtn()?.disabled).toBe(false);
+
+    act(() => nextBtn()?.click());
+    expect(label()).toBe("3 of 5 · Handoff");
+    expect(host.querySelector("[data-chat-composer-handoff-drawer]")).not.toBeNull();
+
+    // Keyboard ArrowRight / End / Home / ArrowLeft on pager.
+    act(() => {
+      pager()?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+    });
+    expect(label()).toBe("4 of 5 · Decision");
+
+    act(() => {
+      pager()?.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true }));
+    });
+    expect(label()).toBe("5 of 5 · Question");
+    expect(nextBtn()?.disabled).toBe(true);
+
+    act(() => {
+      pager()?.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true }));
+    });
+    expect(label()).toBe("1 of 5 · Approval");
+    expect(prevBtn()?.disabled).toBe(true);
+
+    // Korean locale renders "{total}개 중 {index} · {type}".
+    act(() => setWebLocaleForTest("ko"));
+    expect(label()).toBe("5개 중 1 · 승인");
+    act(() => nextBtn()?.click());
+    expect(label()).toBe("5개 중 2 · 보안 정보");
+    act(() => setWebLocaleForTest("en"));
+
+    // Selection stability: currently pinned to Secret (#2). When Approval (#1) resolves, Secret stays selected (now 1 of 4).
+    rerender([reqQuestion, reqDecision, reqHandoff, reqSecret]);
+    expect(label()).toBe("1 of 4 · Secret");
+    expect(host.querySelector("[data-chat-composer-secret-drawer]")).not.toBeNull();
+
+    // When the pinned Secret itself resolves, selection advances cleanly to Handoff (the immediate next item).
+    rerender([reqQuestion, reqDecision, reqHandoff]);
+    expect(label()).toBe("1 of 3 · Handoff");
+    expect(host.querySelector("[data-chat-composer-handoff-drawer]")).not.toBeNull();
+
+    // When only 1 request remains, pager bar disappears cleanly.
+    rerender([reqQuestion]);
+    expect(host.querySelector("[data-dock-pager]")).toBeNull();
+    expect(host.textContent).toContain("Which region?");
   });
 });

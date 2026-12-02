@@ -1,3 +1,4 @@
+import type { ScheduledTaskSchedule } from "@goat2/contracts-rs";
 import type { HostClient } from "../../host/client.ts";
 import type { CommandBody, CommandResult } from "../../host/wire.ts";
 import {
@@ -89,17 +90,42 @@ function parseSchedule(raw: unknown, taskRaw: Record<string, unknown>): RoutineS
   return null;
 }
 
+function toWireSchedule(schedule: RoutineSchedule): ScheduledTaskSchedule {
+  if (schedule.type === "interval") {
+    return {
+      type: "interval",
+      everyMs: Math.max(MIN_ROUTINE_INTERVAL_MS, Math.round(schedule.everyMs)),
+    };
+  }
+  if (schedule.type === "fixed_time") {
+    const weekdays = normalizeWeekdays(schedule.weekdays);
+    return {
+      type: "fixed_time",
+      timeOfDay: schedule.timeOfDay,
+      ...(weekdays ? { weekdays } : {}),
+    };
+  }
+  return { type: "webhook" };
+}
+
 function parseRoutineEntry(raw: unknown): RoutineEntry | null {
   if (!isRecord(raw)) return null;
   const id = asString(raw.scheduledTaskId) ?? asString(raw.id);
-  const title = asString(raw.title);
   const prompt = asString(raw.prompt);
+  const title = asString(raw.title) ?? prompt;
   const schedule = parseSchedule(raw.schedule, raw);
   if (!id || !title || !prompt || !schedule) return null;
 
   const lastRunRecord = isRecord(raw.lastRun) ? raw.lastRun : null;
   const lastRunThreadId =
     asString(raw.lastRunThreadId) ?? asString(lastRunRecord?.threadId);
+  const lastRunAt =
+    asString(raw.lastRunAt) ??
+    asString(lastRunRecord?.completedAt) ??
+    asString(lastRunRecord?.dispatchedAt) ??
+    asString(lastRunRecord?.requestedAt);
+  const lastRunError =
+    asString(raw.lastRunError) ?? asString(lastRunRecord?.error);
 
   const createdByActor = isRecord(raw.createdBy) ? raw.createdBy : null;
   const createdBy = parseCreatorKind(raw.createdBy);
@@ -117,9 +143,9 @@ function parseRoutineEntry(raw: unknown): RoutineEntry | null {
     enabled: raw.enabled !== false,
     schedule,
     nextRunAt: asString(raw.nextRunAt),
-    lastRunAt: asString(raw.lastRunAt),
+    lastRunAt,
     lastRunStatus: parseLastRunStatus(raw.lastRunStatus),
-    lastRunError: asString(raw.lastRunError),
+    lastRunError,
     lastRunThreadId,
     ...(typeof raw.runCount === "number" ? { runCount: raw.runCount } : {}),
     notificationPolicy: parseNotificationPolicy(raw.notificationPolicy),
@@ -213,11 +239,20 @@ export async function probeRoutinesHostAvailability(
   return supported ? "available" : "unavailable";
 }
 
+function mutationErrorCode(
+  result: CommandResult,
+): "invalid_request" | "not_found" | "unavailable" | "error" {
+  if (isDisconnectedResult(result) || isUnsupportedCommand(result)) return "unavailable";
+  if (result.error?.code === "invalid_request") return "invalid_request";
+  if (result.error?.code === "not_found") return "not_found";
+  return "error";
+}
+
 function sendRoutineCommand(
   client: HostClient,
-  payload: Readonly<Record<string, unknown>>,
+  payload: CommandBody,
 ): Promise<CommandResult> {
-  return client.command(payload as unknown as CommandBody);
+  return client.command(payload);
 }
 
 /**
@@ -252,7 +287,9 @@ export function createHostRoutinesStore(client: HostClient | null): RoutinesStor
         };
       }
       const valueRecord = asCommandPayload(result.value);
-      const rawTasks = valueRecord && Array.isArray(valueRecord.tasks) ? valueRecord.tasks : null;
+      const rawTasks = valueRecord && Array.isArray(valueRecord.scheduledTasks)
+        ? valueRecord.scheduledTasks
+        : null;
       if (!rawTasks) {
         return { ok: false, kind: "unavailable" };
       }
@@ -281,18 +318,18 @@ export function createHostRoutinesStore(client: HostClient | null): RoutinesStor
         title: input.title,
         prompt: input.prompt,
         enabled: input.enabled,
-        schedule: input.schedule,
+        schedule: toWireSchedule(input.schedule),
         notificationPolicy: input.notificationPolicy,
       });
       if (!result.ok) {
         return {
           ok: false,
           message: result.error?.message ?? "Could not create routine.",
-          code: isUnsupportedCommand(result) ? "unavailable" : "error",
+          code: mutationErrorCode(result),
         };
       }
       const valueRecord = asCommandPayload(result.value);
-      const parsed = valueRecord ? parseRoutineEntry(valueRecord.task) : null;
+      const parsed = valueRecord ? parseRoutineEntry(valueRecord.scheduledTask) : null;
       if (!parsed) {
         return { ok: false, message: "Host returned an unexpected routine payload.", code: "error" };
       }
@@ -314,19 +351,19 @@ export function createHostRoutinesStore(client: HostClient | null): RoutinesStor
         };
       }
       const result = await sendRoutineCommand(client, {
-        type: "set_scheduled_task_enabled",
-        id,
+        type: "update_scheduled_task",
+        scheduledTaskId: id,
         enabled,
       });
       if (!result.ok) {
         return {
           ok: false,
           message: result.error?.message ?? "Could not update routine.",
-          code: isUnsupportedCommand(result) ? "unavailable" : "error",
+          code: mutationErrorCode(result),
         };
       }
       const valueRecord = asCommandPayload(result.value);
-      const parsed = valueRecord ? parseRoutineEntry(valueRecord.task) : null;
+      const parsed = valueRecord ? parseRoutineEntry(valueRecord.scheduledTask) : null;
       return parsed ? { ok: true, routine: parsed } : { ok: true };
     },
 
@@ -342,19 +379,30 @@ export function createHostRoutinesStore(client: HostClient | null): RoutinesStor
         };
       }
       const result = await sendRoutineCommand(client, {
-        type: "run_scheduled_task_now",
-        id,
+        type: "run_scheduled_task",
+        scheduledTaskId: id,
       });
       if (!result.ok) {
         return {
           ok: false,
           message: result.error?.message ?? "Could not start routine.",
-          code: isUnsupportedCommand(result) ? "unavailable" : "error",
+          code: mutationErrorCode(result),
         };
       }
       const valueRecord = asCommandPayload(result.value);
-      const parsed = valueRecord ? parseRoutineEntry(valueRecord.task) : null;
-      return parsed ? { ok: true, routine: parsed } : { ok: true };
+      const runRecord =
+        valueRecord && isRecord(valueRecord.scheduledTaskRun)
+          ? valueRecord.scheduledTaskRun
+          : null;
+      const rawTask = runRecord?.task ?? valueRecord?.scheduledTask;
+      const parsed = rawTask !== undefined ? parseRoutineEntry(rawTask) : null;
+      if (!parsed) return { ok: true };
+      const runThreadId = asString(runRecord?.threadId);
+      const routine =
+        parsed.lastRunThreadId === null && runThreadId !== null
+          ? { ...parsed, lastRunThreadId: runThreadId }
+          : parsed;
+      return { ok: true, routine };
     },
 
     async deleteRoutine(id: string): Promise<RoutinesMutationResult> {
@@ -370,13 +418,13 @@ export function createHostRoutinesStore(client: HostClient | null): RoutinesStor
       }
       const result = await sendRoutineCommand(client, {
         type: "delete_scheduled_task",
-        id,
+        scheduledTaskId: id,
       });
       if (!result.ok) {
         return {
           ok: false,
           message: result.error?.message ?? "Could not delete routine.",
-          code: isUnsupportedCommand(result) ? "unavailable" : "error",
+          code: mutationErrorCode(result),
         };
       }
       return { ok: true };

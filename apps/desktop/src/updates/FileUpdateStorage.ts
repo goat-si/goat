@@ -3,16 +3,29 @@ import { readFileSync } from "node:fs";
 import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { DesktopUpdateChannel } from "./updateChannels.ts";
+import type { DesktopUpdateState } from "./updateMachine.ts";
 import { makeUpdateInstallRecord, type InstallRecordPort } from "./updateInstallRecord.ts";
 import type { PendingUpdate, UpdateStoragePort } from "./UpdateStoragePort.ts";
 
+export type DesktopUpdateInstallPolicy = DesktopUpdateState["installPolicy"];
+
 export const PENDING_DESKTOP_UPDATE_FILE = "pending-desktop-update.json";
 export const DESKTOP_UPDATE_CHANNEL_FILE = "desktop-update-channel.json";
+export const DESKTOP_UPDATE_INSTALL_POLICY_FILE = "desktop-update-install-policy.json";
 
 const VALID_CHANNELS: ReadonlySet<string> = new Set(["latest", "nightly", "dev"]);
+const VALID_INSTALL_POLICIES: ReadonlySet<string> = new Set([
+  "restart-when-idle",
+  "install-on-quit",
+  "paused",
+]);
 
 export function isDesktopUpdateChannel(value: unknown): value is DesktopUpdateChannel {
   return typeof value === "string" && VALID_CHANNELS.has(value);
+}
+
+export function isDesktopUpdateInstallPolicy(value: unknown): value is DesktopUpdateInstallPolicy {
+  return typeof value === "string" && VALID_INSTALL_POLICIES.has(value);
 }
 
 function isNonEmptyString(value: unknown): value is string {
@@ -54,12 +67,14 @@ export class FileUpdateStorage implements UpdateStoragePort {
   private readonly directory: string;
   private readonly pendingPath: string;
   private readonly channelPath: string;
+  private readonly installPolicyPath: string;
   private readonly installRecord: InstallRecordPort;
 
   constructor(directory: string, appVersion: string) {
     this.directory = directory;
     this.pendingPath = join(directory, PENDING_DESKTOP_UPDATE_FILE);
     this.channelPath = join(directory, DESKTOP_UPDATE_CHANNEL_FILE);
+    this.installPolicyPath = join(directory, DESKTOP_UPDATE_INSTALL_POLICY_FILE);
     this.installRecord = makeUpdateInstallRecord(directory, appVersion);
   }
 
@@ -164,6 +179,45 @@ export class FileUpdateStorage implements UpdateStoragePort {
     }
     await writeFileAtomically(this.directory, DESKTOP_UPDATE_CHANNEL_FILE, `${JSON.stringify({ channel })}\n`);
   }
+
+  async readSavedInstallPolicy(): Promise<DesktopUpdateInstallPolicy | null> {
+    let text: string;
+    try {
+      text = await readFile(this.installPolicyPath, "utf8");
+    } catch (error) {
+      if (getErrnoCode(error) === "ENOENT") return null;
+      throw error;
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch (error) {
+      if (error instanceof SyntaxError) {
+        await rm(this.installPolicyPath, { force: true });
+        return null;
+      }
+      throw error;
+    }
+
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+      const installPolicy = (parsed as Record<string, unknown>)["installPolicy"];
+      if (isDesktopUpdateInstallPolicy(installPolicy)) return installPolicy;
+    }
+    await rm(this.installPolicyPath, { force: true });
+    return null;
+  }
+
+  async writeSavedInstallPolicy(installPolicy: DesktopUpdateInstallPolicy): Promise<void> {
+    if (!isDesktopUpdateInstallPolicy(installPolicy)) {
+      throw new Error(`Invalid desktop update install policy: ${String(installPolicy)}`);
+    }
+    await writeFileAtomically(
+      this.directory,
+      DESKTOP_UPDATE_INSTALL_POLICY_FILE,
+      `${JSON.stringify({ installPolicy })}\n`,
+    );
+  }
 }
 
 export function readSavedChannelSync(directory: string): DesktopUpdateChannel | null {
@@ -172,6 +226,21 @@ export function readSavedChannelSync(directory: string): DesktopUpdateChannel | 
     if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
       const channel = (parsed as Record<string, unknown>)["channel"];
       if (isDesktopUpdateChannel(channel)) return channel;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function readSavedInstallPolicySync(directory: string): DesktopUpdateInstallPolicy | null {
+  try {
+    const parsed: unknown = JSON.parse(
+      readFileSync(join(directory, DESKTOP_UPDATE_INSTALL_POLICY_FILE), "utf8"),
+    );
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+      const installPolicy = (parsed as Record<string, unknown>)["installPolicy"];
+      if (isDesktopUpdateInstallPolicy(installPolicy)) return installPolicy;
     }
     return null;
   } catch {

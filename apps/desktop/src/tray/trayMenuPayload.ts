@@ -21,6 +21,7 @@ export type TrayAction =
 
 const MAX_SAFE_COUNT = 2_147_483_647;
 const MAX_TRAY_ITEMS = 20;
+const MAX_TRAY_BOTS = 5;
 
 const isSafeCount = (n: unknown): n is number =>
   Number.isSafeInteger(n) && (n as number) >= 0 && (n as number) <= MAX_SAFE_COUNT;
@@ -62,7 +63,7 @@ export function parseTrayMenuPayload(value: unknown): TrayMenuPayload | null {
 
   let bots: TrayBot[] | undefined;
   if (v.bots !== undefined) {
-    if (!Array.isArray(v.bots) || v.bots.length > MAX_TRAY_ITEMS) return null;
+    if (!Array.isArray(v.bots) || v.bots.length > MAX_TRAY_BOTS) return null;
     bots = [];
     for (const item of v.bots) {
       if (!item || typeof item !== 'object' || Array.isArray(item)) return null;

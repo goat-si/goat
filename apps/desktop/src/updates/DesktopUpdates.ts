@@ -14,9 +14,11 @@ export interface RunningWorkPort {
   refresh?(): Promise<number>;
 }
 export type InstallChoice = "now" | "when-work-finishes" | "later";
+export type DesktopUpdateInstallPolicy = DesktopUpdateState["installPolicy"];
 export interface DesktopUpdatesOptions {
   currentVersion: string;
   channel: DesktopUpdateChannel;
+  installPolicy?: DesktopUpdateInstallPolicy;
   updater: UpdaterPort & { detectBundleSwap?: () => Promise<boolean> | boolean };
   runningWork: RunningWorkPort;
   storage: UpdateStoragePort;
@@ -61,7 +63,12 @@ export class DesktopUpdates {
   private readonly options: DesktopUpdatesOptions;
   constructor(options: DesktopUpdatesOptions) {
     this.options = options;
-    this.state = { ...initialState(options.currentVersion, options.channel), ...options.runtimeInfo, ...(options.installationNotice ? { installationNotice: options.installationNotice } : {}) };
+    this.state = {
+      ...initialState(options.currentVersion, options.channel),
+      ...(options.installPolicy !== undefined ? { installPolicy: options.installPolicy } : {}),
+      ...options.runtimeInfo,
+      ...(options.installationNotice ? { installationNotice: options.installationNotice } : {}),
+    };
   }
   getState(): DesktopUpdateState { return this.state; }
   subscribe(listener: (state: DesktopUpdateState) => void): () => void {
@@ -74,7 +81,29 @@ export class DesktopUpdates {
   private applyChannel(channel: Exclude<DesktopUpdateChannel, "dev">) {
     const port = this.options.updater;
     port.channel = channel; port.allowPrerelease = channel === "nightly"; port.allowDowngrade = false;
-    port.autoDownload = false; port.autoInstallOnAppQuit = false;
+    port.autoDownload = false; port.autoInstallOnAppQuit = this.state.installPolicy === "install-on-quit";
+  }
+  setInstallPolicy(policy: DesktopUpdateInstallPolicy): DesktopUpdateState {
+    if (this.state.installPolicy === policy) return this.state;
+    if (this.configured && this.state.channel !== "dev") {
+      this.options.updater.autoInstallOnAppQuit = policy === "install-on-quit";
+    }
+    let pendingRestartReason = this.state.pendingRestartReason;
+    if (policy === "paused") {
+      this.deferredVersion = null;
+      this.stopWork?.();
+      this.stopWork = undefined;
+      pendingRestartReason = this.state.status === "downloaded" ? "paused" : null;
+    } else if (policy === "install-on-quit") {
+      this.deferredVersion = null;
+      this.stopWork?.();
+      this.stopWork = undefined;
+      pendingRestartReason = null;
+    } else if (pendingRestartReason === "paused") {
+      pendingRestartReason = null;
+    }
+    this.set({ ...this.state, installPolicy: policy, pendingRestartReason });
+    return this.state;
   }
   configure(): void {
     if (this.configured || this.disposed || this.state.channel === "dev") return;
@@ -210,7 +239,7 @@ export class DesktopUpdates {
     this.stopWork?.(); this.stopWork = undefined; this.deferredVersion = null;
     await this.options.storage.writePendingUpdate(null);
     this.downloadedFile = undefined;
-    this.set({ ...initialState(this.options.currentVersion, channel), ...this.options.runtimeInfo });
+    this.set({ ...initialState(this.options.currentVersion, channel), installPolicy: this.state.installPolicy, ...this.options.runtimeInfo });
     if (channel === "dev") { if (this.configured) this.detach(); return this.state; }
     if (!this.configured) { this.configure(); await this.ready; } else this.applyChannel(channel);
     this.action = "channel"; this.options.updater.allowDowngrade = true;
@@ -242,7 +271,19 @@ export class DesktopUpdates {
       const pending = { version, channel: this.state.channel, downloadedAt: this.timestamp() };
       await this.options.storage.writePendingUpdate(pending);
       this.downloadedFile = attempt.file;
-      this.set({ ...this.state, status: "downloaded", availableVersion: version, downloadedVersion: version, pendingUpdate: pending, recoveryStatus: null, downloadPercent: 100, message: null, errorContext: null, canRetry: true });
+      this.set({
+        ...this.state,
+        status: "downloaded",
+        availableVersion: version,
+        downloadedVersion: version,
+        pendingUpdate: pending,
+        recoveryStatus: null,
+        downloadPercent: 100,
+        message: null,
+        errorContext: null,
+        canRetry: true,
+        pendingRestartReason: this.state.installPolicy === "paused" ? "paused" : this.state.pendingRestartReason,
+      });
       return this.result(true, true);
     } catch (error) {
       this.set(downloadFailure(this.state, downloadFailureMessage(error)));
@@ -349,7 +390,7 @@ export class DesktopUpdates {
   }
   private async installWhenIdle(): Promise<void> {
     const version = this.deferredVersion;
-    if (!version || this.action || this.disposed || this.options.runningWork.count() !== 0 || !this.state.downloadedVersion) return;
+    if (!version || this.action || this.disposed || this.state.installPolicy !== "restart-when-idle" || this.options.runningWork.count() !== 0 || !this.state.downloadedVersion) return;
     this.deferredVersion = null; this.stopWork?.(); this.stopWork = undefined;
     this.set({ ...this.state, pendingRestartReason: null });
     await this.install();

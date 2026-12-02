@@ -619,7 +619,7 @@ describe("RoutinesSettingsPage", () => {
       reqId: "r-ok",
       ok: true as const,
       value: {
-        tasks: [
+        scheduledTasks: [
           {
             scheduledTaskId: "st-1",
             title: "Morning digest",

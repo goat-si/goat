@@ -1,10 +1,12 @@
 import { useSyncExternalStore } from "react";
 import type {
   DesktopUpdateChannel,
+  DesktopUpdateInstallPolicy,
   DesktopUpdateState,
   Goat2DesktopBridge,
   UpdateActionResult,
 } from "../env.d.ts";
+import { useWebLocale, webT, type WebLocale } from "../i18n/index.ts";
 
 export type DesktopUpdateActionKind = "check" | "download" | "install";
 
@@ -23,17 +25,16 @@ export interface DesktopUpdatesStore {
   downloadUpdate(): Promise<UpdateActionResult | null>;
   installUpdate(): Promise<UpdateActionResult | null>;
   setUpdateChannel(channel: DesktopUpdateChannel): Promise<DesktopUpdateState | null>;
+  setInstallPolicy(policy: DesktopUpdateInstallPolicy): Promise<DesktopUpdateState | null>;
 }
-
-const DEFAULT_DISABLED_DESCRIPTION =
-  "Automatic updates are not available in this build. Install a newer Dev build to update.";
 
 export function describeDesktopUpdateStatus(
   state: DesktopUpdateState | null,
+  locale?: WebLocale,
 ): DesktopUpdateStatusSummary {
   if (state === null) {
     return {
-      description: DEFAULT_DISABLED_DESCRIPTION,
+      description: webT("desktop.updates.disabledDescription", undefined, locale),
       actionLabel: null,
       actionKind: null,
       busy: false,
@@ -41,7 +42,8 @@ export function describeDesktopUpdateStatus(
   }
   if (!state.enabled || state.status === "disabled") {
     return {
-      description: state.installationNotice ?? DEFAULT_DISABLED_DESCRIPTION,
+      description:
+        state.installationNotice ?? webT("desktop.updates.disabledDescription", undefined, locale),
       actionLabel: null,
       actionKind: null,
       busy: false,
@@ -50,49 +52,61 @@ export function describeDesktopUpdateStatus(
   switch (state.status) {
     case "checking":
       return {
-        description: "Checking for updates…",
-        actionLabel: "Checking…",
+        description: webT("desktop.updates.checkingDescription", undefined, locale),
+        actionLabel: webT("desktop.updates.checkingAction", undefined, locale),
         actionKind: null,
         busy: true,
       };
     case "up-to-date":
       return {
-        description: `GOAT is up to date (v${state.currentVersion}).`,
-        actionLabel: "Check for updates",
+        description: webT(
+          "desktop.updates.upToDateDescription",
+          { version: state.currentVersion },
+          locale,
+        ),
+        actionLabel: webT("desktop.updates.checkAction", undefined, locale),
         actionKind: "check",
         busy: false,
       };
     case "available": {
       const base = state.availableVersion
-        ? `Update v${state.availableVersion} is available.`
-        : "An update is available.";
+        ? webT("desktop.updates.availableVersion", { version: state.availableVersion }, locale)
+        : webT("desktop.updates.availableGeneric", undefined, locale);
       return {
         description: state.message ? `${base} ${state.message}` : base,
-        actionLabel: "Download update",
+        actionLabel: webT("desktop.updates.downloadAction", undefined, locale),
         actionKind: "download",
         busy: false,
       };
     }
     case "downloading": {
-      const versionPart = state.availableVersion ? ` v${state.availableVersion}` : "";
-      const percentPart =
+      const version = state.availableVersion ? ` v${state.availableVersion}` : "";
+      const percent =
         state.downloadPercent !== null ? ` (${Math.round(state.downloadPercent)}%)` : "";
       return {
-        description: `Downloading update${versionPart}${percentPart}…`,
-        actionLabel: "Downloading…",
+        description: webT(
+          "desktop.updates.downloadingDescription",
+          { version, percent },
+          locale,
+        ),
+        actionLabel: webT("desktop.updates.downloadingAction", undefined, locale),
         actionKind: null,
         busy: true,
       };
     }
     case "downloaded": {
-      const versionPart = state.downloadedVersion ? ` v${state.downloadedVersion}` : "";
+      const version = state.downloadedVersion ? ` v${state.downloadedVersion}` : "";
       const base =
         state.pendingRestartReason === "running-work"
-          ? `Update${versionPart} is downloaded and will install once running work finishes.`
-          : `Update${versionPart} is ready to install.`;
+          ? webT("desktop.updates.downloadedWaitingDescription", { version }, locale)
+          : state.installPolicy === "install-on-quit"
+            ? webT("desktop.updates.downloadedInstallOnQuitDescription", { version }, locale)
+            : state.installPolicy === "paused" || state.pendingRestartReason === "paused"
+              ? webT("desktop.updates.downloadedPausedDescription", { version }, locale)
+              : webT("desktop.updates.downloadedReadyDescription", { version }, locale);
       return {
         description: state.message ? `${base} ${state.message}` : base,
-        actionLabel: "Install & restart",
+        actionLabel: webT("desktop.updates.installAction", undefined, locale),
         actionKind: "install",
         busy: false,
       };
@@ -100,8 +114,10 @@ export function describeDesktopUpdateStatus(
     case "error": {
       const retryDownload = state.errorContext === "download" && state.availableVersion !== null;
       return {
-        description: state.message ?? "Could not check for updates.",
-        actionLabel: state.canRetry ? "Retry" : "Check for updates",
+        description: state.message ?? webT("desktop.updates.errorFallback", undefined, locale),
+        actionLabel: state.canRetry
+          ? webT("desktop.updates.retryAction", undefined, locale)
+          : webT("desktop.updates.checkAction", undefined, locale),
         actionKind: retryDownload ? "download" : "check",
         busy: false,
       };
@@ -110,8 +126,9 @@ export function describeDesktopUpdateStatus(
     default:
       return {
         description:
-          state.installationNotice ?? `Automatic updates are enabled (${state.channel} channel).`,
-        actionLabel: "Check for updates",
+          state.installationNotice ??
+          webT("desktop.updates.idleDescription", { channel: state.channel }, locale),
+        actionLabel: webT("desktop.updates.checkAction", undefined, locale),
         actionKind: "check",
         busy: false,
       };
@@ -122,6 +139,7 @@ type DesktopUpdatesBridge = Pick<
   Goat2DesktopBridge,
   | "getUpdateState"
   | "setUpdateChannel"
+  | "setInstallPolicy"
   | "checkForUpdate"
   | "downloadUpdate"
   | "installUpdate"
@@ -238,6 +256,20 @@ export function createDesktopUpdatesStore(
     }
   };
 
+  const setInstallPolicy = async (
+    policy: DesktopUpdateInstallPolicy,
+  ): Promise<DesktopUpdateState | null> => {
+    const bridge = getBridge();
+    if (!bridge?.setInstallPolicy) return null;
+    try {
+      const next = await bridge.setInstallPolicy(policy);
+      publish(next);
+      return next;
+    } catch {
+      return null;
+    }
+  };
+
   return {
     getSnapshot: () => state,
     subscribe,
@@ -246,6 +278,7 @@ export function createDesktopUpdatesStore(
     downloadUpdate,
     installUpdate,
     setUpdateChannel,
+    setInstallPolicy,
   };
 }
 
@@ -258,18 +291,21 @@ export interface UseDesktopUpdatesResult {
   readonly downloadUpdate: DesktopUpdatesStore["downloadUpdate"];
   readonly installUpdate: DesktopUpdatesStore["installUpdate"];
   readonly setUpdateChannel: DesktopUpdatesStore["setUpdateChannel"];
+  readonly setInstallPolicy: DesktopUpdatesStore["setInstallPolicy"];
 }
 
 export function useDesktopUpdates(
   store: DesktopUpdatesStore = sharedDesktopUpdatesStore,
 ): UseDesktopUpdatesResult {
+  const locale = useWebLocale();
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   return {
     state,
-    summary: describeDesktopUpdateStatus(state),
+    summary: describeDesktopUpdateStatus(state, locale),
     checkForUpdate: store.checkForUpdate,
     downloadUpdate: store.downloadUpdate,
     installUpdate: store.installUpdate,
     setUpdateChannel: store.setUpdateChannel,
+    setInstallPolicy: store.setInstallPolicy,
   };
 }

@@ -906,7 +906,7 @@ describe("S12 Forge UI components (bound to @goat2/contracts-rs)", () => {
     expect(checksTrigger?.getAttribute("aria-label")).toContain("3 total");
     expect(checksTrigger?.getAttribute("aria-label")).toContain("Checks failing");
 
-    // Popover switcher lists all 3 linked PRs, switches active checks preview, and opens PR detail directly.
+    // Popover switcher lists all 3 linked PRs, previews checks on hover/focus, and opens PR detail directly on click.
     await act(async () => {
       checksTrigger?.click();
     });
@@ -916,12 +916,12 @@ describe("S12 Forge UI components (bound to @goat2/contracts-rs)", () => {
 
     const switchTo125 = document.body.querySelector<HTMLButtonElement>('[data-thread-pr-switcher-item="125"]');
     await act(async () => {
-      switchTo125?.click();
+      switchTo125?.focus();
     });
     await flush();
     expect(document.body.textContent).toContain("check-125");
 
-    const open121 = document.body.querySelector<HTMLButtonElement>('[data-thread-pr-switcher-open="121"]');
+    const open121 = document.body.querySelector<HTMLButtonElement>('[data-thread-pr-switcher-item="121"]');
     await act(async () => {
       open121?.click();
     });

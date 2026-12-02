@@ -134,7 +134,11 @@ import {
 import { DesktopUpdates, type InstallChoice } from "./updates/DesktopUpdates.ts";
 import { installDesktopUpdaterIpc } from "./updates/DesktopUpdaterIpc.ts";
 import { createElectronUpdaterAdapter } from "./updates/ElectronUpdaterAdapter.ts";
-import { createFileUpdateStorage, readSavedChannelSync } from "./updates/FileUpdateStorage.ts";
+import {
+  createFileUpdateStorage,
+  readSavedChannelSync,
+  readSavedInstallPolicySync,
+} from "./updates/FileUpdateStorage.ts";
 import { createHostRunningWorkAdapter } from "./updates/HostRunningWorkPort.ts";
 import { detectUpdateEnvironment } from "./updates/detectUpdateEnvironment.ts";
 import { resolveDefaultDesktopUpdateChannel } from "./updates/updateChannels.ts";
@@ -910,9 +914,11 @@ const updaterAdapter = createElectronUpdaterAdapter({
     );
   },
 });
+const savedInstallPolicy = readSavedInstallPolicySync(updatesDir);
 const desktopUpdates = new DesktopUpdates({
   currentVersion: app.getVersion(),
   channel: updateEnv.channel,
+  ...(savedInstallPolicy !== null ? { installPolicy: savedInstallPolicy } : {}),
   updater: updaterAdapter,
   runningWork: runningWorkAdapter,
   storage: updateStorage,
@@ -948,6 +954,7 @@ const desktopUpdaterController = installDesktopUpdaterIpc({
       .map((win) => win.webContents),
   beforeInstall: () => runningWorkAdapter.refresh(),
   onChannelChanged: (channel) => updateStorage.writeSavedChannel(channel),
+  onInstallPolicyChanged: (policy) => updateStorage.writeSavedInstallPolicy(policy),
   onDispose: () => runningWorkAdapter.dispose(),
   log,
 });

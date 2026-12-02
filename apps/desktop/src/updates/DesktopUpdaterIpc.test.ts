@@ -87,6 +87,7 @@ describe("DesktopUpdaterIpc", () => {
     ];
 
     const persistedChannels: string[] = [];
+    const persistedPolicies: string[] = [];
     let beforeInstallCalls = 0;
     let disposedCallbackCalled = false;
 
@@ -105,6 +106,9 @@ describe("DesktopUpdaterIpc", () => {
       onChannelChanged: async (channel) => {
         persistedChannels.push(channel);
       },
+      onInstallPolicyChanged: async (policy) => {
+        persistedPolicies.push(policy);
+      },
       onDispose: () => {
         disposedCallbackCalled = true;
       },
@@ -114,6 +118,7 @@ describe("DesktopUpdaterIpc", () => {
     for (const channel of [
       IPC_CHANNELS.UPDATE_GET_STATE,
       IPC_CHANNELS.UPDATE_SET_CHANNEL,
+      IPC_CHANNELS.UPDATE_SET_INSTALL_POLICY,
       IPC_CHANNELS.UPDATE_CHECK,
       IPC_CHANNELS.UPDATE_DOWNLOAD,
       IPC_CHANNELS.UPDATE_INSTALL,
@@ -139,6 +144,23 @@ describe("DesktopUpdaterIpc", () => {
         /Invalid desktop update channel/,
       );
     }
+
+    // Rejects invalid install policy payloads strictly
+    for (const badPolicy of ["manual", "", 123, null, undefined]) {
+      await assert.rejects(
+        () => ipcMain.invoke(IPC_CHANNELS.UPDATE_SET_INSTALL_POLICY, trustedEvent, badPolicy),
+        /Invalid desktop update install policy/,
+      );
+    }
+
+    // Valid install policy updates state and persists preference
+    const onQuitState = (await ipcMain.invoke(
+      IPC_CHANNELS.UPDATE_SET_INSTALL_POLICY,
+      trustedEvent,
+      "install-on-quit",
+    )) as DesktopUpdateState;
+    assert.equal(onQuitState.installPolicy, "install-on-quit");
+    assert.deepEqual(persistedPolicies, ["install-on-quit"]);
 
     // Check -> Download -> Install flow
     const checkRes = (await ipcMain.invoke(IPC_CHANNELS.UPDATE_CHECK, trustedEvent)) as {

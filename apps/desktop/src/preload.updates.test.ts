@@ -9,6 +9,7 @@ import { initialState, type DesktopUpdateState } from "./updates/updateMachine.t
 interface ExposedUpdatesBridge {
   readonly getUpdateState?: () => Promise<DesktopUpdateState>;
   readonly setUpdateChannel?: (channel: string) => Promise<DesktopUpdateState>;
+  readonly setInstallPolicy?: (policy: string) => Promise<DesktopUpdateState>;
   readonly checkForUpdate?: () => Promise<{ checked: boolean; state: DesktopUpdateState }>;
   readonly downloadUpdate?: () => Promise<unknown>;
   readonly installUpdate?: () => Promise<unknown>;
@@ -69,6 +70,7 @@ describe("preload desktop updater bridge", () => {
 
     assert.equal(typeof desktop.getUpdateState, "function");
     assert.equal(typeof desktop.setUpdateChannel, "function");
+    assert.equal(typeof desktop.setInstallPolicy, "function");
     assert.equal(typeof desktop.checkForUpdate, "function");
     assert.equal(typeof desktop.downloadUpdate, "function");
     assert.equal(typeof desktop.installUpdate, "function");
@@ -76,6 +78,7 @@ describe("preload desktop updater bridge", () => {
 
     await desktop.getUpdateState?.();
     await desktop.setUpdateChannel?.("nightly");
+    await desktop.setInstallPolicy?.("install-on-quit");
     await desktop.checkForUpdate?.();
     await desktop.downloadUpdate?.();
     await desktop.installUpdate?.();
@@ -83,6 +86,7 @@ describe("preload desktop updater bridge", () => {
     assert.deepEqual(invokes, [
       { channel: IPC_CHANNELS.UPDATE_GET_STATE, args: [] },
       { channel: IPC_CHANNELS.UPDATE_SET_CHANNEL, args: ["nightly"] },
+      { channel: IPC_CHANNELS.UPDATE_SET_INSTALL_POLICY, args: ["install-on-quit"] },
       { channel: IPC_CHANNELS.UPDATE_CHECK, args: [] },
       { channel: IPC_CHANNELS.UPDATE_DOWNLOAD, args: [] },
       { channel: IPC_CHANNELS.UPDATE_INSTALL, args: [] },
@@ -155,6 +159,7 @@ describe("preload desktop updater bridge", () => {
     const { desktop } = loadPreload(null);
     assert.equal(desktop.getUpdateState, undefined);
     assert.equal(desktop.setUpdateChannel, undefined);
+    assert.equal(desktop.setInstallPolicy, undefined);
     assert.equal(desktop.checkForUpdate, undefined);
     assert.equal(desktop.downloadUpdate, undefined);
     assert.equal(desktop.installUpdate, undefined);

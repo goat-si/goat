@@ -126,9 +126,56 @@ describe('desktop tray feed', () => {
     expect(menu.computerUse).toBeUndefined();
   });
 
-  it('routes inbox, new thread, thread picks, bot picks, and stop-all-computer-use without revoking saved approvals', () => {
+  it('caps tray bots at 5 and suppresses active computer use when emergency-stopped', () => {
+    const botIds = ['b1', 'b2', 'b3', 'b4', 'b5', 'b6'];
+    const cards = [
+      card('t-main', { kind: 'bot', botId: 'main', updatedAt: '2026-12-01T10:00:00Z' }),
+      ...botIds.map((id, idx) =>
+        card(`t-${id}`, { kind: 'bot', botId: id, updatedAt: `2026-12-01T09:0${idx}:00Z` }),
+      ),
+      card('t-work', { activeRunId: 'run-1', status: 'running', updatedAt: '2026-12-01T11:00:00Z' }),
+    ];
+    const bots: Record<string, BotProfile> = {
+      main: bot('main', 'Main Bot', 'main', 't-main'),
+      ...Object.fromEntries(botIds.map((id) => [id, bot(id, `Bot ${id}`, 'member', `t-${id}`)])),
+    };
+    const screenCellItem = {
+      id: 'item-1',
+      threadId: 't-work',
+      type: 'screen_cell',
+      status: 'running',
+      cellStatus: 'running',
+      action: 'click',
+      durationMs: 0,
+      images: [],
+    } as unknown as TurnItem;
+    const threads: Record<string, ThreadView> = {
+      't-work': viewWithRunning('t-work', { 'item-1': screenCellItem }),
+    };
+
+    const activeMenu = deriveTrayMenu(cards, 0, {
+      bots,
+      pinnedBotIds: botIds,
+      threads,
+      computerUseEmergencyStopped: false,
+    });
+    expect(activeMenu.bots).toHaveLength(5);
+    expect(activeMenu.bots?.map((b) => b.botId)).toEqual(['main', 'b1', 'b2', 'b3', 'b4']);
+    expect(activeMenu.computerUse).toEqual({ threadCount: 1 });
+
+    const stoppedMenu = deriveTrayMenu(cards, 0, {
+      bots,
+      pinnedBotIds: botIds,
+      threads,
+      computerUseEmergencyStopped: true,
+    });
+    expect(stoppedMenu.computerUse).toBeUndefined();
+  });
+
+  it('routes inbox, new thread, thread picks, bot picks, and stop-all-computer-use via host stop_computer_use without killing agent turns', () => {
     const set = vi.fn();
     const command = vi.fn().mockResolvedValue({ ok: true });
+    const stopComputerUse = vi.fn().mockResolvedValue({ ok: true });
     const screenCellItem = {
       id: 'item-1',
       threadId: 't-cu',
@@ -139,29 +186,36 @@ describe('desktop tray feed', () => {
       durationMs: 0,
       images: [],
     } as unknown as TurnItem;
-    const client = {
-      getSnapshot: () => ({
-        state: {
-          cards: {
-            't-cu': card('t-cu', { activeRunId: 'run-cu', status: 'running' }),
-            't-other': card('t-other', { activeRunId: 'run-other', status: 'running' }),
-          },
-          bots: {},
-          threads: {
-            't-cu': viewWithRunning('t-cu', { 'item-1': screenCellItem }),
-            't-other': viewWithRunning('t-other', {}),
-          },
+    const snapshot = {
+      state: {
+        cards: {
+          't-cu': card('t-cu', { activeRunId: 'run-cu', status: 'running' }),
+          't-other': card('t-other', { activeRunId: 'run-other', status: 'running' }),
         },
-      }),
+        bots: {},
+        threads: {
+          't-cu': viewWithRunning('t-cu', { 'item-1': screenCellItem }),
+          't-other': viewWithRunning('t-other', {}),
+        },
+      },
+    };
+    const clientWithHelper = {
+      getSnapshot: () => snapshot,
+      command,
+      stopComputerUse,
+    } as unknown as HostClient;
+    const clientCommandOnly = {
+      getSnapshot: () => snapshot,
       command,
     } as unknown as HostClient;
     const ui = { set } as unknown as UiStore;
 
-    routeTrayAction({ kind: 'inbox' }, ui, client);
-    routeTrayAction({ kind: 'new-thread' }, ui, client);
-    routeTrayAction({ kind: 'open-thread', threadId: 'thread' }, ui, client);
-    routeTrayAction({ kind: 'open-bot', botId: 'ops', threadId: 't-ops' }, ui, client);
-    routeTrayAction({ kind: 'stop-all-computer-use' }, ui, client);
+    routeTrayAction({ kind: 'inbox' }, ui, clientWithHelper);
+    routeTrayAction({ kind: 'new-thread' }, ui, clientWithHelper);
+    routeTrayAction({ kind: 'open-thread', threadId: 'thread' }, ui, clientWithHelper);
+    routeTrayAction({ kind: 'open-bot', botId: 'ops', threadId: 't-ops' }, ui, clientWithHelper);
+    routeTrayAction({ kind: 'stop-all-computer-use' }, ui, clientWithHelper);
+    routeTrayAction({ kind: 'stop-all-computer-use' }, ui, clientCommandOnly);
 
     expect(set.mock.calls).toEqual([
       [{ mode: 'inbox' }],
@@ -169,28 +223,44 @@ describe('desktop tray feed', () => {
       [{ mode: 'threads', threadId: 'thread' }],
       [{ mode: 'bots', botId: 'ops', panelThreadId: null }],
     ]);
+    expect(stopComputerUse.mock.calls).toEqual([['Stopped from desktop tray']]);
     expect(command.mock.calls).toEqual([
-      [{ type: 'stop_thread', threadId: 't-cu' }],
+      [{ type: 'stop_computer_use', reason: 'Stopped from desktop tray' }],
     ]);
+    expect(command.mock.calls.some(([cmd]) => cmd?.type === 'stop_thread')).toBe(false);
   });
 
-  it('subscribes before publishing, tracks badge and pinned bots, coalesces and disposes', () => {
+  it('subscribes before publishing, tracks badge, pinned bots and computerUseState transitions, coalesces and disposes', () => {
     vi.useFakeTimers();
     const send = vi.fn();
     const offAction = vi.fn();
     const offCards = vi.fn();
+    const offClient = vi.fn();
     const offUi = vi.fn();
     let wake = () => {};
+    let wakeClient = () => {};
     let wakeUi = () => {};
     let action: ((a: DesktopTrayAction) => void) | undefined;
     let pinned: string[] = [];
+    let emergencyStopped = false;
+    const screenCellItem = {
+      id: 'item-1',
+      threadId: 'a',
+      type: 'screen_cell',
+      status: 'running',
+      cellStatus: 'running',
+      action: 'click',
+      durationMs: 0,
+      images: [],
+    } as unknown as TurnItem;
     const client = {
       getSnapshot: () => ({
         connection: 'open',
+        computerUseState: { emergencyStopped, reason: emergencyStopped ? 'Stopped' : null, stoppedAt: emergencyStopped ? 1 : null },
         state: {
           cardsCaughtUp: true,
           cards: {
-            a: card('a'),
+            a: card('a', { activeRunId: 'run-a', status: 'running' }),
             't-main': card('t-main', { kind: 'bot', botId: 'main' }),
             't-ops': card('t-ops', { kind: 'bot', botId: 'ops' }),
           },
@@ -198,12 +268,18 @@ describe('desktop tray feed', () => {
             main: bot('main', 'Main', 'main', 't-main'),
             ops: bot('ops', 'Ops', 'member', 't-ops'),
           },
-          threads: {},
+          threads: {
+            a: viewWithRunning('a', { 'item-1': screenCellItem }),
+          },
         },
       }),
       watchCards: (fn: () => void) => {
         wake = fn;
         return offCards;
+      },
+      subscribe: (fn: () => void) => {
+        wakeClient = fn;
+        return offClient;
       },
     } as unknown as HostClient;
     const set = vi.fn();
@@ -232,6 +308,7 @@ describe('desktop tray feed', () => {
     expect(send.mock.calls[0]?.[0].bots).toEqual([
       { botId: 'main', threadId: 't-main', name: 'Main', role: 'main' },
     ]);
+    expect(send.mock.calls[0]?.[0].computerUse).toEqual({ threadCount: 1 });
 
     setNotificationBadge(5);
     pinned = ['ops'];
@@ -245,6 +322,20 @@ describe('desktop tray feed', () => {
       { botId: 'main', threadId: 't-main', name: 'Main', role: 'main' },
       { botId: 'ops', threadId: 't-ops', name: 'Ops', role: 'member', pinned: true },
     ]);
+    expect(send.mock.calls[1]?.[0].computerUse).toEqual({ threadCount: 1 });
+
+    // Unrelated client.subscribe notifications do not schedule a flush
+    vi.advanceTimersByTime(1500);
+    wakeClient();
+    vi.runOnlyPendingTimers();
+    expect(send).toHaveBeenCalledTimes(2);
+
+    // Transitioning computerUseState.emergencyStopped schedules a tray update without watchCards firing
+    emergencyStopped = true;
+    wakeClient();
+    vi.runOnlyPendingTimers();
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(send.mock.calls[2]?.[0].computerUse).toBeUndefined();
 
     action?.({ kind: 'inbox' });
     expect(set).toHaveBeenCalledWith({ mode: 'inbox' });
@@ -254,8 +345,9 @@ describe('desktop tray feed', () => {
     stop();
     expect(offAction).toHaveBeenCalledOnce();
     expect(offCards).toHaveBeenCalledOnce();
+    expect(offClient).toHaveBeenCalledOnce();
     expect(offUi).toHaveBeenCalledOnce();
     vi.runAllTimers();
-    expect(send).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenCalledTimes(3);
   });
 });

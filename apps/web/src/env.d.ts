@@ -29,6 +29,7 @@ export interface DesktopPermissionGuideTarget {
 }
 
 export type DesktopUpdateChannel = "latest" | "nightly" | "dev";
+export type DesktopUpdateInstallPolicy = "restart-when-idle" | "install-on-quit" | "paused";
 
 export interface DesktopUpdateReleaseNote {
   readonly version: string;
@@ -46,7 +47,7 @@ export interface DesktopPendingUpdate {
 }
 
 export interface DesktopUpdateState {
-  readonly installPolicy: "restart-when-idle" | "install-on-quit" | "paused";
+  readonly installPolicy: DesktopUpdateInstallPolicy;
   readonly pendingUpdate: DesktopPendingUpdate | null;
   readonly recoveryStatus: "restoring" | "needs-network" | null;
   readonly hostArch: string;
@@ -143,6 +144,7 @@ export interface Goat2DesktopBridge {
   onOpenFile?(listener: (filePath: string) => void): () => void;
   getUpdateState?(): Promise<DesktopUpdateState>;
   setUpdateChannel?(channel: DesktopUpdateChannel): Promise<DesktopUpdateState>;
+  setInstallPolicy?(policy: DesktopUpdateInstallPolicy): Promise<DesktopUpdateState>;
   checkForUpdate?(): Promise<{ readonly checked: boolean; readonly state: DesktopUpdateState }>;
   downloadUpdate?(): Promise<UpdateActionResult>;
   installUpdate?(): Promise<UpdateActionResult>;

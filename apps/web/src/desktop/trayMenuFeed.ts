@@ -4,13 +4,14 @@ import type { HostClient } from '../host/client.ts';
 import type { UiStore } from '../ui-state/uiState.ts';
 import { openThreadPatch } from '../notifications/ThreadNotifications.tsx';
 import { watchNotificationBadge } from '../notifications/badge.ts';
-import { botRows, cardsSettled, type HostState, type ThreadView } from '../host/store.ts';
+import { botRows, cardsSettled, type ThreadView } from '../host/store.ts';
 import type { DesktopTrayBot, DesktopTrayComputerUse, Goat2DesktopBridge } from '../env.d.ts';
 
 type Payload = Parameters<NonNullable<Goat2DesktopBridge['setTrayMenu']>>[0];
 type Action = Parameters<Parameters<NonNullable<Goat2DesktopBridge['onTrayAction']>>[0]>[0];
 
-const MAX_TRAY_BOTS = 20;
+const MAX_TRAY_BOTS = 5;
+const STOP_COMPUTER_USE_REASON = 'Stopped from desktop tray';
 const COMPUTER_USE_TOOL_PREFIXES = ['computer_use', 'computer.', 'screen_run', 'screen.'] as const;
 
 export interface DeriveTrayMenuOptions {
@@ -18,6 +19,7 @@ export interface DeriveTrayMenuOptions {
   readonly pinnedBotIds?: readonly string[];
   readonly railBotIds?: readonly string[];
   readonly threads?: Readonly<Record<string, ThreadView>>;
+  readonly computerUseEmergencyStopped?: boolean;
 }
 
 function isComputerUseRunningItem(item: ThreadView['running'][string]): boolean {
@@ -141,7 +143,9 @@ export function deriveTrayMenu(
   const eligible = cards.filter(card => card.archivedAt === null && !card.sideChatOf && !card.parent);
   const recentThreads = eligible.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 20)
     .map(card => ({ threadId: card.id, title: Array.from(card.title).slice(0, 200).join(''), project: null }));
-  const activeComputerUse = collectActiveComputerUse(cards, options?.threads);
+  const activeComputerUse = options?.computerUseEmergencyStopped === true
+    ? { threadIds: [], appCount: 0 }
+    : collectActiveComputerUse(cards, options?.threads);
   const computerUse: DesktopTrayComputerUse | undefined =
     activeComputerUse.threadIds.length > 0
       ? {
@@ -162,7 +166,7 @@ export function deriveTrayMenu(
 export function routeTrayAction(
   action: Action,
   ui: UiStore,
-  client: Pick<HostClient, 'getSnapshot'> & Partial<Pick<HostClient, 'command'>>,
+  client: Pick<HostClient, 'getSnapshot'> & Partial<Pick<HostClient, 'command' | 'stopComputerUse'>>,
 ): void {
   if (action.kind === 'inbox') {
     ui.set({ mode: 'inbox' });
@@ -173,12 +177,10 @@ export function routeTrayAction(
   } else if (action.kind === 'open-bot') {
     ui.set({ mode: 'bots', botId: action.botId, panelThreadId: null });
   } else if (action.kind === 'stop-all-computer-use') {
-    const state: HostState = client.getSnapshot().state;
-    const cards = Object.values(state.cards);
-    const active = collectActiveComputerUse(cards, state.threads);
-    if (typeof client.command !== 'function') return;
-    for (const threadId of active.threadIds) {
-      void Promise.resolve(client.command({ type: 'stop_thread', threadId })).catch(() => undefined);
+    if (typeof client.stopComputerUse === 'function') {
+      void Promise.resolve(client.stopComputerUse(STOP_COMPUTER_USE_REASON)).catch(() => undefined);
+    } else if (typeof client.command === 'function') {
+      void Promise.resolve(client.command({ type: 'stop_computer_use', reason: STOP_COMPUTER_USE_REASON })).catch(() => undefined);
     }
   }
 }
@@ -193,6 +195,7 @@ export function startTrayMenuFeed(client: HostClient, ui: UiStore, bridge: Goat2
   let timer: ReturnType<typeof setTimeout> | undefined;
   let dirty = false;
   let disposed = false;
+  let lastCuaEmergencyStopped = client.getSnapshot().computerUseState?.emergencyStopped === true;
 
   const flush = () => {
     if (disposed) return;
@@ -201,11 +204,14 @@ export function startTrayMenuFeed(client: HostClient, ui: UiStore, bridge: Goat2
     const ready = snapshot.connection === 'open' && cardsSettled(snapshot.state);
     const cards = ready ? Object.values(snapshot.state.cards) : [];
     const uiState = typeof ui.get === 'function' ? ui.get() : undefined;
+    const computerUseEmergencyStopped = snapshot.computerUseState?.emergencyStopped === true;
+    lastCuaEmergencyStopped = computerUseEmergencyStopped;
     const menu = deriveTrayMenu(cards, needsYou, {
       bots: ready ? snapshot.state.bots : {},
       pinnedBotIds: uiState?.pinned ?? [],
       railBotIds: uiState?.railBots ?? [],
       threads: ready ? snapshot.state.threads : {},
+      computerUseEmergencyStopped,
     });
     const key = JSON.stringify(menu);
     if (key !== sent) {
@@ -232,12 +238,22 @@ export function startTrayMenuFeed(client: HostClient, ui: UiStore, bridge: Goat2
     schedule();
   });
   const offCards = client.watchCards(schedule);
+  const offClient = typeof client.subscribe === 'function'
+    ? client.subscribe(() => {
+        const nextStopped = client.getSnapshot().computerUseState?.emergencyStopped === true;
+        if (nextStopped !== lastCuaEmergencyStopped) {
+          lastCuaEmergencyStopped = nextStopped;
+          schedule();
+        }
+      })
+    : () => {};
   const offUi = typeof ui.subscribe === 'function' ? ui.subscribe(schedule) : () => {};
 
   return () => {
     disposed = true;
     if (timer) clearTimeout(timer);
     offUi();
+    offClient();
     offCards();
     offBadge();
     offAction();

@@ -46,7 +46,7 @@ it('renders Stop All Computer Use prominently when active and orders Main Bot be
     quit: () => calls.push('quit'),
   }, 'darwin');
 
-  assert.equal(items[0]?.label, 'Stop All Computer Use');
+  assert.equal(items[0]?.label, '■ Stop all computer use (2)');
   assert.equal(items[1]?.type, 'separator');
   assert.equal(items[2]?.label, 'Needs you 1');
   const botsHeaderIdx = items.findIndex(i => i.label === 'Bots');
@@ -63,7 +63,7 @@ it('renders Stop All Computer Use prominently when active and orders Main Bot be
   items[botsHeaderIdx + 2]?.click?.();
   assert.deepEqual(calls, ['stop-cu', 'bot:main:t-main', 'bot:ops:t-ops']);
 
-  // Zero active computer-use threads hides Stop All Computer Use
+  // Zero active computer-use threads hides Stop all computer use
   const idleItems = trayMenuTemplate({
     needsYou: 0,
     running: 0,
@@ -78,7 +78,36 @@ it('renders Stop All Computer Use prominently when active and orders Main Bot be
     newThread: () => undefined,
     quit: () => undefined,
   }, 'linux');
-  assert.equal(idleItems.some(i => i.label === 'Stop All Computer Use'), false);
+  assert.equal(idleItems.some(i => i.label?.includes('Stop all computer use')), false);
+});
+
+it('caps rendered tray bots at 5', () => {
+  const bots = Array.from({ length: 7 }, (_, i) => ({
+    botId: `bot-${i}`,
+    threadId: `t-${i}`,
+    name: `Bot ${i}`,
+    role: (i === 6 ? 'main' : 'member') as 'main' | 'member',
+    ...(i < 6 ? { pinned: true } : {}),
+  }));
+  const items = trayMenuTemplate({
+    needsYou: 0,
+    running: 0,
+    recentThreads: [],
+    bots,
+  }, {
+    inbox: () => undefined,
+    openThread: () => undefined,
+    openBot: () => undefined,
+    stopAllComputerUse: () => undefined,
+    openApp: () => undefined,
+    newThread: () => undefined,
+    quit: () => undefined,
+  }, 'darwin');
+  const botsHeaderIdx = items.findIndex(i => i.label === 'Bots');
+  const separatorAfterBots = items.findIndex((i, idx) => idx > botsHeaderIdx && i.type === 'separator');
+  const renderedBots = items.slice(botsHeaderIdx + 1, separatorAfterBots);
+  assert.equal(renderedBots.length, 5);
+  assert.equal(renderedBots[0]?.label, 'Bot 6');
 });
 
 it('normalizes labels without splitting unicode', () => {

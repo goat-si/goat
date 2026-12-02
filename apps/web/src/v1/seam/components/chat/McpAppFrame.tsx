@@ -2,7 +2,7 @@
 // Renders an interactive sandboxed MCP App iframe with strict URL sanitization, loading skeleton,
 // unavailable/error fallback with retry, and fullscreen toggle with Escape key exit.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { AssetResource, EnvironmentId, ThreadId, TurnItemId } from "@goat/contracts";
 import { isKnownTurnItem, type JsonValue, type McpAppRequestBody } from "@goat2/contracts-rs";
 import {
@@ -100,8 +100,9 @@ export function sanitizeMcpAppUrl(raw: string | null | undefined): string | null
 }
 
 const SANDBOX_ATTR = "allow-scripts allow-forms";
-const NO_SUBSCRIBE = () => () => {};
+const NO_UNSUBSCRIBE = () => {};
 const EMPTY_LINES: ReadonlyArray<LogLine> = [];
+const GET_EMPTY_LINES = () => EMPTY_LINES;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -268,17 +269,23 @@ export function McpAppFrame(props: McpAppFrameProps) {
     }
   }
 
+  const subscribeThreadLines = useCallback(
+    (listener: () => void) =>
+      hostClient && typeof hostClient.subscribe === "function"
+        ? hostClient.subscribe(listener)
+        : NO_UNSUBSCRIBE,
+    [hostClient],
+  );
+  const getThreadLinesSnapshot = useCallback(() => {
+    if (!hostClient || !props.threadId || typeof hostClient.getSnapshot !== "function") {
+      return EMPTY_LINES;
+    }
+    return hostClient.getSnapshot().state.threads[props.threadId]?.lines ?? EMPTY_LINES;
+  }, [hostClient, props.threadId]);
   const threadLines = useSyncExternalStore(
-    hostClient && typeof hostClient.subscribe === "function"
-      ? (listener) => hostClient.subscribe(listener)
-      : NO_SUBSCRIBE,
-    () => {
-      if (!hostClient || !props.threadId || typeof hostClient.getSnapshot !== "function") {
-        return EMPTY_LINES;
-      }
-      return hostClient.getSnapshot().state.threads[props.threadId]?.lines ?? EMPTY_LINES;
-    },
-    () => EMPTY_LINES,
+    subscribeThreadLines,
+    getThreadLinesSnapshot,
+    GET_EMPTY_LINES,
   );
   const resolvedToolCall =
     props.toolArguments !== undefined || props.toolResult !== undefined

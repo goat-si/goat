@@ -1228,11 +1228,15 @@ export declare const v1Notifications: {
   /** v1 createLiveRegion (hooks/useLiveRegion.ts): a polite live region written straight to the DOM. */
   createLiveRegion(): { attach(node: HTMLElement | null): void; announce(text: string): void; clear(): void };
 };
+export type AboutUpdateInstallPolicy = "restart-when-idle" | "install-on-quit" | "paused";
 export interface AboutUpdateStatusProps {
   readonly description: string;
   readonly actionLabel: string | null;
   readonly busy: boolean;
   readonly onAction?: () => void;
+  readonly installPolicy?: AboutUpdateInstallPolicy;
+  readonly installPolicyDisabled?: boolean;
+  readonly onInstallPolicyChange?: (policy: AboutUpdateInstallPolicy) => void;
 }
 export declare const AboutSettingsScreen: ComponentType<{
   readonly updateStatus?: AboutUpdateStatusProps;

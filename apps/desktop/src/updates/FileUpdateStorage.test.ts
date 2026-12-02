@@ -7,8 +7,10 @@ import { afterEach, describe, it } from "node:test";
 import {
   createFileUpdateStorage,
   DESKTOP_UPDATE_CHANNEL_FILE,
+  DESKTOP_UPDATE_INSTALL_POLICY_FILE,
   PENDING_DESKTOP_UPDATE_FILE,
   readSavedChannelSync,
+  readSavedInstallPolicySync,
 } from "./FileUpdateStorage.ts";
 import { DESKTOP_UPDATE_INSTALL_RECORD_FILE } from "./updateInstallRecord.ts";
 
@@ -159,5 +161,32 @@ describe("FileUpdateStorage", () => {
 
     await writeFile(join(dir, DESKTOP_UPDATE_CHANNEL_FILE), "{corrupt", "utf8");
     assert.equal(await storage.readSavedChannel(), null);
+  });
+
+  it("persists, validates, and cleans up saved install policy preferences", async () => {
+    const dir = await makeTempDir();
+    const storage = createFileUpdateStorage(dir, "1.0.0");
+
+    assert.equal(await storage.readSavedInstallPolicy(), null);
+    assert.equal(readSavedInstallPolicySync(dir), null);
+
+    await storage.writeSavedInstallPolicy("install-on-quit");
+    assert.equal(await storage.readSavedInstallPolicy(), "install-on-quit");
+    assert.equal(readSavedInstallPolicySync(dir), "install-on-quit");
+
+    await storage.writeSavedInstallPolicy("paused");
+    assert.equal(await storage.readSavedInstallPolicy(), "paused");
+    assert.equal(readSavedInstallPolicySync(dir), "paused");
+
+    await writeFile(
+      join(dir, DESKTOP_UPDATE_INSTALL_POLICY_FILE),
+      JSON.stringify({ installPolicy: "never" }),
+      "utf8",
+    );
+    assert.equal(await storage.readSavedInstallPolicy(), null);
+    assert.equal(existsSync(join(dir, DESKTOP_UPDATE_INSTALL_POLICY_FILE)), false);
+
+    await writeFile(join(dir, DESKTOP_UPDATE_INSTALL_POLICY_FILE), "{corrupt", "utf8");
+    assert.equal(await storage.readSavedInstallPolicy(), null);
   });
 });

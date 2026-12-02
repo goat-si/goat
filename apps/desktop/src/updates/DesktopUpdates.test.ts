@@ -391,3 +391,37 @@ test("answering now with running work does not double-prompt unless work count i
   assert.equal(calls, 2);
   assert.equal(feed2.calls.includes("install"), false);
 });
+
+test("setInstallPolicy updates autoInstallOnAppQuit, cancels deferred idle install, and survives channel switches", async (t) => {
+  const { feed, work, updates } = setup("when-work-finishes"); t.after(() => updates.dispose());
+  await updates.check(); await updates.download();
+  work.set(1);
+  await updates.install();
+  assert.equal(updates.getState().pendingRestartReason, "running-work");
+
+  // Switching to paused cancels pending idle auto-install and marks paused
+  const paused = updates.setInstallPolicy("paused");
+  assert.equal(paused.installPolicy, "paused");
+  assert.equal(paused.pendingRestartReason, "paused");
+  assert.equal(feed.autoInstallOnAppQuit, false);
+  work.set(0);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(feed.calls.filter(c => c === "install").length, 0);
+
+  // Switching to install-on-quit enables autoInstallOnAppQuit and clears paused reason
+  const onQuit = updates.setInstallPolicy("install-on-quit");
+  assert.equal(onQuit.installPolicy, "install-on-quit");
+  assert.equal(onQuit.pendingRestartReason, null);
+  assert.equal(feed.autoInstallOnAppQuit, true);
+
+  // Channel change preserves installPolicy
+  feed.check = async () => feed.emit("update-not-available");
+  await updates.setChannel("nightly");
+  assert.equal(updates.getState().installPolicy, "install-on-quit");
+  assert.equal(feed.autoInstallOnAppQuit, true);
+
+  // Switching back to restart-when-idle disables autoInstallOnAppQuit
+  const idle = updates.setInstallPolicy("restart-when-idle");
+  assert.equal(idle.installPolicy, "restart-when-idle");
+  assert.equal(feed.autoInstallOnAppQuit, false);
+});

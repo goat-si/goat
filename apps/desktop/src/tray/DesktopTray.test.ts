@@ -48,7 +48,7 @@ it('builds gated menus, routes picks and updates the tooltip independently', () 
   menus[0]!.events['menu-will-close']!();
   assert.equal(menus.length, 2);
   const items = menus[1]!.items;
-  for (const label of ['Stop All Computer Use', 'Needs you 2', 'Main', 'A', 'New Thread', 'Quit']) {
+  for (const label of ['■ Stop all computer use (1)', 'Needs you 2', 'Main', 'A', 'New Thread', 'Quit']) {
     const item = items.find(i => i.label === label)!;
     (item.click as () => void)();
   }

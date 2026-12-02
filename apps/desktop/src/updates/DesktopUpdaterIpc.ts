@@ -1,6 +1,6 @@
 import { IPC_CHANNELS } from "../ipcChannels.ts";
-import type { DesktopUpdates, UpdateActionResult } from "./DesktopUpdates.ts";
-import { isDesktopUpdateChannel } from "./FileUpdateStorage.ts";
+import type { DesktopUpdateInstallPolicy, DesktopUpdates, UpdateActionResult } from "./DesktopUpdates.ts";
+import { isDesktopUpdateChannel, isDesktopUpdateInstallPolicy } from "./FileUpdateStorage.ts";
 import type { DesktopUpdateChannel } from "./updateChannels.ts";
 import type { DesktopUpdateState } from "./updateMachine.ts";
 
@@ -26,7 +26,7 @@ export interface InstallDesktopUpdaterIpcOptions<TEvent extends UpdaterIpcEvent 
   readonly ipcMain: UpdaterIpcMain<TEvent>;
   readonly updates: Pick<
     DesktopUpdates,
-    "getState" | "setChannel" | "check" | "download" | "install" | "subscribe" | "dispose"
+    "getState" | "setChannel" | "setInstallPolicy" | "check" | "download" | "install" | "subscribe" | "dispose"
   >;
   /** Build's default channel: enforces Dev lock-in (Dev cannot leave "dev"; non-Dev cannot enter "dev"). */
   readonly buildDefaultChannel?: DesktopUpdateChannel;
@@ -34,6 +34,7 @@ export interface InstallDesktopUpdaterIpcOptions<TEvent extends UpdaterIpcEvent 
   readonly getBroadcastTargets: () => Iterable<UpdaterBroadcastTarget>;
   readonly beforeInstall?: () => Promise<unknown>;
   readonly onChannelChanged?: (channel: DesktopUpdateChannel) => Promise<void> | void;
+  readonly onInstallPolicyChanged?: (policy: DesktopUpdateInstallPolicy) => Promise<void> | void;
   readonly onDispose?: () => void;
   readonly log?: (line: string) => void;
 }
@@ -47,6 +48,7 @@ export interface DesktopUpdaterIpcController {
 const HANDLED_UPDATE_CHANNELS = [
   IPC_CHANNELS.UPDATE_GET_STATE,
   IPC_CHANNELS.UPDATE_SET_CHANNEL,
+  IPC_CHANNELS.UPDATE_SET_INSTALL_POLICY,
   IPC_CHANNELS.UPDATE_CHECK,
   IPC_CHANNELS.UPDATE_DOWNLOAD,
   IPC_CHANNELS.UPDATE_INSTALL,
@@ -92,6 +94,25 @@ export function installDesktopUpdaterIpc<TEvent extends UpdaterIpcEvent = Update
           await options.onChannelChanged(channel);
         } catch (error) {
           options.log?.(`updates: could not persist update channel: ${String(error)}`);
+        }
+      }
+      return state;
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.UPDATE_SET_INSTALL_POLICY,
+    async (event, policy: unknown): Promise<DesktopUpdateState> => {
+      assertTrusted(event);
+      if (!isDesktopUpdateInstallPolicy(policy)) {
+        throw new Error("Invalid desktop update install policy.");
+      }
+      const state = updates.setInstallPolicy(policy);
+      if (options.onInstallPolicyChanged !== undefined) {
+        try {
+          await options.onInstallPolicyChanged(policy);
+        } catch (error) {
+          options.log?.(`updates: could not persist update install policy: ${String(error)}`);
         }
       }
       return state;

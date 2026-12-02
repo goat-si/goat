@@ -43,12 +43,13 @@ export function trayMenuTemplate(menu: TrayMenuPayload, actions: TrayMenuActions
       click: () => actions.openBot(bot),
     };
   };
-  const showStopComputerUse = Boolean(menu.computerUse && menu.computerUse.threadCount > 0);
-  const bots = menu.bots && menu.bots.length > 0 ? orderTrayBots(menu.bots) : [];
+  const activeComputerUseCount =
+    menu.computerUse && menu.computerUse.threadCount > 0 ? menu.computerUse.threadCount : 0;
+  const bots = menu.bots && menu.bots.length > 0 ? orderTrayBots(menu.bots).slice(0, 5) : [];
   const threads = menu.recentThreads;
   return [
-    ...(showStopComputerUse ? [
-      { label: 'Stop All Computer Use', click: actions.stopAllComputerUse },
+    ...(activeComputerUseCount > 0 ? [
+      { label: `■ Stop all computer use (${activeComputerUseCount})`, click: actions.stopAllComputerUse },
       { type: 'separator' as const },
     ] : []),
     { label: `Needs you ${menu.needsYou}`, click: actions.inbox },

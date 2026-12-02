@@ -493,6 +493,8 @@ const trustedDesktopApi = Object.freeze({
     ipcRenderer.invoke("goat2:update-get-state"),
   setUpdateChannel: (channel: DesktopUpdateChannel): Promise<DesktopUpdateState> =>
     ipcRenderer.invoke("goat2:update-set-channel", channel),
+  setInstallPolicy: (policy: DesktopUpdateState["installPolicy"]): Promise<DesktopUpdateState> =>
+    ipcRenderer.invoke("goat2:update-set-install-policy", policy),
   checkForUpdate: (): Promise<{ checked: boolean; state: DesktopUpdateState }> =>
     ipcRenderer.invoke("goat2:update-check"),
   downloadUpdate: (): Promise<UpdateActionResult> =>

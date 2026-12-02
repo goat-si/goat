@@ -1,7 +1,15 @@
 // GOAT 2 seam: safe local Git branch deletion with hover/focus `⋯` menu, inline unmerged
 // confirmation (`N unmerged commits · Cancel / Force delete`), Command Palette submenu,
 // and Undo toast restoring the branch at `deletedSha`.
-import { useEffect, useState, useSyncExternalStore, type ComponentProps, type SyntheticEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ComponentProps,
+  type KeyboardEvent,
+  type SyntheticEvent,
+} from "react";
 import type { VcsRef } from "@goat/contracts";
 import {
   ADDON_ICON_CLASS,
@@ -128,11 +136,56 @@ export function BranchPickerDeletableItem({
     readonly unmergedCount: number | null;
   } | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const menuContainerRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const deleteActionRef = useRef<HTMLButtonElement | null>(null);
+  const cancelButtonRef = useRef<HTMLButtonElement | null>(null);
+  const restoreTriggerFocusRef = useRef(false);
 
   const canDelete =
     canWriteSourceControl &&
     branchCwd !== null &&
     isBranchEligibleForDelete(refName, currentBranch);
+
+  // ratchet-allow react-effect-hooks -- manages focus entry, Escape dismissal, and outside-click dismissal for the branch actions menu
+  useEffect(() => {
+    if (!canDelete || !menuOpen) return;
+    deleteActionRef.current?.focus();
+    const handleOutsidePointer = (event: MouseEvent | PointerEvent) => {
+      const target = event.target;
+      if (target instanceof Node && menuContainerRef.current?.contains(target)) return;
+      setMenuOpen(false);
+    };
+    const handleDocumentKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      restoreTriggerFocusRef.current = true;
+      setMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", handleOutsidePointer, true);
+    document.addEventListener("mousedown", handleOutsidePointer, true);
+    document.addEventListener("keydown", handleDocumentKeyDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", handleOutsidePointer, true);
+      document.removeEventListener("mousedown", handleOutsidePointer, true);
+      document.removeEventListener("keydown", handleDocumentKeyDown, true);
+    };
+  }, [canDelete, menuOpen]);
+
+  // ratchet-allow react-effect-hooks -- focuses Cancel on inline unmerged confirm and restores focus to the trigger on cancel or menu close
+  useEffect(() => {
+    if (!canDelete) return;
+    if (unmergedPrompt !== null) {
+      restoreTriggerFocusRef.current = false;
+      cancelButtonRef.current?.focus();
+      return;
+    }
+    if (!menuOpen && restoreTriggerFocusRef.current) {
+      restoreTriggerFocusRef.current = false;
+      triggerRef.current?.focus();
+    }
+  }, [canDelete, unmergedPrompt, menuOpen]);
 
   if (!canDelete) {
     return (
@@ -151,7 +204,19 @@ export function BranchPickerDeletableItem({
   const itemValue = refName.name;
   const hasSecondaryWorktree =
     refName.worktreePath && projectCwd && refName.worktreePath !== projectCwd;
-  const badge = hasSecondaryWorktree ? "worktree" : null;
+  const badge = hasSecondaryWorktree ? t("branchDelete.worktreeBadge") : null;
+
+  const dismissUnmergedConfirm = () => {
+    restoreTriggerFocusRef.current = true;
+    setUnmergedPrompt(null);
+  };
+
+  const handleRowKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.shiftKey && event.key === "F10" && !deleting) {
+      stopEvent(event);
+      setMenuOpen(true);
+    }
+  };
 
   const executeDelete = (force: boolean) => {
     if (deleting) return;
@@ -182,6 +247,7 @@ export function BranchPickerDeletableItem({
             return;
           }
         }
+        restoreTriggerFocusRef.current = true;
         setUnmergedPrompt(null);
         toastManager.add(
           stackedThreadToast({
@@ -203,15 +269,22 @@ export function BranchPickerDeletableItem({
         onPointerDown={stopEvent}
         onMouseDown={stopEvent}
         onClick={stopEvent}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            stopEvent(event);
+            dismissUnmergedConfirm();
+          }
+        }}
         className="mx-1 my-0.5 flex flex-col gap-1 rounded-md border border-border/70 bg-muted/50 px-2 py-1.5 text-xs"
       >
         <div className="flex items-center justify-between gap-2">
           <MiddleTruncate value={itemValue} className="min-w-0 flex-1 font-medium text-foreground" />
         </div>
-        <div className="flex flex-wrap items-center gap-1.5 text-2xs text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
           <span>{formatUnmergedDeletePrompt(unmergedPrompt.unmergedCount)}</span>
           <span aria-hidden="true">·</span>
           <button
+            ref={cancelButtonRef}
             type="button"
             data-branch-delete-cancel={itemValue}
             disabled={deleting}
@@ -219,7 +292,7 @@ export function BranchPickerDeletableItem({
             onMouseDown={stopEvent}
             onClick={(event) => {
               stopEvent(event);
-              setUnmergedPrompt(null);
+              dismissUnmergedConfirm();
             }}
             className="cursor-pointer rounded px-1 py-0.5 font-medium text-foreground hover:bg-accent focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
           >
@@ -246,7 +319,10 @@ export function BranchPickerDeletableItem({
   }
 
   return (
-    <div className="group/branch-row relative flex w-full items-center">
+    <div
+      className="group/branch-row relative flex w-full items-center"
+      onKeyDown={handleRowKeyDown}
+    >
       <ComboboxItem
         disabled={disabled}
         hideIndicator
@@ -260,7 +336,7 @@ export function BranchPickerDeletableItem({
         <div className="flex w-full min-w-0 items-center justify-between gap-2">
           <MiddleTruncate value={itemValue} className="flex-1" />
           {badge ? (
-            <span className="shrink-0 text-3xs text-muted-foreground/45 dark:text-muted-foreground/70">
+            <span className="shrink-0 text-xs text-muted-foreground/60 dark:text-muted-foreground/75">
               {badge}
             </span>
           ) : null}
@@ -268,12 +344,14 @@ export function BranchPickerDeletableItem({
       </ComboboxItem>
 
       <div
+        ref={menuContainerRef}
         className="absolute right-1.5 top-1/2 -translate-y-1/2"
         onPointerDown={stopEvent}
         onMouseDown={stopEvent}
         onClick={stopEvent}
       >
         <button
+          ref={triggerRef}
           type="button"
           data-branch-actions-trigger={itemValue}
           aria-label={t("branchDelete.actionsAria", { branch: itemValue })}
@@ -284,7 +362,10 @@ export function BranchPickerDeletableItem({
           onMouseDown={stopEvent}
           onClick={(event) => {
             stopEvent(event);
-            setMenuOpen((prev) => !prev);
+            setMenuOpen((prev) => {
+              if (prev) restoreTriggerFocusRef.current = true;
+              return !prev;
+            });
           }}
           className={cn(
             "inline-flex size-5 cursor-pointer items-center justify-center rounded text-muted-foreground transition-opacity hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring",
@@ -301,9 +382,17 @@ export function BranchPickerDeletableItem({
             role="menu"
             data-branch-actions-menu={itemValue}
             aria-label={t("branchDelete.menuAria", { branch: itemValue })}
-            className="absolute right-0 top-full z-20 mt-1 min-w-32 rounded-md border border-border bg-popover p-1 shadow-md"
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                stopEvent(event);
+                restoreTriggerFocusRef.current = true;
+                setMenuOpen(false);
+              }
+            }}
+            className="absolute right-0 top-full z-20 mt-1 min-w-32 rounded-md bg-popover p-1 ring-1 ring-border"
           >
             <button
+              ref={deleteActionRef}
               type="button"
               role="menuitem"
               data-branch-delete-action={itemValue}
@@ -456,7 +545,7 @@ export function useCommandPaletteDeleteBranchItem({
         value: DELETE_BRANCH_GROUP_VALUE,
         label: t("branchDelete.deleteBranch"),
         note: t("branchDelete.unmergedConfirmHeader", { prompt }),
-        items: [forceItem, cancelItem],
+        items: [cancelItem, forceItem],
       },
     ];
   };
