@@ -90,6 +90,106 @@ export interface DesktopPreviewFindResult {
   readonly matches: number;
 }
 
+export type DesktopPreviewAnnotationThemeMode = "light" | "dark";
+
+export interface DesktopPreviewAnnotationStartOptions {
+  readonly theme?: DesktopPreviewAnnotationThemeMode | undefined;
+  readonly sendEnabled?: boolean | undefined;
+}
+
+export interface DesktopPreviewPickedElementStackFrame {
+  readonly functionName: string | null;
+  readonly fileName: string | null;
+  readonly lineNumber: number | null;
+  readonly columnNumber: number | null;
+}
+
+export interface DesktopPreviewPickedElementPayload {
+  readonly pageUrl: string;
+  readonly pageTitle: string | null;
+  readonly tagName: string;
+  readonly selector: string | null;
+  readonly htmlPreview: string;
+  readonly componentName: string | null;
+  readonly source: DesktopPreviewPickedElementStackFrame | null;
+  readonly stack: ReadonlyArray<DesktopPreviewPickedElementStackFrame>;
+  readonly styles: string;
+  readonly pickedAt: string;
+}
+
+export interface DesktopPreviewAnnotationRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export interface DesktopPreviewAnnotationPoint {
+  readonly x: number;
+  readonly y: number;
+}
+
+export interface DesktopPreviewAnnotationElementTarget {
+  readonly id: string;
+  readonly element: DesktopPreviewPickedElementPayload;
+  readonly rect: DesktopPreviewAnnotationRect;
+}
+
+export interface DesktopPreviewAnnotationRegionTarget {
+  readonly id: string;
+  readonly rect: DesktopPreviewAnnotationRect;
+}
+
+export interface DesktopPreviewAnnotationStrokeTarget {
+  readonly id: string;
+  readonly color: string;
+  readonly width: number;
+  readonly points: ReadonlyArray<DesktopPreviewAnnotationPoint>;
+  readonly bounds: DesktopPreviewAnnotationRect;
+}
+
+export interface DesktopPreviewAnnotationStyleChange {
+  readonly targetId: string;
+  readonly selector: string | null;
+  readonly property: string;
+  readonly previousValue: string;
+  readonly value: string;
+}
+
+export interface DesktopPreviewAnnotationScreenshot {
+  readonly dataUrl: string;
+  readonly width: number;
+  readonly height: number;
+  readonly cropRect: DesktopPreviewAnnotationRect;
+}
+
+export interface DesktopPreviewAnnotationPayload {
+  readonly id: string;
+  readonly pageUrl: string;
+  readonly pageTitle: string | null;
+  readonly comment: string;
+  readonly elements: ReadonlyArray<DesktopPreviewAnnotationElementTarget>;
+  readonly regions: ReadonlyArray<DesktopPreviewAnnotationRegionTarget>;
+  readonly strokes: ReadonlyArray<DesktopPreviewAnnotationStrokeTarget>;
+  readonly styleChanges: ReadonlyArray<DesktopPreviewAnnotationStyleChange>;
+  readonly screenshot: DesktopPreviewAnnotationScreenshot | null;
+  readonly createdAt: string;
+}
+
+export type DesktopPreviewAnnotationSubmission = "attach" | "send";
+
+export interface DesktopPreviewAnnotationCapturedEvent {
+  readonly tabId: string;
+  readonly annotation: DesktopPreviewAnnotationPayload;
+  readonly submission: DesktopPreviewAnnotationSubmission;
+  readonly screenshotFailed?: boolean | undefined;
+}
+
+export interface DesktopPreviewPickStateEvent {
+  readonly tabId: string;
+  readonly active: boolean;
+}
+
 /** GOAT 2 (automation port): open (with url) or close a thread's agent Browser tab; tabId is the registry tab id. */
 /**
  * P3-S: a relayed request's deadline for the renderer. Main and renderer do not share a monotonic clock, so main
@@ -235,6 +335,14 @@ export interface DesktopPreviewBridge {
     listPending: () => Promise<ReadonlyArray<DesktopPreviewPermissionRequest>>;
     onRequest: (listener: (request: DesktopPreviewPermissionRequest) => void) => () => void;
     onSettled: (listener: (event: DesktopPreviewPermissionSettledEvent) => void) => () => void;
+  };
+  annotation: {
+    startPick: (tabId: string, options?: DesktopPreviewAnnotationStartOptions) => Promise<void>;
+    cancelPick: (tabId: string) => Promise<void>;
+    setTheme: (tabId: string, theme: DesktopPreviewAnnotationThemeMode) => Promise<void>;
+    setSendEnabled: (tabId: string, enabled: boolean) => Promise<void>;
+    onCaptured: (listener: (event: DesktopPreviewAnnotationCapturedEvent) => void) => () => void;
+    onPickStateChange: (listener: (event: DesktopPreviewPickStateEvent) => void) => () => void;
   };
 }
 

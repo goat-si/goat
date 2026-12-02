@@ -1289,6 +1289,20 @@ export declare const reviewComments: {
   /** A queue row's or outbox line's text: the typed text and "N line comments". */
   readonly summary: (message: string) => string;
 };
+/** S2-15: one browser element/page annotation waiting for its thread's next message (opaque to GOAT 2 code). */
+export interface V1PreviewAnnotation {
+  readonly id: string;
+}
+/** S2-15: a main thread's browser element/page annotations go above its composer's input and out with the next message. */
+export declare const previewAnnotations: {
+  readonly useThreadAnnotations: (threadId: string | null) => ReadonlyArray<V1PreviewAnnotation>;
+  readonly messageWith: (text: string, annotations: ReadonlyArray<V1PreviewAnnotation>) => string;
+  readonly remove: (threadId: string, annotationIds: ReadonlyArray<string>) => void;
+  readonly Chips: ComponentType<{ readonly threadId: string; readonly annotations: ReadonlyArray<V1PreviewAnnotation> }>;
+  readonly split: (message: string) => { readonly text: string; readonly blocks: string; readonly count: number };
+  readonly join: (text: string, blocks: string) => string;
+  readonly summary: (message: string) => string;
+};
 
 /** Fleet: the header, Table | Analysis tabs, FleetGraph and the Machines table, over the host's fleet feed. */
 export type V1FleetTab = "table" | "analysis";

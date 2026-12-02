@@ -125,6 +125,8 @@ import { V1SideChatCloseConfirm as SideChatCloseConfirm, V1SideChatSurface as Si
 import * as SideChat from "./sideChat/sideChatPort.ts";
 import { joinReviewComments, messageWithReviewComments, removeReviewComments, ReviewCommentChips, reviewCommentsSummary, splitReviewComments, useThreadReviewComments } from "./changes/threadReviewComments.tsx";
 import type { ReviewCommentContext } from "../../reviewCommentContext";
+import { joinPreviewAnnotations, messageWithPreviewAnnotations, PreviewAnnotationChips, previewAnnotationsSummary, removeThreadPreviewAnnotations, splitPreviewAnnotations, useThreadPreviewAnnotations } from "./browser/threadPreviewAnnotations.tsx";
+import type { PreviewAnnotationPayload } from "@goat/contracts";
 import { V1BotMarkdown as BotMarkdown } from "./BotMarkdown.tsx";
 import { QRCodeSvg } from "../../components/ui/qr-code";
 import { v1Notifications as notificationKit } from "./notifications.ts";
@@ -228,6 +230,15 @@ export const reviewComments: typeof Api.reviewComments = {
   split: splitReviewComments,
   join: joinReviewComments,
   summary: reviewCommentsSummary,
+};
+export const previewAnnotations: typeof Api.previewAnnotations = {
+  useThreadAnnotations: useThreadPreviewAnnotations,
+  messageWith: (text, annotations) => messageWithPreviewAnnotations(text, annotations as ReadonlyArray<PreviewAnnotationPayload>),
+  remove: removeThreadPreviewAnnotations,
+  Chips: PreviewAnnotationChips as unknown as typeof Api.previewAnnotations.Chips,
+  split: splitPreviewAnnotations,
+  join: joinPreviewAnnotations,
+  summary: previewAnnotationsSummary,
 };
 export const v1Notifications: typeof Api.v1Notifications = notificationKit;
 export const NotificationSettingsScreen: typeof Api.NotificationSettingsScreen = NotificationScreen;

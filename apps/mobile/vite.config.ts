@@ -69,6 +69,7 @@ const reactTests = [
   "src/features/threads/use-visible-second-clock.test.tsx",
   "src/features/threads/thread-settings-session.test.tsx",
   "src/features/threads/ThreadComputerUseHistory.test.tsx",
+  "src/features/threads/threadComputerUseEntry.test.tsx",
   "src/features/threads/useThreadListV2.test.tsx",
   "src/features/threads/use-thread-list-v2-launch-groups.test.tsx",
   "src/components/MediaVideoPlayer.test.tsx",

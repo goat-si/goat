@@ -4,7 +4,7 @@
 // find bar), and shows zoom and unreachable-page recovery states.
 import { FILL_PREVIEW_VIEWPORT, type ScopedThreadRef } from "@goat/contracts";
 import { resolveAddressBarInput, resolveSearchUrlTemplate } from "@goat/shared/preview";
-import { useEffect, useEffectEvent, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 
 import { BrowserSurfaceSlot } from "../../../browser/BrowserSurfaceSlot";
 import { useBrowserDefaults } from "../../../browser/browserDefaults";
@@ -23,11 +23,15 @@ import {
   subscribePreviewAction,
   type PreviewAction,
 } from "../../../components/preview/previewActionBus";
-import { previewBridge } from "../../../components/preview/previewBridge";
+import {
+  previewBridge,
+  type Goat2PreviewAnnotationCapturedEvent,
+  type Goat2PreviewPickStateEvent,
+} from "../../../components/preview/previewBridge";
 import { reportPreviewAddressError } from "../../../components/preview/previewAddressError";
 import { previewNavigationStatus } from "../../../components/preview/previewEmptyStateLogic";
 import { Button } from "../../../components/ui/button";
-import { ToastProvider } from "../../../components/ui/toast";
+import { toastManager, ToastProvider } from "../../../components/ui/toast";
 import { useHasAppRootToastProvider } from "../V1AppRootOverlay";
 import { getClientSettings } from "../../../hooks/useSettings";
 import { randomUUID } from "../../../lib/utils";
@@ -51,6 +55,7 @@ import { PreviewMoreMenu, type PreviewMoreMenuActions } from "./PreviewMoreMenu"
 import { PreviewUnreachable } from "./PreviewUnreachable";
 import { ZoomIndicator } from "./ZoomIndicator";
 import { handlePreviewCapture } from "./previewCapture";
+import { addThreadPreviewAnnotation } from "./threadPreviewAnnotations";
 import { useSpacePreviewThumbnailCapture } from "../preview/spaceThumbnailCapture";
 
 /** The page Ask hands to the thread's composer. */
@@ -147,6 +152,22 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
   );
   const [findOpen, setFindOpen] = useState(false);
   const [findFocusNonce, setFindFocusNonce] = useState(0);
+  const [pickActive, setPickActive] = useState(false);
+  const pickActiveRef = useRef(false);
+  pickActiveRef.current = pickActive;
+  const annotationBridge = previewBridge?.annotation;
+  const canPick = Boolean(annotationBridge && tabId);
+  const pickDisabled =
+    !runtimeTabId ||
+    !desktopOverlay ||
+    !desktopOverlay.hasWebContents ||
+    showEmptyState ||
+    isUnreachable;
+  const pickDisabledReason = isUnreachable
+    ? "Page is unreachable"
+    : showEmptyState
+      ? "Load a page to annotate"
+      : "Waiting for page to load";
 
   useSpacePreviewThumbnailCapture({
     bridge: previewBridge,
@@ -245,6 +266,70 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
   };
   const handleCapture = (record: boolean) =>
     handlePreviewCapture({ bridge: previewBridge, runtimeTabId, tabId, threadRef, recordingRuntimeTabId }, record);
+  const handleTogglePickElement = () => {
+    if (!annotationBridge || !runtimeTabId || pickDisabled) return;
+    if (pickActive) {
+      setPickActive(false);
+      void annotationBridge.cancelPick(runtimeTabId).catch(() => undefined);
+      return;
+    }
+    const theme =
+      typeof document !== "undefined" && document.documentElement.classList.contains("dark")
+        ? "dark"
+        : "light";
+    void annotationBridge
+      .startPick(runtimeTabId, { theme, sendEnabled: false })
+      .then(() => {
+        setPickActive(true);
+      })
+      .catch(() => {
+        setPickActive(false);
+        toastManager.add({
+          type: "error",
+          title: "Unable to start element picker",
+        });
+      });
+  };
+  const onAnnotationCaptured = useEffectEvent((event: Goat2PreviewAnnotationCapturedEvent) => {
+    if (event.tabId !== runtimeTabId) return;
+    setPickActive(false);
+    addThreadPreviewAnnotation(threadRef.threadId, event.annotation);
+    toastManager.add({
+      type: "success",
+      title: event.screenshotFailed
+        ? "Annotation attached (without screenshot)"
+        : "Annotation attached to composer",
+    });
+  });
+  const onPickStateChange = useEffectEvent((event: Goat2PreviewPickStateEvent) => {
+    if (event.tabId !== runtimeTabId) return;
+    setPickActive(event.active);
+  });
+  // ratchet-allow react-effect-hooks -- subscribes to desktop element picker state and captured annotations for the active runtime tab
+  useEffect(() => {
+    if (!annotationBridge || !runtimeTabId) {
+      setPickActive(false);
+      return;
+    }
+    const offState = annotationBridge.onPickStateChange((event) => onPickStateChange(event));
+    const offCaptured = annotationBridge.onCaptured((event) => onAnnotationCaptured(event));
+    return () => {
+      offState();
+      offCaptured();
+      if (pickActiveRef.current) {
+        setPickActive(false);
+        void annotationBridge.cancelPick(runtimeTabId).catch(() => undefined);
+      }
+    };
+  }, [annotationBridge, runtimeTabId]);
+  // ratchet-allow react-effect-hooks -- cancels active element picker when the browser tab is hidden or becomes unreachable
+  useEffect(() => {
+    if (!pickActive || (visible && !isUnreachable)) return;
+    setPickActive(false);
+    if (annotationBridge && runtimeTabId) {
+      void annotationBridge.cancelPick(runtimeTabId).catch(() => undefined);
+    }
+  }, [annotationBridge, isUnreachable, pickActive, runtimeTabId, visible]);
 
   const onPreviewAction = useEffectEvent((action: PreviewAction) => {
     switch (action) {
@@ -395,6 +480,10 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
         onSubmit={(next) => void handleSubmitUrl(next)}
         onInvalidInput={(next) => void handleSubmitUrl(next)}
         onOpenInBrowser={tabId && url ? handleOpenInBrowser : undefined}
+        onPickElement={canPick ? handleTogglePickElement : undefined}
+        pickActive={pickActive}
+        pickDisabled={pickDisabled}
+        pickDisabledReason={pickDisabledReason}
         onCapture={previewBridge && tabId ? handleCapture : undefined}
         captureDisabled={!desktopOverlay || isUnreachable}
         recording={recordingRuntimeTabId !== null}

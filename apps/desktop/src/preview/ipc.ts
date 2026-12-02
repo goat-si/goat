@@ -9,6 +9,7 @@
 // written out (v1 contracts ipc.ts:1013-1063, desktopBrowser.ts:6-18, keybindings.ts:179-198); main.ts passes
 // GOAT 2's trust rule (app origin, top frame: main.ts trustedInvoke) and this file adds "is the manager's window".
 // Guest messages never come here: they use the guest's own webContents.ipc (v1 Manager.ts:1420-1422).
+import { annotationHandlers, installAnnotationEventForwarding } from "./annotationIpc.ts";
 import * as Channels from "./channels.ts";
 import { normalizeCaptureFailure } from "./captureErrors.ts";
 import type { PreviewManager } from "./Manager.ts";
@@ -292,6 +293,7 @@ const handlers = (
         return previewWebviewConfig();
       },
     ],
+    ...annotationHandlers(manager, (channel, problem) => new PreviewIpcPayloadError(channel, problem)),
   ];
 };
 
@@ -366,6 +368,7 @@ export const installPreviewEventForwarding = (
   const offFindResult = manager.subscribeFindResults((event) =>
     send(Channels.PREVIEW_FIND_RESULT_CHANNEL, event),
   );
+  const offAnnotation = installAnnotationEventForwarding(manager, send);
   return () => {
     offState();
     offOpenLink();
@@ -373,5 +376,6 @@ export const installPreviewEventForwarding = (
     offRecordingInput();
     offRecordingPrivate();
     offFindResult();
+    offAnnotation();
   };
 };
