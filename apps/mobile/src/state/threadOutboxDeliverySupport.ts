@@ -596,7 +596,28 @@ const uploadingComposerAttachmentKeysAtom = Atom.map(
   uploadingComposerAttachmentKeys,
 );
 
+const EMPTY_SETTLED_CREATION_OUTCOME_KEYS: ReadonlyArray<string> = [];
+const EMPTY_OPERABLE_ENVIRONMENTS: ReadonlySet<EnvironmentId> = new Set();
+const EMPTY_UPLOADING_ATTACHMENT_KEYS: ReadonlySet<string> = new Set();
+const EMPTY_SHELL_STATUSES: ReadonlyMap<EnvironmentId, string> = new Map();
+const EMPTY_SERVER_CONFIGS = new Map();
+
 export const deliveryInputsAtom = Atom.make((get) => {
+  const queuedMessagesByThreadKey = get(threadOutboxManager.queuedMessagesByThreadKeyAtom);
+  if (Object.keys(queuedMessagesByThreadKey).length === 0) {
+    return {
+      dispatchingQueuedMessageId: null,
+      editingQueuedMessageIds: new Set<string>(),
+      queuedMessagesByThreadKey,
+      shellStatuses: EMPTY_SHELL_STATUSES,
+      threads: [],
+      projects: [],
+      serverConfigs: EMPTY_SERVER_CONFIGS,
+      connectedEnvironments: [],
+      operableEnvironments: EMPTY_OPERABLE_ENVIRONMENTS,
+      uploadingAttachmentKeys: EMPTY_UPLOADING_ATTACHMENT_KEYS,
+    };
+  }
   const connectedEnvironments = get(workspaceConnections.environmentsAtom);
   const operableEnvironments = new Set<EnvironmentId>();
   for (const { environmentId } of connectedEnvironments) {
@@ -612,7 +633,7 @@ export const deliveryInputsAtom = Atom.make((get) => {
   return {
     dispatchingQueuedMessageId: get(dispatchingQueuedMessageIdAtom),
     editingQueuedMessageIds: get(editingQueuedMessageIdsAtom),
-    queuedMessagesByThreadKey: get(threadOutboxManager.queuedMessagesByThreadKeyAtom),
+    queuedMessagesByThreadKey,
     shellStatuses: get(threadOutboxShellStatusesAtom),
     threads: get(environmentThreadShells.threadShellsAtom),
     projects: get(environmentProjects.projectsAtom),
@@ -627,8 +648,10 @@ export const deliveryInputsAtom = Atom.make((get) => {
 // outcome is recorded, and that entry must still be collected when it does.
 export const settledCreationOutcomeKeysAtom = Atom.make((get): ReadonlyArray<string> => {
   const outcomes = get(pendingThreadCreationOutcomesAtom);
+  const entries = Object.entries(outcomes);
+  if (entries.length === 0) return EMPTY_SETTLED_CREATION_OUTCOME_KEYS;
   const threads = get(environmentThreadShells.threadShellsAtom);
-  return Object.entries(outcomes).flatMap(([threadKey, outcome]) =>
+  return entries.flatMap(([threadKey, outcome]) =>
     outcome.kind === "delivered" &&
     threads.some(
       (thread) =>

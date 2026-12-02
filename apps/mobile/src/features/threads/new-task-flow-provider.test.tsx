@@ -294,6 +294,8 @@ it("owns a status stream only while the draft is active, retaining draft choices
   expect(screen.current.selectedProject).toEqual(screen.projects[0]);
   expect.soft([...screen.events]).toEqual([]);
   expect(mocks.createDraft).not.toHaveBeenCalled();
+  expect(mocks.refs).not.toHaveBeenCalled();
+  expect(mocks.readFile).not.toHaveBeenCalled();
 
   await screen.render(true);
   expect(screen.events).toEqual(["start:/a"]);

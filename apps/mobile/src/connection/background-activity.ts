@@ -10,6 +10,7 @@ import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
@@ -67,8 +68,12 @@ export const layerReporter = Layer.effectDiscard(
       yield* Effect.forEach(
         entries.keys(),
         (environmentId) =>
-          registry
-            .run(
+          Effect.gen(function* () {
+            if (typeof registry.state === "function") {
+              const envState = yield* registry.state(environmentId).pipe(Effect.option);
+              if (Option.isNone(envState) || envState.value.phase !== "connected") return;
+            }
+            yield* registry.run(
               environmentId,
               request(WS_METHODS.serverReportClientActivity, {
                 environmentId: environmentId as EnvironmentId,
@@ -85,12 +90,13 @@ export const layerReporter = Layer.effectDiscard(
                 ttlMs: LEASE_TTL_MS,
                 observedAt: DateTime.makeUnsafe(observedAtMs),
               }),
-            )
+            );
+          })
             // Not `ignore`: tearing down an environment mid-request interrupts its report,
             // and an interrupt leaking out here would end the reporting loop for good.
             // The timeout covers a live connection that never answers, which would stall it.
             .pipe(Effect.timeout(`${REPORT_TIMEOUT_MS} millis`), Effect.ignoreCause),
-        { concurrency: "unbounded", discard: true },
+        { concurrency: 4, discard: true },
       );
     }).pipe(Effect.withSpan("mobile.backgroundActivity.report"));
 

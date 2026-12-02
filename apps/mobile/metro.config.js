@@ -21,6 +21,15 @@ const generatedPreviewStreamRoot = path.join(__dirname, ".generated", "preview-s
 const generatedNoteEditorRoot = path.join(__dirname, ".generated", "note-editor");
 
 config.watchFolders = [...new Set([...(config.watchFolders ?? []), workspaceRoot])];
+config.transformer = {
+  ...config.transformer,
+  getTransformOptions: async () => ({
+    transform: {
+      experimentalImportSupport: false,
+      inlineRequires: true,
+    },
+  }),
+};
 config.resolver = {
   ...config.resolver,
   blockList: [
