@@ -2083,9 +2083,10 @@ impl Store {
         Ok(out)
     }
 
-    /// Verify a small, uncompacted history as a single snapshot. This deliberately refuses
-    /// larger or compacted logs: callers must treat an error as an unknown outcome.
-    /// It does not establish that a previous owner's tasks have stopped.
+    /// Verify a bounded `(lower, upper]` history window as a single snapshot, spanning sealed
+    /// `.jsonl.zst` segments and the active `goat.jsonl` up to the verification bounds. Refuses
+    /// windows exceeding the bounds or logs currently compacting: callers must treat an error as
+    /// an unknown outcome. It does not establish that a previous owner's tasks have stopped.
     pub fn recovery_scan(
         &self,
         id: &ThreadId,
@@ -2097,7 +2098,6 @@ impl Store {
         let mut slot = lock(&entry);
         self.ensure_ready(&mut slot)?;
         self.writer(&mut slot)?;
-        let lines = self.recovery_history(&slot)?;
         let upper = ThreadCursor {
             epoch: slot.card.epoch.clone(),
             seq: slot.card.applied_seq,
@@ -2107,7 +2107,8 @@ impl Store {
                 "unverified recovery boundary".into(),
             ));
         }
-        Ok((upper, lines.into_iter().skip(lower.seq as usize).collect()))
+        let lines = self.recovery_range(&slot, lower.seq)?;
+        Ok((upper, lines))
     }
 
     /// Capture a checked epoch/head. A successful check does not fence prior owners.
@@ -2198,8 +2199,140 @@ impl Store {
         Ok(())
     }
 
-    // Called with the slot lock held. Bound both memory and work; unsupported layouts fail closed.
+    // Called with the slot lock held. Uncompacted logs verify from seq 1 within the 512/16 MiB
+    // cap; compacted logs verify segment tiling across `.jsonl.zst` segments and stream any
+    // segments overlapping `(lower_seq, applied_seq]` within the same window bounds.
+    fn recovery_range(&self, slot: &Slot, lower_seq: u64) -> Result<Vec<Vec<u8>>> {
+        const MAX_RECORDS: u64 = 512;
+        const MAX_BYTES: usize = 16 * 1024 * 1024;
+        let corrupt = |detail: &str| StoreError::CorruptLog {
+            thread: slot.id.to_string(),
+            detail: detail.into(),
+        };
+        if slot.compacting {
+            return Err(corrupt("recovery scan cannot verify compacting history"));
+        }
+        let segments = segment::list(&slot.dir, false)?;
+        if segments.is_empty() {
+            let lines = self.recovery_history(slot)?;
+            return Ok(lines.into_iter().skip(lower_seq as usize).collect());
+        }
+
+        let window_records = slot.card.applied_seq.saturating_sub(lower_seq);
+        if window_records > MAX_RECORDS {
+            return Err(corrupt("recovery scan exceeds verification bound"));
+        }
+
+        let file = self.check_recovery_head(slot)?;
+        let metadata = file.metadata()?;
+        let start = slot.header_end;
+        let mut retained_bytes: usize = 0;
+
+        // Scan the active hot file so we know `hot_first`, verify hot lines are contiguous,
+        // and retain only the `(lower_seq, applied_seq]` suffix in memory.
+        let mut hot_first: Option<u64> = None;
+        let mut hot_count: u64 = 0;
+        let mut hot_tail = Vec::new();
+        log::scan_forward(&file, start, metadata.len(), |_, raw| -> Result<bool> {
+            if raw.len() > MAX_BYTES {
+                return Err(corrupt("recovery scan exceeds verification bound"));
+            }
+            let parsed = line::decode(raw).map_err(|_| corrupt("malformed recovery line"))?;
+            if !matches!(&parsed, Parsed::Event(event) if crate::known::event(&event.event).is_none())
+            {
+                return Err(corrupt("unknown or noncontiguous recovery line"));
+            }
+            let seq = parsed.seq();
+            let expected = match hot_first {
+                None => {
+                    if seq == 0 {
+                        return Err(corrupt("unknown or noncontiguous recovery line"));
+                    }
+                    hot_first = Some(seq);
+                    seq
+                }
+                Some(first) => first + hot_count,
+            };
+            if seq != expected {
+                return Err(corrupt("unknown or noncontiguous recovery line"));
+            }
+            hot_count += 1;
+            if seq > lower_seq {
+                retained_bytes = retained_bytes
+                    .checked_add(raw.len() + 1)
+                    .filter(|&b| b <= MAX_BYTES)
+                    .ok_or_else(|| corrupt("recovery scan exceeds verification bound"))?;
+                hot_tail.push(raw.to_vec());
+            }
+            Ok(true)
+        })?;
+        let Some(hot_first) = hot_first else {
+            return Err(corrupt("recovery head mismatch"));
+        };
+        if hot_first + hot_count - 1 != slot.card.applied_seq {
+            return Err(corrupt("recovery head mismatch"));
+        }
+
+        // Sealed `.jsonl.zst` segments must tile `1..hot_first` cleanly in chronological order.
+        let tiled = match segment::check(segments, hot_first).map_err(|detail| corrupt(&detail))? {
+            segment::Layout::Tiled(tiled) => tiled,
+            segment::Layout::Interrupted { .. } => {
+                return Err(corrupt(
+                    "recovery scan cannot verify interrupted compaction layout",
+                ));
+            }
+        };
+
+        let mut out = Vec::with_capacity(window_records as usize);
+        for seg in &tiled {
+            if seg.last <= lower_seq {
+                continue;
+            }
+            let segment_corrupt = |detail: String| StoreError::CorruptLog {
+                thread: slot.id.to_string(),
+                detail: format!("segment {}-{}: {detail}", seg.first, seg.last),
+            };
+            let mut expected = seg.first;
+            segment::for_each_line_bounded(
+                seg,
+                Some(MAX_BYTES),
+                None,
+                segment_corrupt,
+                |raw| -> Result<bool> {
+                    let parsed =
+                        line::decode(raw).map_err(|_| corrupt("malformed recovery line"))?;
+                    if !matches!(&parsed, Parsed::Event(event) if crate::known::event(&event.event).is_none())
+                        || parsed.seq() != expected
+                        || expected > seg.last
+                    {
+                        return Err(corrupt("unknown or noncontiguous recovery line"));
+                    }
+                    if expected > lower_seq {
+                        retained_bytes = retained_bytes
+                            .checked_add(raw.len() + 1)
+                            .filter(|&b| b <= MAX_BYTES)
+                            .ok_or_else(|| corrupt("recovery scan exceeds verification bound"))?;
+                        out.push(raw.to_vec());
+                    }
+                    expected += 1;
+                    Ok(true)
+                },
+            )?;
+            if expected != seg.last + 1 {
+                return Err(corrupt("recovery segment length mismatch"));
+            }
+        }
+        out.extend(hot_tail);
+        if out.len() as u64 != window_records {
+            return Err(corrupt("recovery head mismatch"));
+        }
+        Ok(out)
+    }
+
+    // Called with the slot lock held for small, uncompacted logs.
     fn recovery_history(&self, slot: &Slot) -> Result<Vec<Vec<u8>>> {
+        const MAX_RECORDS: u64 = 512;
+        const MAX_BYTES: usize = 16 * 1024 * 1024;
         let corrupt = |detail: &str| StoreError::CorruptLog {
             thread: slot.id.to_string(),
             detail: detail.into(),
@@ -2209,7 +2342,7 @@ impl Store {
                 "recovery scan cannot verify compacted or compacting history",
             ));
         }
-        if slot.card.applied_seq > 512 || slot.len > 16 * 1024 * 1024 {
+        if slot.card.applied_seq > MAX_RECORDS || slot.len > MAX_BYTES as u64 {
             return Err(corrupt("recovery scan exceeds verification bound"));
         }
         let file = self.check_recovery_head(slot)?;

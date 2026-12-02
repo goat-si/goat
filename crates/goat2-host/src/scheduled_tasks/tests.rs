@@ -807,3 +807,117 @@ fn reopen_settles_stale_running_tasks_to_failed() {
             .is_some()
     );
 }
+
+#[test]
+fn scheduled_tasks_store_enables_incremental_auto_vacuum_and_checkpoints_wal() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = ScheduleStore::open(dir.path()).unwrap();
+    let db_path = dir.path().join(super::SCHEDULED_TASKS_DB_FILE);
+
+    {
+        let raw = rusqlite::Connection::open(&db_path).unwrap();
+        let auto_vacuum: i64 = raw
+            .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            auto_vacuum, 2,
+            "expected scheduled-tasks.sqlite auto_vacuum = INCREMENTAL (2)"
+        );
+    }
+
+    let t0 = 1_770_000_000_000i64;
+    let payload = "p".repeat(8192);
+    for i in 0..32 {
+        let task = super::TaskRecord {
+            id: format!("task_hygiene_{i}"),
+            project_id: "proj_1".to_owned(),
+            title: format!("Hygiene task {i}"),
+            prompt: payload.clone(),
+            enabled: true,
+            bound_thread_id: None,
+            fresh_session: true,
+            schedule: StoredSchedule::Interval { every_ms: 300_000 },
+            notification_policy: StoredNotificationPolicy::AllRuns,
+            next_run_at_ms: Some(t0 + 300_000),
+            last_run_status: LastRunStatus::Never,
+            last_run: None,
+            recent_runs: Vec::new(),
+            last_run_error: None,
+            run_count: 0,
+            last_run_at_ms: None,
+            webhook_token: None,
+            webhook_secret_digest: None,
+            webhook_signature_secret_ref: None,
+            creator_model_selection: None,
+            creator_runtime_mode: None,
+            creator_cwd: None,
+            created_at_ms: t0,
+            updated_at_ms: t0,
+        };
+        store.insert_task(&task).unwrap();
+    }
+    for i in 0..24 {
+        assert!(store.delete_task(&format!("task_hygiene_{i}")).unwrap());
+    }
+
+    let freelist_before: i64 = {
+        let raw = rusqlite::Connection::open(&db_path).unwrap();
+        raw.pragma_query_value(None, "freelist_count", |r| r.get(0))
+            .unwrap()
+    };
+    assert!(
+        freelist_before > 20,
+        "expected > 20 freelist pages before vacuum, got {freelist_before}"
+    );
+
+    store.maintain(true);
+
+    let freelist_after: i64 = {
+        let raw = rusqlite::Connection::open(&db_path).unwrap();
+        raw.pragma_query_value(None, "freelist_count", |r| r.get(0))
+            .unwrap()
+    };
+    assert!(
+        freelist_before - freelist_after >= 20,
+        "expected incremental_vacuum to free >= 20 pages in one pass (before={freelist_before}, after={freelist_after})"
+    );
+
+    let mut wal_name = db_path.as_os_str().to_owned();
+    wal_name.push("-wal");
+    let wal_path = std::path::PathBuf::from(wal_name);
+    if wal_path.exists() {
+        assert_eq!(
+            std::fs::metadata(&wal_path).unwrap().len(),
+            0,
+            "expected scheduled-tasks.sqlite-wal to be truncated to 0 bytes after maintenance"
+        );
+    }
+    assert_eq!(store.list_tasks(None).unwrap().len(), 8);
+}
+
+#[test]
+fn scheduled_tasks_store_migrates_legacy_auto_vacuum_none_to_incremental() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join(super::SCHEDULED_TASKS_DB_FILE);
+    {
+        let legacy = rusqlite::Connection::open(&db_path).unwrap();
+        legacy.pragma_update(None, "journal_mode", "WAL").unwrap();
+        legacy
+            .execute_batch("CREATE TABLE legacy_marker (id INTEGER PRIMARY KEY);")
+            .unwrap();
+        let mode: i64 = legacy
+            .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode, 0);
+    }
+
+    let _store = ScheduleStore::open(dir.path()).unwrap();
+    let raw = rusqlite::Connection::open(&db_path).unwrap();
+    let mode: i64 = raw
+        .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        mode, 2,
+        "legacy scheduled-tasks.sqlite should migrate to INCREMENTAL (2)"
+    );
+}

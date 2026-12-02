@@ -13,8 +13,8 @@
 //! of growing a queue. Credit goes back to the core only after output is in the buffer, so the core
 //! bounds what is in flight.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::path::PathBuf;
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -47,6 +47,17 @@ const ATTACH_HISTORY_LINES: u64 = 5_000;
 const LIVE_EVENTS: usize = 256;
 /// Ended terminals whose last output stays readable.
 const KEEP_ENDED: usize = 32;
+/// Persisted non-secret metadata of terminals opened by this host, used to detect and clean up
+/// orphaned sessions across restarts/crashes.
+const SESSIONS_FILE: &str = "terminal-sessions.json";
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedTerminal {
+    address: String,
+    thread_id: String,
+    cwd: String,
+}
 
 #[derive(Debug, Clone)]
 pub struct TerminalConfig {
@@ -226,6 +237,7 @@ struct AttachedState {
 struct Attached {
     id: u64,
     thread_id: String,
+    cwd: String,
     channel: u32,
     client: HcClient,
     revoked: AtomicBool,
@@ -280,11 +292,11 @@ impl Registry {
         self.ended.retain(|a| a != address);
     }
 
-    fn forget_thread(&mut self, thread_id: &str) -> Vec<String> {
+    fn forget_where(&mut self, predicate: impl Fn(&Attached) -> bool) -> Vec<String> {
         let addresses: Vec<String> = self
             .attached
             .iter()
-            .filter(|(_, attached)| attached.thread_id == thread_id)
+            .filter(|(_, attached)| predicate(attached))
             .map(|(address, _)| address.clone())
             .collect();
         for address in &addresses {
@@ -293,6 +305,10 @@ impl Registry {
         // Drop any orphaned ended markers that no longer have an attached entry.
         self.ended.retain(|a| self.attached.contains_key(a));
         addresses
+    }
+
+    fn forget_thread(&mut self, thread_id: &str) -> Vec<String> {
+        self.forget_where(|attached| attached.thread_id == thread_id)
     }
 
     fn revoke(&mut self, address: &str) {
@@ -471,6 +487,8 @@ pub struct TerminalService {
     opens: Mutex<VecDeque<OpenRecord>>,
     /// Per-terminal clear generation counter for MCP handles (bumped on every `clear`).
     generations: Mutex<HashMap<String, u64>>,
+    /// Serializes read-modify-write updates to `<data_dir>/terminal-sessions.json`.
+    sessions_file_lock: Mutex<()>,
     /// Bumped when one of this host's terminals may have finished (a `finished` event, a
     /// `missed` snapshot or a lost core connection). Threads held by a terminal UI re-check then.
     finished: Arc<tokio::sync::watch::Sender<u64>>,
@@ -507,6 +525,7 @@ impl TerminalService {
             next_epoch: Arc::new(AtomicU64::new(base)),
             opens: Mutex::default(),
             generations: Mutex::default(),
+            sessions_file_lock: Mutex::new(()),
             finished: Arc::new(tokio::sync::watch::channel(0).0),
             launcher: None,
         }
@@ -683,6 +702,7 @@ impl TerminalService {
         let info = self.owner.info(&record).ok_or_else(|| {
             TerminalError::Core(HcError::Protocol("terminal.run lost GOAT's labels".into()))
         })?;
+        self.record_persisted_session(&info);
         // The terminal exists now. An attach that fails for a passing reason (the core still
         // spawning it) leaves it to the first subscribe; only a terminal that is no longer ours fails.
         match self.attach(&info.address, cols, rows).await {
@@ -991,6 +1011,7 @@ impl TerminalService {
             client,
             address: address.to_string(),
             thread_id: info.thread_id,
+            cwd: info.cwd,
             cols,
             rows,
             owner: self.owner.clone(),
@@ -1170,6 +1191,7 @@ impl TerminalService {
                     .lock()
                     .expect("generations")
                     .remove(address);
+                self.forget_persisted_sessions(|s| s.address == address);
                 return Ok(());
             }
             Err(e) => return Err(e),
@@ -1194,6 +1216,7 @@ impl TerminalService {
                         .lock()
                         .expect("generations")
                         .remove(&info.address);
+                    self.forget_persisted_sessions(|s| s.address == info.address);
                     return Ok(());
                 }
                 Err(e) => return Err(e.into()),
@@ -1216,6 +1239,7 @@ impl TerminalService {
             .lock()
             .expect("generations")
             .remove(&info.address);
+        self.forget_persisted_sessions(|s| s.address == info.address);
         Ok(())
     }
 
@@ -1317,12 +1341,458 @@ impl TerminalService {
             None => Ok(()),
         }
     }
+
+    /// Ends and removes every terminal owned by this host whose `cwd` is equal to or inside `root`
+    /// (component-boundary matched), without ever spawning a stopped `herdr-core` daemon. Used when
+    /// a worktree is removed so active shells inside it are reaped before directory removal.
+    pub async fn close_under_path(&self, root: &Path) -> Result<usize, TerminalError> {
+        const CLOSE_PATH_TIMEOUT: Duration = Duration::from_secs(5);
+        self.close_under_path_with_timeout(root, CLOSE_PATH_TIMEOUT)
+            .await
+    }
+
+    pub async fn close_under_path_with_timeout(
+        &self,
+        root: &Path,
+        timeout: Duration,
+    ) -> Result<usize, TerminalError> {
+        if root.as_os_str().is_empty() {
+            return Ok(0);
+        }
+        let norm_root = normalize_path_for_match(root);
+        let mut first_error: Option<TerminalError> = None;
+        let mut closed = 0usize;
+        let daemon_close = async {
+            match self.try_existing_client().await {
+                Ok(Some(client)) => {
+                    match client
+                        .call(
+                            "terminal.list",
+                            json!({"all": true, "labels": {LABEL_DATA: &*self.owner.data_label}}),
+                        )
+                        .await
+                    {
+                        Ok(result) => {
+                            let terminals: Vec<TerminalInfo> = result
+                                .get("terminals")
+                                .and_then(Value::as_array)
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|r| self.owner.info(r))
+                                .filter(|t| cwd_within_normalized(&t.cwd, &norm_root))
+                                .collect();
+                            for terminal in terminals {
+                                match self.close_with_client(&client, &terminal.address).await {
+                                    Ok(()) => closed += 1,
+                                    Err(TerminalError::Core(HcError::Rpc { kind, .. }))
+                                        if kind == "not_found" => {}
+                                    Err(err) => {
+                                        if first_error.is_none() {
+                                            first_error = Some(err);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            first_error = Some(err.into());
+                        }
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    first_error = Some(err.into());
+                }
+            }
+        };
+        if tokio::time::timeout(timeout, daemon_close).await.is_err() && first_error.is_none() {
+            first_error = Some(TerminalError::Core(HcError::Unavailable(
+                "terminal daemon timed out while closing worktree terminals".into(),
+            )));
+        }
+        // Always clear lingering local state for terminals under `root` even on daemon errors.
+        let forgotten = self
+            .registry
+            .lock()
+            .expect("registry")
+            .forget_where(|attached| cwd_within_normalized(&attached.cwd, &norm_root));
+        if !forgotten.is_empty() {
+            let mut gens = self.generations.lock().expect("generations");
+            for address in &forgotten {
+                gens.remove(address);
+            }
+        }
+        self.opens.lock().expect("opens").retain(|(_, args, cell)| {
+            let matches_info = cell
+                .get()
+                .and_then(|r| r.as_ref().ok())
+                .is_some_and(|info| cwd_within_normalized(&info.cwd, &norm_root));
+            let matches_open_args = serde_json::from_str::<Value>(args)
+                .ok()
+                .and_then(|v| {
+                    let arr = v.as_array()?;
+                    // `open_once` stores `[thread_id, cwd, argv, cols, rows]`, while `restart_once`
+                    // stores `["restart", address, cols, rows]`.
+                    if arr.len() == 5 {
+                        arr.get(1).and_then(Value::as_str).map(str::to_owned)
+                    } else {
+                        None
+                    }
+                })
+                .is_some_and(|cwd| cwd_within_normalized(&cwd, &norm_root));
+            !(matches_info || matches_open_args)
+        });
+        match first_error {
+            Some(err) => Err(err),
+            None => Ok(closed),
+        }
+    }
+
+    fn sessions_file(&self) -> PathBuf {
+        self.config.data_dir.join(SESSIONS_FILE)
+    }
+
+    /// True when `<data_dir>/terminal-sessions.json` records at least one prior terminal session
+    /// (or exists with unreadable contents, failing safe so startup runs a cleanup sweep).
+    pub fn has_persisted_sessions(&self) -> bool {
+        let _guard = self
+            .sessions_file_lock
+            .lock()
+            .expect("terminal sessions file");
+        let path = self.sessions_file();
+        match std::fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice::<Vec<PersistedTerminal>>(&bytes) {
+                Ok(list) => !list.is_empty(),
+                Err(_) => true,
+            },
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+            Err(_) => true,
+        }
+    }
+
+    fn read_persisted_sessions_locked(&self) -> Vec<PersistedTerminal> {
+        let Ok(bytes) = std::fs::read(self.sessions_file()) else {
+            return Vec::new();
+        };
+        serde_json::from_slice(&bytes).unwrap_or_default()
+    }
+
+    fn write_persisted_sessions_locked(&self, entries: &[PersistedTerminal]) {
+        let path = self.sessions_file();
+        if entries.is_empty() {
+            let _ = std::fs::remove_file(&path);
+            return;
+        }
+        if !self.config.data_dir.is_dir() {
+            return;
+        }
+        let Ok(bytes) = serde_json::to_vec_pretty(entries) else {
+            return;
+        };
+        let tmp = self.config.data_dir.join(format!(
+            "{SESSIONS_FILE}.tmp.{}.{}",
+            std::process::id(),
+            self.next_epoch.fetch_add(1, Ordering::Relaxed)
+        ));
+        if std::fs::write(&tmp, bytes).is_ok() && std::fs::rename(&tmp, &path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+
+    fn record_persisted_session(&self, info: &TerminalInfo) {
+        if !self.config.data_dir.is_dir() {
+            return;
+        }
+        let _guard = self
+            .sessions_file_lock
+            .lock()
+            .expect("terminal sessions file");
+        let mut entries = self.read_persisted_sessions_locked();
+        let entry = PersistedTerminal {
+            address: info.address.clone(),
+            thread_id: info.thread_id.clone(),
+            cwd: info.cwd.clone(),
+        };
+        if let Some(slot) = entries.iter_mut().find(|e| e.address == entry.address) {
+            *slot = entry;
+        } else {
+            entries.push(entry);
+        }
+        self.write_persisted_sessions_locked(&entries);
+    }
+
+    fn forget_persisted_sessions(&self, should_remove: impl Fn(&PersistedTerminal) -> bool) {
+        let _guard = self
+            .sessions_file_lock
+            .lock()
+            .expect("terminal sessions file");
+        let path = self.sessions_file();
+        if !path.exists() {
+            return;
+        }
+        let mut entries = self.read_persisted_sessions_locked();
+        let before = entries.len();
+        entries.retain(|e| !should_remove(e));
+        if entries.len() != before || entries.is_empty() {
+            self.write_persisted_sessions_locked(&entries);
+        }
+    }
+
+    fn persisted_session_addresses(&self) -> HashSet<String> {
+        let _guard = self
+            .sessions_file_lock
+            .lock()
+            .expect("terminal sessions file");
+        self.read_persisted_sessions_locked()
+            .into_iter()
+            .map(|e| e.address)
+            .collect()
+    }
+
+    /// Reconcile `terminal-sessions.json` after an orphan sweep without clobbering terminals
+    /// opened concurrently while the sweep was in flight:
+    /// - Confirmed-reaped addresses are always removed.
+    /// - Pre-sweep entries (`pre_sweep_addresses`) stay only if still present in `kept`.
+    /// - Entries opened after the sweep began (`!pre_sweep_addresses.contains(&e.address)`) are
+    ///   preserved intact.
+    /// - Any owned `kept` terminal not yet persisted is upserted.
+    fn reconcile_persisted_sessions(
+        &self,
+        pre_sweep_addresses: &HashSet<String>,
+        reaped_addresses: &HashSet<String>,
+        kept: &[TerminalInfo],
+    ) {
+        let _guard = self
+            .sessions_file_lock
+            .lock()
+            .expect("terminal sessions file");
+        let kept_set: HashSet<&str> = kept.iter().map(|t| t.address.as_str()).collect();
+        let mut entries = self.read_persisted_sessions_locked();
+        entries.retain(|e| {
+            if reaped_addresses.contains(&e.address) {
+                return false;
+            }
+            kept_set.contains(e.address.as_str()) || !pre_sweep_addresses.contains(&e.address)
+        });
+        for terminal in kept {
+            let updated = PersistedTerminal {
+                address: terminal.address.clone(),
+                thread_id: terminal.thread_id.clone(),
+                cwd: terminal.cwd.clone(),
+            };
+            if let Some(slot) = entries.iter_mut().find(|e| e.address == updated.address) {
+                *slot = updated;
+            } else {
+                entries.push(updated);
+            }
+        }
+        self.write_persisted_sessions_locked(&entries);
+    }
+
+    /// Reaps terminals owned by this host (`goat2.data=<this host's data_dir>` + `goat2.thread`)
+    /// left orphaned in `herdr-core` across a host restart or crash:
+    /// - any owned terminal whose thread no longer exists or is archived (`!is_live_thread(tid)`),
+    /// - any owned terminal whose `cwd` points inside this host's managed `worktrees/` directory
+    ///   at a folder that no longer exists on disk.
+    ///
+    /// Never spawns a stopped `herdr-core` daemon, never touches terminals without this host's exact
+    /// ownership labels, cleans up stale persisted session metadata without clobbering concurrent
+    /// opens, and is bounded by a timeout so a wedged daemon never stalls startup.
+    pub async fn reap_orphan_terminals(
+        &self,
+        is_live_thread: impl Fn(&str) -> bool,
+    ) -> Result<usize, TerminalError> {
+        const REAP_ORPHANS_TIMEOUT: Duration = Duration::from_secs(5);
+        self.reap_orphan_terminals_with_timeout(is_live_thread, REAP_ORPHANS_TIMEOUT)
+            .await
+    }
+
+    pub async fn reap_orphan_terminals_with_timeout(
+        &self,
+        is_live_thread: impl Fn(&str) -> bool,
+        timeout: Duration,
+    ) -> Result<usize, TerminalError> {
+        let managed_worktrees_root =
+            normalize_path_for_match(&self.config.data_dir.join("worktrees"));
+        let pre_sweep_addresses = self.persisted_session_addresses();
+        let mut first_error: Option<TerminalError> = None;
+        let mut reaped = 0usize;
+        let daemon_reap = async {
+            match self.try_existing_client().await {
+                Ok(Some(client)) => {
+                    match client
+                        .call(
+                            "terminal.list",
+                            json!({"all": true, "labels": {LABEL_DATA: &*self.owner.data_label}}),
+                        )
+                        .await
+                    {
+                        Ok(result) => {
+                            // Strictly filter via `self.owner.info` so we never touch foreign or
+                            // unlabelled terminals. Evaluate `is_live_thread` after listing so
+                            // threads created concurrently after startup are never misclassified.
+                            let owned: Vec<TerminalInfo> = result
+                                .get("terminals")
+                                .and_then(Value::as_array)
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|r| self.owner.info(r))
+                                .collect();
+                            let mut kept = Vec::new();
+                            let mut orphans = Vec::new();
+                            for terminal in owned {
+                                let orphan = !is_live_thread(&terminal.thread_id)
+                                    || is_missing_managed_worktree(
+                                        &terminal.cwd,
+                                        &managed_worktrees_root,
+                                    );
+                                if orphan {
+                                    orphans.push(terminal);
+                                } else {
+                                    kept.push(terminal);
+                                }
+                            }
+                            let mut reaped_addresses = HashSet::new();
+                            for terminal in orphans {
+                                match self.close_with_client(&client, &terminal.address).await {
+                                    Ok(()) => {
+                                        reaped += 1;
+                                        reaped_addresses.insert(terminal.address.clone());
+                                        if terminal.is_tui && !is_live_thread(&terminal.thread_id) {
+                                            let marker = self.tui_marker(&terminal.thread_id);
+                                            let _ = tokio::fs::remove_file(&marker).await;
+                                        }
+                                    }
+                                    Err(TerminalError::Core(HcError::Rpc { kind, .. }))
+                                        if kind == "not_found" =>
+                                    {
+                                        reaped_addresses.insert(terminal.address);
+                                    }
+                                    Err(err) => {
+                                        if first_error.is_none() {
+                                            first_error = Some(err);
+                                        }
+                                        kept.push(terminal);
+                                    }
+                                }
+                            }
+                            self.reconcile_persisted_sessions(
+                                &pre_sweep_addresses,
+                                &reaped_addresses,
+                                &kept,
+                            );
+                        }
+                        Err(err) => {
+                            first_error = Some(err.into());
+                        }
+                    }
+                }
+                Ok(None) => {
+                    // No daemon is listening (e.g. after reboot): prune stale pre-sweep entries
+                    // without dropping anything opened concurrently.
+                    self.reconcile_persisted_sessions(&pre_sweep_addresses, &HashSet::new(), &[]);
+                }
+                Err(err) => {
+                    first_error = Some(err.into());
+                }
+            }
+        };
+        if tokio::time::timeout(timeout, daemon_reap).await.is_err() && first_error.is_none() {
+            first_error = Some(TerminalError::Core(HcError::Unavailable(
+                "terminal daemon timed out while reaping orphan terminals".into(),
+            )));
+        }
+        let forgotten = self
+            .registry
+            .lock()
+            .expect("registry")
+            .forget_where(|attached| {
+                !is_live_thread(&attached.thread_id)
+                    || is_missing_managed_worktree(&attached.cwd, &managed_worktrees_root)
+            });
+        if !forgotten.is_empty() {
+            let mut gens = self.generations.lock().expect("generations");
+            for address in &forgotten {
+                gens.remove(address);
+            }
+        }
+        match first_error {
+            Some(err) => Err(err),
+            None => Ok(reaped),
+        }
+    }
+}
+
+/// Normalize `path` for directory-boundary matching: canonicalizes `path` (or its deepest existing
+/// ancestor when the folder or a child directory was already deleted) and resolves `.` / `..`
+/// components on any non-existent suffix so component-wise `Path::starts_with` works across
+/// symlinked roots without ever matching sibling prefixes like `/foo/bar-baz` against `/foo/bar`.
+pub(crate) fn normalize_path_for_match(path: &Path) -> PathBuf {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return canon;
+    }
+    let mut suffix: Vec<std::ffi::OsString> = Vec::new();
+    let mut cur = path;
+    let base = loop {
+        if let Ok(canon) = std::fs::canonicalize(cur) {
+            break Some(canon);
+        }
+        let Some(name) = cur.file_name() else {
+            break None;
+        };
+        suffix.push(name.to_os_string());
+        let Some(parent) = cur.parent() else {
+            break None;
+        };
+        cur = parent;
+    };
+    let mut out = base.unwrap_or_else(|| cur.to_path_buf());
+    for part in suffix.into_iter().rev() {
+        if part == "." {
+            continue;
+        }
+        if part == ".." {
+            out.pop();
+        } else {
+            out.push(part);
+        }
+    }
+    out
+}
+
+fn cwd_within_normalized(cwd: &str, norm_root: &Path) -> bool {
+    if cwd.is_empty() || norm_root.as_os_str().is_empty() {
+        return false;
+    }
+    normalize_path_for_match(Path::new(cwd)).starts_with(norm_root)
+}
+
+/// True when `candidate` is equal to or strictly inside `root` by path component boundary.
+#[cfg(test)]
+pub(crate) fn path_within(candidate: &Path, root: &Path) -> bool {
+    if candidate.as_os_str().is_empty() || root.as_os_str().is_empty() {
+        return false;
+    }
+    normalize_path_for_match(candidate).starts_with(normalize_path_for_match(root))
+}
+
+fn is_missing_managed_worktree(cwd: &str, managed_worktrees_root: &Path) -> bool {
+    if cwd.is_empty() {
+        return false;
+    }
+    let path = Path::new(cwd);
+    if path.exists() {
+        return false;
+    }
+    let norm = normalize_path_for_match(path);
+    norm != managed_worktrees_root && norm.starts_with(managed_worktrees_root)
 }
 
 struct AttachTask {
     client: HcClient,
     address: String,
     thread_id: String,
+    cwd: String,
     cols: u16,
     rows: u16,
     owner: Owner,
@@ -1375,6 +1845,7 @@ async fn attach_task(t: AttachTask) -> Result<Arc<Attached>, TerminalError> {
     let attached = Arc::new(Attached {
         id: t.epoch,
         thread_id: t.thread_id,
+        cwd: t.cwd,
         channel,
         client: t.client.clone(),
         revoked: AtomicBool::new(false),

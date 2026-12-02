@@ -12,6 +12,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::time::Duration;
 
 use goat2_contracts::limits::{
     MEMORY_SYNC_GC_BATCH_ROWS, MEMORY_SYNC_INBOX_MAX_BYTES, MEMORY_SYNC_INBOX_MAX_OPS,
@@ -32,6 +33,8 @@ use crate::lww::LwwRecord;
 use crate::paths::SYNC_DIR;
 
 const SYNC_DB_FILE: &str = "sync.sqlite";
+const SQLITE_BUSY_TIMEOUT_MS: u64 = 5000;
+const SQLITE_WAL_AUTOCHECKPOINT_PAGES: u32 = 1000;
 pub const SYNC_PROTOCOL_VERSION: u32 = 1;
 
 /// Configurable sync journal & inbox limits (defaults to `goat2_contracts::limits`).
@@ -94,13 +97,22 @@ impl SyncDb {
         let dir = ensure_dir_no_symlinks(root, Path::new(SYNC_DIR))?;
         let db_path = dir.join(SYNC_DB_FILE);
         let conn = Connection::open(&db_path)?;
+        conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))?;
 
-        // Must be set before creating tables on a brand-new database.
-        conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+        // Must be set before journal_mode=WAL or table creation on a brand-new database;
+        // migrate pre-existing databases with a one-time best-effort VACUUM.
+        let page_count: i64 = conn.pragma_query_value(None, "page_count", |r| r.get(0))?;
+        let auto_vacuum: i64 = conn.pragma_query_value(None, "auto_vacuum", |r| r.get(0))?;
+        if auto_vacuum != 2 {
+            conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+            if page_count > 0 {
+                let _ = conn.execute_batch("VACUUM;");
+            }
+        }
         conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "wal_autocheckpoint", SQLITE_WAL_AUTOCHECKPOINT_PAGES)?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "secure_delete", "ON")?;
-        conn.pragma_update(None, "busy_timeout", 5000)?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
 
         conn.execute_batch(
@@ -997,9 +1009,54 @@ impl SyncDb {
     }
 
     pub fn run_incremental_vacuum(&self) -> Result<(), MemoryError> {
+        self.run_incremental_vacuum_with_checkpoint(false)
+    }
+
+    /// Runs `PRAGMA incremental_vacuum(vacuum_pages)` stepping through all freed-page rows,
+    /// followed by a single best-effort non-blocking WAL checkpoint.
+    pub fn run_incremental_vacuum_with_checkpoint(
+        &self,
+        truncate_wal: bool,
+    ) -> Result<(), MemoryError> {
         let sql = format!("PRAGMA incremental_vacuum({});", self.limits.vacuum_pages);
-        self.conn.execute_batch(&sql)?;
+        {
+            let mut stmt = self.conn.prepare(&sql)?;
+            let mut rows = stmt.query([])?;
+            while rows.next()?.is_some() {}
+        }
+        self.checkpoint_wal(truncate_wal);
         Ok(())
+    }
+
+    /// Best-effort non-blocking WAL checkpoint (`PASSIVE`, plus non-blocking `TRUNCATE` when
+    /// requested or idle). Never fails normal reads or writes on `SQLITE_BUSY`.
+    pub fn checkpoint_wal(&self, truncate: bool) {
+        let passive: rusqlite::Result<(i64, i64, i64)> =
+            self.conn
+                .query_row("PRAGMA wal_checkpoint(PASSIVE);", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                });
+        let can_truncate = match passive {
+            Ok((busy, log, checkpointed)) => {
+                truncate || (busy == 0 && log > 0 && checkpointed == log)
+            }
+            Err(_) => false,
+        };
+        if can_truncate {
+            let _ = self.conn.busy_timeout(Duration::ZERO);
+            let _ = self
+                .conn
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE);", [], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?,
+                    ))
+                });
+            let _ = self
+                .conn
+                .busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS));
+        }
     }
 
     pub fn journal_stats(&self) -> Result<(u32, u64), MemoryError> {
@@ -1249,5 +1306,72 @@ fn str_to_peer_state(s: &str) -> MemorySyncPeerState {
         "error" => MemorySyncPeerState::Error,
         "disabled" => MemorySyncPeerState::Disabled,
         _ => MemorySyncPeerState::Idle,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sync_db_enables_incremental_auto_vacuum_and_checkpoints_wal() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = SyncDb::open(dir.path(), "dev-a", SyncLimits::default()).unwrap();
+
+        let auto_vacuum: i64 = db
+            .conn
+            .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
+            .unwrap();
+        let autocheckpoint: i64 = db
+            .conn
+            .pragma_query_value(None, "wal_autocheckpoint", |r| r.get(0))
+            .unwrap();
+        assert_eq!(auto_vacuum, 2, "expected auto_vacuum = INCREMENTAL (2)");
+        assert_eq!(autocheckpoint, SQLITE_WAL_AUTOCHECKPOINT_PAGES as i64);
+
+        let body = "y".repeat(8192);
+        for i in 0..32u64 {
+            db.append_local_op(
+                &format!("notes/n-{i}.md"),
+                MemoryOpKind::Put,
+                None,
+                Some(body.clone()),
+                None,
+                None,
+                1_700_000_000_000 + i,
+            )
+            .unwrap();
+        }
+
+        // Delete rows to populate freelist pages, then prove one incremental_vacuum call frees > 1 page.
+        db.conn.execute("DELETE FROM sync_ops", []).unwrap();
+        let freelist_before: i64 = db
+            .conn
+            .pragma_query_value(None, "freelist_count", |r| r.get(0))
+            .unwrap();
+        assert!(
+            freelist_before > 20,
+            "expected > 20 freelist pages before vacuum, got {freelist_before}"
+        );
+
+        db.run_incremental_vacuum_with_checkpoint(true).unwrap();
+
+        let freelist_after: i64 = db
+            .conn
+            .pragma_query_value(None, "freelist_count", |r| r.get(0))
+            .unwrap();
+        assert!(
+            freelist_before - freelist_after >= 20,
+            "expected incremental_vacuum to free >= 20 pages in one pass (before={freelist_before}, after={freelist_after})"
+        );
+
+        let wal_path = dir.path().join(".sync/sync.sqlite-wal");
+        if wal_path.exists() {
+            assert_eq!(
+                std::fs::metadata(&wal_path).unwrap().len(),
+                0,
+                "expected sync WAL to be truncated to 0 bytes after checkpoint"
+            );
+        }
     }
 }

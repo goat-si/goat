@@ -8,15 +8,16 @@
 //!   created PR to thread, invalidate & refresh linked PR immediately after push)
 //! - `apps/server/src/git/GitManager.ts:2213-2347,2955-3150` (stacked commit/push/create-PR).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use futures_util::stream::{self, StreamExt};
 use goat2_contracts::{
     ForgeProviderStatus, GitActionResult, GitCheckoutBranchResult, GitCreateBranchResult,
     GitDeleteBranchResult, GitPushStepStatus, GitStatusResult, PullRequestDetail, PullRequestState,
@@ -50,9 +51,22 @@ pub const DEFAULT_MERGED_POLL: Duration = Duration::from_secs(10 * 60);
 
 const GH_CLI_TIMEOUT: Duration = Duration::from_secs(30);
 const GH_OUTPUT_CAP: usize = 1024 * 1024;
+const GH_DISCOVER_OPEN_PRS_LIMIT: &str = "20";
 const INVALIDATE_CHANNEL_CAP: usize = 64;
 const THREAD_PRS_FILE: &str = "thread-prs.json";
 const LOCAL_EXECUTION_CONTEXT: &str = "local";
+/// Maximum number of linked pull request detail fetches executed concurrently.
+pub(crate) const THREAD_PR_FETCH_CONCURRENCY: usize = 4;
+/// Default TTL for per-(repo, branch) open-PR discovery cache entries.
+const DISCOVERY_CACHE_TTL: Duration = Duration::from_secs(30);
+/// Upper bound on cached `(canonical_cwd, branch)` discovery entries.
+const DISCOVERY_CACHE_CAPACITY: usize = 256;
+
+#[derive(Debug, Clone)]
+struct DiscoveryCacheEntry {
+    prs: Vec<PullRequestSummary>,
+    fetched_at: Instant,
+}
 
 /// Explicit allowlist of non-secret environment variables forwarded to the `gh` CLI fallback.
 /// Never forwards `GOAT2_HOST_TOKEN`, `GOAT2_*`, `OPENAI_*`, `ANTHROPIC_*`, `GH_TOKEN`, or
@@ -286,6 +300,7 @@ pub struct ForgeHost {
     repo_locks: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
     thread_prs: Mutex<HashMap<ThreadId, Vec<LinkedPullRequest>>>,
     thread_prs_save_lock: Mutex<()>,
+    discovery_cache: Mutex<HashMap<(PathBuf, String), DiscoveryCacheEntry>>,
     pr_invalidated: broadcast::Sender<PullRequestRef>,
     active_surfaces: Arc<AtomicUsize>,
 }
@@ -332,9 +347,70 @@ impl ForgeHost {
             repo_locks: Mutex::new(HashMap::new()),
             thread_prs: Mutex::new(thread_prs),
             thread_prs_save_lock: Mutex::new(()),
+            discovery_cache: Mutex::new(HashMap::new()),
             pr_invalidated,
             active_surfaces: Arc::new(AtomicUsize::new(0)),
         })
+    }
+
+    fn discovery_cache_key(cwd: &Path, branch: &str) -> (PathBuf, String) {
+        let canonical = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+        (canonical, branch.to_owned())
+    }
+
+    fn invalidate_discovery_cache(&self, cwd: &Path, branch: Option<&str>) {
+        let canonical = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+        let mut cache = self.discovery_cache.lock().expect("forge discovery cache");
+        match branch {
+            Some(b) => {
+                cache.remove(&(canonical, b.to_owned()));
+            }
+            None => {
+                cache.retain(|(k_cwd, _), _| k_cwd != &canonical);
+            }
+        }
+    }
+
+    /// Bounded TTL-cached wrapper around `self.pr_driver.find_open_prs(cwd, branch)`.
+    /// Caches both empty and non-empty successful discovery answers to avoid repeated `gh pr list`
+    /// invocations on git-watcher ticks; errors are not cached so transient failures can retry.
+    async fn discover_open_prs_cached(
+        &self,
+        cwd: &Path,
+        branch: &str,
+    ) -> Result<Vec<PullRequestSummary>, GitActionError> {
+        let key = Self::discovery_cache_key(cwd, branch);
+        {
+            let cache = self.discovery_cache.lock().expect("forge discovery cache");
+            if let Some(entry) = cache.get(&key)
+                && entry.fetched_at.elapsed() < DISCOVERY_CACHE_TTL
+            {
+                return Ok(entry.prs.clone());
+            }
+        }
+        let found = self.pr_driver.find_open_prs(cwd, branch).await?;
+        let now = Instant::now();
+        let mut cache = self.discovery_cache.lock().expect("forge discovery cache");
+        cache.retain(|_, entry| {
+            now.saturating_duration_since(entry.fetched_at) < DISCOVERY_CACHE_TTL
+        });
+        if cache.len() >= DISCOVERY_CACHE_CAPACITY
+            && !cache.contains_key(&key)
+            && let Some(oldest_key) = cache
+                .iter()
+                .min_by_key(|(_, entry)| entry.fetched_at)
+                .map(|(k, _)| k.clone())
+        {
+            cache.remove(&oldest_key);
+        }
+        cache.insert(
+            key,
+            DiscoveryCacheEntry {
+                prs: found.clone(),
+                fetched_at: now,
+            },
+        );
+        Ok(found)
     }
 
     /// True when this host has a forge service configured and wired (`host_status.forge`,
@@ -592,6 +668,7 @@ impl ForgeHost {
     ) -> Result<GitStatusResult, ForgeHostError> {
         let mut status = read_git_status(&self.git, cwd).await?;
         if include_pr && status.is_repo {
+            let mut fallback_linked: Option<PullRequestSummary> = None;
             if let Some(tid) = thread_id
                 && let Some(branch) = status.ref_name.as_deref()
             {
@@ -600,24 +677,39 @@ impl ForgeHost {
                     .iter()
                     .filter(|l| l.summary.head_branch == branch)
                     .collect();
-                if let Some(matched) = matching
+                if let Some(open_matched) = matching
                     .iter()
                     .rev()
                     .find(|l| l.summary.state == PullRequestState::Open)
-                    .or_else(|| matching.last())
                 {
-                    status.pr = Some(matched.summary.clone());
+                    status.pr = Some(open_matched.summary.clone());
                     return Ok(status);
                 }
+                fallback_linked = matching.last().map(|l| l.summary.clone());
             }
             if let Some(branch) = status.ref_name.as_deref()
                 && status.has_upstream
-                && let Ok(Some(found)) = self.pr_driver.find_open_pr(cwd, branch).await
+                && let Ok(found_list) = self.discover_open_prs_cached(cwd, branch).await
+                && !found_list.is_empty()
             {
                 if let Some(tid) = thread_id {
-                    self.link_thread_pr(tid.clone(), cwd.to_path_buf(), found.clone());
+                    let existing_keys: HashSet<(String, String, NonZeroU32)> = self
+                        .linked_thread_prs(tid)
+                        .into_iter()
+                        .map(|l| l.identity_key())
+                        .collect();
+                    for found in &found_list {
+                        let key = pr_identity_key(&found.host, &found.repository, found.number);
+                        if !existing_keys.contains(&key) {
+                            self.link_thread_pr(tid.clone(), cwd.to_path_buf(), found.clone());
+                        }
+                    }
                 }
-                status.pr = Some(found);
+                status.pr = found_list.into_iter().next();
+                return Ok(status);
+            }
+            if let Some(fallback) = fallback_linked {
+                status.pr = Some(fallback);
             }
         }
         Ok(status)
@@ -693,6 +785,7 @@ impl ForgeHost {
         match run_stacked_action(&self.git, self.pr_driver.as_ref(), input).await {
             Ok(result) => {
                 if let Some(summary) = result.pr.summary.clone() {
+                    self.invalidate_discovery_cache(&cwd, Some(&summary.head_branch));
                     if let Some(tid) = thread_id.clone() {
                         self.link_thread_pr(tid, cwd.clone(), summary);
                     } else {
@@ -705,6 +798,7 @@ impl ForgeHost {
                         self.invalidate_pr(&pr_ref);
                     }
                 } else if result.push.status == GitPushStepStatus::Pushed {
+                    self.invalidate_discovery_cache(&cwd, None);
                     self.invalidate_linked_for_cwd(&cwd, thread_id.as_ref());
                 }
                 Ok(result)
@@ -712,6 +806,7 @@ impl ForgeHost {
             Err(failure) => {
                 // Even if PR creation failed after push succeeded, invalidate linked PR surfaces!
                 if failure.push.status == GitPushStepStatus::Pushed {
+                    self.invalidate_discovery_cache(&cwd, None);
                     self.invalidate_linked_for_cwd(&cwd, thread_id.as_ref());
                 }
                 let completed = failure.mutated.then(|| {
@@ -921,17 +1016,32 @@ impl ForgeHost {
         refresh: bool,
     ) -> Result<ThreadPullRequestStatus, ForgeHostError> {
         let mut linked = self.linked_thread_prs(thread_id);
-        if linked.is_empty()
-            && refresh
+        if refresh
             && let Some(cwd) = thread_cwd.as_deref()
             && let Ok(status) = read_git_status(&self.git, cwd).await
             && status.is_repo
             && status.has_upstream
             && let Some(branch) = status.ref_name.as_deref()
-            && let Ok(Some(found)) = self.pr_driver.find_open_pr(cwd, branch).await
+            && (linked.is_empty()
+                || linked
+                    .iter()
+                    .any(|l| l.summary.head_branch == branch || l.summary.base_branch == branch))
+            && let Ok(discovered) = self.discover_open_prs_cached(cwd, branch).await
+            && !discovered.is_empty()
         {
-            self.link_thread_pr(thread_id.clone(), cwd.to_path_buf(), found);
-            linked = self.linked_thread_prs(thread_id);
+            let mut existing_keys: HashSet<(String, String, NonZeroU32)> =
+                linked.iter().map(LinkedPullRequest::identity_key).collect();
+            let mut linked_any = false;
+            for found in discovered {
+                let key = pr_identity_key(&found.host, &found.repository, found.number);
+                if existing_keys.insert(key) {
+                    self.link_thread_pr(thread_id.clone(), cwd.to_path_buf(), found);
+                    linked_any = true;
+                }
+            }
+            if linked_any {
+                linked = self.linked_thread_prs(thread_id);
+            }
         }
         if linked.is_empty() {
             return Ok(ThreadPullRequestStatus {
@@ -941,28 +1051,35 @@ impl ForgeHost {
             });
         }
         if self.service.is_some() {
-            let mut refreshed: Vec<(PullRequestSummary, Option<PullRequestDetail>)> =
-                Vec::with_capacity(linked.len());
-            let mut updates: Vec<(PathBuf, PullRequestSummary)> = Vec::new();
-            for entry in &linked {
+            let fetched: Vec<_> = stream::iter(linked.into_iter().map(|entry| async move {
                 let pr_ref = goat2_contracts::PullRequestRef {
                     host: entry.summary.host.clone(),
                     repository: entry.summary.repository.clone(),
                     number: entry.summary.number,
                 };
-                match self
+                let result = self
                     .pull_request_get(entry.cwd.clone(), pr_ref, true, refresh)
-                    .await
-                {
+                    .await;
+                (entry, result)
+            }))
+            .buffered(THREAD_PR_FETCH_CONCURRENCY)
+            .collect()
+            .await;
+
+            let mut refreshed: Vec<(PullRequestSummary, Option<PullRequestDetail>)> =
+                Vec::with_capacity(fetched.len());
+            let mut updates: Vec<(PathBuf, PullRequestSummary)> = Vec::new();
+            for (entry, result) in fetched {
+                match result {
                     Ok((summary, detail)) => {
                         if summary != entry.summary {
-                            updates.push((entry.cwd.clone(), summary.clone()));
+                            updates.push((entry.cwd, summary.clone()));
                         }
                         refreshed.push((summary, detail));
                     }
                     Err(ForgeHostError::Unavailable(_)) => {
                         // Fall back to the cached linked summary if forge helper/credential is unavailable.
-                        refreshed.push((entry.summary.clone(), None));
+                        refreshed.push((entry.summary, None));
                     }
                     Err(err) => {
                         // Never let one stale/deleted/unreachable linked PR discard sibling updates
@@ -973,7 +1090,7 @@ impl ForgeHost {
                             error = %err,
                             "linked PR refresh failed; keeping cached summary"
                         );
-                        refreshed.push((entry.summary.clone(), None));
+                        refreshed.push((entry.summary, None));
                     }
                 }
             }
@@ -1279,6 +1396,72 @@ impl GhCliPrDriver {
         }
         Ok(String::from_utf8_lossy(&out_bytes).into_owned())
     }
+    async fn list_open_prs(
+        &self,
+        cwd: &Path,
+        head_branch: &str,
+        limit: &str,
+    ) -> Result<Vec<PullRequestSummary>, GitActionError> {
+        if head_branch.is_empty() || head_branch.starts_with('-') {
+            return Err(GitActionError::InvalidRequest(
+                "Invalid head branch name.".to_owned(),
+            ));
+        }
+        let stdout = self
+            .run_gh(
+                cwd,
+                &[
+                    "pr",
+                    "list",
+                    "--head",
+                    head_branch,
+                    "--state",
+                    "open",
+                    "--limit",
+                    limit,
+                    "--json",
+                    "number,title,url,state,isDraft,headRefName,baseRefName,updatedAt",
+                ],
+                None,
+            )
+            .await?;
+        let list: Vec<GhPrJson> = serde_json::from_str(&stdout).map_err(|_| {
+            GitActionError::ForgeFailed("Failed to parse forge pull request response.".to_owned())
+        })?;
+        let synced_at = now_rfc3339();
+        let mut results = Vec::with_capacity(list.len());
+        for item in list {
+            let (host, repository, parsed_number) =
+                parse_pr_url_identity(&item.url).ok_or_else(|| {
+                    GitActionError::ForgeFailed(
+                        "Forge returned an invalid pull request URL.".to_owned(),
+                    )
+                })?;
+            let number = NonZeroU32::new(item.number).unwrap_or(parsed_number);
+            results.push(PullRequestSummary {
+                host,
+                repository,
+                number,
+                url: item.url,
+                state: gh_state(&item.state),
+                title: item.title,
+                head_branch: item.head_ref_name,
+                base_branch: item.base_ref_name,
+                is_draft: item.is_draft,
+                updated_at: item.updated_at,
+                synced_at: synced_at.clone(),
+                author: None,
+                additions: None,
+                deletions: None,
+                changed_files: None,
+                review_decision: None,
+                checks_state: None,
+                mergeability: None,
+                rebase_required: None,
+            });
+        }
+        Ok(results)
+    }
 }
 
 #[derive(Deserialize)]
@@ -1336,60 +1519,20 @@ impl ForgePrDriver for GhCliPrDriver {
         cwd: &Path,
         head_branch: &str,
     ) -> Result<Option<PullRequestSummary>, GitActionError> {
-        if head_branch.is_empty() || head_branch.starts_with('-') {
-            return Err(GitActionError::InvalidRequest(
-                "Invalid head branch name.".to_owned(),
-            ));
-        }
-        let stdout = self
-            .run_gh(
-                cwd,
-                &[
-                    "pr",
-                    "list",
-                    "--head",
-                    head_branch,
-                    "--state",
-                    "open",
-                    "--limit",
-                    "1",
-                    "--json",
-                    "number,title,url,state,isDraft,headRefName,baseRefName,updatedAt",
-                ],
-                None,
-            )
-            .await?;
-        let list: Vec<GhPrJson> = serde_json::from_str(&stdout).map_err(|_| {
-            GitActionError::ForgeFailed("Failed to parse forge pull request response.".to_owned())
-        })?;
-        let Some(first) = list.into_iter().next() else {
-            return Ok(None);
-        };
-        let (host, repository, number) = parse_pr_url_identity(&first.url).ok_or_else(|| {
-            GitActionError::ForgeFailed("Forge returned an invalid pull request URL.".to_owned())
-        })?;
-        let number = NonZeroU32::new(first.number).unwrap_or(number);
-        Ok(Some(PullRequestSummary {
-            host,
-            repository,
-            number,
-            url: first.url,
-            state: gh_state(&first.state),
-            title: first.title,
-            head_branch: first.head_ref_name,
-            base_branch: first.base_ref_name,
-            is_draft: first.is_draft,
-            updated_at: first.updated_at,
-            synced_at: now_rfc3339(),
-            author: None,
-            additions: None,
-            deletions: None,
-            changed_files: None,
-            review_decision: None,
-            checks_state: None,
-            mergeability: None,
-            rebase_required: None,
-        }))
+        Ok(self
+            .list_open_prs(cwd, head_branch, "1")
+            .await?
+            .into_iter()
+            .next())
+    }
+
+    async fn find_open_prs(
+        &self,
+        cwd: &Path,
+        head_branch: &str,
+    ) -> Result<Vec<PullRequestSummary>, GitActionError> {
+        self.list_open_prs(cwd, head_branch, GH_DISCOVER_OPEN_PRS_LIMIT)
+            .await
     }
 
     async fn create_pr(

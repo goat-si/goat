@@ -269,6 +269,10 @@ impl ThreadStore for SearchingStore {
         self.inner.backfill_launched_by(id, launched_by)
     }
 
+    fn index_complete(&self) -> bool {
+        self.inner.index_complete()
+    }
+
     fn flush(&self) -> StoreResult<()> {
         self.inner.flush()
     }

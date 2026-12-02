@@ -5,9 +5,15 @@
 //! for unit tests.
 
 use std::path::Path;
+use std::time::Duration;
 
 use goat2_contracts::{ModelSelection, RuntimeMode};
 use rusqlite::{Connection, OptionalExtension, Row, params};
+
+const SQLITE_BUSY_TIMEOUT_MS: u64 = 5000;
+const SQLITE_WAL_AUTOCHECKPOINT_PAGES: u32 = 1000;
+const SQLITE_INCREMENTAL_VACUUM_PAGES: u32 = 256;
+const SCHEDULE_MAINTENANCE_WRITE_INTERVAL: u64 = 64;
 
 use super::time::{compute_next_run_ms, format_rfc3339_ms};
 use super::{
@@ -103,6 +109,48 @@ const SELECT_TASK_COLUMNS: &str = "
 /// SQLite-backed store for scheduled tasks and webhook deliveries.
 pub struct ScheduleStore {
     conn: Connection,
+    writes_since_maintenance: u64,
+}
+
+fn configure_auto_vacuum(conn: &Connection) -> Result<(), rusqlite::Error> {
+    let page_count: i64 = conn.pragma_query_value(None, "page_count", |r| r.get(0))?;
+    let current: i64 = conn.pragma_query_value(None, "auto_vacuum", |r| r.get(0))?;
+    if current != 2 {
+        conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+        if page_count > 0 {
+            let _ = conn.execute_batch("VACUUM;");
+        }
+    }
+    Ok(())
+}
+
+fn maintain_sqlite(conn: &Connection, vacuum_pages: u32, truncate: bool) {
+    // PRAGMA incremental_vacuum(N) yields one row per freed page; step through all rows so
+    // up to N pages are reclaimed rather than stopping after 1 page.
+    if let Ok(mut stmt) = conn.prepare(&format!("PRAGMA incremental_vacuum({vacuum_pages});"))
+        && let Ok(mut rows) = stmt.query([])
+    {
+        while let Ok(Some(_)) = rows.next() {}
+    }
+    let passive: rusqlite::Result<(i64, i64, i64)> =
+        conn.query_row("PRAGMA wal_checkpoint(PASSIVE);", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        });
+    let can_truncate = match passive {
+        Ok((busy, log, checkpointed)) => truncate || (busy == 0 && log > 0 && checkpointed == log),
+        Err(_) => false,
+    };
+    if can_truncate {
+        let _ = conn.busy_timeout(Duration::ZERO);
+        let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE);", [], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        });
+        let _ = conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS));
+    }
 }
 
 impl ScheduleStore {
@@ -116,10 +164,16 @@ impl ScheduleStore {
         let path = data_dir.join(SCHEDULED_TASKS_DB_FILE);
         ensure_private_file(&path);
         let conn = Connection::open(&path).map_err(db_err)?;
+        conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))
+            .map_err(db_err)?;
+        // Must be configured before journal_mode=WAL or table creation on a brand-new DB.
+        configure_auto_vacuum(&conn).map_err(db_err)?;
+        conn.pragma_update(None, "journal_mode", "WAL")
+            .map_err(db_err)?;
+        conn.pragma_update(None, "wal_autocheckpoint", SQLITE_WAL_AUTOCHECKPOINT_PAGES)
+            .map_err(db_err)?;
         conn.execute_batch(
-            "PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = NORMAL;
-             PRAGMA busy_timeout = 5000;
+            "PRAGMA synchronous = NORMAL;
              PRAGMA foreign_keys = ON;",
         )
         .map_err(db_err)?;
@@ -133,19 +187,40 @@ impl ScheduleStore {
                 ensure_private_file(side_path);
             }
         }
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            writes_since_maintenance: 0,
+        })
     }
 
     /// Open an isolated in-memory SQLite store (for unit tests).
     pub fn open_in_memory() -> Result<Self, ScheduleError> {
         let conn = Connection::open_in_memory().map_err(db_err)?;
         conn.execute_batch(
-            "PRAGMA busy_timeout = 5000;
+            "PRAGMA auto_vacuum = INCREMENTAL;
+             PRAGMA busy_timeout = 5000;
              PRAGMA foreign_keys = ON;",
         )
         .map_err(db_err)?;
         conn.execute_batch(SCHEMA_SQL).map_err(db_err)?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            writes_since_maintenance: 0,
+        })
+    }
+
+    /// Best-effort SQLite hygiene: bounded incremental vacuum + non-blocking WAL checkpoint.
+    /// Never fails callers or stalls writers on `SQLITE_BUSY`.
+    pub fn maintain(&mut self, truncate: bool) {
+        maintain_sqlite(&self.conn, SQLITE_INCREMENTAL_VACUUM_PAGES, truncate);
+        self.writes_since_maintenance = 0;
+    }
+
+    fn record_write(&mut self) {
+        self.writes_since_maintenance = self.writes_since_maintenance.saturating_add(1);
+        if self.writes_since_maintenance >= SCHEDULE_MAINTENANCE_WRITE_INTERVAL {
+            self.maintain(false);
+        }
     }
 
     pub fn insert_task(&mut self, task: &TaskRecord) -> Result<(), ScheduleError> {
@@ -210,6 +285,7 @@ impl ScheduleStore {
                 ],
             )
             .map_err(db_err)?;
+        self.record_write();
         Ok(())
     }
 
@@ -334,6 +410,7 @@ impl ScheduleStore {
                 task.id
             )));
         }
+        self.record_write();
         Ok(())
     }
 
@@ -342,6 +419,9 @@ impl ScheduleStore {
             .conn
             .execute("DELETE FROM scheduled_tasks WHERE id = ?1", params![id])
             .map_err(db_err)?;
+        if changed > 0 {
+            self.record_write();
+        }
         Ok(changed > 0)
     }
 
@@ -607,6 +687,7 @@ impl ScheduleStore {
         )
         .map_err(db_err)?;
         tx.commit().map_err(db_err)?;
+        self.record_write();
         Ok(())
     }
 
@@ -702,6 +783,7 @@ impl ScheduleStore {
                 ],
             )
             .map_err(db_err)?;
+        self.record_write();
         Ok(())
     }
 

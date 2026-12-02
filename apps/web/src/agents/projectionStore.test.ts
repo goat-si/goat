@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { HostClient, HostSnapshot } from '../host/client.ts'
+import { CLOSED_THREADS_KEPT, type HostClient, type HostSnapshot } from '../host/client.ts'
 import { emptyState, emptyThread } from '../host/store.ts'
 import { blankCard, item } from '../host/fakeHost.ts'
 import type { NativeAgentRecord } from './model.ts'
@@ -165,5 +165,140 @@ describe('agent projection store', () => {
     expect(store.getSnapshot().complete).toBe(true)
     expect(vi.getTimerCount()).toBe(0)
     off()
+  })
+  it('releases HostSnapshot references on unsubscribe and evicts oldest closed stores past CLOSED_THREADS_KEPT', () => {
+    const f = fixture()
+    const snapshots: HostSnapshot[] = []
+    const originalStores = new Map<string, ReturnType<typeof getAgentProjectionStore>>()
+    const open = (id: string) => {
+      const next: HostSnapshot = {
+        ...f.get(),
+        state: {
+          ...f.get().state,
+          threads: {
+            ...f.get().state.threads,
+            [id]: { ...emptyThread(id, `sub-${id}`), caughtUp: true, cursor: { epoch: `e-${id}`, seq: 1 } },
+          },
+        },
+      }
+      snapshots.push(next)
+      f.change(next)
+      const store = getAgentProjectionStore(f.client, id)
+      originalStores.set(id, store)
+      const off = store.subscribe(() => {})
+      const token = store.getRecoveryGeneration()!
+      store.setRecoveredHistory({
+        epoch: `e-${id}`,
+        entries: new Map([['n', { ...record, epoch: `e-${id}`, subagentId: id }]]),
+        complete: true,
+        truncatedCount: 0,
+      }, token)
+      return { store, off }
+    }
+
+    // Keep one active thread open across all churn.
+    const active = open('active')
+    const ids = Array.from({ length: CLOSED_THREADS_KEPT + 5 }, (_, i) => `t${i}`)
+    for (const id of ids) {
+      const { store, off } = open(id)
+      off()
+      // Unsubscribed store must never retain any HostSnapshot object in its fields.
+      expect(Object.values(store).some(v => snapshots.includes(v as HostSnapshot))).toBe(false)
+    }
+
+    // Active store is unaffected and still the exact same instance.
+    expect(getAgentProjectionStore(f.client, 'active')).toBe(active.store)
+    expect(active.store.getSnapshot().entries).toHaveLength(1)
+
+    // Oldest closed stores past CLOSED_THREADS_KEPT were evicted and cleared.
+    const evictedIds = ids.slice(0, ids.length - CLOSED_THREADS_KEPT)
+    const keptIds = ids.slice(-CLOSED_THREADS_KEPT)
+    for (const id of keptIds) {
+      expect(getAgentProjectionStore(f.client, id)).toBe(originalStores.get(id))
+    }
+    for (const id of evictedIds) {
+      const evicted = originalStores.get(id)!
+      expect(evicted.getSnapshot().entries).toHaveLength(0)
+      expect(Object.values(evicted).some(v => snapshots.includes(v as HostSnapshot))).toBe(false)
+      expect(getAgentProjectionStore(f.client, id)).not.toBe(evicted)
+    }
+    active.off()
+  })
+  it('updates closed LRU order on touch/re-open and preserves referential stability and idempotent unsubscribe', () => {
+    vi.useFakeTimers(); vi.setSystemTime(0)
+    const f = fixture()
+    const makeThread = (id: string) => {
+      f.change({
+        ...f.get(),
+        state: {
+          ...f.get().state,
+          threads: {
+            ...f.get().state.threads,
+            [id]: { ...emptyThread(id, `sub-${id}`), caughtUp: true, cursor: { epoch: `e-${id}`, seq: 1 } },
+          },
+        },
+      })
+    }
+    const created = new Map<string, ReturnType<typeof getAgentProjectionStore>>()
+    for (let i = 0; i < CLOSED_THREADS_KEPT; i++) {
+      const id = `t${i}`
+      makeThread(id)
+      const store = getAgentProjectionStore(f.client, id)
+      created.set(id, store)
+      const off = store.subscribe(() => {})
+      const snap = store.getSnapshot()
+      expect(store.getSnapshot()).toBe(snap)
+      off()
+      // Calling unsubscribe twice must be a safe no-op.
+      off()
+    }
+
+    // Re-open and close t0 so t1 becomes the oldest closed thread.
+    const t0 = getAgentProjectionStore(f.client, 't0')
+    expect(t0).toBe(created.get('t0'))
+    const off0 = t0.subscribe(() => {})
+    off0()
+
+    // Open and close one more thread: t1 should be evicted, while t0 stays kept.
+    makeThread('t-new')
+    const tNew = getAgentProjectionStore(f.client, 't-new')
+    const offNew = tNew.subscribe(() => {})
+    offNew()
+
+    expect(getAgentProjectionStore(f.client, 't0')).toBe(created.get('t0'))
+    expect(getAgentProjectionStore(f.client, 't1')).not.toBe(created.get('t1'))
+  })
+  it('bounds unsubscribed stores created without subscribe and still detects coverage loss on re-subscribe', () => {
+    vi.useFakeTimers(); vi.setSystemTime(0)
+    const f = fixture()
+    const first = getAgentProjectionStore(f.client, 'never-0')
+    for (let i = 1; i <= CLOSED_THREADS_KEPT + 2; i++) {
+      getAgentProjectionStore(f.client, `never-${i}`)
+    }
+    expect(getAgentProjectionStore(f.client, 'never-0')).not.toBe(first)
+
+    // Verify coverage loss while unsubscribed invalidates recovered history on re-subscribe.
+    const p = getAgentProjectionStore(f.client, 'p')
+    const off1 = p.subscribe(() => {})
+    const token = p.getRecoveryGeneration()!
+    p.setRecoveredHistory({ epoch: 'e', entries: new Map([['n', record]]), complete: true, truncatedCount: 0 }, token)
+    expect(p.getSnapshot().entries).toHaveLength(1)
+    off1()
+
+    // While unsubscribed, HostClient snapshot loses nativeAgents coverage.
+    const state = f.get().state
+    f.change({
+      ...f.get(),
+      state: {
+        ...state,
+        threads: {
+          p: { ...state.threads.p!, nativeAgentsTruncated: 5, nativeAgentsFrom: 2 },
+        },
+      },
+    })
+    const off2 = p.subscribe(() => {})
+    expect(p.getSnapshot().entries).toHaveLength(0)
+    expect(p.hasCompleteRecoveredHistory(token)).toBe(false)
+    off2()
   })
 })

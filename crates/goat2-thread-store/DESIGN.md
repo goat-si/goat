@@ -49,15 +49,17 @@ store.index_complete() -> bool       // false: the last rebuild could not index 
 There is no call that reads every thread body. `find` and `cards_after` serve from the card set loaded
 from the index. `append` refuses `thread.created` and `checkpoint` (the store writes those).
 
-The experimental `recovery_scan` verifies small uncompacted histories (at most 512 records and
-16 MiB), rejects unsupported layouts, and holds the slot lock for its entire `(L, U]` snapshot.
-For merge-back admission, `recovery_boundary` and checked append rescan such small uncompacted logs
+The experimental `recovery_scan` verifies a bounded `(L, U]` window (at most 512 records and
+16 MiB) as a single snapshot under the slot lock: uncompacted logs are verified from seq 1 when
+within those bounds, and compacted logs verify segment tiling across sealed `.jsonl.zst` segments
+plus the active `goat.jsonl` while streaming any `.jsonl.zst` segments overlapping `(L, U]` with a
+bounded per-line reader. Logs exceeding the bounds or currently compacting fail closed.
+For merge-back admission, `recovery_boundary` and checked append rescan small uncompacted logs
 under the slot lock; larger or compacted logs receive a bounded head check. This rescan is not on
 the normal append hot path. Checked boundary and append refuse on Windows because file identity
 cannot be verified there. These APIs do not establish that a prior host and its detached admission
 tasks have stopped. They must not authorize a retry or negative recovery decision until the host
-supplies that lifetime fence and connects it to durable receipt ownership. The full paginated and
-compacted-history recovery required by P5-K remains to be implemented.
+supplies that lifetime fence and connects it to durable receipt ownership.
 
 Validation on append: one active run at a time; `run.accepted` / `run.finished` only for the active
 run; `input.changed` only for a queued input; `child.started` only for an existing child whose card

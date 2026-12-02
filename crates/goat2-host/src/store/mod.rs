@@ -208,6 +208,12 @@ pub trait ThreadStore: Send + Sync + 'static {
     ) -> StoreResult<Option<ThreadCard>> {
         Ok(None)
     }
+    /// True when the card index loaded every thread folder cleanly; false when one or more
+    /// folders could not be indexed and must not be treated as deleted.
+    fn index_complete(&self) -> bool {
+        true
+    }
+
     /// Write batched in-run card updates (called on a timer).
     fn flush(&self) -> StoreResult<()>;
 }
@@ -549,6 +555,10 @@ impl ThreadStore for LaneAStore {
         let lock = self.write_lock(id);
         let _write = lock.lock().expect("write");
         self.store.backfill_launched_by(id, launched_by)
+    }
+
+    fn index_complete(&self) -> bool {
+        self.store.index_complete()
     }
 
     fn flush(&self) -> StoreResult<()> {

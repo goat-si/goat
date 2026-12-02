@@ -1505,3 +1505,542 @@ async fn close_thread_with_timeout_cleans_local_state_when_daemon_is_wedged() {
 
     accept_task.abort();
 }
+
+#[tokio::test]
+async fn close_under_path_reaps_matching_and_nested_terminals_leaving_siblings_and_foreign_untouched()
+ {
+    let base = tempfile::tempdir().unwrap();
+    let wt = base.path().join("wt");
+    let wt_sub = wt.join("nested").join("dir");
+    let wt_sibling = base.path().join("wt-sibling");
+    let other = base.path().join("other");
+    std::fs::create_dir_all(&wt_sub).unwrap();
+    std::fs::create_dir_all(&wt_sibling).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+
+    // Verify component-boundary helper directly.
+    assert!(super::service::path_within(&wt, &wt));
+    assert!(super::service::path_within(&wt_sub, &wt));
+    assert!(!super::service::path_within(&wt_sibling, &wt));
+    assert!(!super::service::path_within(&other, &wt));
+
+    // Seed foreign unlabelled terminal and other-host terminal inside `wt` (neither may be killed).
+    let mut foreign_user = record("t1", json!({}), "live");
+    foreign_user["cwd"] = json!(wt.display().to_string());
+    let mut other_host = record(
+        "t2",
+        json!({LABEL_DATA: "/other/host/data", LABEL_THREAD: "thr_other"}),
+        "live",
+    );
+    other_host["cwd"] = json!(wt.display().to_string());
+
+    let core = FakeCore::start(vec![foreign_user, other_host]).await;
+    let terminals = TerminalService::new(config(&core));
+
+    let t_root = terminals
+        .open("thr_1", &wt.display().to_string(), vec![], 80, 24)
+        .await
+        .unwrap();
+    let t_sub = terminals
+        .open("thr_2", &wt_sub.display().to_string(), vec![], 80, 24)
+        .await
+        .unwrap();
+    let t_ended = terminals
+        .open("thr_1", &wt.display().to_string(), vec![], 80, 24)
+        .await
+        .unwrap();
+    core.finish(&t_ended.address, "exited", Some(0));
+    core.close_streams(
+        &t_ended.address,
+        json!({"reason": "exited", "exit_code": 0}),
+    );
+
+    let t_sibling = terminals
+        .open("thr_1", &wt_sibling.display().to_string(), vec![], 80, 24)
+        .await
+        .unwrap();
+    let t_other = terminals
+        .open("thr_2", &other.display().to_string(), vec![], 80, 24)
+        .await
+        .unwrap();
+
+    let closed = terminals.close_under_path(&wt).await.unwrap();
+    assert_eq!(closed, 3);
+
+    let log = core.log();
+    for addr in [&t_root.address, &t_sub.address] {
+        assert!(log.contains(&format!("kill {addr}")), "{log:?}");
+        assert!(log.contains(&format!("rm {addr}")), "{log:?}");
+    }
+    assert!(
+        !log.contains(&format!("kill {}", t_ended.address)),
+        "{log:?}"
+    );
+    assert!(log.contains(&format!("rm {}", t_ended.address)), "{log:?}");
+
+    // Sibling, unrelated, foreign-user, and other-host terminals are all untouched.
+    for addr in ["t1", "t2", &t_sibling.address, &t_other.address] {
+        assert!(!log.contains(&format!("kill {addr}")), "{log:?}");
+        assert!(!log.contains(&format!("rm {addr}")), "{log:?}");
+    }
+
+    let thr1_left = terminals.list("thr_1").await.unwrap();
+    assert_eq!(thr1_left.len(), 1);
+    assert_eq!(thr1_left[0].address, t_sibling.address);
+    let thr2_left = terminals.list("thr_2").await.unwrap();
+    assert_eq!(thr2_left.len(), 1);
+    assert_eq!(thr2_left[0].address, t_other.address);
+}
+
+#[tokio::test]
+async fn host_startup_reaps_orphan_terminals_and_preserves_active_and_foreign_terminals() {
+    use std::sync::Arc;
+
+    use goat2_contracts::{
+        EngineConfig, FollowUpMode, LogEvent, ThreadChanged, ThreadCreated, ThreadId, ThreadKind,
+    };
+
+    use crate::api::WsHost;
+    use crate::core::{Host, HostOptions};
+    use crate::engine::fake::{FakeEngine, FakeScript};
+    use crate::stall::StallRecorder;
+    use crate::store::{LaneAStore, ThreadStore};
+
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().to_path_buf();
+    let data_label = data.display().to_string();
+
+    let live_wt = data.join("worktrees").join("live-wt");
+    let gone_wt = data.join("worktrees").join("gone-wt");
+    std::fs::create_dir_all(&live_wt).unwrap();
+
+    // Populate store before Host::start: one active thread and one archived thread.
+    let (store, _) = LaneAStore::open(&data).unwrap();
+    let engine: EngineConfig = serde_json::from_value(json!({
+        "providerInstanceId": "codex",
+        "modelSelection": {"instanceId": "codex", "model": "test"},
+        "runtimeMode": "full-access",
+        "cwd": "/tmp"
+    }))
+    .unwrap();
+    for tid in ["thr_active", "thr_archived"] {
+        store
+            .create(
+                &ThreadId::from(tid),
+                ThreadCreated {
+                    kind: ThreadKind::User,
+                    title: tid.into(),
+                    project_id: None,
+                    bot_id: None,
+                    parent: None,
+                    launched_by: None,
+                    side_chat_of: None,
+                    forked_from: None,
+                    engine_ref: None,
+                    workspace: None,
+                    client_request_id: None,
+                    request_hash: None,
+                    engine: engine.clone(),
+                    follow_up_mode: FollowUpMode::Steer,
+                },
+            )
+            .unwrap();
+    }
+    store
+        .append(
+            &ThreadId::from("thr_archived"),
+            vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
+                archived_at: Some(Some("2026-12-01T00:00:00Z".into())),
+                ..Default::default()
+            }))],
+        )
+        .unwrap();
+
+    // Seed FakeCore with orphaned, active, and foreign terminals before Host::start.
+    let rec = |addr: &str, labels: serde_json::Value, state: &str, cwd: &str| {
+        let mut r = record(addr, labels, state);
+        r["cwd"] = json!(cwd);
+        r
+    };
+    let preload = vec![
+        // t1: deleted thread (live) -> REAP
+        rec(
+            "t1",
+            json!({LABEL_DATA: data_label, LABEL_THREAD: "thr_deleted"}),
+            "live",
+            "/tmp",
+        ),
+        // t2: deleted thread (finished) -> REAP
+        rec(
+            "t2",
+            json!({LABEL_DATA: data_label, LABEL_THREAD: "thr_deleted"}),
+            "finished",
+            "/tmp",
+        ),
+        // t3: archived thread (live) -> REAP
+        rec(
+            "t3",
+            json!({LABEL_DATA: data_label, LABEL_THREAD: "thr_archived"}),
+            "live",
+            "/tmp",
+        ),
+        // t4: active thread whose managed worktree under <data>/worktrees/ is gone -> REAP
+        rec(
+            "t4",
+            json!({LABEL_DATA: data_label, LABEL_THREAD: "thr_active"}),
+            "live",
+            &gone_wt.display().to_string(),
+        ),
+        // t5: active thread in existing managed worktree -> KEEP
+        rec(
+            "t5",
+            json!({LABEL_DATA: data_label, LABEL_THREAD: "thr_active"}),
+            "live",
+            &live_wt.display().to_string(),
+        ),
+        // t6: active thread finished terminal -> KEEP
+        rec(
+            "t6",
+            json!({LABEL_DATA: data_label, LABEL_THREAD: "thr_active"}),
+            "finished",
+            "/tmp",
+        ),
+        // t7: unlabelled user terminal in gone_wt -> KEEP (never kill foreign terminals)
+        rec("t7", json!({}), "live", &gone_wt.display().to_string()),
+        // t8: another host's terminal claiming thr_deleted -> KEEP
+        rec(
+            "t8",
+            json!({LABEL_DATA: "/another/host/data", LABEL_THREAD: "thr_deleted"}),
+            "live",
+            "/tmp",
+        ),
+    ];
+    let core = FakeCore::start(preload).await;
+
+    let mut opts = HostOptions::new(data.clone(), 1, "token".into(), "/tmp".into());
+    opts.terminal_config = Some(TerminalConfig {
+        data_dir: data.clone(),
+        socket: core.socket.clone(),
+        hc_program: None,
+        history_lines: 5_000,
+        history_bytes: 1 << 20,
+    });
+    let host = Host::open(
+        opts,
+        Arc::new(store),
+        Arc::new(FakeEngine::new(FakeScript::default())),
+        StallRecorder::open(&data).unwrap(),
+    )
+    .unwrap();
+    host.start(&[]).await.unwrap();
+
+    // Poll (bounded, 10s for loaded CI/Dev gates) until startup orphan sweep removes t1..t4.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let log = core.log();
+        let all_reaped = ["rm t1", "rm t2", "rm t3", "rm t4"]
+            .iter()
+            .all(|entry| log.iter().any(|l| l == entry));
+        if all_reaped {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for startup orphan terminal reaping; log={log:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let log = core.log();
+    for addr in ["t1", "t3", "t4"] {
+        assert!(log.contains(&format!("kill {addr}")), "{log:?}");
+        assert!(log.contains(&format!("rm {addr}")), "{log:?}");
+    }
+    assert!(!log.contains(&"kill t2".to_string()), "{log:?}");
+    assert!(log.contains(&"rm t2".to_string()), "{log:?}");
+
+    for keep in ["t5", "t6", "t7", "t8"] {
+        assert!(!log.contains(&format!("kill {keep}")), "{log:?}");
+        assert!(!log.contains(&format!("rm {keep}")), "{log:?}");
+    }
+
+    let active_left = host.terminals().unwrap().list("thr_active").await.unwrap();
+    let addrs: Vec<&str> = active_left.iter().map(|t| t.address.as_str()).collect();
+    assert_eq!(addrs, vec!["t5", "t6"]);
+
+    host.shutdown().await;
+
+    // Also verify persisted terminal-sessions.json triggers startup reaping even when zero
+    // threads remain in the store (e.g. crash after deleting the last thread) and removes stale
+    // session metadata cleanly once all orphans are reaped.
+    let dir2 = tempfile::tempdir().unwrap();
+    let data2 = dir2.path().to_path_buf();
+    let core2 = FakeCore::start(vec![]).await;
+    let cfg2 = TerminalConfig {
+        data_dir: data2.clone(),
+        socket: core2.socket.clone(),
+        hc_program: None,
+        history_lines: 5_000,
+        history_bytes: 1 << 20,
+    };
+    let svc_before_crash = TerminalService::new(cfg2.clone());
+    let leaked = svc_before_crash
+        .open("thr_gone_last", "/tmp", vec![], 80, 24)
+        .await
+        .unwrap();
+    assert!(svc_before_crash.has_persisted_sessions());
+    drop(svc_before_crash);
+
+    let (store2, _) = LaneAStore::open(&data2).unwrap();
+    let mut opts2 = HostOptions::new(data2.clone(), 2, "token".into(), "/tmp".into());
+    opts2.terminal_config = Some(cfg2);
+    let host2 = Host::open(
+        opts2,
+        Arc::new(store2),
+        Arc::new(FakeEngine::new(FakeScript::default())),
+        StallRecorder::open(&data2).unwrap(),
+    )
+    .unwrap();
+    host2.start(&[]).await.unwrap();
+
+    let deadline2 = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !core2.log().contains(&format!("rm {}", leaked.address)) {
+        assert!(
+            tokio::time::Instant::now() < deadline2,
+            "timed out waiting for persisted-session startup reap; log={:?}",
+            core2.log()
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(core2.log().contains(&format!("kill {}", leaked.address)));
+    assert!(!host2.terminals().unwrap().has_persisted_sessions());
+    assert!(!data2.join("terminal-sessions.json").exists());
+
+    host2.shutdown().await;
+}
+
+#[tokio::test]
+async fn host_startup_preserves_terminals_for_unindexed_or_corrupt_thread_folders() {
+    use std::sync::Arc;
+
+    use crate::api::WsHost;
+    use crate::core::{Host, HostOptions};
+    use crate::engine::fake::{FakeEngine, FakeScript};
+    use crate::stall::StallRecorder;
+    use crate::store::{LaneAStore, ThreadStore};
+
+    // Case 1: A thread folder exists on disk with corrupt/unindexed log so `store.card(...)` is
+    // None AND `store.index_complete()` is false. Startup sweep must fail safe and keep both the
+    // unindexed thread's terminal AND any other missing-from-index thread's terminal untouched.
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().to_path_buf();
+    let data_label = data.display().to_string();
+
+    let corrupt_dir = data.join("threads").join("thr_corrupt");
+    std::fs::create_dir_all(&corrupt_dir).unwrap();
+    std::fs::write(corrupt_dir.join("log.jsonl"), b"{not valid json\n").unwrap();
+
+    // Force a clean rebuild so `store.index_complete()` reflects the unindexed corrupt folder.
+    let (store, report) = LaneAStore::open(&data).unwrap();
+    assert!(
+        !report.unindexed.is_empty(),
+        "expected corrupt thread folder in report.unindexed"
+    );
+    assert!(
+        !store.index_complete(),
+        "expected store.index_complete() == false when an unindexed folder exists"
+    );
+    assert!(
+        store
+            .card(&goat2_contracts::ThreadId::from("thr_corrupt"))
+            .is_none()
+    );
+
+    let core = FakeCore::start(vec![
+        record(
+            "t1",
+            json!({LABEL_DATA: data_label, LABEL_THREAD: "thr_corrupt"}),
+            "live",
+        ),
+        record(
+            "t2",
+            json!({LABEL_DATA: data_label, LABEL_THREAD: "thr_other_missing"}),
+            "live",
+        ),
+    ])
+    .await;
+
+    // Seed terminal-sessions.json so Host::start definitely triggers the startup orphan sweep.
+    let cfg = TerminalConfig {
+        data_dir: data.clone(),
+        socket: core.socket.clone(),
+        hc_program: None,
+        history_lines: 5_000,
+        history_bytes: 1 << 20,
+    };
+    std::fs::write(
+        data.join("terminal-sessions.json"),
+        serde_json::to_vec(&json!([
+            {"address": "t1", "threadId": "thr_corrupt", "cwd": "/tmp"},
+            {"address": "t2", "threadId": "thr_other_missing", "cwd": "/tmp"}
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let mut lists = core.lists();
+    let mut opts = HostOptions::new(data.clone(), 1, "token".into(), "/tmp".into());
+    opts.terminal_config = Some(cfg);
+    let host = Host::open(
+        opts,
+        Arc::new(store),
+        Arc::new(FakeEngine::new(FakeScript::default())),
+        StallRecorder::open(&data).unwrap(),
+    )
+    .unwrap();
+    host.start(&[]).await.unwrap();
+
+    // Wait until the startup sweep actually ran `terminal.list` on FakeCore.
+    tokio::time::timeout(Duration::from_secs(10), lists.wait_for(|&n| n >= 1))
+        .await
+        .expect("startup sweep should run terminal.list")
+        .unwrap();
+    // Give the sweep task a moment to complete any follow-up RPCs (there should be none).
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let log = core.log();
+    assert!(
+        !log.iter()
+            .any(|l| l.starts_with("kill ") || l.starts_with("rm ")),
+        "startup sweep must never reap terminals while index_complete() is false; log={log:?}"
+    );
+    assert_eq!(
+        host.terminals()
+            .unwrap()
+            .list("thr_corrupt")
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        host.terminals()
+            .unwrap()
+            .list("thr_other_missing")
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    host.shutdown().await;
+
+    // Case 2: Even when `index_complete()` is true, a thread whose folder still exists on disk
+    // (e.g., mid-creation or unindexed dir without a card) is preserved while a genuinely deleted
+    // thread (folder absent) IS reaped.
+    let dir2 = tempfile::tempdir().unwrap();
+    let data2 = dir2.path().to_path_buf();
+    let data2_label = data2.display().to_string();
+    let (store2, _) = LaneAStore::open(&data2).unwrap();
+    assert!(store2.index_complete());
+    // Create an unindexed folder on disk after opening the store (folder exists, no card).
+    std::fs::create_dir_all(data2.join("threads").join("thr_folder_only")).unwrap();
+
+    let core2 = FakeCore::start(vec![
+        record(
+            "t1",
+            json!({LABEL_DATA: data2_label, LABEL_THREAD: "thr_folder_only"}),
+            "live",
+        ),
+        record(
+            "t2",
+            json!({LABEL_DATA: data2_label, LABEL_THREAD: "thr_truly_deleted"}),
+            "live",
+        ),
+    ])
+    .await;
+    std::fs::write(
+        data2.join("terminal-sessions.json"),
+        serde_json::to_vec(&json!([
+            {"address": "t1", "threadId": "thr_folder_only", "cwd": "/tmp"},
+            {"address": "t2", "threadId": "thr_truly_deleted", "cwd": "/tmp"}
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let mut opts2 = HostOptions::new(data2.clone(), 1, "token".into(), "/tmp".into());
+    opts2.terminal_config = Some(TerminalConfig {
+        data_dir: data2.clone(),
+        socket: core2.socket.clone(),
+        hc_program: None,
+        history_lines: 5_000,
+        history_bytes: 1 << 20,
+    });
+    let host2 = Host::open(
+        opts2,
+        Arc::new(store2),
+        Arc::new(FakeEngine::new(FakeScript::default())),
+        StallRecorder::open(&data2).unwrap(),
+    )
+    .unwrap();
+    host2.start(&[]).await.unwrap();
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !core2.log().contains(&"rm t2".to_string()) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "expected truly deleted thread terminal t2 to be reaped; log={:?}",
+            core2.log()
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let log2 = core2.log();
+    assert!(log2.contains(&"kill t2".to_string()), "{log2:?}");
+    assert!(!log2.contains(&"kill t1".to_string()), "{log2:?}");
+    assert!(!log2.contains(&"rm t1".to_string()), "{log2:?}");
+    assert_eq!(
+        host2
+            .terminals()
+            .unwrap()
+            .list("thr_folder_only")
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    host2.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn reap_orphan_terminals_without_running_core_never_spawns_hc() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("hc-was-spawned");
+    let sentinel = dir.path().join("fake-hc");
+    std::fs::write(
+        &sentinel,
+        format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()),
+    )
+    .unwrap();
+    let mut perms = std::fs::metadata(&sentinel).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&sentinel, perms).unwrap();
+
+    let terminals = TerminalService::new(TerminalConfig {
+        data_dir: PathBuf::from(DATA),
+        socket: dir.path().join("missing.sock"),
+        hc_program: Some(sentinel),
+        history_lines: 100,
+        history_bytes: 1024,
+    });
+
+    let reaped = terminals.reap_orphan_terminals(|_| false).await.unwrap();
+    assert_eq!(reaped, 0);
+    assert!(
+        !marker.exists(),
+        "reap_orphan_terminals must never spawn hc server start when no core is listening"
+    );
+}

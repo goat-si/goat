@@ -32,6 +32,8 @@ use super::{
 
 /// Upper bound on ticker sleep duration so injected clocks or external wakeups never stall long.
 const MAX_TICK_SLEEP: Duration = Duration::from_secs(5);
+/// Interval between periodic non-blocking SQLite vacuum + WAL checkpoint passes.
+const STORE_MAINTENANCE_INTERVAL_MS: i64 = 5 * 60 * 1000;
 
 /// Host-owned scheduled task registry, persistence facade, and background runner.
 pub struct ScheduledTaskService {
@@ -577,8 +579,11 @@ impl ScheduledTaskService {
     }
 
     async fn ticker_loop(self: Arc<Self>, host: Host) {
+        let mut last_maintenance_ms = self.now_ms();
         loop {
             if host.is_shutting_down() {
+                let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
+                store.maintain(true);
                 return;
             }
 
@@ -587,6 +592,13 @@ impl ScheduledTaskService {
             let notified = self.wake.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
+
+            let now_ms = self.now_ms();
+            if now_ms.saturating_sub(last_maintenance_ms) >= STORE_MAINTENANCE_INTERVAL_MS {
+                let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
+                store.maintain(true);
+                last_maintenance_ms = now_ms;
+            }
 
             let earliest = {
                 let store = self.store.lock().unwrap_or_else(|p| p.into_inner());

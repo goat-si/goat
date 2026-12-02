@@ -384,6 +384,8 @@ pub struct AssetService {
     /// Serializes index read-modify-write (one host, few writers).
     index_lock: Mutex<()>,
     workspace_reads: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    test_body_bytes_read: Arc<std::sync::atomic::AtomicU64>,
 }
 
 fn now_ms() -> u64 {
@@ -496,6 +498,90 @@ pub fn content_type_for_path(path: &Path) -> &'static str {
     }
 }
 
+/// Valid single-component blob filename inside `<thread_dir>/blobs/`.
+fn valid_blob_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 255
+        && !name.starts_with('.')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+#[cfg(unix)]
+fn open_blob_no_follow(dir: &Path, name: &str) -> Result<std::fs::File, AssetError> {
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+
+    let c_dir = CString::new(dir.as_os_str().as_bytes()).map_err(|_| AssetError::NotFound)?;
+    let c_name = CString::new(name).map_err(|_| AssetError::NotFound)?;
+    // SAFETY: c_dir is a valid NUL-terminated path; the returned descriptor is owned below.
+    let dir_fd = unsafe {
+        libc::open(
+            c_dir.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if dir_fd < 0 {
+        return Err(AssetError::NotFound);
+    }
+    // SAFETY: dir_fd is a fresh descriptor we own.
+    let dir_fd = unsafe { OwnedFd::from_raw_fd(dir_fd) };
+    // SAFETY: dir_fd is open; c_name is a validated single path component.
+    let fd = unsafe {
+        libc::openat(
+            dir_fd.as_raw_fd(),
+            c_name.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(AssetError::NotFound);
+    }
+    // SAFETY: fd is a fresh descriptor we own.
+    let file = unsafe { std::fs::File::from_raw_fd(fd) };
+    if !file.metadata().is_ok_and(|m| m.is_file()) {
+        return Err(AssetError::NotFound);
+    }
+    Ok(file)
+}
+
+#[cfg(not(unix))]
+fn open_blob_no_follow(dir: &Path, name: &str) -> Result<std::fs::File, AssetError> {
+    if std::fs::symlink_metadata(dir)
+        .map_err(|_| AssetError::NotFound)?
+        .file_type()
+        .is_symlink()
+    {
+        return Err(AssetError::NotFound);
+    }
+    let path = dir.join(name);
+    if std::fs::symlink_metadata(&path)
+        .map_err(|_| AssetError::NotFound)?
+        .file_type()
+        .is_symlink()
+    {
+        return Err(AssetError::NotFound);
+    }
+    let file = std::fs::File::open(path).map_err(|_| AssetError::NotFound)?;
+    if !file.metadata().is_ok_and(|m| m.is_file()) {
+        return Err(AssetError::NotFound);
+    }
+    Ok(file)
+}
+
+/// An asset file opened symlink-safely with its size, normalized content type, and parsed range.
+struct OpenedAsset {
+    file: std::fs::File,
+    content_type: String,
+    total: u64,
+    range: Option<(u64, u64)>,
+    enforce_workspace_cap: bool,
+}
+
+const STREAM_CHUNK_SIZE: usize = 64 * 1024;
+
 impl AssetService {
     pub fn new(
         threads_dir: PathBuf,
@@ -509,7 +595,21 @@ impl AssetService {
             claims: Mutex::new(HashMap::new()),
             index_lock: Mutex::new(()),
             workspace_reads: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            test_body_bytes_read: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_body_bytes_read(&self) -> u64 {
+        self.test_body_bytes_read
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reset_test_body_bytes_read(&self) {
+        self.test_body_bytes_read
+            .store(0, std::sync::atomic::Ordering::SeqCst);
     }
 
     fn index_path(&self, thread_id: &ThreadId) -> Result<PathBuf, AssetError> {
@@ -799,11 +899,46 @@ impl AssetService {
         self.serve_range(token, None)
     }
 
-    /// [Self::serve] for an HTTP `Range` header: both workspace files and thread blobs answer a
-    /// valid byte range with 206 Partial Content (`RangeAsk::Bytes`), or 416 when unsatisfiable
-    /// (enabling video/audio scrubbing on thread attachments as well as large workspace file
-    /// paging); a request without a range gets the whole asset.
-    pub fn serve_range(&self, token: &str, range: Option<&str>) -> Result<ServedAsset, AssetError> {
+    /// Open the kept thread blob file symlink-safely without reading its payload into RAM.
+    fn open_thread_blob_file(
+        &self,
+        thread_id: &ThreadId,
+        attachment_id: &str,
+    ) -> Result<(std::fs::File, String), AssetError> {
+        if !valid_attachment_id(attachment_id) {
+            return Err(AssetError::InvalidId);
+        }
+        let thread_dir =
+            thread_folder(&self.threads_dir, thread_id).ok_or(AssetError::InvalidId)?;
+        if !std::fs::symlink_metadata(&thread_dir).is_ok_and(|m| m.is_dir()) {
+            return Err(AssetError::NotFound);
+        }
+        let index_path = thread_dir.join(INDEX_FILE);
+        let entry = {
+            let _guard = self.index_lock.lock().expect("asset index");
+            Self::read_index(&index_path)?
+                .attachments
+                .get(attachment_id)
+                .cloned()
+                .ok_or(AssetError::NotFound)?
+        };
+        let blob_name = entry
+            .blob
+            .path
+            .strip_prefix("blobs/")
+            .filter(|n| valid_blob_name(n))
+            .ok_or(AssetError::NotFound)?;
+        let file = open_blob_no_follow(&thread_dir.join("blobs"), blob_name)?;
+        // Only a type this service keeps is served as such (an edited index serves bytes).
+        let mime = normalize_thread_blob_mime(&entry.mime)
+            .unwrap_or("application/octet-stream")
+            .to_string();
+        Ok((file, mime))
+    }
+
+    /// Resolve a minted token and open the underlying file (symlink-safely) with parsed range
+    /// metadata, reading zero payload bytes.
+    fn open_for_http(&self, token: &str, range: Option<&str>) -> Result<OpenedAsset, AssetError> {
         let source = {
             let claims = self.claims.lock().expect("asset claims");
             let claim = claims.get(token).ok_or(AssetError::NotFound)?;
@@ -812,37 +947,13 @@ impl AssetService {
             }
             claim.source.clone()
         };
-        match source {
+        let (file, content_type, enforce_workspace_cap) = match source {
             AssetSource::ThreadBlob {
                 thread_id,
                 attachment_id,
             } => {
-                // Kept pages are up to 25 MiB: the same in-memory read slots as workspace files
-                // (lane E review of 8c583c014a).
-                let _slot = WorkspaceRead::take(&self.workspace_reads).ok_or(AssetError::Busy)?;
-                let (bytes, mime) = self.read_thread_blob(&thread_id, &attachment_id)?;
-                let total = bytes.len() as u64;
-                match parse_range(range, total) {
-                    RangeAsk::Unsatisfiable => Err(AssetError::Unsatisfiable(total)),
-                    RangeAsk::Bytes(start, end) => {
-                        let slice = bytes
-                            .get(start as usize..=end as usize)
-                            .ok_or(AssetError::Unsatisfiable(total))?
-                            .to_vec();
-                        Ok(ServedAsset {
-                            bytes: slice,
-                            content_type: mime,
-                            total,
-                            range: Some((start, end)),
-                        })
-                    }
-                    RangeAsk::Whole => Ok(ServedAsset {
-                        bytes,
-                        content_type: mime,
-                        total,
-                        range: None,
-                    }),
-                }
+                let (file, mime) = self.open_thread_blob_file(&thread_id, &attachment_id)?;
+                (file, mime, false)
             }
             AssetSource::WorkspaceFile { cwd, relative_path } => {
                 // Resolved again with the asset rules and opened without following links (P3-F).
@@ -852,48 +963,88 @@ impl AssetService {
                     self.internal_dir.as_deref(),
                 )
                 .map_err(|_| AssetError::Outside)?;
-                // At most MAX_WORKSPACE_READS files in memory at once (lane E review P2 on 6081a8a).
-                let _slot = WorkspaceRead::take(&self.workspace_reads).ok_or(AssetError::Busy)?;
-                use std::io::{Read, Seek, SeekFrom};
-                let total = file.metadata().map_err(|_| AssetError::NotFound)?.len();
-                let content_type = content_type_for_path(&path).to_string();
-                match parse_range(range, total) {
-                    RangeAsk::Unsatisfiable => Err(AssetError::Unsatisfiable(total)),
-                    RangeAsk::Bytes(start, end) => {
-                        let mut file = file;
-                        file.seek(SeekFrom::Start(start))
-                            .map_err(|_| AssetError::NotFound)?;
-                        let mut bytes = Vec::new();
-                        file.take(end - start + 1)
-                            .read_to_end(&mut bytes)
-                            .map_err(|_| AssetError::NotFound)?;
-                        if bytes.is_empty() {
-                            return Err(AssetError::Unsatisfiable(0));
-                        }
-                        let end = start + (bytes.len() as u64) - 1;
-                        Ok(ServedAsset {
-                            bytes,
-                            content_type,
-                            total,
-                            range: Some((start, end)),
-                        })
-                    }
-                    RangeAsk::Whole => {
-                        let mut bytes = Vec::new();
-                        file.take(MAX_WORKSPACE_FILE + 1)
-                            .read_to_end(&mut bytes)
-                            .map_err(|_| AssetError::NotFound)?;
-                        if bytes.len() as u64 > MAX_WORKSPACE_FILE {
-                            return Err(AssetError::TooLarge);
-                        }
-                        Ok(ServedAsset {
-                            bytes,
-                            content_type,
-                            total,
-                            range: None,
-                        })
-                    }
+                (file, content_type_for_path(&path).to_string(), true)
+            }
+        };
+        let total = file.metadata().map_err(|_| AssetError::NotFound)?.len();
+        match parse_range(range, total) {
+            RangeAsk::Unsatisfiable => Err(AssetError::Unsatisfiable(total)),
+            RangeAsk::Bytes(start, end) => Ok(OpenedAsset {
+                file,
+                content_type,
+                total,
+                range: Some((start, end)),
+                enforce_workspace_cap,
+            }),
+            RangeAsk::Whole => {
+                if enforce_workspace_cap && total > MAX_WORKSPACE_FILE {
+                    return Err(AssetError::TooLarge);
                 }
+                Ok(OpenedAsset {
+                    file,
+                    content_type,
+                    total,
+                    range: None,
+                    enforce_workspace_cap,
+                })
+            }
+        }
+    }
+
+    /// [Self::serve] for an HTTP `Range` header: both workspace files and thread blobs answer a
+    /// valid byte range with 206 Partial Content (`RangeAsk::Bytes`), or 416 when unsatisfiable
+    /// (enabling video/audio scrubbing on thread attachments as well as large workspace file
+    /// paging); a request without a range gets the whole asset.
+    pub fn serve_range(&self, token: &str, range: Option<&str>) -> Result<ServedAsset, AssetError> {
+        use std::io::{Read, Seek, SeekFrom};
+        let opened = self.open_for_http(token, range)?;
+        let _slot = WorkspaceRead::take(&self.workspace_reads).ok_or(AssetError::Busy)?;
+        let mut file = opened.file;
+        let total = opened.total;
+        match opened.range {
+            Some((start, end)) => {
+                file.seek(SeekFrom::Start(start))
+                    .map_err(|_| AssetError::NotFound)?;
+                let mut bytes = Vec::new();
+                file.take(end - start + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(|_| AssetError::NotFound)?;
+                #[cfg(test)]
+                self.test_body_bytes_read
+                    .fetch_add(bytes.len() as u64, std::sync::atomic::Ordering::SeqCst);
+                if bytes.is_empty() {
+                    return Err(AssetError::Unsatisfiable(0));
+                }
+                let end = start + (bytes.len() as u64) - 1;
+                Ok(ServedAsset {
+                    bytes,
+                    content_type: opened.content_type,
+                    total,
+                    range: Some((start, end)),
+                })
+            }
+            None => {
+                let mut bytes = Vec::new();
+                if opened.enforce_workspace_cap {
+                    file.take(MAX_WORKSPACE_FILE + 1)
+                        .read_to_end(&mut bytes)
+                        .map_err(|_| AssetError::NotFound)?;
+                    if bytes.len() as u64 > MAX_WORKSPACE_FILE {
+                        return Err(AssetError::TooLarge);
+                    }
+                } else {
+                    file.read_to_end(&mut bytes)
+                        .map_err(|_| AssetError::NotFound)?;
+                }
+                #[cfg(test)]
+                self.test_body_bytes_read
+                    .fetch_add(bytes.len() as u64, std::sync::atomic::Ordering::SeqCst);
+                Ok(ServedAsset {
+                    bytes,
+                    content_type: opened.content_type,
+                    total,
+                    range: None,
+                })
             }
         }
     }
@@ -956,67 +1107,49 @@ fn refusal(status: axum::http::StatusCode) -> axum::response::Response {
     )
 }
 
+fn stream_file_range(
+    file: tokio::fs::File,
+    length: u64,
+    #[cfg(test)] test_bytes_read: Arc<std::sync::atomic::AtomicU64>,
+) -> axum::body::Body {
+    use tokio::io::AsyncReadExt;
+
+    if length == 0 {
+        return axum::body::Body::empty();
+    }
+    let buf_len = STREAM_CHUNK_SIZE.min(length as usize).max(1);
+    let limited = file.take(length);
+    let stream = futures_util::stream::try_unfold(
+        (limited, vec![0u8; buf_len]),
+        move |(mut reader, mut buf)| {
+            #[cfg(test)]
+            let counter = test_bytes_read.clone();
+            async move {
+                let n = reader.read(&mut buf).await?;
+                if n == 0 {
+                    Ok::<_, std::io::Error>(None)
+                } else {
+                    #[cfg(test)]
+                    counter.fetch_add(n as u64, std::sync::atomic::Ordering::SeqCst);
+                    let chunk = axum::body::Bytes::copy_from_slice(&buf[..n]);
+                    Ok(Some((chunk, (reader, buf))))
+                }
+            }
+        },
+    );
+    axum::body::Body::from_stream(stream)
+}
+
 pub fn router(assets: Arc<AssetService>) -> axum::Router {
     use axum::extract::{Path as UrlPath, State};
     use axum::http::{HeaderName, HeaderValue, StatusCode};
     use axum::response::{IntoResponse, Response};
-    /// Preflight for a Range request Chromium does not treat as simple (several ranges, or a
-    /// worker's explicit header set): GET with the Range header, cached 10 minutes as in v1.
-    async fn preflight() -> Response {
-        let mut response = with_cors(StatusCode::NO_CONTENT.into_response());
-        let headers = response.headers_mut();
-        headers.insert(
-            "access-control-allow-methods",
-            HeaderValue::from_static("GET, HEAD, OPTIONS"),
-        );
-        headers.insert(
-            "access-control-allow-headers",
-            HeaderValue::from_static("range"),
-        );
-        headers.insert("access-control-max-age", HeaderValue::from_static("600"));
-        response
-    }
-    async fn get(
-        State(assets): State<Arc<AssetService>>,
-        UrlPath((token, _name)): UrlPath<(String, String)>,
-        headers: axum::http::HeaderMap,
+    use tokio::io::{AsyncSeekExt, SeekFrom};
+
+    fn map_open_error(
+        err: Result<Result<OpenedAsset, AssetError>, tokio::task::JoinError>,
     ) -> Response {
-        let range = headers
-            .get(axum::http::header::RANGE)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_owned);
-        let served =
-            tokio::task::spawn_blocking(move || assets.serve_range(&token, range.as_deref())).await;
-        match served {
-            Ok(Ok(asset)) => {
-                let partial = asset.range;
-                let total = asset.total;
-                let content_length = asset.bytes.len();
-                let mut response = asset.bytes.into_response();
-                if let Some((start, end)) = partial {
-                    *response.status_mut() = StatusCode::PARTIAL_CONTENT;
-                    if let Ok(value) =
-                        HeaderValue::from_str(&format!("bytes {start}-{end}/{total}"))
-                    {
-                        response.headers_mut().insert("content-range", value);
-                    }
-                }
-                response.headers_mut().insert(
-                    axum::http::header::CONTENT_LENGTH,
-                    HeaderValue::from(content_length),
-                );
-                response
-                    .headers_mut()
-                    .insert("accept-ranges", HeaderValue::from_static("bytes"));
-                for (name, value) in response_headers(&asset.content_type) {
-                    if let Ok(value) = HeaderValue::from_str(&value) {
-                        response
-                            .headers_mut()
-                            .insert(HeaderName::from_static(name), value);
-                    }
-                }
-                with_cors(response)
-            }
+        match err {
             Ok(Err(AssetError::TooLarge)) => refusal(StatusCode::PAYLOAD_TOO_LARGE),
             Ok(Err(AssetError::Unsatisfiable(total))) => {
                 let mut r = refusal(StatusCode::RANGE_NOT_SATISFIABLE);
@@ -1036,10 +1169,124 @@ pub fn router(assets: Arc<AssetService>) -> axum::Router {
             _ => refusal(StatusCode::NOT_FOUND),
         }
     }
+
+    fn build_asset_response(
+        body: axum::body::Body,
+        content_type: &str,
+        total: u64,
+        partial: Option<(u64, u64)>,
+    ) -> Response {
+        let content_length = match partial {
+            Some((start, end)) => end - start + 1,
+            None => total,
+        };
+        let mut response = Response::new(body);
+        if let Some((start, end)) = partial {
+            *response.status_mut() = StatusCode::PARTIAL_CONTENT;
+            if let Ok(value) = HeaderValue::from_str(&format!("bytes {start}-{end}/{total}")) {
+                response.headers_mut().insert("content-range", value);
+            }
+        }
+        response.headers_mut().insert(
+            axum::http::header::CONTENT_LENGTH,
+            HeaderValue::from(content_length),
+        );
+        response
+            .headers_mut()
+            .insert("accept-ranges", HeaderValue::from_static("bytes"));
+        for (name, value) in response_headers(content_type) {
+            if let Ok(value) = HeaderValue::from_str(&value) {
+                response
+                    .headers_mut()
+                    .insert(HeaderName::from_static(name), value);
+            }
+        }
+        with_cors(response)
+    }
+
+    /// Preflight for a Range request Chromium does not treat as simple (several ranges, or a
+    /// worker's explicit header set): GET with the Range header, cached 10 minutes as in v1.
+    async fn preflight() -> Response {
+        let mut response = with_cors(StatusCode::NO_CONTENT.into_response());
+        let headers = response.headers_mut();
+        headers.insert(
+            "access-control-allow-methods",
+            HeaderValue::from_static("GET, HEAD, OPTIONS"),
+        );
+        headers.insert(
+            "access-control-allow-headers",
+            HeaderValue::from_static("range"),
+        );
+        headers.insert("access-control-max-age", HeaderValue::from_static("600"));
+        response
+    }
+
+    async fn head(
+        State(assets): State<Arc<AssetService>>,
+        UrlPath((token, _name)): UrlPath<(String, String)>,
+        headers: axum::http::HeaderMap,
+    ) -> Response {
+        let range = headers
+            .get(axum::http::header::RANGE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let opened =
+            tokio::task::spawn_blocking(move || assets.open_for_http(&token, range.as_deref()))
+                .await;
+        match opened {
+            Ok(Ok(opened)) => {
+                drop(opened.file);
+                build_asset_response(
+                    axum::body::Body::empty(),
+                    &opened.content_type,
+                    opened.total,
+                    opened.range,
+                )
+            }
+            other => map_open_error(other),
+        }
+    }
+
+    async fn get(
+        State(assets): State<Arc<AssetService>>,
+        UrlPath((token, _name)): UrlPath<(String, String)>,
+        headers: axum::http::HeaderMap,
+    ) -> Response {
+        let range = headers
+            .get(axum::http::header::RANGE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        #[cfg(test)]
+        let test_counter = assets.test_body_bytes_read.clone();
+        let opened =
+            tokio::task::spawn_blocking(move || assets.open_for_http(&token, range.as_deref()))
+                .await;
+        match opened {
+            Ok(Ok(opened)) => {
+                let (start, length) = match opened.range {
+                    Some((start, end)) => (start, end - start + 1),
+                    None => (0, opened.total),
+                };
+                let mut file = tokio::fs::File::from_std(opened.file);
+                if start > 0 && file.seek(SeekFrom::Start(start)).await.is_err() {
+                    return refusal(StatusCode::NOT_FOUND);
+                }
+                let body = stream_file_range(
+                    file,
+                    length,
+                    #[cfg(test)]
+                    test_counter,
+                );
+                build_asset_response(body, &opened.content_type, opened.total, opened.range)
+            }
+            other => map_open_error(other),
+        }
+    }
+
     axum::Router::new()
         .route(
             "/api/assets/{token}/{name}",
-            axum::routing::get(get).options(preflight),
+            axum::routing::get(get).head(head).options(preflight),
         )
         .with_state(assets)
 }
@@ -1410,5 +1657,265 @@ mod tests {
             ),
             "application/octet-stream"
         );
+    }
+
+    #[tokio::test]
+    async fn streaming_thread_blob_range_reads_seek_only_requested_slice_and_head_reads_zero_bytes()
+    {
+        use crate::store::{LaneAStore, ThreadStore};
+        use goat2_contracts::{EngineConfig, FollowUpMode, ThreadCreated, ThreadKind};
+
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let store = Arc::new(store);
+        let thread_id = ThreadId::new("thr-stream-range");
+        let engine: EngineConfig = serde_json::from_value(serde_json::json!({
+            "providerInstanceId": "codex",
+            "modelSelection": {"instanceId": "codex", "model": "test"},
+            "runtimeMode": "full-access",
+            "cwd": "/tmp"
+        }))
+        .unwrap();
+        store
+            .create(
+                &thread_id,
+                ThreadCreated {
+                    kind: ThreadKind::User,
+                    title: "stream".into(),
+                    project_id: None,
+                    bot_id: None,
+                    parent: None,
+                    launched_by: None,
+                    side_chat_of: None,
+                    forked_from: None,
+                    engine_ref: None,
+                    workspace: None,
+                    client_request_id: None,
+                    request_hash: None,
+                    engine,
+                    follow_up_mode: FollowUpMode::Steer,
+                },
+            )
+            .unwrap();
+
+        let threads_dir = dir.path().join("threads");
+        let assets = Arc::new(AssetService::new(
+            threads_dir.clone(),
+            store,
+            Some(dir.path().to_path_buf()),
+        ));
+
+        // Create a 2 MiB deterministic media blob in `<thread>/blobs/large.mp4` (32x chunk size).
+        let total: usize = 2 * 1024 * 1024;
+        let payload: Vec<u8> = (0..total).map(|i| ((i * 31 + 17) % 251) as u8).collect();
+        let blobs_dir = threads_dir.join(thread_id.as_str()).join("blobs");
+        std::fs::create_dir_all(&blobs_dir).unwrap();
+        std::fs::write(blobs_dir.join("large.mp4"), &payload).unwrap();
+        let digest = sha256_hex(&payload);
+        let blob_ref = BlobRef {
+            path: "blobs/large.mp4".into(),
+            size_bytes: total as u64,
+        };
+        assets
+            .adopt_thread_blob(&thread_id, "vid-large", "video/mp4", &blob_ref, &digest)
+            .unwrap();
+        let blob_url = assets
+            .mint(AssetSource::ThreadBlob {
+                thread_id: thread_id.clone(),
+                attachment_id: "vid-large".into(),
+            })
+            .unwrap();
+
+        // Also prepare a 256 KiB workspace file.
+        let ws = tempfile::tempdir().unwrap();
+        let ws_payload: Vec<u8> = (0..(256 * 1024))
+            .map(|i| ((i * 13 + 7) % 251) as u8)
+            .collect();
+        std::fs::write(ws.path().join("clip.webm"), &ws_payload).unwrap();
+        let ws_url = assets
+            .mint(AssetSource::WorkspaceFile {
+                cwd: ws.path().to_str().unwrap().to_owned(),
+                relative_path: "clip.webm".into(),
+            })
+            .unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let assets_for_router = assets.clone();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router(assets_for_router))
+                .await
+                .unwrap();
+        });
+        let client = reqwest::Client::new();
+        let full_blob = format!("http://{addr}{}", blob_url.relative_url);
+        let full_ws = format!("http://{addr}{}", ws_url.relative_url);
+
+        // 1. HEAD without Range -> 200 OK with full Content-Length and ZERO bytes read from disk.
+        assets.reset_test_body_bytes_read();
+        let r = client.head(&full_blob).send().await.unwrap();
+        assert_eq!(r.status(), 200);
+        assert_eq!(r.headers()["content-type"], "video/mp4");
+        assert_eq!(r.headers()["accept-ranges"], "bytes");
+        assert_eq!(r.headers()["content-length"], total.to_string());
+        assert!(r.bytes().await.unwrap().is_empty());
+        assert_eq!(
+            assets.test_body_bytes_read(),
+            0,
+            "HEAD must read 0 payload bytes"
+        );
+
+        // 2. HEAD with Range -> 206 Partial Content with exact Content-Range/Length and 0 bytes read.
+        assets.reset_test_body_bytes_read();
+        let r = client
+            .head(&full_blob)
+            .header("range", "bytes=1048576-1048703")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 206);
+        assert_eq!(
+            r.headers()["content-range"],
+            format!("bytes 1048576-1048703/{total}")
+        );
+        assert_eq!(r.headers()["content-length"], "128");
+        assert!(r.bytes().await.unwrap().is_empty());
+        assert_eq!(assets.test_body_bytes_read(), 0);
+
+        // 3. HEAD with out-of-bounds Range -> 416 with bytes */total and 0 bytes read.
+        assets.reset_test_body_bytes_read();
+        let r = client
+            .head(&full_blob)
+            .header("range", format!("bytes={total}-"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 416);
+        assert_eq!(r.headers()["content-range"], format!("bytes */{total}"));
+        assert!(r.bytes().await.unwrap().is_empty());
+        assert_eq!(assets.test_body_bytes_read(), 0);
+
+        // 4. GET mid-file 64-byte Range at 1 MiB offset -> seeks directly, reads ONLY 64 bytes!
+        assets.reset_test_body_bytes_read();
+        let r = client
+            .get(&full_blob)
+            .header("range", "bytes=1048576-1048639")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 206);
+        assert_eq!(
+            r.headers()["content-range"],
+            format!("bytes 1048576-1048639/{total}")
+        );
+        assert_eq!(r.headers()["content-length"], "64");
+        assert_eq!(
+            r.bytes().await.unwrap().as_ref(),
+            &payload[1_048_576..=1_048_639]
+        );
+        assert_eq!(
+            assets.test_body_bytes_read(),
+            64,
+            "Range GET must seek and read only the requested 64 bytes, not the 2 MiB blob"
+        );
+
+        // 5. GET multi-chunk Range (200,000 bytes > 3x STREAM_CHUNK_SIZE) -> streams cleanly.
+        assets.reset_test_body_bytes_read();
+        let r = client
+            .get(&full_blob)
+            .header("range", "bytes=500000-699999")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 206);
+        assert_eq!(r.headers()["content-length"], "200000");
+        assert_eq!(
+            r.bytes().await.unwrap().as_ref(),
+            &payload[500_000..=699_999]
+        );
+        assert_eq!(assets.test_body_bytes_read(), 200_000);
+
+        // 6. GET suffix Range (bytes=-256) -> seeks to tail and reads only 256 bytes.
+        assets.reset_test_body_bytes_read();
+        let r = client
+            .get(&full_blob)
+            .header("range", "bytes=-256")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 206);
+        assert_eq!(
+            r.headers()["content-range"],
+            format!("bytes {}-{}/{total}", total - 256, total - 1)
+        );
+        assert_eq!(r.headers()["content-length"], "256");
+        assert_eq!(r.bytes().await.unwrap().as_ref(), &payload[total - 256..]);
+        assert_eq!(assets.test_body_bytes_read(), 256);
+
+        // 7. GET open-ended Range (bytes=2097000-) -> reads only remaining 152 bytes.
+        assets.reset_test_body_bytes_read();
+        let start = total - 152;
+        let r = client
+            .get(&full_blob)
+            .header("range", format!("bytes={start}-"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 206);
+        assert_eq!(
+            r.headers()["content-range"],
+            format!("bytes {start}-{}/{total}", total - 1)
+        );
+        assert_eq!(r.headers()["content-length"], "152");
+        assert_eq!(r.bytes().await.unwrap().as_ref(), &payload[start..]);
+        assert_eq!(assets.test_body_bytes_read(), 152);
+
+        // 8. GET out-of-bounds Range -> 416 with 0 bytes read.
+        assets.reset_test_body_bytes_read();
+        let r = client
+            .get(&full_blob)
+            .header("range", format!("bytes={total}-"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 416);
+        assert_eq!(r.headers()["content-range"], format!("bytes */{total}"));
+        assert_eq!(assets.test_body_bytes_read(), 0);
+
+        // 9. WorkspaceFile HEAD (0 bytes read) and Range (exact slice read).
+        assets.reset_test_body_bytes_read();
+        let r = client.head(&full_ws).send().await.unwrap();
+        assert_eq!(r.status(), 200);
+        assert_eq!(r.headers()["content-type"], "video/webm");
+        assert_eq!(r.headers()["content-length"], ws_payload.len().to_string());
+        assert!(r.bytes().await.unwrap().is_empty());
+        assert_eq!(assets.test_body_bytes_read(), 0);
+
+        assets.reset_test_body_bytes_read();
+        let r = client
+            .get(&full_ws)
+            .header("range", "bytes=131072-131199")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 206);
+        assert_eq!(
+            r.bytes().await.unwrap().as_ref(),
+            &ws_payload[131_072..=131_199]
+        );
+        assert_eq!(assets.test_body_bytes_read(), 128);
+
+        // 10. Symlinked blob is refused (404, never followed).
+        #[cfg(unix)]
+        {
+            let secret = dir.path().join("outside-secret.txt");
+            std::fs::write(&secret, b"do-not-read").unwrap();
+            std::fs::remove_file(blobs_dir.join("large.mp4")).unwrap();
+            std::os::unix::fs::symlink(&secret, blobs_dir.join("large.mp4")).unwrap();
+            assert_eq!(client.get(&full_blob).send().await.unwrap().status(), 404);
+            assert_eq!(client.head(&full_blob).send().await.unwrap().status(), 404);
+        }
+
+        server.abort();
     }
 }

@@ -70,6 +70,8 @@ fn checked_append_survives_compaction_and_concurrent_swap() {
         std::thread::spawn(move || store.append(&id, full_run("r", "i", "text")).unwrap())
     };
     reached.wait();
+    // While compaction is in flight, recovery_scan still fails closed.
+    assert!(store.recovery_scan(&id, &boundary).is_err());
     store
         .append_recovery_checked(&id, &boundary, vec![renamed("during")])
         .unwrap();
@@ -77,7 +79,15 @@ fn checked_append_survives_compaction_and_concurrent_swap() {
     worker.join().unwrap();
     testing::pause_compactions(&store, None);
     let compacted_boundary = store.recovery_boundary(&id).unwrap();
-    assert!(store.recovery_scan(&id, &compacted_boundary).is_err());
+    let (upper, tail) = store.recovery_scan(&id, &compacted_boundary).unwrap();
+    assert_eq!(upper, compacted_boundary);
+    assert!(tail.is_empty());
+    let (full_upper, all_after_lower) = store.recovery_scan(&id, &boundary).unwrap();
+    assert_eq!(full_upper, compacted_boundary);
+    assert_eq!(
+        all_after_lower.len(),
+        (compacted_boundary.seq - boundary.seq) as usize
+    );
     store
         .append_recovery_checked(&id, &boundary, vec![renamed("after")])
         .unwrap();
@@ -258,4 +268,227 @@ fn recovery_checked_refuses_gap_and_invalid_utf8() {
                 .is_err()
         );
     }
+}
+
+#[test]
+fn recovery_scan_reads_compacted_zst_segments_and_active_log_in_order() {
+    use goat2_thread_store::{Store, StoreOptions};
+
+    let dir = tempfile::tempdir().unwrap();
+    let opts = StoreOptions {
+        compact_bytes: 1,
+        ..Default::default()
+    };
+    let (store, _) = Store::open(dir.path(), opts.clone()).unwrap();
+    let id = tid("t");
+    store
+        .create_thread(Some(id.clone()), created("init", "/w"))
+        .unwrap();
+    let lower = store.recovery_boundary(&id).unwrap();
+    store.append(&id, full_run("r1", "i1", "seg-one")).unwrap();
+    let mid = store.recovery_boundary(&id).unwrap();
+    store.append(&id, full_run("r2", "i2", "seg-two")).unwrap();
+    store.append(&id, vec![renamed("active-tail")]).unwrap();
+    let expected_seq = store.card(&id).unwrap().unwrap().applied_seq;
+    drop(store);
+
+    let zst_files: Vec<_> = std::fs::read_dir(dir.path().join("threads/t"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| n.ends_with(".jsonl.zst"))
+        })
+        .collect();
+    assert!(
+        zst_files.len() >= 2,
+        "expected at least 2 rotated .jsonl.zst segments, found {}",
+        zst_files.len()
+    );
+
+    let (store, _) = Store::open(dir.path(), opts).unwrap();
+    let (upper, lines) = store.recovery_scan(&id, &lower).unwrap();
+    assert_eq!(upper.epoch, lower.epoch);
+    assert_eq!(upper.seq, expected_seq);
+    assert_eq!(lines.len(), (expected_seq - lower.seq) as usize);
+
+    let mut texts = Vec::new();
+    for (idx, raw) in lines.iter().enumerate() {
+        let value: serde_json::Value = serde_json::from_slice(raw).unwrap();
+        assert_eq!(
+            value["seq"].as_u64(),
+            Some(lower.seq + idx as u64 + 1),
+            "non-contiguous seq at index {idx}"
+        );
+        texts.push(String::from_utf8(raw.clone()).unwrap());
+    }
+    let joined = texts.join("\n");
+    assert!(
+        joined.contains("seg-one"),
+        "missing event from first .jsonl.zst"
+    );
+    assert!(
+        joined.contains("seg-two"),
+        "missing event from second .jsonl.zst"
+    );
+    assert!(
+        joined.contains("active-tail"),
+        "missing event from active goat.jsonl"
+    );
+
+    // Partial scan starting mid-history (across second segment + active log) and at head.
+    let (mid_upper, mid_lines) = store.recovery_scan(&id, &mid).unwrap();
+    assert_eq!(mid_upper, upper);
+    assert_eq!(mid_lines.len(), (expected_seq - mid.seq) as usize);
+    let (head_upper, head_lines) = store.recovery_scan(&id, &upper).unwrap();
+    assert_eq!(head_upper, upper);
+    assert!(head_lines.is_empty());
+}
+
+#[test]
+fn recovery_scan_rejects_corrupt_or_missing_zst_segment() {
+    use goat2_thread_store::{Store, StoreError, StoreOptions};
+
+    for delete_segment in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let opts = StoreOptions {
+            compact_bytes: 1,
+            ..Default::default()
+        };
+        let (store, _) = Store::open(dir.path(), opts).unwrap();
+        let id = tid("t");
+        store
+            .create_thread(Some(id.clone()), created("init", "/w"))
+            .unwrap();
+        let lower = store.recovery_boundary(&id).unwrap();
+        store.append(&id, full_run("r1", "i1", "payload")).unwrap();
+
+        let seg_path = std::fs::read_dir(dir.path().join("threads/t"))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .find(|p| p.to_str().is_some_and(|s| s.ends_with(".jsonl.zst")))
+            .expect("expected a compacted .jsonl.zst segment");
+
+        if delete_segment {
+            std::fs::remove_file(&seg_path).unwrap();
+        } else {
+            let mut bytes = std::fs::read(&seg_path).unwrap();
+            let last = bytes.len() - 1;
+            bytes[last] ^= 0xff;
+            std::fs::write(&seg_path, bytes).unwrap();
+        }
+
+        let err = store.recovery_scan(&id, &lower).unwrap_err();
+        assert!(
+            matches!(err, StoreError::CorruptLog { .. }),
+            "expected CorruptLog for corrupt/missing segment (delete={delete_segment}), got {err:?}"
+        );
+    }
+}
+
+#[test]
+fn recovery_scan_handles_large_compacted_history_within_window_bounds() {
+    use goat2_thread_store::{Store, StoreError, StoreOptions};
+
+    let dir = tempfile::tempdir().unwrap();
+    let opts = StoreOptions {
+        compact_bytes: 1,
+        ..Default::default()
+    };
+    let (store, _) = Store::open(dir.path(), opts).unwrap();
+    let id = tid("t");
+    store
+        .create_thread(Some(id.clone()), created("init", "/w"))
+        .unwrap();
+    let very_old = store.recovery_boundary(&id).unwrap();
+
+    // Write > 600 records across multiple compacted `.jsonl.zst` segments plus an active tail.
+    store
+        .append(&id, (0..320).map(|_| renamed("batch-1")).collect())
+        .unwrap();
+    store.append(&id, full_run("r1", "i1", "seg-one")).unwrap();
+    store
+        .append(&id, (0..280).map(|_| renamed("batch-2")).collect())
+        .unwrap();
+    let recent_lower = store.recovery_boundary(&id).unwrap();
+    store.append(&id, full_run("r2", "i2", "seg-two")).unwrap();
+    store.append(&id, vec![renamed("active-tail")]).unwrap();
+
+    let total_seq = store.card(&id).unwrap().unwrap().applied_seq;
+    assert!(
+        total_seq > 600,
+        "expected > 600 total records across compacted log, got {total_seq}"
+    );
+
+    // Recent window spanning the last `.jsonl.zst` segment and active `goat.jsonl` succeeds.
+    let (upper, lines) = store.recovery_scan(&id, &recent_lower).unwrap();
+    assert_eq!(upper.seq, total_seq);
+    assert_eq!(lines.len(), (total_seq - recent_lower.seq) as usize);
+    for (idx, raw) in lines.iter().enumerate() {
+        let value: serde_json::Value = serde_json::from_slice(raw).unwrap();
+        assert_eq!(
+            value["seq"].as_u64(),
+            Some(recent_lower.seq + idx as u64 + 1)
+        );
+    }
+    let joined = lines
+        .iter()
+        .map(|b| String::from_utf8(b.clone()).unwrap())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(joined.contains("seg-two"));
+    assert!(joined.contains("active-tail"));
+
+    // Window > 512 records still fails closed.
+    let err = store.recovery_scan(&id, &very_old).unwrap_err();
+    assert!(
+        matches!(err, StoreError::CorruptLog { .. }),
+        "expected CorruptLog when window exceeds 512 records, got {err:?}"
+    );
+}
+
+#[test]
+fn recovery_scan_rejects_oversized_no_newline_zst_segment() {
+    use goat2_thread_store::{Store, StoreError, StoreOptions};
+    use std::io::Write;
+
+    let dir = tempfile::tempdir().unwrap();
+    let opts = StoreOptions {
+        compact_bytes: 1,
+        ..Default::default()
+    };
+    let (store, _) = Store::open(dir.path(), opts).unwrap();
+    let id = tid("t");
+    store
+        .create_thread(Some(id.clone()), created("init", "/w"))
+        .unwrap();
+    let lower = store.recovery_boundary(&id).unwrap();
+    store.append(&id, full_run("r1", "i1", "payload")).unwrap();
+
+    let seg_path = std::fs::read_dir(dir.path().join("threads/t"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .find(|p| p.to_str().is_some_and(|s| s.ends_with(".jsonl.zst")))
+        .expect("expected compacted .jsonl.zst segment");
+
+    // Replace the segment with a valid zstd stream containing > 16 MiB with no newline.
+    {
+        let file = std::fs::File::create(&seg_path).unwrap();
+        let mut enc = zstd::stream::write::Encoder::new(file, 3).unwrap();
+        enc.include_checksum(true).unwrap();
+        let chunk = vec![b'a'; 64 * 1024];
+        for _ in 0..257 {
+            enc.write_all(&chunk).unwrap();
+        }
+        enc.finish().unwrap();
+    }
+
+    let err = store.recovery_scan(&id, &lower).unwrap_err();
+    assert!(
+        matches!(err, StoreError::CorruptLog { .. }),
+        "expected CorruptLog for oversized no-newline zstd payload, got {err:?}"
+    );
 }

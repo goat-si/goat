@@ -1,4 +1,4 @@
-import type { HostClient, HostSnapshot } from '../host/client.ts'
+import { CLOSED_THREADS_KEPT, type HostClient, type HostSnapshot } from '../host/client.ts'
 import type { TurnItem } from '../host/wire.ts'
 import type { AgentProjection, NativeAgentRecord, RecoveredNativeSnapshot } from './model.ts'
 import { projectAgents } from './project.ts'
@@ -6,7 +6,36 @@ import { projectAgents } from './project.ts'
 type ViewExtension = { running?: Readonly<Record<string, TurnItem>>; resetCount?: number }
 export interface RecoveryGeneration { epoch: string; generation: number }
 
-const stores = new WeakMap<HostClient, Map<string, AgentProjectionStore>>()
+interface ClientStores {
+  threads: Map<string, AgentProjectionStore>
+  idleOrder: Set<string>
+}
+
+const EMPTY_PROJECTION: AgentProjection = Object.freeze({
+  entries: Object.freeze([]),
+  counts: Object.freeze({ total: 0, running: 0, needsYou: 0, failed: 0, done: 0 }),
+  loading: false,
+  stale: false,
+  complete: true,
+  nativeAgentsTruncated: false,
+  nativeAgentsDropped: 0,
+  sourceRevision: 0,
+})
+
+const stores = new WeakMap<HostClient, ClientStores>()
+
+function evictIdle(bucket: ClientStores) {
+  while (bucket.idleOrder.size > CLOSED_THREADS_KEPT) {
+    const oldest = bucket.idleOrder.values().next().value
+    if (oldest === undefined) break
+    bucket.idleOrder.delete(oldest)
+    const store = bucket.threads.get(oldest)
+    if (store && !store.hasListeners()) {
+      bucket.threads.delete(oldest)
+      store.dispose()
+    }
+  }
+}
 
 function nativeSnapshot(epoch: string, view: HostSnapshot['state']['threads'][string] | undefined): RecoveredNativeSnapshot {
   const entries = new Map<string, NativeAgentRecord>()
@@ -24,18 +53,45 @@ function nativeSnapshot(epoch: string, view: HostSnapshot['state']['threads'][st
 }
 
 export function getAgentProjectionStore(client: HostClient, threadId: string): AgentProjectionStore {
-  let threads = stores.get(client)
-  if (!threads) stores.set(client, threads = new Map())
-  let store = threads.get(threadId)
-  if (!store) threads.set(threadId, store = new AgentProjectionStore(client, threadId))
+  let bucket = stores.get(client)
+  if (!bucket) stores.set(client, bucket = { threads: new Map(), idleOrder: new Set() })
+  let store = bucket.threads.get(threadId)
+  if (store) {
+    if (!store.hasListeners()) {
+      bucket.idleOrder.delete(threadId)
+      bucket.idleOrder.add(threadId)
+    }
+    return store
+  }
+  const target = bucket
+  store = new AgentProjectionStore(
+    client,
+    threadId,
+    () => {
+      if (target.threads.get(threadId) === store) target.idleOrder.delete(threadId)
+    },
+    () => {
+      if (target.threads.get(threadId) === store) {
+        target.idleOrder.delete(threadId)
+        target.idleOrder.add(threadId)
+        evictIdle(target)
+      }
+    },
+  )
+  bucket.threads.set(threadId, store)
+  bucket.idleOrder.add(threadId)
+  evictIdle(bucket)
   return store
 }
 
 export class AgentProjectionStore {
-  private latest: HostSnapshot
+  private latest: HostSnapshot | null = null
   private recovered: RecoveredNativeSnapshot | null = null
   private epoch: string | null = null
   private resetCount = 0
+  private hadView = false
+  private lastNativeAgentsFrom: number | undefined = undefined
+  private lastNativeAgentsTruncated = 0
   private generation = 0
   private revision = 0
   private published: AgentProjection
@@ -46,17 +102,42 @@ export class AgentProjectionStore {
 
   private client: HostClient
   private threadId: string
-  constructor(client: HostClient, threadId: string) {
+  private onActive: (() => void) | undefined
+  private onIdle: (() => void) | undefined
+  constructor(client: HostClient, threadId: string, onActive?: () => void, onIdle?: () => void) {
     this.client = client
     this.threadId = threadId
-    this.latest = client.getSnapshot()
-    this.epoch = this.latest.state.threads[threadId]?.cursor?.epoch ?? null
-    this.resetCount = (this.latest.state.threads[threadId] as ViewExtension | undefined)?.resetCount ?? 0
-    this.published = this.project()
+    this.onActive = onActive
+    this.onIdle = onIdle
+    const initial = client.getSnapshot()
+    const view = initial.state.threads[threadId]
+    this.epoch = view?.cursor?.epoch ?? null
+    this.resetCount = (view as ViewExtension | undefined)?.resetCount ?? 0
+    this.hadView = !!view
+    this.lastNativeAgentsFrom = view?.nativeAgentsFrom
+    this.lastNativeAgentsTruncated = view?.nativeAgentsTruncated ?? 0
+    this.published = this.project(initial)
   }
 
-  private project(): AgentProjection {
-    const view = this.latest.state.threads[this.threadId]
+  hasListeners(): boolean {
+    return this.listeners.size > 0
+  }
+
+  dispose() {
+    this.unsubscribe?.(); this.unsubscribe = null
+    if (this.timer !== null) { clearTimeout(this.timer); this.timer = null }
+    this.latest = null
+    this.recovered = null
+    this.published = EMPTY_PROJECTION
+    this.epoch = null
+    this.resetCount = 0
+    this.hadView = false
+    this.lastNativeAgentsFrom = undefined
+    this.lastNativeAgentsTruncated = 0
+  }
+
+  private project(snapshot: HostSnapshot): AgentProjection {
+    const view = snapshot.state.threads[this.threadId]
     const epoch = view?.cursor?.epoch ?? ''
     const snapshotNative = nativeSnapshot(epoch, view)
     let recoveredNative = this.recovered ?? snapshotNative
@@ -73,29 +154,32 @@ export class AgentProjectionStore {
       }
     }
     const items = (view as ViewExtension | undefined)?.running
-    const result = projectAgents({ state: this.latest.state, parentThreadId: this.threadId, recoveredNative, snapshotNative, ...(items && epoch ? { running: { epoch, items } } : {}) })
-    return { ...result, stale: result.stale || this.latest.connection !== 'open' || this.latest.fromCache, sourceRevision: this.revision }
+    const result = projectAgents({ state: snapshot.state, parentThreadId: this.threadId, recoveredNative, snapshotNative, ...(items && epoch ? { running: { epoch, items } } : {}) })
+    return { ...result, stale: result.stale || snapshot.connection !== 'open' || snapshot.fromCache, sourceRevision: this.revision }
   }
 
   private updateLatest = () => {
     const previous = this.latest
     const next = this.client.getSnapshot()
-    this.latest = next
-    const before = previous.state.threads[this.threadId]
+    if (this.listeners.size) this.latest = next
+    const before = previous?.state.threads[this.threadId]
     const view = next.state.threads[this.threadId]
     const epoch = view?.cursor?.epoch ?? null
     const resetCount = (view as ViewExtension | undefined)?.resetCount ?? 0
     const reset = epoch !== this.epoch || resetCount !== this.resetCount
     // A newer snapshot can evict agents that were still covered by the prior recovery.
     // An unchanged or more complete snapshot does not invalidate the recovered history.
-    const coverageLost = !!before && !!view && (
-      (view.nativeAgentsTruncated ?? 0) > (before.nativeAgentsTruncated ?? 0) ||
-      (view.nativeAgentsFrom !== undefined && view.nativeAgentsFrom > (before.nativeAgentsFrom ?? 1)) ||
-      (before.nativeAgentsFrom !== undefined && view.nativeAgentsFrom === undefined)
+    const coverageLost = this.hadView && !!view && (
+      (view.nativeAgentsTruncated ?? 0) > this.lastNativeAgentsTruncated ||
+      (view.nativeAgentsFrom !== undefined && view.nativeAgentsFrom > (this.lastNativeAgentsFrom ?? 1)) ||
+      (this.lastNativeAgentsFrom !== undefined && view.nativeAgentsFrom === undefined)
     )
+    this.hadView = !!view
+    this.lastNativeAgentsFrom = view?.nativeAgentsFrom
+    this.lastNativeAgentsTruncated = view?.nativeAgentsTruncated ?? 0
     const invalidate = reset || coverageLost
     if (invalidate) { this.epoch = epoch; this.resetCount = resetCount; this.recovered = null; this.generation++ }
-    if (invalidate || previous.state.cards !== next.state.cards || previous.state.cardsCaughtUp !== next.state.cardsCaughtUp ||
+    if (!previous || invalidate || previous.state.cards !== next.state.cards || previous.state.cardsCaughtUp !== next.state.cardsCaughtUp ||
       previous.connection !== next.connection || previous.fromCache !== next.fromCache || before?.lines !== view?.lines ||
       before?.nativeAgents !== view?.nativeAgents || before?.nativeAgentsFrom !== view?.nativeAgentsFrom || before?.nativeAgentsTruncated !== view?.nativeAgentsTruncated ||
       (before as ViewExtension | undefined)?.running !== (view as ViewExtension | undefined)?.running ||
@@ -109,7 +193,7 @@ export class AgentProjectionStore {
     if (this.timer !== null) { clearTimeout(this.timer); this.timer = null }
     this.lastPublished = Date.now()
     this.revision++
-    this.published = this.project()
+    this.published = this.project(this.latest ?? this.client.getSnapshot())
     for (const listener of this.listeners) listener()
   }
 
@@ -123,17 +207,25 @@ export class AgentProjectionStore {
   getSnapshot = () => this.published
 
   subscribe = (listener: () => void) => {
-    if (!this.listeners.size) this.updateLatest()
+    const wasIdle = !this.listeners.size
+    if (wasIdle) this.updateLatest()
     this.listeners.add(listener)
-    if (this.listeners.size === 1) {
+    if (wasIdle) {
+      this.onActive?.()
+      this.latest = this.client.getSnapshot()
       this.unsubscribe = this.client.subscribe(this.updateLatest)
       this.publish()
     }
+    let subscribed = true
     return () => {
+      if (!subscribed) return
+      subscribed = false
       this.listeners.delete(listener)
       if (!this.listeners.size) {
         this.unsubscribe?.(); this.unsubscribe = null
         if (this.timer !== null) { clearTimeout(this.timer); this.timer = null }
+        this.latest = null
+        this.onIdle?.()
       }
     }
   }
