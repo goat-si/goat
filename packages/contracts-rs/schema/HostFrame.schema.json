@@ -5960,6 +5960,120 @@
       ],
       "type": "object"
     },
+    "InheritedHistory": {
+      "properties": {
+        "detail": {
+          "type": "string"
+        },
+        "nextCursor": {
+          "$ref": "#/$defs/InheritedHistoryCursor"
+        },
+        "segments": {
+          "items": {
+            "$ref": "#/$defs/InheritedHistorySegment"
+          },
+          "type": "array"
+        },
+        "status": {
+          "$ref": "#/$defs/InheritedHistoryStatus"
+        }
+      },
+      "required": [
+        "status",
+        "segments"
+      ],
+      "type": "object"
+    },
+    "InheritedHistoryCursor": {
+      "additionalProperties": false,
+      "description": "Inclusive position bound to the child generation and complete lineage.",
+      "properties": {
+        "epoch": {
+          "$ref": "#/$defs/Epoch"
+        },
+        "lineageHash": {
+          "maxLength": 64,
+          "minLength": 64,
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "segment": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "through": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "v": {
+          "format": "uint8",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "v",
+        "threadId",
+        "epoch",
+        "lineageHash",
+        "segment",
+        "through"
+      ],
+      "type": "object"
+    },
+    "InheritedHistorySegment": {
+      "description": "A page from one ancestor, retaining the source's identity and sequence space.",
+      "properties": {
+        "contextLines": {
+          "items": {
+            "$ref": "#/$defs/LogLine"
+          },
+          "type": "array"
+        },
+        "epoch": {
+          "$ref": "#/$defs/Epoch"
+        },
+        "lines": {
+          "items": {
+            "$ref": "#/$defs/LogLine"
+          },
+          "type": "array"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "through": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "threadId",
+        "epoch",
+        "through",
+        "contextLines",
+        "lines"
+      ],
+      "type": "object"
+    },
+    "InheritedHistoryStatus": {
+      "enum": [
+        "pending",
+        "resolved",
+        "incomplete"
+      ],
+      "type": "string"
+    },
     "InputAccepted": {
       "description": "`input.accepted`: an input entered the thread's mailbox.",
       "properties": {
@@ -20446,6 +20560,9 @@
           "$ref": "#/$defs/Fold",
           "description": "Thread fold as of `cursor`, paired with `card` when a compact fresh replay truncated\nbefore a checkpoint or `thread.created`, carrying active run state and open requests\nopened before the compact tail window. Absent-only."
         },
+        "inheritedHistory": {
+          "$ref": "#/$defs/InheritedHistory"
+        },
         "machine": {
           "$ref": "#/$defs/MachineRef",
           "description": "Forwarded origin; absent for this host."
@@ -20614,6 +20731,9 @@
       "properties": {
         "hasMore": {
           "type": "boolean"
+        },
+        "inheritedHistory": {
+          "$ref": "#/$defs/InheritedHistory"
         },
         "lines": {
           "items": {

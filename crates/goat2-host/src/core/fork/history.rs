@@ -1,11 +1,14 @@
 //! Bounded text for portable forks and later fork-to-parent context transfers.
 
 use goat2_contracts::text::clamp_bytes;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use goat2_contracts::{
-    AssistantMessagePhase, ForkedFrom, ItemCompleted, LogEvent, LogLine, ThreadId, TurnItemBody,
+    AssistantMessagePhase, ForkedFrom, InheritedHistory, InheritedHistoryCursor,
+    InheritedHistorySegment, InheritedHistoryStatus, ItemCompleted, LogEvent, LogLine, ThreadId,
+    TurnItemBody,
 };
+use sha2::{Digest, Sha256};
 
 use crate::api::commands::Reason;
 use crate::store::ThreadStore;
@@ -15,6 +18,300 @@ use super::{ForkResult, command_error};
 pub(crate) const PORTABLE_CONTEXT_MAX_BYTES: usize = 64_000;
 const TRUNCATED: &str = "\n[history truncated]";
 const MAX_ANCESTORS: usize = 64;
+
+const INCOMPLETE_DETAIL: &str = "Inherited history is unavailable or incomplete";
+
+pub(crate) fn pending_history() -> InheritedHistory {
+    InheritedHistory {
+        status: InheritedHistoryStatus::Pending,
+        detail: None,
+        segments: vec![],
+        next_cursor: None,
+    }
+}
+
+pub(crate) fn incomplete_history() -> InheritedHistory {
+    InheritedHistory {
+        status: InheritedHistoryStatus::Incomplete,
+        detail: Some(INCOMPLETE_DETAIL.into()),
+        segments: vec![],
+        next_cursor: None,
+    }
+}
+
+/// Read one bounded page without modifying the child's log or invoking an engine.
+pub(crate) fn inherited_page(
+    store: &dyn ThreadStore,
+    child: &ThreadId,
+    cursor: Option<&InheritedHistoryCursor>,
+    max_bytes: usize,
+    single_line_max_bytes: usize,
+    limit: usize,
+) -> Result<Option<InheritedHistory>, &'static str> {
+    let card = store.card(child).ok_or("thread not found")?;
+    let Some(mut link) = card.forked_from.clone() else {
+        return if cursor.is_some() {
+            Err("invalid inherited cursor")
+        } else {
+            Ok(None)
+        };
+    };
+    let mut seen = HashSet::from([child.clone()]);
+    let mut lineage = Vec::new();
+    loop {
+        if lineage.len() == MAX_ANCESTORS || !seen.insert(link.thread_id.clone()) {
+            return Ok(Some(incomplete_history()));
+        }
+        let Some(source) = store.card(&link.thread_id) else {
+            return Ok(Some(incomplete_history()));
+        };
+        if link.epoch.as_ref() != Some(&source.epoch)
+            || link.seq == 0
+            || link.seq > source.applied_seq
+        {
+            return Ok(Some(incomplete_history()));
+        }
+        let Ok((boundary, _)) = store.read_page(&link.thread_id, link.seq + 1, 1) else {
+            return Ok(Some(incomplete_history()));
+        };
+        if boundary.last().is_none_or(|line| line.seq != link.seq) {
+            return Ok(Some(incomplete_history()));
+        }
+        lineage.push(link);
+        match source.forked_from {
+            Some(next) => link = next,
+            None => break,
+        }
+    }
+    lineage.reverse();
+    let hash = format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&lineage).map_err(|_| "cannot encode lineage")?)
+    );
+    let (mut index, mut through) = if let Some(c) = cursor {
+        let index = c.segment as usize;
+        if c.v != 1
+            || c.thread_id != *child
+            || c.epoch != card.epoch
+            || c.lineage_hash != hash
+            || index >= lineage.len()
+            || c.through == 0
+            || c.through > lineage[index].seq
+        {
+            return Err("invalid inherited cursor");
+        }
+        (index, c.through)
+    } else {
+        let index = lineage.len() - 1;
+        (index, lineage[index].seq)
+    };
+
+    loop {
+        let source = &lineage[index];
+        let (lines, more) =
+            match store.read_page(&source.thread_id, through + 1, limit.clamp(1, 500)) {
+                Ok(page) => page,
+                Err(_) => return Ok(Some(incomplete_history())),
+            };
+        if lines.is_empty() {
+            if more {
+                return Ok(Some(incomplete_history()));
+            }
+            if index == 0 {
+                if !lineage_unchanged(store, child, &card.epoch, &lineage) {
+                    return Ok(Some(incomplete_history()));
+                }
+                return Ok(Some(InheritedHistory {
+                    status: InheritedHistoryStatus::Resolved,
+                    detail: None,
+                    segments: vec![],
+                    next_cursor: None,
+                }));
+            }
+            index -= 1;
+            through = lineage[index].seq;
+            continue;
+        }
+        let mut selected = lines;
+        loop {
+            let first = selected.first().expect("nonempty page").seq;
+            let context =
+                match inherited_context(store, &source.thread_id, first, &selected, max_bytes) {
+                    Some(context) => context,
+                    None if selected.len() > 1 => {
+                        selected.remove(0);
+                        continue;
+                    }
+                    None => return Ok(Some(incomplete_history())),
+                };
+            let next = if first > 1 {
+                Some(InheritedHistoryCursor {
+                    v: 1,
+                    thread_id: child.clone(),
+                    epoch: card.epoch.clone(),
+                    lineage_hash: hash.clone(),
+                    segment: index as u32,
+                    through: first - 1,
+                })
+            } else if index > 0 {
+                Some(InheritedHistoryCursor {
+                    v: 1,
+                    thread_id: child.clone(),
+                    epoch: card.epoch.clone(),
+                    lineage_hash: hash.clone(),
+                    segment: (index - 1) as u32,
+                    through: lineage[index - 1].seq,
+                })
+            } else {
+                None
+            };
+            let answer = InheritedHistory {
+                status: InheritedHistoryStatus::Resolved,
+                detail: None,
+                segments: vec![InheritedHistorySegment {
+                    thread_id: source.thread_id.clone(),
+                    epoch: source.epoch.clone().expect("validated epoch"),
+                    through,
+                    context_lines: context,
+                    lines: selected.clone(),
+                }],
+                next_cursor: next,
+            };
+            let answer_bytes = serde_json::to_vec(&answer)
+                .map_err(|_| "cannot encode inherited history")?
+                .len();
+            if answer_bytes <= max_bytes
+                || (selected.len() == 1 && answer_bytes <= single_line_max_bytes)
+            {
+                if !lineage_unchanged(store, child, &card.epoch, &lineage) {
+                    return Ok(Some(incomplete_history()));
+                }
+                return Ok(Some(answer));
+            }
+            if selected.len() == 1 {
+                return Err("inherited history line exceeds frame limit");
+            }
+            selected.remove(0);
+        }
+    }
+}
+
+fn lineage_unchanged(
+    store: &dyn ThreadStore,
+    child: &ThreadId,
+    epoch: &goat2_contracts::Epoch,
+    lineage: &[ForkedFrom],
+) -> bool {
+    store
+        .card(child)
+        .is_some_and(|card| &card.epoch == epoch && card.forked_from.as_ref() == lineage.last())
+        && lineage.iter().enumerate().all(|(index, link)| {
+            store.card(&link.thread_id).is_some_and(|card| {
+                link.epoch.as_ref() == Some(&card.epoch)
+                    && card.forked_from.as_ref() == index.checked_sub(1).map(|i| &lineage[i])
+            })
+        })
+}
+
+fn inherited_context(
+    store: &dyn ThreadStore,
+    source: &ThreadId,
+    mut before: u64,
+    selected: &[LogLine],
+    budget: usize,
+) -> Option<Vec<LogLine>> {
+    let mut lines = Vec::new();
+    let mut runs = HashSet::new();
+    let mut inputs = HashSet::new();
+    for line in selected {
+        match &line.event {
+            LogEvent::RunStarted(e) => {
+                runs.insert(e.run_id.clone());
+                inputs.extend(e.input_ids.iter().cloned());
+            }
+            LogEvent::RunAccepted(e) => {
+                runs.insert(e.run_id.clone());
+            }
+            LogEvent::RunFinished(e) => {
+                runs.insert(e.run_id.clone());
+            }
+            LogEvent::ItemCompleted(e) => {
+                runs.insert(e.run_id.clone());
+            }
+            LogEvent::InputAccepted(e) => {
+                inputs.insert(e.input_id.clone());
+            }
+            LogEvent::InputChanged(e) => {
+                inputs.insert(e.input_id.clone());
+            }
+            LogEvent::InputDelivered(e) => {
+                runs.insert(e.run_id.clone());
+                inputs.insert(e.input_id.clone());
+            }
+            LogEvent::InputSteering(e) => {
+                runs.insert(e.run_id.clone());
+                inputs.insert(e.input_id.clone());
+            }
+            LogEvent::RequestOpened(e) => {
+                runs.extend(e.run_id.iter().cloned());
+            }
+            LogEvent::UserNotified(e) => {
+                runs.extend(e.run_id.iter().cloned());
+            }
+            _ => {}
+        }
+    }
+    let mut scanned = 0usize;
+    let mut bytes = 0usize;
+    while before > 1 {
+        let (page, more) = store.read_page(source, before, 128).ok()?;
+        let Some(first) = page.first().map(|line| line.seq) else {
+            break;
+        };
+        if first >= before {
+            return None;
+        }
+        for line in page.into_iter().rev() {
+            scanned += 1;
+            if scanned > 8192 {
+                return None;
+            }
+            let checkpoint = matches!(line.event, LogEvent::Checkpoint(_));
+            let needed = match &line.event {
+                LogEvent::RunStarted(e) if runs.contains(&e.run_id) => {
+                    inputs.extend(e.input_ids.iter().cloned());
+                    true
+                }
+                LogEvent::InputDelivered(e)
+                    if runs.contains(&e.run_id) || inputs.contains(&e.input_id) =>
+                {
+                    inputs.insert(e.input_id.clone());
+                    true
+                }
+                LogEvent::InputAccepted(e) => inputs.contains(&e.input_id),
+                LogEvent::InputChanged(e) => inputs.contains(&e.input_id),
+                _ => checkpoint,
+            };
+            if needed {
+                bytes += serde_json::to_vec(&line).ok()?.len();
+                if bytes > budget {
+                    return None;
+                }
+                lines.push(line);
+            }
+            if checkpoint {
+                lines.reverse();
+                return Some(lines);
+            }
+        }
+        before = first;
+        if !more {
+            break;
+        }
+    }
+    lines.reverse();
+    Some(lines)
+}
 
 fn bounded(text: &str, budget: usize) -> String {
     if text.len() <= budget {
@@ -82,11 +379,7 @@ impl Renderer {
             } => ("Assistant", text),
             _ => return Ok(()),
         };
-        self.has_items = true;
-        let prefix = format!("{role}: ");
-        let remaining = self
-            .budget
-            .saturating_sub(self.out.len() + prefix.len() + 1);
+        let remaining = self.budget.saturating_sub(self.out.len() + role.len() + 3);
         let mut omission = None;
         let text = if let Some(blob) = &completed.blob {
             if blob.size_bytes <= remaining as u64 {
@@ -111,9 +404,20 @@ impl Renderer {
         } else {
             head.clone()
         };
-        let redacted = crate::secrets::redact::redact_text(&text);
+        self.render_text(role, &text, omission)
+    }
+
+    fn render_text(
+        &mut self,
+        role: &str,
+        text: &str,
+        mut omission: Option<String>,
+    ) -> ForkResult<()> {
+        self.has_items = true;
+        let prefix = format!("{role}: ");
+        let redacted = crate::secrets::redact::redact_text(text);
         let compact = redacted.split_whitespace().collect::<Vec<_>>().join(" ");
-        if let Some(marker) = omission {
+        if let Some(marker) = omission.take() {
             // If history has filled the budget, retain every omission marker and drop
             // earlier content. A budget too small for the markers cannot represent the
             // omitted blobs faithfully, so fail rather than send a misleading handoff.
@@ -166,6 +470,53 @@ impl Renderer {
         }
         Ok(())
     }
+}
+
+fn render_segment(
+    renderer: &mut Renderer,
+    store: &dyn ThreadStore,
+    segment_id: &ThreadId,
+    selected: &[&LogLine],
+) -> ForkResult<()> {
+    let mut accepted: HashMap<goat2_contracts::InputId, String> = HashMap::new();
+    for line in selected {
+        match &line.event {
+            LogEvent::InputAccepted(input) => {
+                accepted.insert(input.input_id.clone(), input.text.clone());
+            }
+            LogEvent::InputChanged(change) => {
+                if let Some(text) = &change.text
+                    && let Some(accepted) = accepted.get_mut(&change.input_id)
+                {
+                    *accepted = text.clone();
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut delivered_user_texts = HashSet::new();
+    for line in selected {
+        match &line.event {
+            LogEvent::InputDelivered(delivered)
+                if delivered.outcome == goat2_contracts::DeliveryOutcome::Accepted =>
+            {
+                if let Some(text) = accepted.get(&delivered.input_id) {
+                    delivered_user_texts.insert((delivered.run_id.clone(), text.clone()));
+                    renderer.render_text("User", text, None)?;
+                }
+            }
+            LogEvent::ItemCompleted(completed) => {
+                if let TurnItemBody::UserMessage { text, .. } = &completed.item.body
+                    && delivered_user_texts.contains(&(completed.run_id.clone(), text.clone()))
+                {
+                    continue;
+                }
+                renderer.item(store, segment_id, completed)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Render source history through the lineage boundary, including the source identity in the budget.
@@ -288,11 +639,7 @@ pub(crate) fn portable_context(
             .filter(|line| line.seq <= segment_seq)
             .collect();
         selected.sort_by_key(|line| line.seq);
-        for line in selected {
-            if let LogEvent::ItemCompleted(completed) = &line.event {
-                renderer.item(store, &segment_id, completed)?;
-            }
-        }
+        render_segment(&mut renderer, store, &segment_id, &selected)?;
     }
     let mut output = header;
     if !renderer.has_items {

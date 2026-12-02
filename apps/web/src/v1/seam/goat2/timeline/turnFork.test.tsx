@@ -44,6 +44,7 @@ import { useV2ItemSupport } from "../../state/v2ItemSupport.ts";
 import { projectGoat2Lines } from "./projectThread.ts";
 import { TimelineProjectedItemsContext, TimelineThreadContext } from "./threadContext.ts";
 import { V1ThreadTimeline } from "./V1ThreadTimeline.tsx";
+import { V1I18n } from "../i18n.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -407,6 +408,191 @@ describe("Turn Fork (v2ItemSupport + onForkFromRun + TurnForkMenu + FakeHost)", 
     );
   });
 
+  it("renders colliding inherited and child runs and forks the inherited source", async () => {
+    const world = demoWorld();
+    const parentLines = twoTurnLines("parent").slice(0, 4);
+    const childLines = twoTurnLines("child").slice(0, 4).map((entry) => entry.type === "item.completed" && entry.item.type === "assistant_message" ? { ...entry, item: { ...entry.item, text: "Child answer" } } : entry);
+    const parent = makeCard("parent");
+    const child = makeCard("child", { forkedFrom: { threadId: "parent", epoch: world.epoch, seq: 4, runId: "r-1" } });
+    world.threads.parent = { card: parent, lines: parentLines };
+    world.threads.child = { card: child, lines: childLines };
+    const client = new HostClient(new FakeHost(world, { connect: "open" }), { outbox: memoryStorage(), cache: null, demo: null });
+    const onForkFromRun = vi.fn().mockResolvedValue(undefined);
+    await vi.waitFor(() => expect(client.getSnapshot().connection).toBe("open"));
+    const stop = client.watchThread("child");
+    await vi.waitFor(() => expect(client.getSnapshot().state.threads.child?.caughtUp).toBe(true));
+    await act(async () => {
+      root.render(createElement(HostProvider, { value: { client, now: () => new Date(), desktop: false, build: null }, children: createElement(V1ThreadTimeline, { threadId: "child", lines: childLines, streaming: {}, cwd: "/repo", onOpenThread: vi.fn(), onForkFromRun }) }));
+    });
+    expect(container.textContent).toContain("First answer");
+    expect(container.textContent).toContain("Child answer");
+    const buttons = container.querySelectorAll<HTMLButtonElement>('button[aria-label="Fork from this response"]');
+    expect(buttons.length).toBe(2);
+    await act(async () => { buttons[0]!.click(); });
+    expect(onForkFromRun).toHaveBeenCalledWith(expect.objectContaining({ sourceThreadId: "parent", runId: "r-1" }));
+    stop();
+  });
+
+  it("announces missing inherited history", async () => {
+    const world = demoWorld();
+    const child = makeCard("child-missing", { forkedFrom: { threadId: "missing", epoch: world.epoch, seq: 4, runId: "r-1" } });
+    const childLines = [makeLine(1, "2026-12-01T00:00:00Z", { type: "run.finished", runId: "child", outcome: "completed" })];
+    world.threads[child.id] = { card: child, lines: childLines };
+    const client = new HostClient(new FakeHost(world, { connect: "open" }), { outbox: memoryStorage(), cache: null, demo: null });
+    await vi.waitFor(() => expect(client.getSnapshot().connection).toBe("open"));
+    const stop = client.watchThread(child.id);
+    await vi.waitFor(() => expect(client.getSnapshot().state.threads[child.id]?.caughtUp).toBe(true));
+    await act(async () => {
+      root.render(createElement(HostProvider, { value: { client, now: () => new Date(), desktop: false, build: null }, children: createElement(V1I18n, { children: createElement(V1ThreadTimeline, { threadId: child.id, lines: childLines, streaming: {}, onOpenThread: vi.fn() }) }) }));
+    });
+    expect(container.querySelector('[role="status"]')?.textContent).toContain("inherited history is unavailable");
+    stop();
+  });
+
+  it("retains loaded inherited rows and announces deletion between pages", async () => {
+    const world = demoWorld();
+    const at = "2026-12-01T00:00:00Z";
+    const parent = makeCard("paged-parent");
+    const child = makeCard("paged-child", { forkedFrom: { threadId: parent.id, epoch: world.epoch, seq: 501, runId: "r" } });
+    const parentLines: LogLine[] = [
+      makeLine(1, at, { type: "input.accepted", inputId: "i", text: "retained question", from: { kind: "user" }, mode: "followup", clientRequestId: "i" }),
+      makeLine(2, at, { type: "run.started", runId: "r", inputIds: ["i"], generation: 1, engineRef: null }),
+      ...Array.from({ length: 497 }, (_, i) => makeLine(i + 3, at, { type: "thread.changed" })),
+      makeLine(500, at, { type: "item.completed", runId: "r", engineLocator: null, item: makeItem(parent.id, "r", "answer", at, { type: "assistant_message", messageId: "answer", text: "retained answer", streaming: false }) }),
+      makeLine(501, at, { type: "run.finished", runId: "r", outcome: "completed" }),
+    ];
+    const childLines = [makeLine(1, at, { type: "run.finished", runId: "child", outcome: "completed" })];
+    world.threads[parent.id] = { card: parent, lines: parentLines };
+    world.threads[child.id] = { card: child, lines: childLines };
+    const client = new HostClient(new FakeHost(world, { connect: "open" }), { outbox: memoryStorage(), cache: null, demo: null });
+    await vi.waitFor(() => expect(client.getSnapshot().connection).toBe("open"));
+    const stop = client.watchThread(child.id);
+    await vi.waitFor(() => expect(client.getSnapshot().state.threads[child.id]?.inherited?.nextCursor).toBeDefined());
+    await act(async () => { root.render(createElement(HostProvider, { value: { client, now: () => new Date(), desktop: false, build: null }, children: createElement(V1I18n, { children: createElement(V1ThreadTimeline, { threadId: child.id, lines: childLines, streaming: {}, onOpenThread: vi.fn() }) }) })); });
+    expect(container.textContent).toContain("retained answer");
+    delete world.threads[parent.id];
+    await act(async () => { client.readOlder(child.id); await vi.waitFor(() => expect(client.getSnapshot().state.threads[child.id]?.inherited?.status).toBe("incomplete")); });
+    expect(container.querySelector('[role="status"]')?.textContent).toContain("inherited history is unavailable");
+    expect(container.textContent).toContain("retained answer");
+    stop();
+  });
+
+  it("opens an inherited tool row and reads its original source despite child id collisions", async () => {
+    const world = demoWorld();
+    const t = "2026-12-01T00:00:00Z";
+    const tool = (threadId: string, output: string | null) => makeItem(threadId, "r-1", "tool", t, { type: "command_execution", input: "cat example.txt", exitCode: 0, output, outputOmitted: output === null });
+    const lines = (threadId: string) => [
+      makeLine(1, t, { type: "run.started", runId: "r-1", inputIds: [], generation: 1, engineRef: null }),
+      makeLine(2, t, { type: "item.completed", runId: "r-1", engineLocator: null, item: tool(threadId, null) }),
+      makeLine(3, t, { type: "run.finished", runId: "r-1", outcome: "completed" }),
+    ];
+    const parent = makeCard("detail-parent");
+    const child = makeCard("detail-child", { forkedFrom: { threadId: parent.id, epoch: world.epoch, seq: 3, runId: "r-1" } });
+    const childLines = lines(child.id);
+    world.threads[parent.id] = { card: parent, lines: lines(parent.id), details: { tool: tool(parent.id, "PARENT_DETAIL") } };
+    world.threads[child.id] = { card: child, lines: childLines, details: { tool: tool(child.id, "CHILD_DETAIL") } };
+    const fake = new FakeHost(world, { connect: "open" });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
+    await vi.waitFor(() => expect(client.getSnapshot().connection).toBe("open"));
+    const stop = client.watchThread(child.id);
+    await vi.waitFor(() => expect(client.getSnapshot().state.threads[child.id]?.caughtUp).toBe(true));
+    await act(async () => {
+      root.render(createElement(HostProvider, { value: { client, now: () => new Date(), desktop: false, build: null }, children: createElement(V1I18n, { children: createElement(V1ThreadTimeline, { threadId: child.id, lines: childLines, streaming: {}, onOpenThread: vi.fn() }) }) }));
+    });
+    await act(async () => { for (const button of container.querySelectorAll<HTMLButtonElement>('button[aria-expanded="false"]')) button.click(); });
+    const rows = container.querySelectorAll<HTMLElement>('[data-v2-item-type="command_execution"]');
+    expect(rows).toHaveLength(2);
+    await act(async () => { rows[0]!.click(); });
+    await vi.waitFor(() => expect(fake.received).toContainEqual(expect.objectContaining({ type: "get_turn_item", threadId: parent.id, itemId: "tool", runId: "r-1" })));
+    await vi.waitFor(() => expect(container.textContent).toContain("PARENT_DETAIL"));
+    expect(container.textContent).not.toContain("CHILD_DETAIL");
+    stop();
+  });
+
+  it("offers retry only for the child and passes the original run id", async () => {
+    const world = demoWorld();
+    const at = "2026-12-01T00:00:00Z";
+    const failed = (threadId: string) => makeLine(1, at, { type: "item.completed", runId: "prep", engineLocator: null, item: { ...makeItem(threadId, "prep", "failure", at, { type: "workspace_preparation", error: `${threadId} failed`, canRetry: true, log: "preparation log" }), status: "failed" } });
+    const parent = makeCard("retry-parent");
+    const child = makeCard("retry-child", { forkedFrom: { threadId: parent.id, epoch: world.epoch, seq: 1, runId: null } });
+    const childLines = [failed(child.id)];
+    world.threads[parent.id] = { card: parent, lines: [failed(parent.id)] };
+    world.threads[child.id] = { card: child, lines: childLines };
+    const client = new HostClient(new FakeHost(world, { connect: "open" }), { outbox: memoryStorage(), cache: null, demo: null });
+    const retry = vi.fn();
+    await vi.waitFor(() => expect(client.getSnapshot().connection).toBe("open"));
+    const stop = client.watchThread(child.id);
+    await vi.waitFor(() => expect(client.getSnapshot().state.threads[child.id]?.caughtUp).toBe(true));
+    await act(async () => {
+      root.render(createElement(HostProvider, { value: { client, now: () => new Date(), desktop: false, build: null }, children: createElement(V1I18n, { children: createElement(V1ThreadTimeline, { threadId: child.id, lines: childLines, streaming: {}, onOpenThread: vi.fn(), onRetryWorkspacePreparation: retry }) }) }));
+    });
+    await act(async () => { for (const button of container.querySelectorAll<HTMLButtonElement>('button[aria-expanded="false"]')) button.click(); });
+    const buttons = [...container.querySelectorAll("button")].filter((button) => button.textContent?.trim() === "Retry");
+    expect(buttons).toHaveLength(1);
+    await act(async () => { buttons[0]!.click(); });
+    expect(retry).toHaveBeenCalledWith("prep");
+    stop();
+  });
+
+  it("keeps a child's changed-file action on the child's original run", async () => {
+    const world = demoWorld();
+    const at = "2026-12-01T00:00:00Z";
+    const changes = (threadId: string, fileName: string) => [
+      makeLine(1, at, { type: "run.started", runId: "r", inputIds: [], generation: 1, engineRef: null }),
+      makeLine(2, at, { type: "item.completed", runId: "r", engineLocator: null, item: makeItem(threadId, "r", "edit", at, { type: "file_change", fileName, additions: 1, deletions: 0 }) }),
+      makeLine(3, at, { type: "item.completed", runId: "r", engineLocator: null, item: makeItem(threadId, "r", "answer", at, { type: "assistant_message", messageId: "answer", text: `${threadId} answer`, streaming: false }) }),
+      makeLine(4, at, { type: "run.finished", runId: "r", outcome: "completed" }),
+    ];
+    const parent = makeCard("diff-parent");
+    const child = makeCard("diff-child", { forkedFrom: { threadId: parent.id, epoch: world.epoch, seq: 4, runId: "r" } });
+    const childLines = changes(child.id, "/repo/child.txt");
+    world.threads[parent.id] = { card: parent, lines: changes(parent.id, "/repo/parent.txt") };
+    world.threads[child.id] = { card: child, lines: childLines };
+    const client = new HostClient(new FakeHost(world, { connect: "open" }), { outbox: memoryStorage(), cache: null, demo: null });
+    const openDiff = vi.fn();
+    await vi.waitFor(() => expect(client.getSnapshot().connection).toBe("open"));
+    const stop = client.watchThread(child.id);
+    await vi.waitFor(() => expect(client.getSnapshot().state.threads[child.id]?.caughtUp).toBe(true));
+    await act(async () => {
+      root.render(createElement(HostProvider, { value: { client, now: () => new Date(), desktop: false, build: null }, children: createElement(V1I18n, { children: createElement(V1ThreadTimeline, { threadId: child.id, lines: childLines, streaming: {}, cwd: "/repo", onOpenThread: vi.fn(), onOpenTurnDiff: openDiff }) }) }));
+    });
+    const changed = container.querySelector<HTMLElement>('[data-changed-file-row="child.txt"]');
+    expect(changed).not.toBeNull();
+    expect(container.querySelector('[data-changed-file-row="parent.txt"]')).toBeNull();
+    await act(async () => { changed!.click(); });
+    expect(openDiff).toHaveBeenCalledWith("r", "child.txt");
+    stop();
+  });
+
+  it("keeps colliding tool decorations attached to their own source", async () => {
+    const world = demoWorld();
+    const at = "2026-12-01T00:00:00Z";
+    const rows = (threadId: string, path: string) => [
+      makeLine(1, at, { type: "run.started", runId: "r", inputIds: [], generation: 1, engineRef: null }),
+      makeLine(2, at, { type: "item.completed", runId: "r", engineLocator: null, item: makeItem(threadId, "r", "call", at, { type: "dynamic_tool", toolName: "mcp__goat__goat_run", input: { code: "return 1" }, outputMeta: { innerCalls: [{ path, status: "completed", summary: path }] } }) }),
+      makeLine(3, at, { type: "run.finished", runId: "r", outcome: "completed" }),
+    ];
+    const parent = makeCard("decor-parent");
+    const child = makeCard("decor-child", { forkedFrom: { threadId: parent.id, epoch: world.epoch, seq: 3, runId: "r" } });
+    const childLines = rows(child.id, "child.operation");
+    world.threads[parent.id] = { card: parent, lines: rows(parent.id, "parent.operation") };
+    world.threads[child.id] = { card: child, lines: childLines };
+    const client = new HostClient(new FakeHost(world, { connect: "open" }), { outbox: memoryStorage(), cache: null, demo: null });
+    await vi.waitFor(() => expect(client.getSnapshot().connection).toBe("open"));
+    const stop = client.watchThread(child.id);
+    await vi.waitFor(() => expect(client.getSnapshot().state.threads[child.id]?.caughtUp).toBe(true));
+    await act(async () => { root.render(createElement(HostProvider, { value: { client, now: () => new Date(), desktop: false, build: null }, children: createElement(V1I18n, { children: createElement(V1ThreadTimeline, { threadId: child.id, lines: childLines, streaming: {}, onOpenThread: vi.fn() }) }) })); });
+    await act(async () => { for (const button of container.querySelectorAll<HTMLButtonElement>('button[aria-expanded="false"]')) button.click(); });
+    const toolRows = container.querySelectorAll<HTMLElement>('[data-v2-item-type="dynamic_tool"]');
+    expect(toolRows).toHaveLength(2);
+    await act(async () => { toolRows[0]!.click(); toolRows[1]!.click(); });
+    expect(toolRows[0]!.textContent).toContain("parent.operation");
+    expect(toolRows[0]!.textContent).not.toContain("child.operation");
+    expect(toolRows[1]!.textContent).toContain("child.operation");
+    expect(toolRows[1]!.textContent).not.toContain("parent.operation");
+    stop();
+  });
+
   it("forks directly without opening a menu when the thread has no git repo or project", async () => {
     const world = demoWorld();
     const lines = twoTurnLines("t-fork-direct");
@@ -451,7 +637,7 @@ describe("Turn Fork (v2ItemSupport + onForkFromRun + TurnForkMenu + FakeHost)", 
     expect(onOpenThread).toHaveBeenCalledTimes(1);
   });
 
-  it("FakeHost fork_thread slices copied lines cleanly at the run.finished boundary and records forkedFrom", async () => {
+  it("FakeHost resolves inherited lines by reference through the fork boundary", async () => {
     const world = demoWorld();
     const lines = twoTurnLines("t-slice");
     const card = makeCard("t-slice");
@@ -475,15 +661,13 @@ describe("Turn Fork (v2ItemSupport + onForkFromRun + TurnForkMenu + FakeHost)", 
       seq: 4,
       runId: "r-1",
     });
-    // Only Turn 1 lines should exist; Turn 2 ("Second question" / "Second answer" / r-2) must be excluded.
-    expect(forkedThread.lines.map((l) => l.type)).toEqual([
-      "input.accepted",
-      "run.started",
-      "item.completed",
-      "run.finished",
-    ]);
-    expect(
-      forkedThread.lines.some((l) => "runId" in l && l.runId === "r-2"),
-    ).toBe(false);
+    expect(forkedThread.lines.map((l) => l.type)).toEqual(["thread.created"]);
+    const stop = client.watchThread(forkedId);
+    await vi.waitFor(() => expect(client.getSnapshot().state.threads[forkedId]?.caughtUp).toBe(true));
+    const inherited = client.getSnapshot().state.threads[forkedId]!.inherited!;
+    expect(inherited.segments).toHaveLength(1);
+    expect(inherited.segments[0]!.lines).toEqual(lines.slice(0, 4));
+    expect(inherited.segments[0]!.lines.some((l) => "runId" in l && l.runId === "r-2")).toBe(false);
+    stop();
   });
 });

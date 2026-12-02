@@ -5,7 +5,7 @@ import type {
   ThreadCursor, TurnItem, ContentStreamKind, ThreadTokenUsageSnapshot, NativeAgentSummary,
 } from "./wire.ts";
 import { trimLiveLines } from "./liveLineWindow.ts";
-import { COMMAND_OUTPUT_TAIL_UTF16, isKnownTurnItem } from "@goat2/contracts-rs";
+import { COMMAND_OUTPUT_TAIL_UTF16, isKnownTurnItem, type InheritedHistory, type InheritedHistoryCursor, type InheritedHistorySegment } from "@goat2/contracts-rs";
 import { presentFenced } from "./deriveThread.ts";
 import { threadKey, threadKeyParts } from "./threadIdentity.ts";
 
@@ -45,12 +45,18 @@ export interface ThreadView {
   lines: LogLine[];
   /** True when lines before the first one exist (replay started at a checkpoint). */
   hasOlder: boolean;
+  /** Child-local pages must be exhausted before sending an inherited cursor. */
+  childHasOlder?: boolean;
   /** True once older history pages were explicitly loaded into this view (pauses live checkpoint trimming so scroll-back is never undone). */
   loadedOlder?: boolean;
   /** reqId of the read_page in flight, if any; other page answers are stale. */
   pageReqId: string | null;
+  pageCursor?: InheritedHistoryCursor | undefined;
   pageError?: string | null;
   subscriptionError?: string | null;
+  /** Ancestry is independent of this thread's sequence and fold. */
+  inherited?: InheritedHistoryState;
+  inheritedStatus?: "idle" | "loading" | "complete" | "incomplete" | "error";
   /** Live text for unfinished items, by itemId (UTF-16 lengths match the host offsets). */
   streaming: Record<string, string>;
   /** What each unfinished item streams (text_append streamKind; the first delta fixes it, absent = assistant_text). */
@@ -78,6 +84,25 @@ export interface ThreadView {
   /** The host's replay rule from the last thread_caught_up (absent = 0, or lines restored from a cache saved before it
    * was kept). HostClient drops lines kept under another rule (G28). */
   replayRule?: number | undefined;
+}
+
+export type { InheritedHistoryCursor, InheritedHistorySegment };
+export type InheritedHistoryPage = InheritedHistory;
+export type InheritedHistoryState = InheritedHistory;
+
+function inheritedStatus(page: InheritedHistory): NonNullable<ThreadView["inheritedStatus"]> {
+  if (page.status === "incomplete") return "incomplete";
+  return page.status === "resolved" && !page.nextCursor ? "complete" : "idle";
+}
+
+function mergeInherited(old: InheritedHistoryState | undefined, page: InheritedHistoryPage): InheritedHistoryState {
+  const merged = new Map<string, InheritedHistorySegment>();
+  for (const segment of [...page.segments, ...(old?.segments ?? [])]) {
+    const key = JSON.stringify([segment.threadId, segment.epoch]);
+    const previous = merged.get(key);
+    merged.set(key, previous ? { ...segment, lines: mergeLines(previous.lines, segment.lines), contextLines: mergeLines(previous.contextLines, segment.contextLines) } : segment);
+  }
+  return { ...page, segments: [...merged.values()] };
 }
 
 export interface HostState {
@@ -239,7 +264,7 @@ export const emptyState = (): HostState => ({
 });
 
 export const emptyThread = (threadId: string, subId: string | null): ThreadView => ({
-  threadId, subId, caughtUp: false, cursor: null, lines: [], hasOlder: false, pageReqId: null,
+  threadId, subId, caughtUp: false, cursor: null, lines: [], hasOlder: false, childHasOlder: false, pageReqId: null, inheritedStatus: "idle",
   streaming: {}, streamKinds: {}, running: {}, resetCount: 0, usage: null, checkpointFold: null,
 });
 
@@ -498,10 +523,10 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
         const last = v.lines[v.lines.length - 1];
         const appended = !last || line.seq > last.seq ? [...v.lines, line] : mergeLines(v.lines, [line]);
         const windowed = v.loadedOlder || v.pageReqId !== null ? { lines: appended, trimmed: false } : trimLiveLines(appended);
-        const next: ThreadView = { ...v, lines: windowed.lines, ...(windowed.trimmed ? { hasOlder: true } : {}) };
+        const next: ThreadView = { ...v, lines: windowed.lines, ...(windowed.trimmed ? { hasOlder: true, childHasOlder: true } : {}) };
         if (line.type === "checkpoint") {
           // Replay after a reset starts here; earlier lines are only reachable by read_page.
-          if (v.lines.length === 0) next.hasOlder = line.seq > 1;
+          if (v.lines.length === 0) { next.hasOlder = line.seq > 1; next.childHasOlder = line.seq > 1; }
           next.checkpointFold = line.fold;
           next.nativeAgents = line.fold.nativeAgents;
           next.nativeAgentsTruncated = line.fold.nativeAgentsTruncated;
@@ -557,7 +582,9 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
     case "thread_caught_up": {
       const t = state.threads[frame.threadId];
       if (!t || t.subId !== frame.subId) return none(state);
+      const inherited = frame.inheritedHistory;
       return none(withThread(state, frame.threadId, (v) => ({ ...v, caughtUp: true, subscriptionError: null, cursor: frame.cursor,
+        ...(inherited ? { inherited: mergeInherited(v.inherited, inherited), inheritedStatus: inheritedStatus(inherited), childHasOlder: v.childHasOlder || inherited.status === "pending", hasOlder: v.hasOlder || inherited.status === "pending" || inherited.nextCursor !== undefined } : {}),
         nativeAgents: frame.nativeAgents ?? v.checkpointFold?.nativeAgents,
         nativeAgentsTruncated: frame.nativeAgentsTruncated ?? v.checkpointFold?.nativeAgentsTruncated,
         nativeAgentsFrom: frame.nativeAgentsFrom ?? v.checkpointFold?.nativeAgentsFrom,
@@ -567,8 +594,22 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
     case "page": {
       const t = state.threads[frame.threadId];
       if (!t || t.pageReqId !== frame.reqId) return none(state);
+      const inherited = frame.inheritedHistory;
+      const prior = t.pageCursor;
+      const next = inherited?.nextCursor;
+      const stuck = prior !== undefined && next !== undefined && (
+        next.v !== prior.v || next.threadId !== prior.threadId || next.epoch !== prior.epoch || next.lineageHash !== prior.lineageHash ||
+        next.segment > prior.segment || (next.segment === prior.segment && next.through >= prior.through)
+      );
+      const held = t.inherited?.nextCursor;
+      const keepHeld = !prior && held && (inherited?.status === "pending" || (next && held.lineageHash === next.lineageHash && held.threadId === next.threadId && held.epoch === next.epoch && (next.segment > held.segment || (next.segment === held.segment && next.through >= held.through))));
+      const page = inherited && keepHeld ? { ...inherited, nextCursor: held } : inherited;
       return none(withThread(state, frame.threadId, (v) => ({
-        ...v, lines: mergeLines(frame.lines, v.lines), hasOlder: frame.hasMore, loadedOlder: true, pageReqId: null, pageError: null,
+        ...v, lines: mergeLines(frame.lines, v.lines),
+        ...(page && !stuck ? { inherited: mergeInherited(v.inherited, page), inheritedStatus: inheritedStatus(page) } : stuck ? { inheritedStatus: "error" as const } : {}),
+        childHasOlder: frame.hasMore || page?.status === "pending",
+        hasOlder: stuck || frame.hasMore || page?.status === "pending" || page?.nextCursor !== undefined,
+        loadedOlder: true, pageReqId: null, pageCursor: undefined, pageError: stuck ? "History page did not advance." : null,
       })));
     }
     case "item_started": {
@@ -657,7 +698,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
         for (const id in state.threads) {
           const thread = state.threads[id];
           if (thread && thread.pageReqId === frame.reqId) {
-            return none(withThread(state, id, (v) => ({ ...v, pageReqId: null, pageError: frame.message || frame.code })));
+            return none(withThread(state, id, (v) => ({ ...v, pageReqId: null, pageCursor: undefined, pageError: frame.message || frame.code, ...(v.inherited ? { inheritedStatus: "error" as const } : {}) })));
           }
         }
       }

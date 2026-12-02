@@ -400,6 +400,45 @@ describe("cold start from the cache against the real host", () => {
     stop();
   });
 
+  it("starts a cached fork fresh even when its replay rule matches", () => {
+    const transport = new ScriptedTransport();
+    const card = { ...finishedCard(), forkedFrom: { threadId: "parent", epoch: "e", seq: 4, runId: "r" } };
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: { load: () => ({ cards: { "t-main": card }, bots: {}, lines: { "t-main": [question(9), done(10)] }, replayRules: { "t-main": 1 } }), save: () => {} }, demo: null });
+    transport.open();
+    const stop = client.watchThread("t-main");
+    expect(subscribes(transport).at(-1)).toMatchObject({ after: null, includeInherited: true });
+    expect(client.getSnapshot().state.threads["t-main"]!.lines).toEqual([]);
+    stop();
+  });
+
+  it("reads trimmed child lines before an already loaded inherited cursor", () => {
+    const transport = new ScriptedTransport();
+    const card = { ...finishedCard(), forkedFrom: { threadId: "parent", epoch: "e", seq: 4, runId: "r" } };
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    transport.open();
+    const stop = client.watchThread("t-main");
+    const sub = subscribes(transport).at(-1)!;
+    const fold = { activeRunId: null, activeRunInputIds: [], activeRunReachedEngine: false, heldInputs: [], runningChildIds: [], lastRunOutcome: "completed" as const, counters: { inputs: 0, runs: 0, items: 0 }, queuedInputs: [], openRequests: [] };
+    transport.emit({ type: "thread_event", subId: sub.subId, threadId: "t-main", line: { v: 1, seq: 10, at: "2026-11-30T00:00:00Z", type: "checkpoint", card, fold } });
+    const cursor = { v: 1 as const, threadId: "t-main", epoch: card.epoch, lineageHash: "a".repeat(64), segment: 0, through: 4 };
+    transport.emit({ type: "thread_caught_up", subId: sub.subId, threadId: "t-main", cursor: { epoch: card.epoch, seq: 10 }, inheritedHistory: { status: "resolved", segments: [], nextCursor: cursor } });
+    client.readOlder("t-main");
+    const page = transport.sent.at(-1)!;
+    expect(page).toMatchObject({ type: "read_page", before: 10, includeInherited: true });
+    if (page.type !== "read_page") throw new Error("expected page request");
+    expect(page.inheritedCursor).toBeUndefined();
+    transport.emit({ type: "page", reqId: page.reqId, threadId: "t-main", lines: [question(5)], hasMore: true, inheritedHistory: { status: "pending", segments: [] } });
+    expect(client.getSnapshot().state.threads["t-main"]!.inherited?.nextCursor).toEqual(cursor);
+    client.readOlder("t-main");
+    const childPage = transport.sent.at(-1)!;
+    if (childPage.type !== "read_page") throw new Error("expected child page");
+    expect(childPage.inheritedCursor).toBeUndefined();
+    transport.emit({ type: "page", reqId: childPage.reqId, threadId: "t-main", lines: [question(1)], hasMore: false, inheritedHistory: { status: "resolved", segments: [], nextCursor: cursor } });
+    client.readOlder("t-main");
+    expect(transport.sent.at(-1)).toMatchObject({ type: "read_page", inheritedCursor: cursor });
+    stop();
+  });
+
   it("starts a finished thread again when its cached lines hold no question; a running one resumes (G28)", () => {
     const transport = new ScriptedTransport();
     const card = finishedCard();

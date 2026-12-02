@@ -4,9 +4,9 @@
 // (deriveTurnDiffSummaries + onOpenTurnDiff -> DiffPanel), Turn Fork (onForkFromRun + TurnForkMenu),
 // Checkpoint Rollback (onRevertToTurnCount + onRollbackCheckpoint + CheckpointRollbackDialog + Undo safety),
 // scroll-to-bottom pill (ScrollToEndButton), and optional calm bot presentation (`variant="bot"` for BotChat).
-import { use, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { LegendListRef } from "@legendapp/list/react";
-import { MessageId, RunId, ThreadId, type AssistantCitation, type OrchestrationV2ProjectedTurnItem, type OrchestrationV2RunStatus } from "@goat/contracts";
+import { MessageId, RunId, ThreadId, type AssistantCitation, type OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
 import type { ForkWorktreeOptions, ThreadCard } from "@goat2/contracts-rs";
 import type { InlineSkill } from "../../../packages/shared/src/inlineSkills.ts";
 import type { ChatMessage } from "../../../types.ts";
@@ -17,7 +17,7 @@ import { HtmlRenderFrame } from "../../../components/chat/HtmlRenderFrame.tsx";
 import { MessagesTimeline, type MessagesTimelineHistoryControls } from "../../../components/chat/MessagesTimeline.tsx";
 import { TimelineSystemDivider } from "../../../components/chat/TimelineSystemDivider.tsx";
 import { GitForkIcon } from "../../../components/solar/index.tsx";
-import type { MessagesTimelineRow, TimelineLatestRun } from "../../../components/chat/MessagesTimeline.logic.ts";
+import type { MessagesTimelineRow } from "../../../components/chat/MessagesTimeline.logic.ts";
 import { TimelineRowCtx } from "../../../components/chat/timelineRowContext.ts";
 import { useComposerReplyTarget } from "../../../components/chat/composerReplyTarget.ts";
 import { toastManager } from "../../../components/ui/toast.tsx";
@@ -45,7 +45,7 @@ import {
 import { composerDraftKeyForThread, setComposerDraftText } from "../composer/composerDraftStore.ts";
 import { runProjectScriptInDrawer, setProjectScriptRunError } from "../terminal/projectScriptRun.ts";
 import { useChildCardsForThread } from "./childSubagentRows.ts";
-import { installTimelineHost } from "./hostItems.ts";
+import { installHistoryAddresses, installTimelineHost } from "./hostItems.ts";
 import {
   extractConversationSubagents,
   type ConversationSubagentCandidate,
@@ -59,7 +59,7 @@ import {
   TimelineWorkspaceContext,
   type TimelineConversationLinkContextValue,
 } from "./threadContext.ts";
-import { projectGoat2Lines, withStreaming, type Goat2RunSummary, type Goat2ThreadInput } from "./projectThread.ts";
+import { composeGoat2History, projectGoat2Lines, qualifyHistoryId, qualifyHistoryMessageId, withStreaming, type Goat2RunSummary, type Goat2ThreadInput, type HistoryAddress } from "./projectThread.ts";
 import { deriveTurnDiffSummaries, toTimelineTurnDiffSummaries } from "./turnDiffSummaries.ts";
 import { ScrollToEndButton } from "./TimelineOverlays.tsx";
 import { ThreadFind } from "./ThreadFind.tsx";
@@ -147,6 +147,15 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput {
 import { DefaultHtmlRenderRow, NO_OPTIMISTIC_MESSAGES, NO_SUBSCRIBE, READ_FALSE, READ_NULL_CARD } from "./timelineHelpers.tsx";
 import { cachedScreenCellImagesByToolItem, latestRunOf, noop, renderComputerUseHistoryEntry, reportedUndecodable } from "./timelineHelpers.tsx";
 export { renderComputerUseHistoryEntry };
+const READ_NULL_HISTORY = () => null;
+function sameHistoryAddresses(a: ReadonlyMap<string, HistoryAddress>, b: ReadonlyMap<string, HistoryAddress>): boolean {
+  if (a.size !== b.size) return false;
+  for (const [key, value] of a) {
+    const other = b.get(key);
+    if (!other || value.sourceThreadId !== other.sourceThreadId || value.originalItemId !== other.originalItemId || value.originalRunId !== other.originalRunId) return false;
+  }
+  return true;
+}
 
 export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   const {
@@ -272,6 +281,11 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     client ? () => findThreadCard(client.getSnapshot().state.cards, threadId) : READ_NULL_CARD,
     READ_NULL_CARD,
   );
+  const inherited = useSyncExternalStore(
+    client ? client.subscribe : NO_SUBSCRIBE,
+    client ? () => client.getSnapshot().state.threads[threadId]?.inherited ?? null : READ_NULL_HISTORY,
+    READ_NULL_HISTORY,
+  );
   const connected = useSyncExternalStore(
     client ? client.subscribe : NO_SUBSCRIBE,
     client ? () => client.getSnapshot().connection === "open" : READ_FALSE,
@@ -376,10 +390,57 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
           return <DefaultHtmlRenderRow row={row} />;
         }
       : undefined;
-  const projected = useMemo(
+  const childProjected = useMemo(
     () => withStreaming(projectedLines, { threadId, streaming, ...(streamKinds ? { streamKinds } : {}), ...(running ? { running } : {}) }),
     [projectedLines, threadId, streaming, streamKinds, running],
   );
+  const hasFork = card?.forkedFrom != null;
+  const inheritedProjection = useMemo(() => inherited && hasFork ? composeGoat2History(inherited.segments.map((segment) => ({ ...segment, inherited: true }))) : null, [inherited?.segments, hasFork]);
+  const childProjection = useMemo(() => inheritedProjection ? composeGoat2History([{ threadId, lines, projected: childProjected, streaming, ...(running ? { running } : {}) }]) : null, [inheritedProjection, threadId, lines, childProjected, streaming, running]);
+  const composed = useMemo(() => inheritedProjection && childProjection ? {
+    visibleTurnItems: [...inheritedProjection.visibleTurnItems, ...childProjection.visibleTurnItems.map((row) => ({ ...row, position: row.position + inheritedProjection.visibleTurnItems.length }))],
+    addresses: new Map([...inheritedProjection.addresses, ...childProjection.addresses]),
+    runs: new Map([...inheritedProjection.runs, ...childProjection.runs]),
+    decorationKeys: new Map([...inheritedProjection.decorationKeys, ...childProjection.decorationKeys]),
+  } : null, [inheritedProjection, childProjection]);
+  const addressesRef = useRef<ReadonlyMap<string, HistoryAddress> | null>(null);
+  if (composed === null) addressesRef.current = null;
+  else if (addressesRef.current === null || !sameHistoryAddresses(addressesRef.current, composed.addresses)) addressesRef.current = composed.addresses;
+  const addresses = addressesRef.current;
+  useLayoutEffect(() => client && addresses ? installHistoryAddresses(client, threadId, addresses) : undefined, [client, threadId, addresses]);
+  const projected = useMemo(() => composed ? {
+    ...childProjected,
+    visibleTurnItems: composed.visibleTurnItems,
+    runs: childProjected.runs.map((run) => ({ ...run, runId: qualifyHistoryId(threadId, run.runId) })),
+    activeRunId: childProjected.activeRunId === null ? null : qualifyHistoryId(threadId, childProjected.activeRunId),
+    retryablePreparationRunIds: new Set([...childProjected.retryablePreparationRunIds].map((id) => qualifyHistoryId(threadId, id))),
+  } : childProjected, [childProjected, composed, threadId]);
+  const historyScreenCellImages = useMemo(() => {
+    if (!composed || !inherited) return screenCellImages;
+    const mapped = new Map<string, (typeof screenCellImages extends ReadonlyMap<string, infer T> ? T : never)>();
+    for (const source of [...inherited.segments, { threadId, lines }]) {
+      for (const [key, value] of screenCellImagesByToolItem(source.lines)) {
+        const id = composed.decorationKeys.get(qualifyHistoryId(source.threadId, key));
+        if (id) mapped.set(id, value);
+      }
+    }
+    return mapped;
+  }, [composed, inherited, screenCellImages, threadId, lines]);
+  const historyToolDecorations = useMemo(() => {
+    if (!composed || !inherited) return toolRowDecorations;
+    const mapped = new Map<string, (typeof toolRowDecorations extends ReadonlyMap<string, infer T> ? T : never)>();
+    for (const source of inherited.segments) {
+      for (const [key, value] of cachedToolRowDecorations(source.lines)) {
+        const id = composed.decorationKeys.get(qualifyHistoryId(source.threadId, key));
+        if (id) mapped.set(id, value);
+      }
+    }
+    for (const [key, value] of toolRowDecorations) {
+      const id = composed.decorationKeys.get(qualifyHistoryId(threadId, key));
+      if (id) mapped.set(id, value);
+    }
+    return mapped;
+  }, [composed, inherited, toolRowDecorations, threadId]);
   for (const bad of projected.undecodable) {
     const key = `${threadId}:${bad.itemId}`;
     if (reportedUndecodable.has(key)) continue;
@@ -443,7 +504,16 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     () => deriveTurnDiffSummaries(projectedLines.visibleTurnItems, projectedLines.runs, cwd, hostCheckpoints.turns),
     [projectedLines.visibleTurnItems, projectedLines.runs, cwd, hostCheckpoints.turns],
   );
-  const timelineTurnDiffSummaries = toTimelineTurnDiffSummaries(turnDiffSummaries);
+  const timelineTurnDiffSummaries = toTimelineTurnDiffSummaries(turnDiffSummaries).map((summary) => {
+    if (!composed) return summary;
+    const runId = RunId.make(qualifyHistoryId(threadId, summary.runId));
+    const answer = childProjection?.visibleTurnItems.findLast((row) => row.item.type === "assistant_message" && row.item.runId === runId)?.item;
+    return {
+      ...summary,
+      runId,
+      assistantMessageId: summary.assistantMessageId === null ? null : answer?.type === "assistant_message" ? answer.messageId : MessageId.make(qualifyHistoryMessageId(threadId, summary.assistantMessageId, summary.runId)),
+    };
+  });
 
   const readyHostTurns = hostCheckpoints.turns.filter((t) => t.status === "ready");
   const availableRevertTurnCounts: ReadonlySet<number> | undefined = supportsConversationRollback
@@ -467,20 +537,23 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
 
   const openTurnDiff = useCallback<OpenTurnDiff>(
     (runId, filePath, sourceItem) => {
+      const address = composed?.runs.get(runId);
+      if (composed && (address ? address.sourceThreadId !== threadId : !childProjected.runs.some((run) => run.runId === runId))) return;
+      const hostRunId = address ? RunId.make(address.originalRunId) : runId;
       if (onOpenTurnDiffProp) {
-        onOpenTurnDiffProp(runId, filePath);
+        onOpenTurnDiffProp(hostRunId, filePath);
         return;
       }
       useChangesScopeStore.getState().setThreadScope(threadKey, false);
       if (sourceItem) {
         useDiffPanelStore.getState().selectToolCall(threadRef, sourceItem, filePath);
       } else {
-        useDiffPanelStore.getState().selectTurn(threadRef, runId, filePath);
+        useDiffPanelStore.getState().selectTurn(threadRef, hostRunId, filePath);
       }
       useRightPanelStore.getState().open(threadRef, "diff");
       onShowTurnDiff?.();
     },
-    [onOpenTurnDiffProp, onShowTurnDiff, threadKey, threadRef],
+    [childProjected.runs, composed, onOpenTurnDiffProp, onShowTurnDiff, threadId, threadKey, threadRef],
   );
   const effectiveOpenTurnDiff = onOpenTurnDiffProp !== undefined || ((variant === "thread" || onShowTurnDiff !== undefined) && Boolean(cwd))
     ? openTurnDiff
@@ -575,7 +648,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     await executeFork(input.sourceThreadId, input.runId);
   };
 
-  const effectiveOnForkFromRun = onForkFromRunProp
+  const forkHandler = onForkFromRunProp
     ? (input: {
         readonly sourceThreadId: ThreadId;
         readonly runId: RunId;
@@ -584,6 +657,12 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     : defaultForkEnabled
       ? handleDefaultForkFromRun
       : undefined;
+  const effectiveOnForkFromRun = forkHandler ? (input: { readonly sourceThreadId: ThreadId; readonly runId: RunId; readonly anchor?: { readonly x: number; readonly y: number } }) => {
+    if (!composed) return forkHandler(input);
+    const address = composed.runs.get(input.runId);
+    if (!address || address.sourceThreadId !== input.sourceThreadId) return Promise.reject(new Error("The source run is no longer available."));
+    return forkHandler({ ...input, sourceThreadId: ThreadId.make(address.sourceThreadId), runId: RunId.make(address.originalRunId) });
+  } : undefined;
 
   // Wave B-2: Checkpoint Rollback handlers (timeline "Edit from here" + V2ItemInspector "Roll back").
   const applyMessageToComposer = (text: string) => {
@@ -804,8 +883,8 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
         <TimelineCopyToComposerContext.Provider value={isConfirmedNonGit ? applyMessageToComposer : null}>
         <TimelineProjectedItemsContext.Provider value={projectedItemsById}>
         <TimelineConversationLinkContext.Provider value={conversationLinkContext}>
-        <ScreenCellImagesContext value={screenCellImages}>
-        <ToolRowDecorationsContext value={toolRowDecorations}>
+        <ScreenCellImagesContext value={historyScreenCellImages}>
+        <ToolRowDecorationsContext value={historyToolDecorations}>
         <ComposerHandleContext.Provider value={composerHandleRef}>
         <div
           ref={rootRef}
@@ -814,6 +893,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
           className={variant === "bot" ? "goat-bot-prose relative flex min-h-0 min-w-0 flex-1 flex-col" : "relative flex min-h-0 min-w-0 flex-1 flex-col"}
         >
           <ThreadFind enabled={enableFind} threadKey={threadKey} items={projected.visibleTurnItems} cwd={cwd} skills={skills} hasOlder={history?.hasOlder ?? false} loading={history?.loading ?? false} pageError={history?.error ?? null} onLoadOlder={history?.onLoadOlder ?? noop} connected={connected}>
+          {inherited?.status === "incomplete" ? <div role="status" className="mx-auto w-full max-w-3xl px-5 pt-1 text-sm text-muted-foreground">Some inherited history is unavailable.</div> : null}
           {!parentThreadLink && forkedFromLink ? (
             <div data-forked-from-divider="" className="mx-auto w-full max-w-3xl px-5 pt-1 sm:pt-2">
               <TimelineSystemDivider
@@ -838,7 +918,11 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
             runs={[]}
             retryableWorkspacePreparationRunIds={projected.retryablePreparationRunIds as ReadonlySet<RunId>}
             {...(hasActiveComposer ? { onCiteAssistantText: handleCiteAssistantText } : {})}
-            {...(onRetryWorkspacePreparation ? { onRetryWorkspacePreparation: (runId: RunId) => onRetryWorkspacePreparation(runId) } : {})}
+            {...(onRetryWorkspacePreparation ? { onRetryWorkspacePreparation: (runId: RunId) => {
+              const address = composed?.runs.get(runId);
+              if (composed && (!address || address.sourceThreadId !== threadId)) return;
+              onRetryWorkspacePreparation(address?.originalRunId ?? runId);
+            } } : {})}
             {...(canRunShell ? { onRunShellCommand: runShellCommand } : {})}
             {...(effectiveOpenTurnDiff ? { onOpenTurnDiff: effectiveOpenTurnDiff } : {})}
             {...(effectiveOnForkFromRun ? { onForkFromRun: effectiveOnForkFromRun } : {})}

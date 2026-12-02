@@ -13,7 +13,8 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import type { HostClient } from "../../../../host/client.ts";
 import type { HostState } from "../../../../host/store.ts";
 import { appAtomRegistry } from "../../../rpc/atomRegistry";
-import { fetchTurnItemDetail, TurnItemDetailError, timelineHostAtom } from "./hostItems.ts";
+import { fetchTurnItemDetail, findHistoryAddress, historyAddressRevisionAtom, TurnItemDetailError, timelineHostAtom } from "./hostItems.ts";
+import type { HistoryAddress } from "./projectThread.ts";
 import { parseItemKey } from "./itemKeys.ts";
 
 /** What the row shows now: live text (running or not), a logged final output, or "ask the host". */
@@ -22,15 +23,17 @@ export type OutputSource =
   | { readonly kind: "fetch" };
 
 /** Where this row's output comes from in the current host state. */
-export function commandOutputSource(state: HostState, threadId: string, key: string): OutputSource {
-  const view = state.threads[threadId];
-  const lines = view?.lines ?? [];
+export function commandOutputSource(state: HostState, threadId: string, key: string, mapped?: { ownerThreadId: string; address: HistoryAddress }): OutputSource {
+  const owner = mapped?.ownerThreadId ?? threadId;
+  const view = state.threads[owner];
+  const inherited = mapped !== undefined && mapped.address.sourceThreadId !== owner;
+  const lines = inherited ? view?.inherited?.segments.find((segment) => segment.threadId === threadId)?.lines ?? [] : view?.lines ?? [];
   // A row is (runId, itemId) (itemKeys.ts): a plain id is the run that completed it first, else the live item's run.
-  const { itemId, runId: keyRunId } = parseItemKey(key);
+  const { itemId, runId: keyRunId } = mapped ? { itemId: mapped.address.originalItemId, runId: mapped.address.originalRunId } : parseItemKey(key);
   let runId = keyRunId;
   if (runId === null) {
     const first = lines.find((line) => line.type === "item.completed" && line.item.id === itemId);
-    runId = first?.type === "item.completed" ? first.runId : (view?.running[itemId]?.runId ?? null);
+    runId = first?.type === "item.completed" ? first.runId : (!inherited ? view?.running[itemId]?.runId ?? null : null);
   }
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i]!;
@@ -38,14 +41,14 @@ export function commandOutputSource(state: HostState, threadId: string, key: str
     const output = (line.item as { output?: unknown }).output;
     if (typeof output === "string") return { kind: "text", text: output, running: false };
     // The log omitted it: the live output this client kept for that run, without asking the host (owner P1 2026-12-01).
-    const kept = state.toolOutput[threadId]?.[itemId];
+    const kept = inherited ? undefined : state.toolOutput[owner]?.[itemId];
     if (kept !== undefined && kept.finishedRunId === line.runId) return { kind: "text", text: kept.text, running: false, ...(kept.base ? { base: kept.base } : {}), ...(kept.rev ? { rev: kept.rev } : {}) };
     return { kind: "fetch" };
   }
   // Not finished in its run: the live output, which is the live run's.
-  const started = view?.running[itemId];
+  const started = inherited ? undefined : view?.running[itemId];
   const running = started !== undefined && (runId === null || started.runId === null || started.runId === runId);
-  const found = state.toolOutput[threadId]?.[itemId];
+  const found = inherited ? undefined : state.toolOutput[owner]?.[itemId];
   // A finished output kept for another run (an engine reused the id) is not this row's.
   const live = found !== undefined && (found.finishedRunId === undefined || runId === null || found.finishedRunId === runId) ? found : undefined;
   // base: the host kept only the command's last units (E2 bounded tail); v1 shows "Earlier output not shown".
@@ -90,6 +93,7 @@ const fail = (message: string): OutputResult => AsyncResult.failure(Cause.fail(n
 export const commandOutputFamily = Atom.family((key: string) => {
   const [threadId = "", itemId = ""] = JSON.parse(key) as [string, string];
   return Atom.make((get): OutputResult => {
+    get(historyAddressRevisionAtom);
     const client: HostClient | null = appAtomRegistry.get(timelineHostAtom);
     if (client === null) return fail("Not connected to this Mac's GOAT.");
     let shown: ShownOutput | null = null;
@@ -100,11 +104,13 @@ export const commandOutputFamily = Atom.family((key: string) => {
     let seen: { view: unknown; outputs: unknown } | null = null;
     const compute = (): OutputResult => {
       const state = client.getSnapshot().state;
-      const view = state.threads[threadId];
-      const outputs = state.toolOutput[threadId];
+      const mapped = findHistoryAddress(client, threadId, itemId);
+      const owner = mapped?.ownerThreadId ?? threadId;
+      const view = state.threads[owner];
+      const outputs = state.toolOutput[owner];
       if (seen !== null && seen.view === view && seen.outputs === outputs) return lastResult;
       seen = { view, outputs };
-      const source = commandOutputSource(state, threadId, itemId);
+      const source = commandOutputSource(state, threadId, itemId, mapped);
       if (source.kind === "text") {
         fetching = false;
         const next = advanceOutput(shown, source.text, source.running, source.base ?? 0, source.rev ?? 0);
@@ -117,7 +123,7 @@ export const commandOutputFamily = Atom.family((key: string) => {
         fetching = true;
         const settle = (result: () => OutputResult) => {
           // Apply only if the row still needs the host's answer (a replay may have brought it back running).
-          if (cancelled || !fetching || commandOutputSource(client.getSnapshot().state, threadId, itemId).kind !== "fetch") return;
+          if (cancelled || !fetching || commandOutputSource(client.getSnapshot().state, threadId, itemId, findHistoryAddress(client, threadId, itemId)).kind !== "fetch") return;
           lastResult = result();
           get.setSelf(lastResult);
         };

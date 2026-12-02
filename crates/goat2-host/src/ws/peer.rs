@@ -1262,7 +1262,7 @@ async fn thread_peer_connection(
                 last_seen = Instant::now();
                 match msg {
                     Message::Text(text) => match serde_json::from_str::<ClientFrame>(&text) {
-                        Ok(ClientFrame::SubscribeThread { sub_id, thread_id, machine: None, after, compact_window, max_turns, max_bytes, accept_batches }) => {
+                        Ok(ClientFrame::SubscribeThread { sub_id, thread_id, machine: None, after, compact_window, max_turns, max_bytes, accept_batches, include_inherited }) => {
                             if !subs.contains_key(&sub_id) && subs.len() >= MAX_PEER_SUBSCRIPTIONS {
                                 error(&tx, Some(sub_id), None, "bad_frame", "too many thread subscriptions on this stream");
                                 continue;
@@ -1276,7 +1276,7 @@ async fn thread_peer_connection(
                             let budget = super::TailBudget::from_subscribe(compact_window, max_turns, max_bytes);
                             let coalesce = super::Coalesce { every: app.options.coalesce, bytes: app.options.coalesce_bytes };
                             let handle = tokio::spawn(async move {
-                                super::thread(host, sub_tx, id, thread_id, after, budget, accept_batches == Some(true), resync_rx, coalesce).await
+                                super::thread(host, sub_tx, id, thread_id, after, budget, accept_batches == Some(true), include_inherited == Some(true), resync_rx, coalesce).await
                             });
                             subs.insert(sub_id, super::Sub::new(handle, Some(resync_tx), live));
                         }
@@ -1284,9 +1284,13 @@ async fn thread_peer_connection(
                         Ok(ClientFrame::ResyncItem { sub_id, item_id }) => {
                             if let Some(sender) = subs.get(&sub_id).and_then(|s| s.resync.as_ref()) { let _ = sender.send(item_id); }
                         }
-                        Ok(ClientFrame::ReadPage { req_id, thread_id, machine: None, before, limit }) => {
+                        Ok(ClientFrame::ReadPage { req_id, thread_id, machine: None, before, limit, include_inherited, inherited_cursor }) => {
                             if limit == 0 || limit > 500 {
                                 error(&tx, None, Some(req_id), "bad_frame", "limit must be between 1 and 500");
+                                continue;
+                            }
+                            if inherited_cursor.is_some() && include_inherited != Some(true) {
+                                error(&tx, None, Some(req_id), "bad_frame", "inherited cursor requires opt-in");
                                 continue;
                             }
                             while pages.try_join_next().is_some() {}
@@ -1298,11 +1302,11 @@ async fn thread_peer_connection(
                             let page_tx = tx.clone();
                             pages.spawn(async move {
                                 let id = thread_id.clone();
-                                let result = tokio::task::spawn_blocking(move || store.read_page(&id, before, limit as usize)).await;
+                                let result = tokio::task::spawn_blocking(move || super::local_page(store.as_ref(), &id, before, limit, include_inherited, inherited_cursor)).await;
                                 match result {
-                                    Ok(Ok((lines, has_more))) => {
+                                    Ok(Ok((lines, has_more, inherited_history))) => {
                                         let room = page_tx.has_burst_room();
-                                        send(&page_tx, HostFrame::Page { machine: None, req_id, thread_id, lines, has_more });
+                                        send(&page_tx, HostFrame::Page { machine: None, req_id, thread_id, lines, has_more, inherited_history });
                                         if room { page_tx.burst_done(); }
                                     }
                                     Ok(Err(e)) => error(&page_tx, None, Some(req_id), "store_error", e),

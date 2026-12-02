@@ -949,6 +949,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 max_turns,
                                 max_bytes,
                                 accept_batches,
+                                include_inherited,
                             } => {
                                 subs.remove(&sub_id);
                                 let host=app.host.clone(); let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone(); let (resync_tx,resync_rx)=mpsc::unbounded_channel(); let coalesce=Coalesce{every:app.options.coalesce,bytes:app.options.coalesce_bytes};
@@ -956,28 +957,31 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 let accept_batches = accept_batches == Some(true);
                                 let handle=tokio::spawn(async move {
                                     if remote_thread::is_remote(&*host, machine.as_ref()) {
-                                        let frame=ClientFrame::SubscribeThread { sub_id:id.clone(), thread_id, machine:None, after, compact_window, max_turns, max_bytes, accept_batches:Some(accept_batches) };
+                                        let frame=ClientFrame::SubscribeThread { sub_id:id.clone(), thread_id, machine:None, after, compact_window, max_turns, max_bytes, accept_batches:Some(accept_batches), include_inherited };
                                         remote_thread::forward(host,tx,machine.expect("remote machine"),frame,Some(resync_rx)).await;
-                                    } else { thread(host,tx,id,thread_id,after,budget,accept_batches,resync_rx,coalesce).await }
+                                    } else { thread(host,tx,id,thread_id,after,budget,accept_batches,include_inherited == Some(true),resync_rx,coalesce).await }
                                 }); subs.insert(sub_id,Sub::new(handle,Some(resync_tx),live));
                             }
                             ClientFrame::Unsubscribe { sub_id } => { providers_subs.lock().expect("providers subs").remove(&sub_id); subs.remove(&sub_id); }
                             ClientFrame::ResyncItem { sub_id, item_id } => { if let Some(sender)=subs.get(&sub_id).and_then(|s| s.resync.as_ref()) { let _=sender.send(item_id); } }
-                            ClientFrame::ReadPage { req_id, thread_id, machine, before, limit } => {
+                            ClientFrame::ReadPage { req_id, thread_id, machine, before, limit, include_inherited, inherited_cursor } => {
                                 if limit > 500 || limit == 0 { error(&tx,None,Some(req_id),"bad_frame","limit must be between 1 and 500"); continue; }
+                                if inherited_cursor.is_some() && include_inherited != Some(true) { error(&tx,None,Some(req_id),"bad_frame","inherited cursor requires opt-in"); continue; }
                                 if remote_thread::is_remote(&*app.host, machine.as_ref()) {
                                     let (host, tx) = (app.host.clone(), tx.clone());
-                                    tokio::spawn(async move { remote_thread::forward(host, tx, machine.expect("remote machine"), ClientFrame::ReadPage { req_id, thread_id, machine:None, before, limit }, None).await });
+                                    tokio::spawn(async move { remote_thread::forward(host, tx, machine.expect("remote machine"), ClientFrame::ReadPage { req_id, thread_id, machine:None, before, limit, include_inherited, inherited_cursor }, None).await });
                                     continue;
                                 }
                                 let store=app.host.store(); let tx=tx.clone(); tokio::spawn(async move {
-                                    let id=thread_id.clone(); let result=tokio::task::spawn_blocking(move || store.read_page(&id,before,limit as usize)).await;
+                                    let id=thread_id.clone(); let result=tokio::task::spawn_blocking(move || {
+                                        local_page(store.as_ref(), &id, before, limit, include_inherited, inherited_cursor)
+                                    }).await;
                                     // A page the client asked for is a burst (its unread rest does not
                                     // count against the subscriptions' live frames) only when the queue
                                     // had room for one, as for the other bursts: burst_done moves the
                                     // watermark every subscription shares, so a client asking for pages
                                     // without reading would otherwise free a full cap each time.
-                                    match result { Ok(Ok((lines,has_more))) => { let room=tx.has_burst_room(); send(&tx,HostFrame::Page { machine: None,req_id,thread_id,lines,has_more}); if room { tx.burst_done(); } } Ok(Err(e)) => error(&tx,None,Some(req_id),"store_error",e), Err(e) => error(&tx,None,Some(req_id),"store_error",e) }
+                                    match result { Ok(Ok((lines,has_more,inherited_history))) => { let room=tx.has_burst_room(); send(&tx,HostFrame::Page { machine: None,req_id,thread_id,lines,has_more,inherited_history}); if room { tx.burst_done(); } } Ok(Err(e)) => { let code = if e == "inherited history line exceeds frame limit" { "payload_too_large" } else { "store_error" }; error(&tx,None,Some(req_id),code,e) }, Err(e) => error(&tx,None,Some(req_id),"store_error",e) }
                                 });
                             }
                             ClientFrame::Pong { .. } => {}
@@ -3113,6 +3117,74 @@ struct Replay {
     snapshot_fold: Option<Box<goat2_contracts::Fold>>,
 }
 
+fn local_page(
+    store: &dyn ThreadStore,
+    id: &ThreadId,
+    before: u64,
+    limit: u32,
+    include_inherited: Option<bool>,
+    inherited_cursor: Option<goat2_contracts::InheritedHistoryCursor>,
+) -> Result<
+    (
+        Vec<LogLine>,
+        bool,
+        Option<goat2_contracts::InheritedHistory>,
+    ),
+    String,
+> {
+    let (lines, mut more) = if inherited_cursor.is_some() {
+        (vec![], false)
+    } else {
+        store
+            .read_page(id, before, limit as usize)
+            .map_err(|e| e.to_string())?
+    };
+    let inherited = if include_inherited == Some(true) {
+        let used = serde_json::to_vec(&lines).map_err(|e| e.to_string())?.len();
+        let budget = limits::REPLAY_MAX_BYTES.saturating_sub(used + 2048);
+        let fork = store.card(id).is_some_and(|c| c.forked_from.is_some());
+        if fork && (more || (!lines.is_empty() && budget < 4096)) {
+            more = true;
+            Some(crate::core::fork::history::pending_history())
+        } else {
+            let single_line_budget = if lines.is_empty() {
+                limits::HOST_FRAME_MAX_BYTES.saturating_sub(used + 2048)
+            } else {
+                budget
+            };
+            match crate::core::fork::history::inherited_page(
+                store,
+                id,
+                inherited_cursor.as_ref(),
+                budget,
+                single_line_budget,
+                limit as usize,
+            ) {
+                Err("inherited history line exceeds frame limit") if !lines.is_empty() => {
+                    more = true;
+                    Some(crate::core::fork::history::pending_history())
+                }
+                Ok(Some(history))
+                    if !lines.is_empty()
+                        && budget < 256 * 1024
+                        && matches!(
+                            history.status,
+                            goat2_contracts::InheritedHistoryStatus::Incomplete
+                        ) =>
+                {
+                    more = true;
+                    Some(crate::core::fork::history::pending_history())
+                }
+                Ok(history) => history,
+                Err(e) => return Err(e.to_owned()),
+            }
+        }
+    } else {
+        None
+    };
+    Ok((lines, more, inherited))
+}
+
 /// A thread's native agent history (lane A's fold, lane C C5-8) as of a replay's last line:
 /// what `thread_caught_up` carries.
 #[derive(Default)]
@@ -3243,7 +3315,7 @@ fn native_agents_at_seq(
 /// The rule that picks a fresh replay's start, sent on every `thread_caught_up` so a client drops
 /// lines it kept under another rule (owner 2026-12-01, G28: cached threads opened blank). Bump it
 /// whenever the start rule changes. 1: the latest turns ([scan_fresh_tail]).
-const REPLAY_RULE: u32 = 1;
+const REPLAY_RULE: u32 = 2;
 
 /// How far back [scan_fresh_tail] reads for the latest turn, in log seqs (unknown event types count
 /// too): a latest turn longer than this (items, inputs and requests, not text deltas) opens at its
@@ -3635,14 +3707,36 @@ async fn do_replay(
     forced: Option<ResetReason>,
     budget: TailBudget,
     accept_batches: bool,
+    include_inherited: bool,
 ) -> Option<ThreadCursor> {
     let store = host.store();
     let read_id = id.clone();
+    let fresh = after.is_none();
     let result = tokio::task::spawn_blocking(move || {
-        replay(store.as_ref(), &read_id, after, forced, budget)
+        let replay = replay(store.as_ref(), &read_id, after, forced, budget)?;
+        let inherited = if include_inherited && (fresh || replay.reset.is_some()) {
+            if replay.lines.first().is_some_and(|(line, _)| line.seq == 1) {
+                crate::core::fork::history::inherited_page(
+                    store.as_ref(),
+                    &read_id,
+                    None,
+                    256 * 1024 - 64,
+                    limits::HOST_FRAME_MAX_BYTES.saturating_sub(8192),
+                    500,
+                )
+            } else {
+                Ok(store.card(&read_id).and_then(|c| {
+                    c.forked_from
+                        .map(|_| crate::core::fork::history::pending_history())
+                }))
+            }
+        } else {
+            Ok(None)
+        };
+        Ok::<_, StoreError>((replay, inherited))
     })
     .await;
-    let replay = match result {
+    let (replay, inherited_result) = match result {
         Ok(Ok(r)) => r,
         Ok(Err(StoreError::ThreadMissing(_))) => {
             send(
@@ -3663,6 +3757,18 @@ async fn do_replay(
         }
         Err(e) => {
             error(tx, Some(sub.into()), None, "store_error", e);
+            return None;
+        }
+    };
+    let inherited_history = match inherited_result {
+        Ok(history) => history,
+        Err(e) => {
+            let code = if e == "inherited history line exceeds frame limit" {
+                "payload_too_large"
+            } else {
+                "store_error"
+            };
+            error(tx, Some(sub.into()), None, code, e);
             return None;
         }
     };
@@ -3738,6 +3844,7 @@ async fn do_replay(
             sub_id: sub.into(),
             thread_id: id.clone(),
             cursor: cursor.clone(),
+            inherited_history,
             native_agents: replay.native.agents,
             native_agents_truncated: replay.native.truncated,
             native_agents_from: replay.native.from,
@@ -3796,13 +3903,24 @@ async fn thread(
     after: Option<ThreadCursor>,
     budget: TailBudget,
     accept_batches: bool,
+    include_inherited: bool,
     mut resync: mpsc::UnboundedReceiver<ItemId>,
     coalesce: Coalesce,
 ) {
     let full = tx.unbounded();
     let (mut rx, snapshot) = host.watch_thread(&id);
-    let Some(mut sent) =
-        do_replay(&host, &full, &sub, &id, after, None, budget, accept_batches).await
+    let Some(mut sent) = do_replay(
+        &host,
+        &full,
+        &sub,
+        &id,
+        after,
+        None,
+        budget,
+        accept_batches,
+        include_inherited,
+    )
+    .await
     else {
         return;
     };
@@ -3949,6 +4067,7 @@ async fn thread(
                 forced,
                 budget,
                 accept_batches,
+                include_inherited,
             )
             .await
             else {
@@ -6900,7 +7019,7 @@ mod tests {
                 // The rule that chose this start rides along, so a client drops lines it kept
                 // under another (G28).
                 assert_eq!(v["replayRule"], json!(super::REPLAY_RULE), "{v}");
-                assert_eq!(super::REPLAY_RULE, 1);
+                assert_eq!(super::REPLAY_RULE, 2);
                 break;
             }
             seq += 1;

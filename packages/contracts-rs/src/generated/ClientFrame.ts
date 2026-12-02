@@ -17,6 +17,7 @@ import type { ForkWorktreeOptions } from "./ForkWorktreeOptions.ts";
 import type { GitRefName } from "./GitRefName.ts";
 import type { GitStackedAction } from "./GitStackedAction.ts";
 import type { GoatBotAlertsKnown } from "./GoatBotAlertsKnown.ts";
+import type { InheritedHistoryCursor } from "./InheritedHistoryCursor.ts";
 import type { InputId } from "./InputId.ts";
 import type { InputModeKnown } from "./InputModeKnown.ts";
 import type { ItemId } from "./ItemId.ts";
@@ -306,11 +307,11 @@ maxBytes?: number,
  * instead of individual `thread_event` frames. Absent or `false` keeps individual
  * `thread_event` frames. Absent-only (null is invalid).
  */
-acceptBatches?: boolean, } | { "type": "unsubscribe", subId: string, } | { "type": "read_page", reqId: string, threadId: ThreadId,
+acceptBatches?: boolean, includeInherited?: boolean, } | { "type": "unsubscribe", subId: string, } | { "type": "read_page", reqId: string, threadId: ThreadId,
 /**
  * Destination machine; omitted for this host.
  */
-machine?: MachineRef, before: number, limit: number, } | { "type": "resync_item", subId: string, itemId: ItemId, } | { "type": "vcs_diff", reqId: string, threadId: ThreadId, scope: DiffScope, runId?: RunId, ignoreWhitespace?: boolean,
+machine?: MachineRef, before: number, limit: number, includeInherited?: boolean, inheritedCursor?: InheritedHistoryCursor, } | { "type": "resync_item", subId: string, itemId: ItemId, } | { "type": "vcs_diff", reqId: string, threadId: ThreadId, scope: DiffScope, runId?: RunId, ignoreWhitespace?: boolean,
 /**
  * `branch` scope: the base to compare with (a branch name such as `main` or
  * `origin/main`, or a full `refs/heads/` / `refs/remotes/` ref; v1 `baseRef`). Absent:

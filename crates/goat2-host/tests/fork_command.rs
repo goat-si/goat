@@ -1948,6 +1948,81 @@ async fn fork_portable_decline_retries_context_then_omits_after_acceptance() {
 }
 
 #[tokio::test]
+async fn portable_fork_first_input_after_host_restart_receives_context_once() {
+    let t = harness().await;
+    let target = t
+        .host
+        .command(frame(&t.source, "portable-before-restart", None, false))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    t.host.shutdown().await;
+    let opts = HostOptions::new(
+        t._dir.path().to_path_buf(),
+        2,
+        "token".into(),
+        "/tmp".into(),
+    );
+    let stall = StallRecorder::open(t._dir.path()).unwrap();
+    let host = Host::open(
+        opts,
+        t.host.store().clone(),
+        Arc::new(t.fake.clone()),
+        stall,
+    )
+    .unwrap();
+    host.start(&[]).await.unwrap();
+    let restarted = Harness {
+        _dir: t._dir,
+        host,
+        fake: t.fake,
+        source: t.source,
+    };
+    send_input(&restarted, &target, "after-restart-first", "first").await;
+    wait_for("portable first turn", || {
+        restarted
+            .fake
+            .turn_attempts()
+            .iter()
+            .any(|(id, _)| id == &target)
+    })
+    .await;
+    let attempts = restarted.fake.turn_attempts();
+    let inputs = &attempts.iter().find(|(id, _)| id == &target).unwrap().1;
+    assert_eq!(inputs.len(), 2);
+    assert!(inputs[0].contains("distinct source history"));
+    assert_eq!(inputs[1], "first");
+}
+
+#[tokio::test]
+async fn native_fork_first_input_survives_source_deletion() {
+    let t = harness().await;
+    t.fake.set_fork_result(Ok(EngineRef {
+        driver: EngineDriver::Codex,
+        id: "native-delete-target".into(),
+    }));
+    let target = t
+        .host
+        .command(frame(&t.source, "native-delete-first", None, false))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    t.host.store().delete(&t.source).unwrap();
+    send_input(&t, &target, "native-first-after-delete", "first").await;
+    wait_for("native first turn", || {
+        t.fake.turn_attempts().iter().any(|(id, _)| id == &target)
+    })
+    .await;
+    let attempts = t.fake.turn_attempts();
+    let inputs = &attempts.iter().find(|(id, _)| id == &target).unwrap().1;
+    assert_eq!(inputs, &vec!["first".to_string()]);
+    assert_eq!(t.fake.fork_specs().len(), 1);
+    assert!(t.fake.calls().iter().any(|call| matches!(call, FakeCall::Start { thread_id, resume: Some(id), .. } if thread_id == &target && id == "native-delete-target")));
+}
+
+#[tokio::test]
 async fn fork_completed_target_starts_after_actor_restart_without_reading_large_log() {
     let t = harness().await;
     let target = t

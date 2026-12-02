@@ -22,6 +22,7 @@ import type { HostPressure } from "./HostPressure.ts";
 import type { HostSettings } from "./HostSettings.ts";
 import type { InboxPart } from "./InboxPart.ts";
 import type { InboxUnreadable } from "./InboxUnreadable.ts";
+import type { InheritedHistory } from "./InheritedHistory.ts";
 import type { ItemId } from "./ItemId.ts";
 import type { LogLine } from "./LogLine.ts";
 import type { MachineRef } from "./MachineRef.ts";
@@ -168,7 +169,7 @@ machine?: MachineRef, subId: string, threadId: ThreadId, usage: ThreadTokenUsage
 /**
  * Forwarded origin; absent for this host.
  */
-machine?: MachineRef, subId: string, threadId: ThreadId, cursor: ThreadCursor,
+machine?: MachineRef, subId: string, threadId: ThreadId, cursor: ThreadCursor, inheritedHistory?: InheritedHistory,
 /**
  * Snapshot/resync replaces native history in full, exactly as of `cursor` (never newer, so
  * a resumed and a fresh subscription see the same list for the same cursor); live updates
@@ -219,7 +220,7 @@ replace?: true, } | { "type": "page",
 /**
  * Forwarded origin; absent for this host.
  */
-machine?: MachineRef, reqId: string, threadId: ThreadId, lines: Array<LogLine>, hasMore: boolean, } | { "type": "vcs_diff",
+machine?: MachineRef, reqId: string, threadId: ThreadId, lines: Array<LogLine>, hasMore: boolean, inheritedHistory?: InheritedHistory, } | { "type": "vcs_diff",
 /**
  * Forwarded origin; absent for this host.
  */

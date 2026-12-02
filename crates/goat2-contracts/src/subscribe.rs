@@ -50,6 +50,115 @@ pub struct ThreadCursor {
     pub seq: u64,
 }
 
+/// A page from one ancestor, retaining the source's identity and sequence space.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InheritedHistorySegment {
+    pub thread_id: ThreadId,
+    pub epoch: Epoch,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub through: u64,
+    pub context_lines: Vec<LogLine>,
+    pub lines: Vec<LogLine>,
+}
+
+/// Inclusive position bound to the child generation and complete lineage.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InheritedHistoryCursor {
+    #[serde(with = "inherited_cursor_version")]
+    #[ts(type = "1")]
+    #[schemars(with = "u8", range(min = 1, max = 1))]
+    pub v: u8,
+    pub thread_id: ThreadId,
+    pub epoch: Epoch,
+    #[serde(with = "inherited_lineage_hash")]
+    #[ts(as = "String")]
+    #[schemars(
+        with = "String",
+        length(min = 64, max = 64),
+        regex(pattern = r"^[0-9a-f]{64}$")
+    )]
+    pub lineage_hash: String,
+    pub segment: u32,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub through: u64,
+}
+
+mod inherited_cursor_version {
+    use serde::{Deserialize, Deserializer, Serializer, de::Error as _, ser::Error as _};
+    pub fn serialize<S: Serializer>(v: &u8, s: S) -> Result<S::Ok, S::Error> {
+        if *v != 1 {
+            return Err(S::Error::custom("invalid inherited cursor version"));
+        }
+        s.serialize_u8(*v)
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+        let v = u8::deserialize(d)?;
+        if v != 1 {
+            return Err(D::Error::custom("invalid inherited cursor version"));
+        }
+        Ok(v)
+    }
+}
+
+mod inherited_lineage_hash {
+    use serde::{Deserialize, Deserializer, Serializer, de::Error as _, ser::Error as _};
+    fn valid(s: &str) -> bool {
+        s.len() == 64
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    }
+    pub fn serialize<S: Serializer>(v: &str, s: S) -> Result<S::Ok, S::Error> {
+        if !valid(v) {
+            return Err(S::Error::custom("invalid lineage hash"));
+        }
+        s.serialize_str(v)
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+        let v = String::deserialize(d)?;
+        if !valid(&v) {
+            return Err(D::Error::custom("invalid lineage hash"));
+        }
+        Ok(v)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum InheritedHistoryStatus {
+    Pending,
+    Resolved,
+    Incomplete,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InheritedHistory {
+    pub status: InheritedHistoryStatus,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub detail: Option<String>,
+    pub segments: Vec<InheritedHistorySegment>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "InheritedHistoryCursor")]
+    pub next_cursor: Option<InheritedHistoryCursor>,
+}
+
 /// Position in the card stream: the local card index, plus (R-D, owner option B 2026-11-30) one position per
 /// remote machine whose cards this subscription receives.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
@@ -1686,6 +1795,14 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "bool")]
         accept_batches: Option<bool>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        include_inherited: Option<bool>,
     },
     Unsubscribe {
         #[serde(deserialize_with = "client_frame_id")]
@@ -1719,6 +1836,22 @@ pub enum ClientFrame {
         #[schemars(with = "u64")]
         before: u64,
         limit: u32,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        include_inherited: Option<bool>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "InheritedHistoryCursor")]
+        inherited_cursor: Option<InheritedHistoryCursor>,
     },
     /// The client's text offset did not match; resend this item's text from offset 0.
     ResyncItem {
@@ -5668,6 +5801,14 @@ pub enum HostFrame {
         sub_id: String,
         thread_id: ThreadId,
         cursor: ThreadCursor,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "InheritedHistory")]
+        inherited_history: Option<InheritedHistory>,
         /// Snapshot/resync replaces native history in full, exactly as of `cursor` (never newer, so
         /// a resumed and a fresh subscription see the same list for the same cursor); live updates
         /// use the existing item and run frames.
@@ -5839,6 +5980,14 @@ pub enum HostFrame {
         thread_id: ThreadId,
         lines: Vec<LogLine>,
         has_more: bool,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "InheritedHistory")]
+        inherited_history: Option<InheritedHistory>,
     },
     /// Answer to [ClientFrame::VcsDiff] (lane P3-D).
     VcsDiff {

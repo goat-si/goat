@@ -6,7 +6,7 @@ const port = Number(process.env.GOAT2_WEB_PORT ?? 5733);
 
 export default defineConfig({
   testDir: "e2e",
-  testIgnore: ["**/mesh-30.spec.ts", "**/many-threads.spec.ts"], // mesh-30: scripts/mesh-30.sh with playwright.mesh-30.config.ts; many-threads: playwright.many-threads.config.ts (production build)
+  testIgnore: ["**/mesh-30.spec.ts", "**/many-threads.spec.ts", "**/fork-history.real.spec.ts"], // Dedicated configs own the real-host and large-workload proofs.
   outputDir: "e2e/.results",
   timeout: 60_000,
   use: { baseURL: `http://localhost:${port}`, deviceScaleFactor: 1, browserName: "chromium", actionTimeout: 5000 },

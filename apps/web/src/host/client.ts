@@ -1231,13 +1231,14 @@ export class HostClient {
     const card = this.snapshot.state.cards[view.threadId];
     const finished = card !== undefined && !card.activeRunId && card.latestRunOutcome != null;
     const questionless = view.lines.length > 0 && !view.lines.some((line) => line.type === "input.accepted");
-    const fresh = view.cursor !== null && finished && questionless;
-    const next = fresh ? { ...emptyThread(view.threadId, view.subId), resetCount: view.resetCount + 1 } : view;
+    const fresh = view.cursor !== null && ((finished && questionless) || (card?.forkedFrom != null && view.inherited === undefined));
+    const base = fresh ? { ...emptyThread(view.threadId, view.subId), resetCount: view.resetCount + 1 } : view;
+    const next: ThreadView = card?.forkedFrom && base.inherited === undefined ? { ...base, inheritedStatus: "loading" } : base;
     if (next.cursor) this.resumedSubs.add(next.subId!);
     const parts = threadKeyParts(next.threadId);
     const machine = parts ? this.snapshot.state.cards[next.threadId]?.machine : undefined;
     if (parts && !machine) return { ...next, subscriptionError: "Remote machine is unavailable." };
-    this.send({ type: "subscribe_thread", subId: next.subId!, threadId: parts?.threadId ?? next.threadId, after: next.cursor, ...(machine ? { machine } : {}) });
+    this.send({ type: "subscribe_thread", subId: next.subId!, threadId: parts?.threadId ?? next.threadId, after: next.cursor, includeInherited: true, ...(machine ? { machine } : {}) });
     return next;
   }
 
@@ -1249,7 +1250,7 @@ export class HostClient {
     if (!view || view.subId !== frame.subId || (view.replayRule ?? 0) === (frame.replayRule ?? 0)) return false;
     this.send({ type: "unsubscribe", subId: frame.subId });
     const subId = `thread-${++this.subCounter}`;
-    const fresh: ThreadView = { ...emptyThread(view.threadId, subId), resetCount: view.resetCount + 1 };
+    const fresh: ThreadView = { ...emptyThread(view.threadId, subId), resetCount: view.resetCount + 1, ...(this.snapshot.state.cards[view.threadId]?.forkedFrom ? { inheritedStatus: "loading" as const } : {}) };
     const state = dropToolOutput(this.snapshot.state, view.threadId);
     const next = this.subscribeThreadView(fresh);
     this.setState({ ...state, threads: { ...state.threads, [view.threadId]: next } });
@@ -1402,14 +1403,15 @@ export class HostClient {
     if (!t || !t.hasOlder || t.pageReqId || this.snapshot.connection !== "open") return;
     const before = t.lines[0]?.seq ?? 1;
     const reqId = newId();
-    this.setState({ ...this.snapshot.state, threads: { ...this.snapshot.state.threads, [threadId]: { ...t, pageReqId: reqId, pageError: null } } });
+    const cursor = !t.childHasOlder ? t.inherited?.nextCursor : undefined;
+    this.setState({ ...this.snapshot.state, threads: { ...this.snapshot.state.threads, [threadId]: { ...t, pageReqId: reqId, pageCursor: cursor, pageError: null, ...(t.inherited ? { inheritedStatus: "loading" as const } : {}) } } });
     const parts = threadKeyParts(threadId);
     const machine = parts ? this.snapshot.state.cards[threadId]?.machine : undefined;
     if (parts && !machine) {
       this.setState({ ...this.snapshot.state, threads: { ...this.snapshot.state.threads, [threadId]: { ...t, pageReqId: null, pageError: "Remote machine is unavailable." } } });
       return;
     }
-    this.send({ type: "read_page", reqId, threadId: parts?.threadId ?? threadId, before, limit, ...(machine ? { machine } : {}) });
+    this.send({ type: "read_page", reqId, threadId: parts?.threadId ?? threadId, before, limit, includeInherited: true, ...(cursor ? { inheritedCursor: cursor } : {}), ...(machine ? { machine } : {}) });
   }
 
   /** A thread's Changes tab list for one scope, without patches (lane P3-D, `vcs_diff`). */

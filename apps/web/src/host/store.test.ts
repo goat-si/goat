@@ -27,6 +27,26 @@ describe("cards", () => {
 });
 
 describe("thread fold", () => {
+  it("keeps inherited pages separate, retains them on incompleteness, and clears them on reset", () => {
+    const inheritedLine = line(1, "t", { type: "run.finished", runId: "parent-run", outcome: "completed" });
+    const segment = { threadId: "parent", epoch: "e", through: 1, contextLines: [], lines: [inheritedLine] };
+    const caught = { type: "thread_caught_up", subId: "s1", threadId: "t", cursor: { epoch: "e", seq: 1 }, inheritedHistory: { status: "resolved", segments: [segment], nextCursor: { v: 1, threadId: "t", epoch: "e", lineageHash: "hash", segment: 0, through: 1 } } } as unknown as HostFrame;
+    let s = run(withSub(), caught);
+    expect(s.threads.t!.lines).toEqual([]);
+    expect(s.threads.t!.inherited?.segments).toEqual([segment]);
+    expect(s.threads.t!.inheritedStatus).toBe("idle");
+    s = { ...s, threads: { ...s.threads, t: { ...s.threads.t!, pageReqId: "p", pageCursor: s.threads.t!.inherited!.nextCursor } } };
+    const retry = run(s, { type: "page", reqId: "p", threadId: "t", lines: [], hasMore: false, inheritedHistory: { status: "resolved", segments: [], nextCursor: { v: 1, threadId: "t", epoch: "e", lineageHash: "hash", segment: 0, through: 1 } } } as unknown as HostFrame);
+    expect(retry.threads.t!.pageError).toBe("History page did not advance.");
+    expect(retry.threads.t!.inheritedStatus).toBe("error");
+    expect(retry.threads.t!.inherited?.nextCursor?.through).toBe(1);
+    s = run(s, { type: "page", reqId: "p", threadId: "t", lines: [], hasMore: false, inheritedHistory: { status: "incomplete", detail: "History unavailable", segments: [] } } as unknown as HostFrame);
+    expect(s.threads.t!.inherited).toMatchObject({ status: "incomplete", segments: [segment] });
+    expect(s.threads.t!.inheritedStatus).toBe("incomplete");
+    s = run(s, { type: "thread_reset", subId: "s1", threadId: "t", reason: "epoch_changed", epoch: "e2" });
+    expect(s.threads.t!.inherited).toBeUndefined();
+    expect(s.threads.t!.inheritedStatus).toBe("idle");
+  });
   it("replaces native snapshots, falls back to checkpoints and clears on reset", () => {
     const agent = { driver: "codex" as const, subagentId: "s", runId: "r", status: "running" as const, firstSeq: 1, lastSeq: 2, firstAt: "2026-11-30T00:00:00Z", lastAt: "2026-11-30T00:00:00Z" };
     const fold = { activeRunId: null, activeRunInputIds: [], activeRunReachedEngine: false, heldInputs: [], runningChildIds: [], lastRunOutcome: null, counters: { inputs: 0, runs: 0, items: 0 }, queuedInputs: [], openRequests: [], nativeAgents: [agent], nativeAgentsFrom: 1, nativeAgentsTruncated: 0 };

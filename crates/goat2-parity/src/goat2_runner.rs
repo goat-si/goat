@@ -747,6 +747,7 @@ pub mod drive {
                 max_turns: None,
                 max_bytes: None,
                 accept_batches: None,
+                include_inherited: None,
             })
         }
         /// Read frames until pred holds or the deadline passes.
@@ -791,6 +792,8 @@ pub mod drive {
                             machine: None,
                             before: seq + 1,
                             limit: 500,
+                            include_inherited: None,
+                            inherited_cursor: None,
                         });
                     }
                 }
