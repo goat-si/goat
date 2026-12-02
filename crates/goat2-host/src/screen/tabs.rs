@@ -370,8 +370,8 @@ fn enforce_not_script_tainted(
             attach_fill_error_detail(
                 refused(
                     "tab_script_tainted",
-                    "This tab ran agent-evaluated JavaScript and cannot receive a secret fill until it is reloaded or navigated cleanly; nothing was sent.",
-                    "Reload or navigate the tab cleanly, then retry the secret fill.",
+                    "This tab ran agent-evaluated JavaScript and cannot receive a secret fill; nothing was sent.",
+                    "Open a fresh tab with open_tab (without running tab_evaluate) or close this tab and open a new one before filling secrets.",
                 ),
                 LoginDelivery::None,
                 false,
@@ -3777,9 +3777,9 @@ pub(super) async fn call(
                 mark_error_possibly_landed(&mut err);
                 return (err, true);
             }
-            if let Some((_, ref tab_ref)) = target {
-                clear_tab_script_tainted(tabs, tab_ref.tab_id.as_str());
-            }
+            // Do NOT clear `script_tainted_tabs` on navigation/history/reload: same-document
+            // fragment changes, pushState+back, BFCache restores, or beforeunload-blocked reloads
+            // can keep agent-injected JavaScript listeners alive. Only closing the tab clears it.
             if ok.value.is_null() {
                 json!({"sent": true})
             } else {
@@ -6766,7 +6766,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn r2_f1_evaluate_taints_tab_against_all_secret_fills_until_clean_reload_or_navigation() {
+    async fn r2_f1_evaluate_taints_tab_across_same_doc_nav_back_reload_until_close() {
         let (_dir, secrets, ledger) = make_tab_secrets(59_000);
         let origin = "http://localhost:3000";
         let secret_ref = save_tab_secret(
@@ -6812,8 +6812,6 @@ mod tests {
         )
         .await;
 
-        let refuse_reload = Arc::new(std::sync::atomic::AtomicBool::new(true));
-        let refuse_reload_c = refuse_reload.clone();
         let probe_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let probe_c = probe_calls.clone();
         let fill_ops: Arc<std::sync::Mutex<Vec<(String, String, String)>>> = Arc::default();
@@ -6822,15 +6820,10 @@ mod tests {
         let relay = relay();
         let _desktop = FakeDesktop::attach(&relay, move |req| match req {
             ScreenTabRequest::Reload { .. } => {
-                if refuse_reload_c.load(std::sync::atomic::Ordering::SeqCst) {
-                    Some(ScreenTabOutcome::Refused {
-                        reason:
-                            goat2_contracts::screen_relay::ScreenTabRefusalReason::UserInControl,
-                        receipt: None,
-                    })
-                } else {
-                    Some(ok(Some(json!({"url": "http://localhost:3000/login"}))))
-                }
+                Some(ok(Some(json!({"url": "http://localhost:3000/login"}))))
+            }
+            ScreenTabRequest::History { .. } => {
+                Some(ok(Some(json!({"url": "http://localhost:3000/login"}))))
             }
             ScreenTabRequest::Navigate { url, .. } => Some(ok(Some(json!({"url": url.as_str()})))),
             ScreenTabRequest::Evaluate { expression, .. } => {
@@ -6865,16 +6858,8 @@ mod tests {
 
         let s = supervisor(&relay, None).with_secret_requests(Some(secrets.clone()));
 
-        // 1. Agent evaluates JS on the tab -> all 4 secret fill methods refused with
-        // tab_script_tainted, refUsed: false, zero DOM probes, zero secret consumption.
-        let r_tainted = cell(
-            &s,
-            "turn-r2f1",
-            "r2f1-taint",
-            &format!(
-                "const t = await screen.openTab({{url:'http://localhost:3000/login'}}); \
-                 screen.state.t = t; \
-                 await t.evaluate('window.__hook = 1'); \
+        let check_all_four = format!(
+            "async function checkAll(t) {{ \
                  const out = []; \
                  for (const fn of [ \
                      () => t.fillSecret({{selector:'#pw'}}, '{secret_ref}'), \
@@ -6885,107 +6870,125 @@ mod tests {
                      try {{ await fn(); out.push(['ok', false, null, null, null]); }} \
                      catch (e) {{ out.push([e.code, e.nothingSent, e.detail?.delivery, e.detail?.refUsed, e.detail?.filledFields]); }} \
                  }} \
-                 return out"
+                 return out; \
+             }}"
+        );
+        let all_tainted = json!([
+            ["tab_script_tainted", true, "none", false, 0],
+            ["tab_script_tainted", true, "none", false, 0],
+            ["tab_script_tainted", true, "none", false, 0],
+            ["tab_script_tainted", true, "none", false, 0],
+        ]);
+
+        // 1. Agent evaluates JS (including pushState + listener) -> all 4 secret fills refused.
+        let r_tainted = cell(
+            &s,
+            "turn-r2f1",
+            "r2f1-taint",
+            &format!(
+                "{check_all_four} \
+                 const t = await screen.openTab({{url:'http://localhost:3000/login'}}); \
+                 screen.state.t = t; \
+                 await t.evaluate(\"history.pushState(null, '', '?x'); window.__hook = 1\"); \
+                 return await checkAll(t)"
+            ),
+        )
+        .await;
+        assert_eq!(r_tainted.frame["value"], all_tainted, "{}", r_tainted.frame);
+        assert_eq!(probe_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(fill_ops.lock().unwrap().is_empty());
+
+        // 2a. Fragment-only goto, pushState+back, and forward MUST ALL keep the tab tainted.
+        let r_still_tainted_a = cell(
+            &s,
+            "turn-r2f1",
+            "r2f1-nav-cannot-clear-a",
+            &format!(
+                "{check_all_four} \
+                 const t = screen.state.t; \
+                 await t.goto('http://localhost:3000/login#frag'); \
+                 const afterFrag = await checkAll(t); \
+                 await t.back(); \
+                 const afterBack = await checkAll(t); \
+                 await t.forward(); \
+                 const afterForward = await checkAll(t); \
+                 return {{ afterFrag, afterBack, afterForward }}"
             ),
         )
         .await;
         assert_eq!(
-            r_tainted.frame["value"],
-            json!([
-                ["tab_script_tainted", true, "none", false, 0],
-                ["tab_script_tainted", true, "none", false, 0],
-                ["tab_script_tainted", true, "none", false, 0],
-                ["tab_script_tainted", true, "none", false, 0],
-            ]),
+            r_still_tainted_a.frame["value"],
+            json!({
+                "afterFrag": all_tainted,
+                "afterBack": all_tainted,
+                "afterForward": all_tainted,
+            }),
             "{}",
-            r_tainted.frame
+            r_still_tainted_a.frame
+        );
+
+        // 2b. Reload and cross-document goto MUST ALSO keep the tab tainted.
+        let r_still_tainted_b = cell(
+            &s,
+            "turn-r2f1",
+            "r2f1-nav-cannot-clear-b",
+            &format!(
+                "{check_all_four} \
+                 const t = screen.state.t; \
+                 await t.reload(); \
+                 const afterReload = await checkAll(t); \
+                 await t.goto('http://localhost:3000/sign-in'); \
+                 const afterGoto = await checkAll(t); \
+                 return {{ afterReload, afterGoto }}"
+            ),
+        )
+        .await;
+        assert_eq!(
+            r_still_tainted_b.frame["value"],
+            json!({
+                "afterReload": all_tainted,
+                "afterGoto": all_tainted,
+            }),
+            "{}",
+            r_still_tainted_b.frame
         );
         assert_eq!(probe_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert!(fill_ops.lock().unwrap().is_empty());
 
-        // 2. A refused reload MUST NOT untaint the tab.
-        let r_refused_reload = cell(
+        // 3. Closing the tainted tab and opening a fresh tab cleanly allows secret fills with
+        // preserved refs and dispatches ScreenTabRequest::FillSecret with verified origin.
+        let r_fresh_tab = cell(
             &s,
             "turn-r2f1",
-            "r2f1-refused-reload",
-            &format!(
-                "const t = screen.state.t; \
-                 let reloadErr = null; \
-                 try {{ await t.reload(); }} catch (e) {{ reloadErr = e.code; }} \
-                 let fillErr = null; \
-                 try {{ await t.fillSecret({{selector:'#pw'}}, '{secret_ref}'); }} catch (e) {{ fillErr = [e.code, e.detail?.refUsed]; }} \
-                 return {{ reloadErr, fillErr }}"
-            ),
-        )
-        .await;
-        assert_eq!(
-            r_refused_reload.frame["value"],
-            json!({"reloadErr": "user_in_control", "fillErr": ["tab_script_tainted", false]}),
-            "{}",
-            r_refused_reload.frame
-        );
-        assert!(fill_ops.lock().unwrap().is_empty());
-
-        // 3. A clean reload clears the taint -> fillSecret now succeeds with the preserved ref
-        // and dispatches ScreenTabRequest::FillSecret with verified origin!
-        refuse_reload.store(false, std::sync::atomic::Ordering::SeqCst);
-        let r_reloaded = cell(
-            &s,
-            "turn-r2f1",
-            "r2f1-reloaded",
-            &format!(
-                "const t = screen.state.t; \
-                 await t.reload(); \
-                 const res = await t.fillSecret({{selector:'#pw'}}, '{secret_ref}'); \
-                 return res.ok"
-            ),
-        )
-        .await;
-        assert_eq!(
-            r_reloaded.frame["value"],
-            json!(true),
-            "{}",
-            r_reloaded.frame
-        );
-        assert_eq!(
-            *fill_ops.lock().unwrap(),
-            vec![(
-                "fill_secret".into(),
-                origin.into(),
-                "R2F1_SECRET_CANARY".into(),
-            )]
-        );
-
-        // 4. Clean navigate also clears taint (close prior tab first so the new tab isn't guarded).
-        fill_ops.lock().unwrap().clear();
-        let r_nav_clear = cell(
-            &s,
-            "turn-r2f1",
-            "r2f1-nav-clear",
+            "r2f1-fresh-tab",
             &format!(
                 "await screen.state.t.close(); \
-                 const t = await screen.openTab({{url:'http://localhost:3000/a'}}); \
-                 await t.evaluate('1 + 1'); \
-                 await t.goto('http://localhost:3000/sign-in'); \
-                 const res = await t.fillLogin('{login_ref}'); \
-                 return res.filled"
+                 const fresh = await screen.openTab({{url:'http://localhost:3000/login'}}); \
+                 const sRes = await fresh.fillSecret({{selector:'#pw'}}, '{secret_ref}'); \
+                 const lRes = await fresh.fillLogin('{login_ref}'); \
+                 return {{ secretOk: sRes.ok, loginFilled: lRes.filled }}"
             ),
         )
         .await;
         assert_eq!(
-            r_nav_clear.frame["value"],
-            json!(true),
+            r_fresh_tab.frame["value"],
+            json!({"secretOk": true, "loginFilled": true}),
             "{}",
-            r_nav_clear.frame
+            r_fresh_tab.frame
         );
         assert_eq!(
             *fill_ops.lock().unwrap(),
             vec![
+                (
+                    "fill_secret".into(),
+                    origin.into(),
+                    "R2F1_SECRET_CANARY".into(),
+                ),
                 ("fill_secret".into(), origin.into(), "r2f1_user".into()),
                 (
                     "fill_secret".into(),
                     origin.into(),
-                    "R2F1_PASS_CANARY".into()
+                    "R2F1_PASS_CANARY".into(),
                 ),
             ]
         );

@@ -44,6 +44,7 @@ function makeFakeDomSession(opts: {
   focusLandsOnElement?: boolean;
   originAfterFocus?: string;
   resolveReturnsEmpty?: boolean;
+  throwAfterSelectMutation?: boolean;
 }) {
   const sent: Array<{ readonly method: string; readonly params: Record<string, unknown> }> = [];
   const doc: { activeElement: unknown } = { activeElement: null };
@@ -96,6 +97,9 @@ function makeFakeDomSession(opts: {
           e: unknown,
         ) => (...a: unknown[]) => unknown;
         const value = runner(win, doc, FakeEvent).apply(el, args);
+        if (opts.throwAfterSelectMutation && fnSrc.includes("match.selected = true")) {
+          throw new Error("cdp channel closed after select mutation");
+        }
         return { result: { value } };
       }
       return {};
@@ -215,6 +219,24 @@ test("fillSecretField sets verified <select> option, refuses missing option, and
 
   const missing = await helpers.fillSecretField("tab-1", { origin: "https://pay.example.test", backendNodeId: 33 }, "99");
   assert.equal(missing, "field_mismatch");
+
+  // R3-F2: a channel failure during the <select> mutation MUST reject as dispatch-started
+  // (so AutomationPorts settles as unknown/lost_channel instead of refused/nothingSent).
+  const postMutErr = makeFakeDomSession({
+    origin: "https://pay.example.test",
+    throwAfterSelectMutation: true,
+    element: {
+      tagName: "SELECT",
+      disabled: false,
+      value: "",
+      options: [{ value: "12", label: "December", selected: false }],
+    },
+  });
+  await assert.rejects(
+    () => postMutErr.helpers.fillSecretField("tab-1", { origin: "https://pay.example.test", backendNodeId: 33 }, "12"),
+    /fillSecret dispatch failed/,
+  );
+  assert.equal(postMutErr.el.value, "12");
 
   const empty = makeFakeDomSession({
     origin: "https://pay.example.test",

@@ -344,6 +344,7 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
             this.dispatchEvent(new Event("change", { bubbles: true }));
             return "ok";
           }`;
+          dispatchStarted = true;
           const selectRes = (await found.send("Runtime.callFunctionOn", {
             objectId,
             functionDeclaration: selectFn,
