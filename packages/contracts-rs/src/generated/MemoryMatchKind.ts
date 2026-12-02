@@ -3,4 +3,4 @@
 /**
  * How a memory search hit matched the query.
  */
-export type MemoryMatchKind = "exact" | "fts";
+export type MemoryMatchKind = "exact" | "fts" | "semantic" | "hybrid";

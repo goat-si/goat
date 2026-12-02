@@ -6,6 +6,7 @@
 //! replication state with anti-deadlock GC.
 
 pub mod budget;
+pub mod chunker;
 pub mod context;
 pub mod episodic;
 pub mod forget;
@@ -17,6 +18,7 @@ pub mod lww;
 pub mod paths;
 pub mod search;
 pub mod secrets;
+pub mod semantic;
 pub mod sync_db;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -25,42 +27,60 @@ use std::path::{Path, PathBuf};
 
 use goat2_contracts::limits::{
     MEMORY_EPISODIC_SHARD_MAX_BYTES, MEMORY_FILES_HARD_BYTES, MEMORY_FILES_TARGET_BYTES,
+    MEMORY_HISTORY_AUTOSAVE_COALESCE_SECS, MEMORY_HISTORY_GLOBAL_MAX_BYTES,
     MEMORY_HISTORY_MAX_BYTES_PER_FILE, MEMORY_HISTORY_MAX_VERSIONS, MEMORY_L1_FILE_MAX_BYTES,
     MEMORY_PAGE_MAX_BYTES, MEMORY_SHRINK_GATE_MAX_DROP_PERCENT, MEMORY_SHRINK_GATE_MIN_BYTES,
     MEMORY_SYNC_SNAPSHOT_MAX_BYTES,
 };
 use goat2_contracts::{
-    MemoryCompactResult, MemoryEditResult, MemoryFileDocument, MemoryFileEntry, MemoryFileKind,
-    MemoryForgetResult, MemoryHistoryEntry, MemoryHlc, MemoryIndexState, MemoryOpKind,
-    MemoryRebuildIndexResult, MemoryRememberResult, MemoryScope, MemorySearchResult,
-    MemorySnapshotFile, MemorySourceRef, MemorySourceResult, MemoryStatusSnapshot, MemorySyncOp,
-    MemorySyncPeerState, MemoryVersionVector,
+    MemoryCompactResult, MemoryEditResult, MemoryEffectivePromptPreview, MemoryEpisodicRetention,
+    MemoryFileDocument, MemoryFileEntry, MemoryFileKind, MemoryForgetResult, MemoryHistoryEntry,
+    MemoryHistoryRun, MemoryHistoryRunFileDiff, MemoryHistoryRunKind, MemoryHlc, MemoryIndexState,
+    MemoryOpKind, MemoryRebuildIndexResult, MemoryRememberResult, MemoryRevertResult, MemoryScope,
+    MemorySearchResult, MemorySemanticStatus, MemorySnapshotFile, MemorySourceRef,
+    MemorySourceResult, MemoryStatusSnapshot, MemorySyncOp, MemorySyncPeerState,
+    MemoryVersionVector,
 };
 use thiserror::Error;
 use uuid::Uuid;
 
 use crate::budget::{BudgetLimits, build_budget_snapshot, check_file_write_budget};
+use crate::chunker::chunk_markdown_doc;
+use crate::context::{L1ContextV2Options, L1ContextV2Result};
 use crate::episodic::{
-    EpisodicRecord, append_record, list_dates, merge_shard_lines, render_merged_date,
+    EpisodicRecord, append_record, list_dates, merge_shard_lines, parse_shard_records,
+    render_markdown_shard, render_merged_date,
 };
 use crate::forget::{
     ForgetTombstone, ThreadPurgeScope, append_tombstone, check_anti_resurrection,
-    is_superseded_by_whole_path_tombstone, merge_forgotten_lines, purge_files_and_history,
-    read_forgotten_lines, read_tombstones, scrub_content_against_tombstones,
+    is_superseded_by_whole_path_tombstone, merge_forgotten_lines,
+    migrate_legacy_plaintext_tombstones, purge_files_and_history, read_forgotten_lines,
+    read_tombstones, scrub_content_against_tombstones,
 };
-use crate::history::{append_history, read_history, trim_all_history};
+use crate::history::{
+    AppendHistoryOptions, append_history_for_page, append_history_run, compute_unified_diff,
+    find_revision_content, list_history_runs, mark_run_reverted, pin_history_revision,
+    read_history_for_page, read_history_runs, three_way_reverse_merge,
+    trim_all_history_with_global_cap,
+};
 use crate::index::{IndexDoc, MemoryIndex};
 use crate::io::{
-    atomic_remove, atomic_write, file_mtime_rfc3339, now_ms, now_rfc3339, parse_frontmatter,
+    atomic_remove, atomic_write, ensure_frontmatter_ulid, file_mtime_rfc3339, generate_ulid,
+    has_git_dir, normalize_lf, now_ms, now_rfc3339, page_id_for_doc, parse_frontmatter,
     revision_for, safe_read_to_string, sha256_hex, today_utc_date,
 };
 use crate::lww::{LwwDecision, LwwRecord, resolve_lww};
 use crate::paths::{
-    FORGOTTEN_PATH, L1_FILES, MemoryPathInfo, classify_path, episodic_date_from_path, path_to_slug,
-    resolve_logical_path, resolve_no_symlinks, sanitize_slug,
+    FORGOTTEN_PATH, L1_FILES, MemoryPathInfo, check_path_collision, classify_path,
+    episodic_date_from_path, normalize_logical_path, path_to_slug, resolve_logical_path,
+    resolve_no_symlinks, sanitize_slug,
 };
-use crate::search::{SearchableDoc, run_hybrid_search};
+use crate::search::{
+    HybridSearchV2Request, HybridSearchV2Result, SearchableDoc, run_hybrid_search,
+    run_hybrid_search_v2,
+};
 use crate::secrets::scan_for_secrets;
+use crate::semantic::{Embedder, VectorIndex};
 use crate::sync_db::{InboxInsertResult, SyncDb, SyncLimits};
 
 pub use crate::sync_db::GcOutcome;
@@ -147,6 +167,8 @@ pub struct MemoryStoreConfig {
     pub episodic_shard_max_bytes: usize,
     pub history_max_versions: usize,
     pub history_max_bytes_per_file: usize,
+    pub history_global_max_bytes: u64,
+    pub history_autosave_coalesce_secs: u64,
     pub files_target_bytes: u64,
     pub files_hard_bytes: u64,
     pub shrink_gate_min_bytes: usize,
@@ -165,6 +187,8 @@ impl Default for MemoryStoreConfig {
             episodic_shard_max_bytes: MEMORY_EPISODIC_SHARD_MAX_BYTES,
             history_max_versions: MEMORY_HISTORY_MAX_VERSIONS,
             history_max_bytes_per_file: MEMORY_HISTORY_MAX_BYTES_PER_FILE,
+            history_global_max_bytes: MEMORY_HISTORY_GLOBAL_MAX_BYTES,
+            history_autosave_coalesce_secs: MEMORY_HISTORY_AUTOSAVE_COALESCE_SECS,
             files_target_bytes: MEMORY_FILES_TARGET_BYTES,
             files_hard_bytes: MEMORY_FILES_HARD_BYTES,
             shrink_gate_min_bytes: MEMORY_SHRINK_GATE_MIN_BYTES,
@@ -173,6 +197,36 @@ impl Default for MemoryStoreConfig {
             search_byte_budget: 16 * 1024 * 1024,
             snapshot_max_bytes: MEMORY_SYNC_SNAPSHOT_MAX_BYTES,
             sync_limits: SyncLimits::default(),
+        }
+    }
+}
+
+/// Options for Memory v2 writes (`write_file_v2`).
+#[derive(Debug, Clone)]
+pub struct WriteV2Options {
+    /// When `true`, ensures the written Markdown carries a frontmatter ULID `id`.
+    pub ensure_ulid: bool,
+    /// When `true`, coalesces consecutive external autosaves within 5 minutes in `.history/`.
+    pub autosave: bool,
+    /// When `true`, pins the previous revision as a dream/revert pre-image in `.history/`.
+    pub pin_preimage: bool,
+    /// Kind of run recorded in `.history/runs.jsonl`.
+    pub run_kind: MemoryHistoryRunKind,
+    /// Optional human-readable summary for `.history/runs.jsonl`.
+    pub run_summary: Option<String>,
+    /// Whether to append a run manifest to `.history/runs.jsonl` when content changes.
+    pub record_run: bool,
+}
+
+impl Default for WriteV2Options {
+    fn default() -> Self {
+        Self {
+            ensure_ulid: false,
+            autosave: false,
+            pin_preimage: false,
+            run_kind: MemoryHistoryRunKind::Edit,
+            run_summary: None,
+            record_run: true,
         }
     }
 }
@@ -254,6 +308,7 @@ pub struct MemoryStore {
     device_id: String,
     config: MemoryStoreConfig,
     index: MemoryIndex,
+    vector_index: VectorIndex,
     sync_db: SyncDb,
 }
 
@@ -280,8 +335,10 @@ impl MemoryStore {
         fs::create_dir_all(&root)?;
 
         let device_id = sanitize_slug(&device_id.into());
+        let _ = migrate_legacy_plaintext_tombstones(&root)?;
         let has_existing_files = has_any_memory_files(&root)?;
         let index = MemoryIndex::open(&root, has_existing_files)?;
+        let vector_index = VectorIndex::open(&root);
         let sync_db = SyncDb::open(&root, &device_id, config.sync_limits)?;
 
         Ok(Self {
@@ -289,6 +346,7 @@ impl MemoryStore {
             device_id,
             config,
             index,
+            vector_index,
             sync_db,
         })
     }
@@ -303,6 +361,10 @@ impl MemoryStore {
 
     pub fn config(&self) -> &MemoryStoreConfig {
         &self.config
+    }
+
+    pub fn vector_index(&self) -> &VectorIndex {
+        &self.vector_index
     }
 
     /// Explicitly overrides index state (e.g., to mark `Building` during background rebuilds or tests).
@@ -326,9 +388,16 @@ impl MemoryStore {
             }
         }
 
-        // 2. Scoped markdown directories
+        // 2. Scoped markdown directories (v1 + v2 machines/companies)
         for dir_name in [
-            "projects", "concepts", "agent", "people", "sites", "threads",
+            "projects",
+            "machines",
+            "companies",
+            "concepts",
+            "agent",
+            "people",
+            "sites",
+            "threads",
         ] {
             let dir = resolve_no_symlinks(&self.root, Path::new(dir_name))?;
             if !dir.exists() {
@@ -349,6 +418,49 @@ impl MemoryStore {
                 let rel = format!("{dir_name}/{name}");
                 if let Some(entry) = self.build_regular_entry(&rel, &conflicts_by_slug)? {
                     entries.push(entry);
+                }
+            }
+        }
+
+        // 2b. Bot directories (`bots/<botId>/MEMORY.md` and `bots/<botId>/routines/<id>.md`)
+        let bots_dir = resolve_no_symlinks(&self.root, Path::new("bots"))?;
+        if bots_dir.exists() {
+            let mut bot_ids = Vec::new();
+            for item in fs::read_dir(&bots_dir)? {
+                let item = item?;
+                if item.file_type()?.is_dir()
+                    && let Some(bot_id) = item.file_name().to_str()
+                    && !bot_id.starts_with('.')
+                {
+                    bot_ids.push(bot_id.to_owned());
+                }
+            }
+            bot_ids.sort();
+            for bot_id in bot_ids {
+                let mem_rel = format!("bots/{bot_id}/MEMORY.md");
+                if let Some(entry) = self.build_regular_entry(&mem_rel, &conflicts_by_slug)? {
+                    entries.push(entry);
+                }
+                let routines_rel = Path::new("bots").join(&bot_id).join("routines");
+                let routines_dir = resolve_no_symlinks(&self.root, &routines_rel)?;
+                if routines_dir.exists() {
+                    let mut rnames = Vec::new();
+                    for item in fs::read_dir(&routines_dir)? {
+                        let item = item?;
+                        if let Some(name) = item.file_name().to_str()
+                            && name.ends_with(".md")
+                            && !name.starts_with('.')
+                        {
+                            rnames.push(name.to_owned());
+                        }
+                    }
+                    rnames.sort();
+                    for name in rnames {
+                        let rel = format!("bots/{bot_id}/routines/{name}");
+                        if let Some(entry) = self.build_regular_entry(&rel, &conflicts_by_slug)? {
+                            entries.push(entry);
+                        }
+                    }
                 }
             }
         }
@@ -438,8 +550,9 @@ impl MemoryStore {
         let bytes = content.len() as u64;
         let revision = revision_for(content.as_bytes());
         let updated_at = file_mtime_rfc3339(&abs);
+        let page_id = page_id_for_doc(&info.path, &content);
         let history = if include_history {
-            Some(read_history(&self.root, &info.path)?)
+            Some(read_history_for_page(&self.root, &page_id, &info.path)?)
         } else {
             None
         };
@@ -462,23 +575,80 @@ impl MemoryStore {
         })
     }
 
-    /// Creates or edits a memory Markdown file with secret guard, size cap, shrink gate,
-    /// hard file budget, optimistic concurrency, atomic write, history append, FTS update,
-    /// and sync journal emission.
+    /// Creates or edits a memory Markdown file with secret/PII guard, size cap, shrink gate,
+    /// hard file budget, optimistic concurrency, NFC/LF normalization, collision refusal,
+    /// atomic write, page-ID history append, run ledger recording, FTS update, and sync op.
     pub fn write_file(&mut self, req: EditRequest) -> Result<MemoryEditResult, MemoryError> {
+        let (res, _) = self.write_file_v2(req, WriteV2Options::default())?;
+        Ok(res)
+    }
+
+    /// Memory v2 write supporting optional ULID injection, external autosave coalescing,
+    /// pinned dream/revert pre-images, and typed `.history/runs.jsonl` recording.
+    pub fn write_file_v2(
+        &mut self,
+        req: EditRequest,
+        opts: WriteV2Options,
+    ) -> Result<(MemoryEditResult, Option<MemoryHistoryRun>), MemoryError> {
         let info = classify_path(&req.path)?;
         if !info.writable_by_edit {
             return Err(MemoryError::ReadOnlyPath { path: info.path });
         }
 
-        // 1. Secret refusal guard (never echoes secrets)
-        if let Err(rules) = scan_for_secrets(&req.content) {
+        // 0. Refuse NFC-vs-NFD and case-insensitive sibling path collisions.
+        check_path_collision(&self.root, &info.path)?;
+
+        // Read existing content early so `ensure_ulid` preserves an existing page's ULID rather
+        // than minting a new ID when an edit omits frontmatter.
+        let existing = safe_read_to_string(&self.root, Path::new(&info.path))?;
+        let created = existing.is_none();
+        let old_bytes = existing.as_ref().map_or(0usize, String::len);
+        let previous_revision = existing.as_ref().map(|c| revision_for(c.as_bytes()));
+
+        // Normalize line endings to LF before scanning, hashing, and writing.
+        let mut content = normalize_lf(&req.content);
+        let now_str = now_rfc3339();
+        if opts.ensure_ulid {
+            if parse_frontmatter(&content).id().is_none()
+                && let Some(existing_id) = existing
+                    .as_deref()
+                    .and_then(|prev| parse_frontmatter(prev).id().map(str::to_owned))
+                    .filter(|id| crate::io::is_valid_ulid(id))
+            {
+                let fm = parse_frontmatter(&content);
+                if fm.body_start_offset > 0 {
+                    // Existing frontmatter block without `id:` -> insert preserved ULID.
+                    let after_open = content.find('\n').map_or(0, |i| i + 1);
+                    let mut rebuilt = String::with_capacity(content.len() + 40);
+                    rebuilt.push_str(&content[..after_open]);
+                    rebuilt.push_str(&format!("id: {existing_id}\n"));
+                    rebuilt.push_str(&content[after_open..]);
+                    content = rebuilt;
+                } else {
+                    content = format!(
+                        "---\nid: {existing_id}\nkind: {}\nupdated: {now_str}\n---\n\n{content}",
+                        kind_to_str(info.kind)
+                    );
+                }
+            } else {
+                let (with_ulid, _) = ensure_frontmatter_ulid(
+                    &content,
+                    Some(kind_to_str(info.kind)),
+                    None,
+                    Some(&now_str),
+                );
+                content = with_ulid;
+            }
+        }
+
+        // 1. Secret & PII refusal guard (never echoes secrets/PII)
+        if let Err(rules) = scan_for_secrets(&content) {
             return Err(MemoryError::SecretRefused { rules });
         }
 
-        // 2. Per-file size cap (L1 = 8 KiB, topic pages = 64 KiB)
+        // 2. Per-file size cap (L1 / Bot MEMORY.md = 8 KiB, topic pages = 64 KiB)
         let cap = self.file_cap_for(&info);
-        let new_bytes = req.content.len();
+        let new_bytes = content.len();
         if new_bytes > cap {
             return Err(MemoryError::FileTooLarge {
                 path: info.path,
@@ -494,18 +664,12 @@ impl MemoryStore {
             Some(&info.path),
             None,
             req.source.as_deref(),
-            &req.content,
+            &content,
         ) {
             return Err(MemoryError::Forgotten {
                 tombstone_id: ts.tombstone_id.clone(),
             });
         }
-
-        // 4. Read existing content (symlink-safe)
-        let existing = safe_read_to_string(&self.root, Path::new(&info.path))?;
-        let created = existing.is_none();
-        let old_bytes = existing.as_ref().map_or(0usize, String::len);
-        let previous_revision = existing.as_ref().map(|c| revision_for(c.as_bytes()));
 
         // 5. Optimistic concurrency check
         if let Some(cur_content) = &existing {
@@ -559,38 +723,136 @@ impl MemoryStore {
             self.config.files_hard_bytes,
         )?;
 
+        // Determine stable page ID (prefer frontmatter ULID `id`, fall back to existing frontmatter
+        // `id`, else deterministic NFC path slug).
+        let page_id = if parse_frontmatter(&content).id().is_some() {
+            page_id_for_doc(&info.path, &content)
+        } else if let Some(ref prev) = existing {
+            page_id_for_doc(&info.path, prev)
+        } else {
+            page_id_for_doc(&info.path, &content)
+        };
+
+        // Pin existing pre-image before writing if requested (e.g. Dreaming or Revert).
+        if opts.pin_preimage
+            && let (Some(prev_content), Some(prev_rev)) = (&existing, &previous_revision)
+        {
+            let pinned_existing = pin_history_revision(&self.root, &page_id, prev_rev)?;
+            if !pinned_existing {
+                append_history_for_page(
+                    &self.root,
+                    &page_id,
+                    &info.path,
+                    MemoryHistoryEntry {
+                        revision: prev_rev.clone(),
+                        previous_revision: None,
+                        at: now_str.clone(),
+                        actor: req.actor.clone(),
+                        source: Some("preimage".to_owned()),
+                        content: prev_content.clone(),
+                    },
+                    self.config.history_max_versions,
+                    self.config.history_max_bytes_per_file,
+                    AppendHistoryOptions {
+                        pinned: true,
+                        autosave: false,
+                        coalesce_window_secs: self.config.history_autosave_coalesce_secs,
+                        global_max_bytes: self.config.history_global_max_bytes,
+                    },
+                )?;
+            }
+        }
+
         // 8. Atomic write
-        atomic_write(&self.root, Path::new(&info.path), req.content.as_bytes())?;
-        let revision = revision_for(req.content.as_bytes());
-        let sha = sha256_hex(req.content.as_bytes());
-        let now_str = now_rfc3339();
+        atomic_write(&self.root, Path::new(&info.path), content.as_bytes())?;
+        let revision = revision_for(content.as_bytes());
+        let sha = sha256_hex(content.as_bytes());
         let ts_ms = now_ms();
 
-        // 9. Append local history (capped at 20 versions & 512 KiB per file)
-        append_history(
+        // 9. Append local page-ID history (per-file + 16 MiB global cap + 5m autosave coalesce).
+        // When `pin_preimage` is set (Dreaming/Revert), also pin the after-image so 3-way reverse
+        // merge still has an exact base even after >20 later edits!
+        append_history_for_page(
             &self.root,
+            &page_id,
             &info.path,
             MemoryHistoryEntry {
                 revision: revision.clone(),
                 previous_revision: previous_revision.clone(),
                 at: now_str.clone(),
-                actor: req.actor,
-                source: req.source,
-                content: req.content.clone(),
+                actor: req.actor.clone(),
+                source: req.source.clone(),
+                content: content.clone(),
             },
             self.config.history_max_versions,
             self.config.history_max_bytes_per_file,
+            AppendHistoryOptions {
+                pinned: opts.pin_preimage,
+                autosave: opts.autosave,
+                coalesce_window_secs: self.config.history_autosave_coalesce_secs,
+                global_max_bytes: self.config.history_global_max_bytes,
+            },
         )?;
 
-        // 10. Update derived FTS index
+        // 9b. Append run manifest to `.history/runs.jsonl` when content changed.
+        // Coalesced autosaves overwrite previous snapshots and are recorded as non-revertible.
+        let recorded_run = if opts.record_run && existing.as_deref() != Some(content.as_str()) {
+            let computed =
+                compute_unified_diff(&info.path, existing.as_deref().unwrap_or(""), &content);
+            let summary = opts.run_summary.unwrap_or_else(|| {
+                if created {
+                    format!("Created {} (+{} facts)", info.path, computed.facts_added)
+                } else {
+                    format!(
+                        "Updated {} (+{} added, {} moved to History, {} removed)",
+                        info.path,
+                        computed.facts_added,
+                        computed.facts_moved_to_history,
+                        computed.facts_removed
+                    )
+                }
+            });
+            let run = MemoryHistoryRun {
+                run_id: format!("run-{}", generate_ulid()),
+                kind: opts.run_kind,
+                at: now_str.clone(),
+                actor: req.actor,
+                device_id: self.device_id.clone(),
+                summary,
+                revertible: !opts.autosave,
+                reverted_by: None,
+                files: vec![MemoryHistoryRunFileDiff {
+                    page_id,
+                    path: info.path.clone(),
+                    before_revision: previous_revision.clone(),
+                    after_revision: Some(revision.clone()),
+                    unified_diff: computed.unified_diff,
+                    facts_added: computed.facts_added,
+                    facts_moved_to_history: computed.facts_moved_to_history,
+                    facts_removed: computed.facts_removed,
+                }],
+            };
+            Some(append_history_run(
+                &self.root,
+                run,
+                self.config.history_global_max_bytes,
+            )?)
+        } else {
+            None
+        };
+
+        // 10. Update derived FTS index and invalidate stale vector entries for this path
         self.index.upsert_doc(&IndexDoc {
             path: info.path.clone(),
             kind: kind_to_str(info.kind).to_owned(),
             revision: revision.clone(),
             updated_at: now_str,
             bytes: new_bytes as u64,
-            content: req.content.clone(),
+            content: content.clone(),
         })?;
+        if self.vector_index.is_available() {
+            let _ = self.vector_index.remove_path(&info.path);
+        }
 
         // 11. Emit sync op (only for synced paths!) and update LWW record
         if info.synced {
@@ -604,7 +866,7 @@ impl MemoryStore {
                 &info.path,
                 kind,
                 Some(sha.clone()),
-                Some(req.content),
+                Some(content),
                 None,
                 prior_base,
                 ts_ms,
@@ -618,12 +880,541 @@ impl MemoryStore {
             })?;
         }
 
-        Ok(MemoryEditResult {
-            path: info.path,
-            revision,
-            previous_revision,
-            bytes: new_bytes as u64,
-            created,
+        Ok((
+            MemoryEditResult {
+                path: info.path,
+                revision,
+                previous_revision,
+                bytes: new_bytes as u64,
+                created,
+            },
+            recorded_run,
+        ))
+    }
+
+    /// Normal revertible file removal (distinct from Permanent Forget: pins pre-image in
+    /// `.history/<pageId>.jsonl`, records a revertible `Remove` run in `.history/runs.jsonl`,
+    /// and does NOT write a tombstone to `forgotten.jsonl`).
+    pub fn remove_file(
+        &mut self,
+        path: &str,
+        actor: &str,
+    ) -> Result<MemoryHistoryRun, MemoryError> {
+        let info = classify_path(path)?;
+        if !info.writable_by_edit {
+            return Err(MemoryError::ReadOnlyPath { path: info.path });
+        }
+        let existing =
+            safe_read_to_string(&self.root, Path::new(&info.path))?.ok_or_else(|| {
+                MemoryError::NotFound {
+                    path: info.path.clone(),
+                }
+            })?;
+        let page_id = page_id_for_doc(&info.path, &existing);
+        let prev_rev = revision_for(existing.as_bytes());
+        let now_str = now_rfc3339();
+        let ts_ms = now_ms();
+
+        // Ensure pre-image exists and is pinned in `.history/<pageId>.jsonl`.
+        let pinned_existing = pin_history_revision(&self.root, &page_id, &prev_rev)?;
+        if !pinned_existing {
+            append_history_for_page(
+                &self.root,
+                &page_id,
+                &info.path,
+                MemoryHistoryEntry {
+                    revision: prev_rev.clone(),
+                    previous_revision: None,
+                    at: now_str.clone(),
+                    actor: actor.to_owned(),
+                    source: Some("remove_preimage".to_owned()),
+                    content: existing.clone(),
+                },
+                self.config.history_max_versions,
+                self.config.history_max_bytes_per_file,
+                AppendHistoryOptions {
+                    pinned: true,
+                    autosave: false,
+                    coalesce_window_secs: self.config.history_autosave_coalesce_secs,
+                    global_max_bytes: self.config.history_global_max_bytes,
+                },
+            )?;
+        }
+
+        let _ = atomic_remove(&self.root, Path::new(&info.path))?;
+        self.index.remove_doc(&info.path)?;
+        if self.vector_index.is_available() {
+            let _ = self.vector_index.remove_path(&info.path);
+        }
+
+        if info.synced {
+            let prior_base = self.sync_db.get_lww(&info.path)?.map(|r| (r.hlc, r.origin));
+            let op = self.sync_db.append_local_op(
+                &info.path,
+                MemoryOpKind::Delete,
+                None,
+                None,
+                None,
+                prior_base,
+                ts_ms,
+            )?;
+            self.sync_db.set_lww(&LwwRecord {
+                path: info.path.clone(),
+                hlc: op.hlc,
+                origin: self.device_id.clone(),
+                content_sha256: String::new(),
+                deleted: true,
+            })?;
+        }
+
+        let computed = compute_unified_diff(&info.path, &existing, "");
+        let run = MemoryHistoryRun {
+            run_id: format!("run-{}", generate_ulid()),
+            kind: MemoryHistoryRunKind::Remove,
+            at: now_str,
+            actor: actor.to_owned(),
+            device_id: self.device_id.clone(),
+            summary: format!("Removed {}", info.path),
+            revertible: true,
+            reverted_by: None,
+            files: vec![MemoryHistoryRunFileDiff {
+                page_id,
+                path: info.path,
+                before_revision: Some(prev_rev),
+                after_revision: None,
+                unified_diff: computed.unified_diff,
+                facts_added: computed.facts_added,
+                facts_moved_to_history: computed.facts_moved_to_history,
+                facts_removed: computed.facts_removed,
+            }],
+        };
+        append_history_run(&self.root, run, self.config.history_global_max_bytes)
+    }
+
+    /// Lists recorded history runs from `.history/runs.jsonl` (newest first).
+    pub fn list_history_runs(
+        &self,
+        limit: Option<usize>,
+        kind: Option<MemoryHistoryRunKind>,
+    ) -> Result<Vec<MemoryHistoryRun>, MemoryError> {
+        list_history_runs(&self.root, limit, kind)
+    }
+
+    /// Reverts a recorded history run non-destructively via 3-way reverse merge (preserving later
+    /// manual edits) with anti-resurrection tombstone re-checking, recording a revertible
+    /// `Revert` run in `.history/runs.jsonl`.
+    pub fn revert_run(
+        &mut self,
+        run_id: &str,
+        path_filter: Option<&str>,
+        actor: &str,
+    ) -> Result<MemoryRevertResult, MemoryError> {
+        let runs = read_history_runs(&self.root)?;
+        let target_run = runs
+            .into_iter()
+            .find(|r| r.run_id == run_id)
+            .ok_or_else(|| MemoryError::NotFound {
+                path: format!(".history/runs.jsonl#{run_id}"),
+            })?;
+
+        if !target_run.revertible {
+            return Err(MemoryError::InvalidRequest(format!(
+                "history run `{run_id}` is not revertible"
+            )));
+        }
+
+        let normalized_filter = path_filter
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(normalize_logical_path);
+
+        let tombstones = read_tombstones(&self.root)?;
+        let now_str = now_rfc3339();
+        let ts_ms = now_ms();
+
+        // Phase 1: Pre-validate every file's revisions, reverse-merge, tombstones, secrets, size
+        // caps, collisions, and hard budget BEFORE mutating any file on disk (atomic failure!).
+        struct PlannedRevertFile {
+            info: MemoryPathInfo,
+            page_id: String,
+            current: Option<String>,
+            final_content: Option<String>,
+            conflict_preimage: Option<String>,
+            had_later_edits: bool,
+            skip_all_tombstoned: bool,
+        }
+
+        let mut planned: Vec<PlannedRevertFile> = Vec::new();
+        let mut skipped_tombstoned: u32 = 0;
+
+        for file_diff in &target_run.files {
+            if let Some(ref filter) = normalized_filter
+                && &file_diff.path != filter
+            {
+                continue;
+            }
+            let info = classify_path(&file_diff.path)?;
+            if !info.writable_by_edit {
+                continue;
+            }
+
+            let current = safe_read_to_string(&self.root, Path::new(&info.path))?;
+            let before_content = match &file_diff.before_revision {
+                Some(rev) => Some(
+                    find_revision_content(&self.root, &file_diff.page_id, &info.path, rev)?
+                        .ok_or_else(|| {
+                            MemoryError::InvalidRequest(format!(
+                                "pre-image revision `{rev}` for `{}` is no longer in history",
+                                info.path
+                            ))
+                        })?,
+                ),
+                None => None,
+            };
+            // Distinguish `after_revision == None` (true Remove run) from an evicted after-image!
+            // If `after_revision` was recorded but its content is no longer in history, refuse
+            // rather than silently merging against an empty base.
+            let after_content = match &file_diff.after_revision {
+                Some(rev) => Some(
+                    find_revision_content(&self.root, &file_diff.page_id, &info.path, rev)?
+                        .ok_or_else(|| {
+                            MemoryError::InvalidRequest(format!(
+                                "after-image revision `{rev}` for `{}` is no longer in history",
+                                info.path
+                            ))
+                        })?,
+                ),
+                None => None,
+            };
+
+            let (desired_content, had_later_edits, had_conflicts) =
+                match (&before_content, &after_content, &current) {
+                    (Some(before), Some(after), Some(cur)) => {
+                        let merge = three_way_reverse_merge(before, after, cur);
+                        (
+                            Some(merge.merged),
+                            merge.had_later_edits,
+                            merge.had_conflicts,
+                        )
+                    }
+                    (Some(before), None, Some(cur)) => {
+                        // Target run was a `Remove`; user later recreated it.
+                        let merge = three_way_reverse_merge(before, "", cur);
+                        (
+                            Some(merge.merged),
+                            merge.had_later_edits,
+                            merge.had_conflicts,
+                        )
+                    }
+                    (Some(before), _, None) => (Some(before.clone()), false, false),
+                    (None, Some(after), Some(cur)) => {
+                        if cur == after {
+                            (None, false, false)
+                        } else {
+                            let merge = three_way_reverse_merge("", after, cur);
+                            if merge.merged.trim().is_empty() {
+                                (None, merge.had_later_edits, merge.had_conflicts)
+                            } else {
+                                (
+                                    Some(merge.merged),
+                                    merge.had_later_edits,
+                                    merge.had_conflicts,
+                                )
+                            }
+                        }
+                    }
+                    (None, None, _) | (None, _, None) => (None, false, false),
+                };
+
+            // Enforce tombstone anti-resurrection check before accepting candidate content.
+            let mut skip_all_tombstoned = false;
+            let final_content: Option<String> = match desired_content {
+                Some(candidate) => {
+                    if check_anti_resurrection(
+                        &tombstones,
+                        Some(&info.path),
+                        None,
+                        None,
+                        &candidate,
+                    )
+                    .is_some()
+                    {
+                        skipped_tombstoned = skipped_tombstoned.saturating_add(1);
+                        match scrub_content_against_tombstones(&tombstones, &info.path, &candidate)
+                        {
+                            Some(clean)
+                                if check_anti_resurrection(
+                                    &tombstones,
+                                    Some(&info.path),
+                                    None,
+                                    None,
+                                    &clean,
+                                )
+                                .is_none() =>
+                            {
+                                Some(normalize_lf(&clean))
+                            }
+                            _ => {
+                                skip_all_tombstoned = true;
+                                None
+                            }
+                        }
+                    } else {
+                        Some(normalize_lf(&candidate))
+                    }
+                }
+                None => None,
+            };
+
+            // Validate write guards (collision, secrets/PII, per-file cap, hard budget) upfront!
+            if let Some(ref normalized) = final_content {
+                check_path_collision(&self.root, &info.path)?;
+                if let Err(rules) = scan_for_secrets(normalized) {
+                    return Err(MemoryError::SecretRefused { rules });
+                }
+                let cap = self.file_cap_for(&info);
+                if normalized.len() > cap {
+                    return Err(MemoryError::FileTooLarge {
+                        path: info.path.clone(),
+                        bytes: normalized.len() as u64,
+                        max_bytes: cap as u64,
+                    });
+                }
+                let old_bytes = current.as_ref().map_or(0u64, |c| c.len() as u64);
+                check_file_write_budget(
+                    &self.root,
+                    old_bytes,
+                    normalized.len() as u64,
+                    self.config.files_hard_bytes,
+                )?;
+            }
+
+            // If a true line-level conflict occurred, prepare the displaced pre-run content for
+            // `conflicts/<slug>/...` (scrubbed against tombstones & secrets so nothing leaks).
+            let conflict_preimage = if had_conflicts
+                && let Some(ref pre) = before_content
+                && let Some(clean_pre) =
+                    scrub_content_against_tombstones(&tombstones, &info.path, pre)
+                && scan_for_secrets(&clean_pre).is_ok()
+            {
+                Some(normalize_lf(&clean_pre))
+            } else {
+                None
+            };
+
+            planned.push(PlannedRevertFile {
+                info,
+                page_id: file_diff.page_id.clone(),
+                current,
+                final_content,
+                conflict_preimage,
+                had_later_edits,
+                skip_all_tombstoned,
+            });
+        }
+
+        // Phase 2: Apply all pre-validated file operations cleanly.
+        let mut restored_files: Vec<String> = Vec::new();
+        let mut merged_with_later_edits: Vec<String> = Vec::new();
+        let mut revert_diffs: Vec<MemoryHistoryRunFileDiff> = Vec::new();
+
+        for plan in planned {
+            if plan.skip_all_tombstoned {
+                continue;
+            }
+            let info = plan.info;
+            let current = plan.current;
+            let current_rev = current.as_ref().map(|c| revision_for(c.as_bytes()));
+
+            // Pin current pre-image before mutating so this revert itself is revertible!
+            if let (Some(cur_str), Some(cur_rev)) = (&current, &current_rev) {
+                let pinned = pin_history_revision(&self.root, &plan.page_id, cur_rev)?;
+                if !pinned {
+                    append_history_for_page(
+                        &self.root,
+                        &plan.page_id,
+                        &info.path,
+                        MemoryHistoryEntry {
+                            revision: cur_rev.clone(),
+                            previous_revision: None,
+                            at: now_str.clone(),
+                            actor: actor.to_owned(),
+                            source: Some(format!("revert_preimage:{run_id}")),
+                            content: cur_str.clone(),
+                        },
+                        self.config.history_max_versions,
+                        self.config.history_max_bytes_per_file,
+                        AppendHistoryOptions {
+                            pinned: true,
+                            autosave: false,
+                            coalesce_window_secs: self.config.history_autosave_coalesce_secs,
+                            global_max_bytes: self.config.history_global_max_bytes,
+                        },
+                    )?;
+                }
+            }
+
+            // Surface any overlapping 3-way merge conflict as a non-destructive conflict file.
+            if let Some(conflict_body) = plan.conflict_preimage {
+                let conflict_path = format!(
+                    "conflicts/{}/{}-0-revert-{}.md",
+                    path_to_slug(&info.path),
+                    ts_ms,
+                    sanitize_slug(run_id)
+                );
+                if classify_path(&conflict_path).is_ok() {
+                    atomic_write(
+                        &self.root,
+                        Path::new(&conflict_path),
+                        conflict_body.as_bytes(),
+                    )?;
+                    self.reindex_regular_file(&conflict_path)?;
+                }
+            }
+
+            if let Some(normalized) = plan.final_content {
+                atomic_write(&self.root, Path::new(&info.path), normalized.as_bytes())?;
+                let new_rev = revision_for(normalized.as_bytes());
+                let new_sha = sha256_hex(normalized.as_bytes());
+                let page_id = page_id_for_doc(&info.path, &normalized);
+
+                append_history_for_page(
+                    &self.root,
+                    &page_id,
+                    &info.path,
+                    MemoryHistoryEntry {
+                        revision: new_rev.clone(),
+                        previous_revision: current_rev.clone(),
+                        at: now_str.clone(),
+                        actor: actor.to_owned(),
+                        source: Some(format!("revert:{run_id}")),
+                        content: normalized.clone(),
+                    },
+                    self.config.history_max_versions,
+                    self.config.history_max_bytes_per_file,
+                    AppendHistoryOptions {
+                        pinned: true,
+                        autosave: false,
+                        coalesce_window_secs: self.config.history_autosave_coalesce_secs,
+                        global_max_bytes: self.config.history_global_max_bytes,
+                    },
+                )?;
+
+                self.index.upsert_doc(&IndexDoc {
+                    path: info.path.clone(),
+                    kind: kind_to_str(info.kind).to_owned(),
+                    revision: new_rev.clone(),
+                    updated_at: now_str.clone(),
+                    bytes: normalized.len() as u64,
+                    content: normalized.clone(),
+                })?;
+                if self.vector_index.is_available() {
+                    let _ = self.vector_index.remove_path(&info.path);
+                }
+                if info.synced {
+                    let prior_base = self.sync_db.get_lww(&info.path)?.map(|r| (r.hlc, r.origin));
+                    let op = self.sync_db.append_local_op(
+                        &info.path,
+                        MemoryOpKind::Put,
+                        Some(new_sha.clone()),
+                        Some(normalized.clone()),
+                        None,
+                        prior_base,
+                        ts_ms,
+                    )?;
+                    self.sync_db.set_lww(&LwwRecord {
+                        path: info.path.clone(),
+                        hlc: op.hlc,
+                        origin: self.device_id.clone(),
+                        content_sha256: new_sha,
+                        deleted: false,
+                    })?;
+                }
+
+                let computed =
+                    compute_unified_diff(&info.path, current.as_deref().unwrap_or(""), &normalized);
+                revert_diffs.push(MemoryHistoryRunFileDiff {
+                    page_id,
+                    path: info.path.clone(),
+                    before_revision: current_rev,
+                    after_revision: Some(new_rev),
+                    unified_diff: computed.unified_diff,
+                    facts_added: computed.facts_added,
+                    facts_moved_to_history: computed.facts_moved_to_history,
+                    facts_removed: computed.facts_removed,
+                });
+            } else {
+                let _ = atomic_remove(&self.root, Path::new(&info.path))?;
+                self.index.remove_doc(&info.path)?;
+                if self.vector_index.is_available() {
+                    let _ = self.vector_index.remove_path(&info.path);
+                }
+                if info.synced {
+                    let prior_base = self.sync_db.get_lww(&info.path)?.map(|r| (r.hlc, r.origin));
+                    let op = self.sync_db.append_local_op(
+                        &info.path,
+                        MemoryOpKind::Delete,
+                        None,
+                        None,
+                        None,
+                        prior_base,
+                        ts_ms,
+                    )?;
+                    self.sync_db.set_lww(&LwwRecord {
+                        path: info.path.clone(),
+                        hlc: op.hlc,
+                        origin: self.device_id.clone(),
+                        content_sha256: String::new(),
+                        deleted: true,
+                    })?;
+                }
+                let computed =
+                    compute_unified_diff(&info.path, current.as_deref().unwrap_or(""), "");
+                revert_diffs.push(MemoryHistoryRunFileDiff {
+                    page_id: plan.page_id,
+                    path: info.path.clone(),
+                    before_revision: current_rev,
+                    after_revision: None,
+                    unified_diff: computed.unified_diff,
+                    facts_added: computed.facts_added,
+                    facts_moved_to_history: computed.facts_moved_to_history,
+                    facts_removed: computed.facts_removed,
+                });
+            }
+
+            if plan.had_later_edits {
+                merged_with_later_edits.push(info.path.clone());
+            }
+            restored_files.push(info.path);
+        }
+
+        let revert_run_id = format!("run-{}", generate_ulid());
+        let revert_run = MemoryHistoryRun {
+            run_id: revert_run_id.clone(),
+            kind: MemoryHistoryRunKind::Revert,
+            at: now_str,
+            actor: actor.to_owned(),
+            device_id: self.device_id.clone(),
+            summary: format!(
+                "Reverted {} ({} file(s) restored, {} merged, {} skipped tombstoned)",
+                run_id,
+                restored_files.len(),
+                merged_with_later_edits.len(),
+                skipped_tombstoned
+            ),
+            revertible: true,
+            reverted_by: None,
+            files: revert_diffs,
+        };
+        let _ = append_history_run(&self.root, revert_run, self.config.history_global_max_bytes)?;
+        let _ = mark_run_reverted(&self.root, run_id, &revert_run_id)?;
+
+        Ok(MemoryRevertResult {
+            revert_run_id,
+            target_run_id: run_id.to_owned(),
+            restored_files,
+            skipped_tombstoned,
+            merged_with_later_edits,
         })
     }
 
@@ -850,29 +1641,44 @@ impl MemoryStore {
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
 
-        let is_whole_path =
-            path.is_some() && memory_id.is_none() && sentence.is_none() && source_id.is_none();
-        let content_sha256 = if is_whole_path
-            && let Some(ref p) = path
-            && let Ok(Some(existing)) = safe_read_to_string(&self.root, Path::new(p))
-        {
-            Some(sha256_hex(existing.as_bytes()))
+        let existing_for_path = if let Some(ref p) = path {
+            safe_read_to_string(&self.root, Path::new(p)).ok().flatten()
         } else {
             None
         };
+        let is_whole_path =
+            path.is_some() && memory_id.is_none() && sentence.is_none() && source_id.is_none();
+        let content_sha256 = if is_whole_path {
+            existing_for_path.as_ref().map(|c| sha256_hex(c.as_bytes()))
+        } else {
+            None
+        };
+        let page_id = path
+            .as_deref()
+            .zip(existing_for_path.as_deref())
+            .map(|(p, c)| page_id_for_doc(p, c));
 
-        let tombstone = ForgetTombstone {
+        let mut purged_devices = BTreeSet::new();
+        purged_devices.insert(self.device_id.clone());
+
+        let mut tombstone = ForgetTombstone {
             tombstone_id: format!("fg-{}", Uuid::new_v4().simple()),
             memory_id,
             sentence,
             source_id,
             path: path.clone(),
+            page_id,
+            salt: None,
+            shingle_hashes: Vec::new(),
+            redacted_label: None,
             content_sha256,
             hlc: None,
             origin: None,
+            purged_devices,
             at: now_rfc3339(),
             actor: req.actor,
         };
+        tombstone.populate_salted_shingles_from_sentence();
 
         if !tombstone.has_selector() {
             return Err(MemoryError::InvalidRequest(
@@ -963,17 +1769,28 @@ impl MemoryStore {
             preserve_canonical_path.as_deref(),
         )?;
 
-        // 3. Update `.index/fts.sqlite` immediately
+        // 3. Update `.index/fts.sqlite` and `.index/bekko-vectors.*` immediately
         for removed in &file_outcome.removed_files {
             self.index.remove_doc(removed)?;
+            if self.vector_index.is_available() {
+                let _ = self.vector_index.remove_path(removed);
+            }
         }
         for updated in &file_outcome.updated_files {
-            if !updated.starts_with("episodic/") {
+            if !updated.starts_with("episodic/") && !updated.contains("/episodic/") {
                 self.reindex_regular_file(updated)?;
+            }
+            if self.vector_index.is_available() {
+                let _ = self.vector_index.remove_path(updated);
             }
         }
         for date in &file_outcome.touched_episodic_dates {
             self.reindex_episodic_date(date)?;
+            if self.vector_index.is_available()
+                && let Ok(vpath) = episodic::virtual_logical_path(date)
+            {
+                let _ = self.vector_index.remove_path(&vpath);
+            }
         }
 
         // 4. Purge unACKed matching ops in `.sync/sync.sqlite` (sync_ops + sync_inbox)
@@ -1000,10 +1817,11 @@ impl MemoryStore {
             remote_stamp
         };
 
-        // 6. Persist tombstone to `forgotten.jsonl` with its causal `(hlc, origin)` stamp
+        // 6. Persist redacted salted-shingle tombstone to `forgotten.jsonl` with causal stamp
         // (only for synced scope).
         if persist_tombstone {
-            let mut stamped = tombstone.clone();
+            let mut stamped = tombstone.redacted_for_disk();
+            stamped.purged_devices.insert(self.device_id.clone());
             if let Some((hlc, ref origin)) = stamp {
                 stamped.hlc = Some(hlc);
                 stamped.origin = Some(origin.clone());
@@ -1063,13 +1881,32 @@ impl MemoryStore {
         })
     }
 
-    /// Hybrid memory search: exact scan first, then FTS5 trigram BM25, Hangul-aware.
+    /// Hybrid memory search (v1): exact scan first, then FTS5 trigram BM25, Hangul-aware.
     pub fn search(&mut self, req: SearchRequest) -> Result<MemorySearchResult, MemoryError> {
         let docs = self.load_searchable_docs()?;
         run_hybrid_search(
             &req,
             &docs,
             &mut self.index,
+            self.config.search_time_budget_ms,
+            self.config.search_byte_budget,
+        )
+    }
+
+    /// Memory v2 3-lane RRF hybrid search (`Exact/2-char Korean` + `FTS5` + `Bekko` semantic)
+    /// with section weighting (`Current` ×1.0 vs `History` ×0.5) and absolute relevance gating.
+    pub fn search_v2(
+        &mut self,
+        req: HybridSearchV2Request,
+        embedder: Option<&dyn Embedder>,
+    ) -> Result<HybridSearchV2Result, MemoryError> {
+        let docs = self.load_searchable_docs()?;
+        run_hybrid_search_v2(
+            &req,
+            &docs,
+            &mut self.index,
+            &self.vector_index,
+            embedder,
             self.config.search_time_budget_ms,
             self.config.search_byte_budget,
         )
@@ -1096,6 +1933,33 @@ impl MemoryStore {
             duration_ms,
             index_state,
         })
+    }
+
+    /// Rebuilds the delete-safe `.index/bekko-vectors.{bin,meta.json}` semantic index from all
+    /// Markdown documents using `embedder`. Returns the number of indexed chunks.
+    pub fn rebuild_vector_index(&mut self, embedder: &dyn Embedder) -> Result<u32, MemoryError> {
+        let searchable = self.load_searchable_docs()?;
+        let mut all_chunks = Vec::new();
+        for doc in &searchable {
+            all_chunks.extend(chunk_markdown_doc(&doc.path, doc.kind, &doc.content));
+        }
+        self.vector_index.rebuild(&all_chunks, embedder)
+    }
+
+    /// Rebuilds both `.index/fts.sqlite` and (when `embedder` is ready) `.index/bekko-vectors.*`.
+    pub fn rebuild_all_indexes(
+        &mut self,
+        embedder: Option<&dyn Embedder>,
+    ) -> Result<(MemoryRebuildIndexResult, u32), MemoryError> {
+        let fts_res = self.rebuild_index()?;
+        let vec_chunks = if let Some(emb) = embedder
+            && emb.is_ready()
+        {
+            self.rebuild_vector_index(emb)?
+        } else {
+            0
+        };
+        Ok((fts_res, vec_chunks))
     }
 
     /// Extracts provenance source references (`src:<id>`) cited in `path`.
@@ -1134,9 +1998,33 @@ impl MemoryStore {
         })
     }
 
-    /// Builds the bounded L1 injection block (`<= 60 lines`, `<= 2500 chars`, skips `provenance: unverified`).
+    /// Builds the bounded L1 injection block (v1 compatibility: `<= 60 lines`, `<= 2500 chars`).
     pub fn build_l1_context_block(&self) -> Result<Option<String>, MemoryError> {
         context::build_l1_context_block(&self.root)
+    }
+
+    /// Builds the Memory v2 frozen L1 system block with independent budgets (`USER.md` 2,000c,
+    /// `MEMORY.md` 2,500c, `bots/<botId>/MEMORY.md` 2,000c), excluding `TAXONOMY.md`.
+    pub fn build_l1_context_v2(
+        &self,
+        opts: &L1ContextV2Options,
+    ) -> Result<Option<L1ContextV2Result>, MemoryError> {
+        context::build_l1_context_v2(&self.root, opts)
+    }
+
+    /// Builds a wire-ready Effective Prompt Preview for shared or per-bot scope.
+    pub fn effective_prompt_preview(
+        &self,
+        bot_id: Option<&str>,
+        exclude_shared_memory: bool,
+    ) -> Result<MemoryEffectivePromptPreview, MemoryError> {
+        context::build_effective_prompt_preview(
+            &self.root,
+            &L1ContextV2Options {
+                bot_id: bot_id.map(str::to_owned),
+                exclude_shared_memory,
+            },
+        )
     }
 
     // -------------------------------------------------------------------------
@@ -1708,10 +2596,11 @@ impl MemoryStore {
         let ack_gc = self.sync_db.gc_acked_ops(ts_ms)?;
         let cap_gc = self.sync_db.enforce_journal_cap(ts_ms)?;
         let (inbox_pruned_ops, inbox_reclaimed) = self.sync_db.prune_expired_inbox(ts_ms)?;
-        let (history_trimmed_entries, history_reclaimed) = trim_all_history(
+        let (history_trimmed_entries, history_reclaimed) = trim_all_history_with_global_cap(
             &self.root,
             self.config.history_max_versions,
             self.config.history_max_bytes_per_file,
+            self.config.history_global_max_bytes,
         )?;
         self.sync_db.run_incremental_vacuum_with_checkpoint(true)?;
         self.index.maintain(true);
@@ -1768,6 +2657,15 @@ impl MemoryStore {
         let budget = self.budget_snapshot()?;
         let sync = self.sync_db.status_snapshot(sync_enabled)?;
 
+        let semantic = MemorySemanticStatus {
+            indexed_chunks: self.vector_index.chunk_count(),
+            model_id: self
+                .vector_index
+                .model_id()
+                .map_or_else(|| MemorySemanticStatus::default().model_id, str::to_owned),
+            ..Default::default()
+        };
+
         Ok(MemoryStatusSnapshot {
             enabled,
             sync_enabled,
@@ -1780,6 +2678,16 @@ impl MemoryStore {
             budget,
             sync,
             updated_at: now_rfc3339(),
+            memory_root_path: self.root.display().to_string(),
+            semantic,
+            episodic_retention: MemoryEpisodicRetention::default(),
+            dream_enabled: false,
+            dream_require_l1_approval: false,
+            dream_leader_device: None,
+            dream_pending_sessions: 0,
+            dream_last_run_at: None,
+            dream_stage: None,
+            has_git_dir: has_git_dir(&self.root),
         })
     }
 
@@ -1789,7 +2697,7 @@ impl MemoryStore {
 
     fn file_cap_for(&self, info: &MemoryPathInfo) -> usize {
         match info.kind {
-            MemoryFileKind::L1 => self.config.l1_file_max_bytes,
+            MemoryFileKind::L1 | MemoryFileKind::Bot => self.config.l1_file_max_bytes,
             MemoryFileKind::Episodic => self.config.episodic_shard_max_bytes,
             MemoryFileKind::Tombstone => usize::MAX,
             _ => self.config.page_max_bytes,
@@ -1864,7 +2772,15 @@ impl MemoryStore {
                 out.push(l1.to_owned());
             }
         }
-        for dir_name in ["projects", "concepts", "agent", "people", "sites"] {
+        for dir_name in [
+            "projects",
+            "machines",
+            "companies",
+            "concepts",
+            "agent",
+            "people",
+            "sites",
+        ] {
             let dir = resolve_no_symlinks(&self.root, Path::new(dir_name))?;
             if !dir.exists() {
                 continue;
@@ -1885,7 +2801,69 @@ impl MemoryStore {
                 }
             }
         }
-        // Episodic shards
+        // Bot memory & routines & bot episodic shards
+        let bots_dir = resolve_no_symlinks(&self.root, Path::new("bots"))?;
+        if bots_dir.exists() {
+            for bot_item in fs::read_dir(&bots_dir)? {
+                let bot_item = bot_item?;
+                if !bot_item.file_type()?.is_dir() {
+                    continue;
+                }
+                let Some(bot_id) = bot_item.file_name().to_str().map(str::to_owned) else {
+                    continue;
+                };
+                if bot_id.starts_with('.') {
+                    continue;
+                }
+                let mem_rel = format!("bots/{bot_id}/MEMORY.md");
+                if resolve_no_symlinks(&self.root, Path::new(&mem_rel))?.exists() {
+                    out.push(mem_rel);
+                }
+                let routines_dir = resolve_no_symlinks(
+                    &self.root,
+                    &Path::new("bots").join(&bot_id).join("routines"),
+                )?;
+                if routines_dir.exists() {
+                    for r_item in fs::read_dir(&routines_dir)? {
+                        let r_item = r_item?;
+                        if let Some(name) = r_item.file_name().to_str()
+                            && name.ends_with(".md")
+                            && !name.starts_with('.')
+                        {
+                            out.push(format!("bots/{bot_id}/routines/{name}"));
+                        }
+                    }
+                }
+                let bot_ep_dir = resolve_no_symlinks(
+                    &self.root,
+                    &Path::new("bots").join(&bot_id).join("episodic"),
+                )?;
+                if bot_ep_dir.exists() {
+                    for date_item in fs::read_dir(&bot_ep_dir)? {
+                        let date_item = date_item?;
+                        if !date_item.file_type()?.is_dir() {
+                            continue;
+                        }
+                        let Some(date) = date_item.file_name().to_str().map(str::to_owned) else {
+                            continue;
+                        };
+                        if date.starts_with('.') {
+                            continue;
+                        }
+                        for shard_item in fs::read_dir(date_item.path())? {
+                            let shard_item = shard_item?;
+                            if let Some(name) = shard_item.file_name().to_str()
+                                && (name.ends_with(".md") || name.ends_with(".jsonl"))
+                                && !name.starts_with('.')
+                            {
+                                out.push(format!("bots/{bot_id}/episodic/{date}/{name}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Episodic shards (both `.md` and legacy `.jsonl`)
         for date in list_dates(&self.root)? {
             let date_dir = resolve_no_symlinks(&self.root, &Path::new("episodic").join(&date))?;
             if !date_dir.exists() {
@@ -1896,7 +2874,7 @@ impl MemoryStore {
                 let Some(name) = item.file_name().to_str().map(str::to_owned) else {
                     continue;
                 };
-                if name.ends_with(".jsonl") && !name.starts_with('.') {
+                if (name.ends_with(".md") || name.ends_with(".jsonl")) && !name.starts_with('.') {
                     out.push(format!("episodic/{date}/{name}"));
                 }
             }
@@ -1973,7 +2951,16 @@ fn has_any_memory_files(root: &Path) -> Result<bool, MemoryError> {
         }
     }
     for dir_name in [
-        "projects", "concepts", "agent", "people", "sites", "threads", "episodic",
+        "projects",
+        "machines",
+        "companies",
+        "concepts",
+        "agent",
+        "people",
+        "sites",
+        "bots",
+        "threads",
+        "episodic",
     ] {
         let dir = root.join(dir_name);
         if dir.is_dir() && fs::read_dir(&dir)?.next().is_some() {
@@ -2032,15 +3019,9 @@ fn filter_episodic_lines_against_tombstones(
     shard_path: &str,
     tombstones: &[ForgetTombstone],
 ) -> String {
-    let mut kept = Vec::new();
-    for line in body.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let Ok(rec) = serde_json::from_str::<EpisodicRecord>(trimmed) else {
-            continue;
-        };
+    let parsed = parse_shard_records(body, shard_path);
+    let mut kept_records = Vec::new();
+    for rec in parsed {
         if scan_for_secrets(&rec.text).is_err() {
             continue;
         }
@@ -2053,14 +3034,28 @@ fn filter_episodic_lines_against_tombstones(
         )
         .is_some();
         if !blocked {
-            kept.push(trimmed);
+            kept_records.push(rec);
         }
     }
-    if kept.is_empty() {
-        String::new()
+    if kept_records.is_empty() {
+        return String::new();
+    }
+    if shard_path.ends_with(".md") {
+        let date = episodic_date_from_path(shard_path).unwrap_or("1970-01-01");
+        let device = shard_path
+            .rsplit('/')
+            .next()
+            .unwrap_or("unknown")
+            .trim_end_matches(".md");
+        render_markdown_shard(date, device, &kept_records)
     } else {
-        let mut out = kept.join("\n");
-        out.push('\n');
+        let mut out = String::new();
+        for rec in &kept_records {
+            if let Ok(line) = serde_json::to_string(rec) {
+                out.push_str(&line);
+                out.push('\n');
+            }
+        }
         out
     }
 }
@@ -2096,10 +3091,14 @@ fn kind_to_str(kind: MemoryFileKind) -> &'static str {
     match kind {
         MemoryFileKind::L1 => "l1",
         MemoryFileKind::Project => "project",
+        MemoryFileKind::Machine => "machine",
+        MemoryFileKind::Company => "company",
         MemoryFileKind::Concept => "concept",
         MemoryFileKind::Agent => "agent",
         MemoryFileKind::People => "people",
         MemoryFileKind::Site => "site",
+        MemoryFileKind::Bot => "bot",
+        MemoryFileKind::Routine => "routine",
         MemoryFileKind::Thread => "thread",
         MemoryFileKind::Episodic => "episodic",
         MemoryFileKind::Conflict => "conflict",

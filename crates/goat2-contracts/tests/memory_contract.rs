@@ -85,6 +85,16 @@ fn sample_status() -> MemoryStatusSnapshot {
         budget: sample_budget(),
         sync: sample_sync_status(),
         updated_at: "2026-12-01T12:10:00Z".into(),
+        memory_root_path: "/tmp/goat2/memory".into(),
+        semantic: MemorySemanticStatus::default(),
+        episodic_retention: MemoryEpisodicRetention::Days90,
+        dream_enabled: true,
+        dream_require_l1_approval: true,
+        dream_leader_device: Some("dev-mac-studio".into()),
+        dream_pending_sessions: 3,
+        dream_last_run_at: Some("2026-12-01T08:00:00Z".into()),
+        dream_stage: None,
+        has_git_dir: false,
     }
 }
 
@@ -723,4 +733,147 @@ fn typescript_uses_number_not_bigint_for_memory_counters() {
         );
     }
     assert!(files.contains_key(&format!("{TS_DIR}/MemoryAccessCeiling.ts")));
+}
+
+#[test]
+fn memory_v2_limits_types_and_backward_compat_status_snapshot() {
+    assert_eq!(limits::MEMORY_USER_L1_MAX_CHARS, 2_000);
+    assert_eq!(limits::MEMORY_RULES_L1_MAX_CHARS, 2_500);
+    assert_eq!(limits::MEMORY_BOT_L1_MAX_CHARS, 2_000);
+    assert_eq!(limits::MEMORY_RECALL_MAX_HITS, 5);
+    assert_eq!(limits::MEMORY_RECALL_MAX_CHARS, 2_400);
+    assert_eq!(limits::MEMORY_RECALL_DEADLINE_MS, 120);
+    assert_eq!(limits::MEMORY_HISTORY_GLOBAL_MAX_BYTES, 16 * 1024 * 1024);
+    assert_eq!(limits::MEMORY_HISTORY_AUTOSAVE_COALESCE_SECS, 300);
+    assert_eq!(limits::MEMORY_WATCHER_DEBOUNCE_MS, 750);
+    assert_eq!(limits::MEMORY_SEMANTIC_IDLE_UNLOAD_SECS, 600);
+    assert_eq!(limits::MEMORY_DREAM_INTERVAL_SECS, 24 * 3_600);
+    assert_eq!(limits::MEMORY_DREAM_MIN_SESSIONS, 5);
+    assert_eq!(limits::MEMORY_DREAM_MAX_ENTRIES_PER_RUN, 200);
+
+    assert_eq!(
+        serde_json::to_value(MemoryFileKind::Machine).unwrap(),
+        json!("machine")
+    );
+    assert_eq!(
+        serde_json::to_value(MemoryFileKind::Company).unwrap(),
+        json!("company")
+    );
+    assert_eq!(
+        serde_json::to_value(MemoryFileKind::Bot).unwrap(),
+        json!("bot")
+    );
+    assert_eq!(
+        serde_json::to_value(MemoryFileKind::Routine).unwrap(),
+        json!("routine")
+    );
+    assert_eq!(
+        serde_json::to_value(MemoryMatchKind::Semantic).unwrap(),
+        json!("semantic")
+    );
+    assert_eq!(
+        serde_json::to_value(MemoryMatchKind::Hybrid).unwrap(),
+        json!("hybrid")
+    );
+    assert_eq!(
+        serde_json::to_value(MemoryEpisodicRetention::Never).unwrap(),
+        json!("never")
+    );
+    assert_eq!(
+        serde_json::to_value(MemoryEpisodicRetention::Days30).unwrap(),
+        json!("30d")
+    );
+    assert_eq!(
+        serde_json::to_value(MemoryEpisodicRetention::Days90).unwrap(),
+        json!("90d")
+    );
+    assert_eq!(
+        serde_json::to_value(MemorySemanticState::ReadyWarm).unwrap(),
+        json!("ready_warm")
+    );
+    assert_eq!(
+        serde_json::to_value(MemorySemanticState::FallbackFtsOnly).unwrap(),
+        json!("fallback_fts_only")
+    );
+
+    let semantic = MemorySemanticStatus {
+        enabled: true,
+        state: MemorySemanticState::ReadyWarm,
+        model_id: "hotchpotch/bekko-embedding-v1-a8m".into(),
+        download_percent: Some(100),
+        indexed_chunks: 42,
+        stale_files: 0,
+        ram_bytes: 89 * 1024 * 1024,
+        error: None,
+    };
+    assert_roundtrip_and_schema(&semantic);
+
+    let run = MemoryHistoryRun {
+        run_id: "run-01".into(),
+        kind: MemoryHistoryRunKind::Dreaming,
+        at: "2026-12-02T04:00:00Z".into(),
+        actor: "dream".into(),
+        device_id: "home-mac".into(),
+        summary: "+3 facts added, 1 moved to History".into(),
+        revertible: true,
+        reverted_by: None,
+        files: vec![MemoryHistoryRunFileDiff {
+            page_id: "01JE9X2K8M4P7Q9R1S3T5V7W9Y".into(),
+            path: "projects/goat2.md".into(),
+            before_revision: Some("sha256:aaa".into()),
+            after_revision: Some("sha256:bbb".into()),
+            unified_diff: "--- a/projects/goat2.md\n+++ b/projects/goat2.md\n".into(),
+            facts_added: 3,
+            facts_moved_to_history: 1,
+            facts_removed: 0,
+        }],
+    };
+    assert_roundtrip_and_schema(&run);
+
+    let revert = MemoryRevertResult {
+        revert_run_id: "rev-run-1".into(),
+        target_run_id: "run-01".into(),
+        restored_files: vec!["projects/goat2.md".into()],
+        skipped_tombstoned: 0,
+        merged_with_later_edits: vec!["projects/goat2.md".into()],
+    };
+    assert_roundtrip_and_schema(&revert);
+
+    let preview = MemoryEffectivePromptPreview {
+        bot_id: Some("ops-bot".into()),
+        exclude_shared_memory: false,
+        l1_hash: "9a3f1c8d2e7b".into(),
+        slots: vec![MemoryEffectivePromptSlot {
+            slot: "user".into(),
+            path: Some("USER.md".into()),
+            chars_used: 412,
+            chars_budget: 2_000,
+            truncated_chars: 0,
+            included: true,
+            reason: None,
+        }],
+        rendered: "<goat_memory></goat_memory>".into(),
+    };
+    assert_roundtrip_and_schema(&preview);
+
+    // Backward-compatibility: v1 MemoryStatusSnapshot JSON without v2 fields decodes cleanly.
+    let legacy_status: MemoryStatusSnapshot = serde_json::from_value(json!({
+        "enabled": true,
+        "syncEnabled": false,
+        "deviceId": "dev-old",
+        "fileCount": 3,
+        "conflictCount": 0,
+        "tombstoneCount": 0,
+        "indexState": "ready",
+        "budget": sample_budget(),
+        "sync": sample_sync_status(),
+        "updatedAt": "2026-12-01T00:00:00Z"
+    }))
+    .expect("decode legacy MemoryStatusSnapshot");
+    assert_eq!(
+        legacy_status.episodic_retention,
+        MemoryEpisodicRetention::Days90
+    );
+    assert_eq!(legacy_status.memory_root_path, "");
+    assert!(!legacy_status.has_git_dir);
 }

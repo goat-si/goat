@@ -1,4 +1,4 @@
-//! Atomic filesystem I/O, SHA-256 revisions, timestamps, and frontmatter helpers.
+//! Atomic filesystem I/O, SHA-256 revisions, timestamps, ULIDs, and frontmatter helpers.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -11,7 +11,61 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::MemoryError;
-use crate::paths::resolve_no_symlinks;
+use crate::paths::{is_windows_reserved_stem, resolve_no_symlinks};
+
+const CROCKFORD_B32: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+/// Normalizes CRLF (`\r\n`) and lone CR (`\r`) line endings to LF (`\n`).
+pub fn normalize_lf(input: &str) -> String {
+    if !input.contains('\r') {
+        return input.to_owned();
+    }
+    input.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// Generates a 26-character Crockford Base32 ULID combining 48-bit `now_ms()`
+/// with 80 bits of randomness from `Uuid::new_v4()`.
+pub fn generate_ulid() -> String {
+    let ts = now_ms() & 0x0000_FFFF_FFFF_FFFF;
+    let u = *Uuid::new_v4().as_bytes();
+    // Pick 10 purely random bytes from UUIDv4 (skipping version byte 6 and variant byte 8).
+    let rand_bytes: [u8; 10] = [u[0], u[1], u[2], u[3], u[4], u[5], u[7], u[9], u[10], u[11]];
+    let mut rand80: u128 = 0;
+    for b in rand_bytes {
+        rand80 = (rand80 << 8) | u128::from(b);
+    }
+
+    let mut out = [0u8; 26];
+    for (i, slot) in out.iter_mut().take(10).enumerate() {
+        let shift = (9 - i) * 5;
+        *slot = CROCKFORD_B32[((ts >> shift) & 0x1F) as usize];
+    }
+    for (i, slot) in out.iter_mut().skip(10).enumerate() {
+        let shift = (15 - i) * 5;
+        *slot = CROCKFORD_B32[((rand80 >> shift) & 0x1F) as usize];
+    }
+    String::from_utf8(out.to_vec()).expect("Crockford Base32 is valid ASCII")
+}
+
+/// Validates whether `s` is a 26-character Crockford Base32 ULID (first char `'0'..='7'`).
+pub fn is_valid_ulid(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    if bytes.len() != 26 {
+        return false;
+    }
+    if !(b'0'..=b'7').contains(&bytes[0]) {
+        return false;
+    }
+    bytes.iter().all(|b| {
+        let u = b.to_ascii_uppercase();
+        CROCKFORD_B32.contains(&u)
+    })
+}
+
+/// Returns `true` if `root/.git` exists (directory or gitdir file).
+pub fn has_git_dir(root: &Path) -> bool {
+    root.join(".git").exists()
+}
 
 /// Computes lowercase hex SHA-256 digest of `bytes`.
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -185,6 +239,41 @@ pub struct Frontmatter {
 }
 
 impl Frontmatter {
+    pub fn id(&self) -> Option<&str> {
+        self.fields
+            .get("id")
+            .map(String::as_str)
+            .filter(|s| !s.is_empty())
+    }
+
+    pub fn kind(&self) -> Option<&str> {
+        self.fields
+            .get("kind")
+            .map(String::as_str)
+            .filter(|s| !s.is_empty())
+    }
+
+    pub fn title(&self) -> Option<&str> {
+        self.fields
+            .get("title")
+            .map(String::as_str)
+            .filter(|s| !s.is_empty())
+    }
+
+    pub fn updated(&self) -> Option<&str> {
+        self.fields
+            .get("updated")
+            .map(String::as_str)
+            .filter(|s| !s.is_empty())
+    }
+
+    pub fn observed(&self) -> Option<&str> {
+        self.fields
+            .get("observed")
+            .map(String::as_str)
+            .filter(|s| !s.is_empty())
+    }
+
     pub fn provenance(&self) -> Option<&str> {
         self.fields.get("provenance").map(String::as_str)
     }
@@ -229,4 +318,194 @@ pub fn parse_frontmatter(content: &str) -> Frontmatter {
     }
     // Unterminated frontmatter: treat entire document as body.
     Frontmatter::default()
+}
+
+/// Normalizes line endings to LF and ensures the document has a valid ULID `id` in YAML frontmatter.
+///
+/// Preserves any existing valid frontmatter ULID `id`. Otherwise inserts a newly generated ULID
+/// into existing frontmatter (filling missing optional `kind`/`title`/`updated`) or prepends a new
+/// frontmatter block.
+///
+/// Returns `(normalized_content, ulid)`.
+pub fn ensure_frontmatter_ulid(
+    content: &str,
+    kind: Option<&str>,
+    title: Option<&str>,
+    updated: Option<&str>,
+) -> (String, String) {
+    let norm = normalize_lf(content);
+    let fm = parse_frontmatter(&norm);
+
+    if fm.body_start_offset > 0
+        && let Some(existing_id) = fm.id()
+        && is_valid_ulid(existing_id)
+    {
+        return (norm, existing_id.to_owned());
+    }
+
+    let ulid = generate_ulid();
+    let sanitize_val = |v: &str| v.replace(['\r', '\n'], " ").trim().to_owned();
+
+    if fm.body_start_offset > 0 {
+        let fm_block = &norm[..fm.body_start_offset];
+        let body = &norm[fm.body_start_offset..];
+        let fm_lines: Vec<&str> = fm_block.lines().collect();
+        let close_delim = fm_lines.last().copied().unwrap_or("---");
+
+        let mut out = String::with_capacity(norm.len() + 96);
+        out.push_str("---\n");
+        out.push_str(&format!("id: {ulid}\n"));
+        if let Some(k) = kind.map(sanitize_val).filter(|s| !s.is_empty())
+            && fm.kind().is_none()
+        {
+            out.push_str(&format!("kind: {k}\n"));
+        }
+        if let Some(t) = title.map(sanitize_val).filter(|s| !s.is_empty())
+            && fm.title().is_none()
+        {
+            out.push_str(&format!("title: {t}\n"));
+        }
+        if let Some(u) = updated.map(sanitize_val).filter(|s| !s.is_empty())
+            && fm.updated().is_none()
+        {
+            out.push_str(&format!("updated: {u}\n"));
+        }
+        if fm_lines.len() >= 2 {
+            for &line in &fm_lines[1..fm_lines.len() - 1] {
+                let is_id_line = line
+                    .trim()
+                    .split_once(':')
+                    .is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case("id"));
+                if is_id_line {
+                    continue;
+                }
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        out.push_str(close_delim);
+        out.push('\n');
+        out.push_str(body);
+        return (out, ulid);
+    }
+
+    let mut header = String::with_capacity(128);
+    header.push_str("---\n");
+    header.push_str(&format!("id: {ulid}\n"));
+    if let Some(k) = kind.map(sanitize_val).filter(|s| !s.is_empty()) {
+        header.push_str(&format!("kind: {k}\n"));
+    }
+    if let Some(t) = title.map(sanitize_val).filter(|s| !s.is_empty()) {
+        header.push_str(&format!("title: {t}\n"));
+    }
+    if let Some(u) = updated.map(sanitize_val).filter(|s| !s.is_empty()) {
+        header.push_str(&format!("updated: {u}\n"));
+    }
+    header.push_str("---\n");
+
+    let out = if norm.is_empty() {
+        header
+    } else if norm.starts_with('\n') {
+        format!("{header}{norm}")
+    } else {
+        format!("{header}\n{norm}")
+    };
+    (out, ulid)
+}
+
+/// Returns the stable page ID for a document: its frontmatter `id` if present and safe
+/// (1..=64 ASCII alphanumeric / `-` / `_` characters and not a Windows-reserved name),
+/// otherwise falls back to `crate::paths::path_to_slug(logical_path)`.
+pub fn page_id_for_doc(logical_path: &str, content: &str) -> String {
+    let fm = parse_frontmatter(content);
+    if let Some(id) = fm.id() {
+        let trimmed = id.trim();
+        let safe = (1..=64).contains(&trimmed.len())
+            && trimmed
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            && !is_windows_reserved_stem(trimmed);
+        if safe {
+            return trimmed.to_owned();
+        }
+    }
+    crate::paths::path_to_slug(logical_path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn normalize_lf_converts_crlf_and_cr() {
+        assert_eq!(normalize_lf("a\r\nb\rc\n"), "a\nb\nc\n");
+        assert_eq!(normalize_lf("plain\n"), "plain\n");
+    }
+
+    #[test]
+    fn ulid_generation_and_validation() {
+        let u1 = generate_ulid();
+        let u2 = generate_ulid();
+        assert_eq!(u1.len(), 26);
+        assert!(is_valid_ulid(&u1));
+        assert!(is_valid_ulid(&u2));
+        assert_ne!(u1, u2);
+        assert!(is_valid_ulid("01JE9X2K8M4P7Q9R1S3T5V7W9Y"));
+        assert!(!is_valid_ulid("short"));
+        assert!(!is_valid_ulid("81JE9X2K8M4P7Q9R1S3T5V7W9Y")); // > '7'
+        assert!(!is_valid_ulid("01IE9X2K8M4P7Q9R1S3T5V7W9Y")); // 'I' invalid in Crockford
+    }
+
+    #[test]
+    fn frontmatter_getters_and_ensure_ulid() {
+        let raw = "# Body\r\n- item\r\n";
+        let (with_fm, id) = ensure_frontmatter_ulid(
+            raw,
+            Some("project"),
+            Some("GOAT 2"),
+            Some("2026-12-02T08:00:00Z"),
+        );
+        assert!(is_valid_ulid(&id));
+        assert!(!with_fm.contains('\r'));
+        let fm = parse_frontmatter(&with_fm);
+        assert_eq!(fm.id(), Some(id.as_str()));
+        assert_eq!(fm.kind(), Some("project"));
+        assert_eq!(fm.title(), Some("GOAT 2"));
+        assert_eq!(fm.updated(), Some("2026-12-02T08:00:00Z"));
+        assert_eq!(page_id_for_doc("projects/goat2.md", &with_fm), id);
+
+        // Idempotent when valid ULID already exists
+        let (again, id2) = ensure_frontmatter_ulid(&with_fm, Some("other"), None, None);
+        assert_eq!(id2, id);
+        assert_eq!(again, with_fm);
+
+        // Inserts ULID into existing frontmatter missing `id`
+        let existing_fm = "---\nprovenance: user\nobserved: 2026-12-01\n---\n# Title\n";
+        let (patched, new_id) = ensure_frontmatter_ulid(existing_fm, Some("concept"), None, None);
+        let pfm = parse_frontmatter(&patched);
+        assert_eq!(pfm.id(), Some(new_id.as_str()));
+        assert_eq!(pfm.provenance(), Some("user"));
+        assert_eq!(pfm.observed(), Some("2026-12-01"));
+        assert_eq!(pfm.kind(), Some("concept"));
+        assert!(patched.contains("# Title\n"));
+
+        // Fallback to path_to_slug when frontmatter id is missing or unsafe
+        assert_eq!(
+            page_id_for_doc("concepts/big-hist.md", "# No frontmatter\n"),
+            "concepts__big-hist.md"
+        );
+        assert_eq!(
+            page_id_for_doc("concepts/big-hist.md", "---\nid: bad/id\n---\nbody\n"),
+            "concepts__big-hist.md"
+        );
+    }
+
+    #[test]
+    fn has_git_dir_detects_directory_or_file() {
+        let dir = TempDir::new().unwrap();
+        assert!(!has_git_dir(dir.path()));
+        fs::create_dir(dir.path().join(".git")).unwrap();
+        assert!(has_git_dir(dir.path()));
+    }
 }

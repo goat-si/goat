@@ -19,10 +19,14 @@ pub enum MemoryScope {
 pub enum MemoryFileKind {
     L1,
     Project,
+    Machine,
+    Company,
     Concept,
     Agent,
     People,
     Site,
+    Bot,
+    Routine,
     Thread,
     Episodic,
     Conflict,
@@ -46,6 +50,8 @@ pub enum MemoryAccessCeiling {
 pub enum MemoryMatchKind {
     Exact,
     Fts,
+    Semantic,
+    Hybrid,
 }
 
 /// Reason a memory search stopped before scanning every file completely.
@@ -274,6 +280,179 @@ pub struct MemoryBudgetSnapshot {
     pub over_hard_cap: bool,
 }
 
+/// Retention window for daily episodic memory shards.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema,
+)]
+pub enum MemoryEpisodicRetention {
+    #[serde(rename = "never")]
+    Never,
+    #[serde(rename = "30d")]
+    Days30,
+    #[default]
+    #[serde(rename = "90d")]
+    Days90,
+}
+
+/// Runtime lifecycle state of the local semantic search embedding model.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum MemorySemanticState {
+    Disabled,
+    #[default]
+    NotDownloaded,
+    Downloading,
+    ReadyWarm,
+    ReadyUnloaded,
+    FallbackFtsOnly,
+    Error,
+}
+
+/// Live status for local semantic search (`hotchpotch/bekko-embedding-v1-a8m`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemorySemanticStatus {
+    pub enabled: bool,
+    pub state: MemorySemanticState,
+    pub model_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub download_percent: Option<u8>,
+    pub indexed_chunks: u32,
+    pub stale_files: u32,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub ram_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error: Option<String>,
+}
+
+impl Default for MemorySemanticStatus {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            state: MemorySemanticState::NotDownloaded,
+            model_id: "hotchpotch/bekko-embedding-v1-a8m".to_owned(),
+            download_percent: None,
+            indexed_chunks: 0,
+            stale_files: 0,
+            ram_bytes: 0,
+            error: None,
+        }
+    }
+}
+
+/// Kind of run recorded in `.history/runs.jsonl`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryHistoryRunKind {
+    Extraction,
+    Dreaming,
+    Edit,
+    Remove,
+    Revert,
+}
+
+/// Per-file summary and unified diff inside a recorded history run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryHistoryRunFileDiff {
+    pub page_id: String,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub before_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub after_revision: Option<String>,
+    pub unified_diff: String,
+    pub facts_added: u32,
+    pub facts_moved_to_history: u32,
+    pub facts_removed: u32,
+}
+
+/// Day-grouped or individual run manifest recorded in `.history/runs.jsonl`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryHistoryRun {
+    pub run_id: String,
+    pub kind: MemoryHistoryRunKind,
+    pub at: String,
+    pub actor: String,
+    pub device_id: String,
+    pub summary: String,
+    pub revertible: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reverted_by: Option<String>,
+    #[serde(default)]
+    pub files: Vec<MemoryHistoryRunFileDiff>,
+}
+
+/// Outcome of a 3-way reverse-merge revert of a recorded history run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryRevertResult {
+    pub revert_run_id: String,
+    pub target_run_id: String,
+    #[serde(default)]
+    pub restored_files: Vec<String>,
+    pub skipped_tombstoned: u32,
+    #[serde(default)]
+    pub merged_with_later_edits: Vec<String>,
+}
+
+/// Accounting for one independent slot inside the frozen L1 prompt context.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryEffectivePromptSlot {
+    pub slot: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub path: Option<String>,
+    pub chars_used: u32,
+    pub chars_budget: u32,
+    pub truncated_chars: u32,
+    pub included: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reason: Option<String>,
+}
+
+/// Preview of the exact frozen L1 system prompt block for shared or per-bot scope.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryEffectivePromptPreview {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub bot_id: Option<String>,
+    pub exclude_shared_memory: bool,
+    pub l1_hash: String,
+    #[serde(default)]
+    pub slots: Vec<MemoryEffectivePromptSlot>,
+    pub rendered: String,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+fn is_zero_u32(value: &u32) -> bool {
+    *value == 0
+}
+
+fn is_default_semantic(value: &MemorySemanticStatus) -> bool {
+    *value == MemorySemanticStatus::default()
+}
+
+fn is_default_retention(value: &MemoryEpisodicRetention) -> bool {
+    *value == MemoryEpisodicRetention::default()
+}
+
 /// Live status snapshot for the memory subsystem and its multi-device sync engine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -291,6 +470,29 @@ pub struct MemoryStatusSnapshot {
     pub budget: MemoryBudgetSnapshot,
     pub sync: crate::memory_sync::MemorySyncStatusSnapshot,
     pub updated_at: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub memory_root_path: String,
+    #[serde(default, skip_serializing_if = "is_default_semantic")]
+    pub semantic: MemorySemanticStatus,
+    #[serde(default, skip_serializing_if = "is_default_retention")]
+    pub episodic_retention: MemoryEpisodicRetention,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dream_enabled: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dream_require_l1_approval: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub dream_leader_device: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub dream_pending_sessions: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub dream_last_run_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub dream_stage: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_git_dir: bool,
 }
 
 /// Result of running memory and sync journal compaction.

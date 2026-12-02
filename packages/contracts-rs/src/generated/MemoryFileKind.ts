@@ -3,4 +3,4 @@
 /**
  * Classification of a file inside the memory store.
  */
-export type MemoryFileKind = "l1" | "project" | "concept" | "agent" | "people" | "site" | "thread" | "episodic" | "conflict" | "tombstone";
+export type MemoryFileKind = "l1" | "project" | "machine" | "company" | "concept" | "agent" | "people" | "site" | "bot" | "routine" | "thread" | "episodic" | "conflict" | "tombstone";
