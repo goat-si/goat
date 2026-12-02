@@ -209,6 +209,8 @@ pub struct ControlPlaneConfig {
     pub bootstrap_initial_voters: bool,
     pub campaign: bool,
     pub clock: Option<Clock>,
+    /// Deferred configuration validation error surfaced fail-closed by [`ControlPlaneHandle::start`].
+    pub config_error: Option<String>,
 }
 
 impl fmt::Debug for ControlPlaneConfig {
@@ -223,6 +225,7 @@ impl fmt::Debug for ControlPlaneConfig {
             .field("bootstrap_initial_voters", &self.bootstrap_initial_voters)
             .field("campaign", &self.campaign)
             .field("clock", &self.clock.as_ref().map(|_| "<custom>"))
+            .field("config_error", &self.config_error)
             .finish()
     }
 }
@@ -259,17 +262,26 @@ impl ControlPlaneConfig {
             .unwrap_or(true);
 
         let mut bootstrap_initial_voters = false;
+        let mut config_error: Option<String> = None;
         let mode = match std::env::var(CONTROL_PLANE_ENV) {
             Ok(raw) => match raw.trim().to_ascii_lowercase().as_str() {
                 "1" | "true" | "standalone" | "on" => ControlPlaneMode::Standalone,
                 "0" | "false" | "off" => ControlPlaneMode::Disabled,
                 "cluster" | "cluster_member" | "member" => {
-                    let node_id = std::env::var(CONTROL_PLANE_NODE_ID_ENV)
+                    let parsed_node_id = std::env::var(CONTROL_PLANE_NODE_ID_ENV)
                         .ok()
                         .and_then(|v| v.trim().parse::<NodeId>().ok())
                         .filter(|&id| id > 0)
-                        .or_else(|| existing_cluster.as_ref().map(|c| c.node_id))
-                        .unwrap_or(1);
+                        .or_else(|| existing_cluster.as_ref().map(|c| c.node_id));
+                    let node_id = match parsed_node_id {
+                        Some(id) => id,
+                        None => {
+                            config_error = Some(format!(
+                                "{CONTROL_PLANE_NODE_ID_ENV} is required in cluster mode when no existing cluster.json is present"
+                            ));
+                            0
+                        }
+                    };
                     let cluster_id = std::env::var(CONTROL_PLANE_CLUSTER_ID_ENV)
                         .ok()
                         .map(|v| v.trim().to_owned())
@@ -321,6 +333,7 @@ impl ControlPlaneConfig {
             bootstrap_initial_voters,
             campaign,
             clock: None,
+            config_error,
         }
     }
 
@@ -335,6 +348,7 @@ impl ControlPlaneConfig {
             bootstrap_initial_voters: false,
             campaign: true,
             clock: None,
+            config_error: None,
         }
     }
 
@@ -349,6 +363,7 @@ impl ControlPlaneConfig {
             bootstrap_initial_voters: false,
             campaign: true,
             clock: None,
+            config_error: None,
         }
     }
 
@@ -373,6 +388,7 @@ impl ControlPlaneConfig {
             bootstrap_initial_voters: false,
             campaign: true,
             clock: None,
+            config_error: None,
         }
     }
 
@@ -453,6 +469,7 @@ struct RuntimeState {
     node: Option<Arc<ControlNode>>,
     superseded_watcher: Option<tokio::task::AbortHandle>,
     membership_watcher: Option<tokio::task::AbortHandle>,
+    peer_sync_watcher: Option<tokio::task::AbortHandle>,
 }
 
 /// Host handle owning the local `goat2-control` Raft node, its swappable transport, peer
@@ -486,6 +503,7 @@ impl ControlPlaneHandle {
                 node: None,
                 superseded_watcher: None,
                 membership_watcher: None,
+                peer_sync_watcher: None,
             }),
             dialer: SwappableRaftDialer::new(),
             peers: PeerDirectory::new(),
@@ -515,6 +533,7 @@ impl ControlPlaneHandle {
                 node: None,
                 superseded_watcher: None,
                 membership_watcher: None,
+                peer_sync_watcher: None,
             }),
             dialer: SwappableRaftDialer::new(),
             peers: PeerDirectory::new(),
@@ -550,6 +569,9 @@ impl ControlPlaneHandle {
         if config.mode == ControlPlaneMode::Disabled {
             return Ok(Self::disabled());
         }
+        if let Some(err) = config.config_error {
+            return Err(ControlPlaneError::Initialize(err));
+        }
 
         let dir = ControlDir::open(&config.data_dir)?;
         let info = match dir.cluster()? {
@@ -572,6 +594,7 @@ impl ControlPlaneHandle {
                             node: None,
                             superseded_watcher: None,
                             membership_watcher: None,
+                            peer_sync_watcher: None,
                         }),
                         dialer: SwappableRaftDialer::new(),
                         peers: PeerDirectory::new(),
@@ -619,7 +642,14 @@ impl ControlPlaneHandle {
                         node_id,
                         cluster_id,
                         ..
-                    } => (*node_id, cluster_id.clone()),
+                    } => {
+                        if *node_id == 0 {
+                            return Err(ControlPlaneError::Initialize(
+                                "cluster node_id must be >= 1 when no existing cluster.json is present".to_owned(),
+                            ));
+                        }
+                        (*node_id, cluster_id.clone())
+                    }
                 };
                 let fresh = ClusterInfo {
                     v: 1,
@@ -717,6 +747,16 @@ impl ControlPlaneHandle {
                 node.initialize(voters)
                     .await
                     .map_err(|e| ControlPlaneError::Initialize(e.to_string()))?;
+                // Wait briefly for openraft's core loop to publish the real initialized membership
+                // config into metrics (never fabricate voter_ids from unjoined env config).
+                let _ = node
+                    .raft()
+                    .wait(Some(Duration::from_secs(2)))
+                    .metrics(
+                        |m| m.membership_config.membership().nodes().next().is_some(),
+                        "initialized membership",
+                    )
+                    .await;
             }
         }
 
@@ -724,16 +764,6 @@ impl ControlPlaneHandle {
         let (membership_version, _) = watch::channel(0);
         let mut initial_members = HashMap::new();
         initial_members.insert(info.machine.clone(), info.node_id);
-        let mut initial_voters = BTreeSet::new();
-        if config.bootstrap_initial_voters || should_bootstrap_single {
-            initial_voters.insert(info.node_id);
-        }
-        for peer in &config.initial_peers {
-            initial_members.insert(peer.machine_id.clone(), peer.node_id);
-            if peer.voter {
-                initial_voters.insert(peer.node_id);
-            }
-        }
         let handle = Arc::new(Self {
             runtime: RwLock::new(RuntimeState {
                 state: ControlPlaneState::Active,
@@ -743,12 +773,13 @@ impl ControlPlaneHandle {
                 node: Some(node.clone()),
                 superseded_watcher: None,
                 membership_watcher: None,
+                peer_sync_watcher: None,
             }),
             dialer,
             peers,
             bindings: RwLock::new(None),
             membership_by_machine: RwLock::new(initial_members),
-            voter_ids: RwLock::new(initial_voters),
+            voter_ids: RwLock::new(BTreeSet::new()),
             membership_version,
             configured_timings: config.timings,
             transport_mode: config.transport_mode,
@@ -810,11 +841,106 @@ impl ControlPlaneHandle {
         })
         .abort_handle();
 
+        let peer_sync_watcher = if !config.initial_peers.is_empty() {
+            let weak_sync = Arc::downgrade(&handle);
+            let node_for_sync = node.clone();
+            let configured_peers = config.initial_peers.clone();
+            let mut sync_shutdown_rx = handle.shutdown_tx.subscribe();
+            Some(
+                tokio::spawn(async move {
+                    let mut backoff = Duration::from_millis(200);
+                    let max_backoff = Duration::from_secs(5);
+                    loop {
+                        if *sync_shutdown_rx.borrow() {
+                            return;
+                        }
+                        let leader_waiter = node_for_sync.raft().wait(None);
+                        let metrics = tokio::select! {
+                            biased;
+                            _ = sync_shutdown_rx.wait_for(|v| *v) => return,
+                            res = leader_waiter.metrics(|m| m.state.is_leader(), "leader for peer sync") => match res {
+                                Ok(m) => m,
+                                Err(_) => return,
+                            },
+                        };
+                        let Some(handle) = weak_sync.upgrade() else {
+                            return;
+                        };
+                        let self_id = node_for_sync.id();
+                        let membership = metrics.membership_config.membership();
+                        let existing_nodes: BTreeSet<NodeId> =
+                            membership.nodes().map(|(id, _)| *id).collect();
+                        let current_voters: BTreeSet<NodeId> = membership.voter_ids().collect();
+                        let mut target_voters = BTreeSet::new();
+                        target_voters.insert(self_id);
+                        for peer in &configured_peers {
+                            if peer.voter {
+                                target_voters.insert(peer.node_id);
+                            }
+                        }
+                        let missing_peer = configured_peers
+                            .iter()
+                            .any(|p| p.node_id != self_id && !existing_nodes.contains(&p.node_id));
+                        let needs_voter_update = !target_voters.len().is_multiple_of(2)
+                            && target_voters != current_voters;
+                        if !missing_peer && !needs_voter_update {
+                            backoff = Duration::from_millis(200);
+                            let seen_log_id = *metrics.membership_config.log_id();
+                            let change_waiter = node_for_sync.raft().wait(None);
+                            tokio::select! {
+                                biased;
+                                _ = sync_shutdown_rx.wait_for(|v| *v) => return,
+                                res = change_waiter.metrics(
+                                    |m| {
+                                        !m.state.is_leader()
+                                            || *m.membership_config.log_id() != seen_log_id
+                                    },
+                                    "leader or membership change",
+                                ) => {
+                                    if res.is_err() {
+                                        return;
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                        let sync_res = tokio::select! {
+                            biased;
+                            _ = sync_shutdown_rx.wait_for(|v| *v) => return,
+                            res = handle.sync_configured_peers(&configured_peers) => res,
+                        };
+                        match sync_res {
+                            Ok(()) => {
+                                backoff = Duration::from_millis(200);
+                            }
+                            Err(err) => {
+                                tracing::debug!(
+                                    %err,
+                                    wait_ms = backoff.as_millis() as u64,
+                                    "leader peer sync retry scheduled"
+                                );
+                                tokio::select! {
+                                    biased;
+                                    _ = sync_shutdown_rx.wait_for(|v| *v) => return,
+                                    () = tokio::time::sleep(backoff) => {}
+                                }
+                                backoff = (backoff * 2).min(max_backoff);
+                            }
+                        }
+                    }
+                })
+                .abort_handle(),
+            )
+        } else {
+            None
+        };
+
         {
             let mut rt = handle.runtime.write().unwrap_or_else(|p| p.into_inner());
             if rt.state == ControlPlaneState::Active {
                 rt.superseded_watcher = Some(watcher);
                 rt.membership_watcher = Some(membership_watcher);
+                rt.peer_sync_watcher = peer_sync_watcher;
             } else {
                 // Only abort the superseded watcher if shutdown won; if `on_superseded` inside
                 // `watcher` itself moved `state` to `Superseded`, let it finish saving and
@@ -823,6 +949,9 @@ impl ControlPlaneHandle {
                     watcher.abort();
                 }
                 membership_watcher.abort();
+                if let Some(sync_watcher) = peer_sync_watcher {
+                    sync_watcher.abort();
+                }
             }
         }
 
@@ -882,7 +1011,7 @@ impl ControlPlaneHandle {
     }
 
     async fn on_superseded(&self, dir: ControlDir, newer: LineageId) {
-        let (cluster_to_save, membership_watcher) = {
+        let (cluster_to_save, membership_watcher, peer_sync_watcher) = {
             let mut rt = self.runtime.write().unwrap_or_else(|p| p.into_inner());
             if rt.state == ControlPlaneState::Stopped {
                 return;
@@ -893,9 +1022,16 @@ impl ControlPlaneHandle {
             if let Some(cluster) = rt.cluster.as_mut() {
                 cluster.superseded_by = Some(newer.clone());
             }
-            (rt.cluster.clone(), rt.membership_watcher.take())
+            (
+                rt.cluster.clone(),
+                rt.membership_watcher.take(),
+                rt.peer_sync_watcher.take(),
+            )
         };
         if let Some(watcher) = membership_watcher {
+            watcher.abort();
+        }
+        if let Some(watcher) = peer_sync_watcher {
             watcher.abort();
         }
         if let Some(cluster) = cluster_to_save {
@@ -1465,19 +1601,23 @@ impl ControlPlaneHandle {
         self.dialer.clear();
         self.peers.clear_snapshot_members();
         self.set_raft_service_health(None);
-        let (node, watcher, membership_watcher) = {
+        let (node, watcher, membership_watcher, peer_sync_watcher) = {
             let mut rt = self.runtime.write().unwrap_or_else(|p| p.into_inner());
             rt.state = ControlPlaneState::Stopped;
             (
                 rt.node.take(),
                 rt.superseded_watcher.take(),
                 rt.membership_watcher.take(),
+                rt.peer_sync_watcher.take(),
             )
         };
         if let Some(watcher) = watcher {
             watcher.abort();
         }
         if let Some(watcher) = membership_watcher {
+            watcher.abort();
+        }
+        if let Some(watcher) = peer_sync_watcher {
             watcher.abort();
         }
         if let Some(node) = node {

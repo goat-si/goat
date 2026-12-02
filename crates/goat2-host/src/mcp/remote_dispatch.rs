@@ -1023,6 +1023,7 @@ impl Drop for RemoteDispatchService {
 struct PeerRpcClient {
     socket: WebSocketStream<PeerIo>,
     peer_node_id: String,
+    peer_device_id: String,
     peer_name: String,
     supports_lineage: bool,
     deadline: tokio::time::Instant,
@@ -1133,6 +1134,7 @@ async fn open_and_handshake_peer_rpc(
     Ok(PeerRpcClient {
         socket,
         peer_node_id,
+        peer_device_id: hello.machine.node_id,
         peer_name,
         supports_lineage,
         deadline,
@@ -1796,6 +1798,53 @@ fn options_to_vec(opts: &ThreadStartMcpOptions) -> Vec<ProviderOptionSelection> 
     }
 }
 
+#[allow(clippy::result_large_err)]
+fn check_target_placement_admission(
+    host: &Host,
+    target_node_id: &str,
+    placer: &str,
+    correlation_id: &str,
+) -> Result<(), SurfaceResult> {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    let key = goat2_fleet::admission::PlacementKey {
+        owner_key: format!("placement:{placer}:{correlation_id}"),
+        attempt: 1,
+        issued_at_ms: now_ms,
+        fence: 1,
+    };
+    let ctx = goat2_fleet::admission::AdmitContext {
+        now_ms,
+        watermark_ms: 0,
+        placer_rows: 0,
+        cordoned: false,
+        pending: 0,
+        live: 0,
+        max_threads: None,
+    };
+    if let goat2_fleet::admission::AdmitDecision::RefusedFenced(row) =
+        crate::control::machine::admit_placement_for_host(
+            host,
+            target_node_id,
+            None,
+            key,
+            placer,
+            correlation_id,
+            &ctx,
+        )
+        && let Some(refused) = row.refused
+    {
+        return Err(SurfaceResult::err(
+            ErrorCode::FailedPrecondition,
+            refused.classification(),
+            refused.message(),
+            false,
+        ));
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn launch_on_remote_peer(
     host: &Host,
@@ -1820,17 +1869,57 @@ async fn launch_on_remote_peer(
         return e;
     }
 
+    let correlation_id = new_id("corr");
+    let local_placer = WsHost::this_machine(host)
+        .map(|m| m.node_id)
+        .unwrap_or_else(|| "local".to_owned());
+
+    // Pre-dial outbound drain check: fail closed before dialing if `peer_host` (or its resolved
+    // bound device id) is cordoned/draining/drained in this host's registry or cached peer status.
+    if let Err(refused) =
+        check_target_placement_admission(host, peer_host, &local_placer, &correlation_id)
+    {
+        return refused;
+    }
+    let resolved_device_id = host
+        .inner
+        .pen_links
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .as_ref()
+        .and_then(|links| links.resolve_host_target(peer_host).ok())
+        .map(|(_, device_id)| device_id);
+    if let Some(ref device_id) = resolved_device_id
+        && device_id != peer_host
+        && let Err(refused) =
+            check_target_placement_admission(host, device_id, &local_placer, &correlation_id)
+    {
+        return refused;
+    }
+
     // Phase 1: Dial & handshake BEFORE inserting provisional dispatched entry so we bind the exact
     // authenticated Pen `peer_node_id` (no hijackable `peer.name` fallback; works for deviceId and
     // case-insensitive aliases; pre-send errors cleanly release keyed clientRequestId) (P0-3, P1-2).
-    let client = match open_and_handshake_peer_rpc(&host.inner.remote_dispatch, peer_host).await {
+    let mut client = match open_and_handshake_peer_rpc(&host.inner.remote_dispatch, peer_host).await
+    {
         Ok(c) => c,
         Err(err) => return err,
     };
     let peer_node_id = client.peer_node_id.clone();
+    let peer_device_id = client.peer_device_id.clone();
     let peer_name = client.peer_name.clone();
 
-    let correlation_id = new_id("corr");
+    // Post-handshake outbound drain check against the peer's verified MeshHello device id and Pen
+    // node id so aliases / names also fail closed before sending `LaunchThread`.
+    for target_id in [&peer_device_id, &peer_node_id] {
+        if let Err(refused) =
+            check_target_placement_admission(host, target_id, &local_placer, &correlation_id)
+        {
+            let _ =
+                tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+            return refused;
+        }
+    }
     // Pre-register provisional dispatched entry pinned to exact `peer_node_id` before sending the
     // RPC frame so fast completion wakes cannot race ahead of the RPC reply.
     {
@@ -2562,46 +2651,6 @@ async fn handle_remote_launch(
             false,
         );
     }
-    // Enforce local cordon/drain placement admission fail-closed on incoming remote launches.
-    if let Some(local_machine) = WsHost::this_machine(host) {
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as u64);
-        let key = goat2_fleet::admission::PlacementKey {
-            owner_key: format!("remote:{}:{}", peer.node_id, correlation_id),
-            attempt: 1,
-            issued_at_ms: now_ms,
-            fence: 1,
-        };
-        let ctx = goat2_fleet::admission::AdmitContext {
-            now_ms,
-            watermark_ms: 0,
-            placer_rows: 0,
-            cordoned: false,
-            pending: 0,
-            live: 0,
-            max_threads: None,
-        };
-        if let goat2_fleet::admission::AdmitDecision::RefusedFenced(row) =
-            crate::control::machine::admit_placement_for_host(
-                host,
-                &local_machine.node_id,
-                None,
-                key,
-                &peer.node_id,
-                &correlation_id,
-                &ctx,
-            )
-            && let Some(refused) = row.refused
-        {
-            return SurfaceResult::err(
-                ErrorCode::FailedPrecondition,
-                refused.classification(),
-                refused.message(),
-                false,
-            );
-        }
-    }
 
     let dedupe_key = client_request_id
         .as_deref()
@@ -2633,6 +2682,20 @@ async fn handle_remote_launch(
             guard.in_flight_launches.remove(&self.key);
         }
     }
+
+    // Evaluate local cordon/drain admission (without holding `remote_dispatch.state`) so it can be
+    // enforced AFTER keyed receipt & in-flight lookups (GOAT 1 parity: retries of already-seen or
+    // in-flight keys replay cleanly even after the host is cordoned/draining, while brand-new keys
+    // fail closed without leaving stale in-flight entries).
+    let local_cordon_refusal = WsHost::this_machine(host).and_then(|local_machine| {
+        check_target_placement_admission(
+            host,
+            &local_machine.node_id,
+            &peer.node_id,
+            &correlation_id,
+        )
+        .err()
+    });
 
     // Check completed receipts and coalesce concurrent in-flight launches for the same key (P1-5).
     // Keyed execution runs in a detached task so a caller disconnect / RPC task abort can never
@@ -2671,6 +2734,9 @@ async fn handle_remote_launch(
                 }
                 (rx.clone(), None)
             } else {
+                if let Some(refused) = local_cordon_refusal {
+                    return refused;
+                }
                 let (tx, rx) = watch::channel(None);
                 guard
                     .in_flight_launches
@@ -2740,6 +2806,10 @@ async fn handle_remote_launch(
                 );
             }
         }
+    }
+
+    if let Some(refused) = local_cordon_refusal {
+        return refused;
     }
 
     execute_remote_launch(

@@ -191,9 +191,9 @@ export interface FleetScreenProps {
   readonly onSelectMachine: (machineId: string | null) => void;
   readonly onOpenSettings: (machineId: string) => void;
   /** Optional host cordon toggle callback (new runs paused on this host). */
-  readonly onCordonMachine?: ((machineId: string, cordoned: boolean) => void) | undefined;
+  readonly onCordonMachine?: ((machineId: string, cordoned: boolean) => void | Promise<void>) | undefined;
   /** Optional host drain toggle callback (finish active runs then pause). */
-  readonly onDrainMachine?: ((machineId: string, draining: boolean) => void) | undefined;
+  readonly onDrainMachine?: ((machineId: string, draining: boolean) => void | Promise<void>) | undefined;
   /** Optional override for host-reported Raft/control-plane health metadata. */
   readonly controlPlane?: HostControlPlaneMetadata | null | undefined;
   /** Optional retry/refresh action for the Raft control-plane recovery banner. */
@@ -222,6 +222,12 @@ function Message({ children }: { readonly children: ReactNode }) {
   );
 }
 
+function errorMessageOf(err: unknown): string {
+  if (err instanceof Error && err.message.trim().length > 0) return err.message.trim();
+  if (typeof err === "string" && err.trim().length > 0) return err.trim();
+  return "request failed";
+}
+
 export function FleetScreen(props: FleetScreenProps) {
   const tr = useWebT();
   const webT = useWebT();
@@ -229,30 +235,58 @@ export function FleetScreen(props: FleetScreenProps) {
   const view = useGoat2FleetView(props.snapshot, props.live, props.unavailable !== null);
   const [pendingOverrides, setPendingOverrides] = useState<PendingHostControlOverrides>({});
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [statusNoticeIsError, setStatusNoticeIsError] = useState(false);
 
   const hostControls = reconcileHostControls(view?.drainStates, pendingOverrides, props.snapshot);
   const effectiveControlPlane = props.controlPlane !== undefined ? props.controlPlane : (view?.controlPlane ?? null);
 
   const toggle = (id: string) => props.onSelectMachine(props.selectedMachineId === id ? null : id);
 
+  const rollbackOverride = (
+    machineId: string,
+    overrideRef: PendingHostControlOverrides[string],
+    label: string,
+    err: unknown,
+  ) => {
+    setPendingOverrides((current) => {
+      if (current[machineId] !== overrideRef) return current;
+      const next = { ...current };
+      delete next[machineId];
+      return next;
+    });
+    setStatusNoticeIsError(true);
+    setStatusNotice(webT("fleet.controls.errorMutation", { label, reason: errorMessageOf(err) }));
+  };
+
   const handleToggleCordon = (machineId: string) => {
     if (!props.onCordonMachine) return;
     const label = view?.snapshot.machines.find((m) => m.id === machineId)?.label ?? machineId;
     const nextCordoned = hostControls[machineId] !== "cordoned";
+    const overrideEntry = {
+      mode: nextCordoned ? ("cordoned" as const) : ("active" as const),
+      baseline: view?.drainStates.get(machineId),
+      snapshotRef: props.snapshot,
+    };
     setPendingOverrides((current) => ({
       ...current,
-      [machineId]: {
-        mode: nextCordoned ? "cordoned" : "active",
-        baseline: view?.drainStates.get(machineId),
-        snapshotRef: props.snapshot,
-      },
+      [machineId]: overrideEntry,
     }));
+    setStatusNoticeIsError(false);
     setStatusNotice(
       nextCordoned
         ? tr("fleet.controls.noticeCordoned", { label })
         : tr("fleet.controls.noticeUncordoned", { label }),
     );
-    props.onCordonMachine(machineId, nextCordoned);
+    try {
+      const result = props.onCordonMachine(machineId, nextCordoned);
+      if (result !== undefined) {
+        void Promise.resolve(result).catch((err: unknown) =>
+          rollbackOverride(machineId, overrideEntry, label, err),
+        );
+      }
+    } catch (err: unknown) {
+      rollbackOverride(machineId, overrideEntry, label, err);
+    }
   };
 
   const handleToggleDrain = (machineId: string) => {
@@ -260,14 +294,16 @@ export function FleetScreen(props: FleetScreenProps) {
     const label = view?.snapshot.machines.find((m) => m.id === machineId)?.label ?? machineId;
     const currentMode = hostControls[machineId] ?? "active";
     const nextDraining = currentMode !== "draining" && currentMode !== "drained";
+    const overrideEntry = {
+      mode: nextDraining ? ("draining" as const) : ("active" as const),
+      baseline: view?.drainStates.get(machineId),
+      snapshotRef: props.snapshot,
+    };
     setPendingOverrides((current) => ({
       ...current,
-      [machineId]: {
-        mode: nextDraining ? "draining" : "active",
-        baseline: view?.drainStates.get(machineId),
-        snapshotRef: props.snapshot,
-      },
+      [machineId]: overrideEntry,
     }));
+    setStatusNoticeIsError(false);
     setStatusNotice(
       nextDraining
         ? tr("fleet.controls.noticeDraining", { label })
@@ -275,7 +311,16 @@ export function FleetScreen(props: FleetScreenProps) {
           ? tr("fleet.controls.noticeResumed", { label })
           : tr("fleet.controls.noticeDrainCancelled", { label }),
     );
-    props.onDrainMachine(machineId, nextDraining);
+    try {
+      const result = props.onDrainMachine(machineId, nextDraining);
+      if (result !== undefined) {
+        void Promise.resolve(result).catch((err: unknown) =>
+          rollbackOverride(machineId, overrideEntry, label, err),
+        );
+      }
+    } catch (err: unknown) {
+      rollbackOverride(machineId, overrideEntry, label, err);
+    }
   };
 
   const cordonHandler = props.onCordonMachine ? handleToggleCordon : undefined;
@@ -315,6 +360,7 @@ export function FleetScreen(props: FleetScreenProps) {
           tabs={<Tabs tab={props.tab} onTab={props.onTab} analysis />}
           hostControls={hostControls}
           statusNotice={statusNotice}
+          statusNoticeIsError={statusNoticeIsError}
           onToggleCordon={cordonHandler}
           onToggleDrain={drainHandler}
           onOpenSettings={props.onOpenSettings}
@@ -397,6 +443,7 @@ export function FleetScreen(props: FleetScreenProps) {
               selected={props.selectedMachineId}
               hostControls={hostControls}
               statusNotice={statusNotice}
+              statusNoticeIsError={statusNoticeIsError}
               onSelect={toggle}
               onOpenSettings={props.onOpenSettings}
               onToggleCordon={cordonHandler}

@@ -347,3 +347,8 @@ export const ComputerUseEscStopNotice: typeof Api.ComputerUseEscStopNotice = Com
 export const ComputerUseApprovalReceipt: typeof Api.ComputerUseApprovalReceipt = ComputerUseApprovalReceiptComp;
 export const ComputerUseEscStopHistoryLine: typeof Api.ComputerUseEscStopHistoryLine = ComputerUseEscStopHistoryLineComp;
 export const useEscEmergencyStop: typeof Api.useEscEmergencyStop = useEscEmergencyStopFn;
+
+import { SetupScriptApprovalCard as SetupScriptApprovalCardComp } from "./worktree/SetupScriptApprovalCard.tsx";
+import { SoftDeletedThreadsShelf as SoftDeletedThreadsShelfComp } from "./sidebar/SoftDeletedThreadsShelf.tsx";
+export const V1SetupScriptApprovalCard: typeof Api.V1SetupScriptApprovalCard = SetupScriptApprovalCardComp;
+export const V1SoftDeletedThreadsShelf: typeof Api.V1SoftDeletedThreadsShelf = SoftDeletedThreadsShelfComp;

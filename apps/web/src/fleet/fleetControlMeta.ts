@@ -288,6 +288,173 @@ export function readHostDrainStates(snapshot: FleetSnapshot | null): ReadonlyMap
   return result;
 }
 
+function asIdString(value: unknown): string | null {
+  if (typeof value === "string" && value.trim().length > 0) return value.trim();
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  return null;
+}
+
+/**
+ * Parses a raw host control-plane health payload (either `GET /health`'s `controlPlane`
+ * Rust `ControlPlaneHealth` struct or additive `FleetSnapshot.controlPlane`).
+ * Returns `null` when absent, disabled, or stopped (never fabricates degradation).
+ */
+export function parseHostControlPlaneHealth(
+  raw: unknown,
+  machines: ReadonlyArray<FleetMachine> = [],
+): HostControlPlaneMetadata | null {
+  if (raw === undefined || raw === null || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  const rawStateStr = typeof obj.state === "string" ? obj.state.trim().toLowerCase() : null;
+  if (rawStateStr === "disabled" || rawStateStr === "stopped") return null;
+
+  const raftService =
+    obj.raftService !== undefined && obj.raftService !== null && typeof obj.raftService === "object"
+      ? (obj.raftService as Record<string, unknown>)
+      : null;
+  const raftServiceState =
+    typeof raftService?.state === "string" ? raftService.state.trim().toLowerCase() : null;
+  const raftServiceError = asNonEmptyString(raftService?.lastError);
+
+  const controlStatus =
+    obj.controlStatus !== undefined &&
+    obj.controlStatus !== null &&
+    typeof obj.controlStatus === "object"
+      ? (obj.controlStatus as Record<string, unknown>)
+      : null;
+  const quorumObj =
+    controlStatus?.quorum !== undefined &&
+    controlStatus.quorum !== null &&
+    typeof controlStatus.quorum === "object"
+      ? (controlStatus.quorum as Record<string, unknown>)
+      : null;
+  const writesObj =
+    controlStatus?.writes !== undefined &&
+    controlStatus.writes !== null &&
+    typeof controlStatus.writes === "object"
+      ? (controlStatus.writes as Record<string, unknown>)
+      : null;
+  const writesState =
+    typeof writesObj?.state === "string" ? writesObj.state.trim().toLowerCase() : null;
+  const writesReason =
+    typeof writesObj?.reason === "string" ? writesObj.reason.trim().toLowerCase() : null;
+
+  const answering = asNonNegativeFinite(quorumObj?.answering);
+  const needed = asNonNegativeFinite(quorumObj?.needed);
+  const derivedQuorum =
+    typeof obj.hasQuorum === "boolean"
+      ? obj.hasQuorum
+      : answering !== null && needed !== null
+        ? answering >= needed
+        : writesState === "paused" && writesReason === "toofewanswering"
+          ? false
+          : writesState === "open"
+            ? true
+            : null;
+
+  const raftServiceHealthy =
+    typeof obj.raftServiceHealthy === "boolean"
+      ? obj.raftServiceHealthy
+      : raftServiceState === "registered"
+        ? true
+        : raftServiceState === "reconnecting" || raftServiceState === "failed"
+          ? false
+          : null;
+
+  const superseded =
+    obj.superseded === true ||
+    asNonEmptyString(obj.supersededBy) !== null ||
+    asNonEmptyString(controlStatus?.supersededBy) !== null ||
+    writesReason === "superseded";
+
+  const error = asNonEmptyString(obj.error) ?? raftServiceError;
+
+  const leaderMachine =
+    asNonEmptyString(obj.leaderMachine) ?? asNonEmptyString(controlStatus?.leader);
+  const leaderNodeId = leaderMachine ?? asIdString(obj.leaderNodeId);
+  const matchedLeader =
+    leaderNodeId === null
+      ? undefined
+      : machines.find((m) => m.status.machine.nodeId === leaderNodeId);
+  const leaderName =
+    asNonEmptyString(obj.leaderName) ?? matchedLeader?.status.machine.name ?? leaderNodeId;
+
+  const membersList = Array.isArray(obj.members)
+    ? obj.members
+        .filter(
+          (item): item is Record<string, unknown> =>
+            item !== null && typeof item === "object" && (item as Record<string, unknown>).voter === true,
+        )
+        .map((item) => asIdString(item.machine) ?? asIdString(item.nodeId))
+        .filter((id): id is string => id !== null)
+    : undefined;
+  const voterNodeIds =
+    asStringList(obj.voterNodeIds) ??
+    asStringList(obj.voters) ??
+    (membersList !== undefined && membersList.length > 0 ? membersList : undefined);
+  const rawCount =
+    asNonNegativeFinite(obj.voterCount) ??
+    (typeof obj.voters === "number" ? asNonNegativeFinite(obj.voters) : null) ??
+    asNonNegativeFinite(quorumObj?.voters);
+  const voterCount =
+    rawCount !== null
+      ? Math.floor(rawCount)
+      : voterNodeIds !== undefined
+        ? voterNodeIds.length
+        : null;
+
+  const explicitState = asControlPlaneState(obj.state);
+  const isLeader = obj.isLeader === true;
+  let state: HostControlPlaneState;
+  if (superseded || explicitState === "superseded") {
+    state = "superseded";
+  } else if (explicitState === "failed") {
+    state = "failed";
+  } else if (explicitState === "quorum_lost" || derivedQuorum === false) {
+    state = "quorum_lost";
+  } else if (raftServiceState === "failed") {
+    state = "failed";
+  } else if (
+    explicitState === "reconnecting" ||
+    raftServiceState === "reconnecting" ||
+    raftServiceHealthy === false
+  ) {
+    state = "reconnecting";
+  } else if (writesState === "paused" && writesReason === "noleader") {
+    state = "no_leader";
+  } else if (explicitState === "no_leader" || explicitState === "degraded") {
+    state = explicitState;
+  } else if (error !== null) {
+    state = "failed";
+  } else if (obj.healthy === false) {
+    state = "degraded";
+  } else if (
+    leaderNodeId === null &&
+    !isLeader &&
+    voterCount !== null &&
+    voterCount > 0 &&
+    derivedQuorum !== true
+  ) {
+    state = "no_leader";
+  } else if (explicitState !== null) {
+    state = explicitState;
+  } else {
+    state = "healthy";
+  }
+
+  return {
+    state,
+    hasQuorum: derivedQuorum,
+    leaderNodeId,
+    leaderName,
+    voterCount,
+    ...(voterNodeIds !== undefined ? { voterNodeIds } : {}),
+    raftServiceHealthy,
+    superseded: superseded || state === "superseded",
+    error,
+  };
+}
+
 /**
  * Reads additive host-reported Raft/control-plane health from the FleetSnapshot.
  * Checks snapshot.controlPlane first, falling back to snapshot.home.healthy when present.
@@ -298,63 +465,8 @@ export function readHostControlPlaneMetadata(
 ): HostControlPlaneMetadata | null {
   if (snapshot === null) return null;
   const additive = snapshot as FleetSnapshot & AdditiveFleetSnapshot;
-  const raw = additive.controlPlane;
-
-  if (raw !== undefined && raw !== null && typeof raw === "object") {
-    const hasQuorum = typeof raw.hasQuorum === "boolean" ? raw.hasQuorum : null;
-    const raftServiceHealthy =
-      typeof raw.raftServiceHealthy === "boolean" ? raw.raftServiceHealthy : null;
-    const superseded = raw.superseded === true;
-    const error = asNonEmptyString(raw.error);
-    const leaderNodeId = asNonEmptyString(raw.leaderNodeId);
-    const matchedLeader =
-      leaderNodeId === null
-        ? undefined
-        : snapshot.machines.find((m) => m.status.machine.nodeId === leaderNodeId);
-    const leaderName =
-      asNonEmptyString(raw.leaderName) ?? matchedLeader?.status.machine.name ?? leaderNodeId;
-    const voterNodeIds = asStringList(raw.voterNodeIds) ?? asStringList(raw.voters);
-    const rawCount =
-      asNonNegativeFinite(raw.voterCount) ??
-      (typeof raw.voters === "number" ? asNonNegativeFinite(raw.voters) : null);
-    const voterCount =
-      rawCount !== null
-        ? Math.floor(rawCount)
-        : voterNodeIds !== undefined
-          ? voterNodeIds.length
-          : null;
-
-    const explicitState = asControlPlaneState(raw.state);
-    let state: HostControlPlaneState;
-    if (explicitState !== null) {
-      state = explicitState;
-    } else if (superseded) {
-      state = "superseded";
-    } else if (hasQuorum === false) {
-      state = "quorum_lost";
-    } else if (raftServiceHealthy === false) {
-      state = "reconnecting";
-    } else if (error !== null) {
-      state = "failed";
-    } else if (raw.healthy === false) {
-      state = "degraded";
-    } else if (leaderNodeId === null && voterCount !== null && voterCount > 0 && hasQuorum !== true) {
-      state = "no_leader";
-    } else {
-      state = "healthy";
-    }
-
-    return {
-      state,
-      hasQuorum,
-      leaderNodeId,
-      leaderName,
-      voterCount,
-      ...(voterNodeIds !== undefined ? { voterNodeIds } : {}),
-      raftServiceHealthy,
-      superseded: superseded || state === "superseded",
-      error,
-    };
+  if (additive.controlPlane !== undefined && additive.controlPlane !== null) {
+    return parseHostControlPlaneHealth(additive.controlPlane, snapshot.machines);
   }
 
   const home = readHostHomeMetadata(snapshot);

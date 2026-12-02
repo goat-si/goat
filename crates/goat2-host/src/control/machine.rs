@@ -523,6 +523,14 @@ fn drain_registry_error_to_surface(err: DrainRegistryError) -> SurfaceResult {
     }
 }
 
+fn drain_scope_label(host: &Host, node_id: &str) -> &'static str {
+    if WsHost::this_machine(host).is_some_and(|m| m.node_id == node_id) {
+        "local"
+    } else {
+        "outbound_only"
+    }
+}
+
 /// Cordon `node_id` so it refuses new placements while preserving existing runs.
 pub fn cordon_machine(host: &Host, node_id: &str) -> SurfaceResult {
     let registry = drain_registry_for_host(host);
@@ -533,6 +541,7 @@ pub fn cordon_machine(host: &Host, node_id: &str) -> SurfaceResult {
                 "nodeId": node_id,
                 "drainState": state.as_str(),
                 "acceptingPlacements": state.is_accepting_placements(),
+                "scope": drain_scope_label(host, node_id),
             }))
         }
         Err(err) => drain_registry_error_to_surface(err),
@@ -549,6 +558,7 @@ pub fn uncordon_machine(host: &Host, node_id: &str) -> SurfaceResult {
                 "nodeId": node_id,
                 "drainState": state.as_str(),
                 "acceptingPlacements": state.is_accepting_placements(),
+                "scope": drain_scope_label(host, node_id),
             }))
         }
         Err(err) => drain_registry_error_to_surface(err),
@@ -574,6 +584,7 @@ pub fn drain_machine(
                 "drainState": state.as_str(),
                 "activeRuns": known_active_runs,
                 "acceptingPlacements": state.is_accepting_placements(),
+                "scope": drain_scope_label(host, node_id),
             }))
         }
         Err(err) => drain_registry_error_to_surface(err),
@@ -597,6 +608,7 @@ pub fn complete_drain_machine(
                 "drainState": state.as_str(),
                 "activeRuns": known_active_runs,
                 "acceptingPlacements": state.is_accepting_placements(),
+                "scope": drain_scope_label(host, node_id),
             }))
         }
         Err(err) => drain_registry_error_to_surface(err),

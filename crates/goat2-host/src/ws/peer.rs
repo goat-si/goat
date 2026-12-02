@@ -3,10 +3,12 @@
 //! only Pen-delivered streams ([serve_peers]); the caller is the Pen node the delivery proved,
 //! never a bearer token. Card streams force `includeRemote` off so cards never travel two hops,
 //! and every stream shares the host's queue cap, frame cap, and listener caps. Authorization is
-//! enforced fail-closed in [PeerAccess::peer_may] by member role ([PeerRole]), explicit member
-//! revocation, and local cordon/drain state ([goat2_fleet::admission::DrainState]); any member
-//! leaving the mesh, losing its role capability, being revoked, or losing remote-dispatch access
-//! when this host is cordoned/draining has its affected open streams closed immediately.
+//! enforced fail-closed in [PeerAccess::peer_may] by member role ([PeerRole]) and explicit member
+//! revocation; any member leaving the mesh, losing its role capability, or being revoked has its
+//! affected open streams closed immediately. Local cordon/drain state
+//! ([goat2_fleet::admission::DrainState]) is reported authoritatively on `/mesh/host_status` and
+//! enforced fail-closed on new placements (`handle_remote_launch`), while keeping open `/mesh/rpc`
+//! streams alive so in-flight runs and receipt replays complete cleanly.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::pin::Pin;
@@ -578,9 +580,9 @@ impl PeerAccess {
     }
 
     /// Update the local host's fallback [DrainState] (used when unbound from a
-    /// [crate::control::machine::MachineDrainRegistry]); any non-active state denies
-    /// `RemoteDispatch` and closes open `/mesh/rpc` streams immediately while keeping read-only
-    /// status/card streams open.
+    /// [crate::control::machine::MachineDrainRegistry]). Non-active states are advertised on
+    /// `/mesh/host_status` and block new placements in `handle_remote_launch` while keeping open
+    /// `/mesh/rpc` streams alive for running work and idempotent receipt replays.
     pub fn set_drain_state(&self, state: DrainState) {
         let changed = {
             let mut policy = self.policy.lock().unwrap_or_else(|p| p.into_inner());
@@ -649,29 +651,22 @@ impl PeerAccess {
         if node_id == self.self_id || !self.members.borrow().contains(node_id) {
             return false;
         }
-        let (role, bound, fallback_drain) = {
+        let role = {
             let policy = self.policy.lock().unwrap_or_else(|p| p.into_inner());
             if policy.revoked.contains(node_id) {
                 return false;
             }
-            let role = policy.roles.get(node_id).copied().unwrap_or(PeerRole::Peer);
-            let bound = policy
-                .bound_drain
-                .as_ref()
-                .map(|b| (b.registry.clone(), b.local_device_id.clone()));
-            (role, bound, policy.drain_state)
+            policy.roles.get(node_id).copied().unwrap_or(PeerRole::Peer)
         };
-        let drain_state = match bound {
-            Some((registry, device_id)) => registry.state(&device_id),
-            None => fallback_drain,
-        };
-        let accepting_placements = drain_state.is_accepting_placements();
+        // Note: cordon/drain state does NOT revoke stream-level `RemoteDispatch` so open `/mesh/rpc`
+        // streams keep serving in-flight `SendThread`/`ReadThread`/`StatusThread` and idempotent
+        // receipt replays. New placements are gated fail-closed in `handle_remote_launch`.
         match (role, capability) {
             (PeerRole::Phone, _) => false,
             // Remote updates are the default full-peer role's only (fail closed for every narrower role).
             (PeerRole::Peer, PeerCapability::RemoteUpdate) => true,
             (PeerRole::Voter | PeerRole::Worker, PeerCapability::RemoteUpdate) => false,
-            // Consensus voters speak the control Raft transport; they read cards and host status only.
+            // Witness-only consensus voters speak the control Raft transport; they read cards and host status only.
             (
                 PeerRole::Voter,
                 PeerCapability::ReadCards
@@ -685,8 +680,12 @@ impl PeerAccess {
                 | PeerCapability::MemorySync
                 | PeerCapability::SearchThreads,
             ) => false,
-            (PeerRole::Worker, PeerCapability::ReadCards | PeerCapability::ReadHostStatus) => true,
-            (PeerRole::Worker, PeerCapability::RemoteDispatch) => accepting_placements,
+            (
+                PeerRole::Worker,
+                PeerCapability::ReadCards
+                | PeerCapability::ReadHostStatus
+                | PeerCapability::RemoteDispatch,
+            ) => true,
             (
                 PeerRole::Worker,
                 PeerCapability::ReadUsage
@@ -701,9 +700,9 @@ impl PeerAccess {
                 | PeerCapability::ReadUsage
                 | PeerCapability::MemorySync
                 | PeerCapability::SearchThreads
-                | PeerCapability::ControlRaft,
+                | PeerCapability::ControlRaft
+                | PeerCapability::RemoteDispatch,
             ) => true,
-            (PeerRole::Peer, PeerCapability::RemoteDispatch) => accepting_placements,
         }
     }
 

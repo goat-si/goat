@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { FleetSnapshot, HostSample } from "@goat2/contracts-rs";
 import { createGoat2FleetAdapter } from "./fleetAdapter";
+import { reconcileHostControls } from "./fleetHelpers";
 
 const since = "2026-11-29T00:00:00.000Z";
 const sample = (cpuPercent: number): HostSample => ({
@@ -268,5 +269,29 @@ describe("GOAT 2 fleet adapter: host-reported Home and relay metadata (zero fabr
     const healthyView = createGoat2FleetAdapter(() => 3)(homeHealthy, true);
     expect(healthyView.controlPlane?.state).toBe("healthy");
     expect(healthyView.controlPlane?.hasQuorum).toBe(true);
+  });
+
+  it("keeps optimistic overrides across stale pre-mutation snapshots and reconciles on authoritative transitions", () => {
+    const snap1 = { machines: [] };
+    const snap2Stale = { machines: [] };
+    const snap3Confirmed = { machines: [] };
+    const snap4Transitioned = { machines: [] };
+
+    const overrides = {
+      "dev-1": { mode: "active" as const, baseline: "cordoned" as const, snapshotRef: snap1 },
+    };
+
+    // Stale telemetry tick still reporting old baseline "cordoned": override stays "active" (no flicker).
+    expect(reconcileHostControls(new Map([["dev-1", "cordoned"]]), overrides, snap2Stale)).toEqual({
+      "dev-1": "active",
+    });
+
+    // Host confirms "active" (or omits "dev-1"): reconciles cleanly.
+    expect(reconcileHostControls(new Map(), overrides, snap3Confirmed)).toEqual({});
+
+    // Host transitions to a new authoritative state ("draining"): snapshot wins immediately.
+    expect(reconcileHostControls(new Map([["dev-1", "draining"]]), overrides, snap4Transitioned)).toEqual({
+      "dev-1": "draining",
+    });
   });
 });

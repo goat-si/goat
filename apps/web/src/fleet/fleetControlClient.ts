@@ -1,0 +1,319 @@
+// Live host HTTP client for Fleet drain-state hydration/mutations (`/api/fleet/*`) and `/health` control-plane status.
+// Gracefully no-ops in fake-host / demo / unit-test environments where `hostHttpBase()` returns null.
+import { useEffect, useState } from "react";
+import type { FleetMachine, FleetSnapshot } from "@goat2/contracts-rs";
+import { hostHttpBase } from "../host/hostHttpBase.ts";
+import {
+  parseHostControlPlaneHealth,
+  type HostControlPlaneMetadata,
+  type HostDrainState,
+} from "./fleetControlMeta.ts";
+
+export interface FleetHostHttpConfig {
+  readonly baseUrl: string;
+  readonly token: string;
+}
+
+export interface FleetDrainStateResponse {
+  readonly drainStates: Readonly<Record<string, HostDrainState>>;
+  readonly corrupt: boolean;
+  readonly corruptReason: string | null;
+}
+
+export type FleetDrainMutationAction = "cordon" | "uncordon" | "drain" | "complete-drain";
+
+export interface FleetDrainMutationResult {
+  readonly nodeId: string;
+  readonly drainState: HostDrainState;
+}
+
+type FetchLike = typeof fetch;
+
+function parseDrainStateValue(value: unknown): HostDrainState | null {
+  if (typeof value !== "string") return null;
+  switch (value.trim().toLowerCase()) {
+    case "active":
+      return "active";
+    case "cordoned":
+      return "cordoned";
+    case "draining":
+      return "draining";
+    case "drained":
+      return "drained";
+    default:
+      return null;
+  }
+}
+
+/** Resolves live host HTTP origin + bearer UI token from preload `window.goat2Host` or `?host=&token=`. */
+export function resolveHostHttpConfig(
+  loc: Location | undefined = typeof window !== "undefined" ? window.location : undefined,
+): FleetHostHttpConfig | null {
+  const baseUrl = hostHttpBase(loc);
+  if (baseUrl === null) return null;
+  const injectedToken = typeof window !== "undefined" ? window.goat2Host?.token : undefined;
+  const queryToken = loc ? new URLSearchParams(loc.search).get("token") : null;
+  const token = (injectedToken ?? queryToken ?? "").trim();
+  return { baseUrl, token };
+}
+
+function authHeaders(token: string, jsonBody = false): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (token.length > 0) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  if (jsonBody) {
+    headers["Content-Type"] = "application/json";
+  }
+  return headers;
+}
+
+/** Fetches authoritative per-node drain states from `GET /api/fleet/drain-state`. Returns null on network/auth failure. */
+export async function fetchFleetDrainStates(
+  config: FleetHostHttpConfig,
+  fetchImpl: FetchLike = globalThis.fetch,
+): Promise<FleetDrainStateResponse | null> {
+  if (typeof fetchImpl !== "function") return null;
+  try {
+    const res = await fetchImpl(`${config.baseUrl}/api/fleet/drain-state`, {
+      method: "GET",
+      headers: authHeaders(config.token),
+    });
+    if (!res.ok) return null;
+    const body = (await res.json()) as Record<string, unknown>;
+    const rawMap =
+      body.drainStates !== undefined && body.drainStates !== null && typeof body.drainStates === "object"
+        ? (body.drainStates as Record<string, unknown>)
+        : {};
+    const drainStates: Record<string, HostDrainState> = {};
+    for (const [nodeId, rawVal] of Object.entries(rawMap)) {
+      const parsed = parseDrainStateValue(rawVal);
+      if (parsed !== null && nodeId.trim().length > 0) {
+        drainStates[nodeId] = parsed;
+      }
+    }
+    const corrupt = body.corrupt === true;
+    const corruptReason =
+      typeof body.corruptReason === "string" && body.corruptReason.trim().length > 0
+        ? body.corruptReason.trim()
+        : null;
+    return { drainStates, corrupt, corruptReason };
+  } catch {
+    return null;
+  }
+}
+
+/** Fetches Raft control-plane health from `GET /health`. Returns null when disabled, unavailable, or unreachable. */
+export async function fetchControlPlaneHealth(
+  config: FleetHostHttpConfig,
+  machines: ReadonlyArray<FleetMachine> = [],
+  fetchImpl: FetchLike = globalThis.fetch,
+): Promise<HostControlPlaneMetadata | null> {
+  if (typeof fetchImpl !== "function") return null;
+  try {
+    const res = await fetchImpl(`${config.baseUrl}/health`, { method: "GET" });
+    if (!res.ok) return null;
+    const body = (await res.json()) as Record<string, unknown>;
+    return parseHostControlPlaneHealth(body.controlPlane, machines);
+  } catch {
+    return null;
+  }
+}
+
+function extractMutationError(body: unknown, status: number): string {
+  if (body !== null && typeof body === "object") {
+    const obj = body as Record<string, unknown>;
+    const err = obj.error;
+    if (err !== null && typeof err === "object") {
+      const errObj = err as Record<string, unknown>;
+      if (typeof errObj.message === "string" && errObj.message.trim().length > 0) {
+        return errObj.message.trim();
+      }
+      if (typeof errObj.reason === "string" && errObj.reason.trim().length > 0) {
+        return errObj.reason.trim();
+      }
+    }
+    if (typeof obj.status === "string" && obj.status === "needs_human") {
+      return "manual approval required";
+    }
+  }
+  return `HTTP ${status}`;
+}
+
+/** Sends a UI-token-authenticated drain-state mutation to `POST /api/fleet/{cordon|uncordon|drain|complete-drain}`. */
+export async function mutateFleetDrainState(
+  config: FleetHostHttpConfig,
+  action: FleetDrainMutationAction,
+  nodeId: string,
+  fetchImpl: FetchLike = globalThis.fetch,
+): Promise<FleetDrainMutationResult> {
+  if (typeof fetchImpl !== "function") {
+    throw new Error("Host HTTP transport unavailable");
+  }
+  const res = await fetchImpl(`${config.baseUrl}/api/fleet/${action}`, {
+    method: "POST",
+    headers: authHeaders(config.token, true),
+    body: JSON.stringify({ nodeId }),
+  });
+  let body: unknown = null;
+  try {
+    body = await res.json();
+  } catch {
+    body = null;
+  }
+  if (!res.ok) {
+    throw new Error(extractMutationError(body, res.status));
+  }
+  if (body !== null && typeof body === "object") {
+    const obj = body as Record<string, unknown>;
+    if (obj.status === "error" || obj.status === "needs_human") {
+      throw new Error(extractMutationError(obj, res.status));
+    }
+    const payload =
+      obj.value !== undefined && obj.value !== null && typeof obj.value === "object"
+        ? (obj.value as Record<string, unknown>)
+        : obj;
+    const drainState =
+      parseDrainStateValue(payload.drainState) ??
+      (action === "cordon" ? "cordoned" : action === "uncordon" ? "active" : action === "complete-drain" ? "drained" : "draining");
+    const resolvedNodeId =
+      typeof payload.nodeId === "string" && payload.nodeId.trim().length > 0 ? payload.nodeId.trim() : nodeId;
+    return { nodeId: resolvedNodeId, drainState };
+  }
+  return {
+    nodeId,
+    drainState:
+      action === "cordon" ? "cordoned" : action === "uncordon" ? "active" : action === "complete-drain" ? "drained" : "draining",
+  };
+}
+
+const mergedSnapshotCache = new WeakMap<
+  FleetSnapshot,
+  {
+    readonly drainStates: Readonly<Record<string, HostDrainState>>;
+    readonly merged: FleetSnapshot;
+  }
+>();
+
+/** Merges authoritative `/api/fleet/drain-state` entries into a FleetSnapshot additively without mutating the input. */
+export function mergeSnapshotDrainStates(
+  snapshot: FleetSnapshot | null,
+  drainStates: Readonly<Record<string, HostDrainState>> | null,
+): FleetSnapshot | null {
+  if (snapshot === null || drainStates === null) return snapshot;
+  const cached = mergedSnapshotCache.get(snapshot);
+  if (cached !== undefined && cached.drainStates === drainStates) {
+    return cached.merged;
+  }
+  const merged = {
+    ...snapshot,
+    drainStates,
+  } as FleetSnapshot;
+  mergedSnapshotCache.set(snapshot, { drainStates, merged });
+  return merged;
+}
+
+export interface FleetControlSyncResult {
+  readonly snapshot: FleetSnapshot | null;
+  readonly controlPlane: HostControlPlaneMetadata | null | undefined;
+  readonly onCordonMachine: ((machineId: string, cordoned: boolean) => Promise<void>) | undefined;
+  readonly onDrainMachine: ((machineId: string, draining: boolean) => Promise<void>) | undefined;
+  readonly onRetryControlPlane: (() => void) | undefined;
+}
+
+/**
+ * Synchronizes live host `/api/fleet/drain-state` and `/health` control-plane status for `FleetMode`.
+ * Safely no-ops when connected to the in-page fake host (`resolveHostHttpConfig() === null`).
+ */
+export function useFleetControlSync(
+  snapshot: FleetSnapshot | null,
+  live: boolean,
+): FleetControlSyncResult {
+  const httpConfig = resolveHostHttpConfig();
+  const baseUrl = httpConfig?.baseUrl ?? null;
+  const token = httpConfig?.token ?? "";
+  const [drainStates, setDrainStates] = useState<Readonly<Record<string, HostDrainState>> | null>(null);
+  const [controlPlane, setControlPlane] = useState<HostControlPlaneMetadata | null>(null);
+  const [refreshTick, setRefreshTick] = useState(0);
+
+  // oxlint-disable-next-line goat/react-effect-budget -- syncs live host /api/fleet/drain-state and /health control-plane status when FleetMode connects or snapshot refreshes
+  useEffect(() => {
+    if (baseUrl === null || !live) return;
+    let cancelled = false;
+    const config: FleetHostHttpConfig = { baseUrl, token };
+    const machines = snapshot?.machines ?? [];
+
+    void Promise.all([
+      fetchFleetDrainStates(config),
+      fetchControlPlaneHealth(config, machines),
+    ]).then(([drainRes, cpRes]) => {
+      if (cancelled) return;
+      if (drainRes !== null) {
+        setDrainStates(drainRes.drainStates);
+      }
+      setControlPlane(cpRes);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [baseUrl, token, live, snapshot, refreshTick]);
+
+  if (httpConfig === null) {
+    return {
+      snapshot,
+      controlPlane: undefined,
+      onCordonMachine: undefined,
+      onDrainMachine: undefined,
+      onRetryControlPlane: undefined,
+    };
+  }
+
+  const onCordonMachine = async (machineId: string, cordoned: boolean): Promise<void> => {
+    const result = await mutateFleetDrainState(
+      httpConfig,
+      cordoned ? "cordon" : "uncordon",
+      machineId,
+    );
+    setDrainStates((current) => {
+      const next: Record<string, HostDrainState> = { ...(current ?? {}) };
+      if (result.drainState === "active") {
+        delete next[machineId];
+      } else {
+        next[machineId] = result.drainState;
+      }
+      return next;
+    });
+    setRefreshTick((n) => n + 1);
+  };
+
+  const onDrainMachine = async (machineId: string, draining: boolean): Promise<void> => {
+    const result = await mutateFleetDrainState(
+      httpConfig,
+      draining ? "drain" : "uncordon",
+      machineId,
+    );
+    setDrainStates((current) => {
+      const next: Record<string, HostDrainState> = { ...(current ?? {}) };
+      if (result.drainState === "active") {
+        delete next[machineId];
+      } else {
+        next[machineId] = result.drainState;
+      }
+      return next;
+    });
+    setRefreshTick((n) => n + 1);
+  };
+
+  const onRetryControlPlane = () => {
+    setRefreshTick((n) => n + 1);
+  };
+
+  return {
+    snapshot: mergeSnapshotDrainStates(snapshot, drainStates),
+    controlPlane,
+    onCordonMachine,
+    onDrainMachine,
+    onRetryControlPlane,
+  };
+}

@@ -19,7 +19,8 @@ export type PendingHostControlOverrides = Readonly<Record<string, PendingHostCon
 
 /**
  * Hydrates effective per-machine host control modes from the live host snapshot's `drainStates`,
- * overlaying optimistic pending mutations until a newer host snapshot arrives with authoritative state.
+ * overlaying optimistic pending mutations until a newer host snapshot confirms the new mode or
+ * transitions away from the pre-mutation baseline (preventing flicker on stale telemetry ticks).
  */
 export function reconcileHostControls(
   snapshotDrainStates: ReadonlyMap<string, FleetHostControlMode> | undefined,
@@ -34,11 +35,15 @@ export function reconcileHostControls(
   }
   for (const [machineId, override] of Object.entries(pendingOverrides)) {
     const sameSnapshot = override.snapshotRef === currentSnapshot;
-    const snapshotHasAuthoritativeState =
-      snapshotDrainStates !== undefined && snapshotDrainStates.has(machineId);
-    const snapshotClearedPreviousState =
-      !sameSnapshot && override.baseline !== undefined && !snapshotHasAuthoritativeState;
-    if (sameSnapshot || (!snapshotHasAuthoritativeState && !snapshotClearedPreviousState)) {
+    if (sameSnapshot) {
+      effective[machineId] = override.mode;
+      continue;
+    }
+    const effectiveBaseline: FleetHostControlMode = override.baseline ?? "active";
+    const effectiveSnapshot: FleetHostControlMode = snapshotDrainStates?.get(machineId) ?? "active";
+    // Keep the optimistic override while telemetry still reports the unchanged pre-mutation baseline;
+    // reconcile immediately once the host confirms `override.mode` or reports any new state.
+    if (effectiveSnapshot === effectiveBaseline && effectiveSnapshot !== override.mode) {
       effective[machineId] = override.mode;
     }
   }

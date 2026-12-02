@@ -12,6 +12,13 @@ const WARN = "var(--goat2-status-warn, #C27A0E)";
 const DANGER = "var(--goat2-danger-strong, #DC2626)";
 const DANGER_TEXT = "var(--goat2-danger-text, #b42318)";
 
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
+
+/** Strict fail-closed SHA-256 hex digest validator (exactly 64 hexadecimal characters). */
+export function isValidSha256Digest(value: string): boolean {
+  return SHA256_HEX_RE.test(value.trim());
+}
+
 const textStyle = (size: number, line: number, color: string, weight?: number): CSSProperties => ({
   boxSizing: "border-box",
   color,
@@ -70,16 +77,20 @@ export function SetupScriptApprovalCard(props: SetupScriptApprovalCardProps) {
   const [copiedDigest, setCopiedDigest] = useState<string | null>(null);
 
   const normalizedDigest = digest.trim();
+  const isValidDigest = isValidSha256Digest(normalizedDigest);
   const normalizedPrevious = previousApprovedDigest?.trim() ?? "";
-  const isDigestMismatch = normalizedPrevious.length > 0 && normalizedPrevious !== normalizedDigest;
-  const isCopied = copiedDigest !== null && copiedDigest === normalizedDigest;
+  const isDigestMismatch =
+    isValidDigest &&
+    normalizedPrevious.length > 0 &&
+    normalizedPrevious.toLowerCase() !== normalizedDigest.toLowerCase();
+  const isCopied = isValidDigest && copiedDigest !== null && copiedDigest === normalizedDigest;
 
   const targetParts = [projectName?.trim(), worktreeName?.trim()].filter(
     (part): part is string => part !== undefined && part.length > 0,
   );
 
   const handleCopyDigest = () => {
-    if (normalizedDigest.length === 0) return;
+    if (!isValidDigest) return;
     if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(normalizedDigest).then(
         () => setCopiedDigest(normalizedDigest),
@@ -88,6 +99,11 @@ export function SetupScriptApprovalCard(props: SetupScriptApprovalCardProps) {
       return;
     }
     setCopiedDigest(normalizedDigest);
+  };
+
+  const handleApproveClick = () => {
+    if (busy || !isValidDigest) return;
+    onApprove(normalizedDigest);
   };
 
   return (
@@ -227,6 +243,7 @@ export function SetupScriptApprovalCard(props: SetupScriptApprovalCardProps) {
             <button
               type="button"
               data-setup-script-copy-digest=""
+              disabled={!isValidDigest}
               aria-label={webT("worktree.setupApproval.copyDigestAria")}
               onClick={handleCopyDigest}
               className="transition-colors hover:bg-[var(--goat2-surface-muted,#F3F3F3)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--goat2-focus-ring,#2F6FED)]"
@@ -237,10 +254,11 @@ export function SetupScriptApprovalCard(props: SetupScriptApprovalCardProps) {
                 borderRadius: 6,
                 boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
                 boxSizing: "border-box",
-                cursor: "pointer",
+                cursor: isValidDigest ? "pointer" : "default",
                 display: "inline-flex",
                 flexShrink: 0,
                 height: 24,
+                opacity: isValidDigest ? 1 : 0.5,
                 paddingInline: 8,
                 ...textStyle(11, 15, MUTED, 500),
               }}
@@ -295,6 +313,36 @@ export function SetupScriptApprovalCard(props: SetupScriptApprovalCardProps) {
           >
             {scriptPreview}
           </pre>
+        </div>
+      ) : null}
+
+      {!isValidDigest ? (
+        <div
+          role="alert"
+          data-setup-script-invalid-digest=""
+          style={{
+            alignItems: "center",
+            backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+            borderRadius: 8,
+            boxShadow: "var(--goat2-danger-border, #F2C9C9) 0px 0px 0px 1px inset",
+            display: "flex",
+            gap: 8,
+            paddingBlock: 8,
+            paddingInline: 10,
+            ...textStyle(12, 16, DANGER_TEXT),
+          }}
+        >
+          <span
+            aria-hidden
+            style={{
+              backgroundColor: DANGER,
+              borderRadius: 999,
+              flexShrink: 0,
+              height: 6,
+              width: 6,
+            }}
+          />
+          <span>{webT("worktree.setupApproval.invalidDigest")}</span>
         </div>
       ) : null}
 
@@ -357,8 +405,8 @@ export function SetupScriptApprovalCard(props: SetupScriptApprovalCardProps) {
         <button
           type="button"
           data-setup-script-approve=""
-          disabled={busy || normalizedDigest.length === 0}
-          onClick={() => onApprove(normalizedDigest)}
+          disabled={busy || !isValidDigest}
+          onClick={handleApproveClick}
           className="transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--goat2-focus-ring,#2F6FED)]"
           style={{
             alignItems: "center",
@@ -366,11 +414,11 @@ export function SetupScriptApprovalCard(props: SetupScriptApprovalCardProps) {
             border: "none",
             borderRadius: 8,
             boxSizing: "border-box",
-            cursor: busy || normalizedDigest.length === 0 ? "default" : "pointer",
+            cursor: busy || !isValidDigest ? "default" : "pointer",
             display: "inline-flex",
             height: 32,
             justifyContent: "center",
-            opacity: busy || normalizedDigest.length === 0 ? 0.55 : 1,
+            opacity: busy || !isValidDigest ? 0.55 : 1,
             paddingInline: 14,
             ...textStyle(12, 16, "var(--goat2-primary-ink, #FFFFFF)", 500),
           }}

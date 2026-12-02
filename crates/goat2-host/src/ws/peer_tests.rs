@@ -419,18 +419,19 @@ fn peer_may_enforces_role_matrix_revocation_and_drain_state_fail_closed() {
     assert!(!access.peer_may("worker-node", PeerCapability::ReadUsage));
     assert!(!access.peer_may("worker-node", PeerCapability::RemoteUpdate));
 
-    // Cordon / Draining / Drained deny RemoteDispatch while keeping ReadCards / ReadHostStatus / MemorySync.
+    // Cordon / Draining / Drained update drain_state() without revoking stream-level RemoteDispatch
+    // so open /mesh/rpc streams continue serving active runs and idempotent receipt replays.
     for state in [DrainState::Cordoned, DrainState::Draining, DrainState::Drained] {
         access.set_drain_state(state);
         assert_eq!(access.drain_state(), state);
         assert!(access.peer_may("peer-node", PeerCapability::ReadCards));
         assert!(access.peer_may("peer-node", PeerCapability::ReadHostStatus));
         assert!(access.peer_may("peer-node", PeerCapability::MemorySync));
-        assert!(!access.peer_may("peer-node", PeerCapability::RemoteDispatch));
+        assert!(access.peer_may("peer-node", PeerCapability::RemoteDispatch));
 
         assert!(access.peer_may("worker-node", PeerCapability::ReadCards));
         assert!(access.peer_may("worker-node", PeerCapability::ReadHostStatus));
-        assert!(!access.peer_may("worker-node", PeerCapability::RemoteDispatch));
+        assert!(access.peer_may("worker-node", PeerCapability::RemoteDispatch));
         assert!(!access.peer_may("worker-node", PeerCapability::MemorySync));
 
         assert!(access.peer_may("voter-node", PeerCapability::ReadCards));
@@ -442,8 +443,9 @@ fn peer_may_enforces_role_matrix_revocation_and_drain_state_fail_closed() {
         assert!(access.peer_may("voter-node", PeerCapability::ControlRaft));
     }
 
-    // Returning to Active restores RemoteDispatch.
+    // Returning to Active keeps RemoteDispatch allowed.
     access.set_drain_state(DrainState::Active);
+    assert_eq!(access.drain_state(), DrainState::Active);
     assert!(access.peer_may("peer-node", PeerCapability::RemoteDispatch));
     assert!(access.peer_may("worker-node", PeerCapability::RemoteDispatch));
 
@@ -534,26 +536,38 @@ async fn live_peer_streams_enforce_roles_cordon_and_revocation() {
         );
     }
 
-    // Open /mesh/rpc stream closes immediately when host is cordoned, while /mesh/cards stays open
-    // and /mesh/host_status reports drainState = "cordoned".
+    // Cordoning updates /mesh/host_status drainState = "cordoned" while keeping open /mesh/rpc
+    // streams alive so running work and receipt replays are never cut off.
     let mut peer_rpc = dial(&streams, "peer", PEER_RPC_PATH).await.unwrap();
     access.set_drain_state(DrainState::Cordoned);
-    assert_eq!(
-        next_frame(&mut peer_rpc).await,
-        None,
-        "open /mesh/rpc stream closes immediately on cordon"
-    );
-    assert_eq!(
-        dial_status_code(&streams, "peer", PEER_RPC_PATH).await,
-        Some(403),
-        "new /mesh/rpc stream refused while cordoned"
-    );
 
     let mut cordoned_status = dial(&streams, "peer", PEER_HOST_STATUS_PATH).await.unwrap();
     let cst = next_frame(&mut cordoned_status).await.expect("cordoned status");
     assert_eq!(cst["drainState"], "cordoned");
 
-    // Uncordoning allows /mesh/rpc again; revoking or demoting closes it immediately.
+    // Existing /mesh/rpc stream stays open while cordoned and can still answer RPC frames.
+    peer_rpc
+        .send(ClientMessage::Text(
+            json!({
+                "reqId": "status-while-cordoned",
+                "body": {
+                    "op": "status_thread",
+                    "callerThreadId": "thr_caller",
+                    "threadId": "thr_missing"
+                }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let rpc_reply = next_frame(&mut peer_rpc)
+        .await
+        .expect("open /mesh/rpc stream must stay alive while cordoned");
+    assert_eq!(rpc_reply["reqId"], "status-while-cordoned");
+    drop(peer_rpc);
+
+    // Role demotion and member revocation still immediately close open /mesh/rpc streams.
     access.set_drain_state(DrainState::Active);
     let mut worker_rpc = dial(&streams, "worker", PEER_RPC_PATH).await.unwrap();
     access.set_member_role("worker", PeerRole::Voter);
@@ -561,6 +575,11 @@ async fn live_peer_streams_enforce_roles_cordon_and_revocation() {
         next_frame(&mut worker_rpc).await,
         None,
         "demoting worker to voter closes open /mesh/rpc stream immediately"
+    );
+    assert_eq!(
+        dial_status_code(&streams, "worker", PEER_RPC_PATH).await,
+        Some(403),
+        "demoted voter refused on new /mesh/rpc dial"
     );
 
     let mut peer_rpc_2 = dial(&streams, "peer", PEER_RPC_PATH).await.unwrap();
@@ -572,6 +591,10 @@ async fn live_peer_streams_enforce_roles_cordon_and_revocation() {
     );
     assert_eq!(
         dial_status_code(&streams, "peer", PEER_CARDS_PATH).await,
+        Some(403)
+    );
+    assert_eq!(
+        dial_status_code(&streams, "peer", PEER_RPC_PATH).await,
         Some(403)
     );
 }
@@ -624,7 +647,7 @@ fn peer_host_status_roundtrips_drain_state_and_relay_telemetry() {
 }
 
 #[tokio::test]
-async fn bound_drain_registry_is_single_source_of_truth_and_closes_rpc_streams_immediately() {
+async fn bound_drain_registry_is_single_source_of_truth_and_preserves_running_rpc_streams() {
     use crate::control::machine::MachineDrainRegistry;
     use crate::ws::peer::{PEER_HOST_STATUS_PATH, PEER_RPC_PATH};
     use goat2_fleet::admission::DrainState;
@@ -642,48 +665,67 @@ async fn bound_drain_registry_is_single_source_of_truth_and_closes_rpc_streams_i
     assert!(access.peer_may("peer", PeerCapability::RemoteDispatch));
     let mut rpc_ws = dial(&streams, "peer", PEER_RPC_PATH).await.unwrap();
 
-    // Cordoning via MachineDrainRegistry immediately denies RemoteDispatch, closes open /mesh/rpc,
-    // and updates /mesh/host_status consistently.
+    // Cordoning via MachineDrainRegistry updates drain_state() and /mesh/host_status immediately
+    // while keeping the open /mesh/rpc stream alive for in-flight RPCs.
     assert_eq!(registry.cordon("this-host"), Ok(DrainState::Cordoned));
     assert_eq!(access.drain_state(), DrainState::Cordoned);
-    assert!(!access.peer_may("peer", PeerCapability::RemoteDispatch));
+    assert!(access.peer_may("peer", PeerCapability::RemoteDispatch));
     assert!(access.peer_may("peer", PeerCapability::ReadHostStatus));
-    assert_eq!(
-        next_frame(&mut rpc_ws).await,
-        None,
-        "open /mesh/rpc stream closes immediately when bound registry cordons host"
-    );
-    assert_eq!(
-        dial_status_code(&streams, "peer", PEER_RPC_PATH).await,
-        Some(403),
-        "new /mesh/rpc dial refused while bound registry is cordoned"
-    );
 
     let mut status_ws = dial(&streams, "peer", PEER_HOST_STATUS_PATH).await.unwrap();
     let status = next_frame(&mut status_ws).await.expect("status payload");
     assert_eq!(status["drainState"], "cordoned");
 
-    // Uncordoning via registry restores RemoteDispatch and /mesh/host_status.
-    assert_eq!(registry.uncordon("this-host"), Ok(DrainState::Active));
-    assert_eq!(access.drain_state(), DrainState::Active);
-    assert!(access.peer_may("peer", PeerCapability::RemoteDispatch));
-    let mut rpc_ws_2 = dial(&streams, "peer", PEER_RPC_PATH).await.unwrap();
+    // Open /mesh/rpc stream stays alive and continues answering status requests while cordoned.
+    rpc_ws
+        .send(ClientMessage::Text(
+            json!({
+                "reqId": "st-1",
+                "body": {
+                    "op": "status_thread",
+                    "callerThreadId": "thr_caller",
+                    "threadId": "thr_missing"
+                }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let st_reply = next_frame(&mut rpc_ws)
+        .await
+        .expect("open /mesh/rpc stays alive when cordoned");
+    assert_eq!(st_reply["reqId"], "st-1");
 
-    // Begin drain via registry also closes open /mesh/rpc immediately.
+    // Begin drain via registry updates drain_state() and /mesh/host_status while keeping RPC open.
     assert_eq!(
         registry.begin_drain("this-host", 1),
         Ok(DrainState::Draining)
     );
     assert_eq!(access.drain_state(), DrainState::Draining);
-    assert!(!access.peer_may("peer", PeerCapability::RemoteDispatch));
-    assert_eq!(next_frame(&mut rpc_ws_2).await, None);
+    let mut draining_status_ws = dial(&streams, "peer", PEER_HOST_STATUS_PATH).await.unwrap();
+    let draining_status = next_frame(&mut draining_status_ws)
+        .await
+        .expect("draining status payload");
+    assert_eq!(draining_status["drainState"], "draining");
+
+    // Uncordoning restores Active state consistently.
+    assert_eq!(registry.uncordon("this-host"), Ok(DrainState::Active));
+    assert_eq!(access.drain_state(), DrainState::Active);
+    let mut active_status_ws = dial(&streams, "peer", PEER_HOST_STATUS_PATH).await.unwrap();
+    let active_status = next_frame(&mut active_status_ws)
+        .await
+        .expect("active status payload");
+    assert_eq!(active_status["drainState"], "active");
 }
 
 #[tokio::test]
-async fn corrupt_bound_drain_registry_fails_closed_on_remote_dispatch() {
+async fn corrupt_bound_drain_registry_fails_closed_to_cordoned_status_while_preserving_rpc_stream() {
     use crate::control::machine::MachineDrainRegistry;
     use crate::ws::peer::{PEER_HOST_STATUS_PATH, PEER_RPC_PATH};
-    use goat2_fleet::admission::DrainState;
+    use goat2_fleet::admission::{
+        AdmitContext, AdmitDecision, DrainState, FencedRefusal, PlacementKey,
+    };
 
     let (dir, host, _url) = setup().await;
     let mesh_dir = dir.path().join("mesh");
@@ -696,22 +738,65 @@ async fn corrupt_bound_drain_registry_fails_closed_on_remote_dispatch() {
 
     let access = PeerAccess::new("self");
     access.set_members(members(&["self", "peer"]));
-    access.bind_drain_registry(registry, "this-host".to_owned());
+    access.bind_drain_registry(registry.clone(), "this-host".to_owned());
 
     assert_eq!(access.drain_state(), DrainState::Cordoned);
-    assert!(!access.peer_may("peer", PeerCapability::RemoteDispatch));
+    assert!(access.peer_may("peer", PeerCapability::RemoteDispatch));
     assert!(access.peer_may("peer", PeerCapability::ReadHostStatus));
 
-    let streams = serve(&host, &access);
-    assert_eq!(
-        dial_status_code(&streams, "peer", PEER_RPC_PATH).await,
-        Some(403),
-        "corrupt drain registry must fail closed on /mesh/rpc"
+    // Placement admission against the corrupt registry fails closed to Cordoned.
+    let decision = registry.admit_placement(
+        "this-host",
+        None,
+        PlacementKey {
+            owner_key: "corrupt:1".to_owned(),
+            attempt: 1,
+            issued_at_ms: 1_790_000_000_000,
+            fence: 1,
+        },
+        "peer",
+        "digest",
+        &AdmitContext {
+            now_ms: 1_790_000_000_000,
+            watermark_ms: 0,
+            placer_rows: 0,
+            cordoned: false,
+            pending: 0,
+            live: 0,
+            max_threads: None,
+        },
     );
+    assert!(matches!(
+        decision,
+        AdmitDecision::RefusedFenced(row) if row.refused == Some(FencedRefusal::Cordoned)
+    ));
 
+    let streams = serve(&host, &access);
     let mut status_ws = dial(&streams, "peer", PEER_HOST_STATUS_PATH).await.unwrap();
     let status = next_frame(&mut status_ws).await.expect("status payload");
     assert_eq!(status["drainState"], "cordoned");
+
+    // /mesh/rpc remains open for existing work / status RPCs instead of dropping the stream.
+    let mut rpc_ws = dial(&streams, "peer", PEER_RPC_PATH).await.unwrap();
+    rpc_ws
+        .send(ClientMessage::Text(
+            json!({
+                "reqId": "status-corrupt-1",
+                "body": {
+                    "op": "status_thread",
+                    "callerThreadId": "thr_caller",
+                    "threadId": "thr_missing"
+                }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let reply = next_frame(&mut rpc_ws)
+        .await
+        .expect("open /mesh/rpc stays alive on corrupt drain registry");
+    assert_eq!(reply["reqId"], "status-corrupt-1");
 }
 
 struct PeerRemoteUpdateHost {

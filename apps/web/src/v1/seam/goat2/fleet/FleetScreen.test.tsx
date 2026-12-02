@@ -857,6 +857,10 @@ describe("Fleet fluid wide-screen layout, summary strip, overflow actions, filte
     const container = document.createElement("div");
     document.body.append(container);
     const root = createRoot(container);
+    activeUnmounts.push(() => {
+      act(() => root.unmount());
+      container.remove();
+    });
     const onCordonMachine = vi.fn();
     const onDrainMachine = vi.fn();
 
@@ -918,11 +922,6 @@ describe("Fleet fluid wide-screen layout, summary strip, overflow actions, filte
     renderSnap(makeSnap("draining", "active"));
     expect(container.querySelector('[data-fleet-machine-row="dev-1"] [data-fleet-control-tag="draining"]')?.textContent).toBe("Draining");
     expect(container.querySelector('[data-fleet-machine-row="dev-2"] [data-fleet-control-tag]')).toBeNull();
-
-    activeUnmounts.push(() => {
-      act(() => root.unmount());
-      container.remove();
-    });
   });
 
   it("renders Raft cluster recovery banner on quorum loss or degraded state and hides it when healthy", () => {

@@ -117,11 +117,18 @@ export interface FleetAnalysisProps {
   readonly raftBanner?: ReactNode;
   readonly hostControls?: FleetHostControlState | undefined;
   readonly statusNotice?: string | null | undefined;
+  readonly statusNoticeIsError?: boolean | undefined;
   readonly onToggleCordon?: ((machineId: string) => void) | undefined;
   readonly onToggleDrain?: ((machineId: string) => void) | undefined;
-  readonly onCordonMachine?: ((machineId: string, cordoned: boolean) => void) | undefined;
-  readonly onDrainMachine?: ((machineId: string, draining: boolean) => void) | undefined;
+  readonly onCordonMachine?: ((machineId: string, cordoned: boolean) => void | Promise<void>) | undefined;
+  readonly onDrainMachine?: ((machineId: string, draining: boolean) => void | Promise<void>) | undefined;
   readonly onOpenSettings?: ((machineId: string) => void) | undefined;
+}
+
+function errorMessageOf(err: unknown): string {
+  if (err instanceof Error && err.message.trim().length > 0) return err.message.trim();
+  if (typeof err === "string" && err.trim().length > 0) return err.trim();
+  return "request failed";
 }
 
 export function FleetAnalysis(props: FleetAnalysisProps) {
@@ -131,10 +138,29 @@ export function FleetAnalysis(props: FleetAnalysisProps) {
   const [statusFilter, setStatusFilter] = useState<FleetStatusFilter>("all");
   const [pendingOverrides, setPendingOverrides] = useState<PendingHostControlOverrides>({});
   const [localNotice, setLocalNotice] = useState<string | null>(null);
+  const [localNoticeIsError, setLocalNoticeIsError] = useState(false);
 
   const hydratedLocalControls = reconcileHostControls(view.drainStates, pendingOverrides, view);
   const hostControls = props.hostControls ?? hydratedLocalControls;
   const statusNotice = props.statusNotice !== undefined ? props.statusNotice : localNotice;
+  const statusNoticeIsError =
+    props.statusNoticeIsError !== undefined ? props.statusNoticeIsError : localNoticeIsError;
+
+  const rollbackOverride = (
+    machineId: string,
+    overrideRef: PendingHostControlOverrides[string],
+    machineLabel: string,
+    err: unknown,
+  ) => {
+    setPendingOverrides((current) => {
+      if (current[machineId] !== overrideRef) return current;
+      const next = { ...current };
+      delete next[machineId];
+      return next;
+    });
+    setLocalNoticeIsError(true);
+    setLocalNotice(webT("fleet.controls.errorMutation", { label: machineLabel, reason: errorMessageOf(err) }));
+  };
 
   const cordonHandler: ((machineId: string) => void) | undefined = props.onToggleCordon
     ? props.onToggleCordon
@@ -142,20 +168,31 @@ export function FleetAnalysis(props: FleetAnalysisProps) {
       ? (machineId: string) => {
           const machineLabel = view.snapshot.machines.find((m) => m.id === machineId)?.label ?? machineId;
           const nextCordoned = hostControls[machineId] !== "cordoned";
+          const overrideEntry = {
+            mode: nextCordoned ? ("cordoned" as const) : ("active" as const),
+            baseline: view.drainStates.get(machineId),
+            snapshotRef: view,
+          };
           setPendingOverrides((current) => ({
             ...current,
-            [machineId]: {
-              mode: nextCordoned ? "cordoned" : "active",
-              baseline: view.drainStates.get(machineId),
-              snapshotRef: view,
-            },
+            [machineId]: overrideEntry,
           }));
+          setLocalNoticeIsError(false);
           setLocalNotice(
             nextCordoned
               ? webT("fleet.controls.noticeCordoned", { label: machineLabel })
               : webT("fleet.controls.noticeUncordoned", { label: machineLabel }),
           );
-          props.onCordonMachine?.(machineId, nextCordoned);
+          try {
+            const result = props.onCordonMachine?.(machineId, nextCordoned);
+            if (result !== undefined) {
+              void Promise.resolve(result).catch((err: unknown) =>
+                rollbackOverride(machineId, overrideEntry, machineLabel, err),
+              );
+            }
+          } catch (err: unknown) {
+            rollbackOverride(machineId, overrideEntry, machineLabel, err);
+          }
         }
       : undefined;
 
@@ -166,14 +203,16 @@ export function FleetAnalysis(props: FleetAnalysisProps) {
           const machineLabel = view.snapshot.machines.find((m) => m.id === machineId)?.label ?? machineId;
           const currentMode = hostControls[machineId] ?? "active";
           const nextDraining = currentMode !== "draining" && currentMode !== "drained";
+          const overrideEntry = {
+            mode: nextDraining ? ("draining" as const) : ("active" as const),
+            baseline: view.drainStates.get(machineId),
+            snapshotRef: view,
+          };
           setPendingOverrides((current) => ({
             ...current,
-            [machineId]: {
-              mode: nextDraining ? "draining" : "active",
-              baseline: view.drainStates.get(machineId),
-              snapshotRef: view,
-            },
+            [machineId]: overrideEntry,
           }));
+          setLocalNoticeIsError(false);
           setLocalNotice(
             nextDraining
               ? webT("fleet.controls.noticeDraining", { label: machineLabel })
@@ -181,7 +220,16 @@ export function FleetAnalysis(props: FleetAnalysisProps) {
                 ? webT("fleet.controls.noticeResumed", { label: machineLabel })
                 : webT("fleet.controls.noticeDrainCancelled", { label: machineLabel }),
           );
-          props.onDrainMachine?.(machineId, nextDraining);
+          try {
+            const result = props.onDrainMachine?.(machineId, nextDraining);
+            if (result !== undefined) {
+              void Promise.resolve(result).catch((err: unknown) =>
+                rollbackOverride(machineId, overrideEntry, machineLabel, err),
+              );
+            }
+          } catch (err: unknown) {
+            rollbackOverride(machineId, overrideEntry, machineLabel, err);
+          }
         }
       : undefined;
 
@@ -382,14 +430,14 @@ export function FleetAnalysis(props: FleetAnalysisProps) {
 
           {statusNotice !== null && statusNotice.length > 0 ? (
             <div
-              role="status"
-              aria-live="polite"
+              role={statusNoticeIsError ? "alert" : "status"}
+              aria-live={statusNoticeIsError ? undefined : "polite"}
               data-fleet-action-feedback=""
               style={{
                 backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
                 borderRadius: 8,
-                boxShadow: `${RULE} 0px 0px 0px 1px inset`,
-                color: DIM,
+                boxShadow: `${statusNoticeIsError ? "var(--goat2-danger-border, #F2C9C9)" : RULE} 0px 0px 0px 1px inset`,
+                color: statusNoticeIsError ? "var(--goat2-danger-text, #b42318)" : DIM,
                 fontFamily: SANS,
                 fontSize: 12,
                 lineHeight: "16px",

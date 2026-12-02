@@ -667,7 +667,10 @@ async fn session(
         .map(|cp| DetachControlPlaneOnDrop(cp.clone()));
     let mut raft_backoff = RaftReconnectBackoff::new(mesh.raft_reconnect_policy);
     let mut raft_retry_at: Option<tokio::time::Instant> = None;
-    let mut raft_reg = if let Some(cp) = &active_cp {
+    let mut raft_reg: Option<RaftServiceSession> = None;
+    let mut raft_connect_task: AbortTaskOnDrop<Result<RaftServiceSession, String>> =
+        AbortTaskOnDrop(None);
+    if let Some(cp) = &active_cp {
         cp.sync_pen_snapshot(&first.members, &mesh.bindings);
         cp.set_bindings(Some(mesh.bindings.clone()));
         if let Some(binary) = crate::pen_links::pen_binary(node.channel) {
@@ -681,31 +684,15 @@ async fn session(
                 Some(mesh.bindings.clone()),
             );
         }
-        match register_raft_service(node, &first.mesh, &first.self_id).await {
-            Ok(session) => {
-                cp.set_raft_service_health(Some(RaftServiceHealth::registered(0)));
-                Some(session)
-            }
-            Err(err) => {
-                let delay = raft_backoff.on_failure(None);
-                tracing::warn!(
-                    %err,
-                    service = RAFT_SERVICE,
-                    attempt = raft_backoff.attempts(),
-                    wait_ms = delay.as_millis() as u64,
-                    "pen service goat2-raft initial registration failed; scheduling reconnect"
-                );
-                cp.set_raft_service_health(Some(RaftServiceHealth::reconnecting(
-                    raft_backoff.attempts(),
-                    err,
-                )));
-                raft_retry_at = Some(tokio::time::Instant::now() + delay);
-                None
-            }
-        }
-    } else {
-        None
-    };
+        // Spawn initial `goat2-raft` registration off the main select loop so a slow or stalled
+        // Pen registration never blocks `goat2` deliveries, snapshots, or phone updates.
+        let node_clone = node.clone();
+        let mesh_id = first.mesh.clone();
+        let self_id = first.self_id.clone();
+        raft_connect_task.set(tokio::spawn(async move {
+            register_raft_service(&node_clone, &mesh_id, &self_id).await
+        }));
+    }
 
     let mut last_snapshot = first.clone();
     sync_peer_access_and_paths(
@@ -722,6 +709,7 @@ async fn session(
     let mut reopens = Reopens::default();
     loop {
         let raft_disconnected = raft_reg.is_none();
+        let raft_connecting = raft_connect_task.is_some();
         let (mut raft_listener, mut raft_events) = match raft_reg.as_mut() {
             Some(r) => (Some(&mut r.listener), Some(&mut r.events)),
             None => (None, None),
@@ -745,27 +733,58 @@ async fn session(
                     }
                 }
             }
-            () = sleep_until_opt(raft_retry_at), if active_cp.is_some() && raft_disconnected && raft_retry_at.is_some() => {
+            () = sleep_until_opt(raft_retry_at), if active_cp.is_some() && raft_disconnected && !raft_connecting && raft_retry_at.is_some() => {
                 raft_retry_at = None;
                 if let Some(cp) = &active_cp {
                     if !cp.is_active() {
                         cp.set_raft_service_health(None);
                     } else {
-                        match register_raft_service(node, &first.mesh, &first.self_id).await {
-                            Ok(session) => {
+                        let node_clone = node.clone();
+                        let mesh_id = first.mesh.clone();
+                        let self_id = first.self_id.clone();
+                        raft_connect_task.set(tokio::spawn(async move {
+                            register_raft_service(&node_clone, &mesh_id, &self_id).await
+                        }));
+                    }
+                }
+            }
+            joined = join_opt(&mut raft_connect_task), if raft_connecting => {
+                if let Some(cp) = &active_cp {
+                    if !cp.is_active() {
+                        cp.set_raft_service_health(None);
+                        raft_retry_at = None;
+                    } else {
+                        match joined {
+                            Ok(Ok(session)) => {
                                 cp.set_raft_service_health(Some(RaftServiceHealth::registered(
                                     raft_backoff.attempts(),
                                 )));
                                 reconnected_raft = Some(session);
                             }
-                            Err(err) => {
+                            Ok(Err(err)) => {
                                 let delay = raft_backoff.on_failure(None);
                                 tracing::warn!(
                                     %err,
                                     service = RAFT_SERVICE,
                                     attempt = raft_backoff.attempts(),
                                     wait_ms = delay.as_millis() as u64,
-                                    "pen service goat2-raft reconnect failed; retrying"
+                                    "pen service goat2-raft registration failed; scheduling reconnect"
+                                );
+                                cp.set_raft_service_health(Some(RaftServiceHealth::reconnecting(
+                                    raft_backoff.attempts(),
+                                    err,
+                                )));
+                                raft_retry_at = Some(tokio::time::Instant::now() + delay);
+                            }
+                            Err(join_err) => {
+                                let err = format!("raft registration task aborted: {join_err}");
+                                let delay = raft_backoff.on_failure(None);
+                                tracing::warn!(
+                                    %err,
+                                    service = RAFT_SERVICE,
+                                    attempt = raft_backoff.attempts(),
+                                    wait_ms = delay.as_millis() as u64,
+                                    "pen service goat2-raft registration task failed; scheduling reconnect"
                                 );
                                 cp.set_raft_service_health(Some(RaftServiceHealth::reconnecting(
                                     raft_backoff.attempts(),
@@ -940,15 +959,20 @@ async fn register_raft_service(
     })
 }
 
-/// Synchronizes `PeerAccess` members, revocations, and roles (`Voter` / `Phone` / `Peer`) from the
-/// live Pen snapshot, paired phones list, and active Raft control-plane membership, and forwards
+/// Synchronizes `PeerAccess` members, revocations, and roles (`Phone` vs full `Peer`) from the
+/// live Pen snapshot, paired phones list, and active Raft control-plane state, and forwards
 /// observed peer transport paths (`Direct` vs `Relay`) into the control plane.
+///
+/// Full mesh peers — including active Raft cluster voters — retain `PeerRole::Peer` so cross-node
+/// `RemoteDispatch`, `MemorySync`, `ReadUsage`, and `ControlRaft` all continue working across the
+/// cluster; paired phones remain `PeerRole::Phone` (fail-closed on the peer router) and revoked
+/// members are explicitly revoked.
 pub(crate) fn sync_peer_access_and_paths(
     access: &PeerAccess,
     snapshot: &goat2_mesh::pen::Snapshot,
     phones: &crate::phones::Phones,
     control_plane: Option<&crate::control_plane::ControlPlaneHandle>,
-    bindings: &crate::pen_links::Bindings,
+    _bindings: &crate::pen_links::Bindings,
     pen_links: Option<&crate::pen_links::PenLinks>,
 ) {
     access.set_members(member_ids(snapshot));
@@ -957,11 +981,6 @@ pub(crate) fn sync_peer_access_and_paths(
     }
 
     let phone_ids: BTreeSet<String> = phones.rows().into_iter().map(|p| p.id).collect();
-    let voter_pen_ids: BTreeSet<String> = control_plane
-        .filter(|cp| cp.is_active())
-        .map(|cp| cp.voter_pen_node_ids(Some(bindings)))
-        .unwrap_or_default();
-
     let mut roles: BTreeMap<String, PeerRole> = BTreeMap::new();
     for member in &snapshot.members {
         if member.node_id == snapshot.self_id {
@@ -969,8 +988,6 @@ pub(crate) fn sync_peer_access_and_paths(
         }
         let role = if phone_ids.contains(&member.node_id) {
             PeerRole::Phone
-        } else if voter_pen_ids.contains(&member.node_id) {
-            PeerRole::Voter
         } else {
             PeerRole::Peer
         };
@@ -999,6 +1016,39 @@ pub(crate) fn sync_peer_access_and_paths(
         if !observed_paths.is_empty() {
             cp.observe_peer_paths(observed_paths);
         }
+    }
+}
+
+struct AbortTaskOnDrop<T>(Option<tokio::task::JoinHandle<T>>);
+
+impl<T> AbortTaskOnDrop<T> {
+    fn set(&mut self, handle: tokio::task::JoinHandle<T>) {
+        if let Some(prev) = self.0.replace(handle) {
+            prev.abort();
+        }
+    }
+
+    fn is_some(&self) -> bool {
+        self.0.is_some()
+    }
+}
+
+impl<T> Drop for AbortTaskOnDrop<T> {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+        }
+    }
+}
+
+async fn join_opt<T>(task: &mut AbortTaskOnDrop<T>) -> Result<T, tokio::task::JoinError> {
+    match task.0.as_mut() {
+        Some(handle) => {
+            let res = handle.await;
+            task.0 = None;
+            res
+        }
+        None => std::future::pending().await,
     }
 }
 
@@ -2608,26 +2658,204 @@ mod tests {
         let drain_registry = Arc::new(crate::control::machine::MachineDrainRegistry::new());
         access.bind_drain_registry(drain_registry.clone(), "machine-1".into());
 
-        // Raft voter gets PeerRole::Voter, paired phone gets PeerRole::Phone, other member gets PeerRole::Peer.
+        // Full Raft cluster peer retains PeerRole::Peer (ControlRaft + RemoteDispatch + MemorySync
+        // + ReadUsage), paired phone gets PeerRole::Phone (all capabilities denied), and revoked
+        // / non-member nodes fail closed.
         sync_peer_access_and_paths(&access, &snapshot, &phones, Some(&cp), &bindings, None);
-        assert_eq!(access.member_role(voter_pen), Some(PeerRole::Voter));
+        assert_eq!(access.member_role(voter_pen), Some(PeerRole::Peer));
         assert_eq!(access.member_role(peer_pen), Some(PeerRole::Peer));
         assert_eq!(access.member_role(phone_pen), Some(PeerRole::Phone));
         assert!(access.is_revoked(revoked_pen));
         assert!(access.peer_may(voter_pen, PeerCapability::ControlRaft));
-        assert!(!access.peer_may(voter_pen, PeerCapability::RemoteDispatch));
+        assert!(access.peer_may(voter_pen, PeerCapability::RemoteDispatch));
+        assert!(access.peer_may(voter_pen, PeerCapability::MemorySync));
+        assert!(access.peer_may(voter_pen, PeerCapability::ReadUsage));
         assert!(access.peer_may(peer_pen, PeerCapability::RemoteDispatch));
         assert!(!access.peer_may(phone_pen, PeerCapability::ReadCards));
+        assert!(!access.peer_may(phone_pen, PeerCapability::ControlRaft));
+        assert!(!access.peer_may(revoked_pen, PeerCapability::ReadCards));
+        assert!(!access.peer_may("zzzzzzzzzzzzzzzzzzzzzzzzzz", PeerCapability::ReadCards));
 
-        // Binding drain registry rejects RemoteDispatch immediately when cordoned/draining.
+        // Bound drain registry reports live drain state while keeping stream-level RemoteDispatch
+        // open so running work / receipt replays are never cut off (new launches fail closed in
+        // handle_remote_launch).
         assert_eq!(drain_registry.cordon("machine-1"), Ok(DrainState::Cordoned));
-        assert!(!access.peer_may(peer_pen, PeerCapability::RemoteDispatch));
-        assert!(access.peer_may(peer_pen, PeerCapability::ReadHostStatus));
         assert_eq!(access.reported_drain_state(), Some(DrainState::Cordoned));
+        assert!(access.peer_may(peer_pen, PeerCapability::RemoteDispatch));
+        assert!(access.peer_may(peer_pen, PeerCapability::ReadHostStatus));
 
         assert_eq!(drain_registry.uncordon("machine-1"), Ok(DrainState::Active));
+        assert_eq!(access.reported_drain_state(), Some(DrainState::Active));
         assert!(access.peer_may(peer_pen, PeerCapability::RemoteDispatch));
 
+        cp.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stalled_goat2_raft_registration_does_not_block_goat2_snapshots_or_deliveries() {
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+
+        let dir = tempfile::Builder::new()
+            .prefix("rdpenraftstall")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let data = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir_all(data.join("pen")).unwrap();
+        std::fs::write(data.join("pen/channel"), "release\n").unwrap();
+        let listener = tokio::net::UnixListener::bind(data.join("pen/control.sock")).unwrap();
+
+        let (raft_started_tx, mut raft_started_rx) = mpsc::unbounded_channel::<()>();
+        let (release_raft_tx, release_raft_rx) = tokio::sync::watch::channel(false);
+        let (send_snap2_tx, send_snap2_rx) = tokio::sync::watch::channel(false);
+
+        let fake_node = tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let raft_started_tx = raft_started_tx.clone();
+                let mut release_raft_rx = release_raft_rx.clone();
+                let mut send_snap2_rx = send_snap2_rx.clone();
+                tokio::spawn(async move {
+                    let mut r = BufReader::new(stream);
+                    let mut line = String::new();
+                    if r.read_line(&mut line).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let op: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    if op["op"] == "watch.snapshot" {
+                        let snap1 = snapshot_line(1, "https://relay-1.example");
+                        if r.get_mut().write_all(snap1.as_bytes()).await.is_err() {
+                            return;
+                        }
+                        if send_snap2_rx.wait_for(|v| *v).await.is_ok() {
+                            let snap2 = snapshot_line(2, "https://relay-2.example");
+                            let _ = r.get_mut().write_all(snap2.as_bytes()).await;
+                        }
+                        let mut rest = String::new();
+                        while r.read_line(&mut rest).await.unwrap_or(0) > 0 {}
+                    } else if op["op"] == "service.register" {
+                        let name = op["name"].as_str().unwrap_or("").to_owned();
+                        if name == RAFT_SERVICE {
+                            // Signal that goat2-raft registration started, then stall until released.
+                            let _ = raft_started_tx.send(());
+                            let _ = release_raft_rx.wait_for(|v| *v).await;
+                        }
+                        let answer = serde_json::json!({
+                            "t": "registered",
+                            "id": format!("reg-{name}"),
+                            "name": name,
+                            "port": op["port"],
+                        });
+                        if r.get_mut()
+                            .write_all(format!("{answer}\n").as_bytes())
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
+                        loop {
+                            let mut next = String::new();
+                            if r.read_line(&mut next).await.unwrap_or(0) == 0 {
+                                return;
+                            }
+                            let v: serde_json::Value = serde_json::from_str(&next).unwrap();
+                            let answer = serde_json::json!({"t": "clients", "gen": v["gen"]});
+                            if r.get_mut()
+                                .write_all(format!("{answer}\n").as_bytes())
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+
+        let cp = crate::control_plane::ControlPlaneHandle::start(
+            crate::control_plane::ControlPlaneConfig::standalone(data.clone(), "machine-1".into()),
+        )
+        .await
+        .unwrap();
+        cp.wait_for_leader(Duration::from_secs(10)).await.unwrap();
+
+        let (store, _) = crate::store::LaneAStore::open_unsynced(&data).unwrap();
+        let host = crate::core::Host::open(
+            crate::core::HostOptions::new(data.clone(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+            crate::stall::StallRecorder::open(&data).unwrap(),
+        )
+        .unwrap();
+        let phones = Arc::new(crate::phones::Phones::in_memory());
+        let mesh = MeshParts {
+            links: crate::remote_links::RemoteLinks::new(),
+            bindings: Arc::new(crate::pen_links::Bindings::load(&data)),
+            alerts: Arc::new(Default::default()),
+            current: Arc::new(std::sync::Mutex::new(None)),
+            phones: phones.clone(),
+            on_change: None,
+            control_plane: Some(cp.clone()),
+            drain_registry: None,
+            local_device_id: None,
+            raft_reconnect_policy: RaftReconnectPolicy {
+                initial_delay: Duration::from_millis(20),
+                max_delay: Duration::from_millis(100),
+                stable_after: Duration::from_secs(60),
+            },
+        };
+
+        let run = spawn(Arc::new(host), data.clone(), WsOptions::default(), mesh);
+
+        // Wait until goat2-raft registration is actively stalled inside the child task.
+        tokio::time::timeout(Duration::from_secs(5), raft_started_rx.recv())
+            .await
+            .expect("goat2-raft registration started")
+            .expect("channel open");
+
+        // While goat2-raft is STILL stalled, send snapshot #2 and verify the main Pen loop applies
+        // it immediately without waiting for goat2-raft.
+        send_snap2_tx.send_replace(true);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            if phones.node_for_test().map(|n| n.relays)
+                == Some(vec!["https://relay-2.example".to_owned()])
+            {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "main Pen loop was blocked while goat2-raft registration was stalled"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            cp.raft_service_health().is_none(),
+            "goat2-raft should still be in-flight while snapshot #2 was applied"
+        );
+
+        // Now unblock goat2-raft and confirm it completes cleanly to Registered.
+        release_raft_tx.send_replace(true);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(health) = cp.raft_service_health()
+                && health.state == crate::control_plane::RaftServiceState::Registered
+            {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "goat2-raft did not complete registration after unblocking"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        run.abort();
+        let _ = run.await;
+        fake_node.abort();
         cp.shutdown().await;
     }
 }

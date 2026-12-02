@@ -74,6 +74,7 @@ export interface FleetMachinesTableProps {
   readonly selected: string | null;
   readonly hostControls: FleetHostControlState;
   readonly statusNotice: string | null;
+  readonly statusNoticeIsError?: boolean | undefined;
   readonly onSelect: (id: string) => void;
   readonly onOpenSettings: (machineId: string) => void;
   readonly onToggleCordon?: ((machineId: string) => void) | undefined;
@@ -256,16 +257,16 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
 
       {statusNotice ? (
         <div
-          role="status"
-          aria-live="polite"
+          role={props.statusNoticeIsError ? "alert" : "status"}
+          aria-live={props.statusNoticeIsError ? undefined : "polite"}
           data-fleet-action-feedback=""
           style={{
             backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
             borderRadius: 8,
-            boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+            boxShadow: `${props.statusNoticeIsError ? "var(--goat2-danger-border, #F2C9C9)" : "var(--goat2-border, #ECECEC)"} 0px 0px 0px 1px inset`,
             paddingBlock: 6,
             paddingInline: 10,
-            ...text(12, 16, MUTED),
+            ...text(12, 16, props.statusNoticeIsError ? "var(--goat2-danger-text, #b42318)" : MUTED),
           }}
         >
           {statusNotice}

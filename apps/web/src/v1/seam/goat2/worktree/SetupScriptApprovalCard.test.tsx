@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setWebLocaleForTest } from "../../../../i18n/index.ts";
 import {
+  isValidSha256Digest,
   SetupScriptApprovalCard,
   type SetupScriptApprovalCardProps,
 } from "./SetupScriptApprovalCard.tsx";
@@ -165,5 +166,46 @@ describe("SetupScriptApprovalCard", () => {
     expect(container.querySelector("[data-setup-script-deny]")?.textContent).toBe("거부");
     // No one-sided border-left accent bar.
     expect(container.innerHTML).not.toContain("border-left:");
+  });
+
+  it("fails closed on empty or malformed SHA-256 digests and never invokes onApprove", () => {
+    const malformed = [
+      "",
+      "   ",
+      "abc123",
+      "not-a-sha256",
+      "a".repeat(63),
+      "a".repeat(65),
+      "g".repeat(64),
+    ];
+
+    for (const badDigest of malformed) {
+      expect(isValidSha256Digest(badDigest)).toBe(false);
+      const onApprove = vi.fn();
+      const { container, unmount } = mountCard({ digest: badDigest, onApprove });
+
+      const approveBtn = container.querySelector<HTMLButtonElement>("[data-setup-script-approve]");
+      expect(approveBtn?.disabled).toBe(true);
+      expect(container.querySelector<HTMLButtonElement>("[data-setup-script-copy-digest]")?.disabled).toBe(true);
+
+      const alert = container.querySelector<HTMLElement>('[role="alert"][data-setup-script-invalid-digest]');
+      expect(alert).not.toBeNull();
+      expect(alert?.textContent).toContain("Invalid SHA-256 digest");
+
+      act(() => {
+        approveBtn?.click();
+      });
+      expect(onApprove).not.toHaveBeenCalled();
+      unmount();
+    }
+
+    // Valid uppercase hex matches lowercase previousApprovedDigest without false mismatch.
+    expect(isValidSha256Digest(DIGEST_A.toUpperCase())).toBe(true);
+    const { container } = mountCard({
+      digest: DIGEST_A.toUpperCase(),
+      previousApprovedDigest: DIGEST_A,
+    });
+    expect(container.querySelector("[data-setup-script-approval-card]")?.getAttribute("data-approval-mode")).toBe("first-time");
+    expect(container.querySelector("[data-setup-script-invalid-digest]")).toBeNull();
   });
 });

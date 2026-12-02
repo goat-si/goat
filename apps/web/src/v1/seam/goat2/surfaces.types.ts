@@ -1293,9 +1293,15 @@ export declare const V1FleetScreen: ComponentType<{
   /** A machine row's "Settings…": Settings › Machines on that machine. */
   readonly onOpenSettings: (machineId: string) => void;
   /** Optional host cordon toggle callback. */
-  readonly onCordonMachine?: ((machineId: string, cordoned: boolean) => void) | undefined;
+  readonly onCordonMachine?: ((machineId: string, cordoned: boolean) => void | Promise<void>) | undefined;
   /** Optional host drain toggle callback. */
-  readonly onDrainMachine?: ((machineId: string, draining: boolean) => void) | undefined;
+  readonly onDrainMachine?: ((machineId: string, draining: boolean) => void | Promise<void>) | undefined;
+  /** Optional override for host-reported Raft/control-plane health metadata. */
+  readonly controlPlane?: import("../../../fleet/fleetControlMeta.ts").HostControlPlaneMetadata | null | undefined;
+  /** Optional retry/refresh action for the Raft control-plane recovery banner. */
+  readonly onRetryControlPlane?: (() => void) | undefined;
+  /** Optional details/settings action for the Raft control-plane recovery banner. */
+  readonly onOpenControlPlaneDetails?: (() => void) | undefined;
   /** The host's security alerts (identity alerts), drawn above the graph and under the Analysis header. */
   readonly alerts?: ReactNode;
 }>;
@@ -1472,3 +1478,42 @@ export declare const ComputerUseEscStopNotice: ComponentType<ComputerUseEscStopN
 export declare const ComputerUseApprovalReceipt: ComponentType<ComputerUseApprovalReceiptProps>;
 export declare const ComputerUseEscStopHistoryLine: ComponentType<ComputerUseEscStopHistoryLineProps>;
 export declare function useEscEmergencyStop(options: UseEscEmergencyStopOptions): void;
+
+/** Fail-closed SHA-256 worktree setup-script approval card (staged for dock/settings integration). */
+export interface V1SetupScriptApprovalCardProps {
+  readonly scriptPath: string;
+  readonly projectName?: string | undefined;
+  readonly worktreeName?: string | undefined;
+  readonly digest: string;
+  readonly previousApprovedDigest?: string | null | undefined;
+  readonly scriptPreview?: string | null | undefined;
+  readonly busy?: boolean | undefined;
+  readonly error?: string | null | undefined;
+  readonly onApprove: (digest: string) => void;
+  readonly onDeny: () => void;
+}
+export declare const V1SetupScriptApprovalCard: ComponentType<V1SetupScriptApprovalCardProps>;
+
+/** Collapsible 7-day soft-deleted threads restore shelf for sidebar integration. */
+export interface V1SoftDeletedThreadReceipt {
+  readonly receiptId?: string | undefined;
+  readonly threadId: string;
+  readonly title?: string | null | undefined;
+  readonly projectName?: string | null | undefined;
+  readonly projectId?: string | null | undefined;
+  readonly branch?: string | null | undefined;
+  readonly deletedAt: string;
+  readonly expiresAt: string;
+  readonly restoredAt?: string | null | undefined;
+}
+export interface V1SoftDeletedThreadsShelfProps {
+  readonly receipts: ReadonlyArray<V1SoftDeletedThreadReceipt>;
+  readonly nowMs?: number | undefined;
+  readonly defaultExpanded?: boolean | undefined;
+  readonly loading?: boolean | undefined;
+  readonly pendingThreadId?: string | null | undefined;
+  readonly error?: string | null | undefined;
+  readonly onRestore: (threadId: string) => void;
+  readonly onDeletePermanently: (threadId: string) => void;
+}
+export declare const V1SoftDeletedThreadsShelf: ComponentType<V1SoftDeletedThreadsShelfProps>;

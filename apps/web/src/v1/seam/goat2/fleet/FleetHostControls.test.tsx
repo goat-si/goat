@@ -1,0 +1,214 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { FleetSnapshot, HostSample } from "@goat2/contracts-rs";
+import { setWebLocaleForTest } from "../../../../i18n/index.ts";
+import { V1I18n } from "../i18n.tsx";
+import { FleetScreen } from "./FleetScreen.tsx";
+
+const since = "2026-12-01T00:00:00.000Z";
+const sample: HostSample = {
+  cpuPercent: 20,
+  memoryUsedBytes: 8,
+  memoryTotalBytes: 16,
+  loadPerCore: 0.25,
+  disk: { level: "ok", since, availableBytes: 50, totalBytes: 100 },
+  maxThreads: null,
+  heavySlots: 0,
+  pressure: { level: "ok", since, reasons: [], loadPerCore: 0.25, eventLoopDelayMs: null },
+  admission: { running: 1, waiting: 0, waitingThreadIds: [], maxRuns: null },
+};
+
+function installMinimalShims() {
+  const originalResizeObserver = globalThis.ResizeObserver;
+  const originalMatchMedia = window.matchMedia;
+  class NoopResizeObserver implements ResizeObserver {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+  Object.defineProperty(globalThis, "ResizeObserver", { configurable: true, value: NoopResizeObserver });
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    value: vi.fn().mockReturnValue({
+      matches: false,
+      media: "",
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }),
+  });
+  return () => {
+    Object.defineProperty(globalThis, "ResizeObserver", { configurable: true, value: originalResizeObserver });
+    Object.defineProperty(window, "matchMedia", { configurable: true, value: originalMatchMedia });
+  };
+}
+
+function makeSnapshot(dev1Drain?: string): FleetSnapshot {
+  return {
+    machines: [
+      {
+        status: {
+          machine: { nodeId: "dev-1", name: "Mac Studio" },
+          state: "online",
+          version: "1",
+          ...(dev1Drain !== undefined ? { drainState: dev1Drain } : {}),
+        },
+        sample,
+      },
+    ],
+  } as unknown as FleetSnapshot;
+}
+
+const cleanups: Array<() => void> = [];
+
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0)) cleanup();
+  setWebLocaleForTest(null);
+  document.querySelectorAll("body > [data-v1-portal]").forEach((el) => el.remove());
+  document.body.innerHTML = "";
+  vi.restoreAllMocks();
+});
+
+describe("FleetScreen optimistic reconciliation and async rollback (F8)", () => {
+  it("does not flicker back to stale pre-mutation baseline on intervening telemetry ticks and reconciles once host confirms", () => {
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+    const restoreShims = installMinimalShims();
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const onCordonMachine = vi.fn(() => new Promise<void>(() => {}));
+
+    const renderWith = (snap: FleetSnapshot) => {
+      act(() => {
+        root.render(
+          <V1I18n>
+            <FleetScreen
+              snapshot={snap}
+              unavailable={null}
+              live={true}
+              tab="table"
+              onTab={vi.fn()}
+              selectedMachineId={null}
+              onSelectMachine={vi.fn()}
+              onOpenSettings={vi.fn()}
+              onCordonMachine={onCordonMachine}
+            />
+          </V1I18n>,
+        );
+      });
+    };
+
+    cleanups.push(() => {
+      act(() => root.unmount());
+      container.remove();
+      restoreShims();
+    });
+
+    // Initial snapshot reports dev-1 as cordoned.
+    renderWith(makeSnapshot("cordoned"));
+    expect(container.querySelector('[data-fleet-machine-row="dev-1"] [data-fleet-control-tag="cordoned"]')).not.toBeNull();
+
+    // User clicks Uncordon -> optimistic state becomes active.
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-fleet-host-menu-trigger="dev-1"]')?.click();
+    });
+    act(() => {
+      document.body.querySelector<HTMLButtonElement>('[role="menuitem"][data-fleet-action="cordon"]')?.click();
+    });
+    expect(onCordonMachine).toHaveBeenCalledWith("dev-1", false);
+    expect(container.querySelector('[data-fleet-machine-row="dev-1"] [data-fleet-control-tag]')).toBeNull();
+
+    // A stale telemetry tick arrives STILL reporting "cordoned" -> must NOT flicker back to Cordoned!
+    renderWith(makeSnapshot("cordoned"));
+    expect(container.querySelector('[data-fleet-machine-row="dev-1"] [data-fleet-control-tag]')).toBeNull();
+
+    // Once host confirms a transition away from the baseline (e.g. draining), reconciles immediately.
+    renderWith(makeSnapshot("draining"));
+    expect(container.querySelector('[data-fleet-machine-row="dev-1"] [data-fleet-control-tag="draining"]')).not.toBeNull();
+  });
+
+  it("rolls back optimistic cordon/drain state and shows an accessible error alert when the async mutation rejects", async () => {
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+    const restoreShims = installMinimalShims();
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+
+    let rejectCordon: ((err: Error) => void) | null = null;
+    const onCordonMachine = vi.fn(
+      () =>
+        new Promise<void>((_, reject) => {
+          rejectCordon = reject;
+        }),
+    );
+    const onDrainMachine = vi.fn(() => Promise.reject(new Error("host refused drain")));
+
+    cleanups.push(() => {
+      act(() => root.unmount());
+      container.remove();
+      restoreShims();
+    });
+
+    act(() => {
+      root.render(
+        <V1I18n>
+          <FleetScreen
+            snapshot={makeSnapshot("cordoned")}
+            unavailable={null}
+            live={true}
+            tab="table"
+            onTab={vi.fn()}
+            selectedMachineId={null}
+            onSelectMachine={vi.fn()}
+            onOpenSettings={vi.fn()}
+            onCordonMachine={onCordonMachine}
+            onDrainMachine={onDrainMachine}
+          />
+        </V1I18n>,
+      );
+    });
+
+    // Click Uncordon -> optimistically removes Cordoned tag.
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-fleet-host-menu-trigger="dev-1"]')?.click();
+    });
+    act(() => {
+      document.body.querySelector<HTMLButtonElement>('[role="menuitem"][data-fleet-action="cordon"]')?.click();
+    });
+    expect(container.querySelector('[data-fleet-machine-row="dev-1"] [data-fleet-control-tag]')).toBeNull();
+
+    // Reject the promise -> tag rolls back to authoritative "cordoned" and renders role="alert".
+    await act(async () => {
+      rejectCordon?.(new Error("quorum unavailable"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(container.querySelector('[data-fleet-machine-row="dev-1"] [data-fleet-control-tag="cordoned"]')).not.toBeNull();
+    const alert = container.querySelector<HTMLElement>('[role="alert"][data-fleet-action-feedback]');
+    expect(alert).not.toBeNull();
+    expect(alert?.textContent).toContain("Could not update Mac Studio: quorum unavailable");
+
+    // Korean locale error notice on rejected Drain mutation.
+    act(() => {
+      setWebLocaleForTest("ko");
+    });
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-fleet-host-menu-trigger="dev-1"]')?.click();
+    });
+    await act(async () => {
+      document.body.querySelector<HTMLButtonElement>('[role="menuitem"][data-fleet-action="drain"]')?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.querySelector('[data-fleet-machine-row="dev-1"] [data-fleet-control-tag="cordoned"]')).not.toBeNull();
+    expect(container.querySelector('[role="alert"][data-fleet-action-feedback]')?.textContent).toContain(
+      "Mac Studio 상태를 바꾸지 못했어요: host refused drain",
+    );
+  });
+});

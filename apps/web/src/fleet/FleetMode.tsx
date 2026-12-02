@@ -5,6 +5,7 @@ import * as P from "../paper/parts.tsx";
 import { V1Boundary, V1FleetScreen, V1FleetSidebar } from "@v1/surfaces";
 import type { UiState, UiStore } from "../ui-state/uiState.ts";
 import { useFleetFeed } from "./useFleetFeed.ts";
+import { useFleetControlSync } from "./fleetControlClient.ts";
 import { IdentityAlertList, SECURITY_RED, commandMessage, identityAlerts, useMachineActions } from "./machineActions.tsx";
 import { useClient, useMachineInterest, useMachineOpenState } from "../host/HostProvider.tsx";
 import { useMemo, useState } from "react";
@@ -16,6 +17,7 @@ export function FleetMode(props: { readonly ui: UiState; readonly setUi: UiStore
   const effectiveSidebarOpen = props.sidebarOpen ?? ui.sidebarOpen;
   const client = useClient();
   const feed = useFleetFeed();
+  const fleetControl = useFleetControlSync(feed.snapshot, feed.live);
   const [selected, setSelected] = useState<string | null>(null);
   const machines = feed.snapshot?.machines ?? [];
   const selectedRemoteMachine =
@@ -115,9 +117,14 @@ export function FleetMode(props: { readonly ui: UiState; readonly setUi: UiStore
   return (
     <P.Frame top={props.top} rail={props.rail} sidebar={sidebar}
       main={<V1Boundary data-fleet-main="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, height: "100%" }}>
-        <V1FleetScreen snapshot={feed.snapshot} unavailable={feed.unavailable} live={feed.live}
+        <V1FleetScreen snapshot={fleetControl.snapshot} unavailable={feed.unavailable} live={feed.live}
           tab={ui.fleetTab ?? "table"} onTab={(tab) => setUi({ fleetTab: tab })}
           selectedMachineId={selected} onSelectMachine={setSelected} onOpenSettings={(machineId) => openSettings(machineId)}
+          controlPlane={fleetControl.controlPlane}
+          onCordonMachine={fleetControl.onCordonMachine}
+          onDrainMachine={fleetControl.onDrainMachine}
+          onRetryControlPlane={fleetControl.onRetryControlPlane}
+          onOpenControlPlaneDetails={() => openSettings()}
           alerts={alertsNode} />
       </V1Boundary>} />
   );

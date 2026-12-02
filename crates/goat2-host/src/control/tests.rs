@@ -2476,3 +2476,236 @@ async fn machine_cordon_drain_placement_mcp_handlers_enforce_gate_wake_fleet_and
     assert_eq!(placement_after["eligible"].as_array().unwrap().len(), 1);
     assert!(placement_after["skipped"].as_array().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cordoned_target() {
+    use crate::api::{MachineCordonArgs, ThreadLaunchArgs};
+    use crate::mcp::remote_dispatch::{
+        PeerRpcBody, PeerRpcRequest, RemoteWorkKind, handle_peer_rpc,
+    };
+    use crate::ws::peer::Peer;
+
+    let (host, codex, dir) = make_host(sample_probe(
+        None,
+        vec![sample_model("gpt-6.1-terra", Some(false))],
+    ))
+    .await;
+    let cwd = dir.path().display().to_string();
+    let (full_id, full_caller) = start_person_run(
+        &host,
+        &codex,
+        "cordon-replay",
+        RuntimeMode::FullAccess,
+        &cwd,
+    )
+    .await;
+    let peer = Peer {
+        node_id: "bbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+        name: "remote-peer".into(),
+    };
+
+    // 1. Keyed remote launch succeeds while Active.
+    let first_launch = handle_peer_rpc(
+        &host,
+        &peer,
+        PeerRpcRequest {
+            req_id: "rpc-launch-1".into(),
+            body: PeerRpcBody::LaunchThread {
+                caller_thread_id: full_id.clone(),
+                caller_runtime_mode: RuntimeMode::FullAccess,
+                correlation_id: "corr-idem-1".into(),
+                work_kind: RemoteWorkKind::Launch,
+                title: "Keyed remote work".into(),
+                project_id: None,
+                cwd: Some(cwd.clone()),
+                scratch: None,
+                model_selection: None,
+                fallback_model_selection: None,
+                runtime_mode: Some(RuntimeMode::FullAccess),
+                workspace_strategy: None,
+                message: None,
+                notify_on_completion: false,
+                report_delivery: crate::api::ReportDeliveryMode::None,
+                client_request_id: Some("idem-key-1".into()),
+                caller_thread_title: None,
+                launched_by: None,
+            },
+        },
+    )
+    .await;
+    assert!(
+        first_launch.ok,
+        "initial keyed launch must succeed: {first_launch:?}"
+    );
+    let launched_thread_id = first_launch
+        .value
+        .as_ref()
+        .and_then(|v| v["threadId"].as_str())
+        .expect("launched threadId")
+        .to_owned();
+
+    // 2. Cordon the local host (scope == "local").
+    let cordoned = ok_val(
+        host.machine_cordon(
+            &full_caller,
+            MachineCordonArgs {
+                node_id: "local-dev".into(),
+                client_request_id: "cordon-local-1".into(),
+            },
+        )
+        .await,
+    );
+    assert_eq!(cordoned["drainState"], "cordoned");
+    assert_eq!(cordoned["scope"], "local");
+
+    // 3. Retrying with the SAME clientRequestId replays the existing receipt (deduplicated: true)
+    //    even while cordoned, AND ReadThread / StatusThread still work on the existing thread!
+    let replayed = handle_peer_rpc(
+        &host,
+        &peer,
+        PeerRpcRequest {
+            req_id: "rpc-launch-retry".into(),
+            body: PeerRpcBody::LaunchThread {
+                caller_thread_id: full_id.clone(),
+                caller_runtime_mode: RuntimeMode::FullAccess,
+                correlation_id: "corr-idem-1-retry".into(),
+                work_kind: RemoteWorkKind::Launch,
+                title: "Keyed remote work".into(),
+                project_id: None,
+                cwd: Some(cwd.clone()),
+                scratch: None,
+                model_selection: None,
+                fallback_model_selection: None,
+                runtime_mode: Some(RuntimeMode::FullAccess),
+                workspace_strategy: None,
+                message: None,
+                notify_on_completion: false,
+                report_delivery: crate::api::ReportDeliveryMode::None,
+                client_request_id: Some("idem-key-1".into()),
+                caller_thread_title: None,
+                launched_by: None,
+            },
+        },
+    )
+    .await;
+    assert!(
+        replayed.ok,
+        "retry of existing key must replay while cordoned: {replayed:?}"
+    );
+    let replay_val = replayed.value.expect("replayed value");
+    assert_eq!(replay_val["threadId"], launched_thread_id);
+    assert_eq!(replay_val["deduplicated"], true);
+
+    let status_resp = handle_peer_rpc(
+        &host,
+        &peer,
+        PeerRpcRequest {
+            req_id: "rpc-status".into(),
+            body: PeerRpcBody::StatusThread {
+                caller_thread_id: full_id.clone(),
+                thread_id: ThreadId::new(launched_thread_id.clone()),
+            },
+        },
+    )
+    .await;
+    assert!(
+        status_resp.ok,
+        "StatusThread must still succeed while cordoned: {status_resp:?}"
+    );
+
+    let read_resp = handle_peer_rpc(
+        &host,
+        &peer,
+        PeerRpcRequest {
+            req_id: "rpc-read".into(),
+            body: PeerRpcBody::ReadThread {
+                caller_thread_id: full_id.clone(),
+                thread_id: ThreadId::new(launched_thread_id),
+                before: None,
+                limit: Some(10),
+            },
+        },
+    )
+    .await;
+    assert!(
+        read_resp.ok,
+        "ReadThread must still succeed while cordoned: {read_resp:?}"
+    );
+
+    // 4. A brand-new clientRequestId AND an unkeyed launch both fail closed with placement_cordoned.
+    for (req_id, key) in [
+        ("rpc-new-keyed", Some("idem-key-new".to_owned())),
+        ("rpc-unkeyed", None),
+    ] {
+        let refused = handle_peer_rpc(
+            &host,
+            &peer,
+            PeerRpcRequest {
+                req_id: req_id.into(),
+                body: PeerRpcBody::LaunchThread {
+                    caller_thread_id: full_id.clone(),
+                    caller_runtime_mode: RuntimeMode::FullAccess,
+                    correlation_id: format!("corr-{req_id}"),
+                    work_kind: RemoteWorkKind::Launch,
+                    title: "New launch while cordoned".into(),
+                    project_id: None,
+                    cwd: Some(cwd.clone()),
+                    scratch: None,
+                    model_selection: None,
+                    fallback_model_selection: None,
+                    runtime_mode: Some(RuntimeMode::FullAccess),
+                    workspace_strategy: None,
+                    message: None,
+                    notify_on_completion: false,
+                    report_delivery: crate::api::ReportDeliveryMode::None,
+                    client_request_id: key,
+                    caller_thread_title: None,
+                    launched_by: None,
+                },
+            },
+        )
+        .await;
+        assert!(!refused.ok, "{req_id} must fail closed when cordoned");
+        let err = refused.error.expect("error");
+        assert_eq!(err.code, ErrorCode::FailedPrecondition);
+        assert_eq!(err.reason, "placement_cordoned");
+    }
+
+    // 5. Cordoning a remote nodeId (scope == "outbound_only") blocks outbound thread.launch to it.
+    let remote_cordoned = ok_val(
+        host.machine_cordon(
+            &full_caller,
+            MachineCordonArgs {
+                node_id: "remote-worker-1".into(),
+                client_request_id: "cordon-remote-1".into(),
+            },
+        )
+        .await,
+    );
+    assert_eq!(remote_cordoned["drainState"], "cordoned");
+    assert_eq!(remote_cordoned["scope"], "outbound_only");
+
+    let outbound_res = host
+        .thread_launch(
+            &full_caller,
+            ThreadLaunchArgs {
+                host: Some("remote-worker-1".into()),
+                title: "Outbound to cordoned peer".into(),
+                project_id: None,
+                cwd: Some(cwd),
+                scratch: None,
+                model_selection: None,
+                runtime_mode: Some(RuntimeMode::FullAccess),
+                workspace_strategy: None,
+                message: None,
+                notify_on_completion: None,
+                report_delivery: None,
+                client_request_id: Some("outbound-cordoned-1".into()),
+                generate_title: None,
+            },
+        )
+        .await;
+    let (code, reason, _) = err_parts(outbound_res);
+    assert_eq!(code, ErrorCode::FailedPrecondition);
+    assert_eq!(reason, "placement_cordoned");
+}

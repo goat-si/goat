@@ -754,6 +754,7 @@ fn config_from_env_supports_cluster_mode_peers_and_dynamic_direct_vs_relay_timin
     {
         let _env = MultiEnvRestore::set(&[
             (CONTROL_PLANE_ENV, Some("cluster")),
+            (CONTROL_PLANE_NODE_ID_ENV, Some("1")),
             (
                 CONTROL_PLANE_PEERS_ENV,
                 Some("2:m2:bbbbbbbbbbbbbbbbbbbbbbbbbb:relay:voter"),
@@ -761,6 +762,7 @@ fn config_from_env_supports_cluster_mode_peers_and_dynamic_direct_vs_relay_timin
             (CONTROL_PLANE_TRANSPORT_ENV, Some("direct")),
         ]);
         let cfg = ControlPlaneConfig::from_env(tmp.path().to_path_buf(), "m1".into());
+        assert_eq!(cfg.config_error, None);
         assert_eq!(cfg.transport_mode, ControlTransportMode::Direct);
         assert_eq!(cfg.timings, ControlTimings::direct());
     }
@@ -1030,4 +1032,176 @@ async fn multi_node_bootstrap_leadership_failover_and_dynamic_timings_health() {
     for (_, h) in survivors {
         h.shutdown().await;
     }
+}
+
+#[tokio::test]
+async fn cluster_mode_missing_node_id_fails_closed_and_unjoined_follower_has_no_fabricated_voters()
+{
+    let tmp = tempfile::tempdir().unwrap();
+
+    // 1. Missing GOAT2_CONTROL_PLANE_NODE_ID in cluster mode without cluster.json fails closed
+    //    and writes no cluster.json.
+    let cfg = {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _env = MultiEnvRestore::set(&[
+            (CONTROL_PLANE_ENV, Some("cluster")),
+            (CONTROL_PLANE_CLUSTER_ID_ENV, Some("c-missing-id")),
+            (CONTROL_PLANE_NODE_ID_ENV, None),
+            (CONTROL_PLANE_BOOTSTRAP_ENV, None),
+            (CONTROL_PLANE_PEERS_ENV, None),
+        ]);
+        ControlPlaneConfig::from_env(tmp.path().to_path_buf(), "m-fresh".into())
+    };
+    assert!(cfg.config_error.is_some());
+    assert!(matches!(
+        ControlPlaneHandle::start(cfg).await,
+        Err(ControlPlaneError::Initialize(_))
+    ));
+    assert!(
+        !tmp.path().join("control").join("cluster.json").exists(),
+        "fail-closed missing node id must not write cluster.json"
+    );
+
+    // 2. An existing cluster.json resumes cleanly even when GOAT2_CONTROL_PLANE_NODE_ID is unset.
+    let dir = ControlDir::open(tmp.path()).unwrap();
+    dir.save_cluster(&ClusterInfo {
+        v: 1,
+        cluster_id: "c-existing".into(),
+        lineage: LineageId::first(),
+        node_id: 2,
+        machine: "m-existing".into(),
+        superseded_by: None,
+    })
+    .unwrap();
+    let mut resume_cfg = {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _env = MultiEnvRestore::set(&[
+            (CONTROL_PLANE_ENV, Some("cluster")),
+            (CONTROL_PLANE_NODE_ID_ENV, None),
+            (
+                CONTROL_PLANE_PEERS_ENV,
+                Some(
+                    "1:m1:aaaaaaaaaaaaaaaaaaaaaaaaaa:direct:voter,3:m3:cccccccccccccccccccccccccc:direct:voter",
+                ),
+            ),
+        ]);
+        ControlPlaneConfig::from_env(tmp.path().to_path_buf(), "m-existing".into())
+    };
+    assert_eq!(resume_cfg.config_error, None);
+    resume_cfg.timings = fast_timings();
+    let resumed = ControlPlaneHandle::start(resume_cfg).await.unwrap();
+    // Unjoined follower must NOT fabricate voter_ids from configured env peers before real Raft membership commits.
+    assert!(
+        resumed.voter_node_ids().is_empty(),
+        "unjoined follower must not pre-seed voter_ids from env peers: {:?}",
+        resumed.voter_node_ids()
+    );
+    resumed.shutdown().await;
+}
+
+#[tokio::test]
+async fn leader_background_peer_sync_converges_three_node_cluster_automatically() {
+    let dir1 = tempfile::tempdir().unwrap();
+    let dir2 = tempfile::tempdir().unwrap();
+    let dir3 = tempfile::tempdir().unwrap();
+
+    let router = Arc::new(InProcClusterRouter::default());
+    let pen1 = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let pen2 = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let pen3 = "cccccccccccccccccccccccccc";
+
+    let all_peers = vec![
+        ClusterPeerConfig::new(1, "m1")
+            .with_pen_node_id(pen1)
+            .with_path(VoterPath::Direct),
+        ClusterPeerConfig::new(2, "m2")
+            .with_pen_node_id(pen2)
+            .with_path(VoterPath::Direct),
+        ClusterPeerConfig::new(3, "m3")
+            .with_pen_node_id(pen3)
+            .with_path(VoterPath::Direct),
+    ];
+
+    // Node 1 bootstraps as a single voter with configured peers; background leader peer sync
+    // must automatically add nodes 2 & 3 as learners and promote all 3 to voters with zero manual calls.
+    let mut cfg1 = ControlPlaneConfig::cluster_member(
+        dir1.path().to_path_buf(),
+        "m1".into(),
+        1,
+        "cluster-auto-sync",
+        true,
+    )
+    .with_peers(all_peers.clone());
+    cfg1.timings = fast_timings();
+
+    let mut cfg2 = ControlPlaneConfig::cluster_member(
+        dir2.path().to_path_buf(),
+        "m2".into(),
+        2,
+        "cluster-auto-sync",
+        false,
+    )
+    .with_peers(all_peers.clone());
+    cfg2.timings = fast_timings();
+
+    let mut cfg3 = ControlPlaneConfig::cluster_member(
+        dir3.path().to_path_buf(),
+        "m3".into(),
+        3,
+        "cluster-auto-sync",
+        false,
+    )
+    .with_peers(all_peers);
+    cfg3.timings = fast_timings();
+
+    let node2 = ControlPlaneHandle::start_with_dialer(
+        cfg2,
+        Arc::new(InProcDialer {
+            caller_pen_node_id: pen2.into(),
+            router: router.clone(),
+        }),
+    )
+    .await
+    .unwrap();
+    let node3 = ControlPlaneHandle::start_with_dialer(
+        cfg3,
+        Arc::new(InProcDialer {
+            caller_pen_node_id: pen3.into(),
+            router: router.clone(),
+        }),
+    )
+    .await
+    .unwrap();
+    router.register(2, node2.clone());
+    router.register(3, node3.clone());
+
+    let node1 = ControlPlaneHandle::start_with_dialer(
+        cfg1,
+        Arc::new(InProcDialer {
+            caller_pen_node_id: pen1.into(),
+            router: router.clone(),
+        }),
+    )
+    .await
+    .unwrap();
+    router.register(1, node1.clone());
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let h1 = node1.health_snapshot().await;
+        let h2 = node2.health_snapshot().await;
+        let h3 = node3.health_snapshot().await;
+        if h1.voters == 3 && h2.voters == 3 && h3.voters == 3 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "background leader peer sync did not converge to 3 voters: h1={h1:?}, h2={h2:?}, h3={h3:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+
+    node1.shutdown().await;
+    node2.shutdown().await;
+    node3.shutdown().await;
 }
