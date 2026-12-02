@@ -3640,6 +3640,13 @@ Pure TS/Web slice wiring v1 thread context chip drag-and-drop into `V1ThreadComp
 
 `apps/web/src/v1/seam/goat2/timeline/screenCellRow.ts` and its test adapt GOAT 1 `apps/server/src/cua/ScreenCellRow.ts` and `ScreenCellRow.test.ts` @ `916b5ccc1b2`; host dispatch records bounded, sanitized per-call receipts and recovery carries them onto the existing timeline row. Its visible title and outcome-count summary use the lifted formatter, with expanded call details, conservative unknown outcomes and receipt-preserving partial updates. Prototype-safe verb lookup is new hardening; browser subjects outside the fixed v1 TLD list are omitted or rendered as web page.
 
+## Lane L3b / W2-E: Computer-use audit and history association (2026-12-03)
+
+| GOAT 2 | GOAT 1 (`origin/dev` @ `916b5ccc1b2`) | Treatment |
+|---|---|---|
+| `crates/goat2-host/src/cua/audit_log.rs`, `cua/{desk,engine}.rs` | `apps/server/src/maintenance/MaintenanceAudit.ts:51-82`; `apps/server/src/cua/ComputerUseHistory.ts:15-70` | Adapted the append-only JSONL writer and v1's method/target/verdict record: directory 0700, file 0600, complete synced records, torn-tail recovery and rollback. The CUA attempt/terminal phases and fail-closed effect boundaries are new GOAT 2 behavior. Refusal reasons are a closed vocabulary; arguments, typed text, raw errors and captures are never stored. Attempts and refused calls omit target identifiers; successful records use only the engine-resolved bundle. The current S2/S3/S6 call gates remain in their original order. |
+| `apps/web/src/v1/seam/goat2/timeline/screenCellThumbnails.tsx`, `apps/web/src/v1/seam/components/chat/ComputerUseHistorySection.tsx` | `apps/server/src/cua/ComputerUseCallApps.ts:157-162`, `apps/web/src/components/chat/ComputerUseHistorySection.tsx` | Adapted explicit host-envelope cell association, conservative one-to-one fallback matching, latest-occurrence dedup and terminal-status thumbnails. No remote-start code or v1 styling was copied. |
+
 ## Wave B-2: Checkpoint Rollback, Turn Fork (`onForkFromRun`) & Codex Mid-Turn Live Diff (2026-12-02)
 
 | GOAT 2 | GOAT 1 (`origin/dev` @ `916b5ccc1b2`) | Treatment |
