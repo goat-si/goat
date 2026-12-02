@@ -28,13 +28,19 @@ Design sources: PRD Part 1 (`prd-src/part1/{runtime,storage,model,mcp}.md`),
 - `goat2-host connect [--data-dir D] [--json]` reports the local host's attachment URL and
   identity after checking `/health`. It exits 1 when no host answers and never prints the token;
   clients read the token from the private `host.json` file.
-- `goat2-host update --archive FILE [--sha256 HEX] [--prefix DIR] [--data-dir D] [--yes | --stage-only]`
-  verifies a `.tar.gz` or `.zip` against the given SHA-256 or the adjacent `SHA256SUMS`,
-  stages its version and switches installer-owned launchers after any service update succeeds.
+- `goat2-host update --archive FILE [--sha256 HEX] [--signature FILE] [--public-key FILE] [--prefix DIR] [--data-dir D] [--yes | --stage-only]`
+  verifies an Ed25519 release signature in-process (over `SHA256SUMS` / `SHA256SUMS.sig` or the
+  copied archive) against the trusted public key (`--public-key`, `GOAT2_RELEASE_PUBLIC_KEY_PATH`,
+  or `GOAT2_RELEASE_PUBLIC_KEY`) and verifies the `.tar.gz` or `.zip` SHA-256 and extracted binary
+  digest BEFORE executing the staged binary's `version` check. It then stages its version and
+  switches installer-owned launchers after any service update succeeds.
   Pass `--stage-only` (mutually exclusive with `--yes`) to download, verify, and publish into
   `<prefix>/versions/<version>` without switching launchers or restarting any running service.
   Alternatively use `--base-url URL`
   (or `GOAT2_RELEASE_BASE_URL`) and `--version VERSION` (default `latest`); no URL is built in.
+  Remote release URLs must use `https://` (enforcing HTTPS-only redirects up to 3 hops);
+  cleartext `http://` is permitted only for loopback hosts (`127.0.0.1`, `::1`, `localhost`) for
+  local tests with redirects disabled (`--max-redirs 0`).
   A running installed service remains on its old version unless an interactive confirmation or
   `--yes` approves a restart. The command reports when a service restart and launcher switch remain pending.
 - `goat2-host service install [--no-start] [--data-dir D] [--allow-dev-binary]` and

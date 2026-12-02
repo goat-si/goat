@@ -1010,6 +1010,10 @@ impl McpHost for Fake {
             "ssh.thread_launch" => "ssh.thread_launch",
             "ssh.host_list" => "ssh.host_list",
             "ssh.host_status" => "ssh.host_status",
+            "remote_update.status" => "remote_update.status",
+            "remote_update.pre_stage" => "remote_update.pre_stage",
+            "remote_update.apply_staged_restart" => "remote_update.apply_staged_restart",
+            "remote_update.rollback" => "remote_update.rollback",
             _ => return None,
         };
         self.routes.lock().unwrap().push(leaked);
@@ -1854,6 +1858,21 @@ fn registry_examples_decode() {
                 "machine.color_set" => {
                     serde_json::from_value::<goat2_contracts::MachineColorSetInput>(a).map(|_| ())
                 }
+                "remote_update.status" => {
+                    serde_json::from_value::<extra_dispatch::RemoteUpdateStatusArgs>(a).map(|_| ())
+                }
+                "remote_update.pre_stage" => {
+                    serde_json::from_value::<extra_dispatch::RemoteUpdatePreStageArgs>(a)
+                        .map(|_| ())
+                }
+                "remote_update.apply_staged_restart" => {
+                    serde_json::from_value::<extra_dispatch::RemoteUpdateApplyStagedRestartArgs>(a)
+                        .map(|_| ())
+                }
+                "remote_update.rollback" => {
+                    serde_json::from_value::<extra_dispatch::RemoteUpdateRollbackArgs>(a)
+                        .map(|_| ())
+                }
                 // These meta tools use JSON values directly instead of dedicated serde types.
                 "surface.describe" | "surface.call" => {
                     let validator = jsonschema::validator_for(&e["inputSchema"]).unwrap();
@@ -2191,6 +2210,16 @@ fn registry_schema_fields_match_structs() {
                 e,
                 goat2_contracts::codegen::schema_value::<goat2_contracts::MachineColorSetInput>(),
             ),
+            "remote_update.status" => {
+                let mut full = e.clone();
+                full["examples"][0]["args"] = json!({ "target": "dev-linux-1" });
+                fields::<extra_dispatch::RemoteUpdateStatusArgs>(&full);
+            }
+            "remote_update.pre_stage" => fields::<extra_dispatch::RemoteUpdatePreStageArgs>(e),
+            "remote_update.apply_staged_restart" => {
+                fields::<extra_dispatch::RemoteUpdateApplyStagedRestartArgs>(e)
+            }
+            "remote_update.rollback" => fields::<extra_dispatch::RemoteUpdateRollbackArgs>(e),
             // Generated from the contract struct itself; examples omit optional fields.
             "screen.run" => assert_eq!(
                 e["inputSchema"],
@@ -2368,7 +2397,11 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "queue.resume"
                 | "ssh.thread_launch"
                 | "ssh.host_list"
-                | "ssh.host_status" => {
+                | "ssh.host_status"
+                | "remote_update.status"
+                | "remote_update.pre_stage"
+                | "remote_update.apply_staged_restart"
+                | "remote_update.rollback" => {
                     assert_eq!(result["status"], "ok", "{path}: {result}");
                     assert_eq!(result["value"], json!({}), "{path}: {result}");
                     assert_eq!(&recorded[before..], &[path]);

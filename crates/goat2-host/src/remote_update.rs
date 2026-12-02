@@ -189,7 +189,7 @@ fn collect_input_aliases(
 /// Registry mapping all aliases of a physical machine (`pen-<name>`, `pen-<nodeId>`, raw
 /// `<nodeId>`, Tailscale MagicDNS/FQDN/IP, SSH aliases, and canonical `device_id`) to one
 /// [CanonicalMachineKey]. Never silently merges two distinct known `device_id`s.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct MachineIdentityRegistry {
     alias_to_key: HashMap<String, CanonicalMachineKey>,
     key_to_device: HashMap<CanonicalMachineKey, String>,
@@ -563,6 +563,15 @@ pub enum UpdatePhase {
         version: String,
         staged_path: PathBuf,
     },
+    RollingBack {
+        target_version: Option<String>,
+        reason: String,
+    },
+    RolledBack {
+        restored_version: Option<String>,
+        failed_version: Option<String>,
+        reason: String,
+    },
     Applied {
         version: String,
     },
@@ -570,6 +579,22 @@ pub enum UpdatePhase {
         version: String,
         reason: String,
     },
+}
+
+/// Recorded pre-update state captured for atomic rollback on failure or explicit rollback.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RollbackSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_staged: Option<StagedArtifact>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rolled_back_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// Snapshot of a single canonical remote machine's update state.
@@ -581,6 +606,10 @@ pub struct RemoteUpdateStatus {
     pub staged: Option<StagedArtifact>,
     pub active_version: Option<String>,
     pub coalesced_requests: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_rollback: Option<RollbackSnapshot>,
 }
 
 impl RemoteUpdateStatus {
@@ -591,8 +620,233 @@ impl RemoteUpdateStatus {
             staged: None,
             active_version: None,
             coalesced_requests: 0,
+            previous_version: None,
+            last_rollback: None,
         }
     }
+}
+
+/// Operation class checked by [authorize_remote_update].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteUpdateAction {
+    ReadStatus,
+    RegisterTarget,
+    PreStage,
+    ApplyStagedRestart,
+    Rollback,
+}
+
+impl RemoteUpdateAction {
+    pub fn is_mutating(self) -> bool {
+        !matches!(self, Self::ReadStatus)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ReadStatus => "status",
+            Self::RegisterTarget => "register_target",
+            Self::PreStage => "pre_stage",
+            Self::ApplyStagedRestart => "apply_staged_restart",
+            Self::Rollback => "rollback",
+        }
+    }
+}
+
+/// Authenticated caller role evaluated fail-closed before any remote-update operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoteUpdateRole {
+    /// Local host owner authenticated with the host UI bearer token.
+    HostOwner,
+    /// Authenticated mesh peer proved by Pen member identity.
+    MeshPeer {
+        node_id: String,
+        has_remote_update_capability: bool,
+        is_self: bool,
+        is_phone: bool,
+        revoked: bool,
+    },
+    /// Authenticated MCP caller bound to a thread on this host.
+    McpCaller {
+        thread_id: String,
+        is_owner_root: bool,
+        is_child_or_worker: bool,
+    },
+    /// Paired phone client (never permitted to orchestrate remote updates).
+    PhoneClient,
+    /// Unauthenticated caller (always denied).
+    Unauthenticated,
+}
+
+/// Authenticated caller context passed to [authorize_remote_update].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteUpdateCaller {
+    pub role: RemoteUpdateRole,
+    pub principal: String,
+}
+
+impl RemoteUpdateCaller {
+    pub fn host_owner(principal: impl Into<String>) -> Self {
+        Self {
+            role: RemoteUpdateRole::HostOwner,
+            principal: principal.into(),
+        }
+    }
+
+    pub fn mesh_peer(
+        node_id: impl Into<String>,
+        has_remote_update_capability: bool,
+        is_self: bool,
+        is_phone: bool,
+        revoked: bool,
+    ) -> Self {
+        let node_id = node_id.into();
+        let principal = format!("peer:{node_id}");
+        Self {
+            role: RemoteUpdateRole::MeshPeer {
+                node_id,
+                has_remote_update_capability,
+                is_self,
+                is_phone,
+                revoked,
+            },
+            principal,
+        }
+    }
+
+    pub fn mcp_caller(
+        thread_id: impl Into<String>,
+        is_owner_root: bool,
+        is_child_or_worker: bool,
+    ) -> Self {
+        let thread_id = thread_id.into();
+        let principal = format!("mcp:{thread_id}");
+        Self {
+            role: RemoteUpdateRole::McpCaller {
+                thread_id,
+                is_owner_root,
+                is_child_or_worker,
+            },
+            principal,
+        }
+    }
+
+    pub fn phone_client(principal: impl Into<String>) -> Self {
+        Self {
+            role: RemoteUpdateRole::PhoneClient,
+            principal: principal.into(),
+        }
+    }
+
+    pub fn unauthenticated() -> Self {
+        Self {
+            role: RemoteUpdateRole::Unauthenticated,
+            principal: "anonymous".to_owned(),
+        }
+    }
+}
+
+/// Fail-closed authorization gate for every remote-update read and mutation.
+pub fn authorize_remote_update(
+    caller: &RemoteUpdateCaller,
+    action: RemoteUpdateAction,
+) -> Result<(), RemoteUpdateError> {
+    match &caller.role {
+        RemoteUpdateRole::HostOwner => {
+            if caller.principal.trim().is_empty() {
+                return Err(RemoteUpdateError::Unauthorized {
+                    principal: caller.principal.clone(),
+                    reason: "missing host owner principal".to_owned(),
+                });
+            }
+            Ok(())
+        }
+        RemoteUpdateRole::MeshPeer {
+            node_id,
+            has_remote_update_capability,
+            is_self,
+            is_phone,
+            revoked,
+        } => {
+            if node_id.trim().is_empty() {
+                return Err(RemoteUpdateError::Unauthorized {
+                    principal: caller.principal.clone(),
+                    reason: "mesh peer identity is empty".to_owned(),
+                });
+            }
+            if *is_self {
+                return Err(RemoteUpdateError::Unauthorized {
+                    principal: caller.principal.clone(),
+                    reason: "host self-peer is not allowed to invoke remote update".to_owned(),
+                });
+            }
+            if *is_phone {
+                return Err(RemoteUpdateError::Unauthorized {
+                    principal: caller.principal.clone(),
+                    reason: "phone peer is not allowed to invoke remote update".to_owned(),
+                });
+            }
+            if *revoked {
+                return Err(RemoteUpdateError::Unauthorized {
+                    principal: caller.principal.clone(),
+                    reason: "revoked mesh member is not allowed to invoke remote update".to_owned(),
+                });
+            }
+            if !*has_remote_update_capability {
+                return Err(RemoteUpdateError::Unauthorized {
+                    principal: caller.principal.clone(),
+                    reason: format!(
+                        "mesh peer lacks RemoteUpdate capability for action '{}'",
+                        action.as_str()
+                    ),
+                });
+            }
+            Ok(())
+        }
+        RemoteUpdateRole::McpCaller {
+            thread_id,
+            is_owner_root,
+            is_child_or_worker,
+        } => {
+            if thread_id.trim().is_empty() {
+                return Err(RemoteUpdateError::Unauthorized {
+                    principal: caller.principal.clone(),
+                    reason: "MCP caller thread identity is empty".to_owned(),
+                });
+            }
+            if !action.is_mutating() {
+                return Ok(());
+            }
+            if *is_child_or_worker || !*is_owner_root {
+                return Err(RemoteUpdateError::Unauthorized {
+                    principal: caller.principal.clone(),
+                    reason: format!(
+                        "only a top-level owner thread may invoke mutating remote update action '{}'",
+                        action.as_str()
+                    ),
+                });
+            }
+            Ok(())
+        }
+        RemoteUpdateRole::PhoneClient => Err(RemoteUpdateError::Unauthorized {
+            principal: caller.principal.clone(),
+            reason: "phone tokens are not authorized for remote update operations".to_owned(),
+        }),
+        RemoteUpdateRole::Unauthenticated => Err(RemoteUpdateError::Unauthorized {
+            principal: caller.principal.clone(),
+            reason: "authentication is required for remote update operations".to_owned(),
+        }),
+    }
+}
+
+/// Outcome of an explicit [RemoteUpdateCoordinator::rollback].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum RollbackOutcome {
+    RolledBack {
+        machine: CanonicalMachineKey,
+        restored_version: Option<String>,
+        cleared_version: Option<String>,
+    },
 }
 
 /// Permit returned immediately by [RemoteUpdateCoordinator::issue_session_permit] without blocking
@@ -656,6 +910,8 @@ pub enum ApplyOutcome {
 /// Errors returned by [RemoteUpdateCoordinator].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RemoteUpdateError {
+    #[error("unauthorized remote update caller '{principal}': {reason}")]
+    Unauthorized { principal: String, reason: String },
     #[error(transparent)]
     Identity(#[from] IdentityError),
     #[error("invalid target version '{0}'")]
@@ -666,6 +922,8 @@ pub enum RemoteUpdateError {
     OperationInProgress { machine: CanonicalMachineKey },
     #[error("no pre-staged release exists for '{machine}'")]
     NotPreStaged { machine: CanonicalMachineKey },
+    #[error("no previous version or staged release exists to roll back for '{machine}'")]
+    NothingToRollback { machine: CanonicalMachineKey },
     #[error(
         "staged release version mismatch for '{machine}' (expected '{expected}', staged '{staged}')"
     )]
@@ -686,6 +944,20 @@ pub enum RemoteUpdateError {
         version: String,
         reason: String,
     },
+    #[error("restart failed for '{machine}' ({version}) and rolled back atomically: {reason}")]
+    RestartRolledBack {
+        machine: CanonicalMachineKey,
+        version: String,
+        reason: String,
+        restored_version: Option<String>,
+    },
+    #[error("rollback failed for '{machine}' ({version}): {rollback_reason} (trigger: {reason})")]
+    RollbackFailed {
+        machine: CanonicalMachineKey,
+        version: String,
+        reason: String,
+        rollback_reason: String,
+    },
     #[error("update operation for '{machine}' was cancelled")]
     Cancelled { machine: CanonicalMachineKey },
     #[error("remote update coordinator closed")]
@@ -703,13 +975,126 @@ enum InFlightOp {
         version: String,
         rx: watch::Receiver<Option<Result<String, RemoteUpdateError>>>,
     },
+    Rollback {
+        op_id: u64,
+    },
 }
 
 impl InFlightOp {
     fn op_id(&self) -> u64 {
         match self {
-            Self::PreStage { op_id, .. } | Self::Restart { op_id, .. } => *op_id,
+            Self::PreStage { op_id, .. }
+            | Self::Restart { op_id, .. }
+            | Self::Rollback { op_id } => *op_id,
         }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedCoordinatorState {
+    registry: MachineIdentityRegistry,
+    statuses: BTreeMap<CanonicalMachineKey, RemoteUpdateStatus>,
+}
+
+fn load_persisted_state(path: &std::path::Path) -> Option<PersistedCoordinatorState> {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(err) => {
+            tracing::warn!(%err, path = %path.display(), "remote update state file unreadable; starting fresh");
+            return None;
+        }
+    };
+    let mut parsed: PersistedCoordinatorState = match serde_json::from_slice(&bytes) {
+        Ok(p) => p,
+        Err(err) => {
+            tracing::warn!(%err, path = %path.display(), "remote update state file corrupt; starting fresh");
+            return None;
+        }
+    };
+    // Any transient in-flight phase left by a previous process cannot still be running.
+    for status in parsed.statuses.values_mut() {
+        match &status.phase {
+            UpdatePhase::Queued { version, .. }
+            | UpdatePhase::Transferring { version, .. }
+            | UpdatePhase::Restarting { version, .. } => {
+                status.phase = UpdatePhase::Failed {
+                    version: version.clone(),
+                    reason: "interrupted by host restart".to_owned(),
+                };
+            }
+            UpdatePhase::RollingBack { target_version, .. } => {
+                status.phase = UpdatePhase::Failed {
+                    version: target_version
+                        .clone()
+                        .unwrap_or_else(|| "unknown".to_owned()),
+                    reason: "rollback interrupted by host restart".to_owned(),
+                };
+            }
+            UpdatePhase::Idle
+            | UpdatePhase::PreStaged { .. }
+            | UpdatePhase::RolledBack { .. }
+            | UpdatePhase::Applied { .. }
+            | UpdatePhase::Failed { .. } => {}
+        }
+    }
+    Some(parsed)
+}
+
+fn persist_state_snapshot(
+    state: &Arc<Mutex<CoordinatorState>>,
+    persist_lock: &Arc<Mutex<()>>,
+    state_path: Option<&std::path::Path>,
+) {
+    let Some(path) = state_path else {
+        return;
+    };
+    let _write_guard = persist_lock.lock().unwrap_or_else(|p| p.into_inner());
+    let snapshot = {
+        let guard = state.lock().unwrap_or_else(|p| p.into_inner());
+        PersistedCoordinatorState {
+            registry: guard.registry.clone(),
+            statuses: guard.statuses.clone(),
+        }
+    };
+    if let Some(parent) = path.parent()
+        && let Err(err) = std::fs::create_dir_all(parent)
+    {
+        tracing::warn!(%err, path = %path.display(), "failed to create remote update state directory");
+        return;
+    }
+    let bytes = match serde_json::to_vec_pretty(&snapshot) {
+        Ok(b) => b,
+        Err(err) => {
+            tracing::warn!(%err, "failed to serialize remote update state");
+            return;
+        }
+    };
+    let tmp = path.with_extension(format!("json.tmp.{}", uuid::Uuid::new_v4().simple()));
+    let write_res: std::io::Result<()> = (|| {
+        use std::io::Write as _;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&tmp)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, path)
+    })();
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        tracing::warn!(%err, path = %path.display(), "failed to persist remote update state");
     }
 }
 
@@ -725,6 +1110,8 @@ struct CoordinatorState {
 /// two-phase pre-staging before restart.
 pub struct RemoteUpdateCoordinator {
     state: Arc<Mutex<CoordinatorState>>,
+    state_path: Option<PathBuf>,
+    persist_lock: Arc<Mutex<()>>,
     host_push_semaphore: Arc<Semaphore>,
     max_host_push_concurrency: usize,
     active_host_pushes: Arc<AtomicUsize>,
@@ -744,11 +1131,36 @@ impl Default for RemoteUpdateCoordinator {
 }
 
 impl RemoteUpdateCoordinator {
-    /// Creates a coordinator with the specified maximum concurrent host-push transfers.
+    /// Creates an in-memory coordinator with the specified maximum concurrent host-push transfers.
     pub fn new(max_host_push_concurrency: NonZeroUsize) -> Self {
+        Self::with_optional_state_path(None, max_host_push_concurrency)
+    }
+
+    /// Opens a persistent coordinator backed by `state_path` (atomic mode-0600 JSON writes),
+    /// loading any previously recorded targets, staged artifacts, active/previous versions, and
+    /// rollback metadata so rollbacks remain available across host restarts.
+    pub fn open(state_path: PathBuf, max_host_push_concurrency: NonZeroUsize) -> Self {
+        Self::with_optional_state_path(Some(state_path), max_host_push_concurrency)
+    }
+
+    fn with_optional_state_path(
+        state_path: Option<PathBuf>,
+        max_host_push_concurrency: NonZeroUsize,
+    ) -> Self {
         let cap = max_host_push_concurrency.get();
+        let initial = state_path
+            .as_deref()
+            .and_then(load_persisted_state)
+            .map(|p| CoordinatorState {
+                registry: p.registry,
+                statuses: p.statuses,
+                in_flight: HashMap::new(),
+            })
+            .unwrap_or_default();
         Self {
-            state: Arc::new(Mutex::new(CoordinatorState::default())),
+            state: Arc::new(Mutex::new(initial)),
+            state_path,
+            persist_lock: Arc::new(Mutex::new(())),
             host_push_semaphore: Arc::new(Semaphore::new(cap)),
             max_host_push_concurrency: cap,
             active_host_pushes: Arc::new(AtomicUsize::new(0)),
@@ -758,6 +1170,10 @@ impl RemoteUpdateCoordinator {
             next_session_id: AtomicU64::new(1),
             next_op_id: AtomicU64::new(1),
         }
+    }
+
+    fn persist(&self) {
+        persist_state_snapshot(&self.state, &self.persist_lock, self.state_path.as_deref());
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, CoordinatorState> {
@@ -770,27 +1186,31 @@ impl RemoteUpdateCoordinator {
         &self,
         input: MachineIdentityInput,
     ) -> Result<CanonicalMachineKey, IdentityError> {
-        let mut guard = self.lock();
-        let CoordinatorState {
-            registry,
-            statuses,
-            in_flight,
-        } = &mut *guard;
-        let (winner, migrated) =
-            registry.register_with_migrations(input, |k| in_flight.contains_key(k))?;
-        for old_key in migrated {
-            if !in_flight.contains_key(&winner)
-                && let Some(op) = in_flight.remove(&old_key)
-            {
-                in_flight.insert(winner.clone(), op);
+        let winner = {
+            let mut guard = self.lock();
+            let CoordinatorState {
+                registry,
+                statuses,
+                in_flight,
+            } = &mut *guard;
+            let (winner, migrated) =
+                registry.register_with_migrations(input, |k| in_flight.contains_key(k))?;
+            for old_key in migrated {
+                if !in_flight.contains_key(&winner)
+                    && let Some(op) = in_flight.remove(&old_key)
+                {
+                    in_flight.insert(winner.clone(), op);
+                }
+                if !in_flight.contains_key(&old_key)
+                    && let Some(mut old_status) = statuses.remove(&old_key)
+                {
+                    old_status.machine = winner.clone();
+                    statuses.entry(winner.clone()).or_insert(old_status);
+                }
             }
-            if !in_flight.contains_key(&old_key)
-                && let Some(mut old_status) = statuses.remove(&old_key)
-            {
-                old_status.machine = winner.clone();
-                statuses.entry(winner.clone()).or_insert(old_status);
-            }
-        }
+            winner
+        };
+        self.persist();
         Ok(winner)
     }
 
@@ -996,6 +1416,8 @@ impl RemoteUpdateCoordinator {
                         machine: machine.clone(),
                         guard: PreStageGuard {
                             state: Arc::clone(&self.state),
+                            persist_lock: Arc::clone(&self.persist_lock),
+                            state_path: self.state_path.clone(),
                             op_id,
                             machine,
                             version: version.to_owned(),
@@ -1149,6 +1571,10 @@ impl RemoteUpdateCoordinator {
                             staged: staged.version,
                         });
                     }
+                    let previous_version = state
+                        .statuses
+                        .get(&machine)
+                        .and_then(|s| s.active_version.clone());
                     let op_id = self.next_op_id.fetch_add(1, Ordering::Relaxed);
                     let (tx, rx) = watch::channel(None);
                     state.in_flight.insert(
@@ -1170,9 +1596,12 @@ impl RemoteUpdateCoordinator {
                         staged,
                         guard: RestartGuard {
                             state: Arc::clone(&self.state),
+                            persist_lock: Arc::clone(&self.persist_lock),
+                            state_path: self.state_path.clone(),
                             op_id,
                             machine,
                             version: expected_version.to_owned(),
+                            previous_version,
                             tx,
                             completed: false,
                         },
@@ -1212,6 +1641,441 @@ impl RemoteUpdateCoordinator {
             },
         }
     }
+
+    /// Records the currently running version for a registered target so atomic rollback knows
+    /// which version to restore if a later restart fails.
+    pub fn set_active_version(
+        &self,
+        target: &str,
+        version: &str,
+    ) -> Result<CanonicalMachineKey, RemoteUpdateError> {
+        let version = version.trim();
+        if version.is_empty() {
+            return Err(RemoteUpdateError::InvalidVersion(version.to_owned()));
+        }
+        let machine = {
+            let mut state = self.lock();
+            let machine =
+                state
+                    .registry
+                    .resolve(target)
+                    .ok_or_else(|| IdentityError::UnknownTarget {
+                        target: target.to_owned(),
+                    })?;
+            if state.in_flight.contains_key(&machine) {
+                return Err(RemoteUpdateError::OperationInProgress { machine });
+            }
+            let entry = state
+                .statuses
+                .entry(machine.clone())
+                .or_insert_with(|| RemoteUpdateStatus::idle(machine.clone()));
+            entry.active_version = Some(version.to_owned());
+            machine
+        };
+        self.persist();
+        Ok(machine)
+    }
+
+    /// Phase 2 (apply restart with atomic rollback guard): validates the staged artifact,
+    /// snapshots the previous active/staged state, runs `restart_fn` and `verify_fn`, and if
+    /// either fails, executes `rollback_fn` atomically inside a detached task that owns the
+    /// single-flight slot so dropping the caller future mid-restart or mid-rollback cannot abort
+    /// rollback completion.
+    ///
+    /// - If `rollback_fn` succeeds, restores the previous active version, transitions to
+    ///   [UpdatePhase::RolledBack], preserves rollback metadata in [RemoteUpdateStatus::last_rollback],
+    ///   and returns [RemoteUpdateError::RestartRolledBack].
+    /// - If `rollback_fn` fails, marks [UpdatePhase::Failed] and surfaces
+    ///   [RemoteUpdateError::RollbackFailed].
+    pub async fn apply_staged_restart_with_rollback<R, RFut, V, VFut, B, BFut>(
+        &self,
+        target: &str,
+        expected_version: &str,
+        restart_fn: R,
+        verify_fn: V,
+        rollback_fn: B,
+    ) -> Result<ApplyOutcome, RemoteUpdateError>
+    where
+        R: FnOnce(CanonicalMachineKey, StagedArtifact) -> RFut + Send + 'static,
+        RFut: Future<Output = Result<(), String>> + Send + 'static,
+        V: FnOnce(CanonicalMachineKey, StagedArtifact) -> VFut + Send + 'static,
+        VFut: Future<Output = Result<(), String>> + Send + 'static,
+        B: FnOnce(CanonicalMachineKey, RollbackSnapshot) -> BFut + Send + 'static,
+        BFut: Future<Output = Result<(), String>> + Send + 'static,
+    {
+        let expected_version = expected_version.trim();
+        if expected_version.is_empty() {
+            return Err(RemoteUpdateError::InvalidVersion(
+                expected_version.to_owned(),
+            ));
+        }
+
+        enum Slot {
+            Leader {
+                machine: CanonicalMachineKey,
+                staged: Box<StagedArtifact>,
+                snapshot: Box<RollbackSnapshot>,
+                guard: Box<RestartGuard>,
+            },
+            Follower {
+                machine: CanonicalMachineKey,
+                rx: watch::Receiver<Option<Result<String, RemoteUpdateError>>>,
+            },
+        }
+
+        let slot = {
+            let mut state = self.lock();
+            let machine =
+                state
+                    .registry
+                    .resolve(target)
+                    .ok_or_else(|| IdentityError::UnknownTarget {
+                        target: target.to_owned(),
+                    })?;
+            match state.in_flight.get(&machine) {
+                Some(InFlightOp::Restart { version, rx, .. }) if version == expected_version => {
+                    let rx = rx.clone();
+                    if let Some(entry) = state.statuses.get_mut(&machine) {
+                        entry.coalesced_requests += 1;
+                    }
+                    Slot::Follower { machine, rx }
+                }
+                Some(_) => {
+                    return Err(RemoteUpdateError::OperationInProgress { machine });
+                }
+                None => {
+                    let existing = state.statuses.get(&machine);
+                    let staged = existing.and_then(|s| s.staged.clone()).ok_or_else(|| {
+                        RemoteUpdateError::NotPreStaged {
+                            machine: machine.clone(),
+                        }
+                    })?;
+                    if staged.version != expected_version {
+                        return Err(RemoteUpdateError::VersionMismatch {
+                            machine,
+                            expected: expected_version.to_owned(),
+                            staged: staged.version,
+                        });
+                    }
+                    let previous_version = existing.and_then(|s| s.active_version.clone());
+                    let snapshot = RollbackSnapshot {
+                        previous_version: previous_version.clone(),
+                        previous_staged: Some(staged.clone()),
+                        failed_version: Some(expected_version.to_owned()),
+                        rolled_back_at: None,
+                        reason: None,
+                    };
+                    let op_id = self.next_op_id.fetch_add(1, Ordering::Relaxed);
+                    let (tx, rx) = watch::channel(None);
+                    state.in_flight.insert(
+                        machine.clone(),
+                        InFlightOp::Restart {
+                            op_id,
+                            version: expected_version.to_owned(),
+                            rx,
+                        },
+                    );
+                    if let Some(entry) = state.statuses.get_mut(&machine) {
+                        entry.phase = UpdatePhase::Restarting {
+                            version: staged.version.clone(),
+                            staged_path: staged.staged_path.clone(),
+                        };
+                    }
+                    Slot::Leader {
+                        machine: machine.clone(),
+                        staged: Box::new(staged),
+                        snapshot: Box::new(snapshot),
+                        guard: Box::new(RestartGuard {
+                            state: Arc::clone(&self.state),
+                            persist_lock: Arc::clone(&self.persist_lock),
+                            state_path: self.state_path.clone(),
+                            op_id,
+                            machine,
+                            version: expected_version.to_owned(),
+                            previous_version,
+                            tx,
+                            completed: false,
+                        }),
+                    }
+                }
+            }
+        };
+
+        match slot {
+            Slot::Follower { machine, mut rx } => loop {
+                if let Some(result) = rx.borrow().clone() {
+                    return result.map(|version| ApplyOutcome::Deduplicated { machine, version });
+                }
+                if rx.changed().await.is_err() {
+                    return Err(RemoteUpdateError::Cancelled { machine });
+                }
+            },
+            Slot::Leader {
+                machine,
+                staged,
+                mut snapshot,
+                guard,
+            } => {
+                // Run restart + verify + rollback inside a detached task owning `guard` so
+                // dropping the caller's request future (e.g. client disconnect) NEVER interrupts
+                // atomic rollback completion.
+                let expected_version = expected_version.to_owned();
+                let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+                let machine_for_cancel = machine.clone();
+                tokio::spawn(async move {
+                    let staged = *staged;
+                    let failure_reason = match restart_fn(machine.clone(), staged.clone()).await {
+                        Ok(()) => match verify_fn(machine.clone(), staged).await {
+                            Ok(()) => {
+                                let version = expected_version;
+                                guard.finish_ok(version.clone());
+                                let _ =
+                                    done_tx.send(Ok(ApplyOutcome::Applied { machine, version }));
+                                return;
+                            }
+                            Err(reason) => format!("post-restart verification failed: {reason}"),
+                        },
+                        Err(reason) => reason,
+                    };
+
+                    guard.mark_rolling_back(
+                        snapshot.previous_version.clone(),
+                        failure_reason.clone(),
+                    );
+                    snapshot.reason = Some(failure_reason.clone());
+                    let outcome = match rollback_fn(machine.clone(), (*snapshot).clone()).await {
+                        Ok(()) => {
+                            snapshot.rolled_back_at = Some(crate::util::now_rfc3339());
+                            let restored_version = snapshot.previous_version.clone();
+                            let err = RemoteUpdateError::RestartRolledBack {
+                                machine,
+                                version: expected_version,
+                                reason: failure_reason.clone(),
+                                restored_version,
+                            };
+                            guard.finish_rolled_back(*snapshot, failure_reason, err.clone());
+                            Err(err)
+                        }
+                        Err(rollback_reason) => {
+                            let err = RemoteUpdateError::RollbackFailed {
+                                machine,
+                                version: expected_version,
+                                reason: failure_reason,
+                                rollback_reason,
+                            };
+                            guard.finish_err(err.clone());
+                            Err(err)
+                        }
+                    };
+                    let _ = done_tx.send(outcome);
+                });
+                done_rx.await.unwrap_or(Err(RemoteUpdateError::Cancelled {
+                    machine: machine_for_cancel,
+                }))
+            }
+        }
+    }
+
+    /// Explicitly rolls back a registered machine to its recorded previous version (or clears a
+    /// staged/applied target) under the single-flight lock inside a detached task so dropping the
+    /// caller future cannot abort rollback mid-flight. Refuses unknown targets, concurrent
+    /// conflicting operations, and repeated rollbacks when nothing remains to roll back.
+    pub async fn rollback<F, Fut>(
+        &self,
+        target: &str,
+        reason: &str,
+        rollback_fn: F,
+    ) -> Result<RollbackOutcome, RemoteUpdateError>
+    where
+        F: FnOnce(CanonicalMachineKey, RollbackSnapshot) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<(), String>> + Send + 'static,
+    {
+        let reason = if reason.trim().is_empty() {
+            "explicit rollback requested".to_owned()
+        } else {
+            reason.trim().to_owned()
+        };
+
+        let (machine, mut snapshot, cleared_version, guard) = {
+            let mut state = self.lock();
+            let machine =
+                state
+                    .registry
+                    .resolve(target)
+                    .ok_or_else(|| IdentityError::UnknownTarget {
+                        target: target.to_owned(),
+                    })?;
+            if state.in_flight.contains_key(&machine) {
+                return Err(RemoteUpdateError::OperationInProgress { machine });
+            }
+            let existing = state.statuses.get(&machine);
+            let previous_version = existing.and_then(|s| s.previous_version.clone());
+            let active_version = existing.and_then(|s| s.active_version.clone());
+            let staged = existing.and_then(|s| s.staged.clone());
+            if previous_version.is_none() && staged.is_none() {
+                return Err(RemoteUpdateError::NothingToRollback { machine });
+            }
+            let cleared_version = staged
+                .as_ref()
+                .map(|s| s.version.clone())
+                .or(active_version.clone());
+            let restored_target = previous_version.clone().or(active_version);
+            let snapshot = RollbackSnapshot {
+                previous_version: restored_target.clone(),
+                previous_staged: staged,
+                failed_version: cleared_version.clone(),
+                rolled_back_at: None,
+                reason: Some(reason.clone()),
+            };
+            let op_id = self.next_op_id.fetch_add(1, Ordering::Relaxed);
+            state
+                .in_flight
+                .insert(machine.clone(), InFlightOp::Rollback { op_id });
+            let entry = state
+                .statuses
+                .entry(machine.clone())
+                .or_insert_with(|| RemoteUpdateStatus::idle(machine.clone()));
+            entry.phase = UpdatePhase::RollingBack {
+                target_version: restored_target,
+                reason: reason.clone(),
+            };
+            let guard = RollbackGuard {
+                state: Arc::clone(&self.state),
+                persist_lock: Arc::clone(&self.persist_lock),
+                state_path: self.state_path.clone(),
+                op_id,
+                machine: machine.clone(),
+                failed_version: cleared_version
+                    .clone()
+                    .unwrap_or_else(|| "unknown".to_owned()),
+                completed: false,
+            };
+            (machine, snapshot, cleared_version, guard)
+        };
+
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        let machine_for_cancel = machine.clone();
+        tokio::spawn(async move {
+            let outcome = match rollback_fn(machine.clone(), snapshot.clone()).await {
+                Ok(()) => {
+                    snapshot.rolled_back_at = Some(crate::util::now_rfc3339());
+                    let restored_version = snapshot.previous_version.clone();
+                    guard.finish_ok(snapshot, reason);
+                    Ok(RollbackOutcome::RolledBack {
+                        machine,
+                        restored_version,
+                        cleared_version,
+                    })
+                }
+                Err(rollback_reason) => {
+                    let err = RemoteUpdateError::RollbackFailed {
+                        machine,
+                        version: cleared_version.unwrap_or_else(|| "unknown".to_owned()),
+                        reason,
+                        rollback_reason,
+                    };
+                    guard.finish_err(err.to_string());
+                    Err(err)
+                }
+            };
+            let _ = done_tx.send(outcome);
+        });
+        done_rx.await.unwrap_or(Err(RemoteUpdateError::Cancelled {
+            machine: machine_for_cancel,
+        }))
+    }
+
+    /// Authorized read of one machine's status.
+    pub fn authorized_status(
+        &self,
+        caller: &RemoteUpdateCaller,
+        target: &str,
+    ) -> Result<Option<RemoteUpdateStatus>, RemoteUpdateError> {
+        authorize_remote_update(caller, RemoteUpdateAction::ReadStatus)?;
+        Ok(self.status(target))
+    }
+
+    /// Authorized snapshot of every tracked machine's status.
+    pub fn authorized_snapshot(
+        &self,
+        caller: &RemoteUpdateCaller,
+    ) -> Result<Vec<RemoteUpdateStatus>, RemoteUpdateError> {
+        authorize_remote_update(caller, RemoteUpdateAction::ReadStatus)?;
+        Ok(self.snapshot())
+    }
+
+    /// Authorized registration of a remote machine target.
+    pub fn authorized_register_machine(
+        &self,
+        caller: &RemoteUpdateCaller,
+        input: MachineIdentityInput,
+    ) -> Result<CanonicalMachineKey, RemoteUpdateError> {
+        authorize_remote_update(caller, RemoteUpdateAction::RegisterTarget)?;
+        self.register_machine(input).map_err(Into::into)
+    }
+
+    /// Authorized phase 1 pre-staging.
+    pub async fn authorized_pre_stage<F, Fut>(
+        &self,
+        caller: &RemoteUpdateCaller,
+        target: &str,
+        version: &str,
+        transfer_mode: TransferMode,
+        stage_fn: F,
+    ) -> Result<PreStageOutcome, RemoteUpdateError>
+    where
+        F: FnOnce(CanonicalMachineKey) -> Fut,
+        Fut: Future<Output = Result<StagedArtifact, String>>,
+    {
+        authorize_remote_update(caller, RemoteUpdateAction::PreStage)?;
+        self.pre_stage(target, version, transfer_mode, stage_fn)
+            .await
+    }
+
+    /// Authorized phase 2 apply-staged-restart with atomic rollback guard.
+    pub async fn authorized_apply_staged_restart_with_rollback<R, RFut, V, VFut, B, BFut>(
+        &self,
+        caller: &RemoteUpdateCaller,
+        target: &str,
+        expected_version: &str,
+        restart_fn: R,
+        verify_fn: V,
+        rollback_fn: B,
+    ) -> Result<ApplyOutcome, RemoteUpdateError>
+    where
+        R: FnOnce(CanonicalMachineKey, StagedArtifact) -> RFut + Send + 'static,
+        RFut: Future<Output = Result<(), String>> + Send + 'static,
+        V: FnOnce(CanonicalMachineKey, StagedArtifact) -> VFut + Send + 'static,
+        VFut: Future<Output = Result<(), String>> + Send + 'static,
+        B: FnOnce(CanonicalMachineKey, RollbackSnapshot) -> BFut + Send + 'static,
+        BFut: Future<Output = Result<(), String>> + Send + 'static,
+    {
+        authorize_remote_update(caller, RemoteUpdateAction::ApplyStagedRestart)?;
+        self.apply_staged_restart_with_rollback(
+            target,
+            expected_version,
+            restart_fn,
+            verify_fn,
+            rollback_fn,
+        )
+        .await
+    }
+
+    /// Authorized explicit atomic rollback.
+    pub async fn authorized_rollback<F, Fut>(
+        &self,
+        caller: &RemoteUpdateCaller,
+        target: &str,
+        reason: &str,
+        rollback_fn: F,
+    ) -> Result<RollbackOutcome, RemoteUpdateError>
+    where
+        F: FnOnce(CanonicalMachineKey, RollbackSnapshot) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<(), String>> + Send + 'static,
+    {
+        authorize_remote_update(caller, RemoteUpdateAction::Rollback)?;
+        self.rollback(target, reason, rollback_fn).await
+    }
 }
 
 /// RAII counter guard ensuring active concurrency counters decrement even on panic or drop.
@@ -1238,6 +2102,8 @@ impl Drop for ActiveCounterGuard {
 /// leader task is dropped/cancelled or panics.
 struct PreStageGuard {
     state: Arc<Mutex<CoordinatorState>>,
+    persist_lock: Arc<Mutex<()>>,
+    state_path: Option<PathBuf>,
     op_id: u64,
     machine: CanonicalMachineKey,
     version: String,
@@ -1286,6 +2152,7 @@ impl PreStageGuard {
                 entry.staged = Some(artifact.clone());
             }
         }
+        persist_state_snapshot(&self.state, &self.persist_lock, self.state_path.as_deref());
         let _ = self.tx.send(Some(Ok(artifact)));
         self.completed = true;
     }
@@ -1304,6 +2171,7 @@ impl PreStageGuard {
                 };
             }
         }
+        persist_state_snapshot(&self.state, &self.persist_lock, self.state_path.as_deref());
         let _ = self.tx.send(Some(Err(err)));
         self.completed = true;
     }
@@ -1330,18 +2198,22 @@ impl Drop for PreStageGuard {
                 };
             }
         }
+        persist_state_snapshot(&self.state, &self.persist_lock, self.state_path.as_deref());
         let _ = self.tx.send(Some(Err(err)));
     }
 }
 
 /// RAII single-flight guard for `apply_staged_restart`: preserves `staged` on failure or
-/// cancellation so rollback/retry never loses the verified staged artifact, and only clears its
-/// own `op_id` slot.
+/// cancellation so rollback/retry never loses the verified staged artifact, tracks the previous
+/// active version for atomic rollback, and only clears its own `op_id` slot.
 struct RestartGuard {
     state: Arc<Mutex<CoordinatorState>>,
+    persist_lock: Arc<Mutex<()>>,
+    state_path: Option<PathBuf>,
     op_id: u64,
     machine: CanonicalMachineKey,
     version: String,
+    previous_version: Option<String>,
     tx: watch::Sender<Option<Result<String, RemoteUpdateError>>>,
     completed: bool,
 }
@@ -1371,6 +2243,25 @@ impl RestartGuard {
         None
     }
 
+    fn mark_rolling_back(&self, target_version: Option<String>, reason: String) {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let key = state
+            .registry
+            .resolve(&self.machine.0)
+            .unwrap_or_else(|| self.machine.clone());
+        if state
+            .in_flight
+            .get(&key)
+            .is_some_and(|op| op.op_id() == self.op_id)
+            && let Some(entry) = state.statuses.get_mut(&key)
+        {
+            entry.phase = UpdatePhase::RollingBack {
+                target_version,
+                reason,
+            };
+        }
+    }
+
     fn finish_ok(mut self, version: String) {
         {
             let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -1379,6 +2270,11 @@ impl RestartGuard {
                     .statuses
                     .entry(key.clone())
                     .or_insert_with(|| RemoteUpdateStatus::idle(key));
+                if let Some(prev) = self.previous_version.clone()
+                    && prev != version
+                {
+                    entry.previous_version = Some(prev);
+                }
                 entry.phase = UpdatePhase::Applied {
                     version: version.clone(),
                 };
@@ -1386,7 +2282,36 @@ impl RestartGuard {
                 entry.staged = None;
             }
         }
+        persist_state_snapshot(&self.state, &self.persist_lock, self.state_path.as_deref());
         let _ = self.tx.send(Some(Ok(version)));
+        self.completed = true;
+    }
+
+    fn finish_rolled_back(
+        mut self,
+        snapshot: RollbackSnapshot,
+        reason: String,
+        err: RemoteUpdateError,
+    ) {
+        {
+            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(key) = self.take_owned_slot(&mut state) {
+                let entry = state
+                    .statuses
+                    .entry(key.clone())
+                    .or_insert_with(|| RemoteUpdateStatus::idle(key));
+                entry.active_version = snapshot.previous_version.clone();
+                entry.staged = snapshot.previous_staged.clone();
+                entry.phase = UpdatePhase::RolledBack {
+                    restored_version: snapshot.previous_version.clone(),
+                    failed_version: snapshot.failed_version.clone(),
+                    reason,
+                };
+                entry.last_rollback = Some(snapshot);
+            }
+        }
+        persist_state_snapshot(&self.state, &self.persist_lock, self.state_path.as_deref());
+        let _ = self.tx.send(Some(Err(err)));
         self.completed = true;
     }
 
@@ -1405,6 +2330,7 @@ impl RestartGuard {
                 // Preserve `entry.staged` so the operator can retry or roll back cleanly.
             }
         }
+        persist_state_snapshot(&self.state, &self.persist_lock, self.state_path.as_deref());
         let _ = self.tx.send(Some(Err(err)));
         self.completed = true;
     }
@@ -1431,7 +2357,113 @@ impl Drop for RestartGuard {
                 };
             }
         }
+        persist_state_snapshot(&self.state, &self.persist_lock, self.state_path.as_deref());
         let _ = self.tx.send(Some(Err(err)));
+    }
+}
+
+/// RAII single-flight guard for explicit [RemoteUpdateCoordinator::rollback]: guarantees the
+/// in-flight slot is released and state is finalized atomically even on cancellation or panic.
+pub struct RollbackGuard {
+    state: Arc<Mutex<CoordinatorState>>,
+    persist_lock: Arc<Mutex<()>>,
+    state_path: Option<PathBuf>,
+    op_id: u64,
+    machine: CanonicalMachineKey,
+    failed_version: String,
+    completed: bool,
+}
+
+impl RollbackGuard {
+    fn take_owned_slot(&self, state: &mut CoordinatorState) -> Option<CanonicalMachineKey> {
+        let key = state
+            .registry
+            .resolve(&self.machine.0)
+            .unwrap_or_else(|| self.machine.clone());
+        if state
+            .in_flight
+            .get(&key)
+            .is_some_and(|op| op.op_id() == self.op_id)
+        {
+            state.in_flight.remove(&key);
+            return Some(key);
+        }
+        if state
+            .in_flight
+            .get(&self.machine)
+            .is_some_and(|op| op.op_id() == self.op_id)
+        {
+            state.in_flight.remove(&self.machine);
+            return Some(self.machine.clone());
+        }
+        None
+    }
+
+    fn finish_ok(mut self, snapshot: RollbackSnapshot, reason: String) {
+        {
+            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(key) = self.take_owned_slot(&mut state) {
+                let entry = state
+                    .statuses
+                    .entry(key.clone())
+                    .or_insert_with(|| RemoteUpdateStatus::idle(key));
+                entry.active_version = snapshot.previous_version.clone();
+                entry.previous_version = None;
+                entry.staged = None;
+                entry.phase = UpdatePhase::RolledBack {
+                    restored_version: snapshot.previous_version.clone(),
+                    failed_version: snapshot.failed_version.clone(),
+                    reason,
+                };
+                entry.last_rollback = Some(snapshot);
+            }
+        }
+        persist_state_snapshot(&self.state, &self.persist_lock, self.state_path.as_deref());
+        self.completed = true;
+    }
+
+    fn finish_err(mut self, reason: String) {
+        {
+            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(key) = self.take_owned_slot(&mut state) {
+                let entry = state
+                    .statuses
+                    .entry(key.clone())
+                    .or_insert_with(|| RemoteUpdateStatus::idle(key));
+                entry.phase = UpdatePhase::Failed {
+                    version: self.failed_version.clone(),
+                    reason,
+                };
+            }
+        }
+        persist_state_snapshot(&self.state, &self.persist_lock, self.state_path.as_deref());
+        self.completed = true;
+    }
+}
+
+impl Drop for RollbackGuard {
+    fn drop(&mut self) {
+        if self.completed {
+            return;
+        }
+        let reason = RemoteUpdateError::Cancelled {
+            machine: self.machine.clone(),
+        }
+        .to_string();
+        {
+            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(key) = self.take_owned_slot(&mut state) {
+                let entry = state
+                    .statuses
+                    .entry(key.clone())
+                    .or_insert_with(|| RemoteUpdateStatus::idle(key));
+                entry.phase = UpdatePhase::Failed {
+                    version: self.failed_version.clone(),
+                    reason,
+                };
+            }
+        }
+        persist_state_snapshot(&self.state, &self.persist_lock, self.state_path.as_deref());
     }
 }
 
@@ -2278,5 +3310,288 @@ mod tests {
             coord.status("dev-1").unwrap().staged.unwrap().version,
             "5.1.0"
         );
+    }
+
+    #[tokio::test]
+    async fn atomic_rollback_guard_executes_under_single_flight_lock_and_surfaces_failures() {
+        let coord = Arc::new(RemoteUpdateCoordinator::default());
+        coord
+            .register_machine(MachineIdentityInput {
+                device_id: Some("dev-rb-guard".into()),
+                name: Some("rb-box".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        coord.set_active_version("dev-rb-guard", "1.0.0").unwrap();
+        coord
+            .pre_stage(
+                "rb-box",
+                "1.1.0",
+                TransferMode::RemoteSelfDownload,
+                |_| async { Ok(sample_artifact("1.1.0")) },
+            )
+            .await
+            .unwrap();
+
+        let rollback_entered = Arc::new(Notify::new());
+        let rollback_release = Arc::new(Notify::new());
+        let coord_clone = Arc::clone(&coord);
+        let entered_clone = Arc::clone(&rollback_entered);
+        let release_clone = Arc::clone(&rollback_release);
+
+        let task = tokio::spawn(async move {
+            coord_clone
+                .apply_staged_restart_with_rollback(
+                    "rb-box",
+                    "1.1.0",
+                    |_m, _a| async { Ok(()) },
+                    |_m, _a| async { Err("post-restart check failed".into()) },
+                    move |_m, snap| {
+                        let entered = Arc::clone(&entered_clone);
+                        let release = Arc::clone(&release_clone);
+                        async move {
+                            assert_eq!(snap.previous_version.as_deref(), Some("1.0.0"));
+                            assert_eq!(snap.failed_version.as_deref(), Some("1.1.0"));
+                            entered.notify_one();
+                            release.notified().await;
+                            Ok(())
+                        }
+                    },
+                )
+                .await
+        });
+
+        rollback_entered.notified().await;
+        // While rollback is running, phase is RollingBack and single-flight lock rejects concurrent ops.
+        assert!(coord.is_updating("dev-rb-guard"));
+        assert!(matches!(
+            coord.status("dev-rb-guard").unwrap().phase,
+            UpdatePhase::RollingBack { .. }
+        ));
+        let conflict = coord
+            .rollback("rb-box", "concurrent", |_, _| async { Ok(()) })
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            conflict,
+            RemoteUpdateError::OperationInProgress { .. }
+        ));
+
+        rollback_release.notify_one();
+        let err = task.await.unwrap().unwrap_err();
+        assert!(matches!(
+            err,
+            RemoteUpdateError::RestartRolledBack {
+                ref version,
+                restored_version: Some(ref prev),
+                ..
+            } if version == "1.1.0" && prev == "1.0.0"
+        ));
+        assert!(!coord.is_updating("dev-rb-guard"));
+        let status = coord.status("dev-rb-guard").unwrap();
+        assert_eq!(status.active_version.as_deref(), Some("1.0.0"));
+        assert!(matches!(
+            status.phase,
+            UpdatePhase::RolledBack {
+                restored_version: Some(ref prev),
+                ..
+            } if prev == "1.0.0"
+        ));
+        assert!(status.last_rollback.is_some());
+
+        // Unknown target rollback is refused
+        let unknown = coord
+            .rollback("does-not-exist", "test", |_, _| async { Ok(()) })
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            unknown,
+            RemoteUpdateError::Identity(IdentityError::UnknownTarget { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn dropping_caller_future_mid_restart_still_completes_atomic_rollback_and_blocks_repeat_rollback()
+     {
+        let coord = Arc::new(RemoteUpdateCoordinator::default());
+        coord
+            .register_machine(MachineIdentityInput {
+                device_id: Some("dev-cancel-rb".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        coord.set_active_version("dev-cancel-rb", "1.0.0").unwrap();
+        coord
+            .pre_stage(
+                "dev-cancel-rb",
+                "2.0.0",
+                TransferMode::RemoteSelfDownload,
+                |_| async { Ok(sample_artifact("2.0.0")) },
+            )
+            .await
+            .unwrap();
+
+        let rollback_entered = Arc::new(Notify::new());
+        let rollback_release = Arc::new(Notify::new());
+        let rollback_finished = Arc::new(Notify::new());
+
+        {
+            let coord_clone = Arc::clone(&coord);
+            let entered = Arc::clone(&rollback_entered);
+            let release = Arc::clone(&rollback_release);
+            let finished = Arc::clone(&rollback_finished);
+            let req_task = tokio::spawn(async move {
+                let _ = coord_clone
+                    .apply_staged_restart_with_rollback(
+                        "dev-cancel-rb",
+                        "2.0.0",
+                        |_, _| async { Err("restart boom".into()) },
+                        |_, _| async { Ok(()) },
+                        move |_, _| async move {
+                            entered.notify_one();
+                            release.notified().await;
+                            finished.notify_one();
+                            Ok(())
+                        },
+                    )
+                    .await;
+            });
+
+            rollback_entered.notified().await;
+            // Drop/abort the caller request task mid-rollback (simulating client disconnect).
+            req_task.abort();
+            let _ = req_task.await;
+        }
+
+        // Detached rollback task MUST still run to completion once released.
+        rollback_release.notify_one();
+        rollback_finished.notified().await;
+        for _ in 0..500 {
+            if !coord.is_updating("dev-cancel-rb") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(!coord.is_updating("dev-cancel-rb"));
+        let status = coord.status("dev-cancel-rb").unwrap();
+        assert_eq!(status.active_version.as_deref(), Some("1.0.0"));
+        assert!(matches!(status.phase, UpdatePhase::RolledBack { .. }));
+
+        // Now apply cleanly to 2.0.0, run explicit rollback once, and verify a second rollback
+        // returns NothingToRollback instead of blindly re-running.
+        coord
+            .apply_staged_restart("dev-cancel-rb", "2.0.0", |_, _| async { Ok(()) })
+            .await
+            .unwrap();
+        assert_eq!(
+            coord
+                .status("dev-cancel-rb")
+                .unwrap()
+                .previous_version
+                .as_deref(),
+            Some("1.0.0")
+        );
+        let rb_calls = Arc::new(AtomicUsize::new(0));
+        let rb_calls_c = Arc::clone(&rb_calls);
+        let outcome = coord
+            .rollback("dev-cancel-rb", "manual rollback", move |_, _| async move {
+                rb_calls_c.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(matches!(
+            outcome,
+            RollbackOutcome::RolledBack {
+                restored_version: Some(ref v),
+                ..
+            } if v == "1.0.0"
+        ));
+        assert_eq!(rb_calls.load(Ordering::SeqCst), 1);
+
+        let rb_calls_c2 = Arc::clone(&rb_calls);
+        let second = coord
+            .rollback(
+                "dev-cancel-rb",
+                "duplicate rollback",
+                move |_, _| async move {
+                    rb_calls_c2.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            second,
+            RemoteUpdateError::NothingToRollback { .. }
+        ));
+        assert_eq!(rb_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn persisted_state_survives_coordinator_restart_and_enables_rollback() {
+        let dir = tempfile::tempdir().unwrap();
+        let state_path = dir.path().join("remote-update-state.json");
+        let cap = NonZeroUsize::new(2).unwrap();
+
+        {
+            let coord = RemoteUpdateCoordinator::open(state_path.clone(), cap);
+            coord
+                .register_machine(MachineIdentityInput {
+                    device_id: Some("dev-persist-1".into()),
+                    name: Some("persist-box".into()),
+                    ..Default::default()
+                })
+                .unwrap();
+            coord.set_active_version("persist-box", "1.0.0").unwrap();
+            coord
+                .pre_stage(
+                    "persist-box",
+                    "1.1.0",
+                    TransferMode::RemoteSelfDownload,
+                    |_| async { Ok(sample_artifact("1.1.0")) },
+                )
+                .await
+                .unwrap();
+            coord
+                .apply_staged_restart("persist-box", "1.1.0", |_, _| async { Ok(()) })
+                .await
+                .unwrap();
+        }
+
+        // Simulate host restart by opening a fresh coordinator from the same state file.
+        let reloaded = RemoteUpdateCoordinator::open(state_path.clone(), cap);
+        let status = reloaded.status("persist-box").unwrap();
+        assert_eq!(status.machine.as_str(), "dev-persist-1");
+        assert_eq!(status.active_version.as_deref(), Some("1.1.0"));
+        assert_eq!(status.previous_version.as_deref(), Some("1.0.0"));
+
+        // Rollback succeeds after restart using the persisted previous_version.
+        let outcome = reloaded
+            .rollback(
+                "persist-box",
+                "post-restart rollback",
+                |_, snap| async move {
+                    assert_eq!(snap.previous_version.as_deref(), Some("1.0.0"));
+                    Ok(())
+                },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            outcome,
+            RollbackOutcome::RolledBack {
+                restored_version: Some(ref v),
+                ..
+            } if v == "1.0.0"
+        ));
+
+        // Reopen once more and confirm RolledBack + last_rollback persisted and previous_version cleared.
+        let reloaded2 = RemoteUpdateCoordinator::open(state_path, cap);
+        let status2 = reloaded2.status("dev-persist-1").unwrap();
+        assert_eq!(status2.active_version.as_deref(), Some("1.0.0"));
+        assert_eq!(status2.previous_version, None);
+        assert!(status2.last_rollback.is_some());
+        assert!(matches!(status2.phase, UpdatePhase::RolledBack { .. }));
     }
 }

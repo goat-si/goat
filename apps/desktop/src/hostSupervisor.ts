@@ -475,6 +475,37 @@ export class HostSupervisor {
   }
 
   /**
+   * Running work on an attached host (e.g. a background service host): queries GET /lifecycle
+   * with the host bearer token while attached and ready, returning null if unavailable or changed.
+   */
+  async attachedWorkStatus(timeoutMs = 1_500): Promise<{ readonly busyThreads: number } | null> {
+    const { mode, phase, token, announce, pid } = this.#state;
+    if (mode !== "attached" || phase !== "ready" || token === null || announce?.port == null) return null;
+    try {
+      const response = await fetch(`http://127.0.0.1:${announce.port}/lifecycle`, {
+        headers: { authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (response.status !== 200) {
+        await response.body?.cancel();
+        return null;
+      }
+      const body = (await response.json()) as { busyThreads?: unknown };
+      if (
+        this.#state.mode !== "attached" ||
+        this.#state.phase !== "ready" ||
+        this.#state.pid !== pid ||
+        this.#state.announce?.port !== announce.port
+      ) {
+        return null;
+      }
+      return typeof body.busyThreads === "number" ? { busyThreads: body.busyThreads } : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * "Keep running in the background": the owned host detaches (ignores the app's stdin closing,
    * becomes owner "service" in host.json) and this supervisor lets go of it, so stop() and quitting
    * send it nothing. A later app start attaches to it. False when the host refused or did not answer.

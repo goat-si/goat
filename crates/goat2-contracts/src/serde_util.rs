@@ -404,6 +404,7 @@ mod part2_tests {
                 options: None,
             },
             instructions,
+            archived_at: None,
         }
     }
 

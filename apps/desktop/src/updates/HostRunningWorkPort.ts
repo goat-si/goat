@@ -1,20 +1,32 @@
 import type { RunningWorkPort } from "./DesktopUpdates.ts";
 
 export interface HostWorkStatusSource {
-  readonly state: { readonly mode: "owned" | "attached" | null; readonly phase: string };
+  readonly state: {
+    readonly mode: "owned" | "attached" | null;
+    readonly phase: string;
+    readonly owner?: "app" | "service" | null;
+    readonly token?: string | null;
+    readonly announce?: { readonly port: number | null } | null;
+  };
   workStatus(): Promise<{ readonly busyThreads: number } | null>;
+  attachedWorkStatus?(): Promise<{ readonly busyThreads: number } | null>;
 }
 
 export interface HostRunningWorkAdapterOptions {
   readonly source: HostWorkStatusSource;
   readonly pollIntervalMs?: number;
+  readonly fetch?: typeof globalThis.fetch;
+  readonly requestTimeoutMs?: number;
 }
 
 const DEFAULT_POLL_INTERVAL_MS = 2_000;
+const DEFAULT_REQUEST_TIMEOUT_MS = 1_500;
 
 export class HostRunningWorkAdapter implements RunningWorkPort {
   private readonly source: HostWorkStatusSource;
   private readonly pollIntervalMs: number;
+  private readonly fetchImpl: typeof globalThis.fetch;
+  private readonly requestTimeoutMs: number;
   private readonly listeners = new Set<() => void>();
   private currentCount = 0;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -24,6 +36,8 @@ export class HostRunningWorkAdapter implements RunningWorkPort {
   constructor(options: HostRunningWorkAdapterOptions) {
     this.source = options.source;
     this.pollIntervalMs = Math.max(50, options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS);
+    this.fetchImpl = options.fetch ?? globalThis.fetch;
+    this.requestTimeoutMs = Math.max(100, options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS);
   }
 
   count(): number {
@@ -48,9 +62,9 @@ export class HostRunningWorkAdapter implements RunningWorkPort {
     };
   }
 
-  private isOwnedReady(): boolean {
+  private isHostReady(): boolean {
     const { mode, phase } = this.source.state;
-    return mode === "owned" && phase === "ready";
+    return (mode === "owned" || mode === "attached") && phase === "ready";
   }
 
   private setCount(next: number): void {
@@ -64,7 +78,7 @@ export class HostRunningWorkAdapter implements RunningWorkPort {
 
   notifyHostStateChange(): void {
     if (this.disposed) return;
-    if (!this.isOwnedReady()) {
+    if (!this.isHostReady()) {
       this.setCount(0);
       return;
     }
@@ -73,9 +87,43 @@ export class HostRunningWorkAdapter implements RunningWorkPort {
     }
   }
 
+  private async queryWorkStatus(): Promise<{ readonly busyThreads: number } | null> {
+    const { mode, token, announce } = this.source.state;
+    if (mode === "owned") {
+      return this.source.workStatus();
+    }
+    if (mode !== "attached") {
+      return null;
+    }
+    if (typeof this.source.attachedWorkStatus === "function") {
+      return this.source.attachedWorkStatus();
+    }
+    if (typeof token === "string" && token.length > 0 && typeof announce?.port === "number") {
+      const port = announce.port;
+      const response = await this.fetchImpl(`http://127.0.0.1:${port}/lifecycle`, {
+        headers: { authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(this.requestTimeoutMs),
+      });
+      if (response.status !== 200) {
+        await response.body?.cancel().catch(() => undefined);
+        return null;
+      }
+      const body = (await response.json()) as { busyThreads?: unknown };
+      if (
+        this.source.state.mode !== "attached" ||
+        this.source.state.phase !== "ready" ||
+        this.source.state.announce?.port !== port
+      ) {
+        return null;
+      }
+      return typeof body.busyThreads === "number" ? { busyThreads: body.busyThreads } : null;
+    }
+    return this.source.workStatus();
+  }
+
   async refresh(): Promise<number> {
     if (this.disposed) return this.currentCount;
-    if (!this.isOwnedReady()) {
+    if (!this.isHostReady()) {
       this.setCount(0);
       return this.currentCount;
     }
@@ -84,22 +132,22 @@ export class HostRunningWorkAdapter implements RunningWorkPort {
     }
     this.inFlightRefresh = (async () => {
       try {
-        const status = await this.source.workStatus();
+        const status = await this.queryWorkStatus();
         if (this.disposed) return this.currentCount;
-        if (!this.isOwnedReady()) {
+        if (!this.isHostReady()) {
           this.setCount(0);
           return this.currentCount;
         }
         if (status !== null && Number.isInteger(status.busyThreads) && status.busyThreads >= 0) {
           this.setCount(status.busyThreads);
         } else {
-          // Fail closed: an unreadable/timed-out workStatus on a live owned host must never look idle.
+          // Fail closed: an unreadable/timed-out workStatus on a live host must never look idle.
           this.setCount(Math.max(1, this.currentCount));
         }
         return this.currentCount;
       } catch {
-        // Fail closed while owned+ready so install() asks the user instead of assuming 0 busy threads.
-        if (!this.disposed && this.isOwnedReady()) {
+        // Fail closed while ready so install() asks the user instead of assuming 0 busy threads.
+        if (!this.disposed && this.isHostReady()) {
           this.setCount(Math.max(1, this.currentCount));
         }
         return this.currentCount;

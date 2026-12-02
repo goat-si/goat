@@ -186,3 +186,208 @@ test("review: stale completion file is not accepted for a different download res
   feed.download = async () => { feed.emit("update-downloaded", { version: "1.1.0", downloadedFile: "/old.zip" }); return ["/new.zip"]; };
   const result = await updates.download(); assert.equal(result.completed, false);
 });
+
+test("nightly-to-latest downgrade guard allows stable switch from nightly and blocks unexpected downgrades", async (t) => {
+  const feed = new FakeUpdateFeed();
+  const storage = new FakeUpdateStorage();
+  const work = new Work();
+  const updates = new DesktopUpdates({
+    currentVersion: "1.2.0-nightly.20261201.5",
+    channel: "nightly",
+    updater: feed,
+    runningWork: work,
+    storage,
+    askInstall: async () => "now",
+    autoDownload: false,
+  });
+  t.after(() => updates.dispose());
+  updates.configure();
+
+  // Same-channel nightly downgrade is strictly blocked.
+  feed.check = async () => feed.emit("update-available", { version: "1.2.0-nightly.20261201.1" });
+  await updates.check();
+  assert.equal(updates.getState().status, "up-to-date");
+  assert.equal(updates.getState().availableVersion, null);
+
+  // Switching nightly -> latest allows installing the latest stable release (1.1.0).
+  feed.check = async () => feed.emit("update-available", { version: "1.1.0" });
+  feed.download = async () => {
+    feed.emit("update-downloaded", { version: "1.1.0", downloadedFile: "/update.zip" });
+    return ["/update.zip"];
+  };
+  await updates.setChannel("latest");
+  assert.equal(updates.getState().status, "available");
+  assert.equal(updates.getState().availableVersion, "1.1.0");
+  assert.equal((await updates.download()).completed, true);
+  assert.equal((await updates.install()).completed, true);
+  assert.equal(storage.installTarget, "1.1.0");
+
+  // Switching latest -> older nightly is strictly blocked.
+  const stableFeed = new FakeUpdateFeed();
+  const stableUpdates = new DesktopUpdates({
+    currentVersion: "1.2.0",
+    channel: "latest",
+    updater: stableFeed,
+    runningWork: new Work(),
+    storage: new FakeUpdateStorage(),
+    askInstall: async () => "now",
+    autoDownload: false,
+  });
+  t.after(() => stableUpdates.dispose());
+  stableUpdates.configure();
+  stableFeed.check = async () => stableFeed.emit("update-available", { version: "1.1.0-nightly.20261201.1" });
+  await stableUpdates.setChannel("nightly");
+  assert.equal(stableUpdates.getState().status, "up-to-date");
+  assert.equal(stableUpdates.getState().availableVersion, null);
+});
+
+test("post-download runningWork refresh catches work starting during download before install", async (t) => {
+  const feed = new FakeUpdateFeed();
+  const storage = new FakeUpdateStorage();
+  let liveCount = 0;
+  let refreshes = 0;
+  const work: RunningWorkPort = {
+    count: () => liveCount,
+    subscribe: () => () => undefined,
+    async refresh() {
+      refreshes += 1;
+      return liveCount;
+    },
+  };
+  let asked = 0;
+  const updates = new DesktopUpdates({
+    currentVersion: "1.0.0",
+    channel: "latest",
+    updater: feed,
+    runningWork: work,
+    storage,
+    askInstall: async () => {
+      asked += 1;
+      return "later";
+    },
+    autoDownload: false,
+  });
+  t.after(() => updates.dispose());
+  updates.configure();
+
+  let offered = "1.1.0";
+  feed.check = async () => feed.emit("update-available", { version: offered });
+  feed.download = async () => {
+    if (offered === "1.2.0") {
+      // Work starts during re-download without emitting a push event!
+      liveCount = 2;
+    }
+    feed.emit("update-downloaded", { version: offered, downloadedFile: "/update.zip" });
+  };
+  await updates.check();
+  await updates.download();
+  offered = "1.2.0";
+
+  const res = await updates.install();
+  assert.equal(res.completed, false);
+  assert.ok(refreshes >= 2, "must refresh runningWork after download");
+  assert.equal(asked, 1);
+  assert.equal(feed.calls.includes("install"), false);
+  assert.equal(storage.installTarget, null, "must not leave install record behind");
+});
+
+test("bundleSwapDetection aborts install, cleans install record, and never calls quitAndInstall", async (t) => {
+  const feed = new FakeUpdateFeed();
+  const storage = new FakeUpdateStorage();
+  const work = new Work();
+  let swapChecked = false;
+  const updates = new DesktopUpdates({
+    currentVersion: "1.0.0",
+    channel: "latest",
+    updater: feed,
+    runningWork: work,
+    storage,
+    askInstall: async () => "now",
+    autoDownload: false,
+    detectBundleSwap: async () => {
+      swapChecked = true;
+      return true;
+    },
+  });
+  t.after(() => updates.dispose());
+  updates.configure();
+  feed.check = async () => feed.emit("update-available", { version: "1.1.0" });
+  feed.download = async () => feed.emit("update-downloaded", { version: "1.1.0", downloadedFile: "/update.zip" });
+  await updates.check();
+  await updates.download();
+
+  const res = await updates.install();
+  assert.equal(swapChecked, true);
+  assert.equal(res.completed, false);
+  assert.equal(feed.calls.includes("install"), false);
+  assert.equal(storage.installTarget, null);
+  assert.match(res.state.message ?? "", /bundle or artifact swap/i);
+});
+
+test("answering now with running work does not double-prompt unless work count increases during refresh", async (t) => {
+  const feed = new FakeUpdateFeed();
+  const storage = new FakeUpdateStorage();
+  const work = new Work();
+  let askCount = 0;
+  let nextChoice: InstallChoice = "now";
+  const updates = new DesktopUpdates({
+    currentVersion: "1.0.0",
+    channel: "latest",
+    updater: feed,
+    runningWork: work,
+    storage,
+    askInstall: async () => {
+      askCount += 1;
+      return nextChoice;
+    },
+    autoDownload: false,
+  });
+  t.after(() => updates.dispose());
+  updates.configure();
+
+  feed.check = async () => feed.emit("update-available", { version: "1.1.0" });
+  feed.download = async () => feed.emit("update-downloaded", { version: "1.1.0", downloadedFile: "/update.zip" });
+  await updates.check();
+  await updates.download();
+
+  // Case 1: initialWork = 2, user chooses "now", work stays 2 during refresh -> askInstall called ONCE.
+  work.set(2);
+  const res1 = await updates.install();
+  assert.equal(res1.completed, true);
+  assert.equal(askCount, 1);
+  assert.equal(feed.calls.filter((c) => c === "install").length, 1);
+
+  // Case 2: initialWork = 1, user chooses "now", work increases to 2 during refresh -> re-prompts.
+  const feed2 = new FakeUpdateFeed();
+  const work2 = new Work();
+  let offered = "1.2.0";
+  feed2.check = async () => feed2.emit("update-available", { version: offered });
+  feed2.download = async () => feed2.emit("update-downloaded", { version: offered, downloadedFile: "/update.zip" });
+  work2.set(1);
+  let calls = 0;
+  const updates2 = new DesktopUpdates({
+    currentVersion: "1.0.0",
+    channel: "latest",
+    updater: feed2,
+    runningWork: work2,
+    storage: new FakeUpdateStorage(),
+    askInstall: async () => {
+      calls += 1;
+      return calls === 1 ? "now" : "later";
+    },
+    autoDownload: false,
+  });
+  t.after(() => updates2.dispose());
+  updates2.configure();
+  await updates2.check();
+  await updates2.download();
+  offered = "1.3.0";
+  feed2.download = async () => {
+    work2.set(2);
+    feed2.emit("update-downloaded", { version: offered, downloadedFile: "/update.zip" });
+  };
+  const res2 = await updates2.install();
+  assert.equal(res2.completed, false);
+  assert.equal(calls, 2);
+  assert.equal(feed2.calls.includes("install"), false);
+});

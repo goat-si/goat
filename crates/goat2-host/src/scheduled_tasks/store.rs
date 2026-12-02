@@ -458,6 +458,40 @@ impl ScheduleStore {
         Ok(changed > 0)
     }
 
+    pub fn list_tasks_by_bound_thread(
+        &self,
+        thread_id: &str,
+    ) -> Result<Vec<TaskRecord>, ScheduleError> {
+        let sql = format!(
+            "SELECT {SELECT_TASK_COLUMNS} FROM scheduled_tasks
+             WHERE bound_thread_id = ?1
+             ORDER BY created_at_ms ASC, id ASC"
+        );
+        let mut stmt = self.conn.prepare(&sql).map_err(db_err)?;
+        let rows = stmt
+            .query_map(params![thread_id], |r| Ok(row_to_task_raw(r)))
+            .map_err(db_err)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(db_err)??);
+        }
+        Ok(out)
+    }
+
+    pub fn delete_tasks_by_bound_thread(
+        &mut self,
+        thread_id: &str,
+    ) -> Result<usize, ScheduleError> {
+        let changed = self
+            .conn
+            .execute(
+                "DELETE FROM scheduled_tasks WHERE bound_thread_id = ?1",
+                params![thread_id],
+            )
+            .map_err(db_err)?;
+        Ok(changed)
+    }
+
     /// Return the earliest `next_run_at_ms` across all enabled non-webhook tasks.
     pub fn earliest_next_run_ms(&self) -> Result<Option<i64>, ScheduleError> {
         let min: Option<i64> = self

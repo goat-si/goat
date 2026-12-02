@@ -555,6 +555,10 @@ pub(crate) struct Inner {
     pub pen_links: Arc<std::sync::Mutex<Option<Arc<crate::pen_links::PenLinks>>>>,
     /// Remote thread dispatch over Pen 2 (`/mesh/rpc`), scope bindings, and origin report routing.
     pub remote_dispatch: Arc<crate::mcp::remote_dispatch::RemoteDispatchService>,
+    /// Remote update coordinator (canonical deduplication, auth checks, atomic rollback).
+    pub remote_update: Arc<crate::remote_update::RemoteUpdateCoordinator>,
+    /// Pluggable transport executor for remote update mutations (defaults to fail-closed unconfigured).
+    pub remote_update_executor: Mutex<Arc<dyn crate::remote_update_dispatch::RemoteUpdateExecutor>>,
     /// This machine's paired phones (R-D phones slice 3b): set by the server from the data folder.
     pub phones: OnceLock<Arc<crate::phones::Phones>>,
     /// Identity alerts (refused mesh hellos), host memory only (R-D S16).
@@ -1017,6 +1021,16 @@ impl Host {
                         pen_links,
                     ))),
                 ),
+                remote_update: Arc::new(crate::remote_update::RemoteUpdateCoordinator::open(
+                    opts.data_dir.join("remote-update-state.json"),
+                    std::num::NonZeroUsize::new(
+                        crate::remote_update::DEFAULT_HOST_PUSH_CONCURRENCY,
+                    )
+                    .expect("default host push concurrency is > 0"),
+                )),
+                remote_update_executor: Mutex::new(Arc::new(
+                    crate::remote_update_dispatch::DefaultRemoteUpdateExecutor,
+                )),
                 phones: OnceLock::new(),
                 identity_alerts: Arc::default(),
                 machine: OnceLock::new(),
@@ -1179,6 +1193,34 @@ impl Host {
 
     pub fn forge(&self) -> Arc<crate::forge::host::ForgeHost> {
         self.inner.forge.clone()
+    }
+
+    /// Remote update coordinator for fleet staging, restart, and atomic rollback.
+    pub fn remote_update(&self) -> Arc<crate::remote_update::RemoteUpdateCoordinator> {
+        self.inner.remote_update.clone()
+    }
+
+    /// Configured remote update transport executor (defaults to fail-closed unconfigured).
+    pub fn remote_update_executor(
+        &self,
+    ) -> Arc<dyn crate::remote_update_dispatch::RemoteUpdateExecutor> {
+        self.inner
+            .remote_update_executor
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// Installs a live remote update transport executor on this host.
+    pub fn set_remote_update_executor(
+        &self,
+        executor: Arc<dyn crate::remote_update_dispatch::RemoteUpdateExecutor>,
+    ) {
+        *self
+            .inner
+            .remote_update_executor
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = executor;
     }
 
     /// Serve ACP registry agents from `registry`: the registry commands, `acpRegistry`

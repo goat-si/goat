@@ -97,6 +97,13 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "`bots/<botId>.json` and the `bot_changed` payload.",
   "properties": {
+    "archivedAt": {
+      "description": "RFC 3339 timestamp when this bot was archived; absent when active.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "botId": {
       "$ref": "#/$defs/BotId"
     },

@@ -99,4 +99,85 @@ describe("HostRunningWorkAdapter", () => {
     assert.equal(adapter.count(), 1);
     adapter.dispose();
   });
+
+  it("queries attached service hosts via attachedWorkStatus and fails closed on errors", async () => {
+    let busyThreads = 3;
+    let attachedMode: "ok" | "null" | "error" = "ok";
+    const state: {
+      mode: "owned" | "attached" | null;
+      phase: string;
+      owner: "app" | "service" | null;
+    } = {
+      mode: "attached",
+      phase: "ready",
+      owner: "service",
+    };
+
+    const source: HostWorkStatusSource = {
+      state,
+      async workStatus() {
+        return null;
+      },
+      async attachedWorkStatus() {
+        if (attachedMode === "error") throw new Error("connection refused");
+        if (attachedMode === "null") return null;
+        return { busyThreads };
+      },
+    };
+
+    const adapter = createHostRunningWorkAdapter({ source, pollIntervalMs: 5_000 });
+    await adapter.refresh();
+    assert.equal(adapter.count(), 3);
+
+    busyThreads = 0;
+    await adapter.refresh();
+    assert.equal(adapter.count(), 0);
+
+    // Null/error on live attached service host fails closed (>= 1)
+    attachedMode = "null";
+    await adapter.refresh();
+    assert.equal(adapter.count(), 1);
+
+    attachedMode = "error";
+    await adapter.refresh();
+    assert.equal(adapter.count(), 1);
+
+    // Leaving ready state clears count immediately
+    state.phase = "stopped";
+    adapter.notifyHostStateChange();
+    assert.equal(adapter.count(), 0);
+    adapter.dispose();
+  });
+
+  it("falls back to loopback /lifecycle query when attached host exposes token and port", async () => {
+    let observedAuth: string | null = null;
+    const source: HostWorkStatusSource = {
+      state: {
+        mode: "attached",
+        phase: "ready",
+        owner: "service",
+        token: "svc-token-123",
+        announce: { port: 43123 },
+      },
+      async workStatus() {
+        return null;
+      },
+    };
+
+    const adapter = createHostRunningWorkAdapter({
+      source,
+      pollIntervalMs: 5_000,
+      fetch: async (input, init) => {
+        assert.equal(String(input), "http://127.0.0.1:43123/lifecycle");
+        const headers = init?.headers as Record<string, string> | undefined;
+        observedAuth = headers?.authorization ?? null;
+        return new Response(JSON.stringify({ busyThreads: 4 }), { status: 200 });
+      },
+    });
+
+    await adapter.refresh();
+    assert.equal(observedAuth, "Bearer svc-token-123");
+    assert.equal(adapter.count(), 4);
+    adapter.dispose();
+  });
 });

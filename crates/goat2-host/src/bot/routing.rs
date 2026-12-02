@@ -122,6 +122,7 @@ pub(crate) async fn opened(host: Host, child: ThreadId, request: RequestOpened) 
         return;
     };
     if parent_card.archived_at.is_some()
+        || super::registry::bot_of_thread(&host, &parent).is_some_and(|b| b.archived_at.is_some())
         || exceeds(&parent_card.engine.runtime_mode, &card.engine.runtime_mode)
     {
         return;
@@ -226,6 +227,8 @@ pub fn routed_to(
     let parent_ok = match (store.card(&r.parent), child) {
         (Some(parent), Some(child)) => {
             parent.archived_at.is_none()
+                && super::registry::bot_of_thread(host, &r.parent)
+                    .is_none_or(|b| b.archived_at.is_none())
                 && !exceeds(&parent.engine.runtime_mode, &child.engine.runtime_mode)
         }
         _ => false,

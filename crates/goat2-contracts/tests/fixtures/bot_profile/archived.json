@@ -1,0 +1,17 @@
+{
+  "botId": "bot-archived",
+  "face": {
+    "color": "#336699",
+    "goat": false,
+    "shape": "circle"
+  },
+  "name": "Archived Helper",
+  "purpose": "Assists with reviews",
+  "role": "member",
+  "sessionThreadId": "thr-archived",
+  "defaultModelSelection": {
+    "instanceId": "codex",
+    "model": "example"
+  },
+  "archivedAt": "2026-12-01T12:00:00Z"
+}

@@ -1,6 +1,8 @@
 // The peer router (R-D S13; owner and lane E conditions, 2026-11-30).
 use super::*;
-use crate::ws::peer::{Peer, PeerAccess, PeerCapability, PEER_CARDS_PATH, peer_io, peer_router, serve_peers};
+use crate::ws::peer::{
+    PEER_CARDS_PATH, Peer, PeerAccess, PeerCapability, peer_io, peer_router, serve_peers,
+};
 use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -12,7 +14,10 @@ fn members(nodes: &[&str]) -> BTreeSet<String> {
 }
 
 /// A peer router serving this fake host, fed streams through the returned sender (as Pen deliveries would be).
-fn serve(host: &Arc<Fake>, access: &Arc<PeerAccess>) -> mpsc::Sender<(crate::ws::peer::PeerIo, Peer)> {
+fn serve(
+    host: &Arc<Fake>,
+    access: &Arc<PeerAccess>,
+) -> mpsc::Sender<(crate::ws::peer::PeerIo, Peer)> {
     let (tx, rx) = mpsc::channel(8);
     let router = peer_router(host.clone(), access.clone(), WsOptions::default());
     tokio::spawn(serve_peers(rx, router));
@@ -27,7 +32,13 @@ async fn dial(
 ) -> Result<PeerSocket, tokio_tungstenite::tungstenite::Error> {
     let (client, server) = tokio::io::duplex(1 << 16);
     streams
-        .send((peer_io(Vec::new(), server), Peer { node_id: node.into(), name: node.into() }))
+        .send((
+            peer_io(Vec::new(), server),
+            Peer {
+                node_id: node.into(),
+                name: node.into(),
+            },
+        ))
         .await
         .unwrap();
     let (mut ws, _) = tokio_tungstenite::client_async(format!("ws://peer{path}"), client).await?;
@@ -35,7 +46,10 @@ async fn dial(
     let hello = next_frame(&mut ws).await.expect("mesh_hello first");
     assert_eq!(hello["type"], "mesh_hello", "{hello}");
     assert_eq!(hello["machine"]["nodeId"], "this-host");
-    assert_eq!(hello["hello"]["protocolVersion"], crate::ws::peer::MESH_PROTOCOL);
+    assert_eq!(
+        hello["hello"]["protocolVersion"],
+        crate::ws::peer::MESH_PROTOCOL
+    );
     Ok(ws)
 }
 
@@ -63,9 +77,14 @@ async fn a_member_reads_this_hosts_own_cards_only() {
     let _ = url;
     let hub = goat2_mesh::remote::RemoteCards::new(NonZeroUsize::new(10).unwrap());
     *host.remote.lock().unwrap() = Some(hub.clone());
-    let mut m = hub.attach(serde_json::from_value(json!({"nodeId":"other","name":"other"})).unwrap()).unwrap();
+    let mut m = hub
+        .attach(serde_json::from_value(json!({"nodeId":"other","name":"other"})).unwrap())
+        .unwrap();
     m.apply(|p| {
-        let mut c: ThreadCard = serde_json::from_str(include_str!("../../../goat2-contracts/tests/fixtures/thread_card/example.json")).unwrap();
+        let mut c: ThreadCard = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/thread_card/example.json"
+        ))
+        .unwrap();
         c.id = ThreadId::from("remote");
         let mut out = p.changed(c);
         out.extend(p.caught_up(Epoch::new("e"), 1));
@@ -75,11 +94,18 @@ async fn a_member_reads_this_hosts_own_cards_only() {
     access.set_members(members(&["self", "p"]));
     let streams = serve(&host, &access);
     let mut ws = dial(&streams, "p", PEER_CARDS_PATH).await.unwrap();
-    ws.send(ClientMessage::Text(json!({"type":"subscribe_cards","subId":"c","includeRemote":true}).to_string().into()))
-        .await
-        .unwrap();
+    ws.send(ClientMessage::Text(
+        json!({"type":"subscribe_cards","subId":"c","includeRemote":true})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
     let card = next_frame(&mut ws).await.unwrap();
-    assert_eq!((card["type"].as_str(), card["card"]["id"].as_str()), (Some("card_changed"), Some("t")));
+    assert_eq!(
+        (card["type"].as_str(), card["card"]["id"].as_str()),
+        (Some("card_changed"), Some("t"))
+    );
     assert!(card["card"].get("machine").is_none());
     let caught_up = next_frame(&mut ws).await.unwrap();
     assert_eq!(caught_up["type"], "cards_caught_up");
@@ -93,7 +119,10 @@ async fn the_peer_router_refuses_ui_frames_and_has_no_ui_route() {
     let access = PeerAccess::new("self");
     access.set_members(members(&["p"]));
     let streams = serve(&host, &access);
-    assert!(dial(&streams, "p", "/ws").await.is_err(), "no UI route on the peer router");
+    assert!(
+        dial(&streams, "p", "/ws").await.is_err(),
+        "no UI route on the peer router"
+    );
     let mut ws = dial(&streams, "p", PEER_CARDS_PATH).await.unwrap();
     for frame in [
         json!({"type":"subscribe_thread","subId":"s","threadId":"t"}),
@@ -101,7 +130,9 @@ async fn the_peer_router_refuses_ui_frames_and_has_no_ui_route() {
         json!({"type":"read_page","reqId":"2","threadId":"t","before":10,"limit":5}),
         json!({"type":"subscribe_fleet","subId":"f"}),
     ] {
-        ws.send(ClientMessage::Text(frame.to_string().into())).await.unwrap();
+        ws.send(ClientMessage::Text(frame.to_string().into()))
+            .await
+            .unwrap();
         let answer = next_frame(&mut ws).await.unwrap();
         assert_eq!(
             (answer["type"].as_str(), answer["code"].as_str()),
@@ -115,7 +146,9 @@ async fn the_peer_router_refuses_ui_frames_and_has_no_ui_route() {
 #[tokio::test]
 async fn the_ui_listener_has_no_peer_route() {
     let (_dir, _host, url) = setup().await;
-    let http = url.replace("ws://", "http://").replace("/ws", PEER_CARDS_PATH);
+    let http = url
+        .replace("ws://", "http://")
+        .replace("/ws", PEER_CARDS_PATH);
     let status = reqwest::Client::new()
         .get(http)
         .bearer_auth("secret")
@@ -138,13 +171,24 @@ async fn only_current_members_are_served_and_a_leaver_is_cut_off() {
     assert!(dial(&streams, "self", PEER_CARDS_PATH).await.is_err());
     assert!(dial(&streams, "stranger", PEER_CARDS_PATH).await.is_err());
     let mut ws = dial(&streams, "p", PEER_CARDS_PATH).await.unwrap();
-    ws.send(ClientMessage::Text(json!({"type":"subscribe_cards","subId":"c"}).to_string().into()))
-        .await
-        .unwrap();
+    ws.send(ClientMessage::Text(
+        json!({"type":"subscribe_cards","subId":"c"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
     assert_eq!(next_frame(&mut ws).await.unwrap()["type"], "card_changed");
-    assert_eq!(next_frame(&mut ws).await.unwrap()["type"], "cards_caught_up");
+    assert_eq!(
+        next_frame(&mut ws).await.unwrap()["type"],
+        "cards_caught_up"
+    );
     access.set_members(members(&["self"]));
-    assert_eq!(next_frame(&mut ws).await, None, "the stream closes when its node leaves");
+    assert_eq!(
+        next_frame(&mut ws).await,
+        None,
+        "the stream closes when its node leaves"
+    );
 }
 
 /// The bytes the proof read past line 3 come first, then the stream.
@@ -170,21 +214,44 @@ async fn a_peer_stream_holds_a_bounded_number_of_card_subscriptions() {
     let mut ws = dial(&streams, "p", PEER_CARDS_PATH).await.unwrap();
     let max = crate::ws::peer::MAX_PEER_SUBSCRIPTIONS;
     for i in 0..max {
-        ws.send(ClientMessage::Text(json!({"type":"subscribe_cards","subId":format!("c{i}")}).to_string().into()))
-            .await
-            .unwrap();
+        ws.send(ClientMessage::Text(
+            json!({"type":"subscribe_cards","subId":format!("c{i}")})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
         assert_eq!(next_frame(&mut ws).await.unwrap()["type"], "card_changed");
-        assert_eq!(next_frame(&mut ws).await.unwrap()["type"], "cards_caught_up");
+        assert_eq!(
+            next_frame(&mut ws).await.unwrap()["type"],
+            "cards_caught_up"
+        );
     }
-    ws.send(ClientMessage::Text(json!({"type":"subscribe_cards","subId":"one-more"}).to_string().into()))
-        .await
-        .unwrap();
+    ws.send(ClientMessage::Text(
+        json!({"type":"subscribe_cards","subId":"one-more"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
     let refused = next_frame(&mut ws).await.unwrap();
-    assert_eq!((refused["type"].as_str(), refused["subId"].as_str()), (Some("error"), Some("one-more")), "{refused}");
-    ws.send(ClientMessage::Text(json!({"type":"subscribe_cards","subId":"c0"}).to_string().into()))
-        .await
-        .unwrap();
-    assert_eq!(next_frame(&mut ws).await.unwrap()["type"], "card_changed", "the same id replaces its subscription");
+    assert_eq!(
+        (refused["type"].as_str(), refused["subId"].as_str()),
+        (Some("error"), Some("one-more")),
+        "{refused}"
+    );
+    ws.send(ClientMessage::Text(
+        json!({"type":"subscribe_cards","subId":"c0"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(
+        next_frame(&mut ws).await.unwrap()["type"],
+        "card_changed",
+        "the same id replaces its subscription"
+    );
 }
 
 /// Review of 680b7738955, P1: when the service run that admitted a stream ends (this host left its mesh, joined
@@ -198,9 +265,13 @@ async fn ending_the_run_closes_every_stream_it_admitted() {
     let mut p = dial(&streams, "p", PEER_CARDS_PATH).await.unwrap();
     let mut q = dial(&streams, "q", PEER_CARDS_PATH).await.unwrap();
     for ws in [&mut p, &mut q] {
-        ws.send(ClientMessage::Text(json!({"type":"subscribe_cards","subId":"c"}).to_string().into()))
-            .await
-            .unwrap();
+        ws.send(ClientMessage::Text(
+            json!({"type":"subscribe_cards","subId":"c"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
         assert_eq!(next_frame(ws).await.unwrap()["type"], "card_changed");
         assert_eq!(next_frame(ws).await.unwrap()["type"], "cards_caught_up");
     }
@@ -214,7 +285,11 @@ async fn ending_the_run_closes_every_stream_it_admitted() {
 async fn the_ui_socket_never_sends_mesh_hello() {
     let (_dir, _host, url) = setup().await;
     let mut ws = connect(&url).await;
-    write(&mut ws, json!({"type":"subscribe_cards","subId":"c","includeRemote":true})).await;
+    write(
+        &mut ws,
+        json!({"type":"subscribe_cards","subId":"c","includeRemote":true}),
+    )
+    .await;
     let first = read(&mut ws).await;
     assert_eq!(first["type"], "card_changed", "{first}");
     assert_eq!(read(&mut ws).await["type"], "cards_caught_up");
@@ -230,13 +305,19 @@ async fn a_peer_card_frame_over_the_cap_is_refused_and_cards_go_on() {
     access.set_members(members(&["self", "p"]));
     let streams = serve(&host, &access);
     let mut ws = dial(&streams, "p", PEER_CARDS_PATH).await.unwrap();
-    ws.send(ClientMessage::Text(json!({"type":"subscribe_cards","subId":"c"}).to_string().into()))
-        .await
-        .unwrap();
+    ws.send(ClientMessage::Text(
+        json!({"type":"subscribe_cards","subId":"c"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
     while next_frame(&mut ws).await.unwrap()["type"] != "cards_caught_up" {}
     let mut huge = retitle(&host, "t", "first");
     huge.title = "x".repeat(limits::HOST_FRAME_MAX_BYTES);
-    host.cards.send(CardUpdate::Changed(Arc::new(huge))).unwrap();
+    host.cards
+        .send(CardUpdate::Changed(Arc::new(huge)))
+        .unwrap();
     async fn error_or_card(ws: &mut PeerSocket) -> Value {
         loop {
             let frame = next_frame(ws).await.unwrap();
@@ -247,7 +328,9 @@ async fn a_peer_card_frame_over_the_cap_is_refused_and_cards_go_on() {
     }
     assert_eq!(error_or_card(&mut ws).await, over_cap_error("c"));
     let next = retitle(&host, "t", "second");
-    host.cards.send(CardUpdate::Changed(Arc::new(next))).unwrap();
+    host.cards
+        .send(CardUpdate::Changed(Arc::new(next)))
+        .unwrap();
     let frame = error_or_card(&mut ws).await;
     assert_eq!(
         (&frame["type"], &frame["subId"], &frame["card"]["title"]),
@@ -293,12 +376,18 @@ async fn peer_host_status_serves_members_only_and_is_absent_on_ui_listener() {
         .unwrap();
     let status = next_frame(&mut ws).await.expect("PeerHostStatus frame");
     assert_eq!(status["machine"]["nodeId"], "this-host", "{status}");
-    assert!(status["capabilities"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|c| c == "host_status"));
-    assert_eq!(next_frame(&mut ws).await, None, "stream closes after status");
+    assert!(
+        status["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c == "host_status")
+    );
+    assert_eq!(
+        next_frame(&mut ws).await,
+        None,
+        "stream closes after status"
+    );
 
     // P1-4 regression: unrelated member churn must not cancel MeshHello or PeerHostStatus.
     access.set_members(members(&["self", "p", "other"]));
@@ -306,7 +395,9 @@ async fn peer_host_status_serves_members_only_and_is_absent_on_ui_listener() {
         .await
         .unwrap();
     access.set_members(members(&["self", "p"]));
-    let status2 = next_frame(&mut ws2).await.expect("PeerHostStatus frame after unrelated churn");
+    let status2 = next_frame(&mut ws2)
+        .await
+        .expect("PeerHostStatus frame after unrelated churn");
     assert_eq!(status2["machine"]["nodeId"], "this-host", "{status2}");
 }
 
@@ -386,6 +477,7 @@ fn peer_may_enforces_role_matrix_revocation_and_drain_state_fail_closed() {
         PeerCapability::RemoteDispatch,
         PeerCapability::MemorySync,
         PeerCapability::ControlRaft,
+        PeerCapability::RemoteUpdate,
     ];
 
     // Self, non-member, and Phone are denied every capability.
@@ -406,6 +498,7 @@ fn peer_may_enforces_role_matrix_revocation_and_drain_state_fail_closed() {
     assert!(!access.peer_may("voter-node", PeerCapability::MemorySync));
     assert!(access.peer_may("voter-node", PeerCapability::ControlRaft));
     assert!(!access.peer_may("voter-node", PeerCapability::ReadUsage));
+    assert!(!access.peer_may("voter-node", PeerCapability::RemoteUpdate));
 
     assert!(access.peer_may("worker-node", PeerCapability::ReadCards));
     assert!(access.peer_may("worker-node", PeerCapability::ReadHostStatus));
@@ -413,6 +506,7 @@ fn peer_may_enforces_role_matrix_revocation_and_drain_state_fail_closed() {
     assert!(!access.peer_may("worker-node", PeerCapability::MemorySync));
     assert!(!access.peer_may("worker-node", PeerCapability::ControlRaft));
     assert!(!access.peer_may("worker-node", PeerCapability::ReadUsage));
+    assert!(!access.peer_may("worker-node", PeerCapability::RemoteUpdate));
 
     // Cordon / Draining / Drained deny RemoteDispatch while keeping ReadCards / ReadHostStatus / MemorySync.
     for state in [DrainState::Cordoned, DrainState::Draining, DrainState::Drained] {
@@ -708,3 +802,296 @@ async fn corrupt_bound_drain_registry_fails_closed_on_remote_dispatch() {
     assert_eq!(status["drainState"], "cordoned");
 }
 
+struct PeerRemoteUpdateHost {
+    inner: Arc<Fake>,
+    remote_update: Arc<crate::remote_update::RemoteUpdateCoordinator>,
+    executor: Arc<dyn crate::remote_update_dispatch::RemoteUpdateExecutor>,
+}
+
+struct PeerTestExecutor;
+
+#[async_trait::async_trait]
+impl crate::remote_update_dispatch::RemoteUpdateExecutor for PeerTestExecutor {
+    async fn stage(
+        &self,
+        _machine: crate::remote_update::CanonicalMachineKey,
+        version: String,
+        _transfer_mode: crate::remote_update::TransferMode,
+        staged_path: std::path::PathBuf,
+        checksum_sha256: String,
+    ) -> Result<crate::remote_update::StagedArtifact, String> {
+        let artifact = crate::remote_update::StagedArtifact {
+            version: version.clone(),
+            staged_path,
+            checksum_sha256,
+        };
+        artifact.validate(&version)?;
+        Ok(artifact)
+    }
+    async fn restart(
+        &self,
+        _machine: crate::remote_update::CanonicalMachineKey,
+        _artifact: crate::remote_update::StagedArtifact,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+    async fn verify(
+        &self,
+        _machine: crate::remote_update::CanonicalMachineKey,
+        _artifact: crate::remote_update::StagedArtifact,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+    async fn rollback(
+        &self,
+        _machine: crate::remote_update::CanonicalMachineKey,
+        _snapshot: crate::remote_update::RollbackSnapshot,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::api::WsHost for PeerRemoteUpdateHost {
+    fn ui_token(&self) -> String {
+        self.inner.ui_token()
+    }
+    fn store(&self) -> Arc<dyn crate::store::ThreadStore> {
+        self.inner.store()
+    }
+    fn bots(&self) -> Vec<crate::api::BotProfile> {
+        self.inner.bots()
+    }
+    fn watch_cards(&self) -> broadcast::Receiver<CardUpdate> {
+        self.inner.watch_cards()
+    }
+    fn watch_thread(
+        &self,
+        thread_id: &ThreadId,
+    ) -> (
+        broadcast::Receiver<crate::api::ThreadLive>,
+        Vec<crate::api::StreamingItem>,
+    ) {
+        self.inner.watch_thread(thread_id)
+    }
+    fn live_streams(
+        &self,
+        thread_id: &ThreadId,
+        streams: &[u64],
+    ) -> std::collections::HashSet<u64> {
+        self.inner.live_streams(thread_id, streams)
+    }
+    fn running_items(&self, thread_id: &ThreadId) -> Vec<Arc<goat2_contracts::TurnItem>> {
+        self.inner.running_items(thread_id)
+    }
+    fn item_is_running(&self, thread_id: &ThreadId, item: &Arc<goat2_contracts::TurnItem>) -> bool {
+        self.inner.item_is_running(thread_id, item)
+    }
+    async fn command(&self, command: crate::api::Command) -> crate::api::CommandReply {
+        self.inner.command(command).await
+    }
+    fn this_machine(&self) -> Option<goat2_contracts::MachineRef> {
+        self.inner.this_machine()
+    }
+    fn remote_update(&self) -> Option<Arc<crate::remote_update::RemoteUpdateCoordinator>> {
+        Some(Arc::clone(&self.remote_update))
+    }
+    fn remote_update_executor(
+        &self,
+    ) -> Arc<dyn crate::remote_update_dispatch::RemoteUpdateExecutor> {
+        Arc::clone(&self.executor)
+    }
+}
+
+/// Pen `/mesh/remote_update` serves proved mesh members with `PeerCapability::RemoteUpdate`,
+/// refuses self/strangers/revoked members, is absent (404) on UI listener, fails closed when
+/// no transport executor is configured (without advertising `remote_update/1`), and executes
+/// pre-stage, apply, and atomic rollback when an executor is wired.
+#[tokio::test]
+async fn peer_remote_update_enforces_member_auth_and_runs_stage_apply_rollback() {
+    let (_dir, fake, url) = setup().await;
+    let ui_http = url
+        .replace("ws://", "http://")
+        .replace("/ws", crate::ws::peer::PEER_REMOTE_UPDATE_PATH);
+    let ui_status = reqwest::Client::new()
+        .get(ui_http)
+        .bearer_auth("secret")
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(ui_status, 404);
+
+    // Default mesh_hello MUST NOT advertise remote_update/1 when no transport executor is wired.
+    assert!(
+        !crate::ws::peer::this_hello()
+            .capabilities
+            .iter()
+            .any(|c| c == crate::ws::peer::MESH_CAP_REMOTE_UPDATE)
+    );
+
+    // Verify unconfigured default executor fails closed on Pen /mesh/remote_update.
+    let unconfigured_coord = Arc::new(crate::remote_update::RemoteUpdateCoordinator::default());
+    let unconfigured_host: Arc<dyn crate::api::WsHost> = Arc::new(PeerRemoteUpdateHost {
+        inner: Arc::clone(&fake),
+        remote_update: Arc::clone(&unconfigured_coord),
+        executor: Arc::new(crate::remote_update_dispatch::DefaultRemoteUpdateExecutor),
+    });
+    assert!(
+        !crate::ws::peer::hello_for_host(unconfigured_host.as_ref())
+            .capabilities
+            .iter()
+            .any(|c| c == crate::ws::peer::MESH_CAP_REMOTE_UPDATE)
+    );
+    let unconfigured_access = PeerAccess::new("self");
+    unconfigured_access.set_members(members(&["self", "p"]));
+    let (u_streams, u_rx) = mpsc::channel(8);
+    tokio::spawn(serve_peers(
+        u_rx,
+        peer_router(unconfigured_host, unconfigured_access, WsOptions::default()),
+    ));
+    let mut u_ws = dial(&u_streams, "p", crate::ws::peer::PEER_REMOTE_UPDATE_PATH)
+        .await
+        .unwrap();
+    u_ws.send(ClientMessage::Text(
+        json!({
+            "reqId": "u1",
+            "action": "pre_stage",
+            "target": "peer-target",
+            "version": "2.1.0",
+            "transferMode": "remote_self_download",
+            "stagedPath": "/opt/goat2/versions/2.1.0",
+            "checksumSha256": "c".repeat(64)
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let u_reply = next_frame(&mut u_ws).await.unwrap();
+    assert_eq!(u_reply["ok"], false, "{u_reply}");
+    assert_eq!(u_reply["error"]["code"], "unavailable");
+    assert_eq!(u_reply["error"]["reason"], "not_supported");
+
+    let coordinator = Arc::new(crate::remote_update::RemoteUpdateCoordinator::default());
+    let host: Arc<dyn crate::api::WsHost> = Arc::new(PeerRemoteUpdateHost {
+        inner: fake,
+        remote_update: Arc::clone(&coordinator),
+        executor: Arc::new(PeerTestExecutor),
+    });
+    assert!(
+        crate::ws::peer::hello_for_host(host.as_ref())
+            .capabilities
+            .iter()
+            .any(|c| c == crate::ws::peer::MESH_CAP_REMOTE_UPDATE)
+    );
+    let access = PeerAccess::new("self");
+    access.set_members(members(&["self", "p"]));
+    assert!(!access.peer_may("self", PeerCapability::RemoteUpdate));
+    assert!(!access.peer_may("stranger", PeerCapability::RemoteUpdate));
+    assert!(access.peer_may("p", PeerCapability::RemoteUpdate));
+
+    let (streams, rx) = mpsc::channel(8);
+    let router = peer_router(host, access.clone(), WsOptions::default());
+    tokio::spawn(serve_peers(rx, router));
+
+    assert!(
+        dial(&streams, "self", crate::ws::peer::PEER_REMOTE_UPDATE_PATH)
+            .await
+            .is_err()
+    );
+    assert!(
+        dial(
+            &streams,
+            "stranger",
+            crate::ws::peer::PEER_REMOTE_UPDATE_PATH
+        )
+        .await
+        .is_err()
+    );
+
+    let mut ws = dial(&streams, "p", crate::ws::peer::PEER_REMOTE_UPDATE_PATH)
+        .await
+        .unwrap();
+
+    // Register target + initial version
+    ws.send(ClientMessage::Text(
+        json!({
+            "reqId": "p1",
+            "action": "register_target",
+            "deviceId": "dev-peer-target",
+            "name": "peer-target",
+            "activeVersion": "2.0.0"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let r1 = next_frame(&mut ws).await.unwrap();
+    assert_eq!(r1["ok"], true, "{r1}");
+
+    // Pre-stage release
+    ws.send(ClientMessage::Text(
+        json!({
+            "reqId": "p2",
+            "action": "pre_stage",
+            "target": "peer-target",
+            "version": "2.1.0",
+            "transferMode": "remote_self_download",
+            "stagedPath": "/opt/goat2/versions/2.1.0",
+            "checksumSha256": "c".repeat(64)
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let r2 = next_frame(&mut ws).await.unwrap();
+    assert_eq!(r2["ok"], true, "{r2}");
+    assert_eq!(r2["data"]["status"]["phase"]["state"], "pre_staged");
+
+    // Apply staged restart
+    ws.send(ClientMessage::Text(
+        json!({
+            "reqId": "p3",
+            "action": "apply_staged_restart",
+            "target": "dev-peer-target",
+            "expectedVersion": "2.1.0"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let r3 = next_frame(&mut ws).await.unwrap();
+    assert_eq!(r3["ok"], true, "{r3}");
+    assert_eq!(r3["data"]["status"]["activeVersion"], "2.1.0");
+    assert_eq!(r3["data"]["status"]["previousVersion"], "2.0.0");
+
+    // Atomic rollback restores 2.0.0
+    ws.send(ClientMessage::Text(
+        json!({
+            "reqId": "p4",
+            "action": "rollback",
+            "target": "peer-target",
+            "reason": "peer rollback check"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let r4 = next_frame(&mut ws).await.unwrap();
+    assert_eq!(r4["ok"], true, "{r4}");
+    assert_eq!(r4["data"]["restoredVersion"], "2.0.0");
+    assert_eq!(r4["data"]["status"]["phase"]["state"], "rolled_back");
+
+    // Revoking peer membership closes the open stream immediately
+    access.set_members(members(&["self"]));
+    assert_eq!(
+        next_frame(&mut ws).await,
+        None,
+        "revoked peer stream closes"
+    );
+}

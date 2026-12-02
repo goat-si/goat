@@ -47,7 +47,26 @@ pub fn instructions_fit(text: Option<&str>) -> bool {
 /// update_bot, change_thread and the catalog reconcile never write over each other.
 static WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Validate that a `bot_id` is a single normal path segment so `<dataDir>/bots/<botId>` can
+/// never traverse outside the bots directory.
+pub(crate) fn is_safe_bot_id(bot_id: &BotId) -> bool {
+    let s = bot_id.as_str();
+    if s.is_empty() || s.contains('\0') || s.contains('/') || s.contains('\\') {
+        return false;
+    }
+    let mut components = std::path::Path::new(s).components();
+    matches!(components.next(), Some(std::path::Component::Normal(_)))
+        && components.next().is_none()
+}
+
 pub(crate) fn save_bot(host: &Host, profile: &BotProfile) -> Result<(), StoreError> {
+    if !is_safe_bot_id(&profile.bot_id) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid bot identifier",
+        )
+        .into());
+    }
     let dir = bots_dir(host);
     std::fs::create_dir_all(&dir)?;
     let tmp = dir.join(format!("{}.{}.json.tmp", profile.bot_id, new_id("w")));
@@ -102,6 +121,7 @@ pub(crate) fn create_bot(
         session_thread_id: card.id,
         default_model_selection: model_selection,
         instructions: None,
+        archived_at: None,
     };
     save_bot(host, &profile)?;
     host.inner.bots.lock().expect("bots").push(profile.clone());
@@ -151,6 +171,57 @@ pub(crate) fn update_bot_if(
         .inner
         .cards_tx
         .send(CardUpdate::BotChanged(Arc::new(profile.clone())));
+    Ok(Some(profile))
+}
+
+/// Permanently remove an archived member bot's profile file, data directory, and in-memory
+/// entry under the profile write lock, then broadcast `bot_removed`.
+pub(crate) fn delete_bot(host: &Host, bot_id: &BotId) -> Result<Option<BotProfile>, StoreError> {
+    if !is_safe_bot_id(bot_id) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid bot identifier",
+        )
+        .into());
+    }
+    let _write = WRITES.lock().expect("bot writes");
+    let Some(profile) = host.bot(bot_id) else {
+        return Ok(None);
+    };
+    if profile.role == BotRole::Main {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "the main bot cannot be deleted",
+        )
+        .into());
+    }
+    if profile.archived_at.is_none() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "archive the bot before deleting it",
+        )
+        .into());
+    }
+    let dir = bots_dir(host);
+    let profile_path = dir.join(format!("{}.json", bot_id.as_str()));
+    match std::fs::remove_file(&profile_path) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err.into()),
+    }
+    let folder = bot_dir(&host.options().data_dir, bot_id);
+    match std::fs::remove_dir_all(&folder) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err.into()),
+    }
+    {
+        let mut bots = host.inner.bots.lock().expect("bots");
+        bots.retain(|b| &b.bot_id != bot_id);
+    }
+    let _ = host.inner.cards_tx.send(CardUpdate::BotRemoved {
+        bot_id: bot_id.clone(),
+    });
     Ok(Some(profile))
 }
 

@@ -1134,6 +1134,44 @@ pub enum ClientFrame {
         #[schemars(with = "Option<String>", length(max = 16384))]
         instructions: Option<String>,
     },
+    /// Archive a member bot: stops active runs, pauses bound scheduled tasks, and keeps its
+    /// session thread read-only. The main bot cannot be archived. Reversible via `restore_bot`.
+    #[serde(deserialize_with = "closed_archive_bot")]
+    #[schemars(extend("additionalProperties" = false))]
+    ArchiveBot {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        bot_id: BotId,
+    },
+    /// Restore an archived member bot and resume scheduled tasks paused when it was archived.
+    #[serde(deserialize_with = "closed_restore_bot")]
+    #[schemars(extend("additionalProperties" = false))]
+    RestoreBot {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        bot_id: BotId,
+    },
+    /// Permanently delete an archived member bot, its notes, its bound scheduled tasks, and its
+    /// session thread. Requires the bot to be archived first; the main bot cannot be deleted.
+    #[serde(deserialize_with = "closed_delete_bot")]
+    #[schemars(extend("additionalProperties" = false))]
+    DeleteBot {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        bot_id: BotId,
+    },
     ListBotNotes {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
@@ -3687,6 +3725,15 @@ impl ClientFrame {
             | Self::UpdateBot {
                 client_request_id, ..
             }
+            | Self::ArchiveBot {
+                client_request_id, ..
+            }
+            | Self::RestoreBot {
+                client_request_id, ..
+            }
+            | Self::DeleteBot {
+                client_request_id, ..
+            }
             | Self::ListBotNotes {
                 client_request_id, ..
             }
@@ -5873,6 +5920,15 @@ closed_frame!(closed_trust_machine, (String, String, String, String), {
 closed_frame!(closed_delete_thread, (String, String, ThreadId), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));
+closed_frame!(closed_archive_bot, (String, String, BotId), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, bot_id: BotId
+}, |r: Raw| (r.req_id, r.client_request_id, r.bot_id));
+closed_frame!(closed_restore_bot, (String, String, BotId), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, bot_id: BotId
+}, |r: Raw| (r.req_id, r.client_request_id, r.bot_id));
+closed_frame!(closed_delete_bot, (String, String, BotId), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, bot_id: BotId
+}, |r: Raw| (r.req_id, r.client_request_id, r.bot_id));
 closed_frame!(closed_stop_agents, (String, String, ThreadId, Vec<crate::StopAgentTarget>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId,
     #[serde(deserialize_with = "crate::stop_agents::targets")] targets: Vec<crate::StopAgentTarget>

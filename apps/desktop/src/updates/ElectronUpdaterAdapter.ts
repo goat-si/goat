@@ -1,7 +1,20 @@
-import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
-import { mkdir, open, rename, rm, stat } from "node:fs/promises";
-import { basename, join, resolve, sep } from "node:path";
+import { createHash } from "node:crypto";
+import { lstat, mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { basename, resolve, sep } from "node:path";
 import { compareSemverVersions, parseSemver } from "./semver.ts";
+import {
+  captureBundleSnapshot,
+  digestHexEqual,
+  hashFileOnDisk,
+  isArtifactFingerprintSwapped,
+  isBundleSnapshotSwapped,
+  parseContentRange,
+  parseSha512Hex,
+  parseSignatureBytes,
+  verifyDetachedSignatureFile,
+  type ArtifactFingerprint,
+  type BundleSnapshot,
+} from "./updateIntegrity.ts";
 import type {
   DownloadedUpdateInfo,
   UpdateInfo,
@@ -17,6 +30,9 @@ export interface NativeAutoUpdaterLike {
 export interface UpdateFeedArtifact {
   readonly url: string;
   readonly sha256?: string;
+  readonly sha512?: string;
+  readonly signature?: string;
+  readonly signatureAlgorithm?: string;
   readonly size?: number;
   readonly fileName?: string;
 }
@@ -25,6 +41,9 @@ export interface UpdateFeedManifest {
   readonly version: string;
   readonly url?: string;
   readonly sha256?: string;
+  readonly sha512?: string;
+  readonly signature?: string;
+  readonly signatureAlgorithm?: string;
   readonly size?: number;
   readonly fileName?: string;
   readonly releaseDate?: string;
@@ -44,6 +63,12 @@ export interface ElectronUpdaterAdapterOptions {
   readonly downloadTimeoutMs?: number;
   readonly maxDownloadBytes?: number;
   readonly nativeAutoUpdater?: NativeAutoUpdaterLike;
+  /** Trusted PEM-encoded public keys used for detached artifact signature verification. */
+  readonly trustedPublicKeysPem?: readonly string[];
+  /** When true, refuse any artifact that lacks a valid detached cryptographic signature. */
+  readonly requireSignature?: boolean;
+  /** Optional path to the running application bundle or executable monitored for swap tampering. */
+  readonly bundlePath?: string;
   /**
    * Signature/trust verification hook executed BEFORE `onBeforeQuitAndInstall` or `installUpdate`.
    * Required whenever `installUpdate` is supplied so no unsigned artifact can ever be opened or run.
@@ -65,10 +90,22 @@ export interface ElectronUpdaterAdapterOptions {
 interface PendingOffer {
   readonly version: string;
   readonly artifactUrl: string;
-  readonly sha256: string;
+  readonly sha256: string | null;
+  readonly sha512Hex: string | null;
+  readonly signature: Buffer | null;
+  readonly signatureAlgorithm: string | null;
   readonly expectedSize: number;
   readonly targetFileName: string;
   readonly info: UpdateInfo;
+}
+
+interface PartialMeta {
+  readonly url: string;
+  readonly expectedSize: number;
+  readonly sha256: string | null;
+  readonly sha512Hex: string | null;
+  readonly etag: string | null;
+  readonly lastModified: string | null;
 }
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
@@ -205,10 +242,21 @@ function parseOfferFromManifest(
   }
 
   const rawSha256 = artifact["sha256"];
-  if (typeof rawSha256 !== "string" || !SHA256_HEX_RE.test(rawSha256)) {
-    throw new Error("Update manifest must include a valid 64-character hex sha256 checksum.");
+  let sha256: string | null = null;
+  if (rawSha256 !== undefined) {
+    if (typeof rawSha256 !== "string" || !SHA256_HEX_RE.test(rawSha256)) {
+      throw new Error("Update manifest must include a valid 64-character hex sha256 checksum.");
+    }
+    sha256 = rawSha256.toLowerCase();
   }
-  const sha256 = rawSha256.toLowerCase();
+  const sha512Hex = parseSha512Hex(artifact["sha512"]);
+  if (sha256 === null && sha512Hex === null) {
+    throw new Error("Update manifest must include a valid sha256 or sha512 checksum.");
+  }
+
+  const signature = parseSignatureBytes(artifact["signature"] ?? rawManifest["signature"]);
+  const rawSigAlg = artifact["signatureAlgorithm"] ?? rawManifest["signatureAlgorithm"];
+  const signatureAlgorithm = typeof rawSigAlg === "string" && rawSigAlg.trim().length > 0 ? rawSigAlg.trim() : null;
 
   const rawSize = artifact["size"];
   if (typeof rawSize !== "number" || !Number.isSafeInteger(rawSize) || rawSize <= 0) {
@@ -230,6 +278,9 @@ function parseOfferFromManifest(
     version,
     artifactUrl: resolvedArtifactUrl.toString(),
     sha256,
+    sha512Hex,
+    signature,
+    signatureAlgorithm,
     expectedSize,
     targetFileName,
     info,
@@ -271,12 +322,28 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
   private readonly listeners = new Map<UpdaterEvent, Set<UpdaterListener>>();
 
   private pendingOffer: PendingOffer | null = null;
-  private lastDownloaded: { readonly file: string; readonly info: DownloadedUpdateInfo } | null = null;
+  private lastDownloaded: {
+    readonly file: string;
+    readonly info: DownloadedUpdateInfo;
+    readonly fingerprint: ArtifactFingerprint;
+    readonly signatureVerified: boolean;
+  } | null = null;
+  private bundleSnapshot: BundleSnapshot | null = null;
+  private bundleSnapshotCaptured = false;
   private checkInFlight = false;
   private downloadInFlight = false;
   private installInFlight = false;
 
   constructor(options: ElectronUpdaterAdapterOptions) {
+    if (
+      options.installUpdate !== undefined &&
+      options.verifyDownloadedArtifact === undefined &&
+      (options.trustedPublicKeysPem === undefined || options.trustedPublicKeysPem.length === 0)
+    ) {
+      throw new Error(
+        "Refusing to configure installUpdate without code-signature verification (verifyDownloadedArtifact or trustedPublicKeysPem).",
+      );
+    }
     this.options = options;
     this.platform = options.platform ?? process.platform;
     this.arch = options.arch ?? process.arch;
@@ -305,6 +372,34 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
     for (const listener of [...set]) {
       listener(...args);
     }
+  }
+
+  private async ensureBundleSnapshot(): Promise<void> {
+    if (this.bundleSnapshotCaptured || !this.options.bundlePath) return;
+    this.bundleSnapshotCaptured = true;
+    this.bundleSnapshot = await captureBundleSnapshot(this.options.bundlePath);
+  }
+
+  /**
+   * Detects whether either the verified downloaded update artifact or the monitored running
+   * application bundle has been swapped or modified on disk since verification.
+   */
+  async detectBundleSwap(): Promise<boolean> {
+    const downloaded = this.lastDownloaded;
+    if (downloaded !== null && (await isArtifactFingerprintSwapped(downloaded.fingerprint))) {
+      return true;
+    }
+
+    if (this.options.bundlePath) {
+      if (!this.bundleSnapshotCaptured) {
+        await this.ensureBundleSnapshot();
+      }
+      if (this.bundleSnapshot !== null && (await isBundleSnapshotSwapped(this.bundleSnapshot))) {
+        return true;
+      }
+    }
+
+    return false;
   }
 
   private async fetchValidated(
@@ -354,6 +449,7 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
     }
     this.checkInFlight = true;
     try {
+      await this.ensureBundleSnapshot();
       this.emit("checking-for-update");
       const rawFeed = this.options.feedBaseUrl?.trim() ?? "";
       if (rawFeed.length === 0) {
@@ -405,6 +501,60 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
     }
   }
 
+  private partialPaths(cacheDir: string, offer: PendingOffer): {
+    readonly partPath: string;
+    readonly metaPath: string;
+  } {
+    const key = createHash("sha256")
+      .update(`${offer.version}|${offer.artifactUrl}|${offer.sha256 ?? ""}|${offer.sha512Hex ?? ""}`)
+      .digest("hex")
+      .slice(0, 16);
+    const partName = validateSafeFileName(`.${offer.targetFileName}.${key}.part`);
+    const metaName = validateSafeFileName(`.${offer.targetFileName}.${key}.part.meta.json`);
+    return {
+      partPath: resolveContainedPath(cacheDir, partName),
+      metaPath: resolveContainedPath(cacheDir, metaName),
+    };
+  }
+
+  private async readResumableState(
+    partPath: string,
+    metaPath: string,
+    offer: PendingOffer,
+  ): Promise<{ readonly offset: number; readonly ifRange: string | null }> {
+    try {
+      const partStat = await lstat(partPath);
+      if (partStat.isSymbolicLink() || !partStat.isFile()) {
+        await rm(partPath, { force: true }).catch(() => undefined);
+        await rm(metaPath, { force: true }).catch(() => undefined);
+        return { offset: 0, ifRange: null };
+      }
+      const rawMeta = await readFile(metaPath, "utf8");
+      const meta = JSON.parse(rawMeta) as Partial<PartialMeta>;
+      if (
+        meta.url !== offer.artifactUrl ||
+        meta.expectedSize !== offer.expectedSize ||
+        meta.sha256 !== offer.sha256 ||
+        meta.sha512Hex !== offer.sha512Hex ||
+        partStat.size <= 0 ||
+        partStat.size >= offer.expectedSize
+      ) {
+        await rm(partPath, { force: true }).catch(() => undefined);
+        await rm(metaPath, { force: true }).catch(() => undefined);
+        return { offset: 0, ifRange: null };
+      }
+      const ifRange =
+        typeof meta.etag === "string" && meta.etag.length > 0
+          ? meta.etag
+          : typeof meta.lastModified === "string" && meta.lastModified.length > 0
+            ? meta.lastModified
+            : null;
+      return { offset: partStat.size, ifRange };
+    } catch {
+      return { offset: 0, ifRange: null };
+    }
+  }
+
   async downloadUpdate(): Promise<readonly string[]> {
     if (this.downloadInFlight) {
       throw new Error("An update download is already in progress.");
@@ -420,89 +570,158 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
     this.downloadInFlight = true;
     const cacheDir = resolve(this.options.cacheDir);
     const finalPath = resolveContainedPath(cacheDir, offer.targetFileName);
-    const tempName = validateSafeFileName(`.${offer.targetFileName}.${process.pid}.${randomUUID()}.part`);
-    const tempPath = resolveContainedPath(cacheDir, tempName);
+    const { partPath, metaPath } = this.partialPaths(cacheDir, offer);
 
     let fileHandle: Awaited<ReturnType<typeof open>> | null = null;
+    let preservePartialForResume = false;
+
     try {
+      await this.ensureBundleSnapshot();
       const artifactUrl = validateFeedUrl(offer.artifactUrl);
       await mkdir(cacheDir, { recursive: true, mode: 0o700 });
 
-      const response = await this.fetchValidated(artifactUrl, {
-        timeoutMs: this.downloadTimeoutMs,
-      });
-      if (!response.ok) {
-        await response.body?.cancel().catch(() => undefined);
-        throw new Error(`Update download failed with HTTP ${response.status}.`);
-      }
-
-      const contentLength = parseContentLength(response.headers.get("content-length"));
-      if (contentLength !== null && contentLength !== offer.expectedSize) {
-        await response.body?.cancel().catch(() => undefined);
-        throw new Error(
-          `Update artifact content-length mismatch (expected ${offer.expectedSize}, got ${contentLength}).`,
-        );
-      }
       const totalBytes = offer.expectedSize;
       if (totalBytes > this.maxDownloadBytes) {
-        await response.body?.cancel().catch(() => undefined);
         throw new Error("Update artifact exceeds maximum allowed download size.");
       }
 
-      fileHandle = await open(tempPath, "wx", 0o600);
-      const hash = createHash("sha256");
-      let bytesTransferred = 0;
-      let lastPercent = 0;
+      let resumable = await this.readResumableState(partPath, metaPath, offer);
+      let response = await this.fetchValidated(artifactUrl, {
+        ...(resumable.offset > 0
+          ? {
+              headers: {
+                range: `bytes=${resumable.offset}-`,
+                ...(resumable.ifRange !== null ? { "if-range": resumable.ifRange } : {}),
+              },
+            }
+          : {}),
+        timeoutMs: this.downloadTimeoutMs,
+      });
 
+      if (response.status === 416 && resumable.offset > 0) {
+        await response.body?.cancel().catch(() => undefined);
+        await rm(partPath, { force: true }).catch(() => undefined);
+        await rm(metaPath, { force: true }).catch(() => undefined);
+        resumable = { offset: 0, ifRange: null };
+        response = await this.fetchValidated(artifactUrl, {
+          timeoutMs: this.downloadTimeoutMs,
+        });
+      }
+
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined);
+        preservePartialForResume = resumable.offset > 0 && response.status >= 500;
+        throw new Error(`Update download failed with HTTP ${response.status}.`);
+      }
+
+      let bytesTransferred = 0;
+      let writePos = 0;
+      if (response.status === 206 && resumable.offset > 0) {
+        const range = parseContentRange(response.headers.get("content-range"));
+        if (range === null || range.start !== resumable.offset || range.total !== offer.expectedSize) {
+          await response.body?.cancel().catch(() => undefined);
+          throw new Error("Update server returned an invalid Content-Range header for resumed download.");
+        }
+        const expectedRemaining = range.end - range.start + 1;
+        const contentLength = parseContentLength(response.headers.get("content-length"));
+        if (contentLength !== null && contentLength !== expectedRemaining) {
+          await response.body?.cancel().catch(() => undefined);
+          throw new Error("Resumed update artifact content-length mismatch.");
+        }
+        bytesTransferred = resumable.offset;
+        writePos = resumable.offset;
+        fileHandle = await open(partPath, "r+");
+      } else {
+        const contentLength = parseContentLength(response.headers.get("content-length"));
+        if (contentLength !== null && contentLength !== offer.expectedSize) {
+          await response.body?.cancel().catch(() => undefined);
+          throw new Error(
+            `Update artifact content-length mismatch (expected ${offer.expectedSize}, got ${contentLength}).`,
+          );
+        }
+        fileHandle = await open(partPath, "w", 0o600);
+      }
+
+      const meta: PartialMeta = {
+        url: offer.artifactUrl,
+        expectedSize: offer.expectedSize,
+        sha256: offer.sha256,
+        sha512Hex: offer.sha512Hex,
+        etag: response.headers.get("etag"),
+        lastModified: response.headers.get("last-modified"),
+      };
+      await writeFile(metaPath, JSON.stringify(meta), { mode: 0o600 });
+
+      let lastPercent = 0;
       const emitProgress = (percent: number) => {
         const clamped = Math.max(lastPercent, Math.min(100, percent));
         lastPercent = clamped;
         this.emit("download-progress", {
           percent: clamped,
           bytesTransferred,
-          total: totalBytes ?? bytesTransferred,
+          total: totalBytes,
         });
       };
+
+      if (bytesTransferred > 0) {
+        emitProgress(Math.min(99, Math.floor((bytesTransferred / totalBytes) * 100)));
+      }
 
       const processChunk = async (chunk: Uint8Array) => {
         if (chunk.byteLength === 0) return;
         bytesTransferred += chunk.byteLength;
         if (bytesTransferred > this.maxDownloadBytes) {
+          preservePartialForResume = false;
           throw new Error("Update artifact exceeded maximum allowed download size.");
         }
-        hash.update(chunk);
         if (fileHandle !== null) {
           let offset = 0;
           while (offset < chunk.byteLength) {
-            const { bytesWritten } = await fileHandle.write(chunk, offset, chunk.byteLength - offset);
+            const { bytesWritten } = await fileHandle.write(
+              chunk,
+              offset,
+              chunk.byteLength - offset,
+              writePos,
+            );
             if (bytesWritten <= 0) {
               throw new Error("Short write while saving downloaded update artifact.");
             }
             offset += bytesWritten;
+            writePos += bytesWritten;
           }
         }
-        if (totalBytes !== null && totalBytes > 0) {
-          const rawPercent = Math.floor((bytesTransferred / totalBytes) * 100);
-          emitProgress(Math.min(99, rawPercent));
-        }
+        const rawPercent = Math.floor((bytesTransferred / totalBytes) * 100);
+        emitProgress(Math.min(99, rawPercent));
       };
 
-      if (response.body !== null) {
-        const reader = response.body.getReader();
-        try {
-          for (;;) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            if (value !== undefined) {
-              await processChunk(value);
+      try {
+        if (response.body !== null) {
+          const reader = response.body.getReader();
+          try {
+            for (;;) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              if (value !== undefined) {
+                await processChunk(value);
+              }
             }
+          } finally {
+            reader.releaseLock();
           }
-        } finally {
-          reader.releaseLock();
+        } else {
+          const data = new Uint8Array(await response.arrayBuffer());
+          await processChunk(data);
         }
-      } else {
-        const data = new Uint8Array(await response.arrayBuffer());
-        await processChunk(data);
+      } catch (streamError) {
+        // Preserve valid partial bytes on transient stream interruption so the next call can resume.
+        if (
+          bytesTransferred > 0 &&
+          bytesTransferred < offer.expectedSize &&
+          !(streamError instanceof Error && /maximum allowed download size/i.test(streamError.message))
+        ) {
+          preservePartialForResume = true;
+        }
+        throw streamError;
       }
 
       await fileHandle.close();
@@ -514,20 +733,67 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
         );
       }
 
-      const actualDigest = hash.digest("hex");
-      const expectedBuf = Buffer.from(offer.sha256, "hex");
-      const actualBuf = Buffer.from(actualDigest, "hex");
-      if (expectedBuf.length !== actualBuf.length || !timingSafeEqual(expectedBuf, actualBuf)) {
+      // Always verify full-file cryptographic digests from byte 0 (covers both fresh and resumed bytes).
+      const hashes = await hashFileOnDisk(partPath);
+      if (hashes.bytes !== offer.expectedSize) {
+        throw new Error(
+          `Downloaded update size mismatch (expected ${offer.expectedSize}, got ${hashes.bytes}).`,
+        );
+      }
+      if (offer.sha256 !== null && !digestHexEqual(offer.sha256, hashes.sha256Hex)) {
         throw new Error("Downloaded update SHA-256 checksum mismatch.");
       }
+      if (offer.sha512Hex !== null && !digestHexEqual(offer.sha512Hex, hashes.sha512Hex)) {
+        throw new Error("Downloaded update SHA-512 checksum mismatch.");
+      }
 
-      await rename(tempPath, finalPath);
+      let signatureVerified = false;
+      const trustedKeys = this.options.trustedPublicKeysPem ?? [];
+      const mustVerifySignature =
+        this.options.requireSignature === true ||
+        offer.signature !== null ||
+        trustedKeys.length > 0;
+      if (mustVerifySignature) {
+        if (offer.signature === null) {
+          throw new Error("Downloaded update is missing a required cryptographic signature.");
+        }
+        if (trustedKeys.length === 0) {
+          throw new Error("No trusted public keys are configured to verify the update signature.");
+        }
+        const ok = await verifyDetachedSignatureFile(
+          partPath,
+          hashes.bytes,
+          offer.signature,
+          trustedKeys,
+          offer.signatureAlgorithm,
+        );
+        if (!ok) {
+          throw new Error("Downloaded update cryptographic signature verification failed.");
+        }
+        signatureVerified = true;
+      }
+
+      await rm(metaPath, { force: true }).catch(() => undefined);
+      await rename(partPath, finalPath);
+      const finalStat = await lstat(finalPath);
 
       const downloadedInfo: DownloadedUpdateInfo = {
         ...offer.info,
         downloadedFile: finalPath,
       };
-      this.lastDownloaded = { file: finalPath, info: downloadedInfo };
+      this.lastDownloaded = {
+        file: finalPath,
+        info: downloadedInfo,
+        fingerprint: {
+          file: finalPath,
+          size: finalStat.size,
+          dev: finalStat.dev,
+          ino: finalStat.ino,
+          sha256Hex: hashes.sha256Hex,
+          sha512Hex: hashes.sha512Hex,
+        },
+        signatureVerified,
+      };
       emitProgress(100);
       this.emit("update-downloaded", downloadedInfo);
       return [finalPath];
@@ -536,7 +802,10 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
         await fileHandle.close().catch(() => undefined);
         fileHandle = null;
       }
-      await rm(tempPath, { force: true }).catch(() => undefined);
+      if (!preservePartialForResume) {
+        await rm(partPath, { force: true }).catch(() => undefined);
+        await rm(metaPath, { force: true }).catch(() => undefined);
+      }
       this.emit("error", error);
       throw error;
     } finally {
@@ -564,13 +833,19 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
 
     this.installInFlight = true;
     try {
+      if (await this.detectBundleSwap()) {
+        this.lastDownloaded = null;
+        throw new Error("Detected unexpected bundle or update artifact swap before installation.");
+      }
       if (this.options.installUpdate !== undefined) {
-        if (this.options.verifyDownloadedArtifact === undefined) {
+        if (this.options.verifyDownloadedArtifact === undefined && !downloaded.signatureVerified) {
           throw new Error(
             "Refusing to install downloaded update without code-signature verification.",
           );
         }
-        await this.options.verifyDownloadedArtifact(downloaded.file, downloaded.info);
+        if (this.options.verifyDownloadedArtifact !== undefined) {
+          await this.options.verifyDownloadedArtifact(downloaded.file, downloaded.info);
+        }
         if (this.options.onBeforeQuitAndInstall !== undefined) {
           await this.options.onBeforeQuitAndInstall(downloaded.file, downloaded.info);
         }

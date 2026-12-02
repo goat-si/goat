@@ -1737,6 +1737,46 @@ export class FakeHost implements Transport {
         for (const sub of this.cardSubs) this.emit({ type: "bot_changed", subId: sub, bot });
         return this.ok({ botId: bot.botId, bot });
       }
+      case "archive_bot": {
+        const i = this.world.bots.findIndex((b) => b.botId === frame.botId);
+        const prev = i >= 0 ? this.world.bots[i] : undefined;
+        if (!prev) return this.unavailable("bot_not_found", "not_found", "No such bot.");
+        if (prev.role === "main") return this.fail("not_allowed", "The main bot cannot be archived.");
+        const bot: BotProfile = prev.archivedAt ? prev : { ...prev, archivedAt: now };
+        this.world.bots[i] = bot;
+        const t = this.world.threads[bot.sessionThreadId];
+        if (t && !t.card.archivedAt) this.touch(t, { archivedAt: now });
+        for (const sub of this.cardSubs) this.emit({ type: "bot_changed", subId: sub, bot });
+        return this.ok({ botId: bot.botId, threadId: bot.sessionThreadId, bot });
+      }
+      case "restore_bot": {
+        const i = this.world.bots.findIndex((b) => b.botId === frame.botId);
+        const prev = i >= 0 ? this.world.bots[i] : undefined;
+        if (!prev) return this.unavailable("bot_not_found", "not_found", "No such bot.");
+        const { archivedAt: _archived, ...rest } = prev;
+        const bot: BotProfile = rest;
+        this.world.bots[i] = bot;
+        const t = this.world.threads[bot.sessionThreadId];
+        if (t && t.card.archivedAt) this.touch(t, { archivedAt: null });
+        for (const sub of this.cardSubs) this.emit({ type: "bot_changed", subId: sub, bot });
+        return this.ok({ botId: bot.botId, threadId: bot.sessionThreadId, bot });
+      }
+      case "delete_bot": {
+        const i = this.world.bots.findIndex((b) => b.botId === frame.botId);
+        const prev = i >= 0 ? this.world.bots[i] : undefined;
+        if (!prev) return this.unavailable("bot_not_found", "not_found", "No such bot.");
+        if (prev.role === "main") return this.fail("not_allowed", "The main bot cannot be deleted.");
+        if (!prev.archivedAt) return this.fail("not_allowed", "Archive the bot before deleting it.");
+        this.world.bots.splice(i, 1);
+        const t = this.world.threads[prev.sessionThreadId];
+        if (t) {
+          delete this.world.threads[prev.sessionThreadId];
+          const cardSeq = ++cardSeqCounter;
+          for (const sub of this.cardSubs) this.emit({ type: "card_removed", subId: sub, threadId: prev.sessionThreadId, cardSeq });
+        }
+        for (const sub of this.cardSubs) this.emit({ type: "bot_removed", subId: sub, botId: prev.botId });
+        return this.ok({ botId: prev.botId, threadId: prev.sessionThreadId });
+      }
       case "get_turn_item": {
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");

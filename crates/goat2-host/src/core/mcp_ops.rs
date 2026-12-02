@@ -1096,6 +1096,15 @@ impl Host {
                 )
             }),
         };
+        if crate::bot::registry::bot_of_thread(self, &child.id)
+            .is_some_and(|b| b.archived_at.is_some())
+        {
+            return err(
+                ErrorCode::PermissionDenied,
+                "not_allowed",
+                "this bot is archived; restore it before sending messages",
+            );
+        }
         if let Err(r) = ask(self, &child.id, |tx| Msg::Input(input, tx)).await {
             return internal(r.message);
         }
@@ -3267,6 +3276,15 @@ impl McpHost for Host {
                 "a worker thread cannot start children (depth 1)",
             );
         }
+        if crate::bot::registry::bot_of_thread(self, &caller.thread_id)
+            .is_some_and(|b| b.archived_at.is_some())
+        {
+            return err(
+                ErrorCode::PermissionDenied,
+                "not_allowed",
+                "this bot is archived; restore it before starting a thread",
+            );
+        }
         if args.task.trim().is_empty() {
             return err(ErrorCode::InvalidRequest, "invalid_params", "task is empty");
         }
@@ -3560,6 +3578,15 @@ impl McpHost for Host {
             mode: None,
             client_request_id: format!("mcp:{}:start", child.id),
         };
+        if crate::bot::registry::bot_of_thread(self, &child.id)
+            .is_some_and(|b| b.archived_at.is_some())
+        {
+            return err(
+                ErrorCode::PermissionDenied,
+                "not_allowed",
+                "this bot is archived; restore it before sending messages",
+            );
+        }
         if let Err(r) = ask(self, &child.id, |tx| Msg::Input(input, tx)).await {
             return internal(r.message);
         }
@@ -3617,6 +3644,15 @@ impl McpHost for Host {
             Ok(c) => c,
             Err(e) => return *e,
         };
+        if crate::bot::registry::bot_of_thread(self, &child.id)
+            .is_some_and(|b| b.archived_at.is_some())
+        {
+            return err(
+                ErrorCode::PermissionDenied,
+                "not_allowed",
+                "this bot is archived; restore it before sending messages",
+            );
+        }
         if args.text.len() > BLOB_THRESHOLD_BYTES {
             return err(
                 ErrorCode::InvalidRequest,

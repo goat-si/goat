@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, createSign, generateKeyPairSync, sign } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
@@ -419,14 +419,18 @@ describe("ElectronUpdaterAdapter", () => {
     assert.deepEqual(await readdir(cacheDir), []);
   });
 
-  it("refuses quitAndInstall without code-signature verification and skips onBeforeQuitAndInstall on failure", async () => {
+  it("fails closed at construction without signature verification and allows install when trustedPublicKeysPem verified", async () => {
     const dir = await makeTempDir();
     const cacheDir = join(dir, "cache");
     const payload = Buffer.from("signed-or-unsigned-payload");
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const pubPem = publicKey.export({ type: "spki", format: "pem" }).toString();
+    const signatureB64 = sign(null, payload, privateKey).toString("base64");
     const manifest: UpdateFeedManifest = {
       version: "1.2.0",
       url: "https://updates.example.com/files/goat2-1.2.0.zip",
       sha256: sha256Hex(payload),
+      signature: signatureB64,
       size: payload.byteLength,
     };
     const fakeFetch: typeof globalThis.fetch = async (input) =>
@@ -436,10 +440,32 @@ describe("ElectronUpdaterAdapter", () => {
 
     let beforeCalled = false;
     let installCalled = false;
-    const unverified = createElectronUpdaterAdapter({
+    // Fail closed at construction when installUpdate has neither verifyDownloadedArtifact nor trustedPublicKeysPem.
+    assert.throws(
+      () =>
+        createElectronUpdaterAdapter({
+          currentVersion: "1.0.0",
+          cacheDir,
+          feedBaseUrl: "https://updates.example.com/desktop",
+          fetch: fakeFetch,
+          onBeforeQuitAndInstall: () => {
+            beforeCalled = true;
+          },
+          installUpdate: () => {
+            installCalled = true;
+          },
+        }),
+      /signature verification/i,
+    );
+    assert.equal(beforeCalled, false);
+    assert.equal(installCalled, false);
+
+    // When trustedPublicKeysPem is configured and verifies the download, installUpdate succeeds without verifyDownloadedArtifact.
+    const verifiedByKey = createElectronUpdaterAdapter({
       currentVersion: "1.0.0",
-      cacheDir,
+      cacheDir: join(dir, "verified-by-key"),
       feedBaseUrl: "https://updates.example.com/desktop",
+      trustedPublicKeysPem: [pubPem],
       fetch: fakeFetch,
       onBeforeQuitAndInstall: () => {
         beforeCalled = true;
@@ -448,16 +474,19 @@ describe("ElectronUpdaterAdapter", () => {
         installCalled = true;
       },
     });
-    await unverified.checkForUpdates();
-    await unverified.downloadUpdate();
-    await assert.rejects(() => unverified.quitAndInstall(), /signature verification/i);
-    assert.equal(beforeCalled, false);
-    assert.equal(installCalled, false);
+    await verifiedByKey.checkForUpdates();
+    await verifiedByKey.downloadUpdate();
+    await verifiedByKey.quitAndInstall();
+    assert.equal(beforeCalled, true);
+    assert.equal(installCalled, true);
 
+    beforeCalled = false;
+    installCalled = false;
     const rejected = createElectronUpdaterAdapter({
       currentVersion: "1.0.0",
-      cacheDir,
+      cacheDir: join(dir, "rejected"),
       feedBaseUrl: "https://updates.example.com/desktop",
+      trustedPublicKeysPem: [pubPem],
       fetch: fakeFetch,
       verifyDownloadedArtifact: async () => {
         throw new Error("Team ID U9ATA49N28 mismatch");
@@ -533,5 +562,279 @@ describe("ElectronUpdaterAdapter", () => {
     } finally {
       updates.dispose();
     }
+  });
+
+  it("resumes interrupted downloads with HTTP Range/206 and verifies full-file SHA-256 + SHA-512", async () => {
+    const dir = await makeTempDir();
+    const cacheDir = join(dir, "cache");
+    const payload = Buffer.from("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ");
+    const expectedSha256 = sha256Hex(payload);
+    const expectedSha512Base64 = createHash("sha512").update(payload).digest("base64");
+    const manifest: UpdateFeedManifest = {
+      version: "1.3.0",
+      url: "https://updates.example.com/files/goat2-1.3.0.zip",
+      sha256: expectedSha256,
+      sha512: expectedSha512Base64,
+      size: payload.byteLength,
+      fileName: "goat2-1.3.0.zip",
+    };
+
+    let downloadAttempt = 0;
+    const seenRangeHeaders: Array<string | null> = [];
+    const seenIfRangeHeaders: Array<string | null> = [];
+    const fakeFetch: typeof globalThis.fetch = async (input, init) => {
+      if (String(input).endsWith(".json")) {
+        return new Response(JSON.stringify(manifest), { status: 200 });
+      }
+      downloadAttempt += 1;
+      const headers = new Headers(init?.headers);
+      seenRangeHeaders.push(headers.get("range"));
+      seenIfRangeHeaders.push(headers.get("if-range"));
+      if (downloadAttempt === 1) {
+        // Emit first 20 bytes then fail mid-stream on the subsequent pull.
+        let sentFirstChunk = false;
+        const stream = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (!sentFirstChunk) {
+              sentFirstChunk = true;
+              controller.enqueue(payload.subarray(0, 20));
+              return;
+            }
+            controller.error(new Error("simulated network reset"));
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: {
+            "content-length": String(payload.byteLength),
+            etag: '"etag-130"',
+          },
+        });
+      }
+      // Second attempt resumes from byte 20 with 206 Partial Content.
+      assert.equal(headers.get("range"), "bytes=20-");
+      assert.equal(headers.get("if-range"), '"etag-130"');
+      const remainder = payload.subarray(20);
+      return new Response(remainder, {
+        status: 206,
+        headers: {
+          "content-length": String(remainder.byteLength),
+          "content-range": `bytes 20-${payload.byteLength - 1}/${payload.byteLength}`,
+          etag: '"etag-130"',
+        },
+      });
+    };
+
+    const adapter = createElectronUpdaterAdapter({
+      currentVersion: "1.0.0",
+      cacheDir,
+      feedBaseUrl: "https://updates.example.com/desktop",
+      fetch: fakeFetch,
+    });
+
+    await adapter.checkForUpdates();
+    await assert.rejects(() => adapter.downloadUpdate(), /network reset/i);
+    // Partial file is retained for resume after transient stream interruption.
+    const partialEntries = await readdir(cacheDir);
+    assert.ok(partialEntries.some((f) => f.endsWith(".part")));
+
+    const files = await adapter.downloadUpdate();
+    assert.equal(files.length, 1);
+    assert.deepEqual(await readFile(files[0] ?? ""), payload);
+    assert.deepEqual(seenRangeHeaders, [null, "bytes=20-"]);
+    assert.deepEqual(seenIfRangeHeaders, [null, '"etag-130"']);
+    // Partial metadata cleaned up after verified completion.
+    const finalEntries = await readdir(cacheDir);
+    assert.deepEqual(finalEntries, ["goat2-1.3.0.zip"]);
+  });
+
+  it("verifies SHA-512 and Ed25519 detached signatures and rejects tampered or missing signatures", async () => {
+    const dir = await makeTempDir();
+    const payload = Buffer.from("cryptographically-signed-desktop-update-artifact");
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const { publicKey: wrongPublicKey } = generateKeyPairSync("ed25519");
+    const pubPem = publicKey.export({ type: "spki", format: "pem" }).toString();
+    const wrongPubPem = wrongPublicKey.export({ type: "spki", format: "pem" }).toString();
+    const signatureB64 = sign(null, payload, privateKey).toString("base64");
+    const sha512Hex = createHash("sha512").update(payload).digest("hex");
+
+    const buildAdapter = (manifest: UpdateFeedManifest, keys: readonly string[], subdir: string) =>
+      createElectronUpdaterAdapter({
+        currentVersion: "1.0.0",
+        cacheDir: join(dir, subdir),
+        feedBaseUrl: "https://updates.example.com/desktop",
+        trustedPublicKeysPem: keys,
+        requireSignature: true,
+        fetch: async (input) =>
+          String(input).endsWith(".json")
+            ? new Response(JSON.stringify(manifest), { status: 200 })
+            : chunkedResponse([payload], { "content-length": String(payload.byteLength) }),
+      });
+
+    // Valid SHA-512 + Ed25519 signature succeeds.
+    const valid = buildAdapter(
+      {
+        version: "1.4.0",
+        url: "https://updates.example.com/files/goat2-1.4.0.zip",
+        sha512: sha512Hex,
+        signature: signatureB64,
+        size: payload.byteLength,
+      },
+      [pubPem],
+      "valid",
+    );
+    await valid.checkForUpdates();
+    const files = await valid.downloadUpdate();
+    assert.equal(files.length, 1);
+
+    // Wrong public key is rejected.
+    const wrongKey = buildAdapter(
+      {
+        version: "1.4.0",
+        url: "https://updates.example.com/files/goat2-1.4.0.zip",
+        sha512: sha512Hex,
+        signature: signatureB64,
+        size: payload.byteLength,
+      },
+      [wrongPubPem],
+      "wrong-key",
+    );
+    await wrongKey.checkForUpdates();
+    await assert.rejects(() => wrongKey.downloadUpdate(), /signature verification failed/i);
+    assert.deepEqual(await readdir(join(dir, "wrong-key")), []);
+
+    // Missing signature when requireSignature=true is rejected.
+    const unsigned = buildAdapter(
+      {
+        version: "1.4.0",
+        url: "https://updates.example.com/files/goat2-1.4.0.zip",
+        sha512: sha512Hex,
+        size: payload.byteLength,
+      },
+      [pubPem],
+      "unsigned",
+    );
+    await unsigned.checkForUpdates();
+    await assert.rejects(() => unsigned.downloadUpdate(), /missing a required cryptographic signature/i);
+    assert.deepEqual(await readdir(join(dir, "unsigned")), []);
+  });
+
+  it("detects downloaded artifact tampering and running bundle swap before quitAndInstall", async () => {
+    const dir = await makeTempDir();
+    const bundlePath = join(dir, "GOAT.app");
+    await writeFile(bundlePath, "original-bundle");
+    const payload = Buffer.from("verified-update-bytes");
+    const manifest: UpdateFeedManifest = {
+      version: "1.5.0",
+      url: "https://updates.example.com/files/goat2-1.5.0.zip",
+      sha256: sha256Hex(payload),
+      size: payload.byteLength,
+    };
+
+    let installCalls = 0;
+    const makeAdapter = (subdir: string) =>
+      createElectronUpdaterAdapter({
+        currentVersion: "1.0.0",
+        cacheDir: join(dir, subdir),
+        feedBaseUrl: "https://updates.example.com/desktop",
+        bundlePath,
+        fetch: async (input) =>
+          String(input).endsWith(".json")
+            ? new Response(JSON.stringify(manifest), { status: 200 })
+            : chunkedResponse([payload], { "content-length": String(payload.byteLength) }),
+        verifyDownloadedArtifact: async () => undefined,
+        installUpdate: async () => {
+          installCalls += 1;
+        },
+      });
+
+    // Case 1: Tamper with cached downloaded file after download completes.
+    const adapter1 = makeAdapter("swap-artifact");
+    await adapter1.checkForUpdates();
+    const [downloadedPath] = await adapter1.downloadUpdate();
+    await writeFile(downloadedPath ?? "", "tampered-update-bytes");
+    assert.equal(await adapter1.detectBundleSwap(), true);
+    await assert.rejects(() => adapter1.quitAndInstall(), /bundle or update artifact swap/i);
+    assert.equal(installCalls, 0);
+
+    // Case 2: Swap the running bundle inode on disk between download and install.
+    const adapter2 = makeAdapter("swap-bundle");
+    await adapter2.checkForUpdates();
+    await adapter2.downloadUpdate();
+    await rm(bundlePath);
+    await writeFile(bundlePath, "swapped-bundle-with-new-inode");
+    assert.equal(await adapter2.detectBundleSwap(), true);
+    await assert.rejects(() => adapter2.quitAndInstall(), /bundle or update artifact swap/i);
+    assert.equal(installCalls, 0);
+  });
+
+  it("streams ECDSA P-256 signature verification and detects .app directory bundle interior swaps", async () => {
+    const dir = await makeTempDir();
+    const appDir = join(dir, "GOAT.app");
+    const contentsDir = join(appDir, "Contents");
+    const macOsDir = join(contentsDir, "MacOS");
+    await mkdir(macOsDir, { recursive: true });
+    await writeFile(join(contentsDir, "Info.plist"), "<plist>1.0.0</plist>");
+    await writeFile(join(macOsDir, "GOAT"), "original-main-binary");
+
+    const payload = Buffer.from("ecdsa-streamed-update-payload-".repeat(128));
+    const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+    const pubPem = publicKey.export({ type: "spki", format: "pem" }).toString();
+    const signer = createSign("sha256");
+    signer.update(payload);
+    const sigB64 = signer.sign(privateKey).toString("base64");
+
+    const manifest: UpdateFeedManifest = {
+      version: "1.6.0",
+      url: "https://updates.example.com/files/goat2-1.6.0.zip",
+      sha256: sha256Hex(payload),
+      signature: sigB64,
+      size: payload.byteLength,
+    };
+
+    let installCalls = 0;
+    const makeAppAdapter = (subdir: string) =>
+      createElectronUpdaterAdapter({
+        currentVersion: "1.0.0",
+        cacheDir: join(dir, subdir),
+        feedBaseUrl: "https://updates.example.com/desktop",
+        bundlePath: appDir,
+        trustedPublicKeysPem: [pubPem],
+        fetch: async (input) =>
+          String(input).endsWith(".json")
+            ? new Response(JSON.stringify(manifest), { status: 200 })
+            : chunkedResponse([payload], { "content-length": String(payload.byteLength) }),
+        installUpdate: async () => {
+          installCalls += 1;
+        },
+      });
+
+    // Mutate Contents/Info.plist inside the .app directory bundle (root directory mtime/ino stays unchanged).
+    const plistAdapter = makeAppAdapter("dir-plist");
+    await plistAdapter.checkForUpdates();
+    await plistAdapter.downloadUpdate();
+    assert.equal(await plistAdapter.detectBundleSwap(), false);
+    await writeFile(join(contentsDir, "Info.plist"), "<plist>tampered</plist>");
+    assert.equal(await plistAdapter.detectBundleSwap(), true);
+    await assert.rejects(() => plistAdapter.quitAndInstall(), /bundle or update artifact swap/i);
+    assert.equal(installCalls, 0);
+
+    // Mutate Contents/MacOS/GOAT inside the .app directory bundle.
+    const binAdapter = makeAppAdapter("dir-bin");
+    await binAdapter.checkForUpdates();
+    await binAdapter.downloadUpdate();
+    assert.equal(await binAdapter.detectBundleSwap(), false);
+    await writeFile(join(macOsDir, "GOAT"), "tampered-main-binary");
+    assert.equal(await binAdapter.detectBundleSwap(), true);
+    await assert.rejects(() => binAdapter.quitAndInstall(), /bundle or update artifact swap/i);
+    assert.equal(installCalls, 0);
+
+    // Unmodified .app directory bundle passes and installs cleanly via streaming ECDSA signature.
+    const cleanAdapter = makeAppAdapter("dir-clean");
+    await cleanAdapter.checkForUpdates();
+    await cleanAdapter.downloadUpdate();
+    assert.equal(await cleanAdapter.detectBundleSwap(), false);
+    await cleanAdapter.quitAndInstall();
+    assert.equal(installCalls, 1);
   });
 });

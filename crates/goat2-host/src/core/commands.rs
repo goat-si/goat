@@ -1693,6 +1693,16 @@ async fn send_with_attachments(
     client_request_id: String,
     caller_run: Option<CallerRun>,
 ) -> Executed {
+    // Before anything is marked sent: refuse writes onto an archived bot's session thread.
+    if crate::bot::registry::bot_of_thread(host, &thread_id)
+        .is_some_and(|b| b.archived_at.is_some())
+    {
+        return Err(command_error(
+            Reason::NotAllowed,
+            "this bot is archived; restore it before sending messages",
+        )
+        .into());
+    }
     // Before anything is marked sent: a run that already ended, was stopped, fenced or belongs to
     // an earlier engine process writes nothing (the actor's check below is the one that holds;
     // this one keeps such a run from marking uploads sent at all). The same published-runtime
@@ -2159,10 +2169,13 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::PromoteToSteer { .. }
         | Command::RenameThread { .. }
         | Command::ReorderQueued { .. } => 5,
-        Command::CreateBot { .. }
+        Command::ArchiveBot { .. }
+        | Command::CreateBot { .. }
+        | Command::DeleteBot { .. }
         | Command::DeleteProviderInstance { .. }
         | Command::ListBotNotes { .. }
         | Command::RefreshProviders { .. }
+        | Command::RestoreBot { .. }
         | Command::SetProviderInstance { .. }
         | Command::UpdateBot { .. }
         | Command::WriteBotNotes { .. } => 6,
@@ -3008,6 +3021,25 @@ async fn execute_1(
             };
             let mut reservation = None;
             let mut parent_mode = main.map(|card| card.engine.runtime_mode);
+            if let Some(ref bid) = bot_id
+                && host.bot(bid).is_some_and(|b| b.archived_at.is_some())
+            {
+                return Err(command_error(
+                    Reason::NotAllowed,
+                    "this bot is archived; restore it before starting a thread",
+                )
+                .into());
+            }
+            if let Some(ref parent_id) = parent
+                && crate::bot::registry::bot_of_thread(host, parent_id)
+                    .is_some_and(|b| b.archived_at.is_some())
+            {
+                return Err(command_error(
+                    Reason::NotAllowed,
+                    "this bot is archived; restore it before starting a worker thread",
+                )
+                .into());
+            }
             let parent_ref = match (kind.clone(), parent) {
                 (ThreadKind::Worker, Some(parent)) => {
                     let (parent_ref, parent_card, guard) =
@@ -3607,6 +3639,15 @@ async fn execute_3(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             workspace_strategy,
             ..
         } => {
+            if crate::bot::registry::bot_of_thread(host, &thread_id)
+                .is_some_and(|b| b.archived_at.is_some())
+            {
+                return Err(command_error(
+                    Reason::NotAllowed,
+                    "this bot is archived; restore it before sending messages",
+                )
+                .into());
+            }
             // P5-W: a strategy on a send chooses the workspace of a thread that has none and
             // no message yet (v1 message.dispatch defer_start: the workspace is prepared before
             // the run this message starts, Orchestrator.ts:6321). GOAT 2's workspace belongs to
@@ -3688,6 +3729,15 @@ async fn execute_3(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             })
         }
         Command::ResumeQueue { thread_id, .. } => {
+            if crate::bot::registry::bot_of_thread(host, &thread_id)
+                .is_some_and(|b| b.archived_at.is_some())
+            {
+                return Err(command_error(
+                    Reason::NotAllowed,
+                    "this bot is archived; restore it before resuming its queue",
+                )
+                .into());
+            }
             ask(host, &thread_id, Msg::ResumeQueue).await?;
             Ok(thread_value(&thread_id))
         }
@@ -3858,6 +3908,13 @@ async fn execute_5(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             // Bot threads share one unified cross-provider switching path with `update_bot`
             // (unstarted move, idle handoff, deferred switch while running, option sanitization).
             if let Some(bot) = crate::bot::registry::bot_of_thread(host, &thread_id) {
+                if bot.archived_at.is_some() {
+                    return Err(command_error(
+                        Reason::NotAllowed,
+                        "this bot is archived; restore it before changing its settings",
+                    )
+                    .into());
+                }
                 let applied = match &model_selection {
                     Some(selection) => Some(
                         crate::bot::commands::apply_bot_model_selection(
@@ -4133,6 +4190,15 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
         )
         .await
         .map_err(Refused::from),
+        Command::ArchiveBot { bot_id, .. } => crate::bot::commands::archive_bot(host, &bot_id)
+            .await
+            .map_err(Refused::from),
+        Command::RestoreBot { bot_id, .. } => crate::bot::commands::restore_bot(host, &bot_id)
+            .await
+            .map_err(Refused::from),
+        Command::DeleteBot { bot_id, .. } => crate::bot::commands::delete_bot(host, &bot_id)
+            .await
+            .map_err(Refused::from),
         Command::ListBotNotes { bot_id, .. } => crate::bot::commands::list_bot_notes(host, &bot_id)
             .await
             .map_err(Refused::from),
@@ -5544,7 +5610,16 @@ fn spawn_close_thread_terminals(host: &Host, thread_ids: Vec<ThreadId>) {
 }
 
 #[allow(clippy::result_large_err)]
-fn archive_thread(host: &Host, thread_id: &ThreadId, archived: bool) -> CommandReply {
+pub(crate) fn archive_thread(host: &Host, thread_id: &ThreadId, archived: bool) -> CommandReply {
+    if !archived
+        && crate::bot::registry::bot_of_thread(host, thread_id)
+            .is_some_and(|b| b.archived_at.is_some())
+    {
+        return Err(command_error(
+            Reason::NotAllowed,
+            "restore the bot before unarchiving its session thread",
+        ));
+    }
     let store = &host.inner.store;
     let card = store
         .card(thread_id)
@@ -5710,6 +5785,14 @@ impl WsHost for Host {
     }
     fn memory(&self) -> Option<Arc<crate::memory::MemoryService>> {
         Some(self.inner.memory.clone())
+    }
+    fn remote_update(&self) -> Option<Arc<crate::remote_update::RemoteUpdateCoordinator>> {
+        Some(self.remote_update())
+    }
+    fn remote_update_executor(
+        &self,
+    ) -> Arc<dyn crate::remote_update_dispatch::RemoteUpdateExecutor> {
+        self.remote_update_executor()
     }
     fn watch_memory_status(
         &self,

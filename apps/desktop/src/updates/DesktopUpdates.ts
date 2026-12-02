@@ -4,24 +4,26 @@ import type { UpdateStoragePort } from "./UpdateStoragePort.ts";
 import { downloadWithNetworkRetry } from "./automaticDownloadRetry.ts";
 import { checkFailureMessage, describeUpdateErrorCause, downloadFailureMessage } from "./updateFailures.ts";
 import { normalizeDesktopUpdateReleaseNotes, releaseNotesOfOfferedVersion } from "./releaseNotes.ts";
-import { resolveDefaultDesktopUpdateChannel, type DesktopUpdateChannel } from "./updateChannels.ts";
+import { isNightlyDesktopVersion, resolveDefaultDesktopUpdateChannel, type DesktopUpdateChannel } from "./updateChannels.ts";
 import { available, checkFailure, checkStart, downloadFailure, initialState, noUpdate, type DesktopUpdateState } from "./updateMachine.ts";
 import type { UpdateInfo, UpdaterEvent, UpdaterListener, UpdaterPort } from "./UpdaterPort.ts";
 
 export interface RunningWorkPort {
   count(): number;
   subscribe(listener: () => void): () => void;
+  refresh?(): Promise<number>;
 }
 export type InstallChoice = "now" | "when-work-finishes" | "later";
 export interface DesktopUpdatesOptions {
   currentVersion: string;
   channel: DesktopUpdateChannel;
-  updater: UpdaterPort;
+  updater: UpdaterPort & { detectBundleSwap?: () => Promise<boolean> | boolean };
   runningWork: RunningWorkPort;
   storage: UpdateStoragePort;
   runtimeInfo?: { hostArch: string; appArch: string; runningUnderArm64Translation: boolean };
   installationNotice?: string;
   askInstall: () => Promise<InstallChoice>;
+  detectBundleSwap?: (downloadedFile: string) => Promise<boolean> | boolean;
   sleep?: (ms: number) => Promise<void>;
   now?: () => Date;
   checkTimeoutMs?: number;
@@ -104,11 +106,45 @@ export class DesktopUpdates {
     const poll = () => { if (this.disposed) return; void this.check(); this.timers.push(setTimeout(poll, POLL_INTERVAL)); };
     this.timers.push(setTimeout(poll, POLL_INTERVAL));
   }
+  private isNightlyToLatestSwitch(targetVersion: string): boolean {
+    return (
+      this.state.channel === "latest" &&
+      isNightlyDesktopVersion(this.state.currentVersion) &&
+      resolveDefaultDesktopUpdateChannel(targetVersion) === "latest"
+    );
+  }
+  private isVersionTransitionAllowed(targetVersion: string): boolean {
+    const cmp = compareSemverVersions(targetVersion, this.state.currentVersion);
+    if (cmp > 0) return true;
+    if (cmp === 0) return false;
+    return this.isNightlyToLatestSwitch(targetVersion);
+  }
+  private async refreshRunningWorkCount(): Promise<number> {
+    if (typeof this.options.runningWork.refresh === "function") {
+      try {
+        const refreshed = await this.options.runningWork.refresh();
+        if (Number.isInteger(refreshed) && refreshed >= 0) return refreshed;
+        return Math.max(1, this.options.runningWork.count());
+      } catch {
+        return Math.max(1, this.options.runningWork.count());
+      }
+    }
+    return this.options.runningWork.count();
+  }
+  private async hasBundleSwap(downloadedFile: string): Promise<boolean> {
+    if (typeof this.options.detectBundleSwap === "function") {
+      if (await this.options.detectBundleSwap(downloadedFile)) return true;
+    }
+    if (typeof this.options.updater.detectBundleSwap === "function") {
+      if (await this.options.updater.detectBundleSwap()) return true;
+    }
+    return false;
+  }
   private async restore(): Promise<void> {
     try {
       const [pending, notApplied] = await Promise.all([this.options.storage.readPendingUpdate(), this.options.storage.readNotAppliedInstallVersion()]);
       let usable = pending;
-      if (pending && (pending.channel !== this.state.channel || compareSemverVersions(pending.version, this.state.currentVersion) <= 0)) {
+      if (pending && (pending.channel !== this.state.channel || !this.isVersionTransitionAllowed(pending.version))) {
         await this.options.storage.writePendingUpdate(null); usable = null;
       }
       this.set({ ...this.state, pendingUpdate: usable, recoveryStatus: usable ? "restoring" : null, ...(notApplied ? { notAppliedVersion: notApplied } : {}) });
@@ -128,6 +164,11 @@ export class DesktopUpdates {
   private async checkFeed(): Promise<void> {
     this.checkOffer = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const prevAllowDowngrade = this.options.updater.allowDowngrade;
+    const permitNightlyToLatest = this.state.channel === "latest" && isNightlyDesktopVersion(this.state.currentVersion);
+    if (permitNightlyToLatest) {
+      this.options.updater.allowDowngrade = true;
+    }
     try {
       await Promise.race([
         this.options.updater.checkForUpdates(),
@@ -139,14 +180,17 @@ export class DesktopUpdates {
         this.set({ ...noUpdate(this.state, this.timestamp()), ...(this.state.downloadedVersion ? {} : { pendingUpdate: null, recoveryStatus: null, pendingRestartReason: null }) });
       }
       else if (offer) {
-        if (compareSemverVersions(offer.version, this.state.currentVersion) <= 0) {
+        if (resolveDefaultDesktopUpdateChannel(offer.version) !== this.state.channel) throw new Error("Update offer does not match the selected channel.");
+        if (!this.isVersionTransitionAllowed(offer.version)) {
           this.set(noUpdate(this.state, this.timestamp())); return;
         }
-        if (resolveDefaultDesktopUpdateChannel(offer.version) !== this.state.channel) throw new Error("Update offer does not match the selected channel.");
         const notes = normalizeDesktopUpdateReleaseNotes(releaseNotesOfOfferedVersion(offer), offer.version, this.state.channel, offer.releaseDate);
         this.set(available(this.state, offer.version, this.timestamp(), notes.releaseNotes, notes.omittedReleaseCount));
       } else throw new Error("Update feed did not report an available or unavailable update.");
-    } finally { if (timer) clearTimeout(timer); }
+    } finally {
+      this.options.updater.allowDowngrade = prevAllowDowngrade;
+      if (timer) clearTimeout(timer);
+    }
   }
   async check(): Promise<{ checked: boolean; state: DesktopUpdateState }> {
     try { await this.ready; } catch { return { checked: false, state: this.state }; }
@@ -185,7 +229,7 @@ export class DesktopUpdates {
     try { await this.ready; } catch { return this.result(false); }
     if (!this.configured || this.disposed || this.action || this.state.status !== "available" || !this.state.availableVersion || (retryOf && this.state !== retryOf)) return this.result(false);
     const version = this.state.availableVersion;
-    if (compareSemverVersions(version, this.state.currentVersion) <= 0) return this.result(false);
+    if (!this.isVersionTransitionAllowed(version)) return this.result(false);
     this.action = "download";
     return this.downloadReserved(version);
   }
@@ -216,18 +260,20 @@ export class DesktopUpdates {
     try { await this.ready; } catch { return this.result(false); }
     if (!this.configured || this.disposed || this.action || this.state.status !== "downloaded" || !this.state.downloadedVersion) return this.result(false);
     const version = this.state.downloadedVersion;
-    if (compareSemverVersions(version, this.state.currentVersion) <= 0) return this.result(false);
+    if (!this.isVersionTransitionAllowed(version)) return this.result(false);
     this.deferredVersion = null; this.stopWork?.(); this.stopWork = undefined;
     this.set({ ...this.state, pendingRestartReason: null });
     this.action = "install";
     try {
-      const initiallyIdle = this.options.runningWork.count() === 0;
+      const initialWork = await this.refreshRunningWorkCount();
+      const initiallyIdle = initialWork === 0;
       const choice = initiallyIdle ? "now" : await this.options.askInstall();
       if (choice === "later") return this.result(true);
-      if (choice === "when-work-finishes" && this.options.runningWork.count() > 0) {
+      if (choice === "when-work-finishes" && (await this.refreshRunningWorkCount()) > 0) {
         this.deferInstall();
         return this.result(true);
       }
+      let approvedWorkCount = initiallyIdle ? 0 : initialWork;
       const retained = this.state;
       try { await this.checkFeed(); }
       catch (error) {
@@ -252,14 +298,37 @@ export class DesktopUpdates {
         this.set({ ...this.state, message: "Could not confirm the downloaded update. Retry the download.", errorContext: "install", canRetry: true });
         return this.result(true);
       }
+      const postDownloadWork = await this.refreshRunningWorkCount();
+      if (postDownloadWork > approvedWorkCount) {
+        const next = await this.options.askInstall();
+        if (next !== "now") {
+          if (next === "when-work-finishes") this.deferInstall();
+          return this.result(true);
+        }
+        approvedWorkCount = postDownloadWork;
+      }
       await this.options.storage.writeInstallRecord(target);
-      if (this.options.runningWork.count() > 0) {
+      const finalWork = await this.refreshRunningWorkCount();
+      if (finalWork > approvedWorkCount) {
         const next = await this.options.askInstall();
         if (next !== "now") {
           await this.options.storage.removeInstallRecord();
           if (next === "when-work-finishes") this.deferInstall();
           return this.result(true);
         }
+      }
+      if (await this.hasBundleSwap(this.downloadedFile)) {
+        await this.options.storage.removeInstallRecord();
+        this.downloadedFile = undefined;
+        this.set({
+          ...this.state,
+          status: "available",
+          downloadedVersion: null,
+          message: "Update aborted: detected unexpected bundle or artifact swap before installation.",
+          errorContext: "install",
+          canRetry: true,
+        });
+        return this.result(true);
       }
       await this.options.updater.quitAndInstall();
       return this.result(true, true);

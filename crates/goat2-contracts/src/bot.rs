@@ -49,6 +49,10 @@ pub struct BotProfile {
     #[ts(optional, as = "Option<String>")]
     #[schemars(with = "Option<String>", length(max = 16384))]
     pub instructions: Option<String>,
+    /// RFC 3339 timestamp when this bot was archived; absent when active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub archived_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]

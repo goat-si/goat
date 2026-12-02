@@ -160,6 +160,24 @@ export const bot_note_search_result__example = {
   "totalNotes": 2
 } satisfies BotNoteSearchResult;
 
+export const bot_profile__archived = {
+  "archivedAt": "2026-12-01T12:00:00Z",
+  "botId": "bot-archived",
+  "defaultModelSelection": {
+    "instanceId": "codex",
+    "model": "example"
+  },
+  "face": {
+    "color": "#336699",
+    "goat": false,
+    "shape": "circle"
+  },
+  "name": "Archived Helper",
+  "purpose": "Assists with reviews",
+  "role": "member",
+  "sessionThreadId": "thr-archived"
+} satisfies BotProfile;
+
 export const bot_profile__example = {
   "botId": "example",
   "defaultModelSelection": {
@@ -683,6 +701,13 @@ export const client_frame__answer_secret_request = {
   "type": "answer_secret_request"
 } satisfies ClientFrame;
 
+export const client_frame__archive_bot = {
+  "botId": "bot-example",
+  "clientRequestId": "example",
+  "reqId": "example",
+  "type": "archive_bot"
+} satisfies ClientFrame;
+
 export const client_frame__archive_thread = {
   "archived": true,
   "clientRequestId": "example",
@@ -918,6 +943,13 @@ export const client_frame__create_scheduled_task = {
   },
   "title": "Hourly build check",
   "type": "create_scheduled_task"
+} satisfies ClientFrame;
+
+export const client_frame__delete_bot = {
+  "botId": "bot-example",
+  "clientRequestId": "example",
+  "reqId": "example",
+  "type": "delete_bot"
 } satisfies ClientFrame;
 
 export const client_frame__delete_project = {
@@ -1573,6 +1605,13 @@ export const client_frame__resolve_request = {
   "requestId": "example",
   "threadId": "example",
   "type": "resolve_request"
+} satisfies ClientFrame;
+
+export const client_frame__restore_bot = {
+  "botId": "bot-example",
+  "clientRequestId": "example",
+  "reqId": "example",
+  "type": "restore_bot"
 } satisfies ClientFrame;
 
 export const client_frame__resume_computer_use = {

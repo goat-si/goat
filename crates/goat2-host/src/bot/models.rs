@@ -281,6 +281,9 @@ pub(crate) fn reconcile(host: &Host) {
         return;
     };
     for bot in host.bots_snapshot() {
+        if bot.archived_at.is_some() {
+            continue;
+        }
         let selection = &bot.default_model_selection;
         let entry = list.iter().find(|e| e.instance_id == selection.instance_id);
         match entry {
@@ -416,6 +419,9 @@ pub(crate) fn reconcile(host: &Host) {
 /// while a run was active, before the host shut down and settled that run).
 async fn reconcile_deferred_switches(host: &Host) {
     for bot in host.bots_snapshot() {
+        if bot.archived_at.is_some() {
+            continue;
+        }
         let Some(card) = host.inner.store.card(&bot.session_thread_id) else {
             continue;
         };

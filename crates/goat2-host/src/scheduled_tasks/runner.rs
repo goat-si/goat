@@ -692,6 +692,84 @@ impl ScheduledTaskService {
         Ok(deleted)
     }
 
+    /// Pause all currently enabled scheduled tasks bound to `thread_id`.
+    /// Returns the IDs of tasks transitioned from enabled to disabled so a later restore
+    /// re-enables only those tasks (leaving manually disabled tasks off).
+    pub fn pause_tasks_for_thread(&self, thread_id: &str) -> Result<Vec<String>, ScheduleError> {
+        let now_ms = self.now_ms();
+        let paused = {
+            let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
+            let tasks = store.list_tasks_by_bound_thread(thread_id)?;
+            let mut paused = Vec::new();
+            for mut task in tasks {
+                if !task.enabled {
+                    continue;
+                }
+                task.enabled = false;
+                task.next_run_at_ms = None;
+                task.updated_at_ms = now_ms;
+                store.update_task(&task)?;
+                paused.push(task.id);
+            }
+            paused
+        };
+        if !paused.is_empty() {
+            self.poke();
+        }
+        Ok(paused)
+    }
+
+    /// Re-enable previously paused scheduled tasks by ID when they still exist and remain bound
+    /// to `expected_thread_id`. Tasks deleted or rebound in the meantime are skipped cleanly.
+    pub fn resume_tasks_by_ids(
+        &self,
+        task_ids: &[String],
+        expected_thread_id: &str,
+    ) -> Result<Vec<String>, ScheduleError> {
+        let now_ms = self.now_ms();
+        let resumed = {
+            let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
+            let mut resumed = Vec::new();
+            for id in task_ids {
+                let Some(mut task) = store.get_task(id)? else {
+                    continue;
+                };
+                if task.bound_thread_id.as_deref() != Some(expected_thread_id) {
+                    continue;
+                }
+                if task.enabled {
+                    continue;
+                }
+                task.enabled = true;
+                task.next_run_at_ms = if task.schedule.is_webhook() {
+                    None
+                } else {
+                    compute_next_run_ms(&task.schedule, now_ms)
+                };
+                task.updated_at_ms = now_ms;
+                store.update_task(&task)?;
+                resumed.push(task.id);
+            }
+            resumed
+        };
+        if !resumed.is_empty() {
+            self.poke();
+        }
+        Ok(resumed)
+    }
+
+    /// Permanently delete all scheduled tasks bound to `thread_id`.
+    pub fn delete_tasks_for_thread(&self, thread_id: &str) -> Result<usize, ScheduleError> {
+        let deleted = {
+            let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
+            store.delete_tasks_by_bound_thread(thread_id)?
+        };
+        if deleted > 0 {
+            self.poke();
+        }
+        Ok(deleted)
+    }
+
     /// List recorded webhook deliveries for a task (newest first).
     pub fn list_deliveries(
         &self,
@@ -916,6 +994,29 @@ impl ScheduledTaskService {
                         "bound thread '{}' not found",
                         bound_id
                     )));
+                }
+                if crate::bot::registry::bot_of_thread(host, &tid)
+                    .is_some_and(|b| b.archived_at.is_some())
+                {
+                    let err_msg = "bound bot is archived";
+                    let failed_run = LastRunRecord {
+                        firing_id: firing_id.clone(),
+                        run_id: None,
+                        thread_id: Some(bound_id.clone()),
+                        status: "failed".to_owned(),
+                        dispatch_status: "failed".to_owned(),
+                        requested_at: requested_at.clone(),
+                        dispatched_at: None,
+                        completed_at: Some(format_rfc3339_ms(self.now_ms())),
+                        error: Some(err_msg.to_owned()),
+                        notification_suppressed: None,
+                    };
+                    let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
+                    let _ = store.record_dispatch_failed(&task.id, now_ms, failed_run, err_msg);
+                    return Err(ScheduleError::PermissionDenied(
+                        "bound bot is archived; restore the bot before running this scheduled task"
+                            .to_owned(),
+                    ));
                 }
                 (tid, None)
             }

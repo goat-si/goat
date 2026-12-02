@@ -1762,5 +1762,192 @@
     "guide": "Use only the current runtime-supplied invocationToken; never invent or reuse one. A cell may contain input, so after an unknown outcome observe before deciding what to do; never automatically replay it.",
     "idempotencyReason": "A cell may contain input; after an unknown outcome observe before acting again. Never automatically replay the cell.",
     "annotations": {"idempotentHint": false, "openWorldHint": true}
+  },
+  {
+    "path": "remote_update.status",
+    "name": "goat_remote_update_status",
+    "summary": "Read remote update status for one machine or the fleet snapshot",
+    "description": "Read the non-blocking remote update status for a target machine or return the full tracked fleet snapshot.",
+    "effect": "read",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Read remote update snapshot",
+        "args": {}
+      }
+    ],
+    "guide": "Call with target (device id, node id, or alias) to inspect one machine, or omit target for the full snapshot.",
+    "annotations": {
+      "title": "Read remote update status",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "remote_update.pre_stage",
+    "name": "goat_remote_update_pre_stage",
+    "summary": "Pre-stage a verified release artifact on a registered remote machine",
+    "description": "Stage a verified release artifact on a registered remote machine without restarting it. Top-level owner threads only; requires a configured remote update transport executor (returns unavailable otherwise).",
+    "effect": "write",
+    "capability": "hub.manage",
+    "requires": "thread",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "remote_update.status",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "transferMode": {
+          "type": "string",
+          "enum": ["host_push", "remote_self_download"]
+        },
+        "stagedPath": {
+          "type": "string",
+          "minLength": 1
+        },
+        "checksumSha256": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["target", "version", "transferMode", "stagedPath", "checksumSha256", "clientRequestId"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Pre-stage a remote release",
+        "args": {
+          "target": "dev-linux-1",
+          "version": "1.2.0",
+          "transferMode": "remote_self_download",
+          "stagedPath": "/opt/goat2/versions/1.2.0",
+          "checksumSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "clientRequestId": "ru-stage-1"
+        }
+      }
+    ],
+    "guide": "Top-level owner threads only; child and worker threads are refused. Reconcile with remote_update.status.",
+    "annotations": {
+      "title": "Pre-stage remote update",
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
+    "path": "remote_update.apply_staged_restart",
+    "name": "goat_remote_update_apply_staged_restart",
+    "summary": "Apply a pre-staged release with an atomic rollback guard",
+    "description": "Apply a matching pre-staged release with verification and atomic rollback on failure. Top-level owner threads only; requires a configured remote update transport executor (returns unavailable otherwise).",
+    "effect": "write",
+    "capability": "hub.manage",
+    "requires": "thread",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "remote_update.status",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "type": "string",
+          "minLength": 1
+        },
+        "expectedVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["target", "expectedVersion", "clientRequestId"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Apply pre-staged release",
+        "args": {
+          "target": "dev-linux-1",
+          "expectedVersion": "1.2.0",
+          "clientRequestId": "ru-apply-1"
+        }
+      }
+    ],
+    "guide": "Top-level owner threads only. Fails closed and atomically rolls back if restart or verification fails. Reconcile with remote_update.status.",
+    "annotations": {
+      "title": "Apply staged remote update",
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
+    "path": "remote_update.rollback",
+    "name": "goat_remote_update_rollback",
+    "summary": "Atomically roll back a remote machine to its previous version",
+    "description": "Roll back a remote machine to its recorded previous version under the single-flight lock. Top-level owner threads only; requires a configured remote update transport executor (returns unavailable otherwise).",
+    "effect": "write",
+    "capability": "hub.manage",
+    "requires": "thread",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "remote_update.status",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reason": {
+          "type": "string"
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["target", "clientRequestId"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Roll back remote machine",
+        "args": {
+          "target": "dev-linux-1",
+          "reason": "operator rollback",
+          "clientRequestId": "ru-rollback-1"
+        }
+      }
+    ],
+    "guide": "Top-level owner threads only. Refuses unknown targets and concurrent in-flight operations. Reconcile with remote_update.status.",
+    "annotations": {
+      "title": "Roll back remote update",
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
   }
 ]

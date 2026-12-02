@@ -514,10 +514,20 @@ pub trait WsHost: Send + Sync + 'static {
     fn fleet(&self) -> Option<Result<goat2_contracts::FleetSnapshot, String>> {
         None
     }
-    /// Remote machines' cards (R-D): what a `subscribe_cards` with `includeRemote` gets besides the local
+    /// Remote cards (R-D): what a `subscribe_cards` with `includeRemote` gets besides the local
     /// cards. None = this host holds no remote cards (that subscription then gets local cards only).
     fn remote_cards(&self) -> Option<Arc<goat2_mesh::remote::RemoteCards>> {
         None
+    }
+    /// Remote update coordinator; `None` when remote update dispatch is not wired on this host.
+    fn remote_update(&self) -> Option<Arc<crate::remote_update::RemoteUpdateCoordinator>> {
+        None
+    }
+    /// Pluggable remote update transport executor (defaults to fail-closed unconfigured).
+    fn remote_update_executor(
+        &self,
+    ) -> Arc<dyn crate::remote_update_dispatch::RemoteUpdateExecutor> {
+        Arc::new(crate::remote_update_dispatch::DefaultRemoteUpdateExecutor)
     }
     /// This machine's paired phones (R-D): the subscribe_phones feed. None = this host serves no phones.
     fn phones(&self) -> Option<Arc<crate::phones::Phones>> {

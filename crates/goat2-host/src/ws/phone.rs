@@ -345,6 +345,8 @@ pub fn phone_frame_allowed(frame: &ClientFrame) -> bool {
         | ClientFrame::GetTurnItem { .. }
         | ClientFrame::CreateBot { .. }
         | ClientFrame::UpdateBot { .. }
+        | ClientFrame::ArchiveBot { .. }
+        | ClientFrame::RestoreBot { .. }
         | ClientFrame::ListBotNotes { .. }
         | ClientFrame::WriteBotNotes { .. }
         | ClientFrame::VcsDiff { .. }
@@ -457,7 +459,10 @@ pub fn phone_frame_allowed(frame: &ClientFrame) -> bool {
         | ClientFrame::CreateScheduledTask { .. }
         | ClientFrame::UpdateScheduledTask { .. }
         | ClientFrame::DeleteScheduledTask { .. }
-        | ClientFrame::RunScheduledTask { .. } => false,
+        | ClientFrame::RunScheduledTask { .. }
+        // Denied: permanent bot deletion (destructive removal of bot profile, notes, routines,
+        // and session thread is local-UI-only; mobile uses reversible archive_bot / restore_bot)
+        | ClientFrame::DeleteBot { .. } => false,
     }
 }
 
@@ -556,6 +561,8 @@ mod tests {
             json!({"type": "subscribe_host_status", "subId": "h1"}),
             json!({"type": "subscribe_fleet", "subId": "f1"}),
             json!({"type": "subscribe_settings", "subId": "s1"}),
+            json!({"type": "archive_bot", "reqId": "r9", "clientRequestId": "c9", "botId": "bot-1"}),
+            json!({"type": "restore_bot", "reqId": "r10", "clientRequestId": "c10", "botId": "bot-1"}),
         ];
         for sample in allowed_samples {
             let frame: ClientFrame = serde_json::from_value(sample.clone())
@@ -592,6 +599,7 @@ mod tests {
             json!({"type": "delete_provider_instance", "reqId": "r5", "clientRequestId": "c5", "instanceId": "codex"}),
             json!({"type": "computer_use_permissions", "reqId": "r6", "clientRequestId": "c6"}),
             json!({"type": "list_desktop_apps", "reqId": "r7", "clientRequestId": "c7"}),
+            json!({"type": "delete_bot", "reqId": "r11", "clientRequestId": "c11", "botId": "bot-1"}),
         ];
         for sample in denied_samples {
             let frame: ClientFrame = serde_json::from_value(sample.clone())

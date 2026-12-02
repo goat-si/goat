@@ -1571,6 +1571,18 @@ impl Service {
         // reserving a key so disallowed settings never trigger approval popups or burn keys.
         let valid_control_key =
             |id: &str| !id.trim().is_empty() && id.encode_utf16().count() <= 256;
+        if matches!(
+            path,
+            "remote_update.pre_stage"
+                | "remote_update.apply_staged_restart"
+                | "remote_update.rollback"
+        ) && args
+            .get("clientRequestId")
+            .and_then(Value::as_str)
+            .is_none_or(|id| !valid_control_key(id))
+        {
+            return invalid(e, "clientRequestId is required".into());
+        }
         match path {
             "environment.settings_read" => {
                 let decoded: api::EnvironmentSettingsReadArgs =

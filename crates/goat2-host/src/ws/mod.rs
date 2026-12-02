@@ -4559,6 +4559,7 @@ mod tests {
             session_thread_id: "t".into(),
             default_model_selection: test_selection(),
             instructions: None,
+            archived_at: None,
         };
         host.cards
             .send(CardUpdate::BotChanged(Arc::new(bot)))
@@ -7404,6 +7405,7 @@ mod tests {
             session_thread_id: "t".into(),
             default_model_selection: test_selection(),
             instructions,
+            archived_at: None,
         }
     }
 

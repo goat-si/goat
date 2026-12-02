@@ -685,12 +685,15 @@ fn prune_events(events: &mut Vec<ChannelAttentionEvent>) -> Option<u64> {
 }
 
 /// The bot a thread works for: its own bot thread, or the bot thread that started this worker.
+/// Archived bots are ignored so they never emit background attention wakes.
 fn bot_for(host: &Host, thread: &ThreadId) -> Option<BotProfile> {
-    if let Some(bot) = super::registry::bot_of_thread(host, thread) {
-        return Some(bot);
-    }
-    let parent = host.store().card(thread)?.parent?.thread_id;
-    super::registry::bot_of_thread(host, &parent)
+    let bot = if let Some(bot) = super::registry::bot_of_thread(host, thread) {
+        Some(bot)
+    } else {
+        let parent = host.store().card(thread)?.parent?.thread_id;
+        super::registry::bot_of_thread(host, &parent)
+    }?;
+    bot.archived_at.is_none().then_some(bot)
 }
 
 struct New {

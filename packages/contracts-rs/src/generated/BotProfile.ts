@@ -21,4 +21,8 @@ defaultModelSelection: ModelSelection,
  * v1 `BotInstructions`: at most 16384 characters, checked by serde and schema alike. v1's
  * 16384 UTF-8 byte cap is enforced by the host's bot store, not by this contract.
  */
-instructions?: string, };
+instructions?: string,
+/**
+ * RFC 3339 timestamp when this bot was archived; absent when active.
+ */
+archivedAt?: string, };

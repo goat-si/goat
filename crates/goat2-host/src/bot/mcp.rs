@@ -64,6 +64,14 @@ pub(crate) async fn notes_change(
     let Some(bot) = bot_of_thread(host, &caller.thread_id) else {
         return not_a_bot();
     };
+    if bot.archived_at.is_some() {
+        return SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            "this bot is archived; restore it before changing its notes",
+            false,
+        );
+    }
     let path = notes::notes_path(&host.options().data_dir, bot.bot_id.as_str());
     let day = crate::util::now_rfc3339();
     // Every saved note names the call that asked (v1 "(asked in <input id>)"): a retry with the

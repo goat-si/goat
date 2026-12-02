@@ -36,6 +36,8 @@ pub const MESH_CAP_REMOTE_DISPATCH: &str = "remote_dispatch/1";
 /// Peer accepts `callerThreadTitle` and `launchedBy` on `PeerRpcBody::LaunchThread`.
 pub const MESH_CAP_REMOTE_DISPATCH_LINEAGE: &str = "remote_dispatch.lineage/1";
 pub const MESH_CAP_MEMORY_SYNC: &str = goat2_mesh::memory_sync::MESH_CAP_MEMORY_SYNC;
+/// Capability advertised only when a live remote-update transport executor is configured.
+pub const MESH_CAP_REMOTE_UPDATE: &str = "remote_update/1";
 pub const MESH_CAPABILITIES: [&str; 6] = [
     "cards",
     "host_status",
@@ -45,7 +47,8 @@ pub const MESH_CAPABILITIES: [&str; 6] = [
     MESH_CAP_MEMORY_SYNC,
 ];
 
-/// This host's mesh_hello.
+/// This host's default `mesh_hello` (does not advertise `remote_update/1` unless a live
+/// transport executor is configured via [hello_for_host]).
 pub fn this_hello() -> goat2_contracts::MeshHello {
     goat2_contracts::MeshHello {
         protocol_version: MESH_PROTOCOL,
@@ -53,6 +56,16 @@ pub fn this_hello() -> goat2_contracts::MeshHello {
         capabilities: MESH_CAPABILITIES.iter().map(|c| (*c).to_owned()).collect(),
         host_version: crate::server::version(),
     }
+}
+
+/// Builds `mesh_hello` for `host`, advertising [MESH_CAP_REMOTE_UPDATE] only when both the
+/// coordinator and a live remote-update transport executor are configured.
+pub fn hello_for_host(host: &dyn WsHost) -> goat2_contracts::MeshHello {
+    let mut hello = this_hello();
+    if host.remote_update().is_some() && host.remote_update_executor().is_configured() {
+        hello.capabilities.push(MESH_CAP_REMOTE_UPDATE.to_owned());
+    }
+    hello
 }
 
 /// Card subscriptions one peer stream may hold (a linking host needs one; lane E P2 on 190566ffbf).
@@ -321,6 +334,9 @@ pub const PEER_RPC_PATH: &str = "/mesh/rpc";
 /// The peer router's authenticated Pen 2 multi-device memory sync path (never on UI listener).
 pub const PEER_MEMORY_PATH: &str = "/mesh/memory";
 
+/// The peer router's authenticated Pen 2 remote-update dispatch path (never on UI listener).
+pub const PEER_REMOTE_UPDATE_PATH: &str = "/mesh/remote_update";
+
 /// A caller Pen proved: its node id and name (the host maps the node id to its device id, never replacing it).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Peer {
@@ -337,6 +353,7 @@ pub enum PeerCapability {
     RemoteDispatch,
     MemorySync,
     ControlRaft,
+    RemoteUpdate,
 }
 
 /// Role assigned to a mesh peer for fail-closed capability checks in [PeerAccess::peer_may].
@@ -595,6 +612,9 @@ impl PeerAccess {
         let accepting_placements = drain_state.is_accepting_placements();
         match (role, capability) {
             (PeerRole::Phone, _) => false,
+            // Remote updates are the default full-peer role's only (fail closed for every narrower role).
+            (PeerRole::Peer, PeerCapability::RemoteUpdate) => true,
+            (PeerRole::Voter | PeerRole::Worker, PeerCapability::RemoteUpdate) => false,
             // Consensus voters speak the control Raft transport; they read cards and host status only.
             (
                 PeerRole::Voter,
@@ -786,6 +806,10 @@ pub fn peer_router(host: Arc<dyn WsHost>, access: Arc<PeerAccess>, options: WsOp
         .route(PEER_USAGE_PATH, axum::routing::get(upgrade_usage))
         .route(PEER_RPC_PATH, axum::routing::get(upgrade_rpc))
         .route(PEER_MEMORY_PATH, axum::routing::get(upgrade_memory))
+        .route(
+            PEER_REMOTE_UPDATE_PATH,
+            axum::routing::get(upgrade_remote_update),
+        )
         .with_state(PeerApp {
             host,
             access,
@@ -1319,4 +1343,154 @@ async fn rpc_connection(socket: WebSocket, app: PeerApp, peer: Arc<Peer>) {
         h.abort();
     }
     writer.abort();
+}
+
+async fn upgrade_remote_update(
+    State(app): State<PeerApp>,
+    ConnectInfo(PeerAddr(peer)): ConnectInfo<PeerAddr>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if !app
+        .access
+        .peer_may(&peer.node_id, PeerCapability::RemoteUpdate)
+    {
+        return axum::http::StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(coordinator) = app.host.remote_update() else {
+        return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let Some(machine) = app.host.this_machine() else {
+        return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    ws.max_message_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
+        .max_frame_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
+        .on_upgrade(move |socket| remote_update_connection(socket, app, peer, machine, coordinator))
+}
+
+async fn remote_update_connection(
+    socket: WebSocket,
+    app: PeerApp,
+    peer: Arc<Peer>,
+    machine: goat2_contracts::MachineRef,
+    coordinator: Arc<crate::remote_update::RemoteUpdateCoordinator>,
+) {
+    use crate::remote_update::RemoteUpdateCaller;
+    use crate::remote_update_dispatch::{
+        RemoteUpdateRequest, RemoteUpdateResponse, execute_remote_update_request,
+    };
+
+    let (mut sink, mut stream) = socket.split();
+    // Subscribe before re-checking membership so revocation racing with upgrade cannot be missed.
+    let mut members = app.access.members.subscribe();
+    if !app
+        .access
+        .peer_may(&peer.node_id, PeerCapability::RemoteUpdate)
+    {
+        let _ = tokio::time::timeout(PEER_RPC_WRITE_TIMEOUT, sink.close()).await;
+        return;
+    }
+    let hello = HostFrame::MeshHello {
+        hello: hello_for_host(app.host.as_ref()),
+        machine,
+    };
+    let Ok(hello_text) = serde_json::to_string(&hello) else {
+        let _ = tokio::time::timeout(PEER_RPC_WRITE_TIMEOUT, sink.close()).await;
+        return;
+    };
+    if tokio::time::timeout(
+        PEER_RPC_WRITE_TIMEOUT,
+        sink.send(Message::Text(hello_text.into())),
+    )
+    .await
+    .is_err()
+    {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(1), sink.close()).await;
+        return;
+    }
+
+    let executor = app.host.remote_update_executor();
+    let mut last_seen = Instant::now();
+    let mut timer = tokio::time::interval_at(
+        tokio::time::Instant::now() + app.options.ping_interval,
+        app.options.ping_interval,
+    );
+
+    loop {
+        tokio::select! {
+            incoming = stream.next() => {
+                let Some(Ok(msg)) = incoming else { break };
+                last_seen = Instant::now();
+                match msg {
+                    Message::Text(text) => {
+                        if matches!(serde_json::from_str::<ClientFrame>(&text), Ok(ClientFrame::Pong { .. })) {
+                            continue;
+                        }
+                        let has_cap = app.access.peer_may(&peer.node_id, PeerCapability::RemoteUpdate);
+                        let is_self = peer.node_id == app.access.self_id;
+                        let revoked = !has_cap && !is_self;
+                        let caller = RemoteUpdateCaller::mesh_peer(
+                            peer.node_id.clone(),
+                            has_cap,
+                            is_self,
+                            false,
+                            revoked,
+                        );
+                        let resp = match serde_json::from_str::<RemoteUpdateRequest>(&text) {
+                            Ok(req) => {
+                                execute_remote_update_request(
+                                    &coordinator,
+                                    Arc::clone(&executor),
+                                    &caller,
+                                    req,
+                                )
+                                .await
+                            }
+                            Err(err) => RemoteUpdateResponse::err(
+                                None,
+                                crate::api::ErrorCode::InvalidRequest,
+                                "invalid_request",
+                                format!("invalid peer remote update request: {err}"),
+                            ),
+                        };
+                        let Ok(encoded) = serde_json::to_string(&resp) else {
+                            break;
+                        };
+                        if tokio::time::timeout(
+                            PEER_RPC_WRITE_TIMEOUT,
+                            sink.send(Message::Text(encoded.into())),
+                        )
+                        .await
+                        .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Message::Close(_) => break,
+                    _ => {}
+                }
+            }
+            changed = members.changed() => {
+                if changed.is_err() || !app.access.peer_may(&peer.node_id, PeerCapability::RemoteUpdate) {
+                    tracing::info!(node = %peer.node_id, "peer lost remote_update access: closing stream");
+                    break;
+                }
+            }
+            _ = timer.tick() => {
+                if last_seen.elapsed() >= app.options.ping_interval.saturating_mul(3) {
+                    break;
+                }
+                if let Ok(ping) = serde_json::to_string(&HostFrame::Ping { at: crate::util::now_rfc3339() })
+                    && tokio::time::timeout(
+                        PEER_RPC_WRITE_TIMEOUT,
+                        sink.send(Message::Text(ping.into())),
+                    )
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }
+    }
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(1), sink.close()).await;
 }

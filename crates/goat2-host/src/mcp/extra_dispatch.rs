@@ -241,6 +241,45 @@ pub struct SshHostStatusArgs {
     pub host: String,
 }
 
+/// `remote_update.status` arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemoteUpdateStatusArgs {
+    #[serde(default)]
+    pub target: Option<String>,
+}
+
+/// `remote_update.pre_stage` arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemoteUpdatePreStageArgs {
+    pub target: String,
+    pub version: String,
+    pub transfer_mode: crate::remote_update::TransferMode,
+    pub staged_path: PathBuf,
+    pub checksum_sha256: String,
+    pub client_request_id: String,
+}
+
+/// `remote_update.apply_staged_restart` arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemoteUpdateApplyStagedRestartArgs {
+    pub target: String,
+    pub expected_version: String,
+    pub client_request_id: String,
+}
+
+/// `remote_update.rollback` arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemoteUpdateRollbackArgs {
+    pub target: String,
+    #[serde(default)]
+    pub reason: Option<String>,
+    pub client_request_id: String,
+}
+
 // ------------------------------------------------------------------ Router Entrypoints
 
 fn check_decode<T: DeserializeOwned>(args: &Value) -> Result<(), serde_json::Error> {
@@ -287,6 +326,13 @@ pub(super) fn validate(path: &str, args: &Value) -> Option<Result<(), serde_json
         "ssh.thread_launch" => Some(check_decode::<SshThreadLaunchArgs>(args)),
         "ssh.host_list" => Some(check_decode::<SshHostListArgs>(args)),
         "ssh.host_status" => Some(check_decode::<SshHostStatusArgs>(args)),
+        // Remote update orchestration
+        "remote_update.status" => Some(check_decode::<RemoteUpdateStatusArgs>(args)),
+        "remote_update.pre_stage" => Some(check_decode::<RemoteUpdatePreStageArgs>(args)),
+        "remote_update.apply_staged_restart" => {
+            Some(check_decode::<RemoteUpdateApplyStagedRestartArgs>(args))
+        }
+        "remote_update.rollback" => Some(check_decode::<RemoteUpdateRollbackArgs>(args)),
         _ => None,
     }
 }
@@ -355,7 +401,11 @@ pub(super) async fn dispatch(
         | "queue.resume"
         | "ssh.thread_launch"
         | "ssh.host_list"
-        | "ssh.host_status" => {
+        | "ssh.host_status"
+        | "remote_update.status"
+        | "remote_update.pre_stage"
+        | "remote_update.apply_staged_restart"
+        | "remote_update.rollback" => {
             if let Some(Err(err)) = validate(path, &args) {
                 return Some(super::invalid(e, err.to_string()));
             }
@@ -406,6 +456,12 @@ pub(crate) async fn handle_host(
         "ssh.thread_launch" => Some(handle_ssh_thread_launch(host, caller, args).await),
         "ssh.host_list" => Some(handle_ssh_host_list(host, caller, args).await),
         "ssh.host_status" => Some(handle_ssh_host_status(host, caller, args).await),
+        "remote_update.status" => Some(handle_remote_update_status(host, caller, args).await),
+        "remote_update.pre_stage" => Some(handle_remote_update_pre_stage(host, caller, args).await),
+        "remote_update.apply_staged_restart" => {
+            Some(handle_remote_update_apply_staged_restart(host, caller, args).await)
+        }
+        "remote_update.rollback" => Some(handle_remote_update_rollback(host, caller, args).await),
         _ => None,
     }
 }
@@ -1966,6 +2022,191 @@ async fn handle_ssh_host_status(host: &Host, caller: &Caller, args: Value) -> Su
     direct
 }
 
+// ------------------------------------------------------------------ Remote Update
+
+fn mcp_remote_update_caller(
+    host: &Host,
+    caller: &Caller,
+) -> crate::remote_update::RemoteUpdateCaller {
+    let card = host.store().card(&caller.thread_id);
+    let has_parent = card.as_ref().is_some_and(|c| c.parent.is_some());
+    let is_user_thread = caller.kind == goat2_contracts::ThreadKind::User
+        && card
+            .as_ref()
+            .is_some_and(|c| c.kind == goat2_contracts::ThreadKind::User);
+    let is_child_or_worker = has_parent
+        || caller.kind == goat2_contracts::ThreadKind::Worker
+        || card
+            .as_ref()
+            .is_some_and(|c| c.kind == goat2_contracts::ThreadKind::Worker);
+    let is_owner_root = is_user_thread && !is_child_or_worker;
+    crate::remote_update::RemoteUpdateCaller::mcp_caller(
+        caller.thread_id.to_string(),
+        is_owner_root,
+        is_child_or_worker,
+    )
+}
+
+fn remote_update_response_to_surface(
+    resp: crate::remote_update_dispatch::RemoteUpdateResponse,
+) -> SurfaceResult {
+    if resp.ok {
+        SurfaceResult::ok(resp.data.unwrap_or(Value::Null))
+    } else if let Some(err) = resp.error {
+        SurfaceResult::err(err.code, err.reason, err.message, false)
+    } else {
+        SurfaceResult::err(
+            ErrorCode::Internal,
+            "remote_update_failed",
+            "Remote update operation failed.",
+            false,
+        )
+    }
+}
+
+async fn handle_remote_update_status(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {
+    let args: RemoteUpdateStatusArgs = match serde_json::from_value(args) {
+        Ok(v) => v,
+        Err(err) => return invalid_params(err.to_string()),
+    };
+    let ru_caller = mcp_remote_update_caller(host, caller);
+    let resp = crate::remote_update_dispatch::execute_remote_update_request(
+        &host.remote_update(),
+        host.remote_update_executor(),
+        &ru_caller,
+        crate::remote_update_dispatch::RemoteUpdateRequest {
+            req_id: None,
+            action: crate::remote_update_dispatch::RemoteUpdateDispatchAction::Status {
+                target: args.target,
+            },
+        },
+    )
+    .await;
+    remote_update_response_to_surface(resp)
+}
+
+async fn handle_remote_update_pre_stage(
+    host: &Host,
+    caller: &Caller,
+    args: Value,
+) -> SurfaceResult {
+    let args: RemoteUpdatePreStageArgs = match serde_json::from_value(args) {
+        Ok(v) => v,
+        Err(err) => return invalid_params(err.to_string()),
+    };
+    if args.client_request_id.trim().is_empty() {
+        return invalid_params("clientRequestId is required.");
+    }
+    let ru_caller = mcp_remote_update_caller(host, caller);
+    if let Err(err) = crate::remote_update::authorize_remote_update(
+        &ru_caller,
+        crate::remote_update::RemoteUpdateAction::PreStage,
+    ) {
+        return remote_update_response_to_surface(
+            crate::remote_update_dispatch::RemoteUpdateResponse::from_error(None, err),
+        );
+    }
+    let _fenced = match host.fence(caller).await {
+        Ok(guard) => guard,
+        Err(e) => return *e,
+    };
+    let resp = crate::remote_update_dispatch::execute_remote_update_request(
+        &host.remote_update(),
+        host.remote_update_executor(),
+        &ru_caller,
+        crate::remote_update_dispatch::RemoteUpdateRequest {
+            req_id: Some(args.client_request_id),
+            action: crate::remote_update_dispatch::RemoteUpdateDispatchAction::PreStage {
+                target: args.target,
+                version: args.version,
+                transfer_mode: args.transfer_mode,
+                staged_path: args.staged_path,
+                checksum_sha256: args.checksum_sha256,
+            },
+        },
+    )
+    .await;
+    remote_update_response_to_surface(resp)
+}
+
+async fn handle_remote_update_apply_staged_restart(
+    host: &Host,
+    caller: &Caller,
+    args: Value,
+) -> SurfaceResult {
+    let args: RemoteUpdateApplyStagedRestartArgs = match serde_json::from_value(args) {
+        Ok(v) => v,
+        Err(err) => return invalid_params(err.to_string()),
+    };
+    if args.client_request_id.trim().is_empty() {
+        return invalid_params("clientRequestId is required.");
+    }
+    let ru_caller = mcp_remote_update_caller(host, caller);
+    if let Err(err) = crate::remote_update::authorize_remote_update(
+        &ru_caller,
+        crate::remote_update::RemoteUpdateAction::ApplyStagedRestart,
+    ) {
+        return remote_update_response_to_surface(
+            crate::remote_update_dispatch::RemoteUpdateResponse::from_error(None, err),
+        );
+    }
+    let _fenced = match host.fence(caller).await {
+        Ok(guard) => guard,
+        Err(e) => return *e,
+    };
+    let resp = crate::remote_update_dispatch::execute_remote_update_request(
+        &host.remote_update(),
+        host.remote_update_executor(),
+        &ru_caller,
+        crate::remote_update_dispatch::RemoteUpdateRequest {
+            req_id: Some(args.client_request_id),
+            action: crate::remote_update_dispatch::RemoteUpdateDispatchAction::ApplyStagedRestart {
+                target: args.target,
+                expected_version: args.expected_version,
+            },
+        },
+    )
+    .await;
+    remote_update_response_to_surface(resp)
+}
+
+async fn handle_remote_update_rollback(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {
+    let args: RemoteUpdateRollbackArgs = match serde_json::from_value(args) {
+        Ok(v) => v,
+        Err(err) => return invalid_params(err.to_string()),
+    };
+    if args.client_request_id.trim().is_empty() {
+        return invalid_params("clientRequestId is required.");
+    }
+    let ru_caller = mcp_remote_update_caller(host, caller);
+    if let Err(err) = crate::remote_update::authorize_remote_update(
+        &ru_caller,
+        crate::remote_update::RemoteUpdateAction::Rollback,
+    ) {
+        return remote_update_response_to_surface(
+            crate::remote_update_dispatch::RemoteUpdateResponse::from_error(None, err),
+        );
+    }
+    let _fenced = match host.fence(caller).await {
+        Ok(guard) => guard,
+        Err(e) => return *e,
+    };
+    let resp = crate::remote_update_dispatch::execute_remote_update_request(
+        &host.remote_update(),
+        host.remote_update_executor(),
+        &ru_caller,
+        crate::remote_update_dispatch::RemoteUpdateRequest {
+            req_id: Some(args.client_request_id),
+            action: crate::remote_update_dispatch::RemoteUpdateDispatchAction::Rollback {
+                target: args.target,
+                reason: args.reason,
+            },
+        },
+    )
+    .await;
+    remote_update_response_to_surface(resp)
+}
+
 // ------------------------------------------------------------------ Tests
 
 #[cfg(test)]
@@ -2650,5 +2891,213 @@ mod tests {
         .await
         .unwrap();
         assert!(matches!(launched, SurfaceResult::Error { .. }));
+    }
+
+    #[tokio::test]
+    async fn mcp_remote_update_allows_root_owner_and_refuses_child_or_worker_mutations() {
+        let (host, codex, dir) = make_host().await;
+        let cwd = dir.path().display().to_string();
+        let (_, owner_caller) = start_thread(&host, &codex, "owner-root", &cwd).await;
+
+        // Register a target machine on the host coordinator.
+        host.remote_update()
+            .register_machine(crate::remote_update::MachineIdentityInput {
+                device_id: Some("dev-mcp-1".into()),
+                name: Some("mcp-box".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        host.remote_update()
+            .set_active_version("dev-mcp-1", "1.0.0")
+            .unwrap();
+
+        // Simulate a worker/child caller: status read succeeds, all mutations are refused fail-closed.
+        let mut worker_caller = owner_caller.clone();
+        worker_caller.kind = ThreadKind::Worker;
+        let worker_status = handle_host(&host, &worker_caller, "remote_update.status", json!({}))
+            .await
+            .unwrap();
+        assert!(worker_status.is_ok(), "{worker_status:?}");
+
+        for (path, payload) in [
+            (
+                "remote_update.pre_stage",
+                json!({
+                    "target": "mcp-box",
+                    "version": "1.1.0",
+                    "transferMode": "remote_self_download",
+                    "stagedPath": "/opt/goat2/versions/1.1.0",
+                    "checksumSha256": "a".repeat(64),
+                    "clientRequestId": "w-stage-1"
+                }),
+            ),
+            (
+                "remote_update.apply_staged_restart",
+                json!({
+                    "target": "mcp-box",
+                    "expectedVersion": "1.1.0",
+                    "clientRequestId": "w-apply-1"
+                }),
+            ),
+            (
+                "remote_update.rollback",
+                json!({
+                    "target": "mcp-box",
+                    "reason": "unauthorized",
+                    "clientRequestId": "w-rb-1"
+                }),
+            ),
+        ] {
+            let denied = handle_host(&host, &worker_caller, path, payload)
+                .await
+                .unwrap();
+            assert!(
+                matches!(
+                    denied,
+                    SurfaceResult::Error { ref error }
+                        if error.code == ErrorCode::PermissionDenied && error.reason == "not_allowed"
+                ),
+                "{path} must deny worker/child callers, got {denied:?}"
+            );
+        }
+
+        // Bot thread caller is also refused for mutations.
+        let mut bot_caller = owner_caller.clone();
+        bot_caller.kind = ThreadKind::Bot;
+        let bot_denied = handle_host(
+            &host,
+            &bot_caller,
+            "remote_update.pre_stage",
+            json!({
+                "target": "mcp-box",
+                "version": "1.1.0",
+                "transferMode": "remote_self_download",
+                "stagedPath": "/opt/goat2/versions/1.1.0",
+                "checksumSha256": "a".repeat(64),
+                "clientRequestId": "b-stage-1"
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            bot_denied,
+            SurfaceResult::Error { ref error } if error.code == ErrorCode::PermissionDenied
+        ));
+
+        // Default unconfigured executor fails closed with Unavailable/not_supported for root owner.
+        let unconfigured = handle_host(
+            &host,
+            &owner_caller,
+            "remote_update.pre_stage",
+            json!({
+                "target": "mcp-box",
+                "version": "1.1.0",
+                "transferMode": "remote_self_download",
+                "stagedPath": "/opt/goat2/versions/1.1.0",
+                "checksumSha256": "a".repeat(64),
+                "clientRequestId": "o-stage-unconfigured"
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            unconfigured,
+            SurfaceResult::Error { ref error }
+                if error.code == ErrorCode::Unavailable && error.reason == "not_supported"
+        ));
+
+        // Wire a live executor and verify root owner can pre_stage, apply_staged_restart, and rollback.
+        struct McpTestExecutor;
+        #[async_trait::async_trait]
+        impl crate::remote_update_dispatch::RemoteUpdateExecutor for McpTestExecutor {
+            async fn stage(
+                &self,
+                _machine: crate::remote_update::CanonicalMachineKey,
+                version: String,
+                _transfer_mode: crate::remote_update::TransferMode,
+                staged_path: PathBuf,
+                checksum_sha256: String,
+            ) -> Result<crate::remote_update::StagedArtifact, String> {
+                let artifact = crate::remote_update::StagedArtifact {
+                    version: version.clone(),
+                    staged_path,
+                    checksum_sha256,
+                };
+                artifact.validate(&version)?;
+                Ok(artifact)
+            }
+            async fn restart(
+                &self,
+                _machine: crate::remote_update::CanonicalMachineKey,
+                _artifact: crate::remote_update::StagedArtifact,
+            ) -> Result<(), String> {
+                Ok(())
+            }
+            async fn verify(
+                &self,
+                _machine: crate::remote_update::CanonicalMachineKey,
+                _artifact: crate::remote_update::StagedArtifact,
+            ) -> Result<(), String> {
+                Ok(())
+            }
+            async fn rollback(
+                &self,
+                _machine: crate::remote_update::CanonicalMachineKey,
+                _snapshot: crate::remote_update::RollbackSnapshot,
+            ) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        host.set_remote_update_executor(Arc::new(McpTestExecutor));
+
+        // Root owner caller can pre_stage, apply_staged_restart, status, and rollback.
+        let staged = handle_host(
+            &host,
+            &owner_caller,
+            "remote_update.pre_stage",
+            json!({
+                "target": "mcp-box",
+                "version": "1.1.0",
+                "transferMode": "remote_self_download",
+                "stagedPath": "/opt/goat2/versions/1.1.0",
+                "checksumSha256": "a".repeat(64),
+                "clientRequestId": "o-stage-1"
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(staged.is_ok(), "{staged:?}");
+
+        let applied = handle_host(
+            &host,
+            &owner_caller,
+            "remote_update.apply_staged_restart",
+            json!({
+                "target": "dev-mcp-1",
+                "expectedVersion": "1.1.0",
+                "clientRequestId": "o-apply-1"
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(applied.is_ok(), "{applied:?}");
+
+        let rolled = handle_host(
+            &host,
+            &owner_caller,
+            "remote_update.rollback",
+            json!({
+                "target": "mcp-box",
+                "reason": "mcp rollback test",
+                "clientRequestId": "o-rb-1"
+            }),
+        )
+        .await
+        .unwrap();
+        let SurfaceResult::Ok { value: rv, .. } = rolled else {
+            panic!("expected ok rollback: {rolled:?}");
+        };
+        assert_eq!(rv["restoredVersion"], json!("1.0.0"));
+        assert_eq!(rv["status"]["phase"]["state"], json!("rolled_back"));
     }
 }

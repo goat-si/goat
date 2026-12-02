@@ -546,6 +546,13 @@
     "BotProfile": {
       "description": "`bots/<botId>.json` and the `bot_changed` payload.",
       "properties": {
+        "archivedAt": {
+          "description": "RFC 3339 timestamp when this bot was archived; absent when active.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "botId": {
           "$ref": "#/$defs/BotId"
         },
