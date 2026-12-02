@@ -54,6 +54,8 @@ pub(super) struct Bindings {
     refs: std::collections::HashMap<String, StoredRef>,
     /// Tab targetRefs minted this turn ([super::tabs]).
     pub(super) tabs: std::collections::HashMap<String, super::tabs::StoredTab>,
+    /// Cursor targets touched in the active turn for cell settlement and run cancellation cleanup.
+    pub(super) cursor_targets: Vec<crate::cursor::ScreenTargetRef>,
 }
 
 /// A host-minted app targetRef. The host is the only validator: a cell ref is accepted when
@@ -77,6 +79,23 @@ fn without_generation(reference: &Value) -> Option<serde_json::Map<String, Value
 }
 
 impl Bindings {
+    pub(super) fn record_cursor_target(&mut self, target: crate::cursor::ScreenTargetRef) {
+        if let Some(existing) = self.cursor_targets.iter_mut().find(|entry| {
+            entry.thread_id == target.thread_id
+                && entry.environment_id == target.environment_id
+                && entry.run_id == target.run_id
+                && entry.turn_id == target.turn_id
+                && entry.id == target.id
+                && entry.kind == target.kind
+        }) {
+            if target.generation > existing.generation {
+                existing.generation = target.generation;
+            }
+            return;
+        }
+        self.cursor_targets.push(target);
+    }
+
     fn mint(&mut self, id: String, minted: Value, binding: super::app_port::AppBinding) {
         let highest_generation = generation(&minted).unwrap_or(1);
         self.refs.insert(
@@ -656,6 +675,7 @@ impl ScreenChild {
             "",
             None,
             None,
+            None,
             Default::default(),
             Default::default(),
             Default::default(),
@@ -672,6 +692,7 @@ impl ScreenChild {
         thread: &str,
         engine: Option<std::sync::Arc<dyn super::app_port::AppEngine>>,
         tab_port: Option<std::sync::Arc<dyn super::relay::TabPort>>,
+        cursor_phases: Option<crate::cursor::ScreenCursorPhases>,
         bindings: std::sync::Arc<std::sync::Mutex<Bindings>>,
         landed: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<u64>>>,
         images: std::sync::Arc<std::sync::Mutex<Vec<super::app_port::AppImage>>>,
@@ -748,13 +769,49 @@ impl ScreenChild {
         // it is counted or reaches the engine.
         let mut last_call_id = 0u64;
         {
-            let mut table = bindings.lock().unwrap();
-            if table.turn != turn_id {
-                table.turn = turn_id.into();
-                table.refs.clear();
-                table.tabs.clear();
+            let stale_targets = {
+                let mut table = bindings.lock().unwrap();
+                if table.turn != turn_id {
+                    table.turn = turn_id.into();
+                    table.refs.clear();
+                    table.tabs.clear();
+                    std::mem::take(&mut table.cursor_targets)
+                } else {
+                    Vec::new()
+                }
+            };
+            if let Some(phases) = &cursor_phases {
+                for stale in &stale_targets {
+                    phases.ended(stale, crate::cursor::CursorHideReason::Ended);
+                }
             }
         }
+        struct CellCursorCleanup {
+            phases: Option<crate::cursor::ScreenCursorPhases>,
+            bindings: std::sync::Arc<std::sync::Mutex<Bindings>>,
+            cell_id: String,
+        }
+        impl Drop for CellCursorCleanup {
+            fn drop(&mut self) {
+                let Some(phases) = &self.phases else {
+                    return;
+                };
+                let targets = self
+                    .bindings
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .cursor_targets
+                    .clone();
+                for target in &targets {
+                    phases.end_cell(target, &self.cell_id);
+                }
+            }
+        }
+        let _cell_cursor_cleanup = CellCursorCleanup {
+            phases: cursor_phases.clone(),
+            bindings: bindings.clone(),
+            cell_id: cell_id.to_owned(),
+        };
 
         let input = &mut self.input;
         let output = &mut self.output;
@@ -1152,9 +1209,12 @@ impl ScreenChild {
                                         thread,
                                         run_id,
                                         turn_id,
+                                        cell_id,
+                                        call_id,
                                         deadline,
                                         return_bytes: app_limits.return_bytes as usize,
                                         image_bytes: app_limits.image_bytes as usize,
+                                        cursor_phases: cursor_phases.as_ref(),
                                     };
                                     let (body, may_have_landed) = super::tabs::call(
                                         tab_port.as_deref(),
@@ -1241,6 +1301,32 @@ impl ScreenChild {
                                             // The ref the host accepted for this call, if any: the
                                             // engine's label and the only ref this reply may raise.
                                             let accepted = binding.and(target.cloned());
+                                            if let Some(ref accepted_ref) = accepted
+                                                && let Some(target_id) =
+                                                    accepted_ref.get("id").and_then(Value::as_str)
+                                            {
+                                                let target_gen = accepted_ref
+                                                    .get("generation")
+                                                    .and_then(Value::as_u64)
+                                                    .unwrap_or(1)
+                                                    .max(1);
+                                                let env_id = accepted_ref
+                                                    .get("environmentId")
+                                                    .and_then(Value::as_str)
+                                                    .unwrap_or(thread)
+                                                    .to_owned();
+                                                bindings.lock().unwrap().record_cursor_target(
+                                                    crate::cursor::ScreenTargetRef {
+                                                        thread_id: thread_id.clone(),
+                                                        id: target_id.to_owned(),
+                                                        kind: crate::cursor::ScreenTargetKind::App,
+                                                        environment_id: env_id,
+                                                        run_id: run_id.to_owned(),
+                                                        turn_id: turn_id.to_owned(),
+                                                        generation: target_gen,
+                                                    },
+                                                );
+                                            }
                                             let ctx = AppCallCtx {
                                                 thread: thread_id,
                                                 run_id: goat2_contracts::RunId::new(run_id),
@@ -1753,6 +1839,7 @@ mod tests {
                 "thread",
                 Some(app.clone()),
                 None,
+                None,
                 Default::default(),
                 landed.clone(),
                 Default::default(),
@@ -1948,6 +2035,7 @@ read reply
                 "thread",
                 Some(app.clone()),
                 None,
+                None,
                 Default::default(),
                 Default::default(),
                 Default::default(),
@@ -2070,6 +2158,7 @@ read reply
                 "thread",
                 Some(app.clone()),
                 None,
+                None,
                 Default::default(),
                 landed.clone(),
                 Default::default(),
@@ -2165,6 +2254,7 @@ read reply
                 },
                 "thread",
                 Some(app.clone()),
+                None,
                 None,
                 Default::default(),
                 landed.clone(),

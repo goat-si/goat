@@ -6,7 +6,11 @@
 //! did not answer may have landed and is never replayed.
 use super::app_port::AppImage;
 use super::relay::{TabPort, TabSend};
+use crate::cursor::{
+    CallKey, CursorHideReason, ScreenCursorPhases, ScreenTargetKind, ScreenTargetRef,
+};
 use base64::Engine as _;
+use goat2_contracts::AgentCursorPoint;
 use goat2_contracts::screen_relay::{
     ScreenRelayFilePath, ScreenRelayKey, ScreenRelaySelector, ScreenRelayShortText,
     ScreenRelayTabId, ScreenRelayText, ScreenRelayUrl, ScreenTabCondition, ScreenTabElementRef,
@@ -15,8 +19,11 @@ use goat2_contracts::screen_relay::{
     ScreenTabRequest, ScreenTabTarget, ScreenTabTextSelection,
 };
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::sync::Mutex;
 use tokio::time::Instant;
+
+const DEFAULT_CURSOR_VIEWPORT: (f64, f64) = (1280.0, 800.0);
 
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 
@@ -45,6 +52,9 @@ const RESULT_WRAPPER_BYTES: usize = r#"{"v":}"#.len();
 pub(super) struct StoredTab {
     minted: Value,
     tab: ScreenTabRef,
+    viewport: Option<(f64, f64)>,
+    element_centers: HashMap<(Option<String>, u64), (f64, f64)>,
+    last_point: Option<AgentCursorPoint>,
 }
 
 /// The tab methods the relay serves.
@@ -177,9 +187,276 @@ pub(super) struct TabCallCtx<'a> {
     pub thread: &'a str,
     pub run_id: &'a str,
     pub turn_id: &'a str,
+    pub cell_id: &'a str,
+    pub call_id: u64,
     pub deadline: Instant,
     pub return_bytes: usize,
     pub image_bytes: usize,
+    pub cursor_phases: Option<&'a ScreenCursorPhases>,
+}
+
+fn tab_cursor_ref(ctx: &TabCallCtx<'_>, tab_ref: &ScreenTabRef) -> ScreenTargetRef {
+    ScreenTargetRef {
+        thread_id: goat2_contracts::ThreadId::new(ctx.thread),
+        id: tab_ref.tab_id.as_str().to_owned(),
+        kind: ScreenTargetKind::Tab,
+        environment_id: ctx.thread.to_owned(),
+        run_id: ctx.run_id.to_owned(),
+        turn_id: ctx.turn_id.to_owned(),
+        generation: tab_ref.generation.max(1),
+    }
+}
+
+fn tab_call_key(ctx: &TabCallCtx<'_>) -> CallKey {
+    CallKey::Text(format!("{}\u{0}{}", ctx.cell_id, ctx.call_id))
+}
+
+fn normalize_tab_point(x: f64, y: f64, viewport: Option<(f64, f64)>) -> Option<AgentCursorPoint> {
+    if !x.is_finite() || !y.is_finite() {
+        return None;
+    }
+    let (width, height) = viewport
+        .filter(|(w, h)| w.is_finite() && h.is_finite() && *w > 0.0 && *h > 0.0)
+        .unwrap_or(DEFAULT_CURSOR_VIEWPORT);
+    Some(AgentCursorPoint {
+        fx: (x / width).clamp(0.0, 1.0),
+        fy: (y / height).clamp(0.0, 1.0),
+    })
+}
+
+fn extract_viewport_from_value(value: &Value) -> Option<(f64, f64)> {
+    let pair = |obj: &Value| -> Option<(f64, f64)> {
+        let w = obj.get("width")?.as_f64()?;
+        let h = obj.get("height")?.as_f64()?;
+        (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0).then_some((w, h))
+    };
+    if let Some(vp) = value.get("viewport").and_then(pair) {
+        return Some(vp);
+    }
+    if let Some(vp) = pair(value) {
+        return Some(vp);
+    }
+    let elements = value.get("elements").and_then(Value::as_array)?;
+    let mut max_x = 0.0_f64;
+    let mut max_y = 0.0_f64;
+    for el in elements {
+        let Some(bounds) = el.get("bounds").and_then(Value::as_object) else {
+            continue;
+        };
+        let (Some(x), Some(y), Some(w), Some(h)) = (
+            bounds.get("x").and_then(Value::as_f64),
+            bounds.get("y").and_then(Value::as_f64),
+            bounds.get("width").and_then(Value::as_f64),
+            bounds.get("height").and_then(Value::as_f64),
+        ) else {
+            continue;
+        };
+        if x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 {
+            max_x = max_x.max(x + w);
+            max_y = max_y.max(y + h);
+        }
+    }
+    if max_x > 0.0 && max_y > 0.0 {
+        Some((
+            max_x.max(DEFAULT_CURSOR_VIEWPORT.0),
+            max_y.max(DEFAULT_CURSOR_VIEWPORT.1),
+        ))
+    } else {
+        None
+    }
+}
+
+fn update_stored_tab_geometry(
+    tabs: &Mutex<super::child::Bindings>,
+    minted_id: &str,
+    value: &Value,
+    is_observe: bool,
+) {
+    let mut table = tabs.lock().unwrap();
+    let Some(stored) = table.tabs.get_mut(minted_id) else {
+        return;
+    };
+    if let Some(vp) = extract_viewport_from_value(value)
+        && (is_observe || stored.viewport.is_none())
+    {
+        stored.viewport = Some(vp);
+    }
+    if is_observe && let Some(elements) = value.get("elements").and_then(Value::as_array) {
+        stored.element_centers.clear();
+        for el in elements {
+            let Some(backend_node_id) = el.get("backendNodeId").and_then(Value::as_u64) else {
+                continue;
+            };
+            let Some(bounds) = el.get("bounds").and_then(Value::as_object) else {
+                continue;
+            };
+            let (Some(x), Some(y), Some(w), Some(h)) = (
+                bounds.get("x").and_then(Value::as_f64),
+                bounds.get("y").and_then(Value::as_f64),
+                bounds.get("width").and_then(Value::as_f64),
+                bounds.get("height").and_then(Value::as_f64),
+            ) else {
+                continue;
+            };
+            if x.is_finite()
+                && y.is_finite()
+                && w.is_finite()
+                && h.is_finite()
+                && w >= 0.0
+                && h >= 0.0
+            {
+                let frame_id = el.get("frameId").and_then(Value::as_str).map(str::to_owned);
+                stored
+                    .element_centers
+                    .insert((frame_id, backend_node_id), (x + w / 2.0, y + h / 2.0));
+            }
+        }
+    }
+}
+
+fn resolve_target_cursor_point(
+    target: Option<&ScreenTabTarget>,
+    stored: Option<&StoredTab>,
+    fallback_center: bool,
+) -> Option<AgentCursorPoint> {
+    let viewport = stored.and_then(|s| s.viewport);
+    match target {
+        Some(ScreenTabTarget::Point { point }) => {
+            normalize_tab_point(f64::from(point.x), f64::from(point.y), viewport)
+        }
+        Some(ScreenTabTarget::Ref { element_ref }) => {
+            let center = stored.and_then(|s| {
+                let exact_key = (
+                    element_ref.frame_id.as_ref().map(|f| f.as_str().to_owned()),
+                    element_ref.backend_node_id,
+                );
+                s.element_centers.get(&exact_key).copied().or_else(|| {
+                    s.element_centers
+                        .iter()
+                        .find(|((_, node_id), _)| *node_id == element_ref.backend_node_id)
+                        .map(|(_, pt)| *pt)
+                })
+            });
+            center
+                .and_then(|(x, y)| normalize_tab_point(x, y, viewport))
+                .or_else(|| stored.and_then(|s| s.last_point))
+                .or_else(|| fallback_center.then_some(AgentCursorPoint { fx: 0.5, fy: 0.5 }))
+        }
+        Some(ScreenTabTarget::Selector { .. }) | None => stored
+            .and_then(|s| s.last_point)
+            .or_else(|| fallback_center.then_some(AgentCursorPoint { fx: 0.5, fy: 0.5 })),
+    }
+}
+
+fn extract_reply_cursor_point(
+    value: &Value,
+    viewport: Option<(f64, f64)>,
+) -> Option<AgentCursorPoint> {
+    let parse_obj = |obj: &Value| -> Option<AgentCursorPoint> {
+        if let (Some(fx), Some(fy)) = (
+            obj.get("fx").and_then(Value::as_f64),
+            obj.get("fy").and_then(Value::as_f64),
+        ) && fx.is_finite()
+            && fy.is_finite()
+        {
+            return Some(AgentCursorPoint {
+                fx: fx.clamp(0.0, 1.0),
+                fy: fy.clamp(0.0, 1.0),
+            });
+        }
+        let x = obj.get("x").and_then(Value::as_f64)?;
+        let y = obj.get("y").and_then(Value::as_f64)?;
+        normalize_tab_point(x, y, viewport)
+    };
+    value
+        .get("point")
+        .and_then(parse_obj)
+        .or_else(|| parse_obj(value))
+}
+
+fn emit_tab_action_cursor(
+    phases: &ScreenCursorPhases,
+    cursor_ref: &ScreenTargetRef,
+    method: TabMethod,
+    request: &ScreenTabRequest,
+    tabs: &Mutex<super::child::Bindings>,
+    minted_id: Option<&str>,
+) {
+    let emissions: Vec<(AgentCursorPoint, bool)> = {
+        let mut table = tabs.lock().unwrap();
+        let stored = minted_id.and_then(|id| table.tabs.get_mut(id));
+        let mut out = Vec::new();
+        match request {
+            ScreenTabRequest::Click { target, .. } => {
+                if let Some(pt) = resolve_target_cursor_point(Some(target), stored.as_deref(), true)
+                {
+                    if let Some(s) = stored {
+                        s.last_point = Some(pt);
+                    }
+                    out.push((pt, true));
+                }
+            }
+            ScreenTabRequest::Hover { target, .. } => {
+                if let Some(pt) = resolve_target_cursor_point(Some(target), stored.as_deref(), true)
+                {
+                    if let Some(s) = stored {
+                        s.last_point = Some(pt);
+                    }
+                    out.push((pt, false));
+                }
+            }
+            ScreenTabRequest::Drag { from, to, .. } => {
+                let from_pt = resolve_target_cursor_point(Some(from), stored.as_deref(), true);
+                let to_pt = resolve_target_cursor_point(Some(to), stored.as_deref(), true);
+                if let Some(pt) = from_pt {
+                    out.push((pt, false));
+                }
+                if let Some(pt) = to_pt {
+                    if let Some(s) = stored {
+                        s.last_point = Some(pt);
+                    }
+                    out.push((pt, true));
+                }
+            }
+            ScreenTabRequest::Scroll { target, .. } | ScreenTabRequest::TypeText { target, .. } => {
+                if let Some(pt) =
+                    resolve_target_cursor_point(target.as_ref(), stored.as_deref(), true)
+                {
+                    if let Some(s) = stored {
+                        s.last_point = Some(pt);
+                    }
+                    out.push((pt, true));
+                }
+            }
+            ScreenTabRequest::SetValue { target, .. }
+            | ScreenTabRequest::Select { target, .. }
+            | ScreenTabRequest::SelectText { target, .. }
+            | ScreenTabRequest::Upload { target, .. } => {
+                if let Some(pt) = resolve_target_cursor_point(Some(target), stored.as_deref(), true)
+                {
+                    if let Some(s) = stored {
+                        s.last_point = Some(pt);
+                    }
+                    out.push((pt, true));
+                }
+            }
+            ScreenTabRequest::PressKey { .. } => {
+                if let Some(pt) = resolve_target_cursor_point(None, stored.as_deref(), true) {
+                    if let Some(s) = stored {
+                        s.last_point = Some(pt);
+                    }
+                    out.push((pt, true));
+                }
+            }
+            _ => {
+                let _ = method;
+            }
+        }
+        out
+    };
+    for (pt, acting) in emissions {
+        phases.pointed(cursor_ref, pt, acting);
+    }
 }
 
 fn refused(code: &str, message: &str, next_step: &str) -> Value {
@@ -1038,7 +1315,7 @@ fn mint_tab_binding(
     reply_value: &Value,
     tabs: &Mutex<super::child::Bindings>,
     effecting: bool,
-) -> Result<Value, (Value, bool)> {
+) -> Result<(Value, ScreenTabRef), (Value, bool)> {
     let thread_key = port.thread_key(thread);
     let Some(tab_ref) = tab_ref.filter(|t| {
         thread_key
@@ -1091,11 +1368,14 @@ fn mint_tab_binding(
             id,
             StoredTab {
                 minted: reference,
-                tab: tab_ref,
+                tab: tab_ref.clone(),
+                viewport: None,
+                element_centers: HashMap::new(),
+                last_point: None,
             },
         );
     }
-    Ok(out)
+    Ok((out, tab_ref))
 }
 
 /// One relayed tab call. Returns the reply body ({result} or {error}) and whether its effect
@@ -1886,16 +2166,86 @@ pub(super) async fn call(
         }
     };
 
+    let minted_id = target
+        .as_ref()
+        .and_then(|(minted, _)| minted.get("id").and_then(Value::as_str).map(str::to_owned));
+    let cursor_target = target
+        .as_ref()
+        .map(|(_, tab_ref)| tab_cursor_ref(ctx, tab_ref));
+    let _cursor_guard = match (ctx.cursor_phases, cursor_target.as_ref()) {
+        (Some(phases), Some(cursor_ref)) => {
+            tabs.lock()
+                .unwrap()
+                .record_cursor_target(cursor_ref.clone());
+            let guard = phases.track(cursor_ref, tab_call_key(ctx));
+            emit_tab_action_cursor(
+                phases,
+                cursor_ref,
+                method,
+                &request,
+                tabs,
+                minted_id.as_deref(),
+            );
+            Some(guard)
+        }
+        _ => None,
+    };
+
     let effecting = method.effecting();
     let ok = match send_and_unwrap(port, &thread, request, ctx.deadline, effecting).await {
         Ok(reply) => reply,
-        Err(err) => return err,
+        Err(err) => {
+            if let (Some(phases), Some(cursor_ref)) = (ctx.cursor_phases, cursor_target.as_ref()) {
+                match err
+                    .0
+                    .get("error")
+                    .and_then(|e| e.get("code"))
+                    .and_then(Value::as_str)
+                {
+                    Some("user_in_control" | "not_in_control") => {
+                        phases.ended(cursor_ref, CursorHideReason::Takeover);
+                    }
+                    Some("tab_closed") => {
+                        phases.ended(cursor_ref, CursorHideReason::Ended);
+                    }
+                    _ => {}
+                }
+            }
+            return err;
+        }
     };
+
+    if method == TabMethod::Close
+        && let (Some(phases), Some(cursor_ref)) = (ctx.cursor_phases, cursor_target.as_ref())
+    {
+        phases.ended(cursor_ref, CursorHideReason::Ended);
+    } else if let (Some(phases), Some(cursor_ref)) = (ctx.cursor_phases, cursor_target.as_ref()) {
+        let viewport = minted_id
+            .as_deref()
+            .and_then(|id| tabs.lock().unwrap().tabs.get(id).and_then(|s| s.viewport));
+        if let Some(reply_point) = extract_reply_cursor_point(&ok.value, viewport) {
+            if let Some(id) = minted_id.as_deref()
+                && let Some(stored) = tabs.lock().unwrap().tabs.get_mut(id)
+            {
+                stored.last_point = Some(reply_point);
+            }
+            phases.pointed(cursor_ref, reply_point, method != TabMethod::Hover);
+        }
+    }
 
     let value = match method {
         TabMethod::Open | TabMethod::SelectTab => {
             match mint_tab_binding(port, &thread, ctx, ok.tab_ref, &ok.value, tabs, effecting) {
-                Ok(bound) => bound,
+                Ok((bound, tab_ref)) => {
+                    if let Some(phases) = ctx.cursor_phases {
+                        let cursor_ref = tab_cursor_ref(ctx, &tab_ref);
+                        tabs.lock()
+                            .unwrap()
+                            .record_cursor_target(cursor_ref.clone());
+                        let _open_guard = phases.track(&cursor_ref, tab_call_key(ctx));
+                    }
+                    bound
+                }
                 Err(err) => return err,
             }
         }
@@ -1911,6 +2261,9 @@ pub(super) async fn call(
                     false,
                 );
             }
+            if let Some(id) = minted_id.as_deref() {
+                update_stored_tab_geometry(tabs, id, &ok.value, true);
+            }
             let (mut obs, lines) = observation(&ok.value, &minted, tab.generation, ok.truncated);
             if wants_observe_screenshot {
                 let shot_reply = match send_and_unwrap(
@@ -1925,6 +2278,9 @@ pub(super) async fn call(
                     Ok(reply) => reply,
                     Err(err) => return err,
                 };
+                if let Some(id) = minted_id.as_deref() {
+                    update_stored_tab_geometry(tabs, id, &shot_reply.value, false);
+                }
                 let obs_id = obs["observationId"].as_str().unwrap_or_default().to_owned();
                 match store_screenshot_image(&shot_reply.value, images, ctx.image_bytes, obs_id) {
                     Ok(image_meta) => obs["image"] = image_meta,
@@ -1939,6 +2295,9 @@ pub(super) async fn call(
             obs
         }
         TabMethod::Screenshot => {
+            if let Some(id) = minted_id.as_deref() {
+                update_stored_tab_geometry(tabs, id, &ok.value, false);
+            }
             let obs_id = crate::util::new_id("obs");
             match store_screenshot_image(&ok.value, images, ctx.image_bytes, obs_id) {
                 Ok(image_meta) => image_meta,
@@ -2536,9 +2895,12 @@ mod tests {
             thread: "t",
             run_id: "run",
             turn_id: "turn-sec",
+            cell_id: "cell-sec",
+            call_id: 1,
             deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
             return_bytes: 65_536,
             image_bytes: 1_048_576,
+            cursor_phases: None,
         };
         let mut b = crate::screen::child::Bindings::default();
         b.turn = "turn-sec".into();
@@ -2739,9 +3101,12 @@ mod tests {
             thread: "t",
             run_id: "run",
             turn_id: "turn-direct",
+            cell_id: "cell-direct",
+            call_id: 1,
             deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
             return_bytes,
             image_bytes: 1_048_576,
+            cursor_phases: None,
         };
         let open_frame = json!({"method": "open_tab", "args": [{"url": "http://localhost:3000"}]});
         let (opened, _) = super::call(
@@ -2812,9 +3177,12 @@ mod tests {
             thread: "t",
             run_id: "run",
             turn_id: "turn-direct",
+            cell_id: "cell-direct",
+            call_id: 1,
             deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
             return_bytes: 65_536,
             image_bytes: 1_048_576,
+            cursor_phases: None,
         };
         let small_frame = json!({
             "method": "observe",
@@ -2917,9 +3285,12 @@ mod tests {
             thread: "t",
             run_id: "run",
             turn_id: "turn-direct",
+            cell_id: "cell-direct",
+            call_id: 1,
             deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
             return_bytes,
             image_bytes: 1_048_576,
+            cursor_phases: None,
         };
         let frame = json!({"method": "observe", "targetRef": target_ref, "args": [{"targetRef": target_ref}]});
         let (reply, landed) = super::call(
@@ -2993,9 +3364,12 @@ mod tests {
                 thread: "t",
                 run_id: "run",
                 turn_id: "turn-direct",
+                cell_id: "cell-direct",
+                call_id: 1,
                 deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
                 return_bytes,
                 image_bytes: 1_048_576,
+                cursor_phases: None,
             };
             let frame = json!({"method": "observe", "targetRef": target_ref, "args": [{"targetRef": target_ref}]});
             let (reply, landed) = super::call(
@@ -3077,9 +3451,12 @@ mod tests {
             thread: "t",
             run_id: "run",
             turn_id: "turn-direct",
+            cell_id: "cell-direct",
+            call_id: 1,
             deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
             return_bytes,
             image_bytes: 1_048_576,
+            cursor_phases: None,
         };
         let frame = json!({"method": "observe", "targetRef": target_ref, "args": [{"targetRef": target_ref}]});
         let (reply, landed) = super::call(
@@ -3169,9 +3546,12 @@ mod tests {
             thread: "t",
             run_id: "run",
             turn_id: "turn-direct",
+            cell_id: "cell-direct",
+            call_id: 1,
             deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
             return_bytes: 64,
             image_bytes: 1_048_576,
+            cursor_phases: None,
         };
         let frame = json!({"method": "observe", "targetRef": target_ref, "args": [{"targetRef": target_ref}]});
         let (reply, landed) = super::call(
@@ -3246,9 +3626,12 @@ mod tests {
             thread: "t",
             run_id: "run",
             turn_id: "turn-direct",
+            cell_id: "cell-direct",
+            call_id: 1,
             deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
             return_bytes,
             image_bytes: 1_048_576,
+            cursor_phases: None,
         };
         let frame = json!({
             "method": "observe",
@@ -3319,5 +3702,170 @@ mod tests {
             .flatten()
             .expect("forwarded max_chars");
         assert!(forwarded <= (65_536 - 512) / 4, "forwarded={forwarded}");
+    }
+
+    #[tokio::test]
+    async fn browser_actions_emit_cursor_phases_points_and_hide_on_close() {
+        use crate::cursor::{CursorPhaseEvent, ScreenCursorPhases};
+        use goat2_contracts::AgentCursorPhase;
+
+        let relay = relay();
+        let _desktop = FakeDesktop::attach(&relay, |req| match req {
+            ScreenTabRequest::Observe { .. } => Some(ok(Some(json!({
+                "url": "http://localhost:3000",
+                "title": "Demo",
+                "viewport": {"width": 1000, "height": 500},
+                "surfaceGeneration": 1,
+                "truncated": false,
+                "omitted": {"byReason": {}},
+                "elements": [{
+                    "frameId": "main",
+                    "backendNodeId": 10,
+                    "role": "button",
+                    "name": "Submit",
+                    "bounds": {"x": 200, "y": 100, "width": 100, "height": 50}
+                }, {
+                    "frameId": "main",
+                    "backendNodeId": 11,
+                    "role": "region",
+                    "name": "Feed",
+                    "bounds": {"x": 450, "y": 225, "width": 100, "height": 50}
+                }]
+            })))),
+            other => desktop(other),
+        });
+
+        let events: Arc<std::sync::Mutex<Vec<CursorPhaseEvent>>> = Arc::default();
+        let sink = events.clone();
+        let phases = ScreenCursorPhases::new(move |e| sink.lock().unwrap().push(e));
+        let s = supervisor(&relay, None).with_cursor_phases(Some(phases));
+
+        let res = cell(
+            &s,
+            "turn-cursor",
+            "cell-cursor",
+            "const t = await screen.openTab({url:'http://localhost:3000'}); \
+             const obs = await t.observe(); \
+             await t.hover(obs.ref(1)); \
+             await t.click(obs.ref(1)); \
+             await t.type('hello'); \
+             await t.scroll(obs.ref(2), 'down', 3); \
+             await t.close(); \
+             return true;",
+        )
+        .await;
+        assert_eq!(res.frame["status"], json!("completed"), "{}", res.frame);
+
+        let recorded = events.lock().unwrap().clone();
+        assert!(
+            recorded
+                .iter()
+                .all(|e| e.snapshot.identity.target_id == "tab-1"),
+            "all events must target the runtime tab id: {recorded:?}"
+        );
+        let phases_seen: Vec<_> = recorded.iter().map(|e| e.snapshot.phase.clone()).collect();
+        assert!(phases_seen.contains(&AgentCursorPhase::Thinking));
+        assert!(phases_seen.contains(&AgentCursorPhase::Moving));
+        assert!(phases_seen.contains(&AgentCursorPhase::Acting));
+        assert!(phases_seen.contains(&AgentCursorPhase::Resting));
+        assert_eq!(
+            recorded.last().map(|e| &e.snapshot.phase),
+            Some(&AgentCursorPhase::Hidden),
+            "closing the tab must hide the cursor"
+        );
+        // Element bounds (200..300, 100..150) on 1000x500 viewport -> center (250, 125) -> (0.25, 0.25).
+        let moved = recorded
+            .iter()
+            .find(|e| e.snapshot.phase == AgentCursorPhase::Moving)
+            .and_then(|e| e.snapshot.point)
+            .expect("hover emits moving point");
+        assert!(
+            (moved.fx - 0.25).abs() < 1e-6 && (moved.fy - 0.25).abs() < 1e-6,
+            "{moved:?}"
+        );
+        // Scroll at (500, 250) on 1000x500 viewport -> (0.5, 0.5).
+        assert!(
+            recorded.iter().any(|e| {
+                e.snapshot.phase == AgentCursorPhase::Acting
+                    && e.snapshot
+                        .point
+                        .is_some_and(|p| (p.fx - 0.5).abs() < 1e-6 && (p.fy - 0.5).abs() < 1e-6)
+            }),
+            "scroll should emit acting cursor at normalized point"
+        );
+    }
+
+    #[tokio::test]
+    async fn browser_cursor_yields_on_takeover_settles_on_error_and_hides_on_cancel() {
+        use crate::cursor::{CursorPhaseEvent, ScreenCursorPhases};
+        use goat2_contracts::AgentCursorPhase;
+        use goat2_contracts::screen_relay::ScreenTabRefusalReason;
+
+        let relay = relay();
+        let mode = Arc::new(std::sync::Mutex::new("ok"));
+        let mode_ref = mode.clone();
+        let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+            ScreenTabRequest::Click { .. } => {
+                let current = *mode_ref.lock().unwrap();
+                match current {
+                    "takeover" => Some(ScreenTabOutcome::Refused {
+                        reason: ScreenTabRefusalReason::UserInControl,
+                        receipt: None,
+                    }),
+                    "error" => Some(ScreenTabOutcome::Refused {
+                        reason: ScreenTabRefusalReason::Unavailable,
+                        receipt: None,
+                    }),
+                    _ => Some(ok(Some(json!({"sent": true})))),
+                }
+            }
+            other => desktop(other),
+        });
+
+        let events: Arc<std::sync::Mutex<Vec<CursorPhaseEvent>>> = Arc::default();
+        let sink = events.clone();
+        let phases = ScreenCursorPhases::new(move |e| sink.lock().unwrap().push(e));
+        let s = supervisor(&relay, None).with_cursor_phases(Some(phases));
+
+        // 1. Open and trigger a transient refusal -> cursor settles back to Resting (never stuck in Thinking/Acting).
+        *mode.lock().unwrap() = "error";
+        let res = cell(
+            &s,
+            "turn-err",
+            "cell-err",
+            "const t = await screen.openTab({url:'http://localhost:3000'}); \
+             try { await t.click('#btn'); } catch (_) {} \
+             return true;",
+        )
+        .await;
+        assert_eq!(res.frame["status"], json!("completed"), "{}", res.frame);
+        assert_eq!(
+            events.lock().unwrap().last().map(|e| &e.snapshot.phase),
+            Some(&AgentCursorPhase::Resting)
+        );
+
+        // 2. Cancelling the thread hides its active cursor.
+        s.cancel("t");
+        assert_eq!(
+            events.lock().unwrap().last().map(|e| &e.snapshot.phase),
+            Some(&AgentCursorPhase::Hidden)
+        );
+
+        // 3. Human takeover emits Yielded on a new turn.
+        *mode.lock().unwrap() = "takeover";
+        let res = cell(
+            &s,
+            "turn-takeover",
+            "cell-takeover",
+            "const t = await screen.openTab({url:'http://localhost:3000'}); \
+             try { await t.click('#btn'); } catch (_) {} \
+             return true;",
+        )
+        .await;
+        assert_eq!(res.frame["status"], json!("completed"), "{}", res.frame);
+        assert_eq!(
+            events.lock().unwrap().last().map(|e| &e.snapshot.phase),
+            Some(&AgentCursorPhase::Yielded)
+        );
     }
 }

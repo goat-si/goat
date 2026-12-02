@@ -305,6 +305,7 @@ export class HostClient {
   private settingsSubId: string | null = null;
   /** High-frequency agent cursor frames dispatched outside HostSnapshot to stay within 60fps budgets. */
   private agentCursorWatchers = new Set<(event: AgentCursorFrameEvent) => void>();
+  private agentCursorResetWatchers = new Set<() => void>();
   private lastAgentCursors = new Map<string, AgentCursorFrameEvent>();
   /** The host's settings, or null while unknown or refused (a host without the settings feed). */
   private lastSettings: HostSettings | null = null;
@@ -632,6 +633,7 @@ export class HostClient {
       for (const waiter of this.agentPages.values()) { clearTimeout(waiter.timer); waiter.reject?.(new Error("Lost the connection to the host before it answered.")); }
       this.agentPages.clear();
       this.lastAgentCursors.clear();
+      for (const onReset of this.agentCursorResetWatchers) onReset();
     }
   }
 
@@ -1990,11 +1992,16 @@ export class HostClient {
   }
 
   /** Subscribes to live agent_cursor frames without causing HostSnapshot re-renders. */
-  subscribeAgentCursor(listener: (event: AgentCursorFrameEvent) => void): () => void {
+  subscribeAgentCursor(
+    listener: (event: AgentCursorFrameEvent) => void,
+    onReset?: () => void,
+  ): () => void {
     this.agentCursorWatchers.add(listener);
+    if (onReset) this.agentCursorResetWatchers.add(onReset);
     for (const event of this.lastAgentCursors.values()) listener(event);
     return () => {
       this.agentCursorWatchers.delete(listener);
+      if (onReset) this.agentCursorResetWatchers.delete(onReset);
     };
   }
 
@@ -2049,6 +2056,7 @@ export class HostClient {
   close() {
     this.intentionallyClosed = true;
     this.lastAgentCursors.clear();
+    for (const onReset of this.agentCursorResetWatchers) onReset();
     if (this.snapshot.intentionallyClosed !== true) {
       this.set({ intentionallyClosed: true });
     }

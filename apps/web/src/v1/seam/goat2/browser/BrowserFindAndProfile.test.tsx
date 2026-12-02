@@ -90,6 +90,7 @@ if (typeof window.matchMedia !== "function") {
     }) as MediaQueryList;
 }
 
+const { setWebLocaleForTest } = await import("../../../../i18n");
 const { acquireBrowserSurface } = await import("../../../browser/browserSurfaceStore");
 const { dispatchPreviewAction } = await import("../../../components/preview/previewActionBus");
 const { selectThreadRightPanelState, useRightPanelStore } = await import("../../../rightPanelStore");
@@ -115,6 +116,7 @@ afterEach(() => {
   removeGoat2BrowserTabs(`${ref.environmentId}:${ref.threadId}`, tabIds);
   bridgeCalls.length = 0;
   findResultListeners.clear();
+  setWebLocaleForTest(null);
   vi.restoreAllMocks();
 });
 
@@ -203,6 +205,92 @@ describe("V1BrowserTab Cmd+F Find and Ask button", () => {
     });
     expect(container.querySelector("[data-browser-find-bar]")).toBeNull();
     expect(bridgeCalls).toContainEqual(["stopFindInPage", runtimeTabId]);
+  });
+
+  it("re-runs findInPage on reopen with retained query, closes on Escape from buttons, restores webview focus, and localizes copy", () => {
+    openGoat2BrowserTab(ref, "tab-find-ux", "https://docs.example.test/");
+    useRightPanelStore.getState().openBrowser(ref, "tab-find-ux");
+    const runtimeTabId = goat2RuntimeTabId(ref, "tab-find-ux");
+
+    const webview = document.createElement("webview");
+    webview.setAttribute("data-preview-tab", runtimeTabId);
+    webview.tabIndex = -1;
+    const focusSpy = vi.spyOn(webview, "focus");
+    document.body.append(webview);
+    cleanups.push(() => webview.remove());
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    cleanups.push(() => {
+      act(() => root.unmount());
+      container.remove();
+    });
+
+    act(() => {
+      root.render(
+        <V1Boundary>
+          <V1BrowserTab
+            threadRef={ref}
+            tabId="tab-find-ux"
+            visible
+            surfaces={[{ id: "browser:tab-find-ux", kind: "preview", resourceId: "tab-find-ux" }]}
+          />
+        </V1Boundary>,
+      );
+    });
+
+    // Open and enter a query.
+    act(() => {
+      dispatchPreviewAction("find");
+    });
+    const findBar = container.querySelector<HTMLElement>("[data-browser-find-bar]")!;
+    const input = container.querySelector<HTMLInputElement>("[data-browser-find-input]")!;
+    expect(input.className).toContain("focus-visible:ring-2");
+    expect(findBar.className).not.toContain("border ");
+
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(input, "needle");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    // Zero matches displays localized "No matches".
+    act(() => {
+      for (const listener of findResultListeners) {
+        listener({ tabId: runtimeTabId, activeMatchOrdinal: 0, matches: 0 });
+      }
+    });
+    expect(container.querySelector("[data-browser-find-count]")?.textContent).toBe("No matches");
+
+    // Pressing Escape while focus is on the Next button closes the bar and returns focus to <webview>.
+    const nextButton = findBar.querySelector<HTMLButtonElement>('button[aria-label="Next match"]')!;
+    nextButton.focus();
+    act(() => {
+      nextButton.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(container.querySelector("[data-browser-find-bar]")).toBeNull();
+    expect(focusSpy).toHaveBeenCalledTimes(1);
+
+    // Reopening with retained query immediately re-runs findInPage to restore highlights & count.
+    bridgeCalls.length = 0;
+    act(() => {
+      dispatchPreviewAction("find");
+    });
+    expect(bridgeCalls).toContainEqual([
+      "findInPage",
+      { tabId: runtimeTabId, text: "needle", forward: true, newSession: true },
+    ]);
+
+    // Switching to Korean localizes labels and no-matches text.
+    act(() => {
+      setWebLocaleForTest("ko");
+      for (const listener of findResultListeners) {
+        listener({ tabId: runtimeTabId, activeMatchOrdinal: 0, matches: 0 });
+      }
+    });
+    expect(container.querySelector("[data-browser-find-bar]")?.getAttribute("aria-label")).toBe("페이지에서 찾기");
+    expect(container.querySelector("[data-browser-find-count]")?.textContent).toBe("일치 없음");
   });
 });
 

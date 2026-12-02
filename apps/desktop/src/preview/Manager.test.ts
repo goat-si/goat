@@ -583,4 +583,74 @@ describe("PreviewManager", () => {
     clock.advance(750);
     assert.equal(controllers.length, count);
   });
+
+  it("focuses host window when forwarding preview.find from an unhandled guest shortcut", async () => {
+    const { manager, setFromId } = makeTestManager();
+    const send = mock.fn();
+    const focus = mock.fn();
+    const guest = makeListenedWebContents(42);
+    Object.assign(guest.webContents, { hostWebContents: { isDestroyed: () => false, send, focus } });
+    setFromId(() => guest.webContents);
+    await manager.createTab("tab_find_focus");
+    await manager.registerWebview("tab_find_focus", 42);
+    manager.setForwardedShortcuts([{ command: "preview.find", shortcut: shortcut("f", { modKey: true }) }]);
+
+    const preventDefault = mock.fn();
+    guest.listeners.get("before-input-event")!(
+      { preventDefault } as never,
+      { type: "keyDown", key: "f", code: "KeyF", meta: true, control: false, shift: false, alt: false } as never,
+    );
+    assert.equal(preventDefault.mock.callCount(), 0);
+    assert.equal(send.mock.callCount(), 0);
+
+    const unhandled = guest.ipcListeners.get("preview:page-unhandled-shortcut")!;
+    unhandled(
+      { senderFrame: guest.webContents.mainFrame } as never,
+      { key: "f", code: "KeyF", ctrlKey: false, metaKey: true, altKey: false, shiftKey: false } as never,
+    );
+    assert.equal(focus.mock.callCount(), 1);
+    assert.deepEqual(calls(send), [["desktop:menu-action", "preview.find"]]);
+  });
+
+  it("runs findInPage/stopFindInPage, emits found-in-page results, and cleans up listeners on close", async () => {
+    const { manager, setFromId } = makeTestManager();
+    const findInPage = mock.fn(() => 1);
+    const stopFindInPage = mock.fn();
+    const guest = makeListenedWebContents(42);
+    Object.assign(guest.webContents, { findInPage, stopFindInPage });
+    setFromId((id) => (id === 42 ? guest.webContents : null));
+
+    await manager.createTab("tab_find");
+    await manager.registerWebview("tab_find", 42);
+
+    const results: Array<{ tabId: string; activeMatchOrdinal: number; matches: number }> = [];
+    const unsubscribe = manager.subscribeFindResults((event) => results.push(event));
+
+    await manager.findInPage({ tabId: "tab_find", text: "needle", forward: true, newSession: true });
+    await manager.findInPage({ tabId: "tab_find", text: "needle", forward: false, newSession: false });
+    assert.deepEqual(calls(findInPage), [
+      ["needle", { forward: true, findNext: true }],
+      ["needle", { forward: false, findNext: false }],
+    ]);
+
+    const onFound = guest.listeners.get("found-in-page");
+    assert.ok(onFound, "expected found-in-page listener on registered guest");
+    onFound({} as never, { activeMatchOrdinal: 2, matches: 5 } as never);
+    assert.deepEqual(results, [{ tabId: "tab_find", activeMatchOrdinal: 2, matches: 5 }]);
+
+    await manager.stopFindInPage("tab_find");
+    assert.deepEqual(calls(stopFindInPage), [["clearSelection"]]);
+
+    await manager.closeTab("tab_find");
+    assert.ok(
+      calls(guest.webContents.off).some(([event]) => event === "found-in-page"),
+      "closing the tab must detach found-in-page listener",
+    );
+    onFound({} as never, { activeMatchOrdinal: 3, matches: 5 } as never);
+    assert.equal(results.length, 1);
+
+    // Stopping find on a closed tab is a clean no-op.
+    await manager.stopFindInPage("tab_find");
+    unsubscribe();
+  });
 });

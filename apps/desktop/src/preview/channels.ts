@@ -38,3 +38,6 @@ export const PREVIEW_PERMISSION_SETTLED_CHANNEL = "desktop:preview-permission-se
 export const PREVIEW_PERMISSION_RESPOND_CHANNEL = "desktop:preview-permission-respond";
 export const PREVIEW_PERMISSION_LIST_CHANNEL = "desktop:preview-permission-list";
 export const PREVIEW_PERMISSION_DOCK_READY_CHANNEL = "desktop:preview-permission-dock-ready";
+export const PREVIEW_FIND_IN_PAGE_CHANNEL = "desktop:preview-find-in-page";
+export const PREVIEW_STOP_FIND_IN_PAGE_CHANNEL = "desktop:preview-stop-find-in-page";
+export const PREVIEW_FIND_RESULT_CHANNEL = "desktop:preview-find-result";

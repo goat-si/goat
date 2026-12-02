@@ -16,7 +16,8 @@ import { openProviders } from "./navigation.ts";
 import { addedProviders, providerState, title, titleParts, iconOf } from "./view.ts";
 import type { ServerProviderEntry, ServerProviderModel } from "./wire.ts";
 import { FAINT, FONT, INK, LINE, Logo, MUTED, text } from "./ui.tsx";
-import { lockedProviderReason, matchesProviderLock, type ProviderLock } from "./lock.ts";
+import { lockedProviderReason, matchesProviderLock, shouldDeferProviderSwitch, type ProviderLock } from "./lock.ts";
+import { useWebT, webT } from "../i18n/index.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { AnchoredPopup } from "../popup/AnchoredPopup.tsx";
 
@@ -71,7 +72,7 @@ function useQueuedModelChange(
       const r = await send(selection);
       if (!r.ok) {
         if (mine === latest.current) {
-          setError(r.error?.message ?? "Could not change the model.");
+          setError(r.error?.message ?? webT("modelChip.error.changeFailed"));
           setPending(null);
         }
       } else if (mine === latest.current) {
@@ -203,33 +204,84 @@ function Bolt({ ultra = false, size = 10, color = "currentColor" }: { ultra?: bo
   );
 }
 
-export function ModelChip({ selection, onChange, label, disabled, error, applying, handoffReady = false, switchingStopsTurn = false, locked = null, variant = "composer", popupAlign, openRequestNonce }: {
+export function ModelChip({ selection, onChange, onSwitchNow = null, label, disabled, error, applying, handoffReady = false, switchingStopsTurn = false, scopeKey = null, locked = null, variant = "composer", popupAlign, openRequestNonce }: {
   selection: Selection;
-  /** A model change is waiting for the host: sending waits too, so the chip says why (review 17). */
+  /** A model change is waiting for the host: sending waits too, so the chip says why. */
   applying?: boolean;
   /** True when a cross-provider switch is staged on an idle thread and context will carry over on the next message. */
   handoffReady?: boolean;
-  /** True while a turn is running so cross-provider picker hints warn that switching stops the current turn. */
+  /** True while a turn is active: cross-provider selections defer until the next turn unless explicitly applied via "Switch now". */
   switchingStopsTurn?: boolean;
   onChange: ((selection: Selection) => void) | null;
+  /** Explicit immediate switch handler invoked only by the "Switch now" control (defaults to onChange). */
+  onSwitchNow?: ((selection: Selection) => void) | null;
+  /** Optional thread or bot scope identifier so switching targets discards any stale deferred selection. */
+  scopeKey?: string | null;
   /** Whose model it is, for the trigger's accessible name ("Reviewer", "Thread"). */
   label: string;
   disabled?: boolean;
   error?: string | null;
-  /** A started thread's provider lock (v1 lockedProvider, providers/lock.ts): only that provider's models are offered. */
+  /** A started thread's provider lock (providers/lock.ts): only matching or handoff-eligible providers are offered. */
   locked?: ProviderLock | null;
   /** composer: the compact chip that opens upward; field: the settings field that opens below. */
   variant?: "composer" | "field";
   /** Horizontal alignment of the popup panel relative to the trigger (defaults to "end" for composer, "start" for field). */
   popupAlign?: "start" | "end";
-  /** Incrementing nonce that imperatively opens the model picker (e.g. composer `/model` slash command, W5-S2). */
+  /** Incrementing nonce that imperatively opens the model picker (e.g. composer `/model` slash command). */
   openRequestNonce?: number;
 }) {
+  const t = useWebT();
   const entries = useProviderEntries() ?? [];
   const [open, setOpen] = useState(false);
+  const [deferredSelection, setDeferredSelection] = useState<Selection | null>(null);
   const ref = useRef<HTMLDivElement>(null);
   const popupRef = useRef<HTMLDivElement | null>(null);
   const off = disabled === true || onChange === null;
+  const prevScopeKeyRef = useRef(scopeKey);
+  const prevTurnActiveRef = useRef(switchingStopsTurn);
+  useEffect(() => {
+    if (scopeKey !== prevScopeKeyRef.current) {
+      prevScopeKeyRef.current = scopeKey;
+      prevTurnActiveRef.current = switchingStopsTurn;
+      setDeferredSelection(null);
+      return;
+    }
+    const wasActive = prevTurnActiveRef.current;
+    prevTurnActiveRef.current = switchingStopsTurn;
+    if (wasActive && !switchingStopsTurn && deferredSelection && onChange && !disabled) {
+      const next = deferredSelection;
+      setDeferredSelection(null);
+      onChange(next);
+    }
+  }, [scopeKey, switchingStopsTurn, deferredSelection, onChange, disabled]);
+  useEffect(() => {
+    if (!deferredSelection) return;
+    if (off || selection.instanceId === deferredSelection.instanceId) {
+      setDeferredSelection(null);
+    }
+  }, [deferredSelection, off, selection.instanceId]);
+  const handlePick = (next: Selection) => {
+    if (off || !onChange) return;
+    if (shouldDeferProviderSwitch({ current: selection, next, turnActive: switchingStopsTurn })) {
+      setDeferredSelection(next);
+      return;
+    }
+    if (deferredSelection) {
+      setDeferredSelection(null);
+      if (modelSelectionsEqual(next, selection)) return;
+    }
+    onChange(next);
+  };
+  const handleSwitchNow = () => {
+    if (!deferredSelection || off) return;
+    const next = deferredSelection;
+    setDeferredSelection(null);
+    if (onSwitchNow) onSwitchNow(next);
+    else onChange?.(next);
+  };
+  const handleCancelDeferred = () => {
+    setDeferredSelection(null);
+  };
   const prevOpenNonceRef = useRef(openRequestNonce ?? 0);
   useEffect(() => {
     const next = openRequestNonce ?? 0;
@@ -262,6 +314,11 @@ export function ModelChip({ selection, onChange, label, disabled, error, applyin
   const entry = entries.find((e) => e.instanceId === selection.instanceId);
   const model = findCatalogModel(entry?.probe.models, selection.model);
   const short = model ? resolveModelShortName(model, entry?.driver) ?? model.name : selection.model;
+  const deferredEntry = deferredSelection ? entries.find((e) => e.instanceId === deferredSelection.instanceId) : undefined;
+  const deferredModel = deferredSelection ? findCatalogModel(deferredEntry?.probe.models, deferredSelection.model) : undefined;
+  const deferredShort = deferredSelection
+    ? (deferredModel ? resolveModelShortName(deferredModel, deferredEntry?.driver) ?? deferredModel.name : deferredSelection.model)
+    : null;
   const effort = effortLabel(selection, model);
   const speed = speedOf(model);
   const tier = speed ? speedIndex(selection, model, speed) : 0;
@@ -302,7 +359,65 @@ export function ModelChip({ selection, onChange, label, disabled, error, applyin
         </span>
       </button>
       {applying ? <span role="status" style={{ ...text(12, FAINT), whiteSpace: "nowrap" }}>Applying model…</span> : null}
-      {!applying && !error && handoffReady ? (
+      {!applying && !error && deferredSelection && deferredShort ? (
+        <span
+          role="status"
+          data-deferred-switch=""
+          style={{
+            alignItems: "center",
+            backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
+            border: "1px solid var(--goat2-border, #ECECEC)",
+            borderRadius: 8,
+            boxSizing: "border-box",
+            display: "inline-flex",
+            flexWrap: "wrap",
+            gap: 5,
+            maxWidth: "100%",
+            minWidth: 0,
+            padding: "2px 8px",
+          }}
+        >
+          <span
+            data-deferred-switch-notice=""
+            style={{ ...text(12, MUTED), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+          >
+            {t("modelChip.deferred.notice", { model: deferredShort })}
+          </span>
+          <span aria-hidden="true" style={text(12, FAINT)}>·</span>
+          <button
+            type="button"
+            data-deferred-switch-now=""
+            aria-label={t("modelChip.deferred.switchNowAria", { model: deferredShort })}
+            onClick={handleSwitchNow}
+            style={{
+              all: "unset",
+              ...text(12, INK, 500),
+              cursor: "pointer",
+              textDecoration: "underline",
+              textUnderlineOffset: 2,
+              whiteSpace: "nowrap",
+            }}
+          >
+            {t("modelChip.deferred.switchNow")}
+          </button>
+          <span aria-hidden="true" style={text(12, FAINT)}>·</span>
+          <button
+            type="button"
+            data-deferred-cancel=""
+            aria-label={t("modelChip.deferred.cancelAria", { model: deferredShort })}
+            onClick={handleCancelDeferred}
+            style={{
+              all: "unset",
+              ...text(12, MUTED, 500),
+              cursor: "pointer",
+              whiteSpace: "nowrap",
+            }}
+          >
+            {t("modelChip.deferred.cancel")}
+          </button>
+        </span>
+      ) : null}
+      {!applying && !error && !deferredSelection && handoffReady ? (
         <span
           role="status"
           data-handoff-ready=""
@@ -313,9 +428,17 @@ export function ModelChip({ selection, onChange, label, disabled, error, applyin
       ) : null}
       {error ? <span role="alert" title={error} style={{ ...text(12, "var(--goat2-danger, #D83A3A)"), maxWidth: 224, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{error}</span> : null}
       {open && onChange ? (
-        // Gap G33: the shared popup root, so a narrow chat column's overflow clip never cuts the panel off.
         <AnchoredPopup anchor={ref} popupRef={popupRef} placement={placement} zIndex={30} data-model-chip-popup="">
-          <ModelPicker entries={entries} selection={selection} width={406} onPick={onChange} onClose={() => setOpen(false)} locked={locked} switchingStopsTurn={switchingStopsTurn} />
+          <ModelPicker
+            entries={entries}
+            selection={deferredSelection ?? selection}
+            activeSelection={selection}
+            width={406}
+            onPick={handlePick}
+            onClose={() => setOpen(false)}
+            locked={locked}
+            switchingStopsTurn={switchingStopsTurn}
+          />
         </AnchoredPopup>
       ) : null}
     </div>
@@ -450,22 +573,32 @@ function TraitSwitch({ on, label, onChange }: { on: boolean; label: string; onCh
 
 
 /**
- * The picker panel (picker v2, GOAT 1 single-tab interaction model): v1's provider rail (ModelPickerSidebar: dedicated
- * Favorites tab, providers with red status dots, + to add), search and single-tab model list in the middle (showing
- * ONLY the active tab — either Favorites or the selected provider — when search is empty, and cross-provider results
- * grouped by provider when searching), the effort column on the right, and the speed/option rows below. Opens on the
- * currently selected model's provider tab without auto-focusing Search; picking a model keeps the panel open so effort
- * and speed follow it.
+ * Single-tab model picker panel: provider rail (Favorites, enabled providers with status dots, + to add),
+ * search and single-tab model list (Favorites or selected provider when search is empty, cross-provider results
+ * grouped by provider when searching), vertical effort column on the right, and speed/option rows below.
+ * Opens on the currently selected model's provider tab without auto-focusing Search; picking a model keeps
+ * the panel open so effort and speed follow it.
  */
-export function ModelPicker({ entries, selection, width, onPick, onClose, locked = null, switchingStopsTurn = false }: {
-  entries: ServerProviderEntry[]; selection: Selection; width: number; onPick: (s: Selection) => void; onClose: () => void; locked?: ProviderLock | null; switchingStopsTurn?: boolean;
+export function ModelPicker({ entries, selection, activeSelection, width, onPick, onClose, locked = null, switchingStopsTurn = false }: {
+  entries: ServerProviderEntry[];
+  selection: Selection;
+  /** Currently running selection when a cross-provider switch is deferred until next turn. */
+  activeSelection?: Selection;
+  width: number;
+  onPick: (s: Selection) => void;
+  onClose: () => void;
+  locked?: ProviderLock | null;
+  switchingStopsTurn?: boolean;
 }) {
+  const runningSelection = activeSelection ?? selection;
   const handoffHintText = switchingStopsTurn
-    ? "Switching stops the current turn · Context carries on next message"
+    ? locked?.handoff === true
+      ? "Applies on next turn · Context carries on next message"
+      : "Applies on next turn"
     : "Context carries on next message";
   const favorites = useFavorites();
   const favoriteSet = new Set(favorites);
-  // A started thread's lock (v1 ModelPickerContent.tsx:542-568): providers it rules out go last, disabled, with v1's reason.
+  // Providers ruled out by a started thread's lock sort last and stay disabled with a clear reason.
   const providers = useMemo(() => {
     const added = addedProviders(entries, []).filter((e) => e.enabled);
     return [...added.filter((e) => matchesProviderLock(e, locked)), ...added.filter((e) => !matchesProviderLock(e, locked))];
@@ -492,13 +625,16 @@ export function ModelPicker({ entries, selection, width, onPick, onClose, locked
 
   type Row = { entry: ServerProviderEntry; model: ServerProviderModel };
   type Section = { key: string; title: string; entry: ServerProviderEntry | null; need: ReturnType<typeof needsYou>; handoffHint: boolean; rows: Row[] };
-  // GOAT 1 ModelPickerContent.tsx:603-607: group starred models first within a provider tab while keeping catalog order.
+  // Group starred models first within a provider tab while preserving catalog order.
   const sortStarredFirst = (entry: ServerProviderEntry, models: ReadonlyArray<ServerProviderModel>): Row[] => [
     ...models.filter((m) => favoriteSet.has(favoriteKey(entry.instanceId, m.slug))),
     ...models.filter((m) => !favoriteSet.has(favoriteKey(entry.instanceId, m.slug))),
   ].map((model) => ({ entry, model }));
   const switchesProviderWithHandoff = (entry: ServerProviderEntry): boolean =>
-    locked?.handoff === true && needsYou(entry) === null && matchesProviderLock(entry, locked) && entry.instanceId !== selection.instanceId;
+    needsYou(entry) === null &&
+    matchesProviderLock(entry, locked) &&
+    entry.instanceId !== runningSelection.instanceId &&
+    (locked?.handoff === true || switchingStopsTurn);
 
   const sections: Section[] = [];
   if (q) {
@@ -599,7 +735,7 @@ export function ModelPicker({ entries, selection, width, onPick, onClose, locked
                       const fav = favoriteSet.has(favoriteKey(entry.instanceId, model.slug));
                       const lockedOut = !matchesProviderLock(entry, locked);
                       const blocked = lockedOut || needsYou(entry) !== null;
-                      const rowHandoffHint = !blocked && locked?.handoff === true && entry.instanceId !== selection.instanceId;
+                      const rowHandoffHint = !blocked && entry.instanceId !== runningSelection.instanceId && (locked?.handoff === true || switchingStopsTurn);
                       return (
                         <div key={`${entry.instanceId}/${model.slug}`} role="listitem"
                           style={{ alignItems: "center", borderRadius: 6, display: "flex", flexShrink: 0, gap: 6, height: 27, paddingInline: 8, ...(selected ? { backgroundColor: "var(--goat2-popover-selected, #F3F3F3)" } : {}), opacity: blocked ? 0.5 : 1 }}>

@@ -51,6 +51,7 @@ import { PreviewMoreMenu, type PreviewMoreMenuActions } from "./PreviewMoreMenu"
 import { PreviewUnreachable } from "./PreviewUnreachable";
 import { ZoomIndicator } from "./ZoomIndicator";
 import { handlePreviewCapture } from "./previewCapture";
+import { useSpacePreviewThumbnailCapture } from "../preview/spaceThumbnailCapture";
 
 /** The page Ask hands to the thread's composer. */
 export interface Goat2BrowserAskPage {
@@ -146,6 +147,19 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
   );
   const [findOpen, setFindOpen] = useState(false);
   const [findFocusNonce, setFindFocusNonce] = useState(0);
+
+  useSpacePreviewThumbnailCapture({
+    bridge: previewBridge,
+    threadId: threadRef.threadId,
+    tabId,
+    runtimeTabId,
+    url,
+    visible,
+    loading,
+    settled: navStatus._tag === "Success",
+    unreachable: isUnreachable,
+    controller: desktopOverlay?.controller ?? "none",
+  });
 
   const openFindBar = () => {
     if (!runtimeTabId || showEmptyState) return;

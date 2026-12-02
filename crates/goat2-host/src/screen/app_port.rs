@@ -434,6 +434,9 @@ pub trait AppEngine: Send + Sync {
         _observer: std::sync::Arc<dyn Fn(goat2_contracts::ComputerUseControlState) + Send + Sync>,
     ) {
     }
+
+    /// Attaches the host-owned agent cursor phase tracker for live cursor snapshot emissions.
+    fn set_cursor_phases(&self, _phases: crate::cursor::ScreenCursorPhases) {}
 }
 
 /// Scripted app engine for P3-S dispatcher tests. Not used by production code.

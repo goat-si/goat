@@ -806,6 +806,7 @@ impl Drop for Ticket {
 pub struct Supervisor {
     app_engine: Option<Arc<dyn super::app_port::AppEngine>>,
     tab_port: Option<Arc<dyn super::relay::TabPort>>,
+    cursor_phases: Option<crate::cursor::ScreenCursorPhases>,
     threads: Mutex<HashMap<String, Arc<Thread>>>,
     slots: Arc<Semaphore>,
     live_slots: Arc<Semaphore>,
@@ -831,10 +832,19 @@ impl Supervisor {
         self.tab_port = tab_port;
         self
     }
+    /// The host-owned agent cursor phase tracker for live cursor snapshot emissions.
+    pub fn with_cursor_phases(
+        mut self,
+        cursor_phases: Option<crate::cursor::ScreenCursorPhases>,
+    ) -> Self {
+        self.cursor_phases = cursor_phases;
+        self
+    }
     pub fn with_idle(path: PathBuf, idle: Duration) -> Self {
         Self {
             app_engine: None,
             tab_port: None,
+            cursor_phases: None,
             threads: Mutex::new(HashMap::new()),
             slots: Arc::new(Semaphore::new(CAPACITY)),
             live_slots: Arc::new(Semaphore::new(CAPACITY)),
@@ -882,6 +892,18 @@ impl Supervisor {
         if let Some(thread) = self.threads.lock().unwrap().get(thread_id) {
             let _state = thread.state.lock().unwrap();
             thread.cancel.send_modify(|n| *n = n.wrapping_add(1));
+            if let Some(phases) = &self.cursor_phases {
+                let targets: Vec<_> = {
+                    let mut bindings = thread
+                        .bindings
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    std::mem::take(&mut bindings.cursor_targets)
+                };
+                for target in &targets {
+                    phases.ended(target, crate::cursor::CursorHideReason::Ended);
+                }
+            }
         }
     }
 
@@ -1008,7 +1030,7 @@ impl Supervisor {
         let cell_id = request.cell_id.to_owned();
         let result = tokio::select! { biased;
             _ = ticket.cancel.changed() => { child.kill().await; return Err(SupervisorError::Stopped); },
-            result = child.child().run_with_engine(request, &ticket.thread_id, self.app_engine.clone(), self.tab_port.clone(), ticket.thread.bindings.clone(), ticket.landed.clone(), ticket.images.clone(), ticket.actions.clone()) => result,
+            result = child.child().run_with_engine(request, &ticket.thread_id, self.app_engine.clone(), self.tab_port.clone(), self.cursor_phases.clone(), ticket.thread.bindings.clone(), ticket.landed.clone(), ticket.images.clone(), ticket.actions.clone()) => result,
         };
         let (frame, needs_human, unknown_outcome, poisoned) = match result {
             Ok(outcome) => {

@@ -3,6 +3,7 @@
 import type { Project, ThreadCard } from "@goat2/contracts-rs";
 import { cardSnoozed } from "../host/cardSnooze.ts";
 import { isThreadUnread, type ReadMarks } from "../threads/readState.ts";
+import { dispatchPreviewAction } from "../v1/components/preview/previewActionBus.ts";
 import { isImeComposingEvent } from "./ime.ts";
 
 export type DailyShortcutAction =
@@ -388,6 +389,71 @@ export function readDomShortcutContext(
     inExpandedCombobox,
     canStopTurn: opts.canStopTurn,
   };
+}
+
+const ACTIVE_PREVIEW_SELECTOR =
+  '[data-preview-view][data-goat2-browser-tab]:not([data-goat2-browser-tab="new"])';
+
+/** True when a loaded, visible browser preview tab is mounted in the document. */
+export function hasActiveBrowserPreview(doc?: Document | null): boolean {
+  const targetDoc = doc ?? (typeof document !== "undefined" ? document : null);
+  if (!targetDoc) return false;
+  const isVisiblePreview = (el: Element): boolean => {
+    if (typeof el.hasAttribute === "function" && el.hasAttribute("hidden")) return false;
+    if (typeof el.closest === "function" && el.closest("[hidden]") !== null) return false;
+    return true;
+  };
+  if (typeof targetDoc.querySelectorAll === "function") {
+    for (const el of targetDoc.querySelectorAll(ACTIVE_PREVIEW_SELECTOR)) {
+      if (isVisiblePreview(el)) return true;
+    }
+    return false;
+  }
+  if (typeof targetDoc.querySelector === "function") {
+    const found = targetDoc.querySelector(ACTIVE_PREVIEW_SELECTOR);
+    return found !== null && isVisiblePreview(found);
+  }
+  return false;
+}
+
+/** True when a keyboard event should trigger in-page find for an active browser preview tab. */
+export function isPreviewFindShortcut(
+  event: ShortcutKeyEventLike,
+  ctx: DailyShortcutContext & { readonly hasActivePreview?: boolean | undefined },
+): boolean {
+  if (event.defaultPrevented || event.repeat) return false;
+  if (isImeComposingEvent(event)) return false;
+  if (ctx.inKeybindingCapture || ctx.hasOverlay || ctx.inTerminal) return false;
+  if (!ctx.hasActivePreview) return false;
+  const key = event.key.toLowerCase();
+  const mac = isMacPlatform(ctx.platform);
+  const mod = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+  return mod && !event.shiftKey && !event.altKey && (key === "f" || event.code === "KeyF");
+}
+
+/** Dispatches in-page browser preview find on Mod+F when a preview tab is active. */
+export function handlePreviewFindShortcut(
+  event: ShortcutKeyEventLike & { preventDefault(): void },
+  opts?: {
+    readonly confirmDialogActive?: boolean | undefined;
+    readonly hasActivePreview?: boolean | undefined;
+    readonly platform?: string | undefined;
+    readonly doc?: Document | null | undefined;
+    readonly dispatch?: ((action: "find") => void) | undefined;
+  },
+): boolean {
+  const doc = opts?.doc ?? (typeof document !== "undefined" ? document : null);
+  const hasActivePreview = opts?.hasActivePreview ?? hasActiveBrowserPreview(doc);
+  const ctx = readDomShortcutContext(event, {
+    confirmDialogActive: opts?.confirmDialogActive ?? false,
+    canStopTurn: false,
+    ...(opts?.platform !== undefined ? { platform: opts.platform } : {}),
+    doc,
+  });
+  if (!isPreviewFindShortcut(event, { ...ctx, hasActivePreview })) return false;
+  event.preventDefault();
+  (opts?.dispatch ?? dispatchPreviewAction)("find");
+  return true;
 }
 
 /**

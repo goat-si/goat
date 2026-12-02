@@ -3,11 +3,17 @@
 // never destroys a guest due to DOM reordering), keeps pictureInPicture disabled, forwards chosen
 // per-tab profileId partitions, and owns app-lifetime preview bridge and agent cursor listeners.
 import { parseScopedThreadKey, scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
-import { type DesktopPreviewOpenLinkEvent, FILL_PREVIEW_VIEWPORT, type ScopedThreadRef } from "@goat/contracts";
+import {
+  type DesktopPreviewOpenLinkEvent,
+  FILL_PREVIEW_VIEWPORT,
+  type PreviewForwardedShortcut,
+  type ScopedThreadRef,
+} from "@goat/contracts";
 import { useEffect } from "react";
 import { create } from "zustand";
 
 import { useOptionalHostClient } from "../../../../host/HostProvider";
+import { handlePreviewFindShortcut, hasActiveBrowserPreview } from "../../../../ui-state/shortcuts";
 import { HostedBrowserWebview } from "../../../browser/HostedBrowserWebview";
 import { useBrowserDefaults } from "../../../browser/browserDefaults";
 import { useBrowserSurfaceStore } from "../../../browser/browserSurfaceStore";
@@ -28,6 +34,25 @@ import { clearThreadAgentCursors, subscribeHostAgentCursors } from "./agentCurso
 
 /** Runtime tab ids shown in this app session (their guest may start); app start = none. */
 const useShownBrowserTabs = create<{ readonly shown: ReadonlySet<string> }>()(() => ({ shown: new Set<string>() }));
+
+const modShortcut = (key: string): PreviewForwardedShortcut["shortcut"] => ({
+  key,
+  metaKey: false,
+  ctrlKey: false,
+  shiftKey: false,
+  altKey: false,
+  modKey: true,
+});
+
+/** Preview shortcuts forwarded from focused guest webviews back to the desktop host window. */
+export const DEFAULT_PREVIEW_FORWARDED_SHORTCUTS: ReadonlyArray<PreviewForwardedShortcut> = [
+  { command: "preview.find", shortcut: modShortcut("f") },
+  { command: "preview.focusUrl", shortcut: modShortcut("l") },
+  { command: "preview.zoomIn", shortcut: modShortcut("=") },
+  { command: "preview.zoomIn", shortcut: modShortcut("+") },
+  { command: "preview.zoomOut", shortcut: modShortcut("-") },
+  { command: "preview.resetZoom", shortcut: modShortcut("0") },
+];
 
 /** Threads for which an agent has opened at least one browser tab in this session (auto-reveal on closed panel applies only to the first). */
 const agentOpenedThreads = new Set<string>();
@@ -178,15 +203,26 @@ function handleAgentTab(request: Goat2AgentTabRequest): void {
 function useBrowserHostLifetime(): void {
   const client = useOptionalHostClient();
 
-  // ratchet-allow react-effect-hooks -- wires app-lifetime browser surface, right-panel close, desktop link/agent-tab, and host agent_cursor subscriptions
+  // ratchet-allow react-effect-hooks -- wires app-lifetime browser surface, right-panel close, desktop link/agent-tab, forwarded shortcuts, and host agent_cursor subscriptions
   useEffect(() => {
     const unsubscribeCursors = client ? subscribeHostAgentCursors(client) : undefined;
+    const onWindowKeyDown = (event: KeyboardEvent) => {
+      const hasVisibleSurface = Object.values(useBrowserSurfaceStore.getState().byTabId).some(
+        (entry) => entry?.visible === true,
+      );
+      handlePreviewFindShortcut(event, {
+        hasActivePreview: hasVisibleSurface || hasActiveBrowserPreview(document),
+      });
+    };
+    window.addEventListener("keydown", onWindowKeyDown);
     const bridge = previewBridge;
     if (!bridge) {
       return () => {
+        window.removeEventListener("keydown", onWindowKeyDown);
         unsubscribeCursors?.();
       };
     }
+    void bridge.setForwardedShortcuts?.(DEFAULT_PREVIEW_FORWARDED_SHORTCUTS).catch(() => undefined);
     const recordShown = (byTabId: ReturnType<typeof useBrowserSurfaceStore.getState>["byTabId"]) =>
       markShown(Object.entries(byTabId).flatMap(([tabId, presentation]) => (presentation?.visible ? [tabId] : [])));
     recordShown(useBrowserSurfaceStore.getState().byTabId);
@@ -225,6 +261,7 @@ function useBrowserHostLifetime(): void {
     const unsubscribeLinks = bridge.onOpenLink(openLinkInPreview);
     const unsubscribeAgentTabs = bridge.onAgentTab?.(handleAgentTab) ?? (() => undefined);
     return () => {
+      window.removeEventListener("keydown", onWindowKeyDown);
       unsubscribeCursors?.();
       unsubscribeSurface();
       unsubscribePanel();

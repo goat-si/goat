@@ -5,7 +5,8 @@ export function forwardPreviewCommand(host: Electron.WebContents, command: strin
   if (
     command === "workspace.focusNext" ||
     command === "workspace.focusPrevious" ||
-    command === "preview.focusUrl"
+    command === "preview.focusUrl" ||
+    command === "preview.find"
   )
     host.focus();
   host.send(MENU_ACTION_CHANNEL, command);

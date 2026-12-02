@@ -11,7 +11,7 @@ import { useHostProjects } from "./host/useHostProjects.ts";
 import { useComposerDock } from "./requests/useDock.tsx";
 import { botRows, workerThreads, type BotRowData } from "./host/store.ts";
 import type { ThreadCard, TurnItem } from "./host/wire.ts";
-import { Planned, plannedProps } from "./planned/Planned.tsx";
+import { plannedProps } from "./planned/Planned.tsx";
 import { addToRail, moveRailItem, removeFromRail, resetRailPrefs, setRailItemShown, useUi, type UiStore } from "./ui-state/uiState.ts";
 import { useResponsiveSidebar } from "./ui-state/useNarrowViewport.ts";
 import { bindUiHistory } from "./ui-state/history.ts";
@@ -22,6 +22,7 @@ import { useReadBaselines } from "./threads/useReadBaselines.ts";
 import { clock, duration, shortTime } from "./lib/format.ts";
 import { botChatRows } from "./bot-home/botChatRows.ts";
 import { Face } from "./bot-home/Face.tsx";
+import { BotOverviewTasks } from "./bot-home/BotOverviewTasks.tsx";
 import { NowStrip } from "./bot-home/NowStrip.tsx";
 import { nowItems } from "./bot-home/nowItems.ts";
 import { cardNeedsYouCount, needsYouCount } from "./requests/needsYouCount.ts";
@@ -56,7 +57,7 @@ import { UsageMode } from "./usage/UsageMode.tsx";
 import { MachinesSettingsMain, SETTINGS_MACHINES_PATH } from "./settings/MachinesSettingsPage.tsx";
 import { ArchivedThreadsMain } from "./settings/ArchivedThreadsPage.tsx";
 import { InboxBridge } from "./inbox/InboxBridge.tsx";
-import { DEFAULT_SELECTION, ModelChip, modelChangePending, useBotModelChange } from "./providers/ModelChip.tsx";
+import { DEFAULT_SELECTION, ModelChip, modelChangePending, useBotModelChange, type Selection } from "./providers/ModelChip.tsx";
 import { hostProviderPort, type HostProviderPort } from "./providers/hostProviderPort.ts";
 import { ProvidersProvider, useProviderEntries } from "./providers/context.tsx";
 import { ProvidersMode } from "./providers/ProvidersMode.tsx";
@@ -969,14 +970,37 @@ function BotSettingsPage({ bot }: { bot: BotRowData | null }) {
   return <BotSettingsMain name={bot.name} purpose={bot.purpose || null} selection={selection ?? DEFAULT_SELECTION} onChange={change} error={error} applying={applying} />;
 }
 
-function BotModelPicker({ bot, openRequestNonce }: { bot: BotRowData; openRequestNonce?: number }) {
+function BotModelPicker({ bot, running, openRequestNonce }: { bot: BotRowData; running: boolean; openRequestNonce?: number }) {
+  const client = useClient();
   const profileSelection = useHostSelector((s) => s.state.bots[bot.botId]?.defaultModelSelection, Object.is);
   const { change, error, selection, applying } = useBotModelChange(
     bot.botId,
     bot.threadId,
     bot.card?.engine.modelSelection ?? profileSelection,
   );
-  return <ModelChip selection={selection ?? DEFAULT_SELECTION} onChange={change} label={bot.name} error={error} applying={applying} locked={null} {...(openRequestNonce !== undefined ? { openRequestNonce } : {})} />;
+  const handleSwitchNow = change === null ? null : (next: Selection) => {
+    if (bot.threadId && running) {
+      void client.command({ type: "stop_thread", threadId: bot.threadId }).finally(() => {
+        change(next);
+      });
+      return;
+    }
+    change(next);
+  };
+  return (
+    <ModelChip
+      selection={selection ?? DEFAULT_SELECTION}
+      onChange={change}
+      onSwitchNow={handleSwitchNow}
+      label={bot.name}
+      error={error}
+      applying={applying}
+      switchingStopsTurn={running}
+      scopeKey={bot.threadId ?? bot.botId}
+      locked={null}
+      {...(openRequestNonce !== undefined ? { openRequestNonce } : {})}
+    />
+  );
 }
 
 const BOT_NO_STREAMING: Readonly<Record<string, string>> = {};
@@ -1352,7 +1376,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings }: { bot: B
           dropTargetKey={`bot:${bot.botId}`}
           onDropThreadContext={canDropThreadContext ? handleDropThreadContext : null}
           attachments={editing === null && dock.active !== "question" ? uploads : null}
-          picker={<div style={{ display: "flex", alignItems: "center", gap: 4, minWidth: 0, flexShrink: 1 }}>{bot.threadId ? <ContextUsageRing usage={contextUsage} modelName={modelSelection.model} /> : null}<BotModelPicker bot={bot} openRequestNonce={modelPickerNonce} /></div>}
+          picker={<div style={{ display: "flex", alignItems: "center", gap: 4, minWidth: 0, flexShrink: 1 }}>{bot.threadId ? <ContextUsageRing usage={contextUsage} modelName={modelSelection.model} /> : null}<BotModelPicker bot={bot} running={running || (!fenced && bot.card?.status === "running")} openRequestNonce={modelPickerNonce} /></div>}
           send={dock.primary ?? stopAndSend}
         />
       </div>}
@@ -1382,16 +1406,7 @@ function Overview({ bot, scene, onOpenTask, onEdit }: { bot: BotRowData; scene: 
       <P.PanelHeader face={<Face bot={bot} size={44} live />} name={bot.name} purpose={bot.purpose} edit={btn(`${bot.name} settings`, onEdit, { title: `${bot.name} settings` })} editIcon={<P.PanelEditIcon />} />
       <P.PanelTabs home={{ "aria-selected": true, role: "tab" }} library={plannedProps("library-memory")} />
       {scene === "U8-1" && <P.AsleepCard wake={plannedProps("machines")} other={plannedProps("machines")} />}
-      {workers.length > 0 && (
-        <P.PanelSectionCount label="Tasks" count={workers.length}>
-          {workers.map((c) => (
-            <P.TaskRow key={c.id} icon={c.status === "running" ? <span data-spin="" style={{ display: "inline-flex" }}><P.TaskRunningIcon /></span> : <P.TaskDoneIcon />}
-              title={c.title} meta={c.status === "running" ? "Working" : childTimes.get(c.id) ?? shortTime(c.updatedAt, now()).toLowerCase()}
-              root={btn(c.title, () => onOpenTask(c.id), { "data-task": c.id })} />
-          ))}
-        </P.PanelSectionCount>
-      )}
-      <P.RoutinesSection extra={<Planned id="routines" style={{ marginLeft: 6 }} />} />
+      <BotOverviewTasks key={bot.botId} tasks={workers} childTimes={childTimes} now={now()} onOpenTask={onOpenTask} />
     </P.Panel>
   );
 }

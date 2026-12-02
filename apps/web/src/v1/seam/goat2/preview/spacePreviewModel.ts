@@ -1,22 +1,31 @@
 // Space preview data model and thumbnail cache shared by sidebar ThreadHoverPreviewCard
-// and the bottom-left SpacesChip in the right panel.
+// and the SpacesChip in the right panel.
 import { parseScopedThreadKey, scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
-import { ThreadId } from "@goat/contracts";
+import { EnvironmentId, ThreadId } from "@goat/contracts";
 import type { AgentCursorSnapshot, ThreadCard } from "@goat2/contracts-rs";
 import { create } from "zustand";
 import { selectThreadRightPanelState, type RightPanelSurface } from "../../../rightPanelStore";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import {
+  EMPTY_THREAD_AGENT_CURSOR_SUMMARY,
   selectThreadAgentCursorSummary,
   type ThreadAgentCursorSummary,
 } from "../browser/agentCursorStore";
 import type { Goat2BrowserTab, Goat2ThreadBrowserState } from "../../previewStateStore";
 
-export type SpacePreviewCard = Pick<ThreadCard, "title" | "status">;
+export type SpacePreviewCard = Pick<ThreadCard, "title" | "status"> & {
+  readonly updatedAt?: string | undefined;
+};
 
 export type SpaceStatusKind = "waiting" | "controlling" | "human" | "running" | "idle";
 
+export interface SpaceThumbnailEntry {
+  readonly dataUrl: string;
+  readonly capturedAt: number;
+}
+
 export interface ThreadSpacePreview {
+  readonly environmentId: EnvironmentId;
   readonly threadId: string;
   readonly threadTitle: string;
   readonly tabId: string | null;
@@ -25,6 +34,9 @@ export interface ThreadSpacePreview {
   readonly hostname: string | null;
   readonly faviconUrl: string | null;
   readonly thumbnailUrl: string | null;
+  readonly thumbnailCapturedAt: number | null;
+  readonly isPrivatePage: boolean;
+  readonly lastActivityAt: number | null;
   readonly statusLabel: string;
   readonly statusKind: SpaceStatusKind;
   readonly needsYou: boolean;
@@ -33,34 +45,185 @@ export interface ThreadSpacePreview {
 }
 
 interface SpaceThumbnailStoreState {
-  readonly byKey: Readonly<Record<string, string>>;
+  readonly byKey: Readonly<Record<string, SpaceThumbnailEntry>>;
+  readonly privateByKey: Readonly<Record<string, true>>;
 }
 
-const thumbnailKey = (threadId: string, tabId: string | null): string =>
+const MAX_SPACE_THUMBNAILS = 64;
+
+export const spaceThumbnailKey = (threadId: string, tabId: string | null): string =>
   `${threadId}\u0000${tabId ?? ""}`;
 
-export const useSpaceThumbnailStore = create<SpaceThumbnailStoreState>()(() => ({ byKey: {} }));
+export const useSpaceThumbnailStore = create<SpaceThumbnailStoreState>()(() => ({
+  byKey: {},
+  privateByKey: {},
+}));
 
-/** Stores a latest preview thumbnail data URL for a thread's browser tab or screen space. */
-export function setSpacePreviewThumbnail(threadId: string, tabId: string | null, dataUrl: string): void {
-  const key = thumbnailKey(threadId, tabId);
-  useSpaceThumbnailStore.setState((state) =>
-    state.byKey[key] === dataUrl ? state : { byKey: { ...state.byKey, [key]: dataUrl } },
-  );
+const BLOCKED_PREVIEW_PROTOCOLS = new Set([
+  "about:",
+  "blob:",
+  "chrome:",
+  "chrome-extension:",
+  "data:",
+  "devtools:",
+  "electron:",
+  "file:",
+  "javascript:",
+  "view-source:",
+]);
+
+const SENSITIVE_HOST_PATTERN =
+  /(?:^|\.)(?:auth|login|signin|sign-in|sso|oauth|accounts?|vault|1password|bitwarden|lastpass|dashlane|keychain|bank|banking|chase|wellsfargo|bankofamerica|citibank|stripe|paypal|checkout|billing|pay)(?:\.|$)/i;
+
+const SENSITIVE_PATH_PATTERN =
+  /\/(?:login|signin|sign-in|sign_in|logout|auth|oauth|sso|password|reset-password|2fa|mfa|otp|checkout|payment|billing|credit-card|wallet|bank|banking|secret|secrets|token|tokens|api-keys|credentials)(?:\/|$)/i;
+
+const SENSITIVE_QUERY_KEYS = new Set([
+  "auth",
+  "code",
+  "id_token",
+  "password",
+  "passwd",
+  "secret",
+  "token",
+  "access_token",
+]);
+
+/** Returns true when a URL is blocked, local-scheme, auth/banking, or otherwise sensitive for preview capture. */
+export function isSensitivePreviewUrl(url: string | null | undefined): boolean {
+  if (!url) return true;
+  const trimmed = url.trim();
+  if (trimmed.length === 0) return true;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return true;
+  }
+  const protocol = parsed.protocol.toLowerCase();
+  if (BLOCKED_PREVIEW_PROTOCOLS.has(protocol)) return true;
+  if (protocol !== "http:" && protocol !== "https:") return true;
+  if (parsed.username.length > 0 || parsed.password.length > 0) return true;
+  if (SENSITIVE_HOST_PATTERN.test(parsed.hostname)) return true;
+  if (SENSITIVE_PATH_PATTERN.test(parsed.pathname)) return true;
+  for (const key of parsed.searchParams.keys()) {
+    if (SENSITIVE_QUERY_KEYS.has(key.toLowerCase())) return true;
+  }
+  return false;
+}
+
+/**
+ * Stores the newest preview thumbnail data URL for a thread's space.
+ * Retains only one thumbnail per thread space and enforces an upper bound to avoid unbounded memory growth.
+ */
+export function setSpacePreviewThumbnail(
+  threadId: string,
+  tabId: string | null,
+  dataUrl: string,
+  capturedAt = Date.now(),
+): void {
+  const key = spaceThumbnailKey(threadId, tabId);
+  const threadPrefix = `${threadId}\u0000`;
+  useSpaceThumbnailStore.setState((state) => {
+    const existing = state.byKey[key];
+    const hasStaleThreadKey = Object.keys(state.byKey).some(
+      (entryKey) => entryKey !== key && entryKey.startsWith(threadPrefix),
+    );
+    const wasPrivate = key in state.privateByKey;
+    if (
+      existing !== undefined &&
+      existing.dataUrl === dataUrl &&
+      existing.capturedAt === capturedAt &&
+      !hasStaleThreadKey &&
+      !wasPrivate
+    ) {
+      return state;
+    }
+
+    const nextByKey: Record<string, SpaceThumbnailEntry> = {};
+    for (const [entryKey, entry] of Object.entries(state.byKey)) {
+      if (!entryKey.startsWith(threadPrefix)) {
+        nextByKey[entryKey] = entry;
+      }
+    }
+    nextByKey[key] = { dataUrl, capturedAt };
+
+    const entries = Object.entries(nextByKey);
+    if (entries.length > MAX_SPACE_THUMBNAILS) {
+      entries.sort((left, right) => left[1].capturedAt - right[1].capturedAt);
+      const excess = entries.length - MAX_SPACE_THUMBNAILS;
+      for (let i = 0; i < excess; i += 1) {
+        const oldestKey = entries[i]?.[0];
+        if (oldestKey && oldestKey !== key) delete nextByKey[oldestKey];
+      }
+    }
+
+    if (!wasPrivate) {
+      return { byKey: nextByKey, privateByKey: state.privateByKey };
+    }
+    const nextPrivate = { ...state.privateByKey };
+    delete nextPrivate[key];
+    return { byKey: nextByKey, privateByKey: nextPrivate };
+  });
 }
 
 export function clearSpacePreviewThumbnail(threadId: string, tabId: string | null): void {
-  const key = thumbnailKey(threadId, tabId);
+  const key = spaceThumbnailKey(threadId, tabId);
+  const threadPrefix = `${threadId}\u0000`;
   useSpaceThumbnailStore.setState((state) => {
-    if (!(key in state.byKey)) return state;
+    const keysToRemove =
+      tabId === null
+        ? Object.keys(state.byKey).filter((entryKey) => entryKey.startsWith(threadPrefix))
+        : key in state.byKey
+          ? [key]
+          : [];
+    if (keysToRemove.length === 0) return state;
     const next = { ...state.byKey };
-    delete next[key];
-    return { byKey: next };
+    for (const removeKey of keysToRemove) delete next[removeKey];
+    return { byKey: next, privateByKey: state.privateByKey };
+  });
+}
+
+/** Marks a space tab as private/sensitive and immediately clears any cached thumbnail for it. */
+export function setSpacePreviewPrivate(
+  threadId: string,
+  tabId: string | null,
+  isPrivate: boolean,
+): void {
+  const key = spaceThumbnailKey(threadId, tabId);
+  const threadPrefix = `${threadId}\u0000`;
+  useSpaceThumbnailStore.setState((state) => {
+    if (isPrivate) {
+      const hasThumbnail =
+        tabId === null
+          ? Object.keys(state.byKey).some((entryKey) => entryKey.startsWith(threadPrefix))
+          : key in state.byKey;
+      const alreadyPrivate = state.privateByKey[key] === true;
+      if (!hasThumbnail && alreadyPrivate) return state;
+      const nextByKey = hasThumbnail ? { ...state.byKey } : state.byKey;
+      if (hasThumbnail) {
+        if (tabId === null) {
+          for (const entryKey of Object.keys(nextByKey)) {
+            if (entryKey.startsWith(threadPrefix)) delete (nextByKey as Record<string, unknown>)[entryKey];
+          }
+        } else {
+          delete (nextByKey as Record<string, unknown>)[key];
+        }
+      }
+      return {
+        byKey: nextByKey,
+        privateByKey: alreadyPrivate ? state.privateByKey : { ...state.privateByKey, [key]: true },
+      };
+    }
+    if (!(key in state.privateByKey)) return state;
+    const nextPrivate = { ...state.privateByKey };
+    delete nextPrivate[key];
+    return { byKey: state.byKey, privateByKey: nextPrivate };
   });
 }
 
 export function resetSpaceThumbnailsForTests(): void {
-  useSpaceThumbnailStore.setState({ byKey: {} });
+  useSpaceThumbnailStore.setState({ byKey: {}, privateByKey: {} });
 }
 
 export function extractHostname(url: string | null): string | null {
@@ -71,6 +234,12 @@ export function extractHostname(url: string | null): string | null {
   } catch {
     return null;
   }
+}
+
+function parseTimestampMs(iso: string | undefined): number | null {
+  if (!iso) return null;
+  const parsed = Date.parse(iso);
+  return Number.isFinite(parsed) ? parsed : null;
 }
 
 function cardNeedsUserAttention(card: SpacePreviewCard | undefined): boolean {
@@ -147,26 +316,32 @@ function resolveSpaceStatus(input: {
   if (cardIsRunning(input.card) || input.cursor.active) {
     return { statusKind: "running", statusLabel: "Running", needsYou: false };
   }
-  return { statusKind: "idle", statusLabel: "Open tab", needsYou: false };
+  return { statusKind: "idle", statusLabel: "Idle", needsYou: false };
 }
 
 export interface CollectSpacesInput {
   readonly currentThreadId: string | null;
   readonly browserByThreadKey: Readonly<Record<string, Goat2ThreadBrowserState>>;
   readonly panelByThreadKey: Parameters<typeof selectThreadRightPanelState>[0];
-  readonly cursorsByThreadId: Readonly<Record<string, Readonly<Record<string, AgentCursorSnapshot>>>>;
-  readonly thumbnailsByKey: Readonly<Record<string, string>>;
+  /** Preferred coordinate-free cursor summaries (skips 60fps pointer-move re-renders). */
+  readonly cursorSummariesByThreadId?: Readonly<Record<string, ThreadAgentCursorSummary>>;
+  /** Optional fallback raw cursor map for callers/tests without precomputed summaries. */
+  readonly cursorsByThreadId?: Readonly<Record<string, Readonly<Record<string, AgentCursorSnapshot>>>>;
+  readonly thumbnailsByKey: Readonly<Record<string, SpaceThumbnailEntry>>;
+  readonly privateByKey?: Readonly<Record<string, true>>;
   readonly cards: Readonly<Record<string, SpacePreviewCard>>;
 }
 
 export interface ThreadSpaceSliceInput {
+  readonly environmentId?: EnvironmentId;
   readonly threadId: string;
   readonly isActiveThread: boolean;
   readonly browserState: Goat2ThreadBrowserState | undefined;
   readonly surfaces: ReadonlyArray<RightPanelSurface>;
   readonly activeSurfaceId: string | null;
   readonly cursor: ThreadAgentCursorSummary;
-  readonly thumbnailsByKey: Readonly<Record<string, string>>;
+  readonly thumbnailsByKey: Readonly<Record<string, SpaceThumbnailEntry>>;
+  readonly privateByKey?: Readonly<Record<string, true>>;
   readonly card: SpacePreviewCard | undefined;
   readonly fallbackTitle?: string;
 }
@@ -186,17 +361,32 @@ export function buildThreadSpacePreviewFromSlice(
   const threadTitle = card?.title?.trim() || fallbackTitle?.trim() || "Thread";
   const pageTitle = nav?.title?.trim() || tab?.title?.trim() || hostname || threadTitle;
   const faviconUrl = desktop?.favicon?.dataUrl ?? tab?.favicon?.dataUrl ?? null;
-  const thumbnailUrl =
-    input.thumbnailsByKey[thumbnailKey(threadId, tab?.tabId ?? null)] ??
-    input.thumbnailsByKey[thumbnailKey(threadId, null)] ??
-    null;
+
+  const tabThumbKey = spaceThumbnailKey(threadId, tab?.tabId ?? null);
+  const nullThumbKey = spaceThumbnailKey(threadId, null);
+  const isPrivatePage =
+    (url !== null && isSensitivePreviewUrl(url)) ||
+    input.privateByKey?.[tabThumbKey] === true ||
+    input.privateByKey?.[nullThumbKey] === true;
+  const thumbnailEntry = isPrivatePage
+    ? null
+    : (input.thumbnailsByKey[tabThumbKey] ?? input.thumbnailsByKey[nullThumbKey] ?? null);
+  const thumbnailUrl = thumbnailEntry?.dataUrl ?? null;
+  const thumbnailCapturedAt = thumbnailEntry?.capturedAt ?? null;
+  const lastActivityAt = thumbnailCapturedAt ?? parseTimestampMs(card?.updatedAt);
+
   const { statusKind, statusLabel, needsYou } = resolveSpaceStatus({
     cursor,
     controller: desktop?.controller ?? "none",
     card,
   });
 
+  const resolvedEnvId =
+    input.environmentId ??
+    (cursor.environmentId ? EnvironmentId.make(cursor.environmentId) : GOAT2_ENVIRONMENT_ID);
+
   return {
+    environmentId: resolvedEnvId,
     threadId,
     threadTitle,
     tabId: tab?.tabId ?? null,
@@ -205,6 +395,9 @@ export function buildThreadSpacePreviewFromSlice(
     hostname,
     faviconUrl,
     thumbnailUrl,
+    thumbnailCapturedAt,
+    isPrivatePage,
+    lastActivityAt,
     statusLabel,
     statusKind,
     needsYou,
@@ -213,18 +406,36 @@ export function buildThreadSpacePreviewFromSlice(
   };
 }
 
+function resolveCursorSummary(
+  input: CollectSpacesInput,
+  threadId: string,
+): ThreadAgentCursorSummary {
+  if (input.cursorSummariesByThreadId !== undefined) {
+    return input.cursorSummariesByThreadId[threadId] ?? EMPTY_THREAD_AGENT_CURSOR_SUMMARY;
+  }
+  if (input.cursorsByThreadId !== undefined) {
+    return selectThreadAgentCursorSummary(input.cursorsByThreadId, threadId);
+  }
+  return EMPTY_THREAD_AGENT_CURSOR_SUMMARY;
+}
+
 /** Builds a hover-preview descriptor for a single thread, or null if it has no active browser/cursor space. */
 export function collectThreadSpacePreview(
   threadId: string,
   input: CollectSpacesInput,
   fallbackTitle?: string,
+  environmentId?: EnvironmentId,
 ): ThreadSpacePreview | null {
-  const ref = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId));
+  const cursor = resolveCursorSummary(input, threadId);
+  const resolvedEnvId =
+    environmentId ??
+    (cursor.environmentId ? EnvironmentId.make(cursor.environmentId) : GOAT2_ENVIRONMENT_ID);
+  const ref = scopeThreadRef(resolvedEnvId, ThreadId.make(threadId));
   const key = scopedThreadKey(ref);
   const browserState = input.browserByThreadKey[key];
   const panelState = selectThreadRightPanelState(input.panelByThreadKey, ref);
-  const cursor = selectThreadAgentCursorSummary(input.cursorsByThreadId, threadId);
   return buildThreadSpacePreviewFromSlice({
+    environmentId: resolvedEnvId,
     threadId,
     isActiveThread: threadId === input.currentThreadId,
     browserState,
@@ -232,6 +443,7 @@ export function collectThreadSpacePreview(
     activeSurfaceId: panelState.activeSurfaceId,
     cursor,
     thumbnailsByKey: input.thumbnailsByKey,
+    ...(input.privateByKey !== undefined ? { privateByKey: input.privateByKey } : {}),
     card: input.cards[threadId],
     ...(fallbackTitle !== undefined ? { fallbackTitle } : {}),
   });
@@ -247,17 +459,31 @@ const STATUS_RANK: Record<SpaceStatusKind, number> = {
 
 /** Collects all active browser/agent spaces across threads, ordered with waiting & active agents first. */
 export function collectActiveSpaces(input: CollectSpacesInput): ReadonlyArray<ThreadSpacePreview> {
-  const threadIds = new Set<string>();
+  const environmentByThreadId = new Map<string, EnvironmentId>();
   for (const threadKey of Object.keys(input.browserByThreadKey)) {
     const ref = parseScopedThreadKey(threadKey);
-    if (ref) threadIds.add(ref.threadId);
+    if (ref) environmentByThreadId.set(ref.threadId, ref.environmentId);
   }
-  for (const threadId of Object.keys(input.cursorsByThreadId)) {
-    threadIds.add(threadId);
+  if (input.cursorSummariesByThreadId !== undefined) {
+    for (const [threadId, summary] of Object.entries(input.cursorSummariesByThreadId)) {
+      if (!environmentByThreadId.has(threadId)) {
+        environmentByThreadId.set(
+          threadId,
+          summary.environmentId ? EnvironmentId.make(summary.environmentId) : GOAT2_ENVIRONMENT_ID,
+        );
+      }
+    }
+  } else if (input.cursorsByThreadId !== undefined) {
+    for (const threadId of Object.keys(input.cursorsByThreadId)) {
+      if (!environmentByThreadId.has(threadId)) {
+        environmentByThreadId.set(threadId, GOAT2_ENVIRONMENT_ID);
+      }
+    }
   }
+
   const previews: ThreadSpacePreview[] = [];
-  for (const threadId of threadIds) {
-    const preview = collectThreadSpacePreview(threadId, input);
+  for (const [threadId, environmentId] of environmentByThreadId) {
+    const preview = collectThreadSpacePreview(threadId, input, undefined, environmentId);
     if (preview !== null) previews.push(preview);
   }
   return previews.toSorted((left, right) => {

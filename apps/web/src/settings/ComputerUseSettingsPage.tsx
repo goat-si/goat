@@ -11,6 +11,7 @@ import {
   formatCheckedAt,
   isSafeRevealPath,
   nonMacPlatformGuidance,
+  resolveComputerUseCursorSettings,
   resolveComputerUsePlatform,
   resolvePermissionGuideTarget,
   type ComputerUseHealthTone,
@@ -18,6 +19,7 @@ import {
 } from "../host/computerUseViewModel.ts";
 import { useClient } from "../host/HostProvider.tsx";
 import { Chevron, FAINT, INK, LINE, MUTED, Toggle, text } from "../providers/ui.tsx";
+import { updateAgentCursorSettings } from "../v1/seam/goat2/browser/agentCursorSettings.ts";
 import { ComputerUseAllowedAppsCard } from "./ComputerUseAllowedAppsCard.tsx";
 import { ComputerUseCursorSettingsCard } from "./ComputerUseCursorSettingsCard.tsx";
 import {
@@ -216,6 +218,13 @@ export function ComputerUseSettingsMain({
           refused = false;
           latest = next;
           setHostSettings(next);
+          const resolvedCursor = resolveComputerUseCursorSettings(next);
+          updateAgentCursorSettings({
+            showAgentCursor: resolvedCursor.showAgentCursor,
+            nameLabel: resolvedCursor.cursorNameLabel,
+            windowBorder: resolvedCursor.cursorWindowBorder,
+            reduceMotion: "system",
+          });
           setToggleError(null);
         }
       } else if (!inWatchInit) {
@@ -974,7 +983,7 @@ export function ComputerUseSettingsMain({
           </section>
         )}
 
-        {/* Unified C5-47 Allowed Apps & Revoke */}
+        {/* Allowed Apps & Revoke */}
         <ComputerUseAllowedAppsCard {...(onOpenThread ? { onOpenThread } : {})} />
       </div>
     </div>

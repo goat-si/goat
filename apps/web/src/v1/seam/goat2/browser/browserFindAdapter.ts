@@ -28,6 +28,14 @@ function findWebviewElement(runtimeTabId: string): FindableWebviewElement | null
   );
 }
 
+/** Returns keyboard focus to the mounted browser <webview> element for this runtime tab. */
+export function focusBrowserWebview(runtimeTabId: string): boolean {
+  const webview = findWebviewElement(runtimeTabId);
+  if (!webview || typeof webview.focus !== "function") return false;
+  webview.focus();
+  return true;
+}
+
 export interface BrowserFindQueryInput {
   readonly text: string;
   readonly forward: boolean;
@@ -51,7 +59,7 @@ export async function runBrowserFindInPage(
   }
   const webview = findWebviewElement(runtimeTabId);
   if (webview && typeof webview.findInPage === "function") {
-    // Electron FindInPageOptions: findNext=true starts a new search session; findNext=false steps.
+    // Electron FindInPageOptions: findNext=true begins a new find session; findNext=false steps through matches.
     webview.findInPage(input.text, { forward: input.forward, findNext: input.newSession });
   }
 }

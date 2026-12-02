@@ -952,6 +952,9 @@ impl Host {
         } else {
             cursor.phases()
         };
+        if let Some(engine) = &app_engine {
+            engine.set_cursor_phases(cursor_phases.clone());
+        }
         let checkpoints = crate::checkpoint::CheckpointService::new(opts.data_dir.clone());
         let forge = crate::forge::host::ForgeHost::open(
             opts.data_dir.clone(),
@@ -1091,7 +1094,8 @@ impl Host {
                     )
                     .with_tab_port(Some(
                         screen_relay.clone() as Arc<dyn crate::screen::relay::TabPort>
-                    )),
+                    ))
+                    .with_cursor_phases(Some(cursor_phases.clone())),
                 ),
                 cell_journals,
                 ephemeral_scripts: Arc::new(crate::screen::journal::EphemeralScriptStore::new()),

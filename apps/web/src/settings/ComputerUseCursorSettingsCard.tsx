@@ -3,7 +3,7 @@
 // - Name label (Segmented control: Minimal / Always, default Minimal, persists cursorNameLabel)
 // - Window border (Toggle, default ON, persists cursorWindowBorder)
 // - Reduce motion (Follows OS prefers-reduced-motion preference cleanly via useSyncExternalStore)
-import { useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent } from "react";
 import {
   resolveComputerUseCursorSettings,
   sendCursorSettingsPatch,
@@ -13,6 +13,7 @@ import {
 } from "../host/computerUseViewModel.ts";
 import { useClient } from "../host/HostProvider.tsx";
 import { FAINT, INK, LINE, MUTED, Toggle, text } from "../providers/ui.tsx";
+import { updateAgentCursorSettings } from "../v1/seam/goat2/browser/agentCursorSettings.ts";
 import { getCuaCopy, type CuaLocale } from "../v1/seam/goat2/cua/cuaCopy.ts";
 
 export type CursorSettingsFeedStatus = "loading" | "live" | "unavailable";
@@ -131,6 +132,35 @@ export function ComputerUseCursorSettingsCard({
   const effectiveNameLabel = pendingPatch?.cursorNameLabel ?? serverValues.cursorNameLabel;
   const effectiveWindowBorder = pendingPatch?.cursorWindowBorder ?? serverValues.cursorWindowBorder;
 
+  // oxlint-disable-next-line goat/react-effect-budget -- Synchronizes resolved host cursor settings into local browser cursor overlay preferences.
+  useEffect(() => {
+    if (hostSettings === null) return;
+    updateAgentCursorSettings({
+      showAgentCursor: serverValues.showAgentCursor,
+      nameLabel: serverValues.cursorNameLabel,
+      windowBorder: serverValues.cursorWindowBorder,
+      reduceMotion: "system",
+    });
+  }, [
+    hostSettings,
+    serverValues.showAgentCursor,
+    serverValues.cursorNameLabel,
+    serverValues.cursorWindowBorder,
+  ]);
+
+  const applyLocalCursorSettings = (values: {
+    readonly showAgentCursor?: boolean;
+    readonly cursorNameLabel?: CursorNameLabelMode;
+    readonly cursorWindowBorder?: boolean;
+  }) => {
+    updateAgentCursorSettings({
+      ...(values.showAgentCursor !== undefined ? { showAgentCursor: values.showAgentCursor } : {}),
+      ...(values.cursorNameLabel !== undefined ? { nameLabel: values.cursorNameLabel } : {}),
+      ...(values.cursorWindowBorder !== undefined ? { windowBorder: values.cursorWindowBorder } : {}),
+      reduceMotion: "system",
+    });
+  };
+
   const commitPatch = (patch: CursorSettingsPatch) => {
     if (!canEdit || saving) return;
     const seq = saveSeqRef.current + 1;
@@ -138,6 +168,7 @@ export function ComputerUseCursorSettingsCard({
     setSaveError(null);
     setPendingPatch(patch);
     setSaving(true);
+    applyLocalCursorSettings(patch);
     void sendCursorSettingsPatch((wirePatch) => client.updateSettings(wirePatch), patch)
       .then((result) => {
         if (mountedClientRef.current !== client || saveSeqRef.current !== seq) return;
@@ -147,12 +178,14 @@ export function ComputerUseCursorSettingsCard({
           }
           setPendingPatch(null);
         } else {
+          applyLocalCursorSettings(serverValues);
           setPendingPatch(null);
           setSaveError(result.error?.message || copy.cursorSettings.saveErrorFallback);
         }
       })
       .catch((err: unknown) => {
         if (mountedClientRef.current !== client || saveSeqRef.current !== seq) return;
+        applyLocalCursorSettings(serverValues);
         setPendingPatch(null);
         setSaveError(err instanceof Error ? err.message : copy.cursorSettings.saveErrorFallback);
       })

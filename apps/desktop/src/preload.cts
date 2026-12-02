@@ -21,6 +21,8 @@ import type {
 } from "./shell/externalLauncher.ts";
 import type {
   DesktopPreviewBridge,
+  DesktopPreviewFindInput,
+  DesktopPreviewFindResult,
   DesktopPreviewOpenLinkEvent,
   DesktopPreviewPermissionRequest,
   DesktopPreviewPermissionResponseDecision,
@@ -88,6 +90,9 @@ const PREVIEW_CHANNELS = {
   PREVIEW_PERMISSION_RESPOND_CHANNEL: "desktop:preview-permission-respond",
   PREVIEW_PERMISSION_LIST_CHANNEL: "desktop:preview-permission-list",
   PREVIEW_PERMISSION_DOCK_READY_CHANNEL: "desktop:preview-permission-dock-ready",
+  PREVIEW_FIND_IN_PAGE_CHANNEL: "desktop:preview-find-in-page",
+  PREVIEW_STOP_FIND_IN_PAGE_CHANNEL: "desktop:preview-stop-find-in-page",
+  PREVIEW_FIND_RESULT_CHANNEL: "desktop:preview-find-result",
 } as const;
 const C = PREVIEW_CHANNELS;
 
@@ -122,6 +127,35 @@ const preview: DesktopPreviewBridge = Object.freeze({
   setAudioMuted: (tabId, audioMuted) =>
     ipcRenderer.invoke(C.PREVIEW_SET_AUDIO_MUTED_CHANNEL, { tabId, audioMuted }),
   openDevTools: (tabId) => ipcRenderer.invoke(C.PREVIEW_OPEN_DEVTOOLS_CHANNEL, { tabId }),
+  findInPage: (input: DesktopPreviewFindInput) =>
+    ipcRenderer.invoke(C.PREVIEW_FIND_IN_PAGE_CHANNEL, {
+      tabId: input.tabId,
+      text: input.text,
+      forward: input.forward,
+      newSession: input.newSession,
+    }),
+  stopFindInPage: (tabId: string) =>
+    ipcRenderer.invoke(C.PREVIEW_STOP_FIND_IN_PAGE_CHANNEL, { tabId }),
+  onFindResult: (listener: (event: DesktopPreviewFindResult) => void) => {
+    const wrappedListener = (_event: Electron.IpcRendererEvent, result: unknown) => {
+      if (typeof result !== "object" || result === null) return;
+      const payload = result as Record<string, unknown>;
+      if (
+        typeof payload["tabId"] !== "string" ||
+        typeof payload["activeMatchOrdinal"] !== "number" ||
+        typeof payload["matches"] !== "number"
+      ) {
+        return;
+      }
+      listener({
+        tabId: payload["tabId"],
+        activeMatchOrdinal: payload["activeMatchOrdinal"],
+        matches: payload["matches"],
+      });
+    };
+    ipcRenderer.on(C.PREVIEW_FIND_RESULT_CHANNEL, wrappedListener);
+    return () => ipcRenderer.removeListener(C.PREVIEW_FIND_RESULT_CHANNEL, wrappedListener);
+  },
   getPreviewConfig: (environmentId, profileId) =>
     ipcRenderer.invoke(C.PREVIEW_GET_CONFIG_CHANNEL, { environmentId, profileId }),
   onStateChange: (listener) => {

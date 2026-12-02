@@ -69,7 +69,16 @@ export function getAgentCursorSettings(): AgentCursorSettings {
 }
 
 export function updateAgentCursorSettings(patch: Partial<AgentCursorSettings>): AgentCursorSettings {
-  const next: AgentCursorSettings = { ...getAgentCursorSettings(), ...patch };
+  const current = getAgentCursorSettings();
+  const next: AgentCursorSettings = { ...current, ...patch };
+  if (
+    current.showAgentCursor === next.showAgentCursor &&
+    current.nameLabel === next.nameLabel &&
+    current.windowBorder === next.windowBorder &&
+    current.reduceMotion === next.reduceMotion
+  ) {
+    return current;
+  }
   cachedSettings = next;
   try {
     if (typeof window !== "undefined") {

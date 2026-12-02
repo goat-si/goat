@@ -309,5 +309,75 @@ describe("BrowserAgentCursorOverlay", () => {
     });
     expect(container.querySelector("[data-agent-cursor-label]")?.textContent).toBe("Scout");
     expect(container.querySelector("[data-needs-you]")).toBeNull();
+
+    // Window border honors windowBorder setting.
+    expect(container.querySelector("[data-agent-window-border]")).not.toBeNull();
+    act(() => {
+      updateAgentCursorSettings({ windowBorder: false });
+    });
+    expect(container.querySelector("[data-agent-window-border]")).toBeNull();
+  });
+
+  it("aligns cursor canvas to BrowserSurfaceStore content offsets under responsive viewport emulation and scroll", () => {
+    const { container, runtimeTabId } = mountOverlay({ controller: "agent" });
+
+    act(() => {
+      useBrowserSurfaceStore.getState().presentContent(runtimeTabId, {
+        x: 120,
+        y: 48,
+        width: 390,
+        height: 600,
+        scale: 1,
+        scrollLeft: 10,
+        scrollTop: 20,
+      });
+      applyAgentCursorFrame(
+        "t-cursor",
+        makeSnap("moving", 1, { targetId: runtimeTabId, point: { fx: 0.5, fy: 0.5 } }),
+      );
+    });
+
+    const viewport = container.querySelector<HTMLElement>("[data-browser-agent-cursor-viewport]");
+    expect(viewport?.style.left).toBe("110px");
+    expect(viewport?.style.top).toBe("28px");
+    expect(viewport?.style.width).toBe("390px");
+    expect(viewport?.style.height).toBe("600px");
+
+    const cursor = container.querySelector<HTMLElement>("[data-agent-cursor]");
+    expect(cursor?.style.transform).toBe("translate3d(195px, 300px, 0px)");
+  });
+
+  it("clears useAgentCursorStore.byThreadId and summariesByThreadId immediately on WebSocket disconnect", async () => {
+    const fake = new FakeHost(demoWorld(), { connect: "open" });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
+    cleanups.push(() => client.close());
+
+    const { container, runtimeTabId } = mountOverlay({ client });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    await act(async () => {
+      (fake as unknown as { emit: (frame: unknown) => void }).emit({
+        type: "agent_cursor",
+        subId: "s-1",
+        threadId: "t-cursor",
+        snapshot: makeSnap("moving", 1, { targetId: runtimeTabId }),
+      });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+
+    expect(Object.keys(useAgentCursorStore.getState().byThreadId)).toEqual(["t-cursor"]);
+    expect(Object.keys(useAgentCursorStore.getState().summariesByThreadId)).toEqual(["t-cursor"]);
+    expect(container.querySelector("[data-agent-cursor]")).not.toBeNull();
+
+    // Simulate WebSocket disconnect -> stale cursors must be cleared immediately.
+    await act(async () => {
+      fake.close();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+
+    expect(useAgentCursorStore.getState().byThreadId).toEqual({});
+    expect(useAgentCursorStore.getState().summariesByThreadId).toEqual({});
+    expect(container.querySelector("[data-agent-cursor]")).toBeNull();
   });
 });

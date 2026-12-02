@@ -1,13 +1,18 @@
 // Non-interactive DOM overlay hosting the unified <AgentCursor /> above a right-panel browser
-// surface. Measures the live overlay container with observeResize (falling back to the reported
-// browser surface rect), shares one host agent_cursor subscription per HostClient, applies cursor
-// settings, and dims smoothly to cursorSpec.humanInput.browser.opacity (0.18) while the desktop
-// tab reports human control (which already spans the 750ms HUMAN_INPUT_IDLE_MS recovery window).
-import type { TargetSize } from "@goat2/agent-cursor";
+// surface. Aligns the cursor canvas to HostedBrowserWebview's live content viewport offsets
+// (supporting BrowserDeviceToolbar responsive emulation and scrolling), shares one host
+// agent_cursor subscription per HostClient, applies local cursor settings (visibility, name
+// label, window border, reduced motion), and dims smoothly while desktop reports human control.
+import { cursorSpec, type TargetSize } from "@goat2/agent-cursor";
 import { AgentCursor } from "@goat2/agent-cursor/dom";
 import { useEffect, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { useOptionalHostClient } from "../../../../host/HostProvider";
-import { useBrowserSurfaceStore } from "../../../browser/browserSurfaceStore";
+import {
+  type BrowserSurfaceContentPresentation,
+  type BrowserSurfaceRect,
+  useBrowserSurfaceStore,
+} from "../../../browser/browserSurfaceStore";
 import { observeResize } from "../../../lib/observeResize";
 import { useAgentCursorSettings } from "./agentCursorSettings";
 import { subscribeHostAgentCursors, useAgentCursorForTab } from "./agentCursorStore";
@@ -20,12 +25,61 @@ export interface BrowserAgentCursorOverlayProps {
   readonly controller: "human" | "agent" | "none";
 }
 
+export interface BrowserCursorViewportBox {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/**
+ * Resolves the active webview content box relative to the overlay container.
+ * Uses BrowserSurfaceContentPresentation when present (aligning with BrowserDeviceToolbar
+ * offsets, responsive centering, and wrapper scroll), falling back to the measured container
+ * or reported surface rect.
+ */
+export function resolveBrowserCursorViewportBox(input: {
+  readonly content: BrowserSurfaceContentPresentation | null;
+  readonly measuredSize: TargetSize;
+  readonly surfaceRect: BrowserSurfaceRect | null;
+}): BrowserCursorViewportBox {
+  const { content, measuredSize, surfaceRect } = input;
+  if (content !== null && content.width > 0 && content.height > 0) {
+    return {
+      x: Math.round(content.x - content.scrollLeft),
+      y: Math.round(content.y - content.scrollTop),
+      width: Math.max(0, Math.round(content.width)),
+      height: Math.max(0, Math.round(content.height)),
+    };
+  }
+  const fallbackSize: TargetSize =
+    measuredSize.width > 0 && measuredSize.height > 0
+      ? measuredSize
+      : surfaceRect !== null
+        ? { width: surfaceRect.width, height: surfaceRect.height }
+        : { width: 0, height: 0 };
+  return {
+    x: 0,
+    y: 0,
+    width: Math.max(0, Math.round(fallbackSize.width)),
+    height: Math.max(0, Math.round(fallbackSize.height)),
+  };
+}
+
 export function BrowserAgentCursorOverlay(props: BrowserAgentCursorOverlayProps) {
   const { threadId, tabId, runtimeTabId, controller } = props;
   const client = useOptionalHostClient();
   const settings = useAgentCursorSettings();
   const { snapshot, activeAgentCount } = useAgentCursorForTab(threadId, tabId, runtimeTabId);
-  const surfaceRect = useBrowserSurfaceStore((state) => state.byTabId[runtimeTabId]?.rect ?? null);
+  const { surfaceRect, surfaceContent } = useBrowserSurfaceStore(
+    useShallow((state) => {
+      const entry = state.byTabId[runtimeTabId];
+      return {
+        surfaceRect: entry?.rect ?? null,
+        surfaceContent: entry?.content ?? null,
+      };
+    }),
+  );
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const [measuredSize, setMeasuredSize] = useState<TargetSize>({ width: 0, height: 0 });
 
@@ -53,16 +107,25 @@ export function BrowserAgentCursorOverlay(props: BrowserAgentCursorOverlayProps)
 
   if (!settings.showAgentCursor) return null;
 
-  const size: TargetSize =
-    measuredSize.width > 0 && measuredSize.height > 0
-      ? measuredSize
-      : surfaceRect !== null
-        ? { width: surfaceRect.width, height: surfaceRect.height }
-        : { width: 0, height: 0 };
+  const viewportBox = resolveBrowserCursorViewportBox({
+    content: surfaceContent,
+    measuredSize,
+    surfaceRect,
+  });
+  const size: TargetSize = { width: viewportBox.width, height: viewportBox.height };
 
   const showLabel = settings.nameLabel === "always" || activeAgentCount >= 2;
   const reducedMotionOverride =
     settings.reduceMotion === "on" ? true : settings.reduceMotion === "off" ? false : undefined;
+  const showWindowBorder = settings.windowBorder && snapshot !== null;
+  const borderColor = snapshot?.needsYou
+    ? cursorSpec.windowBorder.needsYouColor
+    : cursorSpec.windowBorder.color;
+  const borderOpacity = snapshot?.needsYou
+    ? 0.55
+    : snapshot?.phase === "resting"
+      ? cursorSpec.windowBorder.restingOpacity
+      : cursorSpec.windowBorder.activeOpacity;
 
   return (
     <div
@@ -71,14 +134,35 @@ export function BrowserAgentCursorOverlay(props: BrowserAgentCursorOverlayProps)
       data-browser-agent-cursor-layer={runtimeTabId}
       className="pointer-events-none absolute inset-0 z-40 overflow-hidden"
     >
-      <AgentCursor
-        snapshot={snapshot}
-        size={size}
-        surface="browser"
-        humanInput={controller === "human"}
-        showLabel={showLabel}
-        {...(reducedMotionOverride === undefined ? {} : { reducedMotion: reducedMotionOverride })}
-      />
+      <div
+        data-browser-agent-cursor-viewport=""
+        className="pointer-events-none absolute overflow-hidden"
+        style={{
+          left: viewportBox.x,
+          top: viewportBox.y,
+          width: viewportBox.width,
+          height: viewportBox.height,
+        }}
+      >
+        {showWindowBorder ? (
+          <div
+            data-agent-window-border=""
+            className="pointer-events-none absolute inset-0"
+            style={{
+              boxShadow: `inset 0 0 0 ${cursorSpec.windowBorder.widthPx}px ${borderColor}`,
+              opacity: borderOpacity,
+            }}
+          />
+        ) : null}
+        <AgentCursor
+          snapshot={snapshot}
+          size={size}
+          surface="browser"
+          humanInput={controller === "human"}
+          showLabel={showLabel}
+          {...(reducedMotionOverride === undefined ? {} : { reducedMotion: reducedMotionOverride })}
+        />
+      </div>
     </div>
   );
 }

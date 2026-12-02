@@ -1,12 +1,15 @@
 // Interactive Hover Preview card built atop ThreadHoverCard styling.
-// Displays a crisp preview thumbnail (or clean structured fallback), favicon/app icon,
-// page/window title, live bot status pill (with #0169CC waiting dot when waiting for user),
-// and click-to-jump directly into the thread and its browser tab.
-import { useState, type CSSProperties } from "react";
+// Displays a redacted preview thumbnail (with muted age badge when > 60s old) or a plain
+// favicon + title + domain + last-activity metadata fallback (zero fake browser chrome),
+// live localized status pill (with #0169CC waiting dot when waiting for user), and click-to-jump
+// directly into the thread and its browser tab.
+import { useState, type CSSProperties, type FocusEvent as ReactFocusEvent, type RefObject } from "react";
 import { createPortal } from "react-dom";
+import { useWebLocale, useWebT, type WebTranslationKey, type WebTranslationVars } from "../../../../i18n";
 import { GlobeIcon } from "../../../components/solar";
 import { ThreadHoverCard } from "../../../components/ThreadHoverCard";
 import { FaviconImage } from "../../components/preview/PreviewFaviconIcon";
+import { getCuaCopy } from "../cua/cuaCopy";
 import type { ThreadSpacePreview } from "./spacePreviewModel";
 
 export interface HoverAnchorRect {
@@ -22,16 +25,64 @@ export interface ThreadHoverPreviewCardProps {
   readonly spaces: ReadonlyArray<ThreadSpacePreview>;
   readonly anchorRect: HoverAnchorRect | null;
   readonly side: "right" | "top";
+  readonly zIndex?: number | undefined;
+  readonly cardRef?: RefObject<HTMLDivElement | null> | undefined;
   readonly onPointerEnter: () => void;
   readonly onPointerLeave: () => void;
+  readonly onFocus?: ((event: ReactFocusEvent<HTMLDivElement>) => void) | undefined;
+  readonly onBlur?: ((event: ReactFocusEvent<HTMLDivElement>) => void) | undefined;
   readonly onJump: (space: ThreadSpacePreview) => void;
 }
 
 const CARD_WIDTH = 288;
 const VIEWPORT_MARGIN = 12;
 const SIDE_OFFSET = 8;
+const DEFAULT_CARD_Z_INDEX = 70;
+const AGE_THRESHOLD_MS = 60_000;
 
-function resolveCardPosition(anchor: HoverAnchorRect, side: "right" | "top"): CSSProperties {
+type TranslateFn = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
+
+/** Formats a muted age label only when elapsed time exceeds 60 seconds. */
+export function formatSpacePreviewAge(
+  timestampMs: number | null,
+  nowMs: number,
+  t: TranslateFn,
+): string | null {
+  if (timestampMs === null) return null;
+  const elapsedMs = nowMs - timestampMs;
+  if (elapsedMs <= AGE_THRESHOLD_MS) return null;
+  const minutes = Math.floor(elapsedMs / 60_000);
+  if (minutes < 60) {
+    return t("browser.preview.ageMinutes", { count: minutes });
+  }
+  const hours = Math.floor(minutes / 60);
+  return t("browser.preview.ageHours", { count: hours });
+}
+
+function localizedSpaceStatusLabel(
+  space: ThreadSpacePreview,
+  t: TranslateFn,
+  locale: "en" | "ko",
+): string {
+  switch (space.statusKind) {
+    case "waiting":
+      return t("browser.preview.statusWaiting");
+    case "controlling":
+      return getCuaCopy(locale).statusPills.labels.agent_controlling;
+    case "human":
+      return getCuaCopy(locale).statusPills.labels.user_controlling;
+    case "running":
+      return t("browser.preview.statusRunning");
+    case "idle":
+      return t("browser.preview.statusIdle");
+  }
+}
+
+function resolveCardPosition(
+  anchor: HoverAnchorRect,
+  side: "right" | "top",
+  zIndex: number,
+): CSSProperties {
   const viewportWidth = typeof window !== "undefined" ? window.innerWidth : 1280;
   const viewportHeight = typeof window !== "undefined" ? window.innerHeight : 800;
 
@@ -46,7 +97,7 @@ function resolveCardPosition(anchor: HoverAnchorRect, side: "right" | "top"): CS
       left,
       bottom,
       width: CARD_WIDTH,
-      zIndex: 60,
+      zIndex,
     };
   }
 
@@ -63,11 +114,17 @@ function resolveCardPosition(anchor: HoverAnchorRect, side: "right" | "top"): CS
     left,
     top,
     width: CARD_WIDTH,
-    zIndex: 60,
+    zIndex,
   };
 }
 
-function SpaceFavicon({ faviconUrl, className = "size-4 shrink-0" }: { readonly faviconUrl: string | null; readonly className?: string }) {
+function SpaceFavicon({
+  faviconUrl,
+  className = "size-4 shrink-0",
+}: {
+  readonly faviconUrl: string | null;
+  readonly className?: string;
+}) {
   return (
     <FaviconImage
       sources={[faviconUrl]}
@@ -77,11 +134,17 @@ function SpaceFavicon({ faviconUrl, className = "size-4 shrink-0" }: { readonly 
   );
 }
 
-function SpaceStatusPill({ space }: { readonly space: ThreadSpacePreview }) {
+function SpaceStatusPill({
+  space,
+  label,
+}: {
+  readonly space: ThreadSpacePreview;
+  readonly label: string;
+}) {
   return (
     <span
       data-hover-preview-status={space.statusKind}
-      className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border/70 bg-muted/60 px-2 py-0.5 text-[11px] font-medium text-foreground/90"
+      className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-muted/70 px-2 py-0.5 text-[11px] font-medium text-foreground/90"
     >
       {space.needsYou ? (
         <span
@@ -91,21 +154,33 @@ function SpaceStatusPill({ space }: { readonly space: ThreadSpacePreview }) {
           style={{ backgroundColor: "#0169CC" }}
         />
       ) : null}
-      <span>{space.statusLabel}</span>
+      <span>{label}</span>
     </span>
   );
 }
 
-function PreviewThumbnailFrame({ space }: { readonly space: ThreadSpacePreview }) {
+function PreviewThumbnailFrame({
+  space,
+  nowMs,
+  t,
+}: {
+  readonly space: ThreadSpacePreview;
+  readonly nowMs: number;
+  readonly t: TranslateFn;
+}) {
   const [imageError, setImageError] = useState(false);
-  const showImage = space.thumbnailUrl !== null && !imageError;
+  const showImage = !space.isPrivatePage && space.thumbnailUrl !== null && !imageError;
+  const thumbnailAgeLabel = showImage
+    ? formatSpacePreviewAge(space.thumbnailCapturedAt, nowMs, t)
+    : null;
+  const lastActivityAge = formatSpacePreviewAge(space.lastActivityAt, nowMs, t);
 
-  return (
-    <div
-      data-hover-preview-thumbnail=""
-      className="relative aspect-[16/10] w-full overflow-hidden rounded-lg border border-border/70 bg-muted/40"
-    >
-      {showImage ? (
+  if (showImage) {
+    return (
+      <div
+        data-hover-preview-thumbnail=""
+        className="relative aspect-[16/10] w-full overflow-hidden rounded-lg bg-muted/40"
+      >
         <img
           src={space.thumbnailUrl ?? undefined}
           alt={space.pageTitle}
@@ -113,35 +188,61 @@ function PreviewThumbnailFrame({ space }: { readonly space: ThreadSpacePreview }
           onError={() => setImageError(true)}
           className="h-full w-full object-cover object-top"
         />
-      ) : (
-        <div className="flex h-full w-full flex-col justify-between p-2.5">
-          <div className="flex items-center gap-1.5">
-            <span className="size-1.5 rounded-full bg-border" />
-            <span className="size-1.5 rounded-full bg-border" />
-            <span className="size-1.5 rounded-full bg-border" />
-            {space.hostname ? (
-              <span className="ml-1 min-w-0 truncate rounded bg-background/80 px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                {space.hostname}
-              </span>
-            ) : null}
+        {thumbnailAgeLabel !== null ? (
+          <span
+            data-hover-preview-age=""
+            className="pointer-events-none absolute right-1.5 bottom-1.5 rounded bg-background/85 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground"
+          >
+            {thumbnailAgeLabel}
+          </span>
+        ) : null}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      data-hover-preview-fallback=""
+      className="flex w-full items-start gap-2.5 rounded-lg bg-muted/45 px-3 py-2.5"
+    >
+      <SpaceFavicon faviconUrl={space.faviconUrl} className="mt-0.5 size-4 shrink-0" />
+      <div className="min-w-0 flex-1 space-y-0.5">
+        <div className="truncate text-xs font-medium text-foreground">{space.pageTitle}</div>
+        {space.hostname ? (
+          <div data-hover-preview-domain="" className="truncate text-[11px] text-muted-foreground">
+            {space.hostname}
           </div>
-          <div className="flex items-center gap-2 rounded-md border border-border/50 bg-background/85 px-2.5 py-2">
-            <SpaceFavicon faviconUrl={space.faviconUrl} className="size-4 shrink-0" />
-            <div className="min-w-0 flex-1">
-              <div className="truncate text-xs font-medium text-foreground">{space.pageTitle}</div>
-              {space.url ? (
-                <div className="truncate text-[10px] text-muted-foreground">{space.url}</div>
-              ) : null}
-            </div>
+        ) : null}
+        {space.isPrivatePage ? (
+          <div data-hover-preview-private="" className="text-[11px] text-muted-foreground">
+            {t("browser.preview.privatePage")}
           </div>
-        </div>
-      )}
+        ) : null}
+        {lastActivityAge !== null ? (
+          <div data-hover-preview-activity="" className="text-[10px] tabular-nums text-muted-foreground">
+            {t("browser.preview.lastActivity", { age: lastActivityAge })}
+          </div>
+        ) : null}
+      </div>
     </div>
   );
 }
 
 export function ThreadHoverPreviewCard(props: ThreadHoverPreviewCardProps) {
-  const { spaces, anchorRect, side, onPointerEnter, onPointerLeave, onJump } = props;
+  const {
+    spaces,
+    anchorRect,
+    side,
+    zIndex = DEFAULT_CARD_Z_INDEX,
+    cardRef,
+    onPointerEnter,
+    onPointerLeave,
+    onFocus,
+    onBlur,
+    onJump,
+  } = props;
+  const t = useWebT();
+  const locale = useWebLocale();
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
 
   if (spaces.length === 0 || anchorRect === null || typeof document === "undefined") return null;
@@ -150,29 +251,43 @@ export function ThreadHoverPreviewCard(props: ThreadHoverPreviewCardProps) {
     spaces.find((space) => `${space.threadId}:${space.tabId ?? ""}` === hoveredKey) ?? spaces[0];
   if (!featured) return null;
 
-  const cardStyle = resolveCardPosition(anchorRect, side);
+  const nowMs = Date.now();
+  const cardStyle = resolveCardPosition(anchorRect, side, zIndex);
   const multiple = spaces.length > 1;
+  const featuredStatusLabel = localizedSpaceStatusLabel(featured, t, locale);
 
   return createPortal(
     <div
+      ref={cardRef}
       role="dialog"
-      aria-label={multiple ? "Active spaces preview" : `Preview of ${featured.threadTitle}`}
+      aria-label={
+        multiple
+          ? t("browser.spaces.ariaActive", { count: spaces.length })
+          : t("browser.preview.openSpace", { title: featured.threadTitle })
+      }
       data-thread-hover-preview-card=""
       data-hover-preview-side={side}
+      data-base-ui-portal=""
       style={cardStyle}
       onPointerDown={(event) => event.stopPropagation()}
       onPointerEnter={onPointerEnter}
       onPointerLeave={onPointerLeave}
-      className="pointer-events-auto rounded-xl border border-border/80 bg-popover/95 p-2 text-popover-foreground shadow-lg backdrop-blur-md"
+      onFocus={onFocus}
+      onBlur={onBlur}
+      className="pointer-events-auto rounded-xl bg-popover/95 p-2 text-popover-foreground shadow-lg backdrop-blur-md"
     >
       <ThreadHoverCard
-        title={multiple ? `${spaces.length} active spaces` : featured.threadTitle}
+        title={multiple ? `${t("browser.spaces.label")} · ${spaces.length}` : featured.threadTitle}
         footer={
-          <div className="flex items-center justify-between border-t border-border/60 pt-1.5 text-[11px] text-muted-foreground">
-            <span className="truncate">
-              {featured.agentLabel ? featured.agentLabel : featured.hostname ?? "Browser space"}
+          <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-1.5 text-[11px] text-muted-foreground">
+            <span className="min-w-0 truncate">
+              {featured.agentLabel
+                ? featured.agentLabel
+                : featured.hostname ?? t("browser.spaces.label")}
             </span>
-            <span className="shrink-0 font-medium text-foreground/80">Click to open</span>
+            <span className="shrink-0 font-medium text-foreground/80">
+              {t("browser.preview.openSpace", { title: featured.threadTitle })}
+            </span>
           </div>
         }
       >
@@ -185,6 +300,8 @@ export function ThreadHoverPreviewCard(props: ThreadHoverPreviewCardProps) {
           <PreviewThumbnailFrame
             key={featured.thumbnailUrl ?? `${featured.threadId}:${featured.tabId ?? ""}`}
             space={featured}
+            nowMs={nowMs}
+            t={t}
           />
           <div className="flex min-w-0 items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-1.5">
@@ -193,7 +310,7 @@ export function ThreadHoverPreviewCard(props: ThreadHoverPreviewCardProps) {
                 {featured.pageTitle}
               </span>
             </div>
-            <SpaceStatusPill space={featured} />
+            <SpaceStatusPill space={featured} label={featuredStatusLabel} />
           </div>
         </button>
 
@@ -202,6 +319,7 @@ export function ThreadHoverPreviewCard(props: ThreadHoverPreviewCardProps) {
             {spaces.map((space) => {
               const key = `${space.threadId}:${space.tabId ?? ""}`;
               const isSelected = key === `${featured.threadId}:${featured.tabId ?? ""}`;
+              const rowStatusLabel = localizedSpaceStatusLabel(space, t, locale);
               return (
                 <button
                   key={key}
@@ -210,8 +328,10 @@ export function ThreadHoverPreviewCard(props: ThreadHoverPreviewCardProps) {
                   onPointerEnter={() => setHoveredKey(key)}
                   onFocus={() => setHoveredKey(key)}
                   onClick={() => onJump(space)}
-                  className={`flex w-full cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-left text-xs transition-colors ${
-                    isSelected ? "bg-accent/70 text-foreground" : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
+                  className={`flex w-full cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-left text-xs transition-colors focus-visible:outline-2 focus-visible:outline-ring ${
+                    isSelected
+                      ? "bg-accent/70 text-foreground"
+                      : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
                   }`}
                 >
                   <SpaceFavicon faviconUrl={space.faviconUrl} className="size-3.5 shrink-0" />
@@ -226,7 +346,7 @@ export function ThreadHoverPreviewCard(props: ThreadHoverPreviewCardProps) {
                       style={{ backgroundColor: "#0169CC" }}
                     />
                   ) : null}
-                  <span className="shrink-0 text-[10px] text-muted-foreground">{space.statusLabel}</span>
+                  <span className="shrink-0 text-[10px] text-muted-foreground">{rowStatusLabel}</span>
                 </button>
               );
             })}

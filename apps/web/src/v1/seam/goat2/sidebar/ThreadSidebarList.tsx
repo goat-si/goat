@@ -636,7 +636,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       ? snoozeWakeLabel(thread.snoozedUntil, { now })
       : null;
     return (
-      <SidebarThreadHoverPreview key={key} threadId={card.id} threadTitle={card.title} card={card}
+      <SidebarThreadHoverPreview key={key} threadId={card.id} environmentId={thread.environmentId} threadKey={key} threadTitle={card.title} card={card}
         isActive={key === activeKey} dragging={draggingPinKey !== null} onOpenThread={props.onOpenThread}>
         <SortableThreadRow
           sortableId={key}

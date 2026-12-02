@@ -116,4 +116,61 @@ describe("preview ipc", () => {
     uninstall();
     assert.equal(handlers.size, 0);
   });
+
+  it("validates find-in-page IPC payloads and forwards found-in-page results", async () => {
+    const { manager, invoke, setFromId, appContents } = setup();
+    const payloadError = { _tag: "PreviewIpcPayloadError" };
+    await assert.rejects(
+      invoke("desktop:preview-find-in-page", { tabId: "tab_1", text: "", forward: true, newSession: true }),
+      payloadError,
+    );
+    await assert.rejects(
+      invoke("desktop:preview-find-in-page", { tabId: "tab_1", text: "a".repeat(201), forward: true, newSession: true }),
+      payloadError,
+    );
+    await assert.rejects(
+      invoke("desktop:preview-find-in-page", { tabId: "tab_1", text: "ok", forward: "yes", newSession: true }),
+      payloadError,
+    );
+    await assert.rejects(
+      invoke("desktop:preview-find-in-page", { tabId: "tab_1", text: "ok", forward: true, newSession: "no" }),
+      payloadError,
+    );
+    await assert.rejects(invoke("desktop:preview-stop-find-in-page", { tabId: " " }), payloadError);
+
+    const listeners = new Map<string, (...args: never[]) => void>();
+    const findInPageCalls: unknown[][] = [];
+    const stopCalls: unknown[][] = [];
+    const guest = Object.assign(makeTestPreviewWebContents(44, appContents), {
+      on: (event: string, listener: (...args: never[]) => void) => {
+        listeners.set(event, listener);
+      },
+      findInPage: (...args: unknown[]) => {
+        findInPageCalls.push(args);
+        return 1;
+      },
+      stopFindInPage: (...args: unknown[]) => {
+        stopCalls.push(args);
+      },
+    });
+    setFromId((id) => (id === 44 ? guest : null));
+    await invoke("desktop:preview-create-tab", { tabId: "tab_find" });
+    await invoke("desktop:preview-register-webview", { tabId: "tab_find", webContentsId: 44 });
+
+    const sent: unknown[][] = [];
+    const stop = installPreviewEventForwarding(manager, (...args) => sent.push(args));
+
+    await invoke("desktop:preview-find-in-page", { tabId: "tab_find", text: "hello", forward: true, newSession: true });
+    assert.deepEqual(findInPageCalls, [["hello", { forward: true, findNext: true }]]);
+
+    listeners.get("found-in-page")!({} as never, { activeMatchOrdinal: 1, matches: 3 } as never);
+    assert.deepEqual(sent.at(-1), [
+      "desktop:preview-find-result",
+      { tabId: "tab_find", activeMatchOrdinal: 1, matches: 3 },
+    ]);
+
+    await invoke("desktop:preview-stop-find-in-page", { tabId: "tab_find" });
+    assert.deepEqual(stopCalls, [["clearSelection"]]);
+    stop();
+  });
 });

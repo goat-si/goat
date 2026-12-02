@@ -17,6 +17,7 @@ import {
   MAX_KEYBINDING_VALUE_LENGTH,
   MAX_KEYBINDINGS_COUNT,
   type DesktopPreviewColorScheme,
+  type DesktopPreviewFindInput,
   type DesktopPreviewTabDefaults,
   type DesktopPreviewWebviewConfig,
   type PreviewForwardedShortcut,
@@ -138,6 +139,23 @@ const decodeShortcuts = (payload: unknown): ReadonlyArray<PreviewForwardedShortc
   });
 };
 
+const MAX_FIND_TEXT_LENGTH = 200;
+
+const decodeFindInPage = (payload: unknown): DesktopPreviewFindInput => {
+  const channel = Channels.PREVIEW_FIND_IN_PAGE_CHANNEL;
+  const input = record(channel, payload);
+  const tabId = tabIdOf(channel, input);
+  const text = input["text"];
+  if (typeof text !== "string" || text.length === 0 || text.length > MAX_FIND_TEXT_LENGTH)
+    throw new PreviewIpcPayloadError(channel, `text must be a non-empty string up to ${MAX_FIND_TEXT_LENGTH} characters`);
+  return {
+    tabId,
+    text,
+    forward: booleanOf(channel, "forward", input["forward"]),
+    newSession: booleanOf(channel, "newSession", input["newSession"]),
+  };
+};
+
 /** v1 getPreviewConfig, GOAT 2: one persistent partition for every environment and profile (slice 1). */
 export const previewWebviewConfig = (): DesktopPreviewWebviewConfig => ({
   partition: GOAT2_BROWSER_PARTITION,
@@ -209,6 +227,11 @@ const handlers = (
       },
     ],
     tabMethod(Channels.PREVIEW_OPEN_DEVTOOLS_CHANNEL, manager.openDevTools),
+    [
+      Channels.PREVIEW_FIND_IN_PAGE_CHANNEL,
+      (payload) => manager.findInPage(decodeFindInPage(payload)),
+    ],
+    tabMethod(Channels.PREVIEW_STOP_FIND_IN_PAGE_CHANNEL, manager.stopFindInPage),
     [
       Channels.PREVIEW_CAPTURE_SCREENSHOT_CHANNEL,
       async (payload) => {
@@ -340,11 +363,15 @@ export const installPreviewEventForwarding = (
   const offRecordingPrivate = manager.subscribeRecordingPrivate((event) =>
     send(Channels.PREVIEW_RECORDING_PRIVATE_CHANNEL, event),
   );
+  const offFindResult = manager.subscribeFindResults((event) =>
+    send(Channels.PREVIEW_FIND_RESULT_CHANNEL, event),
+  );
   return () => {
     offState();
     offOpenLink();
     offAgentTab();
     offRecordingInput();
     offRecordingPrivate();
+    offFindResult();
   };
 };

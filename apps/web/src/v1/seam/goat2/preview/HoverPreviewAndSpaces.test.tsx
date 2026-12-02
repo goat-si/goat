@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
+import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
+import { EnvironmentId, ThreadId } from "@goat/contracts";
 import type { AgentCursorSnapshot } from "@goat2/contracts-rs";
-import { act } from "react";
+import { act, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "../../../../host/client";
@@ -8,6 +10,7 @@ import { demoWorld } from "../../../../host/demoWorld";
 import { FakeHost } from "../../../../host/fakeHost";
 import { HostProvider } from "../../../../host/HostProvider";
 import { memoryStorage } from "../../../../host/outbox";
+import { setWebLocaleForTest } from "../../../../i18n";
 import { selectThreadRightPanelState, useRightPanelStore } from "../../../rightPanelStore";
 import { V1Boundary } from "../../V1Boundary";
 import {
@@ -19,10 +22,16 @@ import {
 import { applyAgentCursorFrame, resetAgentCursorStoreForTests } from "../browser/agentCursorStore";
 import { rightPanelThreadRef, V1ThreadRightPanel } from "../rightPanel/V1ThreadRightPanel";
 import { SidebarThreadHoverPreview } from "./SidebarThreadHoverPreview";
+import { SpacesChip } from "./SpacesChip";
 import {
+  isSensitivePreviewUrl,
   resetSpaceThumbnailsForTests,
+  setSpacePreviewPrivate,
   setSpacePreviewThumbnail,
+  spaceThumbnailKey,
+  useSpaceThumbnailStore,
 } from "./spacePreviewModel";
+import { captureSpacePreviewThumbnail } from "./spaceThumbnailCapture";
 import { DEFAULT_HOVER_CLOSE_DELAY_MS, DEFAULT_HOVER_OPEN_DELAY_MS } from "./useHoverPreviewIntent";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -90,6 +99,7 @@ afterEach(() => {
   }
   resetAgentCursorStoreForTests();
   resetSpaceThumbnailsForTests();
+  setWebLocaleForTest(null);
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -340,5 +350,324 @@ describe("SpacesChip anchored at bottom-left of V1ThreadRightPanel", () => {
     });
     expect(onOpenThread).toHaveBeenCalledWith(THREAD_B);
     expect(document.querySelector("[data-thread-hover-preview-card]")).toBeNull();
+  });
+
+  it("enforces SpacesChip visibility on browser vs non-browser tabs, docks a 24px bar on non-browser attention, lifts in sheet mode, and skips 60fps coordinate re-renders", () => {
+    // 1. Browser tab with only the active thread's own space -> hidden.
+    openGoat2BrowserTab(refA, "tab-a", "https://docs.example.test/");
+    useRightPanelStore.getState().openBrowser(refA, "tab-a");
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    cleanups.push(() => {
+      act(() => root.unmount());
+      host.remove();
+    });
+
+    let chipRenders = 0;
+    function CountingSpacesChip(props: { readonly activeSurfaceKind: string | null; readonly mode?: "inline" | "sheet" }) {
+      const countRef = useRef(0);
+      countRef.current += 1;
+      chipRenders = countRef.current;
+      return (
+        <SpacesChip
+          currentThreadId={THREAD_A}
+          activeSurfaceKind={props.activeSurfaceKind}
+          mode={props.mode}
+          cards={{}}
+        />
+      );
+    }
+
+    act(() => {
+      root.render(<CountingSpacesChip activeSurfaceKind="preview" />);
+    });
+    expect(host.querySelector("[data-spaces-chip]")).toBeNull();
+
+    // 2. Second space appears -> floating chip shows on browser tab.
+    openGoat2BrowserTab(refB, "tab-b", "https://status.example.test/");
+    useRightPanelStore.getState().openBrowser(refB, "tab-b");
+    act(() => {
+      root.render(<CountingSpacesChip activeSurfaceKind="preview" />);
+    });
+    const floatingChip = host.querySelector<HTMLElement>("[data-spaces-chip]");
+    expect(floatingChip).not.toBeNull();
+    expect(floatingChip?.getAttribute("data-spaces-presentation")).toBe("floating");
+
+    // 3. On non-browser tab (terminal) with NO waiting attention -> hidden (never floats over terminal!).
+    act(() => {
+      root.render(<CountingSpacesChip activeSurfaceKind="terminal" />);
+    });
+    expect(host.querySelector("[data-spaces-chip]")).toBeNull();
+
+    // 4. When background space needs attention on terminal -> docked 24px status bar with dot + localized count text.
+    act(() => {
+      applyAgentCursorFrame(THREAD_B, makeCursor("tab-b", "resting", { needsYou: true, label: "Bot" }));
+    });
+    const dockedBar = host.querySelector<HTMLElement>("[data-spaces-status-bar]");
+    expect(dockedBar).not.toBeNull();
+    expect(dockedBar?.className).toContain("h-6");
+    expect(dockedBar?.querySelector("[data-spaces-chip]")?.getAttribute("data-spaces-presentation")).toBe("docked");
+    expect(dockedBar?.querySelector("[data-spaces-waiting-label]")?.textContent).toBe("1 waiting");
+
+    // 5. Perf: 60fps pointer coordinate updates on same phase/needsYou must NOT re-render SpacesChip.
+    act(() => {
+      applyAgentCursorFrame(THREAD_B, {
+        ...makeCursor("tab-b", "moving", { needsYou: false, label: "Bot" }),
+        identity: {
+          environmentId: "goat2-local",
+          runId: "run-1",
+          turnId: "turn-1",
+          targetId: "tab-b",
+          generation: 1,
+          sequence: 2,
+        },
+        point: { fx: 0.2, fy: 0.3 },
+      });
+    });
+    act(() => {
+      root.render(<CountingSpacesChip activeSurfaceKind="preview" />);
+    });
+    const rendersBeforeFrames = chipRenders;
+    act(() => {
+      for (let seq = 3; seq <= 20; seq += 1) {
+        applyAgentCursorFrame(THREAD_B, {
+          ...makeCursor("tab-b", "moving", { needsYou: false, label: "Bot" }),
+          identity: {
+            environmentId: "goat2-local",
+            runId: "run-1",
+            turnId: "turn-1",
+            targetId: "tab-b",
+            generation: 1,
+            sequence: seq,
+          },
+          point: { fx: seq / 25, fy: 0.5 },
+        });
+      }
+    });
+    expect(chipRenders).toBe(rendersBeforeFrames);
+
+    // 6. Sheet mode lifts floating browser chip above sheet stacking context.
+    const sheetParent = document.createElement("div");
+    const sheetViewport = document.createElement("div");
+    sheetViewport.setAttribute("data-slot", "sheet-viewport");
+    sheetViewport.style.zIndex = "50";
+    const surfaceContent = document.createElement("div");
+    surfaceContent.setAttribute("data-right-panel-surface-content", "");
+    surfaceContent.getBoundingClientRect = () =>
+      ({ left: 100, top: 40, right: 500, bottom: 640, width: 400, height: 600, x: 100, y: 40, toJSON: () => ({}) }) as DOMRect;
+    sheetViewport.append(surfaceContent);
+    sheetParent.append(sheetViewport);
+    document.body.append(sheetParent);
+    const sheetRoot = createRoot(surfaceContent);
+    cleanups.push(() => {
+      act(() => sheetRoot.unmount());
+      sheetParent.remove();
+    });
+    act(() => {
+      sheetRoot.render(
+        <SpacesChip currentThreadId={THREAD_A} activeSurfaceKind="preview" mode="sheet" cards={{}} />,
+      );
+    });
+    const liftedEl = sheetParent.querySelector<HTMLElement>("[data-spaces-chip-lifted]");
+    expect(liftedEl).not.toBeNull();
+    expect(Number(liftedEl?.style.zIndex)).toBeGreaterThan(51);
+  });
+});
+
+describe("Thumbnail privacy, retention, age badge, and sidebar a11y polish", () => {
+  it("skips sensitive URLs and password-bearing pages, retains only newest thumbnail per space, and shows age only after 60s without fake chrome", async () => {
+    expect(isSensitivePreviewUrl("about:blank")).toBe(true);
+    expect(isSensitivePreviewUrl("chrome://settings")).toBe(true);
+    expect(isSensitivePreviewUrl("file:///etc/passwd")).toBe(true);
+    expect(isSensitivePreviewUrl("https://accounts.example.test/login")).toBe(true);
+    expect(isSensitivePreviewUrl("https://bank.example.test/dashboard")).toBe(true);
+    expect(isSensitivePreviewUrl("https://docs.example.test/guide")).toBe(false);
+
+    // Password-bearing page triggers private fallback and clears cached thumbnail.
+    setSpacePreviewThumbnail(THREAD_A, "tab-1", "data:image/jpeg;base64,OLD");
+    setSpacePreviewThumbnail(THREAD_A, "tab-2", "data:image/jpeg;base64,NEW");
+    // Only the newest thumbnail for THREAD_A is retained.
+    expect(Object.keys(useSpaceThumbnailStore.getState().byKey)).toEqual([
+      spaceThumbnailKey(THREAD_A, "tab-2"),
+    ]);
+
+    const webview = document.createElement("webview") as HTMLElement & {
+      executeJavaScript?: (code: string) => Promise<unknown>;
+      capturePage?: () => Promise<{ toDataURL: () => string }>;
+    };
+    webview.setAttribute("data-preview-tab", "rt-pw");
+    webview.executeJavaScript = vi.fn().mockResolvedValue(true);
+    webview.capturePage = vi.fn().mockResolvedValue({ toDataURL: () => "data:image/jpeg;base64,SHOULD_NOT_CAPTURE" });
+    document.body.append(webview);
+    cleanups.push(() => webview.remove());
+
+    const captured = await captureSpacePreviewThumbnail({
+      threadId: THREAD_A,
+      tabId: "tab-2",
+      runtimeTabId: "rt-pw",
+      url: "https://docs.example.test/settings",
+      isPrivate: false,
+    });
+    expect(captured).toBeNull();
+    expect(webview.capturePage).not.toHaveBeenCalled();
+    expect(useSpaceThumbnailStore.getState().byKey[spaceThumbnailKey(THREAD_A, "tab-2")]).toBeUndefined();
+
+    // Render card with stale thumbnail (> 60s old) vs clean private fallback (zero fake macOS dots).
+    vi.useFakeTimers();
+    const baseNow = new Date("2026-12-02T12:00:00Z").getTime();
+    vi.setSystemTime(baseNow);
+    openGoat2BrowserTab(refB, "tab-age", "https://docs.example.test/overview");
+    useRightPanelStore.getState().openBrowser(refB, "tab-age");
+    setSpacePreviewThumbnail(THREAD_B, "tab-age", "data:image/jpeg;base64,FRESH", baseNow - 30_000);
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    cleanups.push(() => {
+      act(() => root.unmount());
+      host.remove();
+    });
+    act(() => {
+      root.render(
+        <SidebarThreadHoverPreview
+          threadId={THREAD_B}
+          threadTitle="Overview"
+          card={undefined}
+          isActive={false}
+          dragging={false}
+          onOpenThread={() => undefined}
+        >
+          <li tabIndex={0} data-mock-row="">
+            Overview
+          </li>
+        </SidebarThreadHoverPreview>,
+      );
+    });
+
+    const rowEl = host.querySelector<HTMLElement>("[data-mock-row]")!;
+    // Keyboard focus opens preview card cleanly.
+    act(() => {
+      rowEl.focus();
+      vi.advanceTimersByTime(DEFAULT_HOVER_OPEN_DELAY_MS + 10);
+    });
+    let card = document.querySelector<HTMLElement>("[data-thread-hover-preview-card]");
+    expect(card).not.toBeNull();
+    // <= 60s old -> no age badge shown.
+    expect(card?.querySelector("[data-hover-preview-age]")).toBeNull();
+
+    // > 60s old (3 minutes) -> shows muted "3m ago" badge.
+    act(() => {
+      setSpacePreviewThumbnail(THREAD_B, "tab-age", "data:image/jpeg;base64,STALE", baseNow - 180_000);
+    });
+    card = document.querySelector<HTMLElement>("[data-thread-hover-preview-card]");
+    expect(card?.querySelector("[data-hover-preview-age]")?.textContent).toBe("3m ago");
+
+    // Marking private clears thumbnail and shows plain metadata fallback with zero fake traffic-light dots.
+    act(() => {
+      setSpacePreviewPrivate(THREAD_B, "tab-age", true);
+    });
+    card = document.querySelector<HTMLElement>("[data-thread-hover-preview-card]");
+    expect(card?.querySelector("[data-hover-preview-fallback]")).not.toBeNull();
+    expect(card?.querySelector("[data-hover-preview-private]")?.textContent).toBe("Private preview hidden");
+    expect(card?.querySelectorAll(".size-1\\.5.rounded-full.bg-border")).toHaveLength(0);
+
+    // Blur away from trigger and card closes cleanly.
+    act(() => {
+      rowEl.blur();
+    });
+    expect(document.querySelector("[data-thread-hover-preview-card]")).toBeNull();
+  });
+
+  it("preserves valid <ul> > <li> HTML, prevents double hover cards on nested launch-group rows, and resolves remote environmentId", () => {
+    vi.useFakeTimers();
+    const remoteEnv = EnvironmentId.make("remote-mac-studio");
+    const remoteRef = scopeThreadRef(remoteEnv, ThreadId.make("remote-child"));
+    const remoteKey = scopedThreadKey(remoteRef);
+    const parentKey = scopedThreadKey(refA);
+
+    openGoat2BrowserTab(refA, "tab-parent", "https://parent.example.test/");
+    useRightPanelStore.getState().openBrowser(refA, "tab-parent");
+    openGoat2BrowserTab(remoteRef, "tab-remote", "https://remote.example.test/");
+    useRightPanelStore.getState().openBrowser(remoteRef, "tab-remote");
+    cleanups.push(() => {
+      useRightPanelStore.getState().removeThread(remoteRef);
+      removeGoat2BrowserTabs(remoteKey, ["tab-remote"]);
+    });
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    cleanups.push(() => {
+      act(() => root.unmount());
+      host.remove();
+    });
+
+    act(() => {
+      root.render(
+        <ul data-test-list="">
+          <SidebarThreadHoverPreview
+            threadId={THREAD_A}
+            threadKey={parentKey}
+            threadTitle="Parent"
+            card={undefined}
+            isActive={false}
+            dragging={false}
+            onOpenThread={() => undefined}
+          >
+            <li data-thread-item={parentKey}>
+              <div data-sidebar-row={parentKey} tabIndex={0}>
+                Parent
+              </div>
+              <ul role="group">
+                <SidebarThreadHoverPreview
+                  threadId="remote-child"
+                  environmentId={remoteEnv}
+                  threadKey={remoteKey}
+                  threadTitle="Remote child"
+                  card={undefined}
+                  isActive={false}
+                  dragging={false}
+                  onOpenThread={() => undefined}
+                >
+                  <li data-thread-item={remoteKey}>
+                    <div data-sidebar-row={remoteKey} tabIndex={0}>
+                      Remote child
+                    </div>
+                  </li>
+                </SidebarThreadHoverPreview>
+              </ul>
+            </li>
+          </SidebarThreadHoverPreview>
+        </ul>,
+      );
+    });
+
+    // Strict HTML check: every direct child of every <ul> is <li> (zero <div> wrappers!).
+    for (const list of host.querySelectorAll("ul")) {
+      for (const child of list.children) {
+        expect(child.tagName).toBe("LI");
+      }
+    }
+
+    const parentRow = host.querySelector<HTMLElement>(`[data-sidebar-row="${CSS.escape(parentKey)}"]`)!;
+    const childRow = host.querySelector<HTMLElement>(`[data-sidebar-row="${CSS.escape(remoteKey)}"]`)!;
+    expect(childRow.getAttribute("data-sidebar-hover-preview-trigger")).toBe("remote-child");
+
+    // Hover parent then immediately hover child -> strictly one hover card exists, showing Remote child's remote tab.
+    act(() => {
+      parentRow.dispatchEvent(new PointerEvent("pointerenter", { bubbles: false }));
+      vi.advanceTimersByTime(DEFAULT_HOVER_OPEN_DELAY_MS + 10);
+    });
+    expect(document.querySelectorAll("[data-thread-hover-preview-card]")).toHaveLength(1);
+
+    act(() => {
+      childRow.dispatchEvent(new PointerEvent("pointerenter", { bubbles: false }));
+      vi.advanceTimersByTime(DEFAULT_HOVER_OPEN_DELAY_MS + 10);
+    });
+    const cards = document.querySelectorAll("[data-thread-hover-preview-card]");
+    expect(cards).toHaveLength(1);
+    expect(cards[0]?.textContent).toContain("remote.example.test");
   });
 });

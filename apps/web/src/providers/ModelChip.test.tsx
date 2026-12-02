@@ -861,7 +861,7 @@ describe("ModelChip cross-provider handoff (G16)", () => {
     expect(document.body.textContent).toContain("Applying model…");
   });
 
-  it("warns in the picker hint that switching stops the current turn when switchingStopsTurn is true", () => {
+  it("shows next-turn handoff hint in the picker when a turn is active (never claims a click stops the turn)", () => {
     const entries = withHandoff(demoProviderEntries("2026-11-30T11:55:00.000Z"));
     render(
       <ProvidersProvider port={makePort(entries)}>
@@ -882,6 +882,6 @@ describe("ModelChip cross-provider handoff (G16)", () => {
       claudeRail?.click();
     });
     const hint = document.querySelector<HTMLElement>("[data-handoff-hint]");
-    expect(hint?.textContent).toBe("Switching stops the current turn · Context carries on next message");
+    expect(hint?.textContent).toBe("Applies on next turn · Context carries on next message");
   });
 });

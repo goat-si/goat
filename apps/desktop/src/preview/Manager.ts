@@ -11,13 +11,20 @@ import { deadlineClock } from "./automation/AutomationPort.ts";
 import { createAutomationPorts } from "./automation/AutomationPorts.ts";
 import { SNAPSHOT_STYLES } from "./automation/ObservationDraftBuilder.ts";
 import {
+  attempt,
   PreviewAutomationDevToolsOpenError,
   PreviewCaptureRedactionError,
   PreviewTabNotFoundError,
   PreviewWebContentsNotFoundError,
   PreviewWebviewNotInitializedError,
 } from "./ManagerErrors.ts";
-import type { DesktopPreviewAgentTabRequest, DesktopPreviewTabDefaults, PreviewForwardedShortcut } from "./previewContracts.ts";
+import type {
+  DesktopPreviewAgentTabRequest,
+  DesktopPreviewFindInput,
+  DesktopPreviewFindResult,
+  DesktopPreviewTabDefaults,
+  PreviewForwardedShortcut,
+} from "./previewContracts.ts";
 import type { PreviewArtifactPort, PreviewPort } from "./previewPort.ts";
 import { createRecording, type Recording } from "./Recording.ts";
 import { createScreencast } from "./Screencast.ts";
@@ -58,6 +65,73 @@ export const createPreviewManager = (
     isClosing: (tabId) => tabs.isClosing(tabId),
   });
   const tabs = createTabLife({ port, store, control, input, screencast, mainWindow: () => currentMainWindow });
+  const findResultListeners = new Set<(event: DesktopPreviewFindResult) => void>();
+  const findAttachments = new Map<string, { readonly webContentsId: number; readonly dispose: () => void }>();
+  const detachFindListener = (tabId: string): void => {
+    const existing = findAttachments.get(tabId);
+    if (!existing) return;
+    findAttachments.delete(tabId);
+    existing.dispose();
+  };
+  const attachFindListener = (tabId: string, wc: Electron.WebContents): void => {
+    detachFindListener(tabId);
+    const webContentsId = wc.id;
+    const onFoundInPage = (_event: Electron.Event, result: Electron.Result): void => {
+      if (store.get().get(tabId)?.webContentsId !== webContentsId) return;
+      const payload: DesktopPreviewFindResult = {
+        tabId,
+        activeMatchOrdinal: result.activeMatchOrdinal,
+        matches: result.matches,
+      };
+      for (const listener of [...findResultListeners]) {
+        try {
+          listener(payload);
+        } catch (cause) {
+          port.log(`Desktop preview event listener failed. eventKind=find-result tabId=${tabId} cause=${String(cause)}`);
+        }
+      }
+    };
+    wc.on("found-in-page", onFoundInPage);
+    findAttachments.set(tabId, {
+      webContentsId,
+      dispose: () => {
+        try {
+          wc.off("found-in-page", onFoundInPage);
+        } catch {
+          // Ignore errors when detaching listeners from an already destroyed WebContents.
+        }
+      },
+    });
+  };
+  const unsubscribeFindCleanup = store.subscribe((changedTabId, state) => {
+    const attached = findAttachments.get(changedTabId);
+    if (attached && state.webContentsId !== attached.webContentsId) {
+      detachFindListener(changedTabId);
+    }
+  });
+  const registerWebview = async (tabId: string, webContentsId: number): Promise<void> => {
+    detachFindListener(tabId);
+    await tabs.registerWebview(tabId, webContentsId);
+    if (store.get().get(tabId)?.webContentsId !== webContentsId) return;
+    const wc = port.fromId(webContentsId);
+    if (wc && !wc.isDestroyed()) attachFindListener(tabId, wc);
+  };
+  const findInPage = async (input: DesktopPreviewFindInput): Promise<void> => {
+    const wc = tabs.requireWebContents(input.tabId);
+    // Electron FindInPageOptions: findNext=true starts a new search session; findNext=false steps.
+    attempt({ operation: "findInPage", tabId: input.tabId, webContentsId: wc.id }, () => {
+      wc.findInPage(input.text, { forward: input.forward, findNext: input.newSession });
+    });
+  };
+  const stopFindInPage = async (tabId: string): Promise<void> => {
+    const tab = store.get().get(tabId);
+    if (!tab || tab.webContentsId == null) return;
+    const wc = port.fromId(tab.webContentsId);
+    if (!wc || wc.isDestroyed()) return;
+    attempt({ operation: "stopFindInPage", tabId, webContentsId: wc.id }, () => {
+      wc.stopFindInPage("clearSelection");
+    });
+  };
   // The automation port (P3-B; P3-S's host channel calls automation.portFor(threadKey)). Agent tabs open in the
   // renderer's Browser tab, which hears about them through subscribeAgentTabRequests (ipc.ts forwards them).
   const agentTabListeners = new Set<(request: DesktopPreviewAgentTabRequest) => void>();
@@ -228,11 +302,15 @@ export const createPreviewManager = (
   };
 
   const closeTab = async (tabId: string): Promise<void> => {
+    detachFindListener(tabId);
     await tabs.closeTab(tabId);
     await recordings.tabClosed(tabId);
   };
 
   const destroy = async (): Promise<void> => {
+    unsubscribeFindCleanup();
+    for (const tabId of [...findAttachments.keys()]) detachFindListener(tabId);
+    findResultListeners.clear();
     automation.destroy();
     agentTabListeners.clear();
     await recordings.stopAllRecordings().catch(() => undefined);
@@ -253,7 +331,7 @@ export const createPreviewManager = (
       input.setForwardedShortcuts(shortcuts),
     createTab: (tabId: string, defaults?: DesktopPreviewTabDefaults) => tabs.createTab(tabId, defaults),
     closeTab,
-    registerWebview: tabs.registerWebview,
+    registerWebview,
     prepareWebview: tabs.prepareWebview,
     navigate: tabs.navigate,
     goBack: tabs.goBack,
@@ -267,6 +345,14 @@ export const createPreviewManager = (
     hardReload: tabs.hardReload,
     setAudioMuted: tabs.setAudioMuted,
     openDevTools: tabs.openDevTools,
+    findInPage,
+    stopFindInPage,
+    subscribeFindResults: (listener: (event: DesktopPreviewFindResult) => void): (() => void) => {
+      findResultListeners.add(listener);
+      return () => {
+        findResultListeners.delete(listener);
+      };
+    },
     subscribeStateChanges: (listener: StateListener): (() => void) => store.subscribe(listener),
     subscribeOpenLinks: (listener: OpenLinkListener): (() => void) => tabs.subscribeOpenLinks(listener),
     /** Agent tab open/close requests for the renderer (ipc.ts forwards them on PREVIEW_AGENT_TAB_CHANNEL). */

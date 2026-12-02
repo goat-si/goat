@@ -145,7 +145,7 @@ export interface RightPanelTabsProps {
   sideChatSummariesByThreadId?: Readonly<Record<string, string>> | undefined;
   /** Tabs with an unseen reply: renders an unread indicator dot on the tab icon. */
   unreadSurfaceIds?: ReadonlySet<string> | undefined;
-  /** Optional non-tab-bar overlay anchored inside the right-panel surface area (e.g. bottom-left Spaces chip). */
+  /** Optional non-tab-bar bottom slot inside the right-panel surface area (floating chip on browser tabs or docked status bar on non-browser tabs). */
   bottomOverlay?: ReactNode;
 }
 

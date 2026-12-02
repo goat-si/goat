@@ -1,6 +1,7 @@
 // Live agent cursor state per thread and target surface.
 // Uses @goat2/agent-cursor ordering rules to discard stale snapshots from lower owner
-// generations or sequences, and enforces the single-cursor invariant per rendered surface.
+// generations or sequences, enforces the single-cursor invariant per rendered surface,
+// and maintains coordinate-free per-thread summaries so UI chrome never re-renders at 60fps.
 import { acceptsCursorState, sameOwner } from "@goat2/agent-cursor";
 import type { AgentCursorSnapshot } from "@goat2/contracts-rs";
 import { create } from "zustand";
@@ -14,14 +15,20 @@ const hostCursorSubscriptions = new WeakMap<
 
 /**
  * Registers at most one shared subscribeAgentCursor listener per HostClient across app-level
- * hosts and mounted browser cursor overlays, avoiding duplicate frame replay.
+ * hosts and mounted browser cursor overlays, avoiding duplicate frame replay and clearing
+ * cached cursors cleanly whenever the host connection closes.
  */
 export function subscribeHostAgentCursors(client: HostClient): () => void {
   let entry = hostCursorSubscriptions.get(client);
   if (!entry) {
-    const unsubscribe = client.subscribeAgentCursor((event) => {
-      applyAgentCursorFrame(event.threadId, event.snapshot);
-    });
+    const unsubscribe = client.subscribeAgentCursor(
+      (event) => {
+        applyAgentCursorFrame(event.threadId, event.snapshot);
+      },
+      () => {
+        clearAllAgentCursors();
+      },
+    );
     entry = { count: 0, unsubscribe };
     hostCursorSubscriptions.set(client, entry);
   }
@@ -40,13 +47,49 @@ export function subscribeHostAgentCursors(client: HostClient): () => void {
   };
 }
 
+export interface ThreadAgentCursorSummary {
+  readonly active: boolean;
+  readonly needsYou: boolean;
+  readonly phase: AgentCursorSnapshot["phase"] | null;
+  readonly label: string | null;
+  readonly targetId: string | null;
+  readonly environmentId: string | null;
+}
+
+export const EMPTY_THREAD_AGENT_CURSOR_SUMMARY: ThreadAgentCursorSummary = Object.freeze({
+  active: false,
+  needsYou: false,
+  phase: null,
+  label: null,
+  targetId: null,
+  environmentId: null,
+});
+
 export interface AgentCursorStoreState {
   /** Latest accepted cursor snapshot per threadId -> targetId. */
   readonly byThreadId: Readonly<Record<string, Readonly<Record<string, AgentCursorSnapshot>>>>;
+  /** Coordinate-free active cursor summary per threadId; referentially stable across pointer moves. */
+  readonly summariesByThreadId: Readonly<Record<string, ThreadAgentCursorSummary>>;
 }
 
 const isGone = (snapshot: AgentCursorSnapshot): boolean =>
   snapshot.phase === "hidden" || snapshot.phase === "yielded";
+
+function sameThreadCursorSummary(
+  left: ThreadAgentCursorSummary | undefined,
+  right: ThreadAgentCursorSummary | undefined,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return (
+    left.active === right.active &&
+    left.needsYou === right.needsYou &&
+    left.phase === right.phase &&
+    left.label === right.label &&
+    left.targetId === right.targetId &&
+    left.environmentId === right.environmentId
+  );
+}
 
 /**
  * Pure cursor snapshot reducer.
@@ -72,6 +115,7 @@ export function reduceCursor(
 
 export const useAgentCursorStore = create<AgentCursorStoreState>()(() => ({
   byThreadId: {},
+  summariesByThreadId: {},
 }));
 
 /** Applies one host agent_cursor frame into the store, dropping stale snapshots. */
@@ -84,14 +128,31 @@ export function applyAgentCursorFrame(threadId: string, snapshot: AgentCursorSna
     const next = reduceCursor(previous, snapshot);
     if (next === previous || next === undefined) return state;
     accepted = true;
-    return {
-      byThreadId: {
-        ...state.byThreadId,
-        [threadId]: {
-          ...threadTargets,
-          [targetId]: next,
-        },
+    const nextByThreadId = {
+      ...state.byThreadId,
+      [threadId]: {
+        ...threadTargets,
+        [targetId]: next,
       },
+    };
+    const nextSummary = selectThreadAgentCursorSummary(nextByThreadId, threadId);
+    const prevSummary = state.summariesByThreadId[threadId];
+    let summariesByThreadId = state.summariesByThreadId;
+    if (!nextSummary.active) {
+      if (prevSummary !== undefined) {
+        const nextSummaries = { ...state.summariesByThreadId };
+        delete nextSummaries[threadId];
+        summariesByThreadId = nextSummaries;
+      }
+    } else if (!sameThreadCursorSummary(prevSummary, nextSummary)) {
+      summariesByThreadId = {
+        ...state.summariesByThreadId,
+        [threadId]: nextSummary,
+      };
+    }
+    return {
+      byThreadId: nextByThreadId,
+      summariesByThreadId,
     };
   });
   return accepted;
@@ -100,16 +161,33 @@ export function applyAgentCursorFrame(threadId: string, snapshot: AgentCursorSna
 /** Clears stored cursor snapshots for a thread (e.g. when a thread is closed or reset). */
 export function clearThreadAgentCursors(threadId: string): void {
   useAgentCursorStore.setState((state) => {
-    if (!(threadId in state.byThreadId)) return state;
-    const next = { ...state.byThreadId };
-    delete next[threadId];
-    return { byThreadId: next };
+    const inByThread = threadId in state.byThreadId;
+    const inSummaries = threadId in state.summariesByThreadId;
+    if (!inByThread && !inSummaries) return state;
+    const nextByThreadId = inByThread ? { ...state.byThreadId } : state.byThreadId;
+    if (inByThread) delete (nextByThreadId as Record<string, unknown>)[threadId];
+    const nextSummaries = inSummaries ? { ...state.summariesByThreadId } : state.summariesByThreadId;
+    if (inSummaries) delete (nextSummaries as Record<string, unknown>)[threadId];
+    return { byThreadId: nextByThreadId, summariesByThreadId: nextSummaries };
+  });
+}
+
+/** Clears all stored cursor snapshots (e.g. when the host WebSocket disconnects). */
+export function clearAllAgentCursors(): void {
+  useAgentCursorStore.setState((state) => {
+    if (
+      Object.keys(state.byThreadId).length === 0 &&
+      Object.keys(state.summariesByThreadId).length === 0
+    ) {
+      return state;
+    }
+    return { byThreadId: {}, summariesByThreadId: {} };
   });
 }
 
 /** Test helper: clears all cursor snapshots. */
 export function resetAgentCursorStoreForTests(): void {
-  useAgentCursorStore.setState({ byThreadId: {} });
+  useAgentCursorStore.setState({ byThreadId: {}, summariesByThreadId: {} });
 }
 
 export interface TabAgentCursorSelection {
@@ -179,12 +257,26 @@ export function useAgentCursorForTab(
   );
 }
 
-export interface ThreadAgentCursorSummary {
-  readonly active: boolean;
-  readonly needsYou: boolean;
-  readonly phase: AgentCursorSnapshot["phase"] | null;
-  readonly label: string | null;
-  readonly targetId: string | null;
+/** Primitive selector returning only the active phase for a browser tab (skips coordinate re-renders). */
+export function selectTabAgentCursorPhase(
+  byThreadId: Readonly<Record<string, Readonly<Record<string, AgentCursorSnapshot>>>>,
+  threadId: string,
+  tabId: string | null,
+  runtimeTabId: string | null,
+): AgentCursorSnapshot["phase"] | null {
+  return selectAgentCursorForTab(byThreadId, threadId, tabId, runtimeTabId).snapshot?.phase ?? null;
+}
+
+/** Subscribes to coordinate-free active cursor summaries across all threads. */
+export function useAgentCursorSummaries(): Readonly<Record<string, ThreadAgentCursorSummary>> {
+  return useAgentCursorStore((state) => state.summariesByThreadId);
+}
+
+/** Subscribes to the coordinate-free active cursor summary for a single thread. */
+export function useThreadAgentCursorSummary(threadId: string): ThreadAgentCursorSummary {
+  return useAgentCursorStore(
+    (state) => state.summariesByThreadId[threadId] ?? EMPTY_THREAD_AGENT_CURSOR_SUMMARY,
+  );
 }
 
 export function selectThreadAgentCursorSummary(
@@ -193,7 +285,7 @@ export function selectThreadAgentCursorSummary(
 ): ThreadAgentCursorSummary {
   const targets = byThreadId[threadId];
   if (!targets) {
-    return { active: false, needsYou: false, phase: null, label: null, targetId: null };
+    return EMPTY_THREAD_AGENT_CURSOR_SUMMARY;
   }
   let primary: AgentCursorSnapshot | null = null;
   let anyNeedsYou = false;
@@ -211,7 +303,7 @@ export function selectThreadAgentCursorSummary(
     }
   }
   if (primary === null) {
-    return { active: false, needsYou: false, phase: null, label: null, targetId: null };
+    return EMPTY_THREAD_AGENT_CURSOR_SUMMARY;
   }
   return {
     active: true,
@@ -219,5 +311,6 @@ export function selectThreadAgentCursorSummary(
     phase: primary.phase,
     label: primary.label ?? null,
     targetId: primary.identity.targetId,
+    environmentId: primary.identity.environmentId || null,
   };
 }

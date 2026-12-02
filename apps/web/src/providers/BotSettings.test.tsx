@@ -13,6 +13,7 @@ import type { ConnectionState, Transport } from "../host/transport.ts";
 import type { ClientFrame, HostFrame, ThreadCard } from "../host/wire.ts";
 import { BotSettingsMain } from "./BotSettings.tsx";
 import { ProvidersProvider, useProviderHandoff } from "./context.tsx";
+import { __resetFavoritesCacheForTests, favoriteKey } from "./favorites.ts";
 import { hostProviderPort, type HostProviderPort } from "./hostProviderPort.ts";
 import { useProviderLock } from "./lock.ts";
 import { modelChangePending, useBotModelChange, type Selection } from "./ModelChip.tsx";
@@ -382,6 +383,110 @@ describe("useBotModelChange", () => {
       defaultModelSelection: { instanceId: "claudeAgent", model: "claude-opus-5-5" },
     });
     expect(transport.sent.some((f) => f.type === "change_thread")).toBe(false);
+  });
+
+  it("defers cross-provider Favorites picks during an active bot turn and only interrupts via Switch now", async () => {
+    localStorage.setItem(
+      "goat2.favoriteModels",
+      JSON.stringify([favoriteKey("claudeAgent", "claude-opus-5-5")]),
+    );
+    __resetFavoritesCacheForTests();
+
+    const entries = allSevenProviders();
+    const transport = new TestTransport();
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const runningCard = {
+      id: "t-bot-run",
+      kind: "bot",
+      title: "GOAT",
+      projectId: null,
+      botId: "main",
+      parent: null,
+      engine: {
+        providerInstanceId: "codex",
+        modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
+        runtimeMode: "full-access",
+        cwd: "/repo",
+      },
+      engineRef: { driver: "codex", id: "native-codex-1" },
+      status: "running",
+      needsYou: null,
+      latestAnswerExcerpt: "",
+      children: { running: 0, waiting: 0, total: 0 },
+      followUpMode: "queue",
+      archivedAt: null,
+      updatedAt: "2026-12-01T10:00:00Z",
+      epoch: "e1",
+      appliedSeq: 5,
+      cardSeq: 5,
+    } as ThreadCard;
+
+    const cardsSub = transport.sent.find((f) => f.type === "subscribe_cards")!;
+    if (cardsSub.type === "subscribe_cards") {
+      transport.emit({ type: "card_changed", subId: cardsSub.subId, card: runningCard });
+      transport.emit({ type: "cards_caught_up", subId: cardsSub.subId, cursor: { epoch: "e1", cardSeq: 5 } });
+    }
+
+    const bot: BotRowData = {
+      botId: "main",
+      name: "GOAT",
+      purpose: "Chief of staff",
+      role: "main",
+      face: { shape: "squircle", color: "goat", goat: true },
+      threadId: "t-bot-run",
+      card: runningCard,
+      state: "working",
+      line: "",
+      updatedAt: "2026-12-01T10:00:00Z",
+    };
+
+    const host = render(
+      <HostProvider value={{ client, now: () => new Date("2026-12-01T10:01:00Z"), desktop: false, build: null }}>
+        <ProvidersProvider port={makePort(entries)}>
+          <BotChat bot={bot} onOpenTask={vi.fn()} />
+        </ProvidersProvider>
+      </HostProvider>,
+    );
+
+    const trigger = host.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!;
+    act(() => {
+      trigger.click();
+    });
+    act(() => {
+      document.querySelector<HTMLButtonElement>('button[aria-label="Favorites"]')?.click();
+    });
+    const favOpus = [...document.querySelectorAll<HTMLButtonElement>("button[data-model-row]")].find((b) =>
+      b.textContent?.includes("Claude Opus 5.5"),
+    );
+    expect(favOpus).not.toBeNull();
+    await act(async () => {
+      favOpus!.click();
+      await Promise.resolve();
+    });
+
+    // Deferred: neither stop_thread nor update_bot has been sent yet.
+    expect(transport.sent.some((f) => f.type === "stop_thread")).toBe(false);
+    expect(transport.sent.some((f) => f.type === "update_bot")).toBe(false);
+    expect(host.querySelector("[data-deferred-switch-notice]")?.textContent).toBe("Switching to Opus 5.5 next turn");
+
+    // Clicking Switch now stops the running bot thread and then dispatches update_bot.
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>("[data-deferred-switch-now]")?.click();
+      await Promise.resolve();
+    });
+    const stopFrame = transport.sent.find(
+      (f): f is Extract<ClientFrame, { type: "stop_thread" }> => f.type === "stop_thread" && f.threadId === "t-bot-run",
+    );
+    expect(stopFrame).toBeDefined();
+
+    await act(async () => {
+      transport.emit({ type: "command_result", reqId: stopFrame!.reqId, ok: true, value: { threadId: "t-bot-run" } });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(transport.sent.some((f) => f.type === "update_bot" && f.botId === "main")).toBe(true);
+    localStorage.removeItem("goat2.favoriteModels");
+    __resetFavoritesCacheForTests();
   });
 });
 

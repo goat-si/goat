@@ -2,9 +2,40 @@
 import type { BotProfile, ThreadCard } from "./wire.ts";
 import type { HostState } from "./store.ts";
 
-/** P5-W: the thread's workspace preparation failed. No run exists, and the waiting input starts none until a retry (v1 run
- * status failed), so nothing about the thread shows running. */
+/** The thread's workspace preparation failed: no run exists and waiting input starts none until retry. */
 export const preparationFailed = (card: Pick<ThreadCard, "workspace"> | null | undefined): boolean => card?.workspace?.preparation === "failed";
+
+export type BotTaskBucket = "needs_you" | "failed" | "running" | "done";
+
+const BOT_TASK_BUCKET_RANK: Readonly<Record<BotTaskBucket, number>> = {
+  needs_you: 0,
+  failed: 1,
+  running: 2,
+  done: 3,
+};
+
+/** Classify a worker card into its Bot Home Tasks priority bucket. */
+export function botTaskBucket(card: Pick<ThreadCard, "status" | "workspace">): BotTaskBucket {
+  if (card.status === "needs_you") return "needs_you";
+  if (card.status === "failed" || preparationFailed(card)) return "failed";
+  if (card.status === "running" || card.status === "queued") return "running";
+  return "done";
+}
+
+/** Sort comparator for Bot Home Tasks: needs_you -> failed -> running -> done, newest first within each group. */
+export function compareBotTasks(a: ThreadCard, b: ThreadCard): number {
+  const rankDiff = BOT_TASK_BUCKET_RANK[botTaskBucket(a)] - BOT_TASK_BUCKET_RANK[botTaskBucket(b)];
+  if (rankDiff !== 0) return rankDiff;
+  const timeDiff = b.updatedAt.localeCompare(a.updatedAt);
+  if (timeDiff !== 0) return timeDiff;
+  return a.id.localeCompare(b.id);
+}
+
+/** Return a new flat array of worker cards sorted by Bot Home Tasks priority. */
+export function sortBotTasks(cards: ReadonlyArray<ThreadCard>): ThreadCard[] {
+  if (cards.length <= 1) return [...cards];
+  return [...cards].sort(compareBotTasks);
+}
 
 export type BotState = "needs-you" | "working" | "idle";
 export interface BotRowData {
@@ -35,18 +66,24 @@ function getCardIndex(cards: Record<string, ThreadCard>): CardIndex {
   if (index) return index;
   const cardsByBot = new Map<string, ThreadCard>();
   const workersByParent = new Map<string, ThreadCard[]>();
+  const addWorker = (ownerId: string, card: ThreadCard) => {
+    if (!ownerId || ownerId === card.id) return;
+    let list = workersByParent.get(ownerId);
+    if (!list) {
+      list = [];
+      workersByParent.set(ownerId, list);
+    }
+    list.push(card);
+  };
   for (const id in cards) {
     const c = cards[id];
     if (!c) continue;
     if (c.kind === "bot" && c.botId) cardsByBot.set(c.botId, c);
-    const parentId = c.parent?.threadId;
-    if (parentId && !c.archivedAt) {
-      let list = workersByParent.get(parentId);
-      if (!list) {
-        list = [];
-        workersByParent.set(parentId, list);
-      }
-      list.push(c);
+    if (!c.archivedAt) {
+      const parentId = c.parent?.threadId ?? null;
+      const launchedById = c.launchedBy?.threadId ?? null;
+      if (parentId) addWorker(parentId, c);
+      if (launchedById && launchedById !== parentId) addWorker(launchedById, c);
     }
   }
   index = {
@@ -90,16 +127,14 @@ export function botRows(state: HostState): BotRowData[] {
   return rows;
 }
 
-/** Worker threads started by a thread (cards whose parent is that thread), newest first. */
+/** Worker threads started or launched by a thread (parent or launchedBy), sorted needs_you -> failed -> running -> done (newest first). */
 export function workerThreads(state: HostState, parentThreadId: string): ThreadCard[] {
   const index = getCardIndex(state.cards);
   const cached = index.sortedWorkersByParent.get(parentThreadId);
   if (cached) return cached;
   const raw = index.workersByParent.get(parentThreadId);
   if (!raw || raw.length === 0) return EMPTY_WORKERS;
-  const sorted = raw.length === 1
-    ? raw
-    : [...raw].sort((a, b) => (a.status === "running" ? -1 : 0) - (b.status === "running" ? -1 : 0) || b.updatedAt.localeCompare(a.updatedAt));
+  const sorted = raw.length === 1 ? raw : sortBotTasks(raw);
   index.sortedWorkersByParent.set(parentThreadId, sorted);
   return sorted;
 }

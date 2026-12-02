@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { deriveProviderLock, lockedProviderReason, matchesProviderLock, supportsProviderHandoff, threadHasStarted } from "./lock.ts";
+import {
+  deriveProviderLock,
+  isCrossProviderSelection,
+  lockedProviderReason,
+  matchesProviderLock,
+  shouldDeferProviderSwitch,
+  supportsProviderHandoff,
+  threadHasStarted,
+} from "./lock.ts";
 import type { ServerProviderEntry } from "./wire.ts";
 
 type Card = Parameters<typeof deriveProviderLock>[0] & object;
@@ -126,5 +134,56 @@ describe("cross-provider handoff unlock (gap G16)", () => {
     expect(matchesProviderLock(handoffEntries[0]!, lockB)).toBe(true); // back to codex
     expect(matchesProviderLock(handoffEntries[4]!, lockB)).toBe(true); // acp-kimi
     expect(matchesProviderLock(handoffEntries[5]!, lockB)).toBe(false); // legacy
+  });
+});
+
+describe("unified deferred cross-provider switch policy (coding threads & bots)", () => {
+  it("detects cross-provider selections regardless of model slug", () => {
+    expect(isCrossProviderSelection({ instanceId: "codex" }, { instanceId: "claudeAgent" })).toBe(true);
+    expect(isCrossProviderSelection({ instanceId: "codex" }, { instanceId: "codex" })).toBe(false);
+    expect(isCrossProviderSelection(null, { instanceId: "claudeAgent" })).toBe(false);
+    expect(isCrossProviderSelection({ instanceId: "codex" }, null)).toBe(false);
+  });
+
+  it("defers cross-provider switches while a turn is active on both coding threads and bots", () => {
+    const codingCard = card({ kind: "user", status: "running", engineRef: { driver: "codex", id: "s1" } });
+    const botCard = card({ kind: "bot", status: "running", engineRef: { driver: "codex", id: "s2" } });
+
+    const codingLock = deriveProviderLock(codingCard, handoffEntries, { providerHandoff: true });
+    const botLock = deriveProviderLock(botCard, handoffEntries, { providerHandoff: true });
+    expect(codingLock).toEqual({ driver: "codex", acpAgentId: null, handoff: true });
+    expect(botLock).toBeNull();
+
+    // Both coding threads and bots defer when switching across providers during an active turn.
+    expect(
+      shouldDeferProviderSwitch({
+        current: codingCard.engine.modelSelection,
+        next: { instanceId: "claudeAgent" },
+        turnActive: true,
+      }),
+    ).toBe(true);
+    expect(
+      shouldDeferProviderSwitch({
+        current: botCard.engine.modelSelection,
+        next: { instanceId: "claudeAgent" },
+        turnActive: true,
+      }),
+    ).toBe(true);
+
+    // Same-provider model changes and idle threads do not defer.
+    expect(
+      shouldDeferProviderSwitch({
+        current: codingCard.engine.modelSelection,
+        next: { instanceId: "codex" },
+        turnActive: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldDeferProviderSwitch({
+        current: botCard.engine.modelSelection,
+        next: { instanceId: "claudeAgent" },
+        turnActive: false,
+      }),
+    ).toBe(false);
   });
 });

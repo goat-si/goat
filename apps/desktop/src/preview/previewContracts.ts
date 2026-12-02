@@ -77,6 +77,19 @@ export interface DesktopPreviewOpenLinkEvent {
   background: boolean;
 }
 
+export interface DesktopPreviewFindInput {
+  readonly tabId: string;
+  readonly text: string;
+  readonly forward: boolean;
+  readonly newSession: boolean;
+}
+
+export interface DesktopPreviewFindResult {
+  readonly tabId: string;
+  readonly activeMatchOrdinal: number;
+  readonly matches: number;
+}
+
 /** GOAT 2 (automation port): open (with url) or close a thread's agent Browser tab; tabId is the registry tab id. */
 /**
  * P3-S: a relayed request's deadline for the renderer. Main and renderer do not share a monotonic clock, so main
@@ -192,6 +205,9 @@ export interface DesktopPreviewBridge {
   hardReload: (tabId: string) => Promise<void>;
   setAudioMuted: (tabId: string, audioMuted: boolean) => Promise<void>;
   openDevTools: (tabId: string) => Promise<void>;
+  findInPage: (input: DesktopPreviewFindInput) => Promise<void>;
+  stopFindInPage: (tabId: string) => Promise<void>;
+  onFindResult: (listener: (event: DesktopPreviewFindResult) => void) => () => void;
   getPreviewConfig: (environmentId: string, profileId?: string) => Promise<DesktopPreviewWebviewConfig>;
   onStateChange: (listener: (tabId: string, state: DesktopPreviewTabState) => void) => () => void;
   onOpenLink: (listener: (event: DesktopPreviewOpenLinkEvent) => void) => () => void;

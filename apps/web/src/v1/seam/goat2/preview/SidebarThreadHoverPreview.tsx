@@ -1,22 +1,32 @@
 // Seam wrapper that adds live Hover Preview (ThreadHoverPreviewCard) to a sidebar thread row
 // whenever that thread has an active browser tab or live agent cursor space.
-// Always renders a stable wrapper element (never remounting children on space changes) and uses
-// per-thread shallow selectors so 60fps cursor coordinate updates never re-render sidebar rows.
+// Supports pure Fragment attachment via threadKey (preserving strict <ul> > <li> markup),
+// keyboard focus/blur support, mutual exclusion across nested launch-group rows, real per-thread
+// environmentId resolution, and coordinate-free cursor subscriptions.
 import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
-import { ThreadId } from "@goat/contracts";
-import { useRef, useState, type ReactNode } from "react";
+import { EnvironmentId, ThreadId } from "@goat/contracts";
+import {
+  cloneElement,
+  isValidElement,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FocusEvent as ReactFocusEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactElement,
+  type ReactNode,
+  type Ref,
+} from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useRightPanelStore, type RightPanelSurface } from "../../../rightPanelStore";
 import { useGoat2BrowserTabsStore } from "../../previewStateStore";
-import {
-  selectThreadAgentCursorSummary,
-  useAgentCursorStore,
-} from "../browser/agentCursorStore";
+import { useThreadAgentCursorSummary } from "../browser/agentCursorStore";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import {
   buildThreadSpacePreviewFromSlice,
   useSpaceThumbnailStore,
   type SpacePreviewCard,
+  type SpaceThumbnailEntry,
   type ThreadSpacePreview,
 } from "./spacePreviewModel";
 import { ThreadHoverPreviewCard, type HoverAnchorRect } from "./ThreadHoverPreviewCard";
@@ -24,6 +34,10 @@ import { useHoverPreviewIntent } from "./useHoverPreviewIntent";
 
 export interface SidebarThreadHoverPreviewProps {
   readonly threadId: string;
+  /** Thread's actual environment/machine ID; falls back to local environment when absent. */
+  readonly environmentId?: EnvironmentId | string | null | undefined;
+  /** Scoped thread key matching [data-sidebar-row] / [data-thread-item] for fragment attachment without extra DOM wrappers. */
+  readonly threadKey?: string | undefined;
   readonly threadTitle: string;
   readonly card: SpacePreviewCard | undefined;
   readonly isActive: boolean;
@@ -34,31 +48,74 @@ export interface SidebarThreadHoverPreviewProps {
 
 const EMPTY_SURFACES: ReadonlyArray<RightPanelSurface> = [];
 
+function escapeAttr(value: string): string {
+  if (typeof CSS !== "undefined" && typeof CSS.escape === "function") return CSS.escape(value);
+  return value.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
+}
+
+function isNestedPreviewTarget(target: EventTarget | null, host: HTMLElement | null): boolean {
+  if (!host || !(target instanceof Element)) return false;
+  const closest = target.closest("[data-sidebar-hover-preview-trigger]");
+  return closest !== null && closest !== host;
+}
+
+function assignRef<T>(ref: Ref<T> | undefined, value: T): void {
+  if (typeof ref === "function") {
+    ref(value);
+  } else if (ref && typeof ref === "object" && "current" in ref) {
+    (ref as { current: T }).current = value;
+  }
+}
+
 export function SidebarThreadHoverPreview(props: SidebarThreadHoverPreviewProps) {
-  const { threadId, threadTitle, card, isActive, dragging, onOpenThread, children } = props;
-  const triggerRef = useRef<HTMLDivElement | null>(null);
+  const {
+    threadId,
+    environmentId,
+    threadKey: explicitThreadKey,
+    threadTitle,
+    card,
+    isActive,
+    dragging,
+    onOpenThread,
+    children,
+  } = props;
+  const triggerRef = useRef<HTMLElement | null>(null);
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const pointerDownInsideRef = useRef(false);
   const [anchorRect, setAnchorRect] = useState<HoverAnchorRect | null>(null);
 
-  const threadRef = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId));
-  const threadKey = scopedThreadKey(threadRef);
+  const resolvedEnvId =
+    environmentId && environmentId.length > 0
+      ? EnvironmentId.make(environmentId)
+      : GOAT2_ENVIRONMENT_ID;
+  const threadRef = scopeThreadRef(resolvedEnvId, ThreadId.make(threadId));
+  const resolvedThreadKey = explicitThreadKey ?? scopedThreadKey(threadRef);
 
-  const browserState = useGoat2BrowserTabsStore((state) => state.byThreadKey[threadKey]);
-  const panelState = useRightPanelStore((state) => state.byThreadKey[threadKey]);
-  const cursor = useAgentCursorStore(
-    useShallow((state) => selectThreadAgentCursorSummary(state.byThreadId, threadId)),
-  );
+  const browserState = useGoat2BrowserTabsStore((state) => state.byThreadKey[resolvedThreadKey]);
+  const panelState = useRightPanelStore((state) => state.byThreadKey[resolvedThreadKey]);
+  const cursor = useThreadAgentCursorSummary(threadId);
   const threadThumbPrefix = `${threadId}\u0000`;
   const thumbnailsByKey = useSpaceThumbnailStore(
     useShallow((state) => {
-      const matched: Record<string, string> = {};
-      for (const [key, url] of Object.entries(state.byKey)) {
-        if (key.startsWith(threadThumbPrefix)) matched[key] = url;
+      const matched: Record<string, SpaceThumbnailEntry> = {};
+      for (const [key, entry] of Object.entries(state.byKey)) {
+        if (key.startsWith(threadThumbPrefix)) matched[key] = entry;
+      }
+      return matched;
+    }),
+  );
+  const privateByKey = useSpaceThumbnailStore(
+    useShallow((state) => {
+      const matched: Record<string, true> = {};
+      for (const [key, flag] of Object.entries(state.privateByKey)) {
+        if (key.startsWith(threadThumbPrefix)) matched[key] = flag;
       }
       return matched;
     }),
   );
 
   const space = buildThreadSpacePreviewFromSlice({
+    environmentId: resolvedEnvId,
     threadId,
     isActiveThread: isActive,
     browserState,
@@ -66,6 +123,7 @@ export function SidebarThreadHoverPreview(props: SidebarThreadHoverPreviewProps)
     activeSurfaceId: panelState?.activeSurfaceId ?? null,
     cursor,
     thumbnailsByKey,
+    privateByKey,
     card,
     fallbackTitle: threadTitle,
   });
@@ -74,13 +132,17 @@ export function SidebarThreadHoverPreview(props: SidebarThreadHoverPreviewProps)
   const hover = useHoverPreviewIntent({
     enabled,
     dismissKey: `${isActive}:${dragging}`,
+    group: "sidebar",
   });
 
-  const measureAnchor = () => {
-    const node = triggerRef.current;
+  const measureAnchor = (element?: HTMLElement | null) => {
+    const node = element ?? triggerRef.current;
     if (!node) return;
     // display: contents generates no layout box, so measure the rendered row element inside it.
-    const box = node.firstElementChild instanceof HTMLElement ? node.firstElementChild : node;
+    const box =
+      node.classList.contains("contents") && node.firstElementChild instanceof HTMLElement
+        ? node.firstElementChild
+        : node;
     const rect = box.getBoundingClientRect();
     setAnchorRect({
       left: rect.left,
@@ -92,49 +154,248 @@ export function SidebarThreadHoverPreview(props: SidebarThreadHoverPreviewProps)
     });
   };
 
+  const latestHandlersRef = useRef({
+    enabled,
+    open: hover.open,
+    onTriggerEnter: hover.onTriggerEnter,
+    onTriggerLeave: hover.onTriggerLeave,
+    closeImmediately: hover.closeImmediately,
+    measureAnchor,
+  });
+  latestHandlersRef.current = {
+    enabled,
+    open: hover.open,
+    onTriggerEnter: hover.onTriggerEnter,
+    onTriggerLeave: hover.onTriggerLeave,
+    closeImmediately: hover.closeImmediately,
+    measureAnchor,
+  };
+
+  const hasSpace = space !== null;
+  const useFragmentDomAttachment = explicitThreadKey !== undefined;
+
+  // ratchet-allow react-effect-hooks -- attaches hover/focus preview listeners directly onto the rendered [data-sidebar-row] element so <ul> keeps strictly <li> direct children
+  useLayoutEffect(() => {
+    if (!useFragmentDomAttachment || typeof document === "undefined") return;
+    const escaped = escapeAttr(explicitThreadKey);
+    const targetEl =
+      document.querySelector<HTMLElement>(`[data-sidebar-row="${escaped}"]`) ??
+      document.querySelector<HTMLElement>(`[data-thread-item="${escaped}"]`);
+    triggerRef.current = targetEl;
+    if (!targetEl) return;
+
+    if (hasSpace) {
+      targetEl.setAttribute("data-sidebar-hover-preview-trigger", threadId);
+    } else {
+      targetEl.removeAttribute("data-sidebar-hover-preview-trigger");
+    }
+
+    const onPointerEnter = (event: PointerEvent) => {
+      const h = latestHandlersRef.current;
+      if (!h.enabled || isNestedPreviewTarget(event.target, targetEl)) return;
+      event.stopPropagation();
+      h.measureAnchor(targetEl);
+      h.onTriggerEnter();
+    };
+    const onPointerLeave = (event: PointerEvent) => {
+      const h = latestHandlersRef.current;
+      if (!h.enabled || isNestedPreviewTarget(event.target, targetEl)) return;
+      h.onTriggerLeave();
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      if (isNestedPreviewTarget(event.target, targetEl)) return;
+      pointerDownInsideRef.current = true;
+      queueMicrotask(() => {
+        pointerDownInsideRef.current = false;
+      });
+      const h = latestHandlersRef.current;
+      if (h.open) h.closeImmediately();
+    };
+    const onFocusIn = (event: FocusEvent) => {
+      const h = latestHandlersRef.current;
+      if (!h.enabled || pointerDownInsideRef.current || isNestedPreviewTarget(event.target, targetEl)) return;
+      event.stopPropagation();
+      h.measureAnchor(targetEl);
+      h.onTriggerEnter();
+    };
+    const onFocusOut = (event: FocusEvent) => {
+      const next = event.relatedTarget;
+      if (next instanceof Node && (targetEl.contains(next) || cardRef.current?.contains(next))) {
+        return;
+      }
+      latestHandlersRef.current.closeImmediately();
+    };
+
+    targetEl.addEventListener("pointerenter", onPointerEnter);
+    targetEl.addEventListener("pointerleave", onPointerLeave);
+    targetEl.addEventListener("pointerdown", onPointerDown);
+    targetEl.addEventListener("focusin", onFocusIn);
+    targetEl.addEventListener("focusout", onFocusOut);
+    return () => {
+      targetEl.removeEventListener("pointerenter", onPointerEnter);
+      targetEl.removeEventListener("pointerleave", onPointerLeave);
+      targetEl.removeEventListener("pointerdown", onPointerDown);
+      targetEl.removeEventListener("focusin", onFocusIn);
+      targetEl.removeEventListener("focusout", onFocusOut);
+      if (targetEl.getAttribute("data-sidebar-hover-preview-trigger") === threadId) {
+        targetEl.removeAttribute("data-sidebar-hover-preview-trigger");
+      }
+      if (triggerRef.current === targetEl) triggerRef.current = null;
+    };
+  }, [useFragmentDomAttachment, explicitThreadKey, hasSpace, threadId]);
+
   const handleJump = (target: ThreadSpacePreview) => {
     hover.closeImmediately();
     onOpenThread(target.threadId);
     if (target.tabId !== null) {
       useRightPanelStore
         .getState()
-        .openBrowser(scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(target.threadId)), target.tabId);
+        .openBrowser(
+          scopeThreadRef(target.environmentId, ThreadId.make(target.threadId)),
+          target.tabId,
+        );
     }
   };
 
+  const handleCardBlur = (event: ReactFocusEvent<HTMLDivElement>) => {
+    const next = event.relatedTarget;
+    if (
+      next instanceof Node &&
+      (cardRef.current?.contains(next) || triggerRef.current?.contains(next))
+    ) {
+      return;
+    }
+    hover.closeImmediately();
+  };
+
+  const handleReactPointerEnter = (event: ReactPointerEvent<HTMLElement>) => {
+    if (!enabled || isNestedPreviewTarget(event.target, triggerRef.current)) return;
+    event.stopPropagation();
+    measureAnchor();
+    hover.onTriggerEnter();
+  };
+
+  const handleReactPointerLeave = (event: ReactPointerEvent<HTMLElement>) => {
+    if (!enabled || isNestedPreviewTarget(event.target, triggerRef.current)) return;
+    hover.onTriggerLeave();
+  };
+
+  const handleReactPointerDown = (event: ReactPointerEvent<HTMLElement>) => {
+    if (isNestedPreviewTarget(event.target, triggerRef.current)) return;
+    if (event.target instanceof Node && triggerRef.current?.contains(event.target)) {
+      pointerDownInsideRef.current = true;
+      queueMicrotask(() => {
+        pointerDownInsideRef.current = false;
+      });
+      if (hover.open) hover.closeImmediately();
+    }
+  };
+
+  const handleReactFocus = (event: ReactFocusEvent<HTMLElement>) => {
+    if (!enabled || pointerDownInsideRef.current || isNestedPreviewTarget(event.target, triggerRef.current)) {
+      return;
+    }
+    if (!(event.target instanceof Node) || !triggerRef.current?.contains(event.target)) return;
+    event.stopPropagation();
+    measureAnchor();
+    hover.onTriggerEnter();
+  };
+
+  const handleReactBlur = (event: ReactFocusEvent<HTMLElement>) => {
+    const next = event.relatedTarget;
+    if (
+      next instanceof Node &&
+      (triggerRef.current?.contains(next) || cardRef.current?.contains(next))
+    ) {
+      return;
+    }
+    hover.closeImmediately();
+  };
+
+  const previewCard =
+    hover.open && space !== null ? (
+      <ThreadHoverPreviewCard
+        spaces={[space]}
+        anchorRect={anchorRect}
+        side="right"
+        cardRef={cardRef}
+        onPointerEnter={hover.onCardEnter}
+        onPointerLeave={hover.onCardLeave}
+        onBlur={handleCardBlur}
+        onJump={handleJump}
+      />
+    ) : null;
+
+  if (useFragmentDomAttachment) {
+    return (
+      <>
+        {children}
+        {previewCard}
+      </>
+    );
+  }
+
+  // Standalone direct <li> child (e.g. inside a <ul> without explicit threadKey): clone without adding a <div> wrapper.
+  if (isValidElement(children) && children.type === "li") {
+    const liElement = children as ReactElement<
+      Record<string, unknown> & { readonly ref?: Ref<HTMLLIElement> }
+    >;
+    const existingRef = liElement.props.ref;
+    const origEnter = liElement.props.onPointerEnter as ((e: ReactPointerEvent<HTMLLIElement>) => void) | undefined;
+    const origLeave = liElement.props.onPointerLeave as ((e: ReactPointerEvent<HTMLLIElement>) => void) | undefined;
+    const origDown = liElement.props.onPointerDown as ((e: ReactPointerEvent<HTMLLIElement>) => void) | undefined;
+    const origFocus = liElement.props.onFocus as ((e: ReactFocusEvent<HTMLLIElement>) => void) | undefined;
+    const origBlur = liElement.props.onBlur as ((e: ReactFocusEvent<HTMLLIElement>) => void) | undefined;
+
+    return (
+      <>
+        {cloneElement(liElement, {
+          ref: (node: HTMLLIElement | null) => {
+            triggerRef.current = node;
+            assignRef(existingRef, node);
+          },
+          "data-sidebar-hover-preview-trigger": hasSpace ? threadId : undefined,
+          onPointerEnter: (event: ReactPointerEvent<HTMLLIElement>) => {
+            origEnter?.(event);
+            handleReactPointerEnter(event);
+          },
+          onPointerLeave: (event: ReactPointerEvent<HTMLLIElement>) => {
+            origLeave?.(event);
+            handleReactPointerLeave(event);
+          },
+          onPointerDown: (event: ReactPointerEvent<HTMLLIElement>) => {
+            origDown?.(event);
+            handleReactPointerDown(event);
+          },
+          onFocus: (event: ReactFocusEvent<HTMLLIElement>) => {
+            origFocus?.(event);
+            handleReactFocus(event);
+          },
+          onBlur: (event: ReactFocusEvent<HTMLLIElement>) => {
+            origBlur?.(event);
+            handleReactBlur(event);
+          },
+        })}
+        {previewCard}
+      </>
+    );
+  }
+
   return (
     <div
-      ref={triggerRef}
-      data-sidebar-hover-preview-trigger={space !== null ? threadId : undefined}
-      className="contents"
-      onPointerEnter={
-        enabled
-          ? () => {
-              measureAnchor();
-              hover.onTriggerEnter();
-            }
-          : undefined
-      }
-      onPointerLeave={enabled ? hover.onTriggerLeave : undefined}
-      onPointerDown={(event) => {
-        if (!hover.open) return;
-        // React portals bubble pointer events through the React tree; ignore presses inside the
-        // portaled preview card so clicking its jump button completes normally.
-        if (!(event.target instanceof Node) || !triggerRef.current?.contains(event.target)) return;
-        hover.closeImmediately();
+      ref={(node) => {
+        triggerRef.current = node;
       }}
+      data-sidebar-hover-preview-trigger={hasSpace ? threadId : undefined}
+      className="contents"
+      onPointerEnter={handleReactPointerEnter}
+      onPointerLeave={handleReactPointerLeave}
+      onPointerDown={handleReactPointerDown}
+      onFocus={handleReactFocus}
+      onBlur={handleReactBlur}
     >
       {children}
-      {hover.open && space !== null ? (
-        <ThreadHoverPreviewCard
-          spaces={[space]}
-          anchorRect={anchorRect}
-          side="right"
-          onPointerEnter={hover.onCardEnter}
-          onPointerLeave={hover.onCardLeave}
-          onJump={handleJump}
-        />
-      ) : null}
+      {previewCard}
     </div>
   );
 }

@@ -1,12 +1,15 @@
 // Floating in-page Find bar mounted inside BrowserSurfaceSlot's overlay layer above the <webview>.
-// Supports forward/backward stepping (Enter / Shift+Enter), match count display, and clean
-// highlight dismissal on Escape, close button, tab switch, or unmount.
+// Supports forward/backward stepping (Enter / Shift+Enter), localized match count display,
+// automatic re-search when reopened with a retained query, Escape dismissal from any control,
+// focus return to the <webview> on close, and clean highlight dismissal on close or unmount.
 import type { DesktopPreviewFindResult } from "@goat/contracts";
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useWebT } from "../../../../i18n";
 import { previewBridge } from "../../../components/preview/previewBridge";
 import { ChevronDownIcon, ChevronUpIcon, SearchIcon, XIcon } from "../../../components/solar";
 import { Button } from "../../../components/ui/button";
 import {
+  focusBrowserWebview,
   runBrowserFindInPage,
   stopBrowserFindInPage,
   subscribeBrowserFindResult,
@@ -19,18 +22,34 @@ export interface BrowserFindBarProps {
   readonly onClose: () => void;
 }
 
+const MAX_FIND_QUERY_LENGTH = 200;
+
 export function BrowserFindBar(props: BrowserFindBarProps) {
   const { runtimeTabId, open, focusNonce, onClose } = props;
+  const t = useWebT();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [query, setQuery] = useState("");
+  const queryRef = useRef(query);
+  queryRef.current = query;
   const [result, setResult] = useState<DesktopPreviewFindResult | null>(null);
 
-  // ratchet-allow react-effect-hooks -- subscribes to desktop or webview find-in-page match count updates while the find bar is open
+  // ratchet-allow react-effect-hooks -- subscribes to find-in-page match updates, restores search highlights when reopened with a retained query, and clears highlights on close/unmount
   useEffect(() => {
     if (!open) return;
-    return subscribeBrowserFindResult(previewBridge, runtimeTabId, (next) => {
+    const unsubscribe = subscribeBrowserFindResult(previewBridge, runtimeTabId, (next) => {
       setResult(next);
     });
+    if (queryRef.current.length > 0) {
+      void runBrowserFindInPage(previewBridge, runtimeTabId, {
+        text: queryRef.current,
+        forward: true,
+        newSession: true,
+      }).catch(() => undefined);
+    }
+    return () => {
+      unsubscribe();
+      void stopBrowserFindInPage(previewBridge, runtimeTabId).catch(() => undefined);
+    };
   }, [open, runtimeTabId]);
 
   // ratchet-allow react-effect-hooks -- focuses and selects the find input whenever Cmd+F opens or refocuses the find bar
@@ -41,14 +60,6 @@ export function BrowserFindBar(props: BrowserFindBarProps) {
     node.focus();
     node.select();
   }, [open, focusNonce]);
-
-  // ratchet-allow react-effect-hooks -- clears page find highlights when the bar closes or unmounts
-  useEffect(() => {
-    if (!open) return;
-    return () => {
-      void stopBrowserFindInPage(previewBridge, runtimeTabId).catch(() => undefined);
-    };
-  }, [open, runtimeTabId]);
 
   if (!open) return null;
 
@@ -79,15 +90,18 @@ export function BrowserFindBar(props: BrowserFindBarProps) {
     setResult(null);
     void stopBrowserFindInPage(previewBridge, runtimeTabId).catch(() => undefined);
     onClose();
+    focusBrowserWebview(runtimeTabId);
   };
 
-  const handleKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+  const handleContainerKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
       handleClose();
-      return;
     }
+  };
+
+  const handleInputKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (event.key === "Enter") {
       if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
       event.preventDefault();
@@ -97,26 +111,40 @@ export function BrowserFindBar(props: BrowserFindBarProps) {
 
   const hasQuery = query.length > 0;
   const countLabel =
-    hasQuery && result !== null ? `${result.matches === 0 ? 0 : result.activeMatchOrdinal} / ${result.matches}` : null;
+    hasQuery && result !== null
+      ? result.matches === 0
+        ? t("browser.find.noMatches")
+        : t("browser.find.matchCount", {
+            current: result.activeMatchOrdinal,
+            total: result.matches,
+          })
+      : null;
+
+  const findLabel = t("browser.find.ariaLabel");
+  const previousLabel = t("browser.find.previous");
+  const nextLabel = t("browser.find.next");
+  const closeLabel = t("browser.find.close");
 
   return (
     <div
       role="search"
-      aria-label="Find in page"
+      aria-label={findLabel}
       data-browser-find-bar=""
-      className="pointer-events-auto absolute top-2 right-3 z-45 flex items-center gap-1 rounded-lg border border-border/80 bg-background/95 px-2 py-1 text-foreground shadow-md backdrop-blur-sm"
+      onKeyDown={handleContainerKeyDown}
+      className="pointer-events-auto absolute top-2 right-3 z-45 flex items-center gap-1 rounded-lg bg-background/95 px-2 py-1 text-foreground shadow-md backdrop-blur-sm"
     >
       <SearchIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
       <input
         ref={inputRef}
         type="text"
+        maxLength={MAX_FIND_QUERY_LENGTH}
         value={query}
         onChange={(event) => handleQueryChange(event.target.value)}
-        onKeyDown={handleKeyDown}
-        placeholder="Find in page"
-        aria-label="Find in page"
+        onKeyDown={handleInputKeyDown}
+        placeholder={t("browser.find.placeholder")}
+        aria-label={findLabel}
         data-browser-find-input=""
-        className="h-6 w-44 min-w-0 bg-transparent text-xs text-foreground outline-none placeholder:text-muted-foreground"
+        className="h-6 w-44 min-w-0 rounded-sm bg-transparent px-1 text-xs text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
       />
       {countLabel !== null ? (
         <span
@@ -133,7 +161,8 @@ export function BrowserFindBar(props: BrowserFindBarProps) {
           variant="ghost"
           size="icon-xs"
           disabled={!hasQuery}
-          aria-label="Previous match"
+          aria-label={previousLabel}
+          title={previousLabel}
           onClick={() => step(false)}
         >
           <ChevronUpIcon className="size-3.5" />
@@ -143,7 +172,8 @@ export function BrowserFindBar(props: BrowserFindBarProps) {
           variant="ghost"
           size="icon-xs"
           disabled={!hasQuery}
-          aria-label="Next match"
+          aria-label={nextLabel}
+          title={nextLabel}
           onClick={() => step(true)}
         >
           <ChevronDownIcon className="size-3.5" />
@@ -152,7 +182,8 @@ export function BrowserFindBar(props: BrowserFindBarProps) {
           type="button"
           variant="ghost"
           size="icon-xs"
-          aria-label="Close find bar"
+          aria-label={closeLabel}
+          title={closeLabel}
           onClick={handleClose}
         >
           <XIcon className="size-3.5" />

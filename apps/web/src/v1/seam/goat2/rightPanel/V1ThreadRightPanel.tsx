@@ -804,6 +804,7 @@ function PresentRightPanel(
         <SpacesChip
           currentThreadId={props.threadId}
           activeSurfaceKind={activeSurface?.kind ?? null}
+          mode={mode}
           cards={props.sideChatParent?.cards}
           onOpenThread={props.onOpenThread}
         />

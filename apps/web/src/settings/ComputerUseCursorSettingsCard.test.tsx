@@ -12,6 +12,10 @@ import { demoWorld } from "../host/demoWorld.ts";
 import { defaultFakeHostSettings, FakeHost } from "../host/fakeHost.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
+import {
+  getAgentCursorSettings,
+  resetAgentCursorSettingsForTests,
+} from "../v1/seam/goat2/browser/agentCursorSettings.ts";
 import { ComputerUseCursorSettingsCard } from "./ComputerUseCursorSettingsCard.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -21,6 +25,7 @@ const cleanups: Array<() => void> = [];
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
   document.body.innerHTML = "";
+  resetAgentCursorSettingsForTests();
   vi.restoreAllMocks();
 });
 
@@ -335,5 +340,64 @@ describe("Settings > Computer use > Cursor", () => {
     await flush();
     expect(document.activeElement).toBe(minimalRadio);
     expect(updateSpy).toHaveBeenNthCalledWith(2, { cursorNameLabel: "minimal" });
+  });
+
+  it("synchronizes local agentCursorSettings in real time on changes and rolls back on write error", async () => {
+    const { client } = makeFakeClient();
+    const updateSpy = vi
+      .spyOn(client, "updateSettings")
+      .mockResolvedValueOnce({ type: "command_result", reqId: "r-ok", ok: true, value: {} })
+      .mockResolvedValueOnce({
+        type: "command_result",
+        reqId: "r-fail",
+        ok: false,
+        error: { code: "permission_denied", reason: "denied", message: "Denied", retryable: false },
+      });
+    let currentSettings = makeBaseSettings({
+      showAgentCursor: true,
+      cursorNameLabel: "minimal",
+      cursorWindowBorder: true,
+    });
+
+    const { container } = await renderWithHost(
+      client,
+      <ComputerUseCursorSettingsCard
+        hostSettings={currentSettings}
+        settingsStatus="live"
+        onSettingsUpdated={(next) => {
+          currentSettings = next;
+        }}
+        locale="en"
+      />,
+    );
+
+    expect(getAgentCursorSettings()).toMatchObject({
+      showAgentCursor: true,
+      nameLabel: "minimal",
+      windowBorder: true,
+      reduceMotion: "system",
+    });
+
+    // Successful toggle updates local browser cursor settings immediately.
+    const showToggle = container.querySelector<HTMLButtonElement>(
+      'button[role="switch"][aria-label="Show agent cursor"]',
+    );
+    await act(async () => {
+      showToggle!.click();
+    });
+    expect(getAgentCursorSettings().showAgentCursor).toBe(false);
+    await flush();
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+    expect(getAgentCursorSettings().showAgentCursor).toBe(false);
+
+    // Failed write rolls back local browser cursor settings to last server value.
+    const borderToggle = container.querySelector<HTMLButtonElement>(
+      'button[role="switch"][aria-label="Window border"]',
+    );
+    await act(async () => {
+      borderToggle!.click();
+    });
+    await flush();
+    expect(getAgentCursorSettings().windowBorder).toBe(true);
   });
 });

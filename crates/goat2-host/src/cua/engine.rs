@@ -27,8 +27,12 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
-use goat2_contracts::{RunId, ThreadId};
+use goat2_contracts::{AgentCursorPoint, RunId, ThreadId};
 use serde_json::{Map, Value, json};
+
+use crate::cursor::{
+    CallKey, CursorHideReason, ScreenCursorPhases, ScreenTargetKind, ScreenTargetRef,
+};
 
 use super::approvals::{AppAnswer, AppApprovals, AppVerdict};
 use super::cursor_sync::{
@@ -233,6 +237,8 @@ struct EngineStopHandle {
     active_kill: Arc<std::sync::Mutex<Option<DriverKillHandle>>>,
     unconfirmed_stop_fenced: Arc<std::sync::atomic::AtomicBool>,
     control_observer: Arc<std::sync::RwLock<Option<ControlStateObserver>>>,
+    cursor_phases: Arc<std::sync::RwLock<Option<ScreenCursorPhases>>>,
+    active_cursor_targets: Arc<std::sync::Mutex<HashMap<(ThreadId, String), ScreenTargetRef>>>,
 }
 
 impl EngineStopHandle {
@@ -280,6 +286,23 @@ impl EngineStopHandle {
             kill.kill_now();
         }
         *self.ready.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        if let Some(phases) = self
+            .cursor_phases
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            let targets: Vec<ScreenTargetRef> = self
+                .active_cursor_targets
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .drain()
+                .map(|(_, target)| target)
+                .collect();
+            for target in &targets {
+                phases.ended(target, CursorHideReason::Ended);
+            }
+        }
         self.publish_state(goat2_contracts::ComputerUseControlState {
             emergency_stopped: true,
             reason: Some(normalized.clone()),
@@ -365,6 +388,10 @@ pub struct CuaAppEngine {
     enabled_default: std::sync::atomic::AtomicBool,
     /// Host-owned native cursor configuration synchronized to the driver.
     cursor_config: std::sync::RwLock<HostCursorConfig>,
+    /// Host-owned agent cursor phase tracker for live cursor snapshot emissions.
+    cursor_phases: Arc<std::sync::RwLock<Option<ScreenCursorPhases>>>,
+    /// Live CUA cursor targets keyed by `(thread, target_id)` for pause/stop cleanup.
+    active_cursor_targets: Arc<std::sync::Mutex<HashMap<(ThreadId, String), ScreenTargetRef>>>,
 }
 
 fn now_ms() -> i64 {
@@ -779,6 +806,8 @@ impl CuaAppEngine {
             settings: std::sync::RwLock::new(None),
             enabled_default: std::sync::atomic::AtomicBool::new(true),
             cursor_config: std::sync::RwLock::new(HostCursorConfig::default()),
+            cursor_phases: Arc::new(std::sync::RwLock::new(None)),
+            active_cursor_targets: Arc::new(std::sync::Mutex::new(HashMap::new())),
         }
     }
 
@@ -807,6 +836,140 @@ impl CuaAppEngine {
             active_kill: self.active_kill.clone(),
             unconfirmed_stop_fenced: self.unconfirmed_stop_fenced.clone(),
             control_observer: self.control_observer.clone(),
+            cursor_phases: self.cursor_phases.clone(),
+            active_cursor_targets: self.active_cursor_targets.clone(),
+        }
+    }
+
+    /// Attaches the host-owned agent cursor phase tracker for live cursor snapshot emissions.
+    pub fn set_cursor_phases(&self, phases: ScreenCursorPhases) {
+        *self
+            .cursor_phases
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some(phases);
+    }
+
+    fn cursor_phases(&self) -> Option<ScreenCursorPhases> {
+        self.cursor_phases
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn app_cursor_target(ctx: &AppCallCtx, bound: Option<&BoundWindow>) -> Option<ScreenTargetRef> {
+        let id = ctx
+            .target_ref
+            .as_ref()
+            .and_then(|r| r.get("id"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                bound
+                    .filter(|b| !b.target_id.is_empty())
+                    .map(|b| b.target_id.clone())
+            })
+            .or_else(|| ctx.binding.map(|b| format!("window:{}", b.window_id)))?;
+        let environment_id = ctx
+            .target_ref
+            .as_ref()
+            .and_then(|r| r.get("environmentId"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(ctx.thread.as_str())
+            .to_owned();
+        let generation = ctx
+            .target_ref
+            .as_ref()
+            .and_then(|r| r.get("generation"))
+            .and_then(Value::as_u64)
+            .or_else(|| bound.map(|b| b.epoch))
+            .unwrap_or(1)
+            .max(1);
+        Some(ScreenTargetRef {
+            thread_id: ctx.thread.clone(),
+            id,
+            kind: ScreenTargetKind::App,
+            environment_id,
+            run_id: ctx.run_id.as_str().to_owned(),
+            turn_id: ctx.turn_id.clone(),
+            generation,
+        })
+    }
+
+    fn remember_cursor_target(&self, target: &ScreenTargetRef) {
+        self.active_cursor_targets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                (target.thread_id.clone(), target.id.clone()),
+                target.clone(),
+            );
+    }
+
+    fn hide_cursor_target(&self, target: &ScreenTargetRef, reason: CursorHideReason) {
+        self.active_cursor_targets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&(target.thread_id.clone(), target.id.clone()));
+        if let Some(phases) = self.cursor_phases() {
+            phases.ended(target, reason);
+        }
+    }
+
+    fn hide_thread_cursors(&self, thread: &ThreadId, reason: CursorHideReason) {
+        let targets: Vec<ScreenTargetRef> = {
+            let mut active = self
+                .active_cursor_targets
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let keys: Vec<_> = active
+                .keys()
+                .filter(|(t, _)| t == thread)
+                .cloned()
+                .collect();
+            keys.into_iter()
+                .filter_map(|key| active.remove(&key))
+                .collect()
+        };
+        if let Some(phases) = self.cursor_phases() {
+            for target in &targets {
+                phases.ended(target, reason);
+            }
+        }
+    }
+
+    fn hide_all_cursors(&self, reason: CursorHideReason) {
+        let targets: Vec<ScreenTargetRef> = self
+            .active_cursor_targets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain()
+            .map(|(_, target)| target)
+            .collect();
+        if let Some(phases) = self.cursor_phases() {
+            for target in &targets {
+                phases.ended(target, reason);
+            }
+        }
+    }
+
+    fn emit_cua_pointer(
+        &self,
+        ctx: &AppCallCtx,
+        tool: &str,
+        forwarded: &Map<String, Value>,
+        window_point: Option<(f64, f64)>,
+        bound: Option<&BoundWindow>,
+    ) {
+        let Some(phases) = self.cursor_phases() else {
+            return;
+        };
+        let Some(target) = Self::app_cursor_target(ctx, bound) else {
+            return;
+        };
+        for (point, acting) in cua_action_points(tool, forwarded, window_point, bound) {
+            phases.pointed(&target, point, acting);
         }
     }
 
@@ -1015,6 +1178,7 @@ impl CuaAppEngine {
 
     /// Stops any active driver and human-input monitor when Computer Use is disabled.
     async fn stop_for_disabled(&self) {
+        self.hide_all_cursors(CursorHideReason::Ended);
         *self.ready.lock().expect("ready cache") = None;
         if let Some(mut kill) = self
             .active_kill
@@ -2069,6 +2233,10 @@ impl CuaAppEngine {
             bound.last_clicked_table_cell = Some(clicked);
         }
         let clear_clicked = prepared.admission.clear_clicked_table_cell;
+        {
+            let bound_ref = inner.bound.get(&key);
+            self.emit_cua_pointer(ctx, tool, &forwarded, window_point, bound_ref);
+        }
         let reply = self
             .send_input(inner, ctx, &key, tool, Value::Object(forwarded), &app)
             .await?;
@@ -2221,6 +2389,10 @@ impl CuaAppEngine {
         let path = validate_menu_input(args.as_object().unwrap_or(&empty), bound, None)
             .map_err(|e| app_error(&e))?;
         let forwarded = json!({"pid": bound.pid, "window_id": bound.window_id, "path": path});
+        if let Some(map) = forwarded.as_object() {
+            let bound_ref = inner.bound.get(&key);
+            self.emit_cua_pointer(ctx, "invoke_menu", map, None, bound_ref);
+        }
         let reply = self
             .send_input(inner, ctx, &key, "invoke_menu", forwarded, &app)
             .await?;
@@ -2498,9 +2670,11 @@ impl CuaAppEngine {
         match verdict {
             Ok(()) => {}
             Err(Refusal::EmergencyStopped) => {
+                self.hide_all_cursors(CursorHideReason::Ended);
                 return Err(Self::emergency_stopped_error());
             }
             Err(Refusal::Paused) => {
+                self.hide_thread_cursors(&ctx.thread, CursorHideReason::HumanInput);
                 let paused_at = self.pause().paused_at();
                 if let Some(at) = paused_at {
                     let _ = self.desk.ask_resume(&ctx.thread, &ctx.run_id, at).await;
@@ -2697,6 +2871,10 @@ impl CuaAppEngine {
             super::desktop::selection_extras::select_text_args(args_map, bound, resolve)
                 .map_err(|e| app_error(&e))?;
         let forwarded = Value::Object(forwarded);
+        if let Some(map) = forwarded.as_object() {
+            let bound_ref = inner.bound.get(&key);
+            self.emit_cua_pointer(ctx, "select_text", map, None, bound_ref);
+        }
         let envelope = self
             .send_input_raw(inner, ctx, &key, "select_text", forwarded.clone(), &app)
             .await?;
@@ -2715,6 +2893,127 @@ impl CuaAppEngine {
         }
         Ok(input_reply("select_text", &envelope, None))
     }
+}
+
+fn cua_pair(value: Option<&Value>) -> Option<(f64, f64)> {
+    let val = value?;
+    if let Some(arr) = val.as_array()
+        && arr.len() >= 2
+    {
+        let x = arr[0].as_f64()?;
+        let y = arr[1].as_f64()?;
+        return (x.is_finite() && y.is_finite()).then_some((x, y));
+    }
+    let obj = val.as_object()?;
+    let x = obj.get("x").and_then(Value::as_f64)?;
+    let y = obj.get("y").and_then(Value::as_f64)?;
+    (x.is_finite() && y.is_finite()).then_some((x, y))
+}
+
+fn normalize_cua_window_point(
+    point: (f64, f64),
+    bound: Option<&BoundWindow>,
+) -> Option<AgentCursorPoint> {
+    if !point.0.is_finite() || !point.1.is_finite() {
+        return None;
+    }
+    let basis = bound.and_then(|b| {
+        b.window_bounds
+            .or(b.frames_basis)
+            .or_else(|| b.latest_screenshot.as_ref().map(|s| s.basis))
+    });
+    let (w, h) = basis
+        .filter(|r| r.w.is_finite() && r.h.is_finite() && r.w > 0.0 && r.h > 0.0)
+        .map(|r| (r.w, r.h))
+        .or_else(|| {
+            bound
+                .and_then(|b| b.latest_screenshot.as_ref())
+                .filter(|s| s.pixel_width > 0.0 && s.pixel_height > 0.0)
+                .map(|s| (s.pixel_width, s.pixel_height))
+        })
+        .unwrap_or((1280.0, 800.0));
+    Some(AgentCursorPoint {
+        fx: (point.0 / w).clamp(0.0, 1.0),
+        fy: (point.1 / h).clamp(0.0, 1.0),
+    })
+}
+
+fn cua_element_cursor_point(token: &str, bound: Option<&BoundWindow>) -> Option<AgentCursorPoint> {
+    let bound = bound?;
+    let placed = bound.frames.as_ref()?.get(token).copied();
+    let basis = bound
+        .window_bounds
+        .or(bound.frames_basis)
+        .or_else(|| bound.latest_screenshot.as_ref().map(|s| s.basis));
+    super::desktop::frames::aim_of(placed, basis).map(|p| AgentCursorPoint { fx: p.fx, fy: p.fy })
+}
+
+fn cua_action_points(
+    tool: &str,
+    forwarded: &Map<String, Value>,
+    window_point: Option<(f64, f64)>,
+    bound: Option<&BoundWindow>,
+) -> Vec<(AgentCursorPoint, bool)> {
+    let token_point = |key: &str| {
+        forwarded
+            .get(key)
+            .and_then(Value::as_str)
+            .and_then(|token| cua_element_cursor_point(token, bound))
+    };
+    let pixel_point = |x_key: &str, y_key: &str| -> Option<AgentCursorPoint> {
+        let x = forwarded.get(x_key).and_then(Value::as_f64)?;
+        let y = forwarded.get(y_key).and_then(Value::as_f64)?;
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        if let Some(shot) = bound
+            .and_then(|b| b.latest_screenshot.as_ref())
+            .filter(|s| s.pixel_width > 0.0 && s.pixel_height > 0.0)
+        {
+            return Some(AgentCursorPoint {
+                fx: (x / shot.pixel_width).clamp(0.0, 1.0),
+                fy: (y / shot.pixel_height).clamp(0.0, 1.0),
+            });
+        }
+        normalize_cua_window_point((x, y), bound)
+    };
+
+    if tool == "drag" {
+        let from_pt = token_point("from_element")
+            .or_else(|| token_point("source_element"))
+            .or_else(|| {
+                cua_pair(
+                    forwarded
+                        .get("from_point")
+                        .or_else(|| forwarded.get("from")),
+                )
+                .and_then(|pt| normalize_cua_window_point(pt, bound))
+            })
+            .or_else(|| pixel_point("from_x", "from_y"))
+            .unwrap_or(AgentCursorPoint { fx: 0.5, fy: 0.5 });
+        let to_pt = token_point("to_element")
+            .or_else(|| token_point("destination_element"))
+            .or_else(|| {
+                cua_pair(forwarded.get("to_point").or_else(|| forwarded.get("to")))
+                    .and_then(|pt| normalize_cua_window_point(pt, bound))
+            })
+            .or_else(|| pixel_point("to_x", "to_y"))
+            .or_else(|| window_point.and_then(|pt| normalize_cua_window_point(pt, bound)))
+            .unwrap_or(AgentCursorPoint { fx: 0.5, fy: 0.5 });
+        return vec![(from_pt, false), (to_pt, true)];
+    }
+
+    let resolved = window_point
+        .and_then(|pt| normalize_cua_window_point(pt, bound))
+        .or_else(|| {
+            cua_pair(forwarded.get("window_point"))
+                .and_then(|pt| normalize_cua_window_point(pt, bound))
+        })
+        .or_else(|| token_point("element_token").or_else(|| token_point("element")))
+        .or_else(|| pixel_point("x", "y"))
+        .unwrap_or(AgentCursorPoint { fx: 0.5, fy: 0.5 });
+    let acting = tool != "move_cursor";
+    vec![(resolved, acting)]
 }
 
 /// An input's reply: the driver's verdict as the effect (refused = nothing sent, unverifiable =
@@ -2941,6 +3240,40 @@ impl AppEngine for CuaAppEngine {
             &self.in_flight_threads,
             ctx.thread.clone(),
         );
+        let cursor_target = if matches!(
+            method,
+            AppMethod::ListApps
+                | AppMethod::ListWindows
+                | AppMethod::ListMenuBarExtras
+                | AppMethod::BindApp
+                | AppMethod::LaunchApp
+                | AppMethod::Hover
+        ) {
+            None
+        } else {
+            let bound = Self::bound_key(&ctx).and_then(|key| inner.bound.get(&key));
+            Self::app_cursor_target(&ctx, bound)
+        };
+        if method == AppMethod::EndForeground {
+            if let Some(target) = cursor_target.as_ref() {
+                self.hide_cursor_target(target, CursorHideReason::Ended);
+            }
+            return Ok(AppReply {
+                value: json!({"ended": true}),
+                effect: Effect::NotSent,
+                image: None,
+            });
+        }
+        let _cursor_guard = match (self.cursor_phases(), cursor_target.as_ref()) {
+            (Some(phases), Some(target)) => {
+                self.remember_cursor_target(target);
+                Some(phases.track(
+                    target,
+                    CallKey::Text(format!("{}\u{0}{}", ctx.cell_id, ctx.call_id)),
+                ))
+            }
+            _ => None,
+        };
         match method {
             AppMethod::ListApps | AppMethod::ListWindows => {
                 self.list(inner, &ctx, method, &args).await
@@ -2950,11 +3283,7 @@ impl AppEngine for CuaAppEngine {
             | AppMethod::GetAccessibilityTree
             | AppMethod::VerifyState => self.observe(inner, &ctx, &args, false).await,
             AppMethod::Screenshot => self.observe(inner, &ctx, &args, true).await,
-            AppMethod::EndForeground => Ok(AppReply {
-                value: json!({"ended": true}),
-                effect: Effect::NotSent,
-                image: None,
-            }),
+            AppMethod::EndForeground => unreachable!("handled above"),
             AppMethod::ListMenuBarExtras => Err(not_sent(
                 "unsupported",
                 "Menu bar extras are outside GOAT's computer use.",
@@ -2999,6 +3328,10 @@ impl AppEngine for CuaAppEngine {
 
     fn set_control_state_observer(&self, observer: ControlStateObserver) {
         CuaAppEngine::set_control_state_observer(self, observer);
+    }
+
+    fn set_cursor_phases(&self, phases: ScreenCursorPhases) {
+        CuaAppEngine::set_cursor_phases(self, phases);
     }
 
     async fn availability_diagnostic(&self, thread: &ThreadId) -> AppAvailabilityDiagnostic {
@@ -5688,5 +6021,178 @@ for raw in sys.stdin:
             .unwrap_err();
         assert_eq!(err.code(), "driver_unavailable");
         assert_eq!(err.effect(), Effect::NotSent);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cua_actions_emit_cursor_phases_points_and_clear_on_end_and_stop() {
+        use crate::cursor::CursorPhaseEvent;
+        use goat2_contracts::AgentCursorPhase;
+
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("calls.jsonl");
+        let extra = r#"
+        if name == "list_apps":
+            send({"jsonrpc": "2.0", "id": req_id, "result": ok_result({"apps": [
+                {"pid": 42, "bundle_id": "com.apple.TextEdit", "name": "TextEdit"}
+            ]})})
+            handled = True
+        elif name == "list_windows":
+            send({"jsonrpc": "2.0", "id": req_id, "result": ok_result({"windows": [
+                {"pid": 42, "window_id": 7, "title": "Doc", "layer": 0, "bounds": {"x": 0, "y": 0, "width": 800, "height": 600}}
+            ]})})
+            handled = True
+"#;
+        let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, extra);
+        let exe = write_fake_mcp_executable(dir.path(), "fake-driver-cursor-phases", &script);
+        let launch = DriverLaunch {
+            executable: exe,
+            state_dir: dir.path().join("cua"),
+            helper: None,
+        };
+        let desk = Arc::new(Desk::default());
+        *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
+        let engine = CuaAppEngine::new(Some(launch), None, desk);
+
+        let events: Arc<std::sync::Mutex<Vec<CursorPhaseEvent>>> = Arc::default();
+        let sink = events.clone();
+        let phases = ScreenCursorPhases::new(move |e| sink.lock().unwrap().push(e));
+        engine.set_cursor_phases(phases);
+
+        // Bind the window first.
+        let _ = engine
+            .call(
+                ctx(None, None),
+                AppMethod::BindApp,
+                json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+            )
+            .await
+            .expect("bind");
+
+        // Trigger a type_text and press_key on the bound window.
+        let _ = engine
+            .call(bound_ctx(), AppMethod::TypeText, json!({"text": "hi"}))
+            .await
+            .expect("type_text");
+        let _ = engine
+            .call(bound_ctx(), AppMethod::PressKey, json!({"key": "Enter"}))
+            .await
+            .expect("press_key");
+
+        // Trigger an invalid invoke_menu error -> guard must settle back to Resting, never stay Thinking.
+        let err = engine
+            .call(bound_ctx(), AppMethod::InvokeMenu, json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), "invalid_argument");
+
+        let recorded = events.lock().unwrap().clone();
+        let phases_seen: Vec<_> = recorded.iter().map(|e| e.snapshot.phase.clone()).collect();
+        assert!(
+            phases_seen.contains(&AgentCursorPhase::Thinking),
+            "{phases_seen:?}"
+        );
+        assert!(
+            phases_seen.contains(&AgentCursorPhase::Acting),
+            "{phases_seen:?}"
+        );
+        assert_eq!(
+            recorded.last().map(|e| &e.snapshot.phase),
+            Some(&AgentCursorPhase::Resting),
+            "error path must settle back to Resting"
+        );
+
+        // EndForeground hides the cursor for the target.
+        let _ = engine
+            .call(bound_ctx(), AppMethod::EndForeground, json!({}))
+            .await
+            .expect("end_foreground");
+        assert_eq!(
+            events.lock().unwrap().last().map(|e| &e.snapshot.phase),
+            Some(&AgentCursorPhase::Hidden)
+        );
+
+        // Start a fresh turn target and verify emergency_stop_all hides its cursor immediately.
+        let mut turn2 = bound_ctx();
+        turn2.turn_id = "turn-2".into();
+        let _ = engine
+            .call(turn2, AppMethod::PressKey, json!({"key": "a"}))
+            .await
+            .expect("turn 2 press_key");
+        assert_eq!(
+            events.lock().unwrap().last().map(|e| &e.snapshot.phase),
+            Some(&AgentCursorPhase::Resting)
+        );
+        let _ = engine.emergency_stop_all("user pressed Esc").await;
+        assert_eq!(
+            events.lock().unwrap().last().map(|e| &e.snapshot.phase),
+            Some(&AgentCursorPhase::Hidden)
+        );
+    }
+
+    #[test]
+    fn cua_action_points_normalizes_window_element_and_drag_coordinates() {
+        let mut bound = BoundWindow::new(
+            json!({"id": "app-1", "kind": "app", "generation": 1}),
+            42,
+            7,
+            "com.apple.TextEdit".into(),
+        );
+        bound.window_bounds = Some(super::super::desktop::frames::Rect {
+            x: 100.0,
+            y: 200.0,
+            w: 1000.0,
+            h: 500.0,
+        });
+        let mut frames = super::super::desktop::frames::ElementFrames::default();
+        frames.insert(
+            "el_1".into(),
+            super::super::desktop::frames::Placed {
+                frame: super::super::desktop::frames::Rect {
+                    x: 300.0,
+                    y: 300.0,
+                    w: 100.0,
+                    h: 50.0,
+                },
+                window: bound.window_bounds,
+            },
+        );
+        bound.frames = Some(frames);
+
+        // Window point (250, 125) on 1000x500 -> (0.25, 0.25), acting = true.
+        let click_pts = cua_action_points("click", &Map::new(), Some((250.0, 125.0)), Some(&bound));
+        assert_eq!(click_pts.len(), 1);
+        assert!(click_pts[0].1);
+        assert!((click_pts[0].0.fx - 0.25).abs() < 1e-6);
+        assert!((click_pts[0].0.fy - 0.25).abs() < 1e-6);
+
+        // Element token center: (300 + 50 - 100)/1000 = 0.25, (300 + 25 - 200)/500 = 0.25.
+        let mut el_args = Map::new();
+        el_args.insert("element_token".into(), json!("el_1"));
+        let el_pts = cua_action_points("click", &el_args, None, Some(&bound));
+        assert_eq!(el_pts.len(), 1);
+        assert!((el_pts[0].0.fx - 0.25).abs() < 1e-6);
+        assert!((el_pts[0].0.fy - 0.25).abs() < 1e-6);
+
+        // Drag emits Moving at `from` and Acting at `to`.
+        let mut drag_args = Map::new();
+        drag_args.insert("from_point".into(), json!([100.0, 100.0]));
+        drag_args.insert("to_point".into(), json!([500.0, 250.0]));
+        let drag_pts = cua_action_points("drag", &drag_args, None, Some(&bound));
+        assert_eq!(drag_pts.len(), 2);
+        assert!(!drag_pts[0].1);
+        assert!((drag_pts[0].0.fx - 0.1).abs() < 1e-6 && (drag_pts[0].0.fy - 0.2).abs() < 1e-6);
+        assert!(drag_pts[1].1);
+        assert!((drag_pts[1].0.fx - 0.5).abs() < 1e-6 && (drag_pts[1].0.fy - 0.5).abs() < 1e-6);
+
+        // move_cursor emits Moving (acting = false).
+        let move_pts = cua_action_points(
+            "move_cursor",
+            &Map::new(),
+            Some((500.0, 250.0)),
+            Some(&bound),
+        );
+        assert_eq!(move_pts.len(), 1);
+        assert!(!move_pts[0].1);
     }
 }
