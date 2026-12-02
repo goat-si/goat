@@ -50,7 +50,7 @@ use crate::remote_links::{HelloCheck, read_hello, ws_config};
 use crate::util::{new_id, now_rfc3339};
 use crate::ws::peer::{
     MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_DISPATCH_LINEAGE, MESH_CAP_UI_START_THREAD,
-    PEER_RPC_PATH, Peer, PeerIo,
+    MESH_CAP_UI_THREAD_CONTROL, PEER_RPC_PATH, Peer, PeerIo,
 };
 
 /// Maximum UTF-16 code units permitted for an `origin.report` summary (v1 `origin.ts`).
@@ -337,6 +337,10 @@ pub enum PeerRpcBody {
     UiStartThread {
         request: UiStartRequest,
     },
+    UiThreadControl {
+        #[serde(deserialize_with = "deserialize_ui_thread_control")]
+        frame: goat2_contracts::ClientFrame,
+    },
     LaunchThread {
         caller_thread_id: ThreadId,
         caller_runtime_mode: RuntimeMode,
@@ -418,6 +422,47 @@ pub struct UiStartRequest {
     pub text: Option<String>,
     pub project_id: Option<ProjectId>,
     pub workspace_strategy: Option<WorkspaceStrategy>,
+}
+
+// The UI operation is closed independently of ClientFrame, whose other variants are not
+// authorized on the peer surface. The target is always local at the receiving host.
+fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<goat2_contracts::ClientFrame, D::Error> {
+    use serde::de::Error;
+    let value = Value::deserialize(d)?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| D::Error::custom("expected UI command"))?;
+    let allowed: &[&str] = match object.get("type").and_then(Value::as_str) {
+        Some("send_input") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "text",
+            "mode",
+            "attachments",
+            "workspaceStrategy",
+        ],
+        Some("stop_thread") => &["type", "reqId", "clientRequestId", "threadId"],
+        Some("resolve_request") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "requestId",
+            "outcome",
+            "text",
+            "answers",
+            "optionId",
+        ],
+        _ => return Err(D::Error::custom("unsupported UI command")),
+    };
+    if object.keys().any(|key| !allowed.contains(&key.as_str())) {
+        return Err(D::Error::custom("unknown UI command field"));
+    }
+    serde_json::from_value(value).map_err(D::Error::custom)
 }
 
 fn default_true() -> bool {
@@ -824,7 +869,7 @@ impl RemoteDispatchService {
         *self.rpc_timeout.lock().unwrap_or_else(|p| p.into_inner()) = timeout;
     }
 
-    fn current_dialer(&self) -> Option<Arc<dyn PeerDialer>> {
+    pub(crate) fn current_dialer(&self) -> Option<Arc<dyn PeerDialer>> {
         self.dialer
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -1092,6 +1137,7 @@ struct PeerRpcClient {
     peer_name: String,
     supports_lineage: bool,
     supports_ui_start: bool,
+    supports_ui_thread_control: bool,
     deadline: tokio::time::Instant,
 }
 
@@ -1201,6 +1247,11 @@ async fn open_and_handshake_peer_rpc(
         .capabilities
         .iter()
         .any(|c| c == MESH_CAP_UI_START_THREAD);
+    let supports_ui_thread_control = hello
+        .hello
+        .capabilities
+        .iter()
+        .any(|c| c == MESH_CAP_UI_THREAD_CONTROL);
 
     Ok(PeerRpcClient {
         socket,
@@ -1209,6 +1260,7 @@ async fn open_and_handshake_peer_rpc(
         peer_name,
         supports_lineage,
         supports_ui_start,
+        supports_ui_thread_control,
         deadline,
     })
 }
@@ -2837,6 +2889,19 @@ pub async fn handle_peer_rpc(host: &Host, peer: &Peer, req: PeerRpcRequest) -> P
     let req_id = req.req_id;
     let result = match req.body {
         PeerRpcBody::UiStartThread { request } => handle_ui_start(host, peer, request).await,
+        PeerRpcBody::UiThreadControl { frame } => {
+            let reply = WsHost::command(host, frame).await;
+            return match serde_json::to_value(reply) {
+                Ok(value) => PeerRpcResponse::ok(req_id, value),
+                Err(_) => PeerRpcResponse::err(
+                    req_id,
+                    ErrorCode::UnknownOutcome,
+                    "unknown_outcome",
+                    "The result could not be encoded; retry with the same request key",
+                    true,
+                ),
+            };
+        }
         PeerRpcBody::LaunchThread {
             caller_thread_id,
             caller_runtime_mode,
@@ -3130,6 +3195,94 @@ fn ui_reply_surface(reply: crate::api::CommandReply) -> SurfaceResult {
         Ok(value) => SurfaceResult::ok(serde_json::to_value(value).unwrap_or_default()),
         Err(error) => SurfaceResult::err(error.code, error.reason, error.message, error.retryable),
     }
+}
+
+/// Route a person's command to the device bound to its machine id. The peer's reply is the
+/// original local command reply, including its idempotency and refusal details.
+pub(crate) async fn ui_thread_control(
+    host: &Host,
+    machine: &MachineRef,
+    mut frame: goat2_contracts::ClientFrame,
+) -> crate::api::CommandReply {
+    let surface_error = |result: SurfaceResult| match result {
+        SurfaceResult::Error { error } => goat2_contracts::CommandError {
+            code: error.code,
+            reason: error.reason,
+            message: error.message,
+            retryable: error.retryable,
+            details: error.details,
+        },
+        _ => crate::api::command_error(crate::api::Reason::Internal, "Invalid peer error"),
+    };
+    let client = open_and_handshake_peer_rpc(&host.inner.remote_dispatch, &machine.node_id)
+        .await
+        .map_err(|result| {
+            let mut error = surface_error(result);
+            if error.reason == "remote_outdated" {
+                error.message = "Update the remote machine to control its threads".into();
+            }
+            error
+        })?;
+    if client.peer_device_id != machine.node_id {
+        return Err(crate::api::command_error(
+            crate::api::Reason::IdentityChanged,
+            "The remote machine identity changed",
+        ));
+    }
+    if !client.supports_ui_thread_control {
+        return Err(goat2_contracts::CommandError {
+            code: ErrorCode::FailedPrecondition,
+            reason: "remote_outdated".into(),
+            message: "Update the remote machine to control its threads".into(),
+            retryable: false,
+            details: None,
+        });
+    }
+    match &mut frame {
+        goat2_contracts::ClientFrame::SendInput { machine, .. }
+        | goat2_contracts::ClientFrame::StopThread { machine, .. }
+        | goat2_contracts::ClientFrame::ResolveRequest { machine, .. } => *machine = None,
+        _ => {
+            return Err(crate::api::command_error(
+                crate::api::Reason::InvalidRequest,
+                "Unsupported remote command",
+            ));
+        }
+    }
+    let (response, _, _) = send_peer_rpc(client, PeerRpcBody::UiThreadControl { frame })
+        .await
+        .map_err(|result| {
+            if matches!(&result, SurfaceResult::Error { error } if error.reason == "payload_too_large" || (error.code == ErrorCode::Internal && error.reason == "internal")) {
+                return surface_error(result);
+            }
+            let mut error = crate::api::command_error(
+                crate::api::Reason::UnknownOutcome,
+                "The remote machine may have applied this command; retry with the same request key",
+            );
+            error.retryable = true;
+            error
+        })?;
+    if !response.ok {
+        let error = response.error.ok_or_else(|| {
+            crate::api::command_error(
+                crate::api::Reason::UnknownOutcome,
+                "The remote machine returned no result; retry with the same request key",
+            )
+        })?;
+        return Err(goat2_contracts::CommandError {
+            code: error.code,
+            reason: error.reason,
+            message: error.message,
+            retryable: error.retryable,
+            details: None,
+        });
+    }
+    serde_json::from_value(response.value.unwrap_or(Value::Null)).map_err(|_| {
+        crate::api::command_error(
+            crate::api::Reason::UnknownOutcome,
+            "The remote machine returned an invalid result; retry with the same request key",
+        )
+    })?
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4447,6 +4600,20 @@ fn status_json(host: &Host, card: ThreadCard) -> Value {
 #[cfg(test)]
 mod unit_tests {
     use super::*;
+
+    #[test]
+    fn ui_control_wire_rejects_other_commands_extra_fields_and_forwarding() {
+        let valid = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame":{"type":"stop_thread", "reqId":"r", "clientRequestId":"c", "threadId":"t"}}});
+        assert!(serde_json::from_value::<PeerRpcRequest>(valid.clone()).is_ok());
+        for field in ["machine", "unexpected"] {
+            let mut invalid = valid.clone();
+            invalid["body"]["frame"][field] = json!({"nodeId":"x", "name":"x"});
+            assert!(serde_json::from_value::<PeerRpcRequest>(invalid).is_err());
+        }
+        let mut invalid = valid;
+        invalid["body"]["frame"]["type"] = json!("archive_thread");
+        assert!(serde_json::from_value::<PeerRpcRequest>(invalid).is_err());
+    }
 
     #[test]
     fn remote_report_framing_quotes_injected_closing_tags_and_unicode_separators() {

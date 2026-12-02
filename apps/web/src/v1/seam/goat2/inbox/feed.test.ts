@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { goat2InboxFeed, inboxDockRequests } from "./feed.ts";
 import type { Goat2InboxSource } from "./source.ts";
+import { threadKey } from "../../../../host/threadIdentity.ts";
 
 type Card = Goat2InboxSource["cards"][string];
 const card = (id: string, patch: Partial<Card> = {}) => ({ id, title: "Thread " + id, updatedAt: "2026-11-29T00:00:00Z", parent: null, ...patch }) as unknown as Card;
@@ -8,6 +9,15 @@ const approval = (requestId: string, at: string) => ({ type: "request.opened", r
 const count = (source: Goat2InboxSource) => goat2InboxFeed(source).items.length;
 
 describe("GOAT 2 inbox feed", () => {
+  it("opens a remote asking thread with its machine-scoped key", () => {
+    const machine = { nodeId: "peer", name: "Peer" };
+    const key = threadKey("same", machine);
+    const source: Goat2InboxSource = {
+      connected: true, waiting: [key], cards: { [key]: card("same", { machine }) },
+      threads: { [key]: { open: [approval("req", "2026-11-29T00:00:00Z")], items: {}, caughtUp: true } },
+    };
+    expect(goat2InboxFeed(source).items[0]).toMatchObject({ from: { threadId: key }, pending: { threadId: key } });
+  });
   it("leaves usage limits out of both the count and the rows (structure/71 §1: the needs-you strip only)", () => {
     const limit = { ...approval("lim-1", "2026-11-29T00:02:00Z"), kind: "usage_limit", summary: "Limit reached" } as unknown as Goat2InboxSource["threads"][string]["open"][number];
     const thread = { open: [approval("req-1", "2026-11-29T00:00:00Z"), limit], items: {}, caughtUp: true };

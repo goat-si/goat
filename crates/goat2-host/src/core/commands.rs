@@ -1231,6 +1231,54 @@ fn reserve_remote_start(host: &Host, key: &str, args: &serde_json::Value) {
     );
 }
 
+/// A person's send, stop or answer naming another mesh machine (kept out of
+/// [handle_merge_back_inner]'s frame: its tests run close to the debug stack limit).
+#[inline(never)]
+fn is_remote_control(host: &Host, frame: &Command) -> bool {
+    match frame {
+        Command::SendInput {
+            machine: Some(machine),
+            ..
+        }
+        | Command::StopThread {
+            machine: Some(machine),
+            ..
+        }
+        | Command::ResolveRequest {
+            machine: Some(machine),
+            ..
+        } => crate::mcp::remote_dispatch::resolve_target_machine(host, machine).is_some(),
+        _ => false,
+    }
+}
+
+/// Forwards a person's command to the machine it names (see [is_remote_control]).
+async fn remote_control_command(
+    host: &Host,
+    frame: Command,
+) -> Result<crate::api::CommandValue, Refused> {
+    let machine = match &frame {
+        Command::SendInput {
+            machine: Some(machine),
+            ..
+        }
+        | Command::StopThread {
+            machine: Some(machine),
+            ..
+        }
+        | Command::ResolveRequest {
+            machine: Some(machine),
+            ..
+        } => machine.clone(),
+        _ => {
+            return Err(command_error(Reason::InvalidRequest, "not a remote command").into());
+        }
+    };
+    crate::mcp::remote_dispatch::ui_thread_control(host, &machine, frame)
+        .await
+        .map_err(Refused::passing_error)
+}
+
 async fn handle_merge_back_inner(
     host: &Host,
     mut frame: Command,
@@ -1583,9 +1631,11 @@ async fn handle_merge_back_inner(
         return reply;
     }
     // External work runs outside the lock so other commands can proceed.
-    let unlocked = matches!(
-        frame,
-        Command::SearchAcpRegistry { .. }
+    let remote_control = is_remote_control(host, &frame);
+    let unlocked = remote_control
+        || matches!(
+            frame,
+            Command::SearchAcpRegistry { .. }
             | Command::PrepareAcpRegistryAgent { .. }
             | Command::RescanGlobalSkills { .. }
             | Command::TerminalOpenTui { .. }
@@ -1611,7 +1661,7 @@ async fn handle_merge_back_inner(
             | Command::OpenMachine { .. }
             | Command::SetMachineInterest { .. }
             | Command::StartThread { machine: Some(_), .. }
-    );
+        );
     let (guard, answered) = if alongside {
         // Not registered: the first call's entry stays the one repeats see.
         drop(guard);
@@ -1644,17 +1694,18 @@ async fn handle_merge_back_inner(
         host,
         key: &key,
         answered,
-        unknown_on_drop: matches!(
-            frame,
-            Command::GitRunAction { .. }
-                | Command::GitCreateBranch { .. }
-                | Command::GitCheckoutBranch { .. }
-                | Command::GitDeleteBranch { .. }
-                | Command::StartThread {
-                    machine: Some(_),
-                    ..
-                }
-        ),
+        unknown_on_drop: remote_control
+            || matches!(
+                frame,
+                Command::GitRunAction { .. }
+                    | Command::GitCreateBranch { .. }
+                    | Command::GitCheckoutBranch { .. }
+                    | Command::GitDeleteBranch { .. }
+                    | Command::StartThread {
+                        machine: Some(_),
+                        ..
+                    }
+            ),
     };
     // A file save's cached reply keeps no path; a replay rebuilds it from the retry's own arguments
     // (lane C review on be147f7).
@@ -1676,11 +1727,15 @@ async fn handle_merge_back_inner(
     );
     // MCP thread.send_attachments: the person's send_input arm, with the calling run checked by the
     // thread's actor when it admits the input (see [send_with_attachments]).
-    let executed = match caller_run {
-        Some(caller) if matches!(frame, Command::SendInput { .. }) => {
-            Box::pin(execute_send_for(host, frame, caller)).await
+    let executed = if remote_control && caller_run.is_none() {
+        Box::pin(remote_control_command(host, frame)).await
+    } else {
+        match caller_run {
+            Some(caller) if matches!(frame, Command::SendInput { .. }) => {
+                Box::pin(execute_send_for(host, frame, caller)).await
+            }
+            _ => execute(host, frame, arrived, conn_id, conn_alive.as_ref()).await,
         }
-        _ => execute(host, frame, arrived, conn_id, conn_alive.as_ref()).await,
     };
     let _guard = match guard {
         Some(guard) => guard,
@@ -6775,6 +6830,9 @@ impl WsHost for Host {
             .find(|(nid, _, _)| nid == pen_node_id)
             .map(|(_, dev, _)| dev)
     }
+    fn peer_dialer(&self) -> Option<Arc<dyn crate::mcp::remote_dispatch::PeerDialer>> {
+        self.inner.remote_dispatch.current_dialer()
+    }
     fn files_internal_dir(&self) -> Option<std::path::PathBuf> {
         Some(self.inner.opts.data_dir.clone())
     }
@@ -8573,6 +8631,7 @@ mod dedupe_tests {
             rerun: false,
         };
         let same_send = Command::SendInput {
+            machine: None,
             req_id: "r1".into(),
             client_request_id: "c1".into(),
             thread_id: thread_id.clone(),
@@ -8582,6 +8641,7 @@ mod dedupe_tests {
             workspace_strategy: None,
         };
         let diff_text = Command::SendInput {
+            machine: None,
             req_id: "r2".into(),
             client_request_id: "c1".into(),
             thread_id: thread_id.clone(),
@@ -8591,6 +8651,7 @@ mod dedupe_tests {
             workspace_strategy: None,
         };
         let diff_cmd = Command::StopThread {
+            machine: None,
             req_id: "r3".into(),
             client_request_id: "c1".into(),
             thread_id: thread_id.clone(),

@@ -878,7 +878,7 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
     });
 
     // Running remote delegated worker appears in Running agents with its quiet peer pill.
-    const activeRow = container.querySelector('[data-lineage-active-agent="thread:t-remote-run"]');
+    const activeRow = Array.from(container.querySelectorAll<HTMLElement>('[data-lineage-active-agent]')).find(row => row.dataset.lineageActiveAgent === `thread::remote:${JSON.stringify(["peer-b", "t-remote-run"])}`);
     expect(activeRow).not.toBeNull();
     expect(activeRow?.querySelector('[data-agent-peer-pill=""]')?.textContent).toBe("Mac Studio");
 
@@ -889,7 +889,7 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
     act(() => {
       prevToggle?.click();
     });
-    const prevRow = container.querySelector('[data-lineage-previous-agent="thread:t-remote-done"]');
+    const prevRow = Array.from(container.querySelectorAll<HTMLElement>('[data-lineage-previous-agent]')).find(row => row.dataset.lineagePreviousAgent === `thread::remote:${JSON.stringify(["peer-c", "t-remote-done"])}`);
     expect(prevRow).not.toBeNull();
     expect(prevRow?.querySelector('[data-agent-peer-pill=""]')?.textContent).toBe("Linux Runner");
 

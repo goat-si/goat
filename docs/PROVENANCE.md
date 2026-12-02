@@ -68,6 +68,7 @@ All lifted code comes from `goat-si/goat` at origin/dev `437f5b9d38daac712b48ece
 
 | GOAT 2 path | Source path (goat origin/dev) | How |
 |---|---|---|
+| `apps/web/src/host/threadIdentity.ts`, `host/client.ts`, `host/store.ts`, `threads/ThreadMode.tsx`, `agents/project.ts`, `v1/seam/goat2/sidebar/ThreadSidebarList.tsx`, `v1/seam/goat2/sidebar/cardShell.ts` | `packages/client-runtime/src/environment/scoped.ts:11-35`, `apps/web/src/components/sidebar/sidebarPartition.test.ts:159-196` @ `aff016ec4486d50c56662e879ab93d4ad5d371b8` | Adapt v1's machine-scoped thread references and same-ID isolation to GOAT 2 host cards and streams. GOAT 2 uses JSON-encoded remote keys because both parts can contain delimiters; optional machine routing and subscription retry are new host-protocol work. |
 | LICENSE | — | MIT License (`Copyright (c) 2026 goat-si contributors`); T3 Code MIT text preserved in `LICENSES/T3-Code-MIT.txt`, `apps/web/src/v1/LICENSE`, and `packages/v1/LICENSE` |
 | NOTICE | NOTICE | Updated third-party notices: T3 Code scoped to `apps/web/src/v1/`, `packages/v1/`, and tracked lifted files |
 | .gitignore | .gitignore | verbatim |
@@ -3650,6 +3651,9 @@ Pure TS/Web slice wiring v1 thread context chip drag-and-drop into `V1ThreadComp
 |---|---|---|
 | `crates/goat2-host/src/cua/audit_log.rs`, `cua/{desk,engine}.rs` | `apps/server/src/maintenance/MaintenanceAudit.ts:51-82` | Adapted the serialized append-only JSONL writer precedent: create the state directory 0700, append the audit file 0600, serialize writers, write the complete record and sync it. The CUA action schema, attempted/terminal phases and fail-closed effect boundaries are new GOAT 2 behavior; v1 has no `computer-audit.jsonl` implementation to copy. |
 | `apps/web/src/v1/seam/goat2/timeline/screenCellThumbnails.tsx`, `apps/web/src/v1/seam/components/chat/ComputerUseHistorySection.tsx` | `apps/server/src/cua/ComputerUseCallApps.ts:157-162`, `apps/web/src/components/chat/ComputerUseHistorySection.tsx` | Adapted v1's explicit screen-run `cellId` association to the GOAT 2 log seam, restricted to inline host-authored result/error envelopes. Added conservative one-to-one legacy matching, latest-occurrence dedup and terminal-status history thumbnails; no v1 component or styling was copied. |
+# Remote thread controls (lane L1)
+
+- `apps/web/src/threads/ThreadMode.tsx` routes Stop through the selected thread's machine, adapting v1 `apps/web/src/components/ChatView.tsx:1928-1943` at `origin/dev` `aff016ec44`, where the interrupt command uses its environment. GOAT 2's mesh control RPC and machine-qualified outbox are new.
 ## Composer folder drop (2026-12-02)
 
 | GOAT 2 | GOAT 1 (`origin/dev` @ `aff016ec4`) | Treatment |

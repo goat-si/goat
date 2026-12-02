@@ -1,11 +1,13 @@
 // The needs-you dock in GOAT 2's composers (docs/structure/70): wraps @v1/surfaces useV1RequestDock with the host client.
 // The drawer and v1's primary actions render inside a V1Boundary (display: contents), so v1's CSS applies only to them.
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { V1Boundary, useV1RequestDock, type ThreadComputerUseDockState } from "@v1/surfaces";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
 import type { RequestOpened, TurnItem } from "../host/wire.ts";
 import { webT } from "../i18n/index.ts";
 import { CodeCellApprovalContext } from "./CodeCellApprovalContext.tsx";
+import type { MachineRef } from "@goat2/contracts-rs";
+import { newId } from "../host/client.ts";
 
 export interface ComposerDock {
   readonly active: "approval" | "question" | null;
@@ -29,6 +31,7 @@ export interface ComposerDock {
 
 export function useComposerDock(input: {
   threadId: string | null;
+  machine?: MachineRef;
   openRequests: ReadonlyArray<RequestOpened>;
   requestItems: Readonly<Record<string, TurnItem>>;
   /** The thread has lines before the loaded ones (a request's item may be there). */
@@ -47,6 +50,7 @@ export function useComposerDock(input: {
   onImplementPlanInNewThread?: () => void;
 }): ComposerDock {
   const client = useClient();
+  const uncertainAnswer = useRef<{ body: string; key: string; requestId: string } | null>(null);
   const connection = useHostSelector((s) => s.connection, Object.is);
   const { threadId, hasOlder, onImplementPlanInNewThread } = input;
   const dock = useV1RequestDock({
@@ -66,7 +70,14 @@ export function useComposerDock(input: {
     renderCodeCellApproval: (meta) => <CodeCellApprovalContext threadId={input.threadId} meta={meta} />,
     resolve: async (body) => {
       if (!threadId) return webT("dock.error.noHostThread");
-      const r = await client.command({ type: "resolve_request", threadId, ...body });
+      const command = { type: "resolve_request" as const, threadId, ...body, ...(input.machine ? { machine: input.machine } : {}) };
+      // An uncertain answer whose request is no longer open has settled one way or the other: forget its key.
+      if (uncertainAnswer.current && !input.openRequests.some((request) => request.requestId === uncertainAnswer.current?.requestId)) uncertainAnswer.current = null;
+      const fingerprint = input.machine ? JSON.stringify(command) : null;
+      if (fingerprint && uncertainAnswer.current && uncertainAnswer.current.body !== fingerprint) return "The previous answer may have been applied. Retry that answer before sending a different one.";
+      const key = fingerprint ? (uncertainAnswer.current?.body === fingerprint ? uncertainAnswer.current.key : newId()) : undefined;
+      const r = await client.command(command, key);
+      if (fingerprint && key) uncertainAnswer.current = !r.ok && r.error?.code === "unknown_outcome" ? { body: fingerprint, key, requestId: body.requestId } : null;
       return r.ok ? null : (r.error?.message ?? webT("dock.error.hostRefused"));
     },
   });

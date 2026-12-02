@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { HostClient, type CacheStorage } from "./client.ts";
 import { memoryStorage } from "./outbox.ts";
 import { cardsSettled } from "./store.ts";
+import { threadKey } from "./threadIdentity.ts";
 import { watchNeedsYouCount } from "../notifications/needsYouBadge.ts";
 import { demoWorld } from "./demoWorld.ts";
 import type { ClientFrame, HostFrame, ThreadCard } from "./wire.ts";
@@ -25,6 +26,7 @@ class ScriptedTransport implements Transport {
 const base = demoWorld().threads["t-main"]!.card;
 const card = (id: string, seq: number, nodeId?: string): ThreadCard =>
   ({ ...base, id, title: id, cardSeq: seq, ...(nodeId ? { machine: { nodeId, name: "Machine " + nodeId } } : {}) }) as ThreadCard;
+const remoteKey = (id: string, nodeId: string) => threadKey(id, { nodeId });
 const lastSubscribe = (t: ScriptedTransport) => t.sent.filter((f) => f.type === "subscribe_cards").at(-1) as Extract<ClientFrame, { type: "subscribe_cards" }>;
 const bot = demoWorld().bots ? Object.values(demoWorld().bots)[0] : undefined;
 
@@ -57,7 +59,7 @@ describe("remote cards (R-D)", () => {
     const before = client.getSnapshot().state;
     t.emit({ type: "cards_reset", subId: sub.subId, reason: "epoch_changed", epoch: "r2b", machine: { nodeId: "m2", name: "Machine m2" } });
     const s = client.getSnapshot().state;
-    expect(Object.keys(s.cards).sort()).toEqual(["local", "on-m3"]);
+    expect(Object.keys(s.cards).sort()).toEqual(["local", remoteKey("on-m3", "m3")].sort());
     expect(s.bots).toEqual(before.bots);
     expect(s.cardsCaughtUp).toBe(true);
     expect(s.cardCursor).toEqual({ epoch: "e1", cardSeq: 1, remotes: [{ nodeId: "m3", epoch: "r3", cardSeq: 3 }] });
@@ -65,7 +67,7 @@ describe("remote cards (R-D)", () => {
     expect(s.cardsResets).toBe((before.cardsResets ?? 0) + 1);
     // That machine's fresh cards come back (a new projection numbers them from 1 again).
     t.emit({ type: "card_changed", subId: sub.subId, card: card("on-m2", 1, "m2") });
-    expect(client.getSnapshot().state.cards["on-m2"]?.cardSeq).toBe(1);
+    expect(client.getSnapshot().state.cards[remoteKey("on-m2", "m2")]?.cardSeq).toBe(1);
     // A reconnect before its next caught_up resumes without the reset machine's entry.
     t.close();
     t.open();
@@ -99,7 +101,7 @@ describe("remote cards (R-D)", () => {
     t.emit({ type: "card_changed", subId: sub.subId, card: card("new-m2", 1, "m2") });
     t.emit({ type: "cards_caught_up", subId: sub.subId, cursor: { epoch: "e1", cardSeq: 2, remotes: [{ nodeId: "m2", epoch: "r2b", cardSeq: 1 }] } });
     const s = client.getSnapshot();
-    expect(Object.keys(s.state.cards).sort()).toEqual(["local", "new-m2"]);
+    expect(Object.keys(s.state.cards).sort()).toEqual(["local", remoteKey("new-m2", "m2")].sort());
     expect(s.state.cards.local?.cardSeq).toBe(2);
     expect(s.fromCache).toBe(false);
   });
@@ -126,7 +128,7 @@ describe("remote cards (R-D)", () => {
     t.emit({ type: "cards_reset", subId: resumed.subId, reason: "epoch_changed", epoch: "r2b", machine: { nodeId: "m2", name: "Machine m2" } });
     t.emit({ type: "card_changed", subId: resumed.subId, card: card("fresh-m2", 1, "m2") });
     t.emit({ type: "card_changed", subId: resumed.subId, card: card("partial-m2", 2, "m2") });
-    expect(Object.keys(client.getSnapshot().state.cards).sort()).toEqual(["fresh-m2", "local", "on-m3", "partial-m2"]);
+    expect(Object.keys(client.getSnapshot().state.cards).sort()).toEqual([remoteKey("fresh-m2", "m2"), "local", remoteKey("on-m3", "m3"), remoteKey("partial-m2", "m2")].sort());
     expect(cardsSettled(client.getSnapshot().state)).toBe(false);
     // The connection drops before the catch-up, and partial-m2 is deleted on m2 meanwhile. The next subscribe sends the
     // cursor without m2; the host then sends m2's reset first, all its current cards, then the catch-up (lane C).
@@ -141,27 +143,25 @@ describe("remote cards (R-D)", () => {
     const s = client.getSnapshot().state;
     expect(cardsSettled(s)).toBe(true);
     // The card deleted during the disconnect does not linger; local and m3 cards are untouched.
-    expect(Object.keys(s.cards).sort()).toEqual(["fresh-m2", "local", "on-m3"]);
+    expect(Object.keys(s.cards).sort()).toEqual([remoteKey("fresh-m2", "m2"), "local", remoteKey("on-m3", "m3")].sort());
     expect(s.cardCursor?.remotes?.map((r) => r.nodeId)).toEqual(["m2", "m3"]);
   });
 });
 
 describe("notification readers while a machine replays (R-D review round 2)", () => {
-  it("card watchers wake when a catch-up ends a machine's replay, also without any card change", () => {
+  it("card watchers wake when a catch-up ends a machine's replay, also without any card change", async () => {
     const { t, client, sub } = caughtUp();
     t.emit({ type: "cards_reset", subId: sub.subId, reason: "epoch_changed", epoch: "r2b", machine: { nodeId: "m2", name: "Machine m2" } });
     const seen: boolean[] = [];
     const stop = client.watchCards(() => { seen.push(cardsSettled(client.getSnapshot().state)); }, { intervalMs: 0 });
-    return new Promise<void>((done) => setTimeout(() => {
-      // The machine left the mesh: no cards after its reset, then the catch-up (lane C: always one).
-      t.emit({ type: "cards_caught_up", subId: sub.subId, cursor: { epoch: "e1", cardSeq: 1, remotes: [{ nodeId: "m3", epoch: "r3", cardSeq: 3 }] } });
-      setTimeout(() => {
-        stop();
-        expect(seen.at(-1)).toBe(true);
-        expect(Object.keys(client.getSnapshot().state.cards).sort()).toEqual(["local", "on-m3"]);
-        done();
-      }, 20);
-    }, 20));
+    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    expect(seen.at(-1)).toBe(false);
+    // The machine left the mesh: no cards after its reset, then the catch-up (lane C: always one).
+    t.emit({ type: "cards_caught_up", subId: sub.subId, cursor: { epoch: "e1", cardSeq: 1, remotes: [{ nodeId: "m3", epoch: "r3", cardSeq: 3 }] } });
+    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    stop();
+    expect(seen.at(-1)).toBe(true);
+    expect(Object.keys(client.getSnapshot().state.cards).sort()).toEqual(["local", remoteKey("on-m3", "m3")].sort());
   });
 
   it("the needs-you badge does not publish during a machine's replay and publishes the whole count once settled", () => {

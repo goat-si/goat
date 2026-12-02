@@ -63,6 +63,7 @@ fn resolution(
     outcome: RequestOutcome,
 ) -> ClientFrame {
     ClientFrame::ResolveRequest {
+        machine: None,
         req_id: key.into(),
         client_request_id: key.into(),
         thread_id: id.clone(),
