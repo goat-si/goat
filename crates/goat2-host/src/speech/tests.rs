@@ -1345,10 +1345,11 @@ async fn speech_ws_accepts_single_use_ticket_and_rejects_replay_or_origin_mismat
     server.abort();
 }
 
-fn build_pcm16_wav(sample_rate_hz: u32, pcm16: &[u8]) -> Vec<u8> {
+fn build_pcm16_wav_with_channels(sample_rate_hz: u32, channels: u16, pcm16: &[u8]) -> Vec<u8> {
     let data_len = u32::try_from(pcm16.len()).expect("wav data len");
     let riff_size = 36u32 + data_len;
-    let byte_rate = sample_rate_hz * 2;
+    let block_align = channels * 2;
+    let byte_rate = sample_rate_hz * u32::from(block_align);
     let mut out = Vec::with_capacity(44 + pcm16.len());
     out.extend_from_slice(b"RIFF");
     out.extend_from_slice(&riff_size.to_le_bytes());
@@ -1356,15 +1357,19 @@ fn build_pcm16_wav(sample_rate_hz: u32, pcm16: &[u8]) -> Vec<u8> {
     out.extend_from_slice(b"fmt ");
     out.extend_from_slice(&16u32.to_le_bytes());
     out.extend_from_slice(&1u16.to_le_bytes()); // PCM
-    out.extend_from_slice(&1u16.to_le_bytes()); // mono
+    out.extend_from_slice(&channels.to_le_bytes());
     out.extend_from_slice(&sample_rate_hz.to_le_bytes());
     out.extend_from_slice(&byte_rate.to_le_bytes());
-    out.extend_from_slice(&2u16.to_le_bytes()); // block align
+    out.extend_from_slice(&block_align.to_le_bytes()); // block align
     out.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
     out.extend_from_slice(b"data");
     out.extend_from_slice(&data_len.to_le_bytes());
     out.extend_from_slice(pcm16);
     out
+}
+
+fn build_pcm16_wav(sample_rate_hz: u32, pcm16: &[u8]) -> Vec<u8> {
+    build_pcm16_wav_with_channels(sample_rate_hz, 1, pcm16)
 }
 
 #[tokio::test]
@@ -1428,6 +1433,14 @@ async fn speech_http_status_and_models_require_auth_and_report_honest_availabili
     assert_eq!(status.state, SpeechCapabilityState::Unavailable);
     assert!(status.reason.is_some());
     assert_eq!(status.active_sessions, 0);
+    assert_eq!(status.models_dir, SPEECH_MODELS_RELATIVE_DIR);
+    assert!(
+        !status
+            .models_dir
+            .contains(&tmp.path().display().to_string()),
+        "modelsDir must never leak host absolute paths: {}",
+        status.models_dir
+    );
     assert_eq!(
         status.models,
         vec![InstalledSpeechModel {
@@ -1445,6 +1458,14 @@ async fn speech_http_status_and_models_require_auth_and_report_honest_availabili
         .expect("auth models req");
     assert_eq!(models_resp.status(), reqwest::StatusCode::OK);
     let models_body: SpeechModelsResponse = models_resp.json().await.expect("parse models");
+    assert_eq!(models_body.models_dir, SPEECH_MODELS_RELATIVE_DIR);
+    assert!(
+        !models_body
+            .models_dir
+            .contains(&tmp.path().display().to_string()),
+        "modelsDir must never leak host absolute paths: {}",
+        models_body.models_dir
+    );
     assert_eq!(models_body.models, status.models);
 
     // Dynamically attach a backend -> status transitions cleanly to ready
@@ -1573,7 +1594,7 @@ async fn speech_http_transcribe_enforces_auth_bounds_honest_503_and_gpu_fallback
         .post(format!("{url}?locale=en"))
         .bearer_auth("tok-http")
         .header("Content-Type", "audio/wav")
-        .body(wav_bytes)
+        .body(wav_bytes.clone())
         .send()
         .await
         .expect("wav transcribe");
@@ -1583,7 +1604,189 @@ async fn speech_http_transcribe_enforces_auth_bounds_honest_503_and_gpu_fallback
     assert_eq!(wav_json["text"], "final:3200b:24000:en:cpu");
     assert_eq!(wav_json["totalBytes"], 3200);
 
+    // 7. WAV with matching ?sampleRateHz= succeeds and uses WAV header rate
+    let wav_matching = client
+        .post(format!("{url}?sampleRateHz=24000&locale=en"))
+        .bearer_auth("tok-http")
+        .header("Content-Type", "audio/wav")
+        .body(wav_bytes.clone())
+        .send()
+        .await
+        .expect("wav matching rate");
+    assert_eq!(wav_matching.status(), reqwest::StatusCode::OK);
+    let wav_matching_json: serde_json::Value = wav_matching.json().await.expect("matching json");
+    assert_eq!(wav_matching_json["text"], "final:3200b:24000:en:cpu");
+
+    // 8. WAV with mismatched ?sampleRateHz= is rejected with 400 (WAV header is authoritative)
+    let wav_mismatch = client
+        .post(format!("{url}?sampleRateHz=16000&locale=en"))
+        .bearer_auth("tok-http")
+        .header("Content-Type", "audio/wav")
+        .body(wav_bytes)
+        .send()
+        .await
+        .expect("wav mismatch rate");
+    assert_eq!(wav_mismatch.status(), reqwest::StatusCode::BAD_REQUEST);
+    let mismatch_json: serde_json::Value = wav_mismatch.json().await.expect("mismatch json");
+    assert_eq!(mismatch_json["ok"], false);
+    assert_eq!(mismatch_json["code"], "invalid_audio");
+    assert!(
+        mismatch_json["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("does not match WAV header sample rate")
+    );
+
+    // 9. Stereo (2-channel) WAV is rejected with 400
+    let stereo_wav = build_pcm16_wav_with_channels(16_000, 2, &pcm16);
+    let stereo_resp = client
+        .post(format!("{url}?locale=en"))
+        .bearer_auth("tok-http")
+        .header("Content-Type", "audio/wav")
+        .body(stereo_wav)
+        .send()
+        .await
+        .expect("stereo wav");
+    assert_eq!(stereo_resp.status(), reqwest::StatusCode::BAD_REQUEST);
+    let stereo_json: serde_json::Value = stereo_resp.json().await.expect("stereo json");
+    assert_eq!(stereo_json["ok"], false);
+    assert_eq!(stereo_json["code"], "invalid_audio");
+    assert!(
+        stereo_json["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("mono (1-channel)")
+    );
+
     assert_eq!(service.active_session_count(), 0);
+    server.abort();
+}
+
+struct CountingGatedBackend {
+    in_flight: AtomicUsize,
+    target_in_flight: usize,
+    saturated_notify: Arc<tokio::sync::Notify>,
+    release_rx: watch::Receiver<bool>,
+}
+
+#[async_trait]
+impl SpeechBackend for CountingGatedBackend {
+    async fn transcribe_chunk(
+        &self,
+        _session_id: &str,
+        _config: &SpeechSessionConfig,
+        _pcm16: &[u8],
+        _accelerator: &ActiveAccelerator,
+    ) -> Result<Option<String>, SpeechBackendError> {
+        let prev = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        if prev >= self.target_in_flight {
+            self.saturated_notify.notify_waiters();
+        }
+        let mut rx = self.release_rx.clone();
+        let _ = rx.wait_for(|open| *open).await;
+        Ok(None)
+    }
+
+    async fn finish_session(
+        &self,
+        _session_id: &str,
+        _config: &SpeechSessionConfig,
+        total_bytes: u64,
+        accelerator: &ActiveAccelerator,
+    ) -> Result<String, SpeechBackendError> {
+        Ok(format!("ok:{total_bytes}b:{}", accelerator.label()))
+    }
+}
+
+#[tokio::test]
+async fn speech_http_transcribe_enforces_concurrency_limit_and_recovers() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (release_tx, release_rx) = watch::channel(false);
+    let saturated_notify = Arc::new(tokio::sync::Notify::new());
+    let backend = Arc::new(CountingGatedBackend {
+        in_flight: AtomicUsize::new(0),
+        target_in_flight: SPEECH_HTTP_TRANSCRIBE_MAX_CONCURRENT,
+        saturated_notify: saturated_notify.clone(),
+        release_rx,
+    });
+    let service = SpeechService::with_components(
+        tmp.path().to_path_buf(),
+        "tok-limit".to_owned(),
+        backend.clone(),
+        AccelerationStateMachine::new(AccelerationPreference::Cpu, false, "cpu"),
+    );
+    let (port, server) = spawn_speech_server(service.clone()).await;
+    let client = reqwest::Client::new();
+    let url = format!("http://127.0.0.1:{port}{SPEECH_TRANSCRIBE_PATH}");
+    let pcm16 = vec![0x12u8; 640];
+
+    let notified = saturated_notify.notified();
+    tokio::pin!(notified);
+    notified.as_mut().enable();
+    let mut handles = Vec::with_capacity(SPEECH_HTTP_TRANSCRIBE_MAX_CONCURRENT);
+    for _ in 0..SPEECH_HTTP_TRANSCRIBE_MAX_CONCURRENT {
+        let c = client.clone();
+        let u = url.clone();
+        let body = pcm16.clone();
+        handles.push(tokio::spawn(async move {
+            c.post(u)
+                .bearer_auth("tok-limit")
+                .header("Content-Type", "audio/pcm")
+                .body(body)
+                .send()
+                .await
+                .expect("in-flight transcribe request")
+        }));
+    }
+
+    // Wait until all max concurrent requests are actively inside the backend.
+    if backend.in_flight.load(Ordering::SeqCst) < SPEECH_HTTP_TRANSCRIBE_MAX_CONCURRENT {
+        tokio::time::timeout(Duration::from_secs(5), notified)
+            .await
+            .expect("all concurrent requests entered backend");
+    }
+
+    // One additional concurrent request must be rejected immediately with 429 speech_busy.
+    let busy_resp = client
+        .post(&url)
+        .bearer_auth("tok-limit")
+        .header("Content-Type", "audio/pcm")
+        .body(pcm16.clone())
+        .send()
+        .await
+        .expect("busy transcribe request");
+    assert_eq!(busy_resp.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+    let busy_json: serde_json::Value = busy_resp.json().await.expect("429 json");
+    assert_eq!(busy_json["ok"], false);
+    assert_eq!(busy_json["code"], "speech_busy");
+    assert!(
+        busy_json["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("too many concurrent transcription requests")
+    );
+
+    // Release in-flight requests and verify all complete cleanly.
+    release_tx.send_replace(true);
+    for handle in handles {
+        let resp = handle.await.expect("join handle");
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    }
+
+    // Subsequent request succeeds once permits have dropped.
+    let after_resp = client
+        .post(&url)
+        .bearer_auth("tok-limit")
+        .header("Content-Type", "audio/pcm")
+        .body(pcm16)
+        .send()
+        .await
+        .expect("post-drain transcribe request");
+    assert_eq!(after_resp.status(), reqwest::StatusCode::OK);
+    let after_json: serde_json::Value = after_resp.json().await.expect("post-drain json");
+    assert_eq!(after_json["ok"], true);
+    assert_eq!(after_json["text"], "ok:640b:cpu");
+
     server.abort();
 }
 

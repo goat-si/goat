@@ -486,59 +486,156 @@ struct CircuitGuardedService {
     breaker: circuit_breaker::McpCircuitBreaker,
 }
 
-/// Derive a deterministic `(provider, tool)` circuit key for an MCP dispatch path, or `None` for
-/// introspection / operation polling paths that must never be circuit-broken.
+fn sanitize_circuit_target(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 128
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+    {
+        return None;
+    }
+    Some(trimmed.to_ascii_lowercase())
+}
+
+fn is_local_host_alias(target: &str) -> bool {
+    matches!(target, "local" | "localhost" | "self" | "127.0.0.1" | "::1")
+}
+
+fn extract_remote_host_target(args: &Value) -> Option<String> {
+    let raw = args
+        .get("host")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            args.get("target")
+                .and_then(|t| t.get("host"))
+                .and_then(Value::as_str)
+        })
+        .or_else(|| {
+            args.get("machine")
+                .and_then(|m| m.get("nodeId").or_else(|| m.get("name")))
+                .and_then(Value::as_str)
+        })?;
+    let target = sanitize_circuit_target(raw)?;
+    if is_local_host_alias(&target) {
+        return None;
+    }
+    Some(target)
+}
+
+/// Derive a deterministic `(provider, tool)` circuit key ONLY for remote / external-routed MCP
+/// calls, returning `None` for all local GOAT MCP tools (`screen.run`, local `thread.*`,
+/// local `task.*`, `memory.*`, `workspace.*`, `worktree.*`, `operation.*`, `surface.*`, etc.).
+///
+/// Target identifiers are strictly normalized and bounded so malformed caller arguments cannot
+/// pollute the circuit breaker table.
 pub(crate) fn circuit_key_for_call(
     path: &str,
     args: &Value,
 ) -> Option<circuit_breaker::CircuitKey> {
+    // Remote-host-routable paths: guarded ONLY when routing to an explicit remote host target.
     if matches!(
         path,
-        "surface.describe"
-            | "surface.call"
-            | "operation.read"
-            | "operation.wait"
-            | "operation.cancel"
+        "thread.launch"
+            | "thread.read"
+            | "thread.send"
+            | "thread.status"
+            | "thread.list"
+            | "thread.search"
+            | "thread.wait"
+            | "thread.unwatch"
+            | "thread.interrupt"
+            | "thread.stop"
+            | "task.create"
+            | "task.read"
+            | "task.cancel"
+            | "host.status"
+            | "host.diagnostics"
     ) {
-        return None;
+        let remote = extract_remote_host_target(args)?;
+        return Some(circuit_breaker::CircuitKey::new(
+            format!("remote:{remote}"),
+            path,
+        ));
     }
-    let explicit_target = ["host", "instanceId", "provider", "server"]
-        .into_iter()
-        .find_map(|field| {
-            args.get(field)
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        });
-    let provider = explicit_target
-        .or_else(|| path.split('.').next())
-        .filter(|s| !s.is_empty())
-        .unwrap_or("mcp");
-    Some(circuit_breaker::CircuitKey::new(provider, path))
+
+    // Remote SSH commands targeting an external host.
+    if matches!(path, "ssh.thread_launch" | "ssh.host_status") {
+        let target = args
+            .get("host")
+            .and_then(Value::as_str)
+            .and_then(sanitize_circuit_target)
+            .filter(|t| !is_local_host_alias(t))?;
+        return Some(circuit_breaker::CircuitKey::new(
+            format!("ssh:{target}"),
+            path,
+        ));
+    }
+
+    // External cloud machine operations.
+    if path.starts_with("cloud_machine.") {
+        let target = args
+            .get("host")
+            .or_else(|| args.get("machineId"))
+            .or_else(|| args.get("name"))
+            .and_then(Value::as_str)
+            .and_then(sanitize_circuit_target)
+            .unwrap_or_else(|| "cloud_machine".to_owned());
+        return Some(circuit_breaker::CircuitKey::new(
+            format!("cloud:{target}"),
+            path,
+        ));
+    }
+
+    // Remote peer connection attempts.
+    if path == "machine.connect" {
+        let target = args
+            .get("nodeId")
+            .and_then(Value::as_str)
+            .and_then(sanitize_circuit_target)?;
+        return Some(circuit_breaker::CircuitKey::new(
+            format!("machine:{target}"),
+            path,
+        ));
+    }
+
+    // External provider health/catalog check.
+    if path == "provider.check" {
+        let target = match args.get("instanceId").and_then(Value::as_str) {
+            Some(raw) => sanitize_circuit_target(raw)?,
+            None => "provider".to_owned(),
+        };
+        return Some(circuit_breaker::CircuitKey::new(target, path));
+    }
+
+    // All other paths are local host operations and must never be circuit-broken.
+    None
 }
 
-/// Returns `true` when an MCP failure represents a downstream transient/execution failure that
-/// should trip the circuit breaker (excluding caller/domain errors and static feature gates).
+/// Returns `true` ONLY when an MCP failure represents a genuine downstream transport,
+/// connectivity, crash, or external-provider outage that should trip the circuit breaker.
+///
+/// Caller/domain errors, local timeouts (`timeout`, `wait_timeout`), script execution errors
+/// (`PreviewAutomationExecutionError`), storage errors (`storage_failed`), and orchestration
+/// errors NEVER trip the circuit breaker.
 pub(crate) fn should_trip_circuit(result: &SurfaceResult) -> bool {
     let SurfaceResult::Error { error } = result else {
         return false;
     };
-    if matches!(
-        error.reason.as_str(),
-        "not_available"
-            | "self_settling_operation_unavailable"
-            | "screen_engine_not_ready"
-            | circuit_breaker::CIRCUIT_OPEN_ERROR_CODE
-    ) {
-        return false;
-    }
-    let code = failure_classes::class_of(&error.reason).map_or(error.code, |class| class.code);
     matches!(
-        code,
-        ErrorCode::Unavailable
-            | ErrorCode::Timeout
-            | ErrorCode::Internal
-            | ErrorCode::UnknownOutcome
+        error.reason.as_str(),
+        "peer_unreachable"
+            | "host_unreachable"
+            | "host_unavailable"
+            | "provider_unavailable"
+            | "transport_error"
+            | "unreachable"
+            | "startup_failed"
+            | "ssh_failed"
+            | "catalog_sync_failed"
+            | "fetch_failed"
+            | "remote_init_failed"
     )
 }
 
@@ -562,8 +659,10 @@ fn settle_circuit_permit(permit: circuit_breaker::CircuitPermit, result: &Surfac
             permit.record_failure();
         }
         SurfaceResult::Error { .. } => {
-            // Caller or domain refusal (InvalidRequest, PermissionDenied, NotFound, etc.):
-            // never count against downstream health; half-open permits safely re-open on Drop.
+            // Caller or domain refusal (InvalidRequest, PermissionDenied, NotFound, Conflict,
+            // etc.): never count against downstream health and release any half-open probe slot
+            // neutrally without re-opening the circuit for another cooldown.
+            permit.release_neutral();
         }
     }
 }
@@ -1220,14 +1319,6 @@ impl Service {
         settled: Option<Arc<tokio::sync::Notify>>,
     ) -> (SurfaceResult, Option<watch::Receiver<operations::Snapshot>>) {
         if let Some(kind) = e.get("operation") {
-            let permit = if let Some(key) = circuit_key_for_call(path, &args) {
-                match breaker.acquire(key) {
-                    Ok(permit) => Some(permit),
-                    Err(open_err) => return (circuit_open_result(open_err), None),
-                }
-            } else {
-                None
-            };
             if !matches!(self.keys(), Keys::Durable(_)) {
                 return (storage_failed(), None);
             }
@@ -1241,6 +1332,14 @@ impl Service {
                     ),
                     None,
                 );
+            };
+            let permit = if let Some(key) = circuit_key_for_call(path, &args) {
+                match breaker.acquire(key) {
+                    Ok(permit) => Some(permit),
+                    Err(open_err) => return (circuit_open_result(open_err), None),
+                }
+            } else {
+                None
             };
             let svc = self.clone();
             let path = path.to_owned();
@@ -3026,11 +3125,11 @@ mod circuit_breaker_wiring_tests {
         };
         let breaker = circuit_breaker::McpCircuitBreaker::new(cfg).unwrap();
         let invocations = Arc::new(AtomicUsize::new(0));
-        let args = json!({});
+        let args = json!({"instanceId": "external-mcp-caller-err"});
 
         for _ in 0..4 {
             let count = invocations.clone();
-            let res = run_guarded_call(&breaker, "provider.list", &args, || async move {
+            let res = run_guarded_call(&breaker, "provider.check", &args, || async move {
                 count.fetch_add(1, Ordering::SeqCst);
                 SurfaceResult::err(
                     ErrorCode::PermissionDenied,
@@ -3047,6 +3146,155 @@ mod circuit_breaker_wiring_tests {
         }
         assert_eq!(invocations.load(Ordering::SeqCst), 4);
         assert_eq!(breaker.stats().open_count, 0);
+    }
+
+    #[tokio::test]
+    async fn local_core_tools_and_non_outage_reasons_never_trip_circuit() {
+        let cfg = circuit_breaker::CircuitBreakerConfig {
+            failure_threshold: 2,
+            window: Duration::from_secs(600),
+            cooldown: Duration::from_secs(600),
+            half_open_max_probes: 1,
+            half_open_success_threshold: 1,
+            max_tracked_keys: 64,
+        };
+        let breaker = circuit_breaker::McpCircuitBreaker::new(cfg).unwrap();
+
+        // Core local tools return None from circuit_key_for_call even on repeated errors.
+        assert!(circuit_key_for_call("screen.run", &json!({"code": "1+1"})).is_none());
+        assert!(circuit_key_for_call("thread.wait", &json!({"threadId": "t1"})).is_none());
+        assert!(
+            circuit_key_for_call("thread.send", &json!({"threadId": "t1", "text": "hi"})).is_none()
+        );
+        assert!(circuit_key_for_call("thread.read", &json!({"threadId": "t1"})).is_none());
+        assert!(circuit_key_for_call("thread.launch", &json!({"title": "local"})).is_none());
+        assert!(circuit_key_for_call("task.create", &json!({"task": "local"})).is_none());
+        assert!(circuit_key_for_call("memory.search", &json!({"query": "x"})).is_none());
+        assert!(circuit_key_for_call("provider.list", &json!({})).is_none());
+        // Local host aliases and malformed caller-supplied targets are ignored.
+        assert!(circuit_key_for_call("thread.send", &json!({"host": "localhost"})).is_none());
+        assert!(circuit_key_for_call("thread.send", &json!({"host": "bad host\nname"})).is_none());
+
+        for (path, reason, code) in [
+            ("screen.run", "timeout", ErrorCode::Timeout),
+            (
+                "screen.run",
+                "PreviewAutomationExecutionError",
+                ErrorCode::Internal,
+            ),
+            ("thread.wait", "wait_timeout", ErrorCode::Timeout),
+            ("thread.send", "orchestration_error", ErrorCode::Internal),
+            ("thread.send", "storage_failed", ErrorCode::Internal),
+        ] {
+            for _ in 0..4 {
+                let res = run_guarded_call(&breaker, path, &json!({}), || async move {
+                    SurfaceResult::err(code, reason, "local non-outage failure", true)
+                })
+                .await;
+                match res {
+                    SurfaceResult::Error { error } => assert_eq!(error.reason, reason),
+                    other => panic!("expected {reason}, got {other:?}"),
+                }
+            }
+        }
+        assert_eq!(breaker.stats().tracked_keys, 0);
+        assert_eq!(breaker.stats().open_count, 0);
+
+        // Even on a remote-routed call, non-outage reasons must never trip the breaker.
+        let remote_args = json!({"host": "peer-a", "threadId": "t1", "text": "hi"});
+        for (reason, code) in [
+            ("timeout", ErrorCode::Timeout),
+            ("wait_timeout", ErrorCode::Timeout),
+            ("PreviewAutomationExecutionError", ErrorCode::Internal),
+            ("orchestration_error", ErrorCode::Internal),
+            ("storage_failed", ErrorCode::Internal),
+        ] {
+            for _ in 0..3 {
+                let res = run_guarded_call(&breaker, "thread.send", &remote_args, || async move {
+                    SurfaceResult::err(code, reason, "non-outage error", true)
+                })
+                .await;
+                match res {
+                    SurfaceResult::Error { error } => assert_eq!(error.reason, reason),
+                    other => panic!("expected {reason}, got {other:?}"),
+                }
+            }
+        }
+        assert_eq!(breaker.stats().open_count, 0);
+    }
+
+    #[tokio::test]
+    async fn remote_transport_outages_trip_breaker_and_half_open_caller_error_releases_neutrally() {
+        let cfg = circuit_breaker::CircuitBreakerConfig {
+            failure_threshold: 2,
+            window: Duration::from_secs(600),
+            cooldown: Duration::from_millis(20),
+            half_open_max_probes: 1,
+            half_open_success_threshold: 1,
+            max_tracked_keys: 64,
+        };
+        let breaker = circuit_breaker::McpCircuitBreaker::new(cfg).unwrap();
+        let args = json!({"host": "peer-east", "threadId": "t1", "text": "ping"});
+        let key = circuit_key_for_call("thread.send", &args).expect("remote call has circuit key");
+        assert_eq!(key.provider, "remote:peer-east");
+        assert_eq!(key.tool, "thread.send");
+
+        // 2 genuine downstream transport failures trip the circuit.
+        for reason in ["peer_unreachable", "host_unavailable"] {
+            let res = run_guarded_call(&breaker, "thread.send", &args, || async move {
+                SurfaceResult::err(ErrorCode::Unavailable, reason, "remote peer down", true)
+            })
+            .await;
+            match res {
+                SurfaceResult::Error { error } => assert_eq!(error.reason, reason),
+                other => panic!("expected {reason}, got {other:?}"),
+            }
+        }
+
+        // Open circuit fails fast immediately.
+        let fast_fail = run_guarded_call(&breaker, "thread.send", &args, || async move {
+            panic!("handler must not run while circuit is open")
+        })
+        .await;
+        match fast_fail {
+            SurfaceResult::Error { error } => {
+                assert_eq!(error.reason, circuit_breaker::CIRCUIT_OPEN_ERROR_CODE);
+            }
+            other => panic!("expected circuit_open, got {other:?}"),
+        }
+
+        // Wait past short test cooldown (20 ms) so circuit admits a half-open probe.
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        // First half-open probe hits a caller error (`permission_denied`): settles neutrally
+        // without re-opening the circuit!
+        let caller_err = run_guarded_call(&breaker, "thread.send", &args, || async move {
+            SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "permission_denied",
+                "bad scope",
+                false,
+            )
+        })
+        .await;
+        match caller_err {
+            SurfaceResult::Error { error } => assert_eq!(error.reason, "permission_denied"),
+            other => panic!("expected permission_denied, got {other:?}"),
+        }
+        let snap = breaker.snapshot(&key).unwrap();
+        assert_eq!(snap.state, circuit_breaker::CircuitState::HalfOpen);
+        assert_eq!(snap.in_flight_probes, 0);
+
+        // Next valid probe runs immediately (NOT blocked by cooldown!) and closes the circuit.
+        let recovered = run_guarded_call(&breaker, "thread.send", &args, || async move {
+            SurfaceResult::ok(json!({"delivered": true}))
+        })
+        .await;
+        assert!(matches!(recovered, SurfaceResult::Ok { .. }));
+        assert_eq!(
+            breaker.snapshot(&key).unwrap().state,
+            circuit_breaker::CircuitState::Closed
+        );
     }
 }
 

@@ -33,10 +33,6 @@ fn main() {
         }
     }
     shell_environment::restore_home();
-    // Best-effort cleanup of any stale `.old` binary left behind after a Windows self-update swap.
-    if let Ok(exe) = std::env::current_exe() {
-        let _ = goat2_host::service::updater::cleanup_stale_old_binary(&exe);
-    }
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     match goat2_host::service::env::take_service_unit(&mut args) {
         Ok(Some(unit)) => {
@@ -136,6 +132,13 @@ fn main() {
             std::process::exit(2);
         }
     };
+    // Best-effort cleanup of any stale `.old` / `.old.<pid>-<nonce>` binaries left behind after a
+    // Windows self-update swap; runs only when starting the host server, never on child `version`,
+    // `status`, or `update` invocations.
+    #[cfg(windows)]
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = goat2_host::service::updater::cleanup_stale_old_binary(&exe);
+    }
     // Desktop prepares this environment; all changes here precede runtime threads.
     if std::env::var("GOAT2_SHELL_PROBE").as_deref() != Ok("0")
         && std::env::var("GOAT2_SHELL_ENV").as_deref() != Ok("desktop")

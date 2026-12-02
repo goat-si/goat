@@ -193,11 +193,12 @@ fn validate_locale(locale: Option<String>) -> Result<Option<String>, &'static st
     }
 }
 
-/// Extracts PCM16 bytes and sample rate from either a RIFF/WAVE container or raw PCM16 bytes.
-fn extract_pcm16_audio(
-    raw: &[u8],
+/// Extracts a borrowed PCM16 byte slice and sample rate from either a RIFF/WAVE container or raw
+/// PCM16 bytes without copying the underlying audio buffer.
+fn extract_pcm16_audio<'a>(
+    raw: &'a [u8],
     requested_sample_rate: Option<u32>,
-) -> Result<(Vec<u8>, u32), String> {
+) -> Result<(&'a [u8], u32), String> {
     if raw.is_empty() {
         return Err("audio payload must not be empty".to_owned());
     }
@@ -211,7 +212,7 @@ fn extract_pcm16_audio(
     if raw.len() >= 12 && &raw[0..4] == b"RIFF" && &raw[8..12] == b"WAVE" {
         let mut offset = 12usize;
         let mut wav_sample_rate: Option<u32> = None;
-        let mut pcm_data: Option<&[u8]> = None;
+        let mut pcm_data: Option<&'a [u8]> = None;
 
         while offset + 8 <= raw.len() {
             let chunk_id = &raw[offset..offset + 4];
@@ -242,8 +243,11 @@ fn extract_pcm16_audio(
                 ]);
                 let bits_per_sample =
                     u16::from_le_bytes([raw[data_start + 14], raw[data_start + 15]]);
-                if audio_format != 1 || bits_per_sample != 16 || channels == 0 || channels > 2 {
+                if audio_format != 1 || bits_per_sample != 16 {
                     return Err("WAV audio must be uncompressed 16-bit PCM".to_owned());
+                }
+                if channels != 1 {
+                    return Err("WAV audio must be mono (1-channel) 16-bit PCM".to_owned());
                 }
                 wav_sample_rate = Some(sample_rate);
             } else if chunk_id == b"data" {
@@ -253,9 +257,16 @@ fn extract_pcm16_audio(
             offset = data_end.saturating_add(chunk_size & 1);
         }
 
-        let Some(rate) = requested_sample_rate.or(wav_sample_rate) else {
+        let Some(rate) = wav_sample_rate else {
             return Err("WAV payload is missing fmt chunk".to_owned());
         };
+        if let Some(requested) = requested_sample_rate
+            && requested != rate
+        {
+            return Err(
+                "sampleRateHz query parameter does not match WAV header sample rate".to_owned(),
+            );
+        }
         if !(MIN_SAMPLE_RATE_HZ..=MAX_SAMPLE_RATE_HZ).contains(&rate) {
             return Err(format!(
                 "sampleRateHz must be between {MIN_SAMPLE_RATE_HZ} and {MAX_SAMPLE_RATE_HZ}"
@@ -269,7 +280,7 @@ fn extract_pcm16_audio(
                 "WAV PCM16 data chunk must be non-empty with an even byte length".to_owned(),
             );
         }
-        return Ok((data.to_vec(), rate));
+        return Ok((data, rate));
     }
 
     let rate = requested_sample_rate.unwrap_or(SpeechSessionConfig::DEFAULT_SAMPLE_RATE_HZ);
@@ -281,7 +292,7 @@ fn extract_pcm16_audio(
     if !raw.len().is_multiple_of(2) {
         return Err("PCM16 audio payload must have an even byte length".to_owned());
     }
-    Ok((raw.to_vec(), rate))
+    Ok((raw, rate))
 }
 
 async fn transcribe_http(
@@ -297,6 +308,14 @@ async fn transcribe_http(
             "valid bearer token is required",
         );
     }
+
+    let Some(_transcribe_permit) = service.try_acquire_http_transcribe_permit() else {
+        return json_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "speech_busy",
+            "too many concurrent transcription requests",
+        );
+    };
 
     if let Some(len) = headers
         .get(axum::http::header::CONTENT_LENGTH)
@@ -340,7 +359,7 @@ async fn transcribe_http(
 
     let (raw_audio, sample_rate_opt, locale_raw) = match content_type.as_str() {
         "audio/wav" | "audio/x-wav" | "audio/pcm" | "application/octet-stream" => {
-            (raw_body.to_vec(), query.sample_rate_hz, query.locale)
+            (raw_body, query.sample_rate_hz, query.locale)
         }
         "application/json" | "" => {
             let parsed = match serde_json::from_slice::<HttpTranscribeJsonRequest>(&raw_body) {
@@ -365,7 +384,11 @@ async fn transcribe_http(
                     );
                 }
             };
-            (decoded, parsed.sample_rate_hz, parsed.locale)
+            (
+                axum::body::Bytes::from(decoded),
+                parsed.sample_rate_hz,
+                parsed.locale,
+            )
         }
         other => {
             return json_error(

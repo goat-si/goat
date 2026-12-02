@@ -53,7 +53,7 @@ afterEach(() => {
 });
 
 describe("VoiceSettingsMain", () => {
-  it("shows honest offline state when no host is connected and persists dictation preferences", async () => {
+  it("shows honest offline state without fake-active dictation toggles or shortcut badges", async () => {
     const host = render(createElement(VoiceSettingsMain));
     await flushMicrotasks();
 
@@ -62,33 +62,18 @@ describe("VoiceSettingsMain", () => {
     expect(host.querySelector("[data-voice-models-empty]")).not.toBeNull();
     expect(host.querySelectorAll("[title]").length).toBe(0);
 
-    // Update language selector
-    const langSelect = host.querySelector<HTMLSelectElement>("[data-voice-language-select]")!;
-    expect(langSelect.value).toBe("auto");
-    act(() => {
-      langSelect.value = "ko";
-      langSelect.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    // No active preference controls or fake "Push-to-talk On" badge when engine is not ready
+    expect(host.querySelector("[data-voice-preferences-card]")).toBeNull();
+    expect(host.querySelector("[data-voice-language-select]")).toBeNull();
+    expect(host.querySelectorAll('[role="switch"]').length).toBe(0);
+    expect(host.querySelector("[data-voice-ptt-shortcut]")).toBeNull();
 
-    // Toggle push-to-talk and auto-transcribe switches
-    const pttToggle = host.querySelector<HTMLButtonElement>('[data-voice-toggle="push-to-talk"]')!;
-    const autoToggle = host.querySelector<HTMLButtonElement>('[data-voice-toggle="transcribe-after-stop"]')!;
-    expect(pttToggle.getAttribute("aria-checked")).toBe("true");
-    expect(autoToggle.getAttribute("aria-checked")).toBe("true");
-
-    act(() => {
-      pttToggle.click();
-      autoToggle.click();
-    });
-
-    expect(readVoicePreferences()).toEqual({
-      language: "ko",
-      pushToTalkEnabled: false,
-      transcribeAfterStop: false,
-    });
+    const notice = host.querySelector("[data-voice-unavailable-notice]");
+    expect(notice).not.toBeNull();
+    expect(notice?.textContent).toContain("Dictation controls are currently unavailable");
   });
 
-  it("renders honest unavailable status from GET /api/speech/status in EN and KO, and refreshes cleanly", async () => {
+  it("hides interactive controls when unavailable in EN/KO, and unlocks preferences & models when ready", async () => {
     window.goat2Host = { wsUrl: "ws://127.0.0.1:3873/ws", token: "tok-voice" };
 
     const unavailablePayload: SpeechCapabilityStatusPayload = {
@@ -102,7 +87,7 @@ describe("VoiceSettingsMain", () => {
         recentCrashCount: 0,
       },
       activeSessions: 0,
-      modelsDir: "/tmp/goat2/speech/models",
+      modelsDir: "speech/models",
       models: [],
     };
 
@@ -117,7 +102,7 @@ describe("VoiceSettingsMain", () => {
         recentCrashCount: 1,
       },
       activeSessions: 2,
-      modelsDir: "/tmp/goat2/speech/models",
+      modelsDir: "speech/models",
       models: [{ filename: "parakeet-en-0.6b.gguf", sizeBytes: 4_194_304 }],
     };
 
@@ -141,15 +126,27 @@ describe("VoiceSettingsMain", () => {
     expect(host.textContent).toContain("Unavailable");
     expect(host.textContent).toContain("No local speech transcription engine is attached yet.");
     expect(host.querySelector("[data-voice-models-empty]")).not.toBeNull();
+    expect(host.querySelector("[data-voice-models-dir]")?.textContent).toBe("speech/models");
 
-    // Switch to Korean and verify localized labels
+    // Unavailable state MUST NOT present fake active toggles or "Push-to-talk On"
+    expect(host.querySelector("[data-voice-preferences-card]")).toBeNull();
+    expect(host.querySelectorAll('[role="switch"]').length).toBe(0);
+    expect(host.querySelector("[data-voice-ptt-shortcut]")).toBeNull();
+    expect(host.querySelector("[data-voice-unavailable-notice]")?.textContent).toContain(
+      "Dictation controls are currently unavailable",
+    );
+
+    // Switch to Korean and verify localized labels + unavailable notice
     act(() => {
       setWebLocaleForTest("ko");
     });
     expect(host.textContent).toContain("로컬 음성 인식 엔진");
     expect(host.textContent).toContain("아직 설치된 로컬 음성 모델이 없어요");
+    expect(host.querySelector("[data-voice-unavailable-notice]")?.textContent).toContain(
+      "받아쓰기 설정을 아직 사용할 수 없어요",
+    );
 
-    // Click Refresh -> loads ready payload with fallback badge & installed model row
+    // Click Refresh -> loads ready payload with fallback badge, installed model, & preferences card
     act(() => {
       setWebLocaleForTest("en");
     });
@@ -166,5 +163,34 @@ describe("VoiceSettingsMain", () => {
     const modelRow = host.querySelector('[data-voice-model-row="parakeet-en-0.6b.gguf"]');
     expect(modelRow).not.toBeNull();
     expect(modelRow?.textContent).toContain("4.0 MB");
+
+    // Preferences card is now rendered, push-to-talk defaults to false, and changes persist cleanly
+    expect(host.querySelector("[data-voice-unavailable-notice]")).toBeNull();
+    expect(host.querySelector("[data-voice-preferences-card]")).not.toBeNull();
+
+    const langSelect = host.querySelector<HTMLSelectElement>("[data-voice-language-select]")!;
+    expect(langSelect.value).toBe("auto");
+    const pttToggle = host.querySelector<HTMLButtonElement>('[data-voice-toggle="push-to-talk"]')!;
+    const autoToggle = host.querySelector<HTMLButtonElement>(
+      '[data-voice-toggle="transcribe-after-stop"]',
+    )!;
+    expect(pttToggle.getAttribute("aria-checked")).toBe("false");
+    expect(host.querySelector("[data-voice-ptt-shortcut]")).toBeNull();
+    expect(autoToggle.getAttribute("aria-checked")).toBe("true");
+
+    act(() => {
+      langSelect.value = "ko";
+      langSelect.dispatchEvent(new Event("change", { bubbles: true }));
+      pttToggle.click();
+      autoToggle.click();
+    });
+
+    expect(pttToggle.getAttribute("aria-checked")).toBe("true");
+    expect(host.querySelector("[data-voice-ptt-shortcut]")).not.toBeNull();
+    expect(readVoicePreferences()).toEqual({
+      language: "ko",
+      pushToTalkEnabled: true,
+      transcribeAfterStop: false,
+    });
   });
 });

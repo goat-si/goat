@@ -189,9 +189,16 @@ impl Drop for WindowsJobGuard {
     }
 }
 
-/// Create and apply a fail-closed Windows JobObject to the current process.
+/// Create and apply a fail-closed Windows JobObject to the process identified by `process_handle`.
+///
+/// Fails closed if `process_handle` is null, if the policy is invalid, or if any JobObject
+/// kernel call fails.
 #[cfg(windows)]
-pub fn apply_windows_job(policy: &SandboxPolicy) -> Result<WindowsJobGuard, SandboxError> {
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+pub fn apply_windows_job_to_process(
+    policy: &SandboxPolicy,
+    process_handle: *mut std::ffi::c_void,
+) -> Result<WindowsJobGuard, SandboxError> {
     use std::io;
     use std::mem::{size_of, zeroed};
     use std::ptr::null;
@@ -208,7 +215,13 @@ pub fn apply_windows_job(policy: &SandboxPolicy) -> Result<WindowsJobGuard, Sand
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicUIRestrictions,
         JobObjectExtendedLimitInformation, SetInformationJobObject,
     };
-    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+    if process_handle.is_null() {
+        return Err(SandboxError::EnforcementFailed {
+            stage: "windows_assign_process_to_job",
+            detail: "process handle must not be null".to_string(),
+        });
+    }
 
     let plan = build_windows_plan(policy)?;
     let limits = &plan.job_limits;
@@ -296,7 +309,7 @@ pub fn apply_windows_job(policy: &SandboxPolicy) -> Result<WindowsJobGuard, Sand
         }
     }
 
-    let ok_assign = unsafe { AssignProcessToJobObject(handle, GetCurrentProcess()) };
+    let ok_assign = unsafe { AssignProcessToJobObject(handle, process_handle) };
     if ok_assign == 0 {
         let err = io::Error::last_os_error();
         unsafe { CloseHandle(handle) };
@@ -307,6 +320,14 @@ pub fn apply_windows_job(policy: &SandboxPolicy) -> Result<WindowsJobGuard, Sand
     }
 
     Ok(WindowsJobGuard { handle })
+}
+
+/// Create and apply a fail-closed Windows JobObject to the current process.
+#[cfg(windows)]
+pub fn apply_windows_job(policy: &SandboxPolicy) -> Result<WindowsJobGuard, SandboxError> {
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+    apply_windows_job_to_process(policy, unsafe { GetCurrentProcess() })
 }
 
 #[cfg(test)]

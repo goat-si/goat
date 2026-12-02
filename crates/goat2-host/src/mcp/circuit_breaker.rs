@@ -508,10 +508,11 @@ impl McpCircuitBreaker {
 
 /// RAII call permit returned by [`McpCircuitBreaker::acquire`] / [`McpCircuitBreaker::acquire_at`].
 ///
-/// Callers record the outcome via [`CircuitPermit::record_success`] or
-/// [`CircuitPermit::record_failure`] (or their `*_at` variants). If a half-open probe permit is
-/// dropped without recording (e.g. on task cancellation or panic), `Drop` releases the in-flight
-/// slot and re-opens the circuit so the half-open state can never deadlock.
+/// Callers record the outcome via [`CircuitPermit::record_success`],
+/// [`CircuitPermit::record_failure`], or [`CircuitPermit::release_neutral`] (or their `*_at`
+/// variants). If a half-open probe permit is dropped without settling (e.g. on task cancellation
+/// or panic), `Drop` releases the in-flight slot and re-opens the circuit so the half-open state
+/// can never deadlock.
 pub struct CircuitPermit {
     inner: Arc<BreakerInner>,
     key: CircuitKey,
@@ -636,6 +637,41 @@ impl CircuitPermit {
                 }
             }
             EntryState::Open { .. } => {}
+        }
+    }
+
+    /// Release this permit neutrally at `Instant::now()` without penalizing downstream health.
+    ///
+    /// Used for caller/domain refusals (`PermissionDenied`, `InvalidRequest`, `NotFound`,
+    /// `Conflict`, etc.) so a bad caller request during a half-open probe does not re-open the
+    /// circuit for another full cooldown.
+    pub fn release_neutral(self) {
+        self.release_neutral_at(Instant::now());
+    }
+
+    /// Release this permit neutrally at an explicit monotonic instant `now`.
+    ///
+    /// In `HalfOpen`, decrements `in_flight` while keeping the circuit in `HalfOpen` so the next
+    /// valid probe can run immediately. In `Closed` or `Open`, this is a no-op.
+    pub fn release_neutral_at(mut self, now: Instant) {
+        self.settled = true;
+        if !self.is_half_open {
+            return;
+        }
+        let mut table = self
+            .inner
+            .table
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let Some(entry) = table.entries.get_mut(&self.key) else {
+            return;
+        };
+        if entry.epoch != self.epoch {
+            return;
+        }
+        if let EntryState::HalfOpen { in_flight, .. } = &mut entry.state {
+            *in_flight = in_flight.saturating_sub(1);
+            entry.last_activity = now;
         }
     }
 }
@@ -1226,6 +1262,60 @@ mod tests {
         assert_eq!(
             breaker
                 .snapshot_at(&key, opened_at + Duration::from_secs(601))
+                .unwrap()
+                .state,
+            CircuitState::Closed
+        );
+    }
+
+    #[test]
+    fn half_open_neutral_release_frees_probe_slot_without_reopening_circuit() {
+        let breaker = McpCircuitBreaker::new(test_config()).unwrap();
+        let key = CircuitKey::new("remote:peer-a", "thread.send");
+        let t0 = Instant::now();
+
+        // Neutral release in Closed state is a no-op and does not count as a failure.
+        let closed_permit = breaker.acquire_at(key.clone(), t0).unwrap();
+        assert!(!closed_permit.is_half_open_probe());
+        closed_permit.release_neutral_at(t0);
+        assert_eq!(breaker.snapshot_at(&key, t0).unwrap().failures_in_window, 0);
+
+        // Open the circuit with 3 downstream failures.
+        for _ in 0..3 {
+            breaker
+                .acquire_at(key.clone(), t0)
+                .unwrap()
+                .record_failure_at(t0);
+        }
+        assert_eq!(
+            breaker.snapshot_at(&key, t0).unwrap().state,
+            CircuitState::Open
+        );
+
+        // After cooldown elapses (t0 + 30s), a half-open probe is admitted.
+        let t_probe = t0 + Duration::from_secs(30);
+        let probe = breaker.acquire_at(key.clone(), t_probe).unwrap();
+        assert!(probe.is_half_open_probe());
+
+        // Caller error settles the probe neutrally: circuit remains HalfOpen with 0 in-flight
+        // probes instead of re-opening for another full cooldown.
+        probe.release_neutral_at(t_probe + Duration::from_secs(1));
+        let snap = breaker
+            .snapshot_at(&key, t_probe + Duration::from_secs(1))
+            .unwrap();
+        assert_eq!(snap.state, CircuitState::HalfOpen);
+        assert_eq!(snap.in_flight_probes, 0);
+        assert_eq!(snap.consecutive_half_open_successes, 0);
+
+        // Next valid probe is admitted immediately without waiting another cooldown.
+        let probe2 = breaker
+            .acquire_at(key.clone(), t_probe + Duration::from_secs(2))
+            .unwrap();
+        assert!(probe2.is_half_open_probe());
+        probe2.record_success_at(t_probe + Duration::from_secs(3));
+        assert_eq!(
+            breaker
+                .snapshot_at(&key, t_probe + Duration::from_secs(3))
                 .unwrap()
                 .state,
             CircuitState::Closed

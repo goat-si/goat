@@ -87,6 +87,7 @@ pub struct TrackedScriptProcess {
     pub stop_on_settle: bool,
     pub child: Arc<Mutex<Option<tokio::process::Child>>>,
     pub reaped: Arc<AtomicBool>,
+    _sandbox_temp_dir: Option<crate::sandbox::SandboxTempDir>,
 }
 
 impl TrackedScriptProcess {
@@ -530,9 +531,13 @@ impl ProjectScripts {
             Some(&wt_path),
             &env_opts,
         );
-        let sandbox_cfg = crate::sandbox::HostSandboxConfig::from_env()
+        let mut sandbox_cfg = crate::sandbox::HostSandboxConfig::from_env()
             .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
+        let mut sandbox_temp_dir = None;
         let mut sandboxed = if sandbox_cfg.mode.is_enabled() {
+            let temp_dir = crate::sandbox::SandboxTempDir::create()
+                .map_err(|err| std::io::Error::new(std::io::ErrorKind::PermissionDenied, err))?;
+            sandbox_cfg.sandbox_temp_dir = Some(temp_dir.path().to_path_buf());
             let policy = crate::sandbox::build_workspace_policy(
                 &wt_path,
                 &[project_root.to_path_buf()],
@@ -540,17 +545,17 @@ impl ProjectScripts {
                 &sandbox_cfg,
             )
             .map_err(|err| std::io::Error::new(std::io::ErrorKind::PermissionDenied, err))?;
-            Some(
-                crate::sandbox::prepare_sandboxed_tokio_command(
-                    shell,
-                    ["-c", command],
-                    &wt_path,
-                    &env_overrides,
-                    &policy,
-                    sandbox_cfg.launcher_bin.as_deref(),
-                )
-                .map_err(|err| std::io::Error::new(std::io::ErrorKind::PermissionDenied, err))?,
+            let prepared = crate::sandbox::prepare_sandboxed_tokio_command(
+                shell,
+                ["-c", command],
+                &wt_path,
+                &env_overrides,
+                &policy,
+                sandbox_cfg.launcher_bin.as_deref(),
             )
+            .map_err(|err| std::io::Error::new(std::io::ErrorKind::PermissionDenied, err))?;
+            sandbox_temp_dir = Some(temp_dir);
+            Some(prepared)
         } else {
             None
         };
@@ -602,6 +607,7 @@ impl ProjectScripts {
             stop_on_settle,
             child: child_arc,
             reaped,
+            _sandbox_temp_dir: sandbox_temp_dir,
         });
         Ok(handle)
     }

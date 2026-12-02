@@ -16,7 +16,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use axum::Router;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Notify, watch};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, watch};
 
 pub use fallback::{
     AccelerationPreference, AccelerationSnapshot, AccelerationStateMachine, ActiveAccelerator,
@@ -36,6 +36,12 @@ pub const SPEECH_HTTP_TRANSCRIBE_MAX_AUDIO_BYTES: usize = 15 * 1024 * 1024;
 
 /// Maximum HTTP request body accepted by `POST /api/speech/transcribe` (22 MiB, fits 15 MiB base64 JSON).
 pub const SPEECH_HTTP_TRANSCRIBE_MAX_BODY_BYTES: usize = 22 * 1024 * 1024;
+
+/// Maximum number of concurrent in-flight `POST /api/speech/transcribe` requests.
+pub const SPEECH_HTTP_TRANSCRIBE_MAX_CONCURRENT: usize = 4;
+
+/// Safe relative models directory label returned by HTTP speech endpoints (never leaks host paths).
+pub const SPEECH_MODELS_RELATIVE_DIR: &str = "speech/models";
 
 /// Axum 0.8 route path for the authenticated voice PCM16 WebSocket relay.
 pub const SPEECH_WS_PATH: &str = "/ws/speech/{session_id}";
@@ -133,7 +139,9 @@ pub trait SpeechBackend: Send + Sync {
     async fn cancel_session(&self, _session_id: &str) {}
 }
 
-/// Default lightweight local relay backend when no external speech worker is attached.
+/// Opt-in dev/test no-op relay backend (returns empty text) enabled only when
+/// `GOAT2_ENABLE_SPEECH_RELAY=1` is set. By default `SpeechService::new` attaches no backend
+/// (`backend_attached: false`).
 #[derive(Debug, Default)]
 pub struct LocalRelaySpeechBackend;
 
@@ -192,6 +200,7 @@ pub struct SpeechService {
     models: ModelDownloadManager,
     fallback: AccelerationStateMachine,
     backend: RwLock<Option<Arc<dyn SpeechBackend>>>,
+    http_transcribe_semaphore: Arc<Semaphore>,
     shutdown_tx: watch::Sender<bool>,
     high_water_bytes: AtomicUsize,
 }
@@ -240,6 +249,9 @@ impl SpeechService {
             models,
             fallback,
             backend: RwLock::new(backend),
+            http_transcribe_semaphore: Arc::new(Semaphore::new(
+                SPEECH_HTTP_TRANSCRIBE_MAX_CONCURRENT,
+            )),
             shutdown_tx,
             high_water_bytes: AtomicUsize::new(0),
         })
@@ -272,6 +284,13 @@ impl SpeechService {
             .clone()
     }
 
+    pub(crate) fn try_acquire_http_transcribe_permit(&self) -> Option<OwnedSemaphorePermit> {
+        self.http_transcribe_semaphore
+            .clone()
+            .try_acquire_owned()
+            .ok()
+    }
+
     /// Builds an honest capability and installed-model status snapshot for `GET /api/speech/status`.
     pub fn capability_status(&self) -> SpeechCapabilityStatus {
         let backend_attached = self.is_backend_attached();
@@ -295,7 +314,7 @@ impl SpeechService {
             reason,
             accelerator: self.fallback.snapshot(),
             active_sessions: self.active_session_count(),
-            models_dir: self.models.models_dir().display().to_string(),
+            models_dir: SPEECH_MODELS_RELATIVE_DIR.to_owned(),
             models: self.models.list_installed_models(),
         }
     }
@@ -303,7 +322,7 @@ impl SpeechService {
     /// Returns installed models snapshot for `GET /api/speech/models`.
     pub fn models_snapshot(&self) -> SpeechModelsResponse {
         SpeechModelsResponse {
-            models_dir: self.models.models_dir().display().to_string(),
+            models_dir: SPEECH_MODELS_RELATIVE_DIR.to_owned(),
             models: self.models.list_installed_models(),
         }
     }

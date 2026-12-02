@@ -141,9 +141,20 @@ fn canonicalize_unix_path(
                         path: raw.to_string(),
                         reason: "failed to read symlink target during path canonicalization",
                     })?;
-                let link_parent = cursor.parent().unwrap_or_else(|| Path::new("/"));
+                let raw_parent = cursor.parent().unwrap_or_else(|| Path::new("/"));
+                let canonical_parent = match std::fs::canonicalize(raw_parent) {
+                    Ok(canon) => canon,
+                    Err(err) if is_symlink_loop_error(&err) => {
+                        return Err(SandboxError::InvalidPath {
+                            field,
+                            path: raw.to_string(),
+                            reason: "symlink loop detected during path canonicalization",
+                        });
+                    }
+                    Err(_) => raw_parent.to_path_buf(),
+                };
                 let Some(mut resolved) =
-                    resolve_symlink_target_lexically(link_parent, &link_target)
+                    resolve_symlink_target_lexically(&canonical_parent, &link_target)
                 else {
                     return Err(SandboxError::InvalidPath {
                         field,
@@ -251,6 +262,46 @@ fn push_with_macos_firmlinks(out: &mut Vec<String>, seen: &mut BTreeSet<String>,
     }
 }
 
+/// Critical system and top-level roots that must never be granted broad write access via
+/// `write_paths` (directly or through symlink resolution).
+const FORBIDDEN_WRITE_ROOTS: &[&str] = &[
+    "/",
+    "/System",
+    "/Library",
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/etc",
+    "/private",
+    "/private/etc",
+    "/Users",
+    "/home",
+    "/Volumes",
+    "/Applications",
+];
+
+fn is_forbidden_write_root(path: &str) -> bool {
+    if FORBIDDEN_WRITE_ROOTS.contains(&path) {
+        return true;
+    }
+    if let Some(home_os) = std::env::var_os("HOME")
+        && let Some(home_str) = home_os.to_str()
+        && is_unix_absolute(home_str)
+    {
+        let norm_home = normalize_lexical_unix(home_str);
+        if path == norm_home {
+            return true;
+        }
+        if let Ok(canon_home) = std::fs::canonicalize(home_str)
+            && let Some(canon_str) = canon_home.to_str()
+            && path == normalize_lexical_unix(canon_str)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Normalize a Unix path, resolve symlinks via `realpath` (`std::fs::canonicalize`
 /// with deepest-existing-ancestor fallback for non-existent leaves), and expand
 /// macOS firmlink/symlink prefixes (`/var`, `/tmp`, `/etc` -> `/private/var`,
@@ -291,11 +342,13 @@ fn expand_macos_subpaths(field: &'static str, path: &Path) -> Result<Vec<String>
     let normalized = normalize_lexical_unix(raw);
     let canonical = canonicalize_unix_path(field, raw, &normalized)?;
 
-    if field == "write_paths" && (normalized == "/" || canonical == "/") {
+    if field == "write_paths"
+        && (is_forbidden_write_root(&normalized) || is_forbidden_write_root(&canonical))
+    {
         return Err(SandboxError::InvalidPath {
             field,
             path: raw.to_string(),
-            reason: "canonicalized path resolves to filesystem root, which is forbidden for write access",
+            reason: "resolved path targets a forbidden system or home root for write access",
         });
     }
 
@@ -759,5 +812,97 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_relative_symlink_inside_symlinked_dir_resolves_against_canonical_parent() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let nested_parent = dir.path().join("nested/deep/real_parent");
+        std::fs::create_dir_all(&nested_parent).unwrap();
+
+        // Symlink at top level pointing into the deeply nested directory.
+        let link_dir = dir.path().join("alias_dir");
+        symlink(&nested_parent, &link_dir).unwrap();
+
+        // Dangling relative symlink inside `real_parent` pointing to `../sibling_target`.
+        // Against the canonical parent (`.../nested/deep/real_parent`), `../sibling_target`
+        // resolves to `.../nested/deep/sibling_target` — NOT `.../sibling_target`.
+        let dangling = nested_parent.join("dangling");
+        symlink("../sibling_target", &dangling).unwrap();
+
+        let input = link_dir.join("dangling");
+        let expanded = expand_macos_subpaths("write_paths", &input).unwrap();
+
+        let canon_expected = std::fs::canonicalize(dir.path().join("nested/deep"))
+            .unwrap()
+            .join("sibling_target");
+        let canon_expected_str = canon_expected.to_str().unwrap();
+        let wrong_lexical = std::fs::canonicalize(dir.path())
+            .unwrap()
+            .join("sibling_target");
+        let wrong_lexical_str = wrong_lexical.to_str().unwrap();
+
+        assert!(
+            expanded.iter().any(|p| p == canon_expected_str),
+            "expected canonical parent resolution {canon_expected_str}, got {expanded:?}"
+        );
+        assert!(
+            !expanded.iter().any(|p| p == wrong_lexical_str),
+            "must NOT resolve relative to uncanonicalized lexical parent {wrong_lexical_str}, got {expanded:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_paths_reject_symlinks_resolving_to_system_or_home_roots() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+
+        for (name, target) in [
+            ("link_etc", PathBuf::from("/etc")),
+            ("link_users", PathBuf::from("/Users")),
+            ("link_home_root", PathBuf::from("/home")),
+        ] {
+            let link = dir.path().join(name);
+            symlink(&target, &link).unwrap();
+            let mut policy = SandboxPolicy::default();
+            policy.write_paths.push(link);
+            assert!(
+                matches!(
+                    compile_seatbelt_profile(&policy),
+                    Err(SandboxError::InvalidPath {
+                        field: "write_paths",
+                        ..
+                    })
+                ),
+                "expected write_paths symlink to {target:?} to be rejected fail-closed"
+            );
+        }
+
+        if let Some(home_os) = std::env::var_os("HOME")
+            && !home_os.is_empty()
+        {
+            let home_path = PathBuf::from(home_os);
+            if home_path.is_absolute() {
+                let link_home = dir.path().join("link_user_home");
+                symlink(&home_path, &link_home).unwrap();
+                let mut policy = SandboxPolicy::default();
+                policy.write_paths.push(link_home);
+                assert!(
+                    matches!(
+                        compile_seatbelt_profile(&policy),
+                        Err(SandboxError::InvalidPath {
+                            field: "write_paths",
+                            ..
+                        })
+                    ),
+                    "expected write_paths symlink to $HOME ({home_path:?}) to be rejected fail-closed"
+                );
+            }
+        }
     }
 }

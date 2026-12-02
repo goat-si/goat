@@ -10,12 +10,14 @@
 //! with the serialized [`SandboxPolicy`] delivered via an unlinked anonymous file descriptor
 //! (never via environment variables or world-readable temp paths).
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
+#[cfg(unix)]
+use goat2_sandbox::MAX_POLICY_BYTES;
 use goat2_sandbox::{
-    EnvPolicy, MAX_POLICY_BYTES, NetworkPolicy, ResourceLimits, SandboxError, SandboxPolicy,
-    is_dangerous_env_key,
+    EnvPolicy, NetworkPolicy, ResourceLimits, SandboxError, SandboxPolicy, is_dangerous_env_key,
 };
 
 /// Environment variable controlling host command sandboxing mode.
@@ -23,6 +25,39 @@ pub const SANDBOX_MODE_ENV: &str = "GOAT2_SANDBOX_MODE";
 
 /// Optional explicit path override for the `goat2-sandbox-exec` launcher binary.
 pub const SANDBOX_EXEC_BIN_ENV: &str = "GOAT2_SANDBOX_EXEC_BIN";
+
+/// Safe baseline environment keys preserved when `EnvPolicy.scrub_all` is enabled.
+///
+/// Host credentials, API keys, and auth tokens (such as `OPENAI_API_KEY`, `GOAT2_HOST_TOKEN`,
+/// etc.) are intentionally excluded so sandboxed project scripts never inherit host secrets.
+pub const DEFAULT_SANDBOX_ENV_ALLOW_KEYS: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TERM",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "TZ",
+    "NO_COLOR",
+    "FORCE_COLOR",
+    "COLORTERM",
+    "RUST_BACKTRACE",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+    "NVM_DIR",
+    "GOAT_PROJECT_ID",
+    "GOAT_PROJECT_ROOT",
+    "GOAT_WORKTREE_PATH",
+    "GOAT_SCRATCH",
+    "T3CODE_PROJECT_ROOT",
+    "T3CODE_WORKTREE_PATH",
+];
 
 /// Descriptor number on which `goat2-sandbox-exec` reads the serialized policy JSON.
 #[cfg(unix)]
@@ -105,6 +140,8 @@ pub struct HostSandboxConfig {
     pub max_processes: Option<u64>,
     pub extra_read_paths: Vec<PathBuf>,
     pub extra_write_paths: Vec<PathBuf>,
+    pub extra_env_allow_keys: Vec<String>,
+    pub sandbox_temp_dir: Option<PathBuf>,
     pub launcher_bin: Option<PathBuf>,
 }
 
@@ -119,6 +156,8 @@ impl Default for HostSandboxConfig {
             max_processes: None,
             extra_read_paths: Vec::new(),
             extra_write_paths: Vec::new(),
+            extra_env_allow_keys: Vec::new(),
+            sandbox_temp_dir: None,
             launcher_bin: None,
         }
     }
@@ -140,6 +179,95 @@ impl HostSandboxConfig {
     }
 }
 
+/// Private per-run temporary directory owned by a sandboxed invocation and removed on drop.
+#[derive(Debug)]
+pub struct SandboxTempDir {
+    path: PathBuf,
+}
+
+impl SandboxTempDir {
+    /// Create a new private (`0700` on Unix) per-run directory under the system temp root.
+    pub fn create() -> Result<Self, HostSandboxError> {
+        let base = std::env::temp_dir();
+        let candidate = base.join(format!(
+            "goat2-sandbox-tmp-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&candidate)?;
+        let path = std::fs::canonicalize(&candidate).unwrap_or(candidate);
+        Ok(Self { path })
+    }
+
+    /// Path to the writable temporary directory.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for SandboxTempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+fn resolve_safe_absolute_dir(base: &Path, raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return None;
+    }
+    let raw_path = Path::new(trimmed);
+    let candidate = if raw_path.is_absolute() {
+        raw_path.to_path_buf()
+    } else {
+        base.join(raw_path)
+    };
+    let resolved = std::fs::canonicalize(&candidate)
+        .ok()
+        .or_else(|| std::path::absolute(&candidate).ok())?;
+    if !resolved.is_absolute()
+        || resolved
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+        || resolved == Path::new("/")
+    {
+        return None;
+    }
+    Some(resolved)
+}
+
+/// If `workspace_root/.git` is a regular gitfile (`gitdir: <path>`), resolve the worktree's
+/// backing git directory so git operations inside a GOAT worktree succeed under sandbox enforce
+/// mode. Symlinks and standard `.git` directories return `None`.
+pub fn resolve_worktree_git_dir(workspace_root: &Path) -> Option<PathBuf> {
+    let dot_git = workspace_root.join(".git");
+    let meta = std::fs::symlink_metadata(&dot_git).ok()?;
+    if !meta.file_type().is_file() || meta.len() > 8 * 1024 {
+        return None;
+    }
+    let contents = std::fs::read_to_string(&dot_git).ok()?;
+    let gitdir_line = contents
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("gitdir:"))?;
+    resolve_safe_absolute_dir(workspace_root, gitdir_line)
+}
+
+fn resolve_git_common_dir(git_dir: &Path) -> Option<PathBuf> {
+    let common_file = git_dir.join("commondir");
+    let meta = std::fs::symlink_metadata(&common_file).ok()?;
+    if !meta.file_type().is_file() || meta.len() > 8 * 1024 {
+        return None;
+    }
+    let contents = std::fs::read_to_string(&common_file).ok()?;
+    let first_line = contents.lines().next()?;
+    resolve_safe_absolute_dir(git_dir, first_line)
+}
+
 /// Build and eagerly validate a [`SandboxPolicy`] scoped to `workspace_root` (read/write) plus
 /// minimal OS runtime read paths and explicit extra read/write paths.
 pub fn build_workspace_policy(
@@ -148,6 +276,13 @@ pub fn build_workspace_policy(
     extra_write_paths: &[PathBuf],
     config: &HostSandboxConfig,
 ) -> Result<SandboxPolicy, HostSandboxError> {
+    #[cfg(windows)]
+    if config.mode.is_enabled() {
+        return Err(HostSandboxError::Policy(SandboxError::PlatformUnsupported(
+            "Windows filesystem/network sandbox enforcement is not yet implemented; leave GOAT2_SANDBOX_MODE=off",
+        )));
+    }
+
     if !workspace_root.is_absolute() {
         return Err(HostSandboxError::InvalidWorkspacePath {
             path: workspace_root.to_path_buf(),
@@ -163,9 +298,40 @@ pub fn build_workspace_policy(
     }
 
     let mut write_paths = vec![workspace_root.to_path_buf()];
+    if let Some(git_dir) = resolve_worktree_git_dir(workspace_root) {
+        if !write_paths.contains(&git_dir) {
+            write_paths.push(git_dir.clone());
+        }
+        if let Some(common_dir) = resolve_git_common_dir(&git_dir)
+            && !write_paths.contains(&common_dir)
+        {
+            write_paths.push(common_dir);
+        }
+    }
     for path in extra_write_paths.iter().chain(&config.extra_write_paths) {
         if !write_paths.contains(path) {
             write_paths.push(path.clone());
+        }
+    }
+
+    let mut env_set = BTreeMap::new();
+    if let Some(temp_dir) = &config.sandbox_temp_dir {
+        if !write_paths.contains(temp_dir) {
+            write_paths.push(temp_dir.clone());
+        }
+        let temp_str = temp_dir.to_string_lossy().into_owned();
+        env_set.insert("TMPDIR".to_owned(), temp_str.clone());
+        env_set.insert("TEMP".to_owned(), temp_str.clone());
+        env_set.insert("TMP".to_owned(), temp_str);
+    }
+
+    let mut allow_keys: Vec<String> = DEFAULT_SANDBOX_ENV_ALLOW_KEYS
+        .iter()
+        .map(|k| (*k).to_owned())
+        .collect();
+    for key in &config.extra_env_allow_keys {
+        if !allow_keys.iter().any(|existing| existing == key) {
+            allow_keys.push(key.clone());
         }
     }
 
@@ -175,11 +341,11 @@ pub fn build_workspace_policy(
         write_paths,
         network: config.mode.network_policy(),
         env: EnvPolicy {
-            // Preserve normal command environment while goat2-sandbox still unconditionally
-            // strips dangerous loader/runtime-injection variables (LD_PRELOAD, DYLD_*, etc.).
-            scrub_all: false,
-            allow_keys: Vec::new(),
-            set: Default::default(),
+            // Scrub all inherited host environment variables by default except the explicit safe
+            // baseline allowlist so host tokens and API keys never leak into sandboxed scripts.
+            scrub_all: true,
+            allow_keys,
+            set: env_set,
         },
         limits: ResourceLimits {
             max_cpu_seconds: config.max_cpu_seconds,
@@ -222,8 +388,14 @@ pub fn validate_platform_plan(policy: &SandboxPolicy) -> Result<(), HostSandboxE
     #[cfg(windows)]
     {
         let _ = goat2_sandbox::build_windows_plan(policy)?;
+        Err(HostSandboxError::Policy(SandboxError::PlatformUnsupported(
+            "Windows filesystem/network sandbox enforcement is not yet implemented; leave GOAT2_SANDBOX_MODE=off",
+        )))
     }
-    Ok(())
+    #[cfg(not(windows))]
+    {
+        Ok(())
+    }
 }
 
 fn default_runtime_read_paths() -> Vec<PathBuf> {
@@ -241,13 +413,27 @@ fn default_runtime_read_paths() -> Vec<PathBuf> {
             "/dev/null",
         ];
         #[cfg(target_os = "macos")]
-        let candidates = ["/usr/local/bin", "/opt/homebrew", "/etc"];
+        let candidates = [
+            "/usr/local/bin",
+            "/usr/local/Cellar",
+            "/opt/homebrew",
+            "/etc",
+        ];
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let candidates: [&str; 0] = [];
         for dir in candidates {
             let p = PathBuf::from(dir);
             if p.exists() && !paths.contains(&p) {
                 paths.push(p);
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(home) = crate::config::home_dir() {
+            for rel in [".cargo", ".rustup", ".nvm"] {
+                let p = home.join(rel);
+                if p.exists() && !paths.contains(&p) {
+                    paths.push(p);
+                }
             }
         }
         paths
@@ -324,11 +510,12 @@ impl<C> PreparedSandboxedCommand<C> {
 
     /// On Windows, attach a spawned child process to a fail-closed Job Object matching `policy`.
     #[cfg(windows)]
+    #[allow(clippy::not_unsafe_ptr_arg_deref)]
     pub fn apply_windows_job_to_child_handle(
         &self,
         process_handle: *mut std::ffi::c_void,
     ) -> Result<goat2_sandbox::WindowsJobGuard, HostSandboxError> {
-        Ok(goat2_sandbox::apply_windows_job(
+        Ok(goat2_sandbox::apply_windows_job_to_process(
             &self.policy,
             process_handle,
         )?)
@@ -534,63 +721,201 @@ mod tests {
             max_open_files: Some(256),
             ..Default::default()
         };
-        let policy =
-            build_workspace_policy(&workspace, std::slice::from_ref(&extra_read), &[], &cfg)
-                .unwrap();
-        assert_eq!(policy.network, NetworkPolicy::Deny);
-        assert_eq!(policy.working_dir.as_deref(), Some(workspace.as_path()));
-        assert!(policy.write_paths.contains(&workspace));
-        assert!(policy.read_paths.contains(&extra_read));
-        assert!(policy.allow_exec);
-        assert!(policy.allow_fork);
-        assert!(policy.limits.disable_core_dumps);
-        assert_eq!(policy.limits.max_cpu_seconds, Some(60));
 
-        // Loopback mode succeeds on macOS/Windows and fails closed on Linux (where Landlock/seccomp
-        // cannot enforce loopback-only egress without a dedicated loopback netns).
-        let lb_cfg = HostSandboxConfig {
-            mode: SandboxExecutionMode::EnforceLoopback,
-            ..Default::default()
-        };
-        #[cfg(target_os = "linux")]
-        assert!(matches!(
-            build_workspace_policy(&workspace, &[], &[], &lb_cfg),
-            Err(HostSandboxError::Policy(SandboxError::EnforcementFailed {
-                stage: "linux_network",
-                ..
-            }))
-        ));
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
         {
-            let lb_policy = build_workspace_policy(&workspace, &[], &[], &lb_cfg).unwrap();
-            assert_eq!(lb_policy.network, NetworkPolicy::LoopbackOnly);
+            assert!(matches!(
+                build_workspace_policy(&workspace, std::slice::from_ref(&extra_read), &[], &cfg),
+                Err(HostSandboxError::Policy(SandboxError::PlatformUnsupported(
+                    _
+                )))
+            ));
+            let lb_cfg = HostSandboxConfig {
+                mode: SandboxExecutionMode::EnforceLoopback,
+                ..Default::default()
+            };
+            assert!(matches!(
+                build_workspace_policy(&workspace, &[], &[], &lb_cfg),
+                Err(HostSandboxError::Policy(SandboxError::PlatformUnsupported(
+                    _
+                )))
+            ));
         }
 
-        // Relative workspace path rejected fail-closed.
-        assert!(matches!(
-            build_workspace_policy(Path::new("relative/ws"), &[], &[], &cfg),
-            Err(HostSandboxError::InvalidWorkspacePath { .. })
-        ));
+        #[cfg(not(windows))]
+        {
+            let policy =
+                build_workspace_policy(&workspace, std::slice::from_ref(&extra_read), &[], &cfg)
+                    .unwrap();
+            assert_eq!(policy.network, NetworkPolicy::Deny);
+            assert_eq!(policy.working_dir.as_deref(), Some(workspace.as_path()));
+            assert!(policy.write_paths.contains(&workspace));
+            assert!(policy.read_paths.contains(&extra_read));
+            assert!(policy.allow_exec);
+            assert!(policy.allow_fork);
+            assert!(policy.limits.disable_core_dumps);
+            assert_eq!(policy.limits.max_cpu_seconds, Some(60));
+            assert!(policy.env.scrub_all);
 
-        // Zero resource limit rejected fail-closed by SandboxPolicy::validate.
-        let bad_limit = HostSandboxConfig {
+            // Loopback mode succeeds on macOS and fails closed on Linux (where Landlock/seccomp
+            // cannot enforce loopback-only egress without a dedicated loopback netns).
+            let lb_cfg = HostSandboxConfig {
+                mode: SandboxExecutionMode::EnforceLoopback,
+                ..Default::default()
+            };
+            #[cfg(target_os = "linux")]
+            assert!(matches!(
+                build_workspace_policy(&workspace, &[], &[], &lb_cfg),
+                Err(HostSandboxError::Policy(SandboxError::EnforcementFailed {
+                    stage: "linux_network",
+                    ..
+                }))
+            ));
+            #[cfg(target_os = "macos")]
+            {
+                let lb_policy = build_workspace_policy(&workspace, &[], &[], &lb_cfg).unwrap();
+                assert_eq!(lb_policy.network, NetworkPolicy::LoopbackOnly);
+            }
+
+            // Relative workspace path rejected fail-closed.
+            assert!(matches!(
+                build_workspace_policy(Path::new("relative/ws"), &[], &[], &cfg),
+                Err(HostSandboxError::InvalidWorkspacePath { .. })
+            ));
+
+            // Zero resource limit rejected fail-closed by SandboxPolicy::validate.
+            let bad_limit = HostSandboxConfig {
+                mode: SandboxExecutionMode::Enforce,
+                max_cpu_seconds: Some(0),
+                ..Default::default()
+            };
+            assert!(matches!(
+                build_workspace_policy(&workspace, &[], &[], &bad_limit),
+                Err(HostSandboxError::Policy(
+                    SandboxError::InvalidResourceLimit { .. }
+                ))
+            ));
+
+            // Root write path rejected fail-closed.
+            #[cfg(unix)]
+            assert!(matches!(
+                build_workspace_policy(Path::new("/"), &[], &[], &cfg),
+                Err(HostSandboxError::Policy(SandboxError::InvalidPath { .. }))
+            ));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn build_workspace_policy_scrubs_host_secrets_and_preserves_safe_baseline_and_tmpdir() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+
+        let temp_dir = SandboxTempDir::create().unwrap();
+        let temp_path = temp_dir.path().to_path_buf();
+        assert!(temp_path.is_dir());
+
+        let cfg = HostSandboxConfig {
             mode: SandboxExecutionMode::Enforce,
-            max_cpu_seconds: Some(0),
+            extra_env_allow_keys: vec!["CUSTOM_SAFE_FLAG".to_owned()],
+            sandbox_temp_dir: Some(temp_path.clone()),
             ..Default::default()
         };
-        assert!(matches!(
-            build_workspace_policy(&workspace, &[], &[], &bad_limit),
-            Err(HostSandboxError::Policy(
-                SandboxError::InvalidResourceLimit { .. }
-            ))
-        ));
+        let policy = build_workspace_policy(&workspace, &[], &[], &cfg).unwrap();
+        assert!(policy.env.scrub_all);
+        assert!(policy.write_paths.contains(&temp_path));
+        assert_eq!(
+            policy.env.set.get("TMPDIR").map(String::as_str),
+            Some(temp_path.to_str().unwrap())
+        );
 
-        // Root write path rejected fail-closed.
-        #[cfg(unix)]
-        assert!(matches!(
-            build_workspace_policy(Path::new("/"), &[], &[], &cfg),
-            Err(HostSandboxError::Policy(SandboxError::InvalidPath { .. }))
-        ));
+        let inherited = vec![
+            ("PATH".to_owned(), "/usr/bin:/bin".to_owned()),
+            ("HOME".to_owned(), "/home/alice".to_owned()),
+            (
+                "GOAT_WORKTREE_PATH".to_owned(),
+                workspace.to_string_lossy().into_owned(),
+            ),
+            ("CUSTOM_SAFE_FLAG".to_owned(), "enabled".to_owned()),
+            ("OPENAI_API_KEY".to_owned(), "sk-secret-value".to_owned()),
+            ("GOAT2_HOST_TOKEN".to_owned(), "tok-secret-value".to_owned()),
+            (
+                "ANTHROPIC_API_KEY".to_owned(),
+                "sk-ant-secret-value".to_owned(),
+            ),
+            ("LD_PRELOAD".to_owned(), "/tmp/evil.so".to_owned()),
+        ];
+
+        let scrubbed = policy.scrub_environment(&inherited).unwrap();
+        assert_eq!(
+            scrubbed.get("PATH").map(String::as_str),
+            Some("/usr/bin:/bin")
+        );
+        assert_eq!(
+            scrubbed.get("HOME").map(String::as_str),
+            Some("/home/alice")
+        );
+        assert_eq!(
+            scrubbed.get("CUSTOM_SAFE_FLAG").map(String::as_str),
+            Some("enabled")
+        );
+        assert_eq!(
+            scrubbed.get("TMPDIR").map(String::as_str),
+            Some(temp_path.to_str().unwrap())
+        );
+        assert_eq!(
+            scrubbed.get("TEMP").map(String::as_str),
+            Some(temp_path.to_str().unwrap())
+        );
+        assert_eq!(
+            scrubbed.get("TMP").map(String::as_str),
+            Some(temp_path.to_str().unwrap())
+        );
+        assert!(!scrubbed.contains_key("OPENAI_API_KEY"));
+        assert!(!scrubbed.contains_key("GOAT2_HOST_TOKEN"));
+        assert!(!scrubbed.contains_key("ANTHROPIC_API_KEY"));
+        assert!(!scrubbed.contains_key("LD_PRELOAD"));
+
+        drop(temp_dir);
+        assert!(!temp_path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn build_workspace_policy_includes_worktree_gitdir_and_commondir() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo_git = dir.path().join("repo/.git");
+        let worktree_git = repo_git.join("worktrees/wt1");
+        let workspace = dir.path().join("wt1");
+        std::fs::create_dir_all(&worktree_git).unwrap();
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::write(worktree_git.join("commondir"), "../..\n").unwrap();
+        std::fs::write(
+            workspace.join(".git"),
+            format!("gitdir: {}\n", worktree_git.display()),
+        )
+        .unwrap();
+
+        let expected_git_dir = std::fs::canonicalize(&worktree_git).unwrap();
+        let expected_common_dir = std::fs::canonicalize(&repo_git).unwrap();
+        assert_eq!(
+            resolve_worktree_git_dir(&workspace),
+            Some(expected_git_dir.clone())
+        );
+
+        let cfg = HostSandboxConfig {
+            mode: SandboxExecutionMode::Enforce,
+            ..Default::default()
+        };
+        let policy = build_workspace_policy(&workspace, &[], &[], &cfg).unwrap();
+        assert!(policy.write_paths.contains(&expected_git_dir));
+        assert!(policy.write_paths.contains(&expected_common_dir));
+
+        // Standard `.git` directory (non-worktree checkout) returns None.
+        let normal_repo = dir.path().join("normal");
+        std::fs::create_dir_all(normal_repo.join(".git")).unwrap();
+        assert_eq!(resolve_worktree_git_dir(&normal_repo), None);
     }
 
     #[cfg(unix)]

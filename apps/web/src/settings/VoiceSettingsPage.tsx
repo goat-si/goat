@@ -49,7 +49,7 @@ export interface SpeechCapabilityStatusPayload {
   readonly reason?: string;
   readonly accelerator: SpeechAcceleratorSnapshot;
   readonly activeSessions: number;
-  readonly modelsDir: string;
+  readonly modelsDir?: string;
   readonly models: ReadonlyArray<InstalledSpeechModelInfo>;
 }
 
@@ -64,7 +64,7 @@ const VOICE_PREFS_STORAGE_KEY = "goat2:voice-preferences:v1";
 
 const DEFAULT_VOICE_PREFERENCES: VoicePreferences = {
   language: "auto",
-  pushToTalkEnabled: true,
+  pushToTalkEnabled: false,
   transcribeAfterStop: true,
 };
 
@@ -123,7 +123,7 @@ function isSpeechStatusPayload(value: unknown): value is SpeechCapabilityStatusP
   if (typeof r["backendAttached"] !== "boolean") return false;
   if (r["state"] !== "ready" && r["state"] !== "unavailable") return false;
   if (typeof r["activeSessions"] !== "number") return false;
-  if (typeof r["modelsDir"] !== "string") return false;
+  if (r["modelsDir"] !== undefined && typeof r["modelsDir"] !== "string") return false;
   if (!Array.isArray(r["models"])) return false;
   if (typeof r["accelerator"] !== "object" || r["accelerator"] === null) return false;
   return true;
@@ -346,6 +346,8 @@ export function VoiceSettingsMain() {
         ? statusState.previous
         : null;
   const isRefreshing = statusState.phase === "loading";
+  const isEngineReady =
+    payload !== null && payload.state === "ready" && payload.backendAttached;
 
   const statusPill = (() => {
     if (statusState.phase === "loading" && payload === null) {
@@ -354,7 +356,7 @@ export function VoiceSettingsMain() {
     if (statusState.phase === "offline") {
       return <StatusPill label={webT("settings.voice.statusOffline")} tone="muted" dot />;
     }
-    if (payload && payload.state === "ready" && payload.backendAttached) {
+    if (isEngineReady) {
       return <StatusPill label={webT("settings.voice.statusReady")} tone="ready" dot />;
     }
     return <StatusPill label={webT("settings.voice.statusUnavailable")} tone="muted" dot />;
@@ -473,10 +475,12 @@ export function VoiceSettingsMain() {
             }
           />
 
-          {payload?.modelsDir && (
+          {payload?.modelsDir && payload.modelsDir.trim().length > 0 && (
             <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
               <span style={text(11, FAINT)}>{webT("settings.voice.modelsDirLabel")}</span>
-              <span style={{ ...text(12, MUTED), ...MONO_TEXT }}>{payload.modelsDir}</span>
+              <span data-voice-models-dir="" style={{ ...text(12, MUTED), ...MONO_TEXT }}>
+                {payload.modelsDir}
+              </span>
             </div>
           )}
 
@@ -512,80 +516,101 @@ export function VoiceSettingsMain() {
           )}
         </section>
 
-        {/* Voice dictation preferences */}
-        <section
-          aria-label={webT("settings.voice.preferencesTitle")}
-          data-voice-preferences-card=""
-          style={CARD_STYLE}
-        >
-          <CardHeader
-            title={webT("settings.voice.preferencesTitle")}
-            description={webT("settings.voice.preferencesSubtitle")}
-          />
-
-          <SettingRow
-            first
-            label={webT("settings.voice.languageLabel")}
-            description={webT("settings.voice.languageDescription")}
+        {/* Voice dictation preferences — only interactive when a local speech engine is attached */}
+        {isEngineReady ? (
+          <section
+            aria-label={webT("settings.voice.preferencesTitle")}
+            data-voice-preferences-card=""
+            style={CARD_STYLE}
           >
-            <select
-              aria-label={webT("settings.voice.languageLabel")}
-              data-voice-language-select=""
-              value={prefs.language}
-              onChange={(event) => {
-                const value = event.target.value;
-                if (isVoiceInputLanguage(value)) {
-                  updatePrefs({ language: value });
-                }
-              }}
-              style={SELECT_STYLE}
-            >
-              <option value="auto">{webT("settings.voice.languageAuto")}</option>
-              <option value="en">{webT("settings.voice.languageEn")}</option>
-              <option value="ko">{webT("settings.voice.languageKo")}</option>
-              <option value="ja">{webT("settings.voice.languageJa")}</option>
-              <option value="zh">{webT("settings.voice.languageZh")}</option>
-            </select>
-          </SettingRow>
+            <CardHeader
+              title={webT("settings.voice.preferencesTitle")}
+              description={webT("settings.voice.preferencesSubtitle")}
+            />
 
-          <SettingRow
-            label={webT("settings.voice.pushToTalkLabel")}
-            description={webT("settings.voice.pushToTalkDescription")}
-          >
-            <span
-              aria-label={webT("settings.voice.pushToTalkShortcutLabel")}
-              data-voice-ptt-shortcut=""
-              style={{
-                border: "1px solid var(--goat2-border-strong, #DADADA)",
-                borderRadius: 6,
-                padding: "2px 7px",
-                backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-                ...text(11, MUTED, 500),
-                ...MONO_TEXT,
-              }}
+            <SettingRow
+              first
+              label={webT("settings.voice.languageLabel")}
+              description={webT("settings.voice.languageDescription")}
             >
-              {defaultPushToTalkShortcut()}
-            </span>
-            <ToggleSwitch
-              checked={prefs.pushToTalkEnabled}
+              <select
+                aria-label={webT("settings.voice.languageLabel")}
+                data-voice-language-select=""
+                value={prefs.language}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  if (isVoiceInputLanguage(value)) {
+                    updatePrefs({ language: value });
+                  }
+                }}
+                style={SELECT_STYLE}
+              >
+                <option value="auto">{webT("settings.voice.languageAuto")}</option>
+                <option value="en">{webT("settings.voice.languageEn")}</option>
+                <option value="ko">{webT("settings.voice.languageKo")}</option>
+                <option value="ja">{webT("settings.voice.languageJa")}</option>
+                <option value="zh">{webT("settings.voice.languageZh")}</option>
+              </select>
+            </SettingRow>
+
+            <SettingRow
               label={webT("settings.voice.pushToTalkLabel")}
-              dataAttr="push-to-talk"
-              onToggle={() => updatePrefs({ pushToTalkEnabled: !prefs.pushToTalkEnabled })}
-            />
-          </SettingRow>
+              description={webT("settings.voice.pushToTalkDescription")}
+            >
+              {prefs.pushToTalkEnabled && (
+                <span
+                  aria-label={webT("settings.voice.pushToTalkShortcutLabel")}
+                  data-voice-ptt-shortcut=""
+                  style={{
+                    border: "1px solid var(--goat2-border-strong, #DADADA)",
+                    borderRadius: 6,
+                    padding: "2px 7px",
+                    backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+                    ...text(11, MUTED, 500),
+                    ...MONO_TEXT,
+                  }}
+                >
+                  {defaultPushToTalkShortcut()}
+                </span>
+              )}
+              <ToggleSwitch
+                checked={prefs.pushToTalkEnabled}
+                label={webT("settings.voice.pushToTalkLabel")}
+                dataAttr="push-to-talk"
+                onToggle={() => updatePrefs({ pushToTalkEnabled: !prefs.pushToTalkEnabled })}
+              />
+            </SettingRow>
 
-          <SettingRow
-            label={webT("settings.voice.transcribeAfterStopLabel")}
-            description={webT("settings.voice.transcribeAfterStopDescription")}
-          >
-            <ToggleSwitch
-              checked={prefs.transcribeAfterStop}
+            <SettingRow
               label={webT("settings.voice.transcribeAfterStopLabel")}
-              dataAttr="transcribe-after-stop"
-              onToggle={() => updatePrefs({ transcribeAfterStop: !prefs.transcribeAfterStop })}
-            />
-          </SettingRow>
-        </section>
+              description={webT("settings.voice.transcribeAfterStopDescription")}
+            >
+              <ToggleSwitch
+                checked={prefs.transcribeAfterStop}
+                label={webT("settings.voice.transcribeAfterStopLabel")}
+                dataAttr="transcribe-after-stop"
+                onToggle={() => updatePrefs({ transcribeAfterStop: !prefs.transcribeAfterStop })}
+              />
+            </SettingRow>
+          </section>
+        ) : (
+          <section
+            aria-label={webT("settings.voice.preferencesTitle")}
+            data-voice-unavailable-notice=""
+            role="note"
+            style={CARD_STYLE}
+          >
+            <CardHeader title={webT("settings.voice.preferencesTitle")} />
+            <div style={SUBTLE_BOX_STYLE}>
+              <div style={text(13, INK, 500)}>
+                {webT("settings.voice.preferencesUnavailableTitle")}
+              </div>
+              <div style={text(12, MUTED)}>
+                {webT("settings.voice.preferencesUnavailableDetail")}
+              </div>
+            </div>
+          </section>
+        )}
       </div>
     </div>
   );

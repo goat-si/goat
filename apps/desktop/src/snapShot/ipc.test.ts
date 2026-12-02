@@ -87,6 +87,8 @@ describe("MacSnapShot IPC handler & preload bridge", () => {
     assert.equal(parseMacSnapShotOptions({ mode: "display", timeoutMs: 0 }).ok, false);
     assert.equal(parseMacSnapShotOptions({ mode: "display", timeoutMs: -5 }).ok, false);
     assert.equal(parseMacSnapShotOptions({ mode: "display", timeoutMs: Number.POSITIVE_INFINITY }).ok, false);
+    assert.equal(parseMacSnapShotOptions({ mode: "interactive", timeoutMs: 60_001 }).ok, false);
+    assert.equal(parseMacSnapShotOptions({ mode: "interactive", timeoutMs: 60_000 }).ok, true);
     assert.equal(parseMacSnapShotOptions({ mode: "display", displayIndex: 0 }).ok, false);
     assert.equal(parseMacSnapShotOptions({ mode: "window", windowId: -1 }).ok, false);
     assert.equal(parseMacSnapShotOptions({ mode: "rect" }).ok, false);
@@ -159,10 +161,108 @@ describe("MacSnapShot IPC handler & preload bridge", () => {
     if (!res.ok) {
       assert.equal(res.code, "INVALID_OPTIONS");
     }
+    const overTimeout = (await handler(
+      { sender: {}, senderFrame: {} },
+      { mode: "interactive", timeoutMs: 60_001 },
+    )) as MacSnapShotIpcResult;
+    assert.equal(overTimeout.ok, false);
+    if (!overTimeout.ok) {
+      assert.equal(overTimeout.code, "INVALID_OPTIONS");
+    }
     assert.equal(captureCalled, false);
   });
 
-  it("round-trips valid PNG capture over IPC as base64 and rejects invalid PNG output", async () => {
+  it("refuses silent display, window, and rect modes on renderer IPC with MODE_NOT_ALLOWED", async () => {
+    const { ipcMain, handlers } = createFakeIpcMain();
+    let captureCalled = false;
+    installMacSnapShotIpc({
+      ipcMain,
+      isTrustedInvoke: () => true,
+      deps: {
+        platform: "darwin",
+        checkScreenRecordingAccess: () => "granted",
+      },
+      capture: async () => {
+        captureCalled = true;
+        throw new Error("silent capture must never run from renderer IPC");
+      },
+    });
+
+    const handler = handlers.get(IPC_CHANNELS.MAC_SNAPSHOT_CAPTURE)!;
+    const silentRequests: ReadonlyArray<MacSnapShotOptions> = [
+      { mode: "display", displayIndex: 1 },
+      { mode: "window", windowId: 42 },
+      { mode: "rect", rect: { x: 0, y: 0, width: 100, height: 100 } },
+    ];
+    for (const req of silentRequests) {
+      const res = (await handler({ sender: {}, senderFrame: {} }, req)) as MacSnapShotIpcResult;
+      assert.equal(res.ok, false);
+      if (!res.ok) {
+        assert.equal(res.code, "MODE_NOT_ALLOWED");
+      }
+    }
+    assert.equal(captureCalled, false);
+  });
+
+  it("rejects overlapping concurrent captures with CAPTURE_BUSY and recovers after settle", async () => {
+    const { ipcMain, handlers } = createFakeIpcMain();
+    let captureCalls = 0;
+    const firstGate = { release: () => {} };
+    const firstEntered = new Promise<void>((resolve) => {
+      installMacSnapShotIpc({
+        ipcMain,
+        isTrustedInvoke: () => true,
+        deps: {
+          platform: "darwin",
+          checkScreenRecordingAccess: () => "granted",
+        },
+        capture: async (opts) => {
+          captureCalls += 1;
+          if (captureCalls === 1) {
+            resolve();
+            await new Promise<void>((done) => {
+              firstGate.release = done;
+            });
+          }
+          return {
+            mimeType: "image/png",
+            mode: opts.mode,
+            byteLength: VALID_PNG.byteLength,
+            bytes: VALID_PNG,
+          };
+        },
+      });
+    });
+
+    const handler = handlers.get(IPC_CHANNELS.MAC_SNAPSHOT_CAPTURE)!;
+    const firstPromise = Promise.resolve(
+      handler({ sender: {}, senderFrame: {} }, { mode: "interactive" }),
+    ) as Promise<MacSnapShotIpcResult>;
+    await firstEntered;
+
+    const busyRes = (await handler(
+      { sender: {}, senderFrame: {} },
+      { mode: "interactive" },
+    )) as MacSnapShotIpcResult;
+    assert.equal(busyRes.ok, false);
+    if (!busyRes.ok) {
+      assert.equal(busyRes.code, "CAPTURE_BUSY");
+    }
+    assert.equal(captureCalls, 1);
+
+    firstGate.release();
+    const firstRes = await firstPromise;
+    assert.equal(firstRes.ok, true);
+
+    const nextRes = (await handler(
+      { sender: {}, senderFrame: {} },
+      { mode: "interactive" },
+    )) as MacSnapShotIpcResult;
+    assert.equal(nextRes.ok, true);
+    assert.equal(captureCalls, 2);
+  });
+
+  it("round-trips valid interactive PNG capture over IPC as base64 and rejects invalid PNG output", async () => {
     const { ipcMain, handlers } = createFakeIpcMain();
     let payloadToWrite: Uint8Array = VALID_PNG;
 
@@ -184,12 +284,12 @@ describe("MacSnapShot IPC handler & preload bridge", () => {
     const handler = handlers.get(IPC_CHANNELS.MAC_SNAPSHOT_CAPTURE)!;
     const okRes = (await handler(
       { sender: {}, senderFrame: {} },
-      { mode: "display", displayIndex: 1 },
+      { mode: "interactive" },
     )) as MacSnapShotIpcResult;
     assert.equal(okRes.ok, true);
     if (okRes.ok) {
       assert.equal(okRes.mimeType, "image/png");
-      assert.equal(okRes.mode, "display");
+      assert.equal(okRes.mode, "interactive");
       assert.equal(okRes.byteLength, VALID_PNG.byteLength);
       assert.deepEqual(new Uint8Array(Buffer.from(okRes.base64, "base64")), VALID_PNG);
     }
@@ -197,7 +297,7 @@ describe("MacSnapShot IPC handler & preload bridge", () => {
     payloadToWrite = new TextEncoder().encode("not a png");
     const badRes = (await handler(
       { sender: {}, senderFrame: {} },
-      { mode: "display" },
+      { mode: "interactive" },
     )) as MacSnapShotIpcResult;
     assert.equal(badRes.ok, false);
     if (!badRes.ok) {
@@ -232,9 +332,9 @@ describe("MacSnapShot IPC handler & preload bridge", () => {
       dirty: false,
     });
     assert.equal(typeof trusted.desktop.captureMacSnapShot, "function");
-    await trusted.desktop.captureMacSnapShot?.({ mode: "display", displayIndex: 1 });
+    await trusted.desktop.captureMacSnapShot?.({ mode: "interactive" });
     assert.deepEqual(trusted.invokes, [
-      { channel: IPC_CHANNELS.MAC_SNAPSHOT_CAPTURE, args: [{ mode: "display", displayIndex: 1 }] },
+      { channel: IPC_CHANNELS.MAC_SNAPSHOT_CAPTURE, args: [{ mode: "interactive" }] },
     ]);
 
     const untrusted = loadPreload(null);

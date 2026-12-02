@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
@@ -1064,11 +1065,34 @@ fn create_backup_file(target_path: &Path, backup_path: &Path) -> Result<(), Upda
 /// Maximum serialized JSON manifest or keyring file size (64 KiB).
 const MAX_METADATA_FILE_BYTES: u64 = 64 * 1024;
 
+/// Default filename of the owner-only trusted release signing keyring inside `<data_dir>`.
+pub const TRUSTED_KEYRING_FILE_NAME: &str = "release-keyring.json";
+
+/// Dev/test-only environment opt-in (`=1`) that allows overriding the pinned trusted keyring with
+/// inline `--public-key` or an arbitrary `--keyring` path. Refused by default in production.
+pub const ALLOW_UNTRUSTED_UPDATE_KEYS_ENV: &str = "GOAT2_ALLOW_UNTRUSTED_UPDATE_KEYS";
+
+static FALLBACK_OLD_NONCE: AtomicU64 = AtomicU64::new(1);
+
+fn is_locked_file_error(err: &std::io::Error) -> bool {
+    err.kind() == std::io::ErrorKind::PermissionDenied || matches!(err.raw_os_error(), Some(5 | 32))
+}
+
+/// Derive the fixed default trusted release keyring path `<data_dir>/release-keyring.json`.
+pub fn default_trusted_keyring_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(TRUSTED_KEYRING_FILE_NAME)
+}
+
 /// Derive the sibling `<target>.old` path used for Windows active-executable rename-aside swaps.
 ///
 /// Validates that the derived path stays strictly inside `target_path.parent()` with a safe UTF-8
 /// filename.
 pub fn stale_old_binary_path(target_path: &Path) -> Result<PathBuf, UpdaterError> {
+    let (parent, name) = split_target_parent_and_name(target_path)?;
+    Ok(parent.join(format!("{name}.old")))
+}
+
+fn split_target_parent_and_name(target_path: &Path) -> Result<(&Path, &str), UpdaterError> {
     let parent = target_path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -1084,17 +1108,36 @@ pub fn stale_old_binary_path(target_path: &Path) -> Result<PathBuf, UpdaterError
             path: target_path.to_path_buf(),
             reason: "target_path must have a valid UTF-8 file name",
         })?;
-    Ok(parent.join(format!("{name}.old")))
+    Ok((parent, name))
 }
 
-/// Best-effort cleanup of a stale `<target>.old` binary left behind by a prior Windows self-update.
-///
-/// Returns `Ok(true)` if a stale regular file was removed, `Ok(false)` if no stale file existed or
-/// if it is still locked by a running process, and `Err(UpdaterError::UnsafePath)` if `<target>.old`
-/// is a symlink or non-regular file.
-pub fn cleanup_stale_old_binary(target_path: &Path) -> Result<bool, UpdaterError> {
-    let old_path = stale_old_binary_path(target_path)?;
-    let meta = match fs::symlink_metadata(&old_path) {
+fn unique_fallback_old_path(to: &Path) -> std::io::Result<PathBuf> {
+    let (parent, name) = split_target_parent_and_name(to)
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err.to_string()))?;
+    let pid = std::process::id();
+    for _ in 0..64 {
+        let nonce = FALLBACK_OLD_NONCE.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!("{name}.old.{pid}-{nonce}"));
+        if candidate.parent() != Some(parent) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "fallback .old path escaped target parent directory",
+            ));
+        }
+        match fs::symlink_metadata(&candidate) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(candidate),
+            Ok(_) => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "could not allocate unique sibling fallback .old path",
+    ))
+}
+
+fn try_remove_stale_old_file(path: &Path) -> Result<bool, UpdaterError> {
+    let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(source) => {
@@ -1106,23 +1149,20 @@ pub fn cleanup_stale_old_binary(target_path: &Path) -> Result<bool, UpdaterError
     };
     if meta.file_type().is_symlink() {
         return Err(UpdaterError::UnsafePath {
-            path: old_path,
+            path: path.to_path_buf(),
             reason: "refusing to remove symlink stale .old binary",
         });
     }
     if !meta.file_type().is_file() {
         return Err(UpdaterError::UnsafePath {
-            path: old_path,
+            path: path.to_path_buf(),
             reason: "stale .old path is not a regular file",
         });
     }
-    match fs::remove_file(&old_path) {
+    match fs::remove_file(path) {
         Ok(()) => Ok(true),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(err)
-            if err.kind() == std::io::ErrorKind::PermissionDenied
-                || matches!(err.raw_os_error(), Some(5 | 32)) =>
-        {
+        Err(err) if is_locked_file_error(&err) => {
             // Still locked by a running previous instance on Windows; retry on next boot.
             Ok(false)
         }
@@ -1133,22 +1173,81 @@ pub fn cleanup_stale_old_binary(target_path: &Path) -> Result<bool, UpdaterError
     }
 }
 
+/// Best-effort cleanup of stale `<target>.old` and `<target>.old.*` binaries left behind by a
+/// prior Windows self-update or rollback.
+///
+/// Returns `Ok(true)` if at least one stale regular file was removed, `Ok(false)` if no stale
+/// files existed or all remaining ones are still locked by a running process, and
+/// `Err(UpdaterError::UnsafePath)` if any matching `.old` / `.old.*` entry is a symlink or
+/// non-regular file.
+pub fn cleanup_stale_old_binary(target_path: &Path) -> Result<bool, UpdaterError> {
+    let (parent, name) = split_target_parent_and_name(target_path)?;
+    let old_path = parent.join(format!("{name}.old"));
+    let mut removed_any = try_remove_stale_old_file(&old_path)?;
+
+    let fallback_prefix = format!("{name}.old.");
+    let entries = match fs::read_dir(parent) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(removed_any),
+        Err(source) => {
+            return Err(UpdaterError::Io {
+                action: "scan parent directory for stale .old binaries",
+                source,
+            });
+        }
+    };
+    for entry in entries {
+        let entry = match entry {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+        let file_name = entry.file_name();
+        let Some(file_name_str) = file_name.to_str() else {
+            continue;
+        };
+        if !file_name_str.starts_with(&fallback_prefix) {
+            continue;
+        }
+        if try_remove_stale_old_file(&entry.path())? {
+            removed_any = true;
+        }
+    }
+
+    Ok(removed_any)
+}
+
 /// Platform-independent rename-aside replacement used on Windows so a currently running `.exe`
 /// can be replaced atomically without failing with `ERROR_ACCESS_DENIED` / `SharingViolation`:
 ///
-/// 1. Validate `old_path` lives in the same directory as `to` and is not a symlink; best-effort
-///    remove any stale regular file at `old_path`.
-/// 2. If `to` exists (and is a regular non-symlink file), move `to` aside to `old_path`.
+/// 1. Validate `old_path` lives in the same directory as `to` and is not a symlink; attempt to
+///    remove any stale regular file at `old_path`. If `old_path` is locked (for example, during
+///    rollback when the original running `.exe` still holds `<target>.old` open), fall back to a
+///    unique sibling `<filename>.old.<pid>-<nonce>` path instead of aborting!
+/// 2. If `to` exists (and is a regular non-symlink file), move `to` aside to the chosen aside path.
 /// 3. Move staged `from` into `to`.
-/// 4. If step 3 fails, immediately restore `old_path` back to `to` before returning the error.
-/// 5. On success, attempt best-effort removal of `old_path`; if locked (expected on Windows while
-///    the old `.exe` is still running), leave it for [`cleanup_stale_old_binary`] on next boot.
+/// 4. If step 3 fails, immediately restore the aside path back to `to` before returning the error.
+/// 5. On success, attempt best-effort removal of the aside path; if locked, leave it for
+///    [`cleanup_stale_old_binary`] on next boot.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn replace_active_executable_via_rename_aside(
     from: &Path,
     to: &Path,
     old_path: &Path,
 ) -> std::io::Result<()> {
+    replace_active_executable_via_rename_aside_with_remover(from, to, old_path, |p| {
+        fs::remove_file(p)
+    })
+}
+
+fn replace_active_executable_via_rename_aside_with_remover<R>(
+    from: &Path,
+    to: &Path,
+    old_path: &Path,
+    mut remove_fn: R,
+) -> std::io::Result<()>
+where
+    R: FnMut(&Path) -> std::io::Result<()>,
+{
     if old_path.parent().is_none() || old_path.parent() != to.parent() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -1156,7 +1255,7 @@ pub(crate) fn replace_active_executable_via_rename_aside(
         ));
     }
 
-    match fs::symlink_metadata(old_path) {
+    let aside_path = match fs::symlink_metadata(old_path) {
         Ok(meta) => {
             if meta.file_type().is_symlink() || !meta.file_type().is_file() {
                 return Err(std::io::Error::new(
@@ -1164,15 +1263,16 @@ pub(crate) fn replace_active_executable_via_rename_aside(
                     "refusing to overwrite symlink or non-regular .old path",
                 ));
             }
-            match fs::remove_file(old_path) {
-                Ok(()) => {}
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            match remove_fn(old_path) {
+                Ok(()) => old_path.to_path_buf(),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => old_path.to_path_buf(),
+                Err(err) if is_locked_file_error(&err) => unique_fallback_old_path(to)?,
                 Err(err) => return Err(err),
             }
         }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => old_path.to_path_buf(),
         Err(err) => return Err(err),
-    }
+    };
 
     let moved_aside = match fs::symlink_metadata(to) {
         Ok(meta) => {
@@ -1182,7 +1282,7 @@ pub(crate) fn replace_active_executable_via_rename_aside(
                     "refusing to rename aside symlink or non-regular target",
                 ));
             }
-            fs::rename(to, old_path)?;
+            fs::rename(to, &aside_path)?;
             true
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
@@ -1194,13 +1294,13 @@ pub(crate) fn replace_active_executable_via_rename_aside(
             if moved_aside {
                 // Best-effort cleanup; on Windows a running `.exe` remains locked until exit and
                 // is removed on next boot by `cleanup_stale_old_binary`.
-                let _ = fs::remove_file(old_path);
+                let _ = remove_fn(&aside_path);
             }
             Ok(())
         }
         Err(swap_err) => {
             if moved_aside {
-                let _ = fs::rename(old_path, to);
+                let _ = fs::rename(&aside_path, to);
             }
             Err(swap_err)
         }
@@ -1226,6 +1326,7 @@ fn replace_file_atomically(from: &Path, to: &Path) -> std::io::Result<()> {
 /// CLI options for applying an Ed25519-signed atomic host binary update via `goat2-host update`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignedUpdateCliOptions {
+    pub data_dir: PathBuf,
     pub manifest_path: PathBuf,
     pub candidate_path: PathBuf,
     pub target_path: PathBuf,
@@ -1234,17 +1335,24 @@ pub struct SignedUpdateCliOptions {
     pub current_version: String,
     pub expected_target_triple: String,
     pub skip_health_check: bool,
+    pub allow_untrusted_keys: bool,
 }
 
 /// Compile-time host target triple used as the default `expected_target_triple` for signed updates.
 pub fn current_target_triple() -> String {
     let arch = std::env::consts::ARCH;
-    let os_abi = match std::env::consts::OS {
-        "macos" => "apple-darwin",
-        "linux" => "unknown-linux-gnu",
-        "windows" => "pc-windows-msvc",
-        other => other,
-    };
+    #[cfg(target_os = "macos")]
+    let os_abi = "apple-darwin";
+    #[cfg(all(target_os = "linux", target_env = "musl"))]
+    let os_abi = "unknown-linux-musl";
+    #[cfg(all(target_os = "linux", not(target_env = "musl")))]
+    let os_abi = "unknown-linux-gnu";
+    #[cfg(all(target_os = "windows", target_env = "gnu"))]
+    let os_abi = "pc-windows-gnu";
+    #[cfg(all(target_os = "windows", not(target_env = "gnu")))]
+    let os_abi = "pc-windows-msvc";
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    let os_abi = std::env::consts::OS;
     format!("{arch}-{os_abi}")
 }
 
@@ -1266,11 +1374,27 @@ pub fn has_signed_update_args(args: &[String]) -> bool {
     })
 }
 
+fn allow_untrusted_update_keys_from_env() -> bool {
+    std::env::var(ALLOW_UNTRUSTED_UPDATE_KEYS_ENV).as_deref() == Ok("1")
+}
+
 /// Parse `goat2-host update` arguments for the Ed25519-signed atomic updater pipeline.
 ///
-/// Fails closed if required flags (`--manifest`, `--candidate`, `--target`, and at least one of
-/// `--keyring` or `--public-key`) are missing or if incompatible/unknown flags are provided.
+/// Fails closed if required flags (`--manifest`, `--candidate`, `--target`) are missing, if
+/// incompatible/unknown flags are provided, or if production CLI attempts to supply inline
+/// `--public-key` or an arbitrary `--keyring` path outside the owner-only pinned keyring at
+/// `<data_dir>/release-keyring.json` (unless `GOAT2_ALLOW_UNTRUSTED_UPDATE_KEYS=1` is set for
+/// dev/testing).
 pub fn parse_signed_update_args(args: Vec<String>) -> Result<SignedUpdateCliOptions, String> {
+    parse_signed_update_args_with_policy(args, allow_untrusted_update_keys_from_env())
+}
+
+/// Parse `goat2-host update` signed arguments with an explicit `allow_untrusted_keys` policy flag.
+pub fn parse_signed_update_args_with_policy(
+    args: Vec<String>,
+    allow_untrusted_keys: bool,
+) -> Result<SignedUpdateCliOptions, String> {
+    let mut data_dir: Option<PathBuf> = None;
     let mut manifest_path: Option<PathBuf> = None;
     let mut candidate_path: Option<PathBuf> = None;
     let mut target_path: Option<PathBuf> = None;
@@ -1283,6 +1407,9 @@ pub fn parse_signed_update_args(args: Vec<String>) -> Result<SignedUpdateCliOpti
     let mut iter = args.into_iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
+            "--data-dir" => {
+                data_dir = Some(iter.next().ok_or("--data-dir needs a value")?.into());
+            }
             "--manifest" => {
                 manifest_path = Some(iter.next().ok_or("--manifest needs a value")?.into());
             }
@@ -1320,12 +1447,44 @@ pub fn parse_signed_update_args(args: Vec<String>) -> Result<SignedUpdateCliOpti
         }
     }
 
+    let data_dir = crate::config::resolve_data_dir(data_dir)?;
     let manifest_path = manifest_path.ok_or("signed update requires --manifest <path>")?;
     let candidate_path = candidate_path.ok_or("signed update requires --candidate <path>")?;
     let target_path = target_path.ok_or("signed update requires --target <path>")?;
-    if keyring_path.is_none() && inline_public_keys.is_empty() {
-        return Err("signed update requires --keyring <path> or --public-key <id>=<key>".into());
+
+    let trusted_keyring = default_trusted_keyring_path(&data_dir);
+    if !inline_public_keys.is_empty() && !allow_untrusted_keys {
+        return Err(format!(
+            "--public-key is disabled by default; install an owner-only trusted keyring at {} \
+             (or set {ALLOW_UNTRUSTED_UPDATE_KEYS_ENV}=1 for dev/testing only)",
+            trusted_keyring.display()
+        ));
     }
+
+    let resolved_keyring_path = match keyring_path {
+        Some(path) => {
+            let abs = std::path::absolute(&path).map_err(|e| format!("keyring path: {e}"))?;
+            if !allow_untrusted_keys && abs != trusted_keyring {
+                return Err(format!(
+                    "--keyring must point to the pinned trusted keyring {} \
+                     (set {ALLOW_UNTRUSTED_UPDATE_KEYS_ENV}=1 for dev/testing overrides)",
+                    trusted_keyring.display()
+                ));
+            }
+            Some(abs)
+        }
+        None if inline_public_keys.is_empty() => {
+            if fs::symlink_metadata(&trusted_keyring).is_ok() {
+                Some(trusted_keyring)
+            } else {
+                return Err(format!(
+                    "signed update requires an owner-only trusted keyring at {}",
+                    trusted_keyring.display()
+                ));
+            }
+        }
+        None => None,
+    };
 
     let current_version = current_version.unwrap_or_else(|| {
         let host_ver = crate::server::version();
@@ -1338,21 +1497,18 @@ pub fn parse_signed_update_args(args: Vec<String>) -> Result<SignedUpdateCliOpti
     let expected_target_triple = expected_target_triple.unwrap_or_else(current_target_triple);
 
     Ok(SignedUpdateCliOptions {
+        data_dir,
         manifest_path: std::path::absolute(&manifest_path)
             .map_err(|e| format!("manifest path: {e}"))?,
         candidate_path: std::path::absolute(&candidate_path)
             .map_err(|e| format!("candidate path: {e}"))?,
         target_path: std::path::absolute(&target_path).map_err(|e| format!("target path: {e}"))?,
-        keyring_path: match keyring_path {
-            Some(path) => {
-                Some(std::path::absolute(&path).map_err(|e| format!("keyring path: {e}"))?)
-            }
-            None => None,
-        },
+        keyring_path: resolved_keyring_path,
         inline_public_keys,
         current_version,
         expected_target_triple,
         skip_health_check,
+        allow_untrusted_keys,
     })
 }
 
@@ -1436,10 +1592,61 @@ enum KeyringFileFormat {
     Wrapped { keys: Vec<KeyringFileEntry> },
 }
 
-/// Load a pinned [`TrustedKeyring`] from a JSON keyring file (either an array of
-/// `{ "key_id", "public_key" }` objects or `{ "keys": [...] }`).
+/// Load a pinned [`TrustedKeyring`] from an owner-only regular non-symlink JSON keyring file
+/// (either an array of `{ "key_id", "public_key" }` objects or `{ "keys": [...] }`).
+///
+/// On Unix, rejects group- or world-writable keyring files (`mode & 0o022 != 0`).
 pub fn load_keyring_from_file(path: &Path) -> Result<TrustedKeyring, UpdaterError> {
-    let bytes = read_regular_metadata_file(path, "read signing keyring")?;
+    let meta = fs::symlink_metadata(path).map_err(|source| UpdaterError::Io {
+        action: "stat signing keyring",
+        source,
+    })?;
+    if meta.file_type().is_symlink() {
+        return Err(UpdaterError::UnsafePath {
+            path: path.to_path_buf(),
+            reason: "symlink keyring file rejected",
+        });
+    }
+    if !meta.file_type().is_file() {
+        return Err(UpdaterError::UnsafePath {
+            path: path.to_path_buf(),
+            reason: "keyring path is not a regular file",
+        });
+    }
+    let file = open_regular_readonly_nofollow(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let fmeta = file.metadata().map_err(|source| UpdaterError::Io {
+            action: "fstat signing keyring",
+            source,
+        })?;
+        if !fmeta.file_type().is_file() {
+            return Err(UpdaterError::UnsafePath {
+                path: path.to_path_buf(),
+                reason: "opened keyring descriptor is not a regular file",
+            });
+        }
+        if fmeta.permissions().mode() & 0o022 != 0 {
+            return Err(UpdaterError::UnsafePath {
+                path: path.to_path_buf(),
+                reason: "trusted keyring file must not be group- or world-writable",
+            });
+        }
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_METADATA_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|source| UpdaterError::Io {
+            action: "read signing keyring",
+            source,
+        })?;
+    if bytes.len() as u64 > MAX_METADATA_FILE_BYTES {
+        return Err(UpdaterError::SizeMismatch {
+            expected: MAX_METADATA_FILE_BYTES,
+            actual: bytes.len() as u64,
+        });
+    }
     let parsed: KeyringFileFormat = serde_json::from_slice(&bytes)
         .map_err(|_| UpdaterError::InvalidKeyring("invalid keyring JSON"))?;
     let entries = match parsed {
@@ -1458,6 +1665,20 @@ pub fn load_keyring_from_file(path: &Path) -> Result<TrustedKeyring, UpdaterErro
 fn build_keyring_from_cli(
     options: &SignedUpdateCliOptions,
 ) -> Result<TrustedKeyring, UpdaterError> {
+    if !options.allow_untrusted_keys {
+        if !options.inline_public_keys.is_empty() {
+            return Err(UpdaterError::InvalidKeyring(
+                "inline --public-key is disabled unless GOAT2_ALLOW_UNTRUSTED_UPDATE_KEYS=1",
+            ));
+        }
+        let trusted = default_trusted_keyring_path(&options.data_dir);
+        if options.keyring_path.as_deref() != Some(trusted.as_path()) {
+            return Err(UpdaterError::UnsafePath {
+                path: options.keyring_path.clone().unwrap_or(trusted),
+                reason: "keyring path must match pinned <data_dir>/release-keyring.json",
+            });
+        }
+    }
     let mut keys: Vec<TrustedSigningKey> = Vec::new();
     if let Some(keyring_path) = &options.keyring_path {
         let from_file = load_keyring_from_file(keyring_path)?;
@@ -1470,6 +1691,109 @@ fn build_keyring_from_cli(
         });
     }
     TrustedKeyring::new(keys)
+}
+
+#[cfg(unix)]
+const FORBIDDEN_TARGET_DIR_PREFIXES: &[&str] = &[
+    "/etc",
+    "/private/etc",
+    "/System",
+    "/Library",
+    "/sbin",
+    "/usr/sbin",
+    "/bin",
+    "/usr/bin",
+    "/boot",
+    "/proc",
+    "/sys",
+    "/dev",
+];
+
+fn validate_cli_target_path(target_path: &Path, data_dir: &Path) -> Result<(), UpdaterError> {
+    let (parent, _) = split_target_parent_and_name(target_path)?;
+
+    let parent_meta = fs::symlink_metadata(parent).map_err(|source| UpdaterError::Io {
+        action: "stat target parent directory",
+        source,
+    })?;
+    if parent_meta.file_type().is_symlink() || !parent_meta.file_type().is_dir() {
+        return Err(UpdaterError::UnsafePath {
+            path: parent.to_path_buf(),
+            reason: "target parent must be a real directory (not a symlink)",
+        });
+    }
+
+    let target_meta = fs::symlink_metadata(target_path).map_err(|source| UpdaterError::Io {
+        action: "stat target binary",
+        source,
+    })?;
+    if target_meta.file_type().is_symlink() {
+        return Err(UpdaterError::UnsafePath {
+            path: target_path.to_path_buf(),
+            reason: "symlink target rejected",
+        });
+    }
+    if !target_meta.file_type().is_file() {
+        return Err(UpdaterError::UnsafePath {
+            path: target_path.to_path_buf(),
+            reason: "target must be an existing regular file",
+        });
+    }
+
+    let canon_parent = fs::canonicalize(parent).map_err(|source| UpdaterError::Io {
+        action: "canonicalize target parent directory",
+        source,
+    })?;
+
+    #[cfg(unix)]
+    {
+        if canon_parent == Path::new("/") {
+            return Err(UpdaterError::UnsafePath {
+                path: target_path.to_path_buf(),
+                reason: "refusing to overwrite binary directly in filesystem root",
+            });
+        }
+        for forbidden in FORBIDDEN_TARGET_DIR_PREFIXES {
+            if canon_parent.starts_with(forbidden) {
+                return Err(UpdaterError::UnsafePath {
+                    path: target_path.to_path_buf(),
+                    reason: "refusing to update target inside protected system directory",
+                });
+            }
+        }
+    }
+
+    let mut allowed_prefixes: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent()
+    {
+        allowed_prefixes.push(fs::canonicalize(exe_dir).unwrap_or_else(|_| exe_dir.to_path_buf()));
+    }
+    allowed_prefixes.push(fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf()));
+    if let Some(home) = crate::config::home_dir() {
+        allowed_prefixes.push(fs::canonicalize(&home).unwrap_or(home));
+    }
+    #[cfg(unix)]
+    {
+        for prefix in ["/usr/local/bin", "/opt"] {
+            let p = Path::new(prefix);
+            if p.exists() {
+                allowed_prefixes.push(fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()));
+            }
+        }
+    }
+
+    if !allowed_prefixes
+        .iter()
+        .any(|prefix| canon_parent.starts_with(prefix))
+    {
+        return Err(UpdaterError::UnsafePath {
+            path: target_path.to_path_buf(),
+            reason: "target binary must reside in current executable directory, data-dir, home, or an allowed install prefix",
+        });
+    }
+
+    Ok(())
 }
 
 fn default_binary_health_check(installed: &Path, expected_version: &str) -> Result<(), String> {
@@ -1511,6 +1835,7 @@ fn default_binary_health_check(installed: &Path, expected_version: &str) -> Resu
 pub fn run_signed_cli_update(
     options: &SignedUpdateCliOptions,
 ) -> Result<UpdateReceipt, UpdaterError> {
+    validate_cli_target_path(&options.target_path, &options.data_dir)?;
     let skip = options.skip_health_check;
     let manifest = load_manifest_from_file(&options.manifest_path)?;
     let expected_version = manifest.version.clone();
@@ -1541,6 +1866,7 @@ pub fn run_signed_cli_update_with_health_check<F>(
 where
     F: FnOnce(&Path) -> Result<(), String>,
 {
+    validate_cli_target_path(&options.target_path, &options.data_dir)?;
     let manifest = load_manifest_from_file(&options.manifest_path)?;
     let keyring = build_keyring_from_cli(options)?;
     AtomicBinaryUpdater::new().stage_and_apply(
@@ -2169,12 +2495,75 @@ mod tests {
     }
 
     #[test]
+    fn locked_old_binary_during_rollback_uses_unique_sibling_and_cleans_up_on_next_boot() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("goat2-host.exe");
+        let backup = dir.path().join(".goat2-host.exe.rollback.1");
+        let old = stale_old_binary_path(&target).unwrap();
+
+        // Simulate post-swap state on Windows where the original running `.exe` is still locked
+        // at `goat2-host.exe.old`, the broken new binary sits at `goat2-host.exe`, and we are
+        // rolling back from `backup` onto `target`.
+        fs::write(&old, b"original-running-v1-locked").unwrap();
+        fs::write(&target, b"broken-v2-binary").unwrap();
+        fs::write(&backup, b"original-good-v1-backup").unwrap();
+
+        replace_active_executable_via_rename_aside_with_remover(&backup, &target, &old, |path| {
+            if path == old {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "simulated Windows ERROR_SHARING_VIOLATION on locked .old",
+                ))
+            } else {
+                // Keep the fallback aside path on disk as if locked too, so we can assert
+                // cleanup_stale_old_binary sweeps BOTH `.old` and `.old.<pid>-<nonce>`.
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "simulated lock on fallback aside path",
+                ))
+            }
+        })
+        .unwrap();
+
+        // Original good binary is restored to `<target>`.
+        assert_eq!(fs::read(&target).unwrap(), b"original-good-v1-backup");
+        assert!(!backup.exists());
+        // Locked `<target>.old` is untouched.
+        assert_eq!(fs::read(&old).unwrap(), b"original-running-v1-locked");
+
+        // Broken binary was moved aside to a sibling `<filename>.old.<pid>-<nonce>`.
+        let fallback_prefix = format!("goat2-host.exe.old.{}-", std::process::id());
+        let fallback_entries: Vec<PathBuf> = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with(&fallback_prefix))
+            })
+            .collect();
+        assert_eq!(
+            fallback_entries.len(),
+            1,
+            "expected unique fallback .old.<pid>-<nonce> sibling"
+        );
+        assert_eq!(fs::read(&fallback_entries[0]).unwrap(), b"broken-v2-binary");
+
+        // On next boot, `cleanup_stale_old_binary` sweeps BOTH `.old` and `.old.<pid>-<nonce>`.
+        assert!(cleanup_stale_old_binary(&target).unwrap());
+        assert!(!old.exists());
+        assert!(!fallback_entries[0].exists());
+        assert!(!cleanup_stale_old_binary(&target).unwrap());
+    }
+
+    #[test]
     fn signed_cli_update_end_to_end_verifies_ed25519_and_replaces_binary() {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("goat2-host");
         let candidate = dir.path().join("goat2-host.new");
         let manifest_path = dir.path().join("manifest.json");
-        let keyring_path = dir.path().join("keyring.json");
+        let keyring_path = default_trusted_keyring_path(dir.path());
 
         let old_bytes = b"#!/bin/sh\necho '{\"version\":\"2.0.0\"}'\n";
         let new_bytes = b"#!/bin/sh\necho '{\"version\":\"2.1.0\"}'\n";
@@ -2196,21 +2585,29 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&keyring_path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
 
-        let opts = parse_signed_update_args(vec![
-            "--manifest".into(),
-            manifest_path.to_string_lossy().into_owned(),
-            "--candidate".into(),
-            candidate.to_string_lossy().into_owned(),
-            "--target".into(),
-            target.to_string_lossy().into_owned(),
-            "--keyring".into(),
-            keyring_path.to_string_lossy().into_owned(),
-            "--current-version".into(),
-            "2.0.0".into(),
-            "--target-triple".into(),
-            triple,
-        ])
+        let opts = parse_signed_update_args_with_policy(
+            vec![
+                "--data-dir".into(),
+                dir.path().to_string_lossy().into_owned(),
+                "--manifest".into(),
+                manifest_path.to_string_lossy().into_owned(),
+                "--candidate".into(),
+                candidate.to_string_lossy().into_owned(),
+                "--target".into(),
+                target.to_string_lossy().into_owned(),
+                "--current-version".into(),
+                "2.0.0".into(),
+                "--target-triple".into(),
+                triple,
+            ],
+            false,
+        )
         .unwrap();
 
         #[cfg(unix)]
@@ -2221,5 +2618,141 @@ mod tests {
         assert_eq!(receipt.version, "2.1.0");
         assert_eq!(receipt.key_id, "cli-key-2026");
         assert_eq!(fs::read(&target).unwrap(), new_bytes);
+    }
+
+    #[test]
+    fn signed_cli_pins_trusted_keyring_and_validates_permissions_and_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("goat2-host");
+        let candidate = dir.path().join("goat2-host.new");
+        let manifest_path = dir.path().join("manifest.json");
+        let keyring_path = default_trusted_keyring_path(dir.path());
+        let arbitrary_keyring = dir.path().join("attacker-keyring.json");
+
+        let old_bytes = b"old-v2.0.0";
+        let new_bytes = b"new-v2.1.0";
+        fs::write(&target, old_bytes).unwrap();
+        fs::write(&candidate, new_bytes).unwrap();
+
+        let (pair, trusted) = generate_test_key("pinned-2026");
+        let triple = current_target_triple();
+        let manifest = sign_manifest("2.1.0", &triple, new_bytes, "pinned-2026", &pair);
+        fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let keyring_json = serde_json::to_vec(&serde_json::json!([
+            {
+                "key_id": trusted.key_id,
+                "public_key": encode_lowercase_hex(&trusted.public_key),
+            }
+        ]))
+        .unwrap();
+        fs::write(&keyring_path, &keyring_json).unwrap();
+        fs::write(&arbitrary_keyring, &keyring_json).unwrap();
+
+        // 1. Inline --public-key is refused by default (production policy).
+        let err = parse_signed_update_args_with_policy(
+            vec![
+                "--data-dir".into(),
+                dir.path().to_string_lossy().into_owned(),
+                "--manifest".into(),
+                manifest_path.to_string_lossy().into_owned(),
+                "--candidate".into(),
+                candidate.to_string_lossy().into_owned(),
+                "--target".into(),
+                target.to_string_lossy().into_owned(),
+                "--public-key".into(),
+                format!("pinned-2026={}", encode_lowercase_hex(&trusted.public_key)),
+            ],
+            false,
+        )
+        .unwrap_err();
+        assert!(err.contains("--public-key"), "unexpected err: {err}");
+
+        // 2. Arbitrary --keyring outside `<data_dir>/release-keyring.json` is refused by default.
+        let err = parse_signed_update_args_with_policy(
+            vec![
+                "--data-dir".into(),
+                dir.path().to_string_lossy().into_owned(),
+                "--manifest".into(),
+                manifest_path.to_string_lossy().into_owned(),
+                "--candidate".into(),
+                candidate.to_string_lossy().into_owned(),
+                "--target".into(),
+                target.to_string_lossy().into_owned(),
+                "--keyring".into(),
+                arbitrary_keyring.to_string_lossy().into_owned(),
+            ],
+            false,
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("pinned trusted keyring"),
+            "unexpected err: {err}"
+        );
+
+        // 3. Group/world-writable keyring file and symlink keyring file are rejected on Unix.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{PermissionsExt, symlink};
+
+            fs::set_permissions(&keyring_path, fs::Permissions::from_mode(0o664)).unwrap();
+            assert!(matches!(
+                load_keyring_from_file(&keyring_path),
+                Err(UpdaterError::UnsafePath { .. })
+            ));
+            fs::set_permissions(&keyring_path, fs::Permissions::from_mode(0o600)).unwrap();
+            assert!(load_keyring_from_file(&keyring_path).is_ok());
+
+            let link_keyring = dir.path().join("link-keyring.json");
+            symlink(&keyring_path, &link_keyring).unwrap();
+            assert!(matches!(
+                load_keyring_from_file(&link_keyring),
+                Err(UpdaterError::UnsafePath { .. })
+            ));
+
+            // 4. Symlink target, non-existent target, and protected system target are rejected.
+            let link_target = dir.path().join("link-target");
+            symlink(&target, &link_target).unwrap();
+            assert!(matches!(
+                validate_cli_target_path(&link_target, dir.path()),
+                Err(UpdaterError::UnsafePath { .. })
+            ));
+
+            let missing_target = dir.path().join("does-not-exist");
+            assert!(matches!(
+                validate_cli_target_path(&missing_target, dir.path()),
+                Err(UpdaterError::Io { .. })
+            ));
+
+            if Path::new("/etc/hosts").is_file() {
+                assert!(matches!(
+                    validate_cli_target_path(Path::new("/etc/hosts"), dir.path()),
+                    Err(UpdaterError::UnsafePath { .. })
+                ));
+            }
+        }
+
+        // 5. Explicit dev/test opt-in (`allow_untrusted_keys = true`) permits inline `--public-key`.
+        let dev_opts = parse_signed_update_args_with_policy(
+            vec![
+                "--data-dir".into(),
+                dir.path().to_string_lossy().into_owned(),
+                "--manifest".into(),
+                manifest_path.to_string_lossy().into_owned(),
+                "--candidate".into(),
+                candidate.to_string_lossy().into_owned(),
+                "--target".into(),
+                target.to_string_lossy().into_owned(),
+                "--public-key".into(),
+                format!("pinned-2026={}", encode_lowercase_hex(&trusted.public_key)),
+                "--current-version".into(),
+                "2.0.0".into(),
+                "--target-triple".into(),
+                triple,
+            ],
+            true,
+        )
+        .unwrap();
+        let receipt = run_signed_cli_update_with_health_check(&dev_opts, |_| Ok(())).unwrap();
+        assert_eq!(receipt.version, "2.1.0");
     }
 }

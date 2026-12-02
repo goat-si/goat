@@ -29,7 +29,11 @@ const ALLOWED_OPTION_KEYS: ReadonlySet<string> = new Set([
 
 const ALLOWED_RECT_KEYS: ReadonlySet<string> = new Set(["x", "y", "width", "height"]);
 
-const MAX_SNAPSHOT_TIMEOUT_MS = 300_000;
+const MAX_SNAPSHOT_TIMEOUT_MS = 60_000;
+
+const DEFAULT_RENDERER_ALLOWED_MODES: ReadonlySet<MacSnapShotMode> = new Set<MacSnapShotMode>([
+  "interactive",
+]);
 
 export interface MacSnapShotIpcEvent {
   readonly sender: unknown;
@@ -44,7 +48,11 @@ export interface MacSnapShotIpcMain<TEvent extends MacSnapShotIpcEvent = MacSnap
   removeHandler(channel: string): void;
 }
 
-export type MacSnapShotIpcErrorCode = MacSnapShotErrorCode | "INVALID_OPTIONS";
+export type MacSnapShotIpcErrorCode =
+  | MacSnapShotErrorCode
+  | "INVALID_OPTIONS"
+  | "MODE_NOT_ALLOWED"
+  | "CAPTURE_BUSY";
 
 export type MacSnapShotIpcResult =
   | {
@@ -67,6 +75,7 @@ export interface InstallMacSnapShotIpcOptions<
   readonly ipcMain: MacSnapShotIpcMain<TEvent>;
   readonly isTrustedInvoke: (event: TEvent) => boolean;
   readonly deps: MacSnapShotDeps;
+  readonly allowedModes?: ReadonlySet<MacSnapShotMode>;
   readonly capture?: (
     options: MacSnapShotOptions,
     deps: MacSnapShotDeps,
@@ -207,7 +216,9 @@ export function installMacSnapShotIpc<TEvent extends MacSnapShotIpcEvent = MacSn
 ): MacSnapShotIpcController {
   const { ipcMain, isTrustedInvoke, deps } = options;
   const captureFn = options.capture ?? captureMacSnapShot;
+  const allowedModes = options.allowedModes ?? DEFAULT_RENDERER_ALLOWED_MODES;
   let disposed = false;
+  let inFlight = false;
 
   ipcMain.handle(
     IPC_CHANNELS.MAC_SNAPSHOT_CAPTURE,
@@ -225,6 +236,23 @@ export function installMacSnapShotIpc<TEvent extends MacSnapShotIpcEvent = MacSn
         };
       }
 
+      if (!allowedModes.has(parsed.options.mode)) {
+        return {
+          ok: false,
+          code: "MODE_NOT_ALLOWED",
+          message: "renderer snapshot IPC only permits interactive capture mode",
+        };
+      }
+
+      if (inFlight) {
+        return {
+          ok: false,
+          code: "CAPTURE_BUSY",
+          message: "another screen capture is already in progress",
+        };
+      }
+
+      inFlight = true;
       try {
         const result = await captureFn(parsed.options, deps);
         const base64 = Buffer.from(
@@ -253,6 +281,8 @@ export function installMacSnapShotIpc<TEvent extends MacSnapShotIpcEvent = MacSn
           code: "CAPTURE_FAILED",
           message: err instanceof Error ? err.message : String(err),
         };
+      } finally {
+        inFlight = false;
       }
     },
   );

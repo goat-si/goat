@@ -30,7 +30,7 @@ pub use linux::apply_linux;
 #[cfg(target_os = "macos")]
 pub use macos::apply_seatbelt;
 #[cfg(windows)]
-pub use windows::{WindowsJobGuard, apply_windows_job};
+pub use windows::{WindowsJobGuard, apply_windows_job, apply_windows_job_to_process};
 
 /// Apply the native OS sandbox restriction to the current Unix process.
 ///

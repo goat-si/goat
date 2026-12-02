@@ -364,7 +364,8 @@ mod tests {
 
         use super::{Command, UpdateCommand};
         use crate::service::updater::{
-            UpdateManifest, current_target_triple, run_signed_cli_update_with_health_check,
+            UpdateManifest, current_target_triple, default_trusted_keyring_path,
+            run_signed_cli_update_with_health_check,
         };
 
         let dir = tempfile::tempdir().unwrap();
@@ -400,16 +401,36 @@ mod tests {
         manifest.signature_ed25519 = STANDARD.encode(sig.as_ref());
         std::fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
 
-        // Missing --keyring / --public-key fails closed (cannot silently bypass Ed25519 verification).
+        // Missing trusted keyring fails closed (cannot silently bypass Ed25519 verification).
         assert!(
             Command::from_env_and_args([
                 "update".to_owned(),
+                "--data-dir".to_owned(),
+                dir.path().to_string_lossy().into_owned(),
                 "--manifest".to_owned(),
                 manifest_path.to_string_lossy().into_owned(),
                 "--candidate".to_owned(),
                 candidate.to_string_lossy().into_owned(),
                 "--target".to_owned(),
                 target.to_string_lossy().into_owned(),
+            ])
+            .is_err()
+        );
+
+        // Inline --public-key is refused by default in production CLI.
+        assert!(
+            Command::from_env_and_args([
+                "update".to_owned(),
+                "--data-dir".to_owned(),
+                dir.path().to_string_lossy().into_owned(),
+                "--manifest".to_owned(),
+                manifest_path.to_string_lossy().into_owned(),
+                "--candidate".to_owned(),
+                candidate.to_string_lossy().into_owned(),
+                "--target".to_owned(),
+                target.to_string_lossy().into_owned(),
+                "--public-key".to_owned(),
+                format!("release-2026={pub_b64}"),
             ])
             .is_err()
         );
@@ -426,17 +447,37 @@ mod tests {
             .is_err()
         );
 
-        // Full signed update parses cleanly and applies atomically through service::updater.
+        // Install owner-only pinned trusted keyring at `<data_dir>/release-keyring.json`.
+        let keyring_path = default_trusted_keyring_path(dir.path());
+        std::fs::write(
+            &keyring_path,
+            serde_json::to_vec(&serde_json::json!([
+                {
+                    "key_id": "release-2026",
+                    "public_key": pub_b64,
+                }
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&keyring_path, std::fs::Permissions::from_mode(0o600))
+                .unwrap();
+        }
+
+        // Full signed update uses the pinned trusted keyring and applies atomically.
         let Command::Update(UpdateCommand::Signed(opts)) = Command::from_env_and_args([
             "update".to_owned(),
+            "--data-dir".to_owned(),
+            dir.path().to_string_lossy().into_owned(),
             "--manifest".to_owned(),
             manifest_path.to_string_lossy().into_owned(),
             "--candidate".to_owned(),
             candidate.to_string_lossy().into_owned(),
             "--target".to_owned(),
             target.to_string_lossy().into_owned(),
-            "--public-key".to_owned(),
-            format!("release-2026={pub_b64}"),
             "--current-version".to_owned(),
             "2.0.0".to_owned(),
             "--target-triple".to_owned(),
