@@ -1,18 +1,12 @@
+import { useGT, useLocale } from "gt-react";
 import { useEffect, useRef } from "react";
 
 import { type SlowRpcAckRequest, useSlowRpcAckRequests } from "../rpc/requestLatencyState";
 import { toastManager } from "./ui/toast";
 
-function describeSlowRequests(requests: ReadonlyArray<SlowRpcAckRequest>): string {
-  const count = requests.length;
-  const thresholdSeconds = Math.round(
-    Math.min(...requests.map((request) => request.thresholdMs)) / 1000,
-  );
-
-  return `${count} request${count === 1 ? "" : "s"} waiting longer than ${thresholdSeconds}s.`;
-}
-
 function SlowRequestDetails({ requests }: { requests: ReadonlyArray<SlowRpcAckRequest> }) {
+  const gt = useGT();
+  const locale = useLocale();
   return (
     <ul className="space-y-2.5 text-xs text-muted-foreground">
       {requests.map((request) => (
@@ -22,7 +16,7 @@ function SlowRequestDetails({ requests }: { requests: ReadonlyArray<SlowRpcAckRe
         >
           <div className="wrap-break-word font-medium text-foreground">{request.tag}</div>
           <div className="mt-0.5 text-3xs opacity-75">
-            Started {new Date(request.startedAt).toLocaleTimeString()}
+            {gt("Started {time}", { time: new Date(request.startedAt).toLocaleTimeString(locale) })}
           </div>
         </li>
       ))}
@@ -31,6 +25,7 @@ function SlowRequestDetails({ requests }: { requests: ReadonlyArray<SlowRpcAckRe
 }
 
 export function SlowRpcRequestToastCoordinator() {
+  const gt = useGT();
   const slowRequests = useSlowRpcAckRequests();
   const toastIdRef = useRef<ReturnType<typeof toastManager.add> | null>(null);
 
@@ -43,15 +38,21 @@ export function SlowRpcRequestToastCoordinator() {
       return;
     }
 
+    const seconds = Math.round(
+      Math.min(...slowRequests.map((request) => request.thresholdMs)) / 1000,
+    );
     const nextToast = {
       data: {
         expandableContent: <SlowRequestDetails requests={slowRequests} />,
         expandableDescriptionTrigger: true,
-        expandableLabels: { collapse: "Hide requests", expand: "Show requests" },
+        expandableLabels: { collapse: gt("Hide requests"), expand: gt("Show requests") },
       },
-      description: describeSlowRequests(slowRequests),
+      description: gt(
+        "{count, plural, one {# request waiting longer than {seconds}s.} other {# requests waiting longer than {seconds}s.}}",
+        { count: slowRequests.length, seconds },
+      ),
       timeout: 0,
-      title: "Some requests are slow",
+      title: gt("Some requests are slow"),
       type: "warning" as const,
     };
 
@@ -60,7 +61,7 @@ export function SlowRpcRequestToastCoordinator() {
     } else {
       toastManager.update(toastIdRef.current, nextToast);
     }
-  }, [slowRequests]);
+  }, [slowRequests, gt]);
 
   useEffect(
     () => () => {
