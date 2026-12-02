@@ -173,6 +173,8 @@ struct Shared {
     running_program: HashMap<ThreadId, RunningProgram>,
     /// Threads whose session shutdown never finishes (an engine that ignores the stop).
     hang_shutdown: std::collections::HashSet<ThreadId>,
+    /// Optional OS children used to exercise process ownership in integration tests.
+    shutdown_children: HashMap<ThreadId, tokio::process::Child>,
     /// Threads whose current session reports `is_exited() == true` (simulating a session that
     /// began recycling before `EngineEvent::Exited` reached the actor). Cleared on fresh start.
     exited_sessions: std::collections::HashSet<ThreadId>,
@@ -413,6 +415,15 @@ impl FakeEngine {
             .expect("fake")
             .pgids
             .insert(thread_id.clone(), pgid);
+    }
+
+    /// Attach a test child to a session so shutdown reaps it like a real engine.
+    pub fn set_shutdown_child(&self, thread_id: &ThreadId, child: tokio::process::Child) {
+        self.shared
+            .lock()
+            .expect("fake")
+            .shutdown_children
+            .insert(thread_id.clone(), child);
     }
 
     /// Make this thread's session shutdown never finish.
@@ -1544,15 +1555,22 @@ impl EngineSession for FakeSession {
     }
 
     async fn shutdown(&self) {
-        let hangs = {
+        let (hangs, child) = {
             let mut shared = self.engine.shared.lock().expect("fake");
             shared.calls.push(FakeCall::Shutdown {
                 thread_id: self.thread_id.clone(),
             });
             shared.senders.remove(&self.thread_id);
             shared.active_turn.remove(&self.thread_id);
-            shared.hang_shutdown.contains(&self.thread_id)
+            (
+                shared.hang_shutdown.contains(&self.thread_id),
+                shared.shutdown_children.remove(&self.thread_id),
+            )
         };
+        if let Some(mut child) = child {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+        }
         if hangs {
             std::future::pending::<()>().await;
         }

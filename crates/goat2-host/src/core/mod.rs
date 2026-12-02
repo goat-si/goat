@@ -2175,12 +2175,24 @@ impl Host {
     /// Ask an existing thread actor to stop its warm idle engine session before restoring or
     /// rebinding its worktree. Returns `Err(())` if the actor is busy.
     pub(crate) async fn stop_idle_session_for_workspace(&self, id: &ThreadId) -> Result<(), ()> {
+        self.stop_idle_session_for_workspace_generation(id, None)
+            .await
+    }
+
+    pub(crate) async fn stop_idle_session_for_workspace_generation(
+        &self,
+        id: &ThreadId,
+        generation: Option<u64>,
+    ) -> Result<(), ()> {
         let tx = self.inner.actors.lock().expect("actors").get(id).cloned();
         let Some(tx) = tx else {
             return Ok(());
         };
         let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
-        if tx.send(actor::Msg::StopIdleForWorkspace(reply_tx)).is_err() {
+        if tx
+            .send(actor::Msg::StopIdleForWorkspace(generation, reply_tx))
+            .is_err()
+        {
             return Ok(());
         }
         match reply_rx.await {

@@ -2625,7 +2625,7 @@ impl McpHost for Host {
                                 preview.kept.push(candidate);
                             }
                             Err(error) => {
-                                candidate.reason = format!("{error:?}");
+                                candidate.reason = error.message().to_owned();
                                 preview.kept.push(candidate);
                             }
                         }
