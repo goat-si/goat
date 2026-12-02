@@ -278,6 +278,12 @@ pub(crate) async fn register(
         .fence(caller)
         .await
         .map_err(|_| "calling run ended while starting the watch".to_owned())?;
+    if host
+        .runtime_of(&caller.thread_id)
+        .is_some_and(|runtime| runtime.stopping)
+    {
+        return Err("calling run is stopping; the watch was not started".to_owned());
+    }
     let mut watches = read(&path(host)).map_err(|e| e.to_string())?;
     if watches.iter().any(|w| same(w, &thread, &pr)) {
         return Ok(true);
