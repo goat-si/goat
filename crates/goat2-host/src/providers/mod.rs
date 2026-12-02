@@ -32,6 +32,9 @@ const FILE: &str = "provider-instances.json";
 const HOMES: &str = "provider-homes";
 /// Upper bound on one driver's probe; a slower probe is reported as timed out.
 pub(crate) const PROBE_DEADLINE: Duration = Duration::from_secs(44);
+/// How long an agent or CLI read waits for the first provider list on a host no UI has
+/// subscribed to yet (headless servers): most probes answer within seconds.
+pub(crate) const FIRST_LIST_WAIT: Duration = Duration::from_secs(30);
 /// How long before a refresh's deadline it stops waiting for probes (at most a tenth of the time
 /// left), for the marking, publishing and the connection's flush that follow.
 const ANSWER_MARGIN: Duration = Duration::from_millis(500);
@@ -3968,6 +3971,37 @@ mod probe_full_usage_tests {
             status: None,
             status_detail: None,
         }
+    }
+
+    /// A headless host (no UI ever subscribes) still answers agent and CLI provider reads:
+    /// providers_ready starts the initial probes itself and waits for the first list. Before
+    /// this, provider.list answered "Provider catalog is not available yet" forever there.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn providers_ready_starts_initial_probes_on_a_headless_host() {
+        let dir = crate::server::test_support::private_tempdir();
+        let path = dir.path().to_path_buf();
+        let opts = HostOptions {
+            memory_sample: Duration::from_secs(3600),
+            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+        };
+        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
+        let stall = crate::stall::StallRecorder::open(&path).unwrap();
+        let factory = Arc::new(ScriptedUsageFactory::new(ProbeUsageUpdate::Unchanged));
+        let host = Host::open(opts, Arc::new(store), factory, stall).unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(
+            host.current_providers().is_none(),
+            "nothing subscribed, so no probe ran yet"
+        );
+        let list = host
+            .providers_ready(Duration::from_secs(10))
+            .await
+            .expect("first list within the wait");
+        assert!(list.iter().any(|e| e.instance_id.as_str() == "codex"));
+        // A second caller gets the published list at once.
+        assert!(host.providers_ready(Duration::ZERO).await.is_some());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

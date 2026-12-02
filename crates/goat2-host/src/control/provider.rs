@@ -42,12 +42,18 @@ fn provider_summary(host: &Host, entry: &ServerProviderEntry) -> Value {
 }
 
 #[allow(clippy::result_large_err)]
-fn lookup_provider(host: &Host, instance_id: &str) -> Result<ServerProviderEntry, SurfaceResult> {
-    let Some(entries) = host.inner.providers.current() else {
+async fn lookup_provider(
+    host: &Host,
+    instance_id: &str,
+) -> Result<ServerProviderEntry, SurfaceResult> {
+    let Some(entries) = host
+        .providers_ready(crate::providers::FIRST_LIST_WAIT)
+        .await
+    else {
         return Err(SurfaceResult::err(
             ErrorCode::Unavailable,
             "providers_unavailable",
-            "Provider catalog is not available yet.",
+            "Provider checks are still running; call again in a minute.",
             true,
         ));
     };
@@ -88,7 +94,7 @@ pub(crate) async fn set_enabled(
             Err(res) => return res,
         };
 
-    let entry = match lookup_provider(host, &args.instance_id) {
+    let entry = match lookup_provider(host, &args.instance_id).await {
         Ok(entry) => entry,
         Err(res) => return res,
     };
@@ -148,7 +154,7 @@ pub(crate) async fn update(
             Err(res) => return res,
         };
 
-    let entry = match lookup_provider(host, &args.instance_id) {
+    let entry = match lookup_provider(host, &args.instance_id).await {
         Ok(entry) => entry,
         Err(res) => return res,
     };
@@ -232,7 +238,7 @@ pub(crate) async fn set_default(
             Err(res) => return res,
         };
 
-    let entry = match lookup_provider(host, &args.instance_id) {
+    let entry = match lookup_provider(host, &args.instance_id).await {
         Ok(entry) => entry,
         Err(res) => return res,
     };
@@ -286,7 +292,7 @@ pub(crate) async fn set_default(
                 if let Err(error) = WsHost::command(host, refresh_frame).await {
                     return crate::control::command_error_to_surface(host, error);
                 }
-                match lookup_provider(host, &args.instance_id) {
+                match lookup_provider(host, &args.instance_id).await {
                     Ok(refreshed) => pick(&refreshed),
                     Err(res) => return res,
                 }
