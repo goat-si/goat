@@ -87,7 +87,67 @@ fn person_runs<'a>(events: impl IntoIterator<Item = &'a LogEvent>) -> HashSet<Ru
     runs
 }
 
-fn standing_in(events: &[&LogEvent], thread: &ThreadId, run: &RunId) -> Standing {
+fn standing_in(
+    events: &[&LogEvent],
+    thread: &ThreadId,
+    run: &RunId,
+    cell_scope: Option<&crate::control::gate::CodeCellGateScope>,
+) -> Standing {
+    if let Some(cell) = cell_scope {
+        let base = crate::control::gate::request_id_for_code_cell_scope(
+            thread,
+            run,
+            SCHEDULE_WRITE_SCOPE,
+            cell,
+        );
+        let mut requests: HashSet<RequestId> = HashSet::new();
+        let mut resolved_ids: HashSet<RequestId> = HashSet::new();
+        let mut latest: Option<(u32, Standing)> = None;
+
+        for event in events {
+            match event {
+                LogEvent::RequestOpened(opened)
+                    if opened.origin == Some(RequestOrigin::Engine)
+                        && opened.kind == RequestKind::Approval
+                        && crate::grants::is_grant_request(&opened.request_id) =>
+                {
+                    if resolved_ids.contains(&opened.request_id) {
+                        continue;
+                    }
+                    if let Some(n) = attempt_of(&base, &opened.request_id) {
+                        requests.insert(opened.request_id.clone());
+                        if latest.as_ref().is_none_or(|(m, _)| n > *m) {
+                            latest = Some((n, Standing::Pending(opened.request_id.clone())));
+                        }
+                    }
+                }
+                LogEvent::RequestResolved(resolved) => {
+                    if !requests.remove(&resolved.request_id) {
+                        continue;
+                    }
+                    resolved_ids.insert(resolved.request_id.clone());
+                    if let Some(n) = attempt_of(&base, &resolved.request_id)
+                        && latest.as_ref().is_some_and(|(m, _)| *m == n)
+                    {
+                        // Strictly 1-call only (`allow_session = false`): only `Accept` allows.
+                        let state = match resolved.outcome {
+                            RequestOutcome::Accept => Standing::Allowed,
+                            RequestOutcome::Decline => Standing::Declined,
+                            _ => Standing::Ask(attempt_id(&base, n.saturating_add(1))),
+                        };
+                        latest = Some((n, state));
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        return match latest {
+            Some((_, state)) => state,
+            None => Standing::Ask(base),
+        };
+    }
+
     let person = person_runs(events.iter().copied());
     let mut requests: HashMap<RequestId, RunId> = HashMap::new();
     let mut resolved_ids: HashSet<RequestId> = HashSet::new();
@@ -276,17 +336,26 @@ fn standing_or_open(
     thread: &ThreadId,
     run: &RunId,
     path: &str,
+    active_code_cell: Option<&crate::api::ActiveCodeCellCall>,
 ) -> Result<Standing, ()> {
     let lines = host.inner.store.read_after(thread, 0).map_err(|_| ())?;
     let events: Vec<&LogEvent> = lines.iter().map(|l| &l.event).collect();
-    let standing = standing_in(&events, thread, run);
+    let cell_scope = active_code_cell.map(crate::control::gate::CodeCellGateScope::from_active);
+    let standing = standing_in(&events, thread, run, cell_scope.as_ref());
     let Standing::Ask(id) = standing else {
         return Ok(standing);
     };
-    let offer_session = person_runs(events.iter().copied()).contains(run);
+    let code_cell_approval =
+        active_code_cell.map(|ctx| Box::new(host.code_cell_approval_for_request(thread, &id, ctx)));
+    // Inside a goat_run code cell, approval is strictly 1-call only (never AcceptForSession).
+    let offer_session = active_code_cell.is_none()
+        && code_cell_approval.is_none()
+        && person_runs(events.iter().copied()).contains(run);
     let summary = "Allow this agent to manage scheduled tasks?".to_owned();
     let choices = if offer_session {
         "Approve: this run only. Always allow: this thread from now on, in runs a person starts, until revoked. Decline: not in this run."
+    } else if code_cell_approval.is_some() {
+        "Approve: this exact single call only. Decline: not in this run."
     } else {
         "No person started this run, so an approval counts for this run only. Decline: not in this run."
     };
@@ -334,7 +403,7 @@ fn standing_or_open(
         },
     };
     let opened = RequestOpened {
-        code_cell_approval: None,
+        code_cell_approval,
         opened_at: None,
         computer_use_app: None,
         request_id: id.clone(),
@@ -370,8 +439,14 @@ pub(crate) async fn fence_and_authorize_schedule_write(
     target_task_id: Option<&str>,
     mutates_execution: bool,
 ) -> Result<OwnedMutexGuard<()>, SurfaceResult> {
+    // Capture task-local Code Mode call context BEFORE spawning blocking work so concurrent outer
+    // calls on the same thread never inherit it, and scope approvals strictly to this single call.
+    let active_code_cell = crate::mcp::code_run::current_active_code_cell();
     let fenced = host.fence_lock(&caller.thread_id).lock_owned().await;
     let card = check_preconditions(host, caller)?;
+    if host.is_thread_in_plan_mode(&caller.thread_id) {
+        return Err(crate::control::gate::plan_mode_read_only(path));
+    }
 
     // Hard-block recursive `schedule.create` and `schedule.run` from any active scheduled task
     // run (or child/launched descendant of one) before opening any approval card or consuming
@@ -430,8 +505,15 @@ pub(crate) async fn fence_and_authorize_schedule_write(
     let thread = caller.thread_id.clone();
     let run = caller.run_id.clone();
     let path_owned = path.to_owned();
+    let active_for_task = active_code_cell.clone();
     let (fenced, standing) = tokio::task::spawn_blocking(move || {
-        let standing = standing_or_open(&cloned_host, &thread, &run, &path_owned);
+        let standing = standing_or_open(
+            &cloned_host,
+            &thread,
+            &run,
+            &path_owned,
+            active_for_task.as_ref(),
+        );
         (fenced, standing)
     })
     .await

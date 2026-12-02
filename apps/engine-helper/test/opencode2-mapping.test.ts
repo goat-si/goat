@@ -89,10 +89,15 @@ test("rule order confines other threads and CUA, then denies subagents last", ()
   assert.notEqual(goatMcpServerName("a/b"), goatMcpServerName("a_b"));
   assert.match(goatMcpServerName("x".repeat(57)), /^goat-[0-9a-f]{16}$/);
   const rules = sessionRules({ runtimeMode: "full-access", interactionMode: "plan" }, [{ action: "edit", resource: "plan/*", effect: "allow" }], [{ action: "goat-*", resource: "*", effect: "allow" }, { action: "subagent", resource: "*", effect: "allow" }], { goat: a, cua }, true);
-  assert.equal(effect(rules, `${a}_tool`), "allow");
+  assert.equal(effect(rules, `${a}_tool`), "ask");
+  assert.equal(effect(rules, `${a}_goat_run`), "ask");
+  assert.equal(effect(rules, `${a}_goat_code_run`), "ask");
+  assert.equal(effect(rules, `${a}_goat_call`), "ask");
+  assert.equal(effect(rules, `${a}_goat_describe`), "allow");
+  assert.equal(effect(rules, `${a}_goat_screen_run`), "deny");
   assert.equal(effect(rules, `${b}_tool`), "deny");
   assert.equal(effect(rules, "t3-code-old_tool"), "deny");
-  assert.equal(effect(rules, `${cua}_tool`), "allow");
+  assert.equal(effect(rules, `${cua}_tool`), "deny");
   assert.equal(effect(rules, `${cuaMcpServerName("thread-b")}_tool`), "deny");
   assert.equal(effect(rules, "edit", "other"), "deny");
   assert.equal(effect(rules, "edit", "plan/today"), "allow");
@@ -101,6 +106,65 @@ test("rule order confines other threads and CUA, then denies subagents last", ()
   assert.equal(sameRules(rules, [...rules]), true);
   assert.equal(sameRules(rules, [...rules].reverse()), false);
   assert.equal(sameRules(undefined, []), false);
+});
+
+test("sessionRules enforces goat_run and CUA boundaries across plan and runtime modes", () => {
+  const a = goatMcpServerName("thread-a"), b = goatMcpServerName("thread-b");
+  const cua = cuaMcpServerName("thread-a");
+  const priorGrants: Rule[] = [
+    { action: `${a}_goat_run`, resource: "*", effect: "allow" },
+    { action: `${a}_goat_call`, resource: "*", effect: "allow" },
+    { action: `${cua}_tool`, resource: "*", effect: "allow" },
+  ];
+
+  // Plan mode overrides all runtime modes (including full-access and auto).
+  for (const runtimeMode of ["full-access", "auto", "auto-accept-edits", "approval-required"] as const) {
+    const rules = sessionRules({ runtimeMode, interactionMode: "plan" }, [], priorGrants, { goat: a, cua }, false);
+    assert.equal(effect(rules, `${a}_goat_run`), "ask", `plan+${runtimeMode} goat_run`);
+    assert.equal(effect(rules, `${a}_goat_code_run`), "ask", `plan+${runtimeMode} goat_code_run`);
+    assert.equal(effect(rules, `${a}_goat_call`), "ask", `plan+${runtimeMode} goat_call`);
+    assert.equal(effect(rules, `${a}_goat_describe`), "allow", `plan+${runtimeMode} goat_describe`);
+    assert.equal(effect(rules, `${a}_goat_screen_run`), "deny", `plan+${runtimeMode} goat_screen_run`);
+    assert.equal(effect(rules, `${cua}_tool`), "deny", `plan+${runtimeMode} cua`);
+    assert.equal(effect(rules, `${b}_tool`), "deny", `plan+${runtimeMode} other thread`);
+  }
+
+  // Non-plan approval-required asks for goat_run / goat_code_run / goat_call / goat_screen_run / cua
+  // (even with prior grants), while allowing goat_describe.
+  {
+    const rules = sessionRules({ runtimeMode: "approval-required" }, [], priorGrants, { goat: a, cua }, false);
+    assert.equal(effect(rules, `${a}_goat_run`), "ask");
+    assert.equal(effect(rules, `${a}_goat_code_run`), "ask");
+    assert.equal(effect(rules, `${a}_goat_call`), "ask");
+    assert.equal(effect(rules, `${a}_goat_describe`), "allow");
+    assert.equal(effect(rules, `${a}_goat_screen_run`), "ask");
+    assert.equal(effect(rules, `${cua}_tool`), "ask");
+    assert.equal(effect(rules, `${b}_tool`), "deny");
+  }
+
+  // Non-plan auto and auto-accept-edits allow goat_run / goat_code_run / goat_describe, ask for goat_call / screen_run / cua.
+  for (const runtimeMode of ["auto", "auto-accept-edits"] as const) {
+    const rules = sessionRules({ runtimeMode }, [], priorGrants, { goat: a, cua }, false);
+    assert.equal(effect(rules, `${a}_goat_run`), "allow", `${runtimeMode} goat_run`);
+    assert.equal(effect(rules, `${a}_goat_code_run`), "allow", `${runtimeMode} goat_code_run`);
+    assert.equal(effect(rules, `${a}_goat_call`), "ask", `${runtimeMode} goat_call`);
+    assert.equal(effect(rules, `${a}_goat_describe`), "allow", `${runtimeMode} goat_describe`);
+    assert.equal(effect(rules, `${a}_goat_screen_run`), "ask", `${runtimeMode} goat_screen_run`);
+    assert.equal(effect(rules, `${cua}_tool`), "ask", `${runtimeMode} cua`);
+    assert.equal(effect(rules, `${b}_tool`), "deny", `${runtimeMode} other thread`);
+  }
+
+  // Non-plan full-access allows this thread's goat and CUA tools, while denying other threads.
+  {
+    const rules = sessionRules({ runtimeMode: "full-access", interactionMode: "default" }, [], [], { goat: a, cua }, false);
+    assert.equal(effect(rules, `${a}_goat_run`), "allow");
+    assert.equal(effect(rules, `${a}_goat_code_run`), "allow");
+    assert.equal(effect(rules, `${a}_goat_call`), "allow");
+    assert.equal(effect(rules, `${a}_goat_describe`), "allow");
+    assert.equal(effect(rules, `${a}_goat_screen_run`), "allow");
+    assert.equal(effect(rules, `${cua}_tool`), "allow");
+    assert.equal(effect(rules, `${b}_tool`), "deny");
+  }
 });
 
 test("runtime modes and native approval decisions preserve per-session grants", () => {

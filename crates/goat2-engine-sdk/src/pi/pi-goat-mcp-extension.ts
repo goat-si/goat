@@ -8,6 +8,7 @@ import { Type } from "typebox";
 const URL_ENV = "GOAT_MCP_URL";
 const TOKEN_ENV = "GOAT_MCP_BEARER_TOKEN";
 const RUNTIME_MODE_ENV = "GOAT_PI_RUNTIME_MODE";
+const INTERACTION_MODE_ENV = "GOAT_PI_INTERACTION_MODE";
 const SERVICE_TIER_COMMAND = "goat-service-tier";
 const PROFILE_ENV = "GOAT_PI_PROFILE";
 const EXTENSION_PATH_ENV = "GOAT_PI_MCP_EXTENSION_PATH";
@@ -66,6 +67,10 @@ function runtimeMode(): RuntimeMode {
     value === "full-access"
     ? value
     : "full-access";
+}
+
+function interactionMode(): "default" | "plan" {
+  return env(INTERACTION_MODE_ENV) === "plan" ? "plan" : "default";
 }
 
 // GOAT keys "Always allow this session" on this text, so a cut summary ends with the
@@ -724,14 +729,36 @@ export default async function goatMcpExtension(pi: ExtensionAPI) {
     const path = (input as { readonly path?: unknown }).path;
     return typeof path === "string" && GOAT_CALL_READ_TARGETS.has(path) && ownsTool(name);
   };
-  // Owner policy: `goat_run` (sandboxed Code Mode outer runner) is auto-allowed in ALL runtime
-  // modes because every sensitive `goat_call` executed inside the cell enforces policy on the host.
+  // `goat_run` (sandboxed Code Mode outer runner) may be auto-allowed ONLY in non-plan
+  // `auto` / `auto-accept-edits` / `full-access` modes — never in `approval-required` or `plan`.
   const isAutoAllowedGoatRunner = (name: string, input: unknown) => {
     if (!ownsTool(name)) return false;
     if (name === "mcp__goat__goat_run" || name === "mcp__goat__goat_code_run") return true;
     if (name !== "mcp__goat__goat_call" || typeof input !== "object" || input === null) return false;
-    const path = (input as { readonly path?: unknown }).path;
-    return path === "code.run" || path === "goat_run" || path === "goat_code_run";
+    const record = input as {
+      readonly path?: unknown;
+      readonly name?: unknown;
+      readonly tool?: unknown;
+      readonly resource?: unknown;
+      readonly verb?: unknown;
+    };
+    const candidates: string[] = [];
+    for (const candidate of [record.path, record.name, record.tool]) {
+      if (typeof candidate === "string" && candidate.trim().length > 0) {
+        candidates.push(candidate.trim());
+      }
+    }
+    if (typeof record.resource === "string" && typeof record.verb === "string") {
+      const resource = record.resource.trim();
+      const verb = record.verb.trim();
+      if (resource.length > 0 && verb.length > 0) {
+        candidates.push(`${resource}.${verb}`);
+      }
+    }
+    return (
+      candidates.length > 0 &&
+      candidates.every((target) => target === "code.run" || target === "goat_run" || target === "goat_code_run")
+    );
   };
 
   pi.on("tool_call", async (event, ctx) => {
@@ -743,13 +770,23 @@ export default async function goatMcpExtension(pi: ExtensionAPI) {
       return { block: true, reason: "This thread's GOAT permission profile allows no native subagents." };
     }
     const mode = runtimeMode();
-    if (mode === "full-access") return;
-    if ((event.toolName === "tool_search" ? hasBuiltinToolSearch() : READ_ONLY_TOOLS.has(event.toolName)) ||
-      isReadOnlyMcpTool(event.toolName) || isReadThroughGoatCall(event.toolName, event.input) ||
-      isAutoAllowedGoatRunner(event.toolName, event.input)) {
+    const inPlanMode = interactionMode() === "plan";
+    if (mode === "full-access" && !inPlanMode) return;
+    if (
+      (event.toolName === "tool_search" ? hasBuiltinToolSearch() : READ_ONLY_TOOLS.has(event.toolName)) ||
+      isReadOnlyMcpTool(event.toolName) ||
+      isReadThroughGoatCall(event.toolName, event.input)
+    ) {
       return;
     }
-    if (mode === "auto-accept-edits" && FILE_CHANGE_TOOLS.has(event.toolName)) {
+    if (
+      !inPlanMode &&
+      (mode === "auto" || mode === "auto-accept-edits") &&
+      isAutoAllowedGoatRunner(event.toolName, event.input)
+    ) {
+      return;
+    }
+    if (!inPlanMode && mode === "auto-accept-edits" && FILE_CHANGE_TOOLS.has(event.toolName)) {
       return;
     }
     const approved = await ctx.ui.confirm(

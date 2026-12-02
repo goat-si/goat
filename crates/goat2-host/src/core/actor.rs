@@ -6470,13 +6470,24 @@ impl Actor {
                 RequestKind::Decision => {
                     matches!(r.outcome, RequestOutcome::Decided | RequestOutcome::Cancel)
                 }
-                RequestKind::Approval => matches!(
-                    r.outcome,
-                    RequestOutcome::Accept
-                        | RequestOutcome::AcceptForSession
-                        | RequestOutcome::Decline
-                        | RequestOutcome::Cancel
-                ),
+                RequestKind::Approval => {
+                    if request.code_cell_approval.is_some() {
+                        matches!(
+                            r.outcome,
+                            RequestOutcome::Accept
+                                | RequestOutcome::Decline
+                                | RequestOutcome::Cancel
+                        )
+                    } else {
+                        matches!(
+                            r.outcome,
+                            RequestOutcome::Accept
+                                | RequestOutcome::AcceptForSession
+                                | RequestOutcome::Decline
+                                | RequestOutcome::Cancel
+                        )
+                    }
+                }
                 RequestKind::Signin => matches!(
                     r.outcome,
                     RequestOutcome::Accept

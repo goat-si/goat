@@ -1612,6 +1612,10 @@ pub trait McpHost: Send + Sync + 'static {
         let _ = caller;
         false
     }
+    /// Whether the calling thread is currently in read-only Plan mode.
+    async fn caller_in_plan_mode(&self, _caller: &Caller) -> bool {
+        false
+    }
     /// Admit one screen request from the active caller.
     async fn screen_run(
         &self,

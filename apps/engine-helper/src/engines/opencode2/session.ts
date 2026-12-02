@@ -105,7 +105,7 @@ export class OpenCode2Session implements EngineSession {
   readonly unreadSteersCancelledOnExit = true;
   private constructor(runtime: OpenCode2Runtime, params: InitializeParams, host: EngineHost, id: string, model: ModelRef | undefined, catalog: ModelInfo[], wait: OpenCode2Delay) {
     this.runtime = runtime; this.params = params; this.host = safeHost(host, params, runtime.redactionSecrets ?? []); this.engineRef = id; this.nativeModel = model; this.timer = wait;
-    this.settings = { modelSelection: params.modelSelection, runtimeMode: params.runtimeMode }; this.first = params.resume === null;
+    this.settings = { modelSelection: params.modelSelection, runtimeMode: params.runtimeMode, ...(params.interactionMode !== undefined ? { interactionMode: params.interactionMode } : {}) }; this.first = params.resume === null;
     for (const entry of catalog) this.catalog.set(`${entry.providerID}/${entry.id}`, entry);
   }
   static async create(params: InitializeParams, host: EngineHost, wait: OpenCode2Delay = delay): Promise<OpenCode2Session> {
@@ -125,7 +125,7 @@ export class OpenCode2Session implements EngineSession {
       const selected = modelRef(params.modelSelection, OpenCode2Session.variants(catalog, params.modelSelection.model));
       if (!selected) throw new HelperError("bad_request", "OpenCode model must use provider/model format");
       const names = params.mcp ? { goat: goatMcpServerName(params.threadId), cua: null } : null;
-      const permissions = sessionRules({ runtimeMode: params.runtimeMode }, [], [], names, false);
+      const permissions = sessionRules({ runtimeMode: params.runtimeMode, interactionMode: params.interactionMode }, [], [], names, false);
       const native = await bounded(15_000, undefined, (signal) => params.resume ? client.session.get({ sessionID: params.resume }, { signal }) : client.session.create({ location: { directory: params.cwd }, model: selected, permissions }, { signal }));
       if (!native?.id) throw new Error("session missing");
       let cancelledRequest: "form" | "permission" | undefined;
@@ -768,9 +768,9 @@ export class OpenCode2Session implements EngineSession {
     const model = this.selection(settings); if (!model) throw new HelperError("bad_request", "OpenCode model must use provider/model format");
     const names = this.params.mcp ? { goat: goatMcpServerName(this.params.threadId), cua: null } : null;
     const grants = settings.runtimeMode === "full-access" ? [] : this.grants.get(this.engineRef) ?? [];
-    const permissions = sessionRules({ runtimeMode: settings.runtimeMode }, [], grants, names, false);
+    const permissions = sessionRules({ runtimeMode: settings.runtimeMode, interactionMode: settings.interactionMode }, [], grants, names, false);
     try {
-      if (settings.runtimeMode !== this.settings.runtimeMode) await bounded(10_000, this.shutdownSignal.signal, (signal) => this.runtime.client.session.update({ sessionID: this.engineRef, permissions }, { signal }));
+      if (settings.runtimeMode !== this.settings.runtimeMode || (settings.interactionMode ?? "default") !== (this.settings.interactionMode ?? "default")) await bounded(10_000, this.shutdownSignal.signal, (signal) => this.runtime.client.session.update({ sessionID: this.engineRef, permissions }, { signal }));
       if (this.closed) throw new HelperError("transport", "OpenCode 2 session is closed");
       if (!sameModel(model, this.nativeModel)) { await bounded(10_000, this.shutdownSignal.signal, (signal) => this.runtime.client.session.switchModel({ sessionID: this.engineRef, model }, { signal })); this.nativeModel = model; }
     } catch (error) { if (error instanceof HelperError) throw error; throw new HelperError("transport", "OpenCode 2 configuration update failed"); }
@@ -786,7 +786,7 @@ export class OpenCode2Session implements EngineSession {
     if (index < 0) return { status: "declined" as const, reason: "continuation no longer available" };
     if (inputs.some((input) => input.attachments.length || input.text !== "OpenCode background work")) return { status: "declined" as const, reason: "OpenCode 2 continuation received an unexpected input" };
     const selected = this.selection(settings);
-    if (!selected || !sameModel(selected, this.nativeModel) || settings.runtimeMode !== this.settings.runtimeMode) return { status: "declined" as const, reason: "OpenCode 2 continuation settings differ from the running execution" };
+    if (!selected || !sameModel(selected, this.nativeModel) || settings.runtimeMode !== this.settings.runtimeMode || (settings.interactionMode ?? "default") !== (this.settings.interactionMode ?? "default")) return { status: "declined" as const, reason: "OpenCode 2 continuation settings differ from the running execution" };
     const prior = this.wakes.splice(0, index);
     const wake = this.wakes.shift()!;
     const id = `${this.engineRef}:attempt:${randomUUID()}`;
@@ -949,7 +949,7 @@ export class OpenCode2Session implements EngineSession {
     request.answering = true;
     try {
       if (request.type === "form") { const reply = formReply(request.value, answer); if (reply.type === "cancel") await bounded(10_000, this.shutdownSignal.signal, (signal) => this.runtime.client.session.form.cancel(reply, { signal })); else await bounded(10_000, this.shutdownSignal.signal, (signal) => this.runtime.client.session.form.reply(reply, { signal })); }
-      else { const grants = this.grants.get(request.value.sessionID) ?? []; const result = permissionReply(request.value, answer.outcome, grants); if (result.grants.length !== grants.length) { const names = this.params.mcp ? { goat: goatMcpServerName(this.params.threadId), cua: null } : null; const applied = this.settings.runtimeMode === "full-access" ? [] : result.grants; await bounded(10_000, this.shutdownSignal.signal, (signal) => this.runtime.client.session.update({ sessionID: request.value.sessionID, permissions: sessionRules({ runtimeMode: this.settings.runtimeMode }, [], applied, names, false) }, { signal })); this.grants.set(request.value.sessionID, result.grants); } await bounded(10_000, this.shutdownSignal.signal, (signal) => this.runtime.client.permission.reply(result.reply, { signal })); }
+      else { const grants = this.grants.get(request.value.sessionID) ?? []; const result = permissionReply(request.value, answer.outcome, grants); if (result.grants.length !== grants.length) { const names = this.params.mcp ? { goat: goatMcpServerName(this.params.threadId), cua: null } : null; const applied = this.settings.runtimeMode === "full-access" ? [] : result.grants; await bounded(10_000, this.shutdownSignal.signal, (signal) => this.runtime.client.session.update({ sessionID: request.value.sessionID, permissions: sessionRules({ runtimeMode: this.settings.runtimeMode, interactionMode: this.settings.interactionMode }, [], applied, names, false) }, { signal })); this.grants.set(request.value.sessionID, result.grants); } await bounded(10_000, this.shutdownSignal.signal, (signal) => this.runtime.client.permission.reply(result.reply, { signal })); }
     } catch (error) {
       // v1 adapter.ts:4015-4030 and adapterUtilities.ts:76-80 treat a missing form as settled.
       if (sessionRequest && request.type === "form" && typeof error === "object" && error !== null && "_tag" in error && error._tag === "FormNotFoundError" && "id" in error && error.id === key) {

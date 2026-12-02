@@ -2329,6 +2329,20 @@ impl Service {
         if self.host.is_plan_mode(&caller).await && !plan_mode_allows_path(path, e) {
             return crate::core::plan_mode_read_only_error(path);
         }
+        if path != "code.run"
+            && path != "surface.call"
+            && e["effect"].as_str() != Some("read")
+            && self.host.caller_in_plan_mode(&caller).await
+        {
+            return SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "plan_mode_read_only",
+                format!(
+                    "Tool '{path}' is blocked because this thread is in Plan mode (read-only)."
+                ),
+                false,
+            );
+        }
         if path == "code.run" {
             if let Some(reason) = self.host.sandbox_gate_reason() {
                 return SurfaceResult::err(
@@ -3121,11 +3135,18 @@ impl ServerHandler for CircuitGuardedService {
                     .iter()
                     .filter(|e| e["listing"] == "code_mode")
                     .map(|e| {
-                        Tool::new(
+                        let mut tool = Tool::new(
                             e["name"].as_str().unwrap_or("").to_owned(),
                             e["description"].as_str().unwrap_or("").to_owned(),
                             e["inputSchema"].as_object().cloned().unwrap_or_default(),
-                        )
+                        );
+                        tool.meta = Some(rmcp::model::MetaObject(
+                            json!({"anthropic/alwaysLoad": true})
+                                .as_object()
+                                .unwrap()
+                                .clone(),
+                        ));
+                        tool
                     }),
             );
         }

@@ -1066,3 +1066,988 @@ async fn p1_6_sandbox_probe_failure_gates_exposure_and_surfaces_note() {
     server_handle.abort();
     host.shutdown().await;
 }
+
+async fn wait_for_mcp_token(engine: &FakeEngine, thread_id: &goat2_contracts::ThreadId) -> String {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let calls = engine.calls();
+        let started_turn = calls
+            .iter()
+            .any(|c| matches!(c, FakeCall::Turn { thread_id: tid, .. } if tid == thread_id));
+        if started_turn
+            && let Some(tok) = calls.into_iter().rev().find_map(|c| match c {
+                FakeCall::Start {
+                    thread_id: tid,
+                    mcp_token,
+                    ..
+                } if tid == *thread_id => Some(mcp_token),
+                _ => None,
+            })
+        {
+            return tok;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "engine never received mcp_token + active turn for {thread_id}"
+        );
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+}
+
+async fn mcp_tool_call_envelope(
+    client: &reqwest::Client,
+    mcp_url: &str,
+    token: &str,
+    id: u64,
+    tool_name: &str,
+    arguments: Value,
+) -> Value {
+    let resp = mcp_post(
+        client,
+        mcp_url,
+        token,
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": {
+                "name": tool_name,
+                "arguments": arguments
+            }
+        }),
+    )
+    .await;
+    let text = resp["result"]["content"][0]["text"]
+        .as_str()
+        .expect("MCP content text");
+    serde_json::from_str(text).expect("parse surface envelope")
+}
+
+fn assert_code_cell_request_single_call_only(
+    host: &goat2_host::core::Host,
+    thread_id: &goat2_contracts::ThreadId,
+    request_id: &str,
+    expected_path: &str,
+    expected_step: u32,
+) {
+    let lines = host.store().read_after(thread_id, 0).unwrap();
+    let opened = lines
+        .iter()
+        .find_map(|l| match &l.event {
+            LogEvent::RequestOpened(req) if req.request_id.as_str() == request_id => Some(req),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("expected RequestOpened for {request_id}"));
+    let meta = opened
+        .code_cell_approval
+        .as_ref()
+        .unwrap_or_else(|| panic!("expected code_cell_approval on {request_id}"));
+    assert_eq!(meta.blocked_path, expected_path);
+    assert_eq!(meta.blocked_step, expected_step);
+    let item = opened.item.as_ref().expect("ApprovalRequest item");
+    let TurnItemBody::ApprovalRequest {
+        options: Some(opts),
+        ..
+    } = &item.body
+    else {
+        panic!("expected ApprovalRequest TurnItem options on {request_id}");
+    };
+    assert!(
+        opts.iter()
+            .all(|o| o.decision != ApprovalDecision::AcceptForSession),
+        "code cell approval {request_id} must NOT offer AcceptForSession: {opts:?}"
+    );
+    assert!(opts.iter().any(|o| o.decision == ApprovalDecision::Accept));
+    assert!(opts.iter().any(|o| o.decision == ApprovalDecision::Decline));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn s3_02_code_cell_appearance_theme_approval_never_unlocks_provider_drain_or_honors_session_grants()
+ {
+    let _helper = goat2_host::screen::test_support::ensure_helper();
+    let dir = private_tempdir();
+    let engine = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    let running = start_test_host(dir.path(), engine.clone()).await;
+
+    let mut prov_rx = running.host.watch_providers();
+    tokio::time::timeout(Duration::from_secs(10), prov_rx.wait_for(Option::is_some))
+        .await
+        .expect("providers snapshot timeout")
+        .expect("providers watch");
+
+    // Enable agent theme writes as a person so `appearance.theme_set` reaches the approval gate.
+    let enable_theme_frame: ClientFrame = serde_json::from_value(json!({
+        "type": "update_settings",
+        "reqId": "enable-theme-writes",
+        "clientRequestId": "enable-theme-writes-1",
+        "enableAgentThemeWrites": true
+    }))
+    .expect("UpdateSettings frame");
+    running
+        .host
+        .command(enable_theme_frame)
+        .await
+        .expect("enableAgentThemeWrites");
+
+    // Thread 1: verify prior outer `AcceptForSession` is ignored inside `goat_run`,
+    // `AcceptForSession` on a code-cell card is rejected with `InvalidRequest`, and
+    // each step (`appearance.theme_set` -> `provider.set_enabled` -> `machine.drain`) gets a
+    // distinct single-call approval handoff.
+    let thread_id = running
+        .host
+        .command(ClientFrame::StartThread {
+            attachments: None,
+            machine: None,
+            req_id: "r-s302-1".into(),
+            client_request_id: "start-s302-1".into(),
+            kind: ThreadKind::User,
+            title: Some("S3-02 Control Single Call".into()),
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "gpt-6.1-terra".into(),
+                options: None,
+            }),
+            runtime_mode: Some(RuntimeMode::Auto),
+            cwd: Some("/tmp".into()),
+            text: Some("Test S3-02 control gate".into()),
+            mode: None,
+            workspace_strategy: None,
+            project_id: None,
+        })
+        .await
+        .expect("start thread 1")
+        .thread_id
+        .expect("thread_id");
+
+    let mcp_token = wait_for_mcp_token(&engine, &thread_id).await;
+    assert!(engine.emit(
+        &thread_id,
+        EngineEvent::NativeCodeModeDetected {
+            has_native_code_mode: false,
+            source: "codex_config_read".into(),
+        }
+    ));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let client = reqwest::Client::new();
+    let mcp_url = &running.ready.mcp_url;
+
+    // 1. Issue an outer `goat_call("environment.settings_update")` and resolve with AcceptForSession.
+    let outer_ask = mcp_tool_call_envelope(
+        &client,
+        mcp_url,
+        &mcp_token,
+        1,
+        "goat_call",
+        json!({
+            "path": "environment.settings_update",
+            "args": {
+                "patch": { "snoozeLimitedThreads": true },
+                "clientRequestId": "outer-settings-session-1"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(outer_ask["status"], "needs_human", "{outer_ask}");
+    let outer_req_id = outer_ask["handoff"]["handoffId"]
+        .as_str()
+        .expect("outer handoffId")
+        .to_owned();
+
+    running
+        .host
+        .command(ClientFrame::ResolveRequest {
+            req_id: "res-outer-session".into(),
+            client_request_id: "res-outer-session-1".into(),
+            thread_id: thread_id.clone(),
+            request_id: goat2_contracts::RequestId::new(outer_req_id),
+            outcome: RequestOutcome::AcceptForSession,
+            option_id: None,
+            text: None,
+            answers: None,
+        })
+        .await
+        .expect("resolve outer settings.write with AcceptForSession");
+
+    let outer_ok = mcp_tool_call_envelope(
+        &client,
+        mcp_url,
+        &mcp_token,
+        2,
+        "goat_call",
+        json!({
+            "path": "environment.settings_update",
+            "args": {
+                "patch": { "snoozeLimitedThreads": true },
+                "clientRequestId": "outer-settings-session-1"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(outer_ok["status"], "ok", "{outer_ok}");
+
+    // 2. Run `goat_run` with step 0 = appearance.theme_set, step 1 = provider.set_enabled,
+    //    step 2 = machine.drain.
+    let script = r#"
+const a = await goat.call("appearance.theme_set", { clear: true });
+const p = await goat.call("provider.set_enabled", { instanceId: "codex", enabled: true });
+const m = await goat.call("machine.drain", { nodeId: "local-dev" });
+return { a, p, m };
+"#;
+    let step0_resp = mcp_tool_call_envelope(
+        &client,
+        mcp_url,
+        &mcp_token,
+        3,
+        "goat_run",
+        json!({ "code": script }),
+    )
+    .await;
+    assert_eq!(
+        step0_resp["status"], "needs_human",
+        "step 0 appearance.theme_set must NOT honor prior AcceptForSession: {step0_resp}"
+    );
+    let step0_req_id = step0_resp["handoff"]["handoffId"]
+        .as_str()
+        .expect("step0 handoffId")
+        .to_owned();
+    let lineage_id = step0_resp["cellAbort"]["lineageId"]
+        .as_str()
+        .expect("lineageId")
+        .to_owned();
+    assert_eq!(
+        step0_resp["cellAbort"]["blockedCall"]["path"],
+        "appearance.theme_set"
+    );
+    assert_code_cell_request_single_call_only(
+        &running.host,
+        &thread_id,
+        &step0_req_id,
+        "appearance.theme_set",
+        0,
+    );
+
+    // 3. Attempting `ResolveRequest { outcome: AcceptForSession }` on step 0 MUST fail with
+    //    `InvalidRequest` so the card stays open!
+    let bad_resolve = running
+        .host
+        .command(ClientFrame::ResolveRequest {
+            req_id: "res-step0-bad".into(),
+            client_request_id: "res-step0-bad-1".into(),
+            thread_id: thread_id.clone(),
+            request_id: goat2_contracts::RequestId::new(step0_req_id.clone()),
+            outcome: RequestOutcome::AcceptForSession,
+            option_id: None,
+            text: None,
+            answers: None,
+        })
+        .await
+        .expect_err("AcceptForSession must be rejected on code_cell_approval card");
+    assert_eq!(
+        bad_resolve.reason, "invalid_request",
+        "expected invalid_request, got {bad_resolve:?}"
+    );
+
+    // Approve step 0 with `Accept` and resume same `lineageId` -> step 1 (`provider.set_enabled`)
+    // MUST return a fresh `NeedsHuman` with a distinct `handoffId`.
+    running
+        .host
+        .command(ClientFrame::ResolveRequest {
+            req_id: "res-step0-ok".into(),
+            client_request_id: "res-step0-ok-1".into(),
+            thread_id: thread_id.clone(),
+            request_id: goat2_contracts::RequestId::new(step0_req_id.clone()),
+            outcome: RequestOutcome::Accept,
+            option_id: None,
+            text: None,
+            answers: None,
+        })
+        .await
+        .expect("accept step 0");
+
+    let step1_resp = mcp_tool_call_envelope(
+        &client,
+        mcp_url,
+        &mcp_token,
+        4,
+        "goat_run",
+        json!({ "code": script, "lineageId": lineage_id }),
+    )
+    .await;
+    assert_eq!(
+        step1_resp["status"], "needs_human",
+        "step 1 provider.set_enabled must ask freshly: {step1_resp}"
+    );
+    let step1_req_id = step1_resp["handoff"]["handoffId"]
+        .as_str()
+        .expect("step1 handoffId")
+        .to_owned();
+    assert_ne!(step1_req_id, step0_req_id);
+    assert_eq!(
+        step1_resp["cellAbort"]["blockedCall"]["path"],
+        "provider.set_enabled"
+    );
+    assert_code_cell_request_single_call_only(
+        &running.host,
+        &thread_id,
+        &step1_req_id,
+        "provider.set_enabled",
+        1,
+    );
+
+    // Approve step 1 with `Accept` and resume same `lineageId` -> step 2 (`machine.drain`)
+    // MUST return a fresh `NeedsHuman` with a distinct `handoffId`.
+    running
+        .host
+        .command(ClientFrame::ResolveRequest {
+            req_id: "res-step1-ok".into(),
+            client_request_id: "res-step1-ok-1".into(),
+            thread_id: thread_id.clone(),
+            request_id: goat2_contracts::RequestId::new(step1_req_id.clone()),
+            outcome: RequestOutcome::Accept,
+            option_id: None,
+            text: None,
+            answers: None,
+        })
+        .await
+        .expect("accept step 1");
+
+    let step2_resp = mcp_tool_call_envelope(
+        &client,
+        mcp_url,
+        &mcp_token,
+        5,
+        "goat_run",
+        json!({ "code": script, "lineageId": lineage_id }),
+    )
+    .await;
+    assert_eq!(
+        step2_resp["status"], "needs_human",
+        "step 2 machine.drain must ask freshly: {step2_resp}"
+    );
+    let step2_req_id = step2_resp["handoff"]["handoffId"]
+        .as_str()
+        .expect("step2 handoffId")
+        .to_owned();
+    assert_ne!(step2_req_id, step0_req_id);
+    assert_ne!(step2_req_id, step1_req_id);
+    assert_eq!(
+        step2_resp["cellAbort"]["blockedCall"]["path"],
+        "machine.drain"
+    );
+    assert_code_cell_request_single_call_only(
+        &running.host,
+        &thread_id,
+        &step2_req_id,
+        "machine.drain",
+        2,
+    );
+
+    // 4. Fresh thread without prior `AcceptForSession`: approving `appearance.theme_set` inside
+    //    `goat_run` MUST NOT authorize an outer `goat_call("provider.set_enabled")` in the same run!
+    let thread2_id = running
+        .host
+        .command(ClientFrame::StartThread {
+            attachments: None,
+            machine: None,
+            req_id: "r-s302-2".into(),
+            client_request_id: "start-s302-2".into(),
+            kind: ThreadKind::User,
+            title: Some("S3-02 Fresh Isolation".into()),
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "gpt-6.1-terra".into(),
+                options: None,
+            }),
+            runtime_mode: Some(RuntimeMode::Auto),
+            cwd: Some("/tmp".into()),
+            text: Some("Test fresh isolation".into()),
+            mode: None,
+            workspace_strategy: None,
+            project_id: None,
+        })
+        .await
+        .expect("start thread 2")
+        .thread_id
+        .expect("thread2_id");
+    let token2 = wait_for_mcp_token(&engine, &thread2_id).await;
+    assert!(engine.emit(
+        &thread2_id,
+        EngineEvent::NativeCodeModeDetected {
+            has_native_code_mode: false,
+            source: "codex_config_read".into(),
+        }
+    ));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let single_script = r#"return await goat.call("appearance.theme_set", { clear: true });"#;
+    let ask_t2 = mcp_tool_call_envelope(
+        &client,
+        mcp_url,
+        &token2,
+        10,
+        "goat_run",
+        json!({ "code": single_script }),
+    )
+    .await;
+    assert_eq!(ask_t2["status"], "needs_human", "{ask_t2}");
+    let t2_req_id = ask_t2["handoff"]["handoffId"]
+        .as_str()
+        .expect("t2 handoffId")
+        .to_owned();
+    let t2_lineage = ask_t2["cellAbort"]["lineageId"]
+        .as_str()
+        .expect("t2 lineage")
+        .to_owned();
+
+    running
+        .host
+        .command(ClientFrame::ResolveRequest {
+            req_id: "res-t2-ok".into(),
+            client_request_id: "res-t2-ok-1".into(),
+            thread_id: thread2_id.clone(),
+            request_id: goat2_contracts::RequestId::new(t2_req_id),
+            outcome: RequestOutcome::Accept,
+            option_id: None,
+            text: None,
+            answers: None,
+        })
+        .await
+        .expect("accept t2 step 0");
+
+    let done_t2 = mcp_tool_call_envelope(
+        &client,
+        mcp_url,
+        &token2,
+        11,
+        "goat_run",
+        json!({ "code": single_script, "lineageId": t2_lineage }),
+    )
+    .await;
+    assert_eq!(done_t2["status"], "ok", "{done_t2}");
+
+    // Outer `goat_call("provider.set_enabled")` in the same run MUST still require approval!
+    let outer_after_cell = mcp_tool_call_envelope(
+        &client,
+        mcp_url,
+        &token2,
+        12,
+        "goat_call",
+        json!({
+            "path": "provider.set_enabled",
+            "args": {
+                "instanceId": "codex",
+                "enabled": true,
+                "clientRequestId": "outer-after-cell-1"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(
+        outer_after_cell["status"], "needs_human",
+        "code cell approval must NOT authorize outer goat_call in same run: {outer_after_cell}"
+    );
+
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn s3_02_code_cell_schedule_write_is_strictly_single_call_scoped_and_ignores_session_grant() {
+    let _helper = goat2_host::screen::test_support::ensure_helper();
+    let dir = private_tempdir();
+    let engine = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    let running = start_test_host(dir.path(), engine.clone()).await;
+
+    let mut prov_rx = running.host.watch_providers();
+    tokio::time::timeout(Duration::from_secs(10), prov_rx.wait_for(Option::is_some))
+        .await
+        .expect("providers snapshot timeout")
+        .expect("providers watch");
+
+    let thread_id = running
+        .host
+        .command(ClientFrame::StartThread {
+            attachments: None,
+            machine: None,
+            req_id: "r-s302-sched".into(),
+            client_request_id: "start-s302-sched".into(),
+            kind: ThreadKind::User,
+            title: Some("S3-02 Schedule Single Call".into()),
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "gpt-6.1-terra".into(),
+                options: None,
+            }),
+            runtime_mode: Some(RuntimeMode::ApprovalRequired),
+            cwd: Some("/tmp".into()),
+            text: Some("Test S3-02 schedule gate".into()),
+            mode: None,
+            workspace_strategy: None,
+            project_id: None,
+        })
+        .await
+        .expect("start schedule thread")
+        .thread_id
+        .expect("thread_id");
+
+    let mcp_token = wait_for_mcp_token(&engine, &thread_id).await;
+    assert!(engine.emit(
+        &thread_id,
+        EngineEvent::NativeCodeModeDetected {
+            has_native_code_mode: false,
+            source: "codex_config_read".into(),
+        }
+    ));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let client = reqwest::Client::new();
+    let mcp_url = &running.ready.mcp_url;
+
+    // 1. Resolve an outer `schedule.create` with `AcceptForSession`.
+    let outer_args = json!({
+        "title": "Outer task",
+        "prompt": "Check status",
+        "schedule": { "type": "interval", "everyMs": 300_000 },
+        "clientRequestId": "outer-sched-1"
+    });
+    let outer_ask = mcp_tool_call_envelope(
+        &client,
+        mcp_url,
+        &mcp_token,
+        1,
+        "goat_call",
+        json!({ "path": "schedule.create", "args": outer_args }),
+    )
+    .await;
+    assert_eq!(outer_ask["status"], "needs_human", "{outer_ask}");
+    let outer_req_id = outer_ask["handoff"]["handoffId"]
+        .as_str()
+        .expect("outer sched handoffId")
+        .to_owned();
+
+    running
+        .host
+        .command(ClientFrame::ResolveRequest {
+            req_id: "res-outer-sched".into(),
+            client_request_id: "res-outer-sched-1".into(),
+            thread_id: thread_id.clone(),
+            request_id: goat2_contracts::RequestId::new(outer_req_id),
+            outcome: RequestOutcome::AcceptForSession,
+            option_id: None,
+            text: None,
+            answers: None,
+        })
+        .await
+        .expect("resolve outer schedule.create with AcceptForSession");
+
+    let outer_ok = mcp_tool_call_envelope(
+        &client,
+        mcp_url,
+        &mcp_token,
+        2,
+        "goat_call",
+        json!({ "path": "schedule.create", "args": outer_args }),
+    )
+    .await;
+    assert_eq!(outer_ok["status"], "ok", "{outer_ok}");
+
+    // 2. Inside `goat_run`, step 0 `schedule.create` MUST still return `NeedsHuman` with
+    //    `code_cell_approval.is_some()` and NO `AcceptForSession` option!
+    let script = r#"
+const first = await goat.call("schedule.create", {
+  title: "Cell task 1",
+  prompt: "Run cell check 1",
+  schedule: { type: "interval", everyMs: 300000 }
+});
+const second = await goat.call("schedule.create", {
+  title: "Cell task 2",
+  prompt: "Run cell check 2",
+  schedule: { type: "interval", everyMs: 300000 }
+});
+return { first: first.scheduledTaskId, second: second.scheduledTaskId };
+"#;
+    let step0 = mcp_tool_call_envelope(
+        &client,
+        mcp_url,
+        &mcp_token,
+        3,
+        "goat_run",
+        json!({ "code": script }),
+    )
+    .await;
+    assert_eq!(
+        step0["status"], "needs_human",
+        "code cell schedule.create must ignore prior AcceptForSession: {step0}"
+    );
+    let step0_req_id = step0["handoff"]["handoffId"]
+        .as_str()
+        .expect("step0 sched handoffId")
+        .to_owned();
+    let lineage_id = step0["cellAbort"]["lineageId"]
+        .as_str()
+        .expect("sched lineageId")
+        .to_owned();
+    assert_code_cell_request_single_call_only(
+        &running.host,
+        &thread_id,
+        &step0_req_id,
+        "schedule.create",
+        0,
+    );
+
+    // Reject `AcceptForSession` on code-cell schedule card too.
+    let bad_sched_res = running
+        .host
+        .command(ClientFrame::ResolveRequest {
+            req_id: "res-sched-bad".into(),
+            client_request_id: "res-sched-bad-1".into(),
+            thread_id: thread_id.clone(),
+            request_id: goat2_contracts::RequestId::new(step0_req_id.clone()),
+            outcome: RequestOutcome::AcceptForSession,
+            option_id: None,
+            text: None,
+            answers: None,
+        })
+        .await
+        .expect_err("AcceptForSession must be rejected on code-cell schedule card");
+    assert_eq!(bad_sched_res.reason, "invalid_request");
+
+    // 3. Approve step 0 (`Accept`), resume same `lineageId` -> step 1 `schedule.create` MUST
+    //    return a fresh `NeedsHuman` with a distinct `handoffId`!
+    running
+        .host
+        .command(ClientFrame::ResolveRequest {
+            req_id: "res-sched-step0".into(),
+            client_request_id: "res-sched-step0-1".into(),
+            thread_id: thread_id.clone(),
+            request_id: goat2_contracts::RequestId::new(step0_req_id.clone()),
+            outcome: RequestOutcome::Accept,
+            option_id: None,
+            text: None,
+            answers: None,
+        })
+        .await
+        .expect("accept step 0 schedule.create");
+
+    let step1 = mcp_tool_call_envelope(
+        &client,
+        mcp_url,
+        &mcp_token,
+        4,
+        "goat_run",
+        json!({ "code": script, "lineageId": lineage_id }),
+    )
+    .await;
+    assert_eq!(
+        step1["status"], "needs_human",
+        "step 1 schedule.create must require its own approval: {step1}"
+    );
+    let step1_req_id = step1["handoff"]["handoffId"]
+        .as_str()
+        .expect("step1 sched handoffId")
+        .to_owned();
+    assert_ne!(step1_req_id, step0_req_id);
+    assert_code_cell_request_single_call_only(
+        &running.host,
+        &thread_id,
+        &step1_req_id,
+        "schedule.create",
+        1,
+    );
+
+    // Approve step 1 and verify clean completion.
+    running
+        .host
+        .command(ClientFrame::ResolveRequest {
+            req_id: "res-sched-step1".into(),
+            client_request_id: "res-sched-step1-1".into(),
+            thread_id: thread_id.clone(),
+            request_id: goat2_contracts::RequestId::new(step1_req_id),
+            outcome: RequestOutcome::Accept,
+            option_id: None,
+            text: None,
+            answers: None,
+        })
+        .await
+        .expect("accept step 1 schedule.create");
+
+    let done = mcp_tool_call_envelope(
+        &client,
+        mcp_url,
+        &mcp_token,
+        5,
+        "goat_run",
+        json!({ "code": script, "lineageId": lineage_id }),
+    )
+    .await;
+    assert_eq!(done["status"], "ok", "{done}");
+    assert!(done["value"]["value"]["first"].is_string(), "{done}");
+    assert!(done["value"]["value"]["second"].is_string(), "{done}");
+
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn s3_01_host_plan_mode_blocks_writes_via_goat_run_and_goat_call_end_to_end() {
+    let _helper = goat2_host::screen::test_support::ensure_helper();
+    let dir = private_tempdir();
+    let engine = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    let running = start_test_host(dir.path(), engine.clone()).await;
+
+    let mut prov_rx = running.host.watch_providers();
+    tokio::time::timeout(Duration::from_secs(10), prov_rx.wait_for(Option::is_some))
+        .await
+        .expect("providers snapshot timeout")
+        .expect("providers watch");
+
+    let enable_theme_frame: ClientFrame = serde_json::from_value(json!({
+        "type": "update_settings",
+        "reqId": "enable-theme-plan",
+        "clientRequestId": "enable-theme-plan-1",
+        "enableAgentThemeWrites": true
+    }))
+    .expect("UpdateSettings frame");
+    running
+        .host
+        .command(enable_theme_frame)
+        .await
+        .expect("enableAgentThemeWrites");
+
+    // Start thread in Plan mode via `model_selection.options` (`interactionMode: "plan"`),
+    // EVEN WITH `RuntimeMode::FullAccess`!
+    let thread_id = running
+        .host
+        .command(ClientFrame::StartThread {
+            attachments: None,
+            machine: None,
+            req_id: "r-s301".into(),
+            client_request_id: "start-s301".into(),
+            kind: ThreadKind::User,
+            title: Some("S3-01 Plan Mode E2E".into()),
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "gpt-6.1-terra".into(),
+                options: Some(vec![goat2_contracts::ProviderOptionSelection {
+                    id: "interactionMode".into(),
+                    value: goat2_contracts::ProviderOptionSelectionValue::Text("plan".into()),
+                }]),
+            }),
+            runtime_mode: Some(RuntimeMode::FullAccess),
+            cwd: Some("/tmp".into()),
+            text: Some("Inspect in plan mode".into()),
+            mode: None,
+            workspace_strategy: None,
+            project_id: None,
+        })
+        .await
+        .expect("start plan thread")
+        .thread_id
+        .expect("thread_id");
+
+    let mcp_token = wait_for_mcp_token(&engine, &thread_id).await;
+    assert!(engine.emit(
+        &thread_id,
+        EngineEvent::NativeCodeModeDetected {
+            has_native_code_mode: false,
+            source: "codex_config_read".into(),
+        }
+    ));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let client = reqwest::Client::new();
+    let mcp_url = &running.ready.mcp_url;
+
+    // 1. `goat_run` executing read-only `thread.read` MUST succeed.
+    let read_cell = mcp_tool_call_envelope(
+        &client,
+        mcp_url,
+        &mcp_token,
+        1,
+        "goat_run",
+        json!({
+            "code": format!(
+                "const t = await goat.call(\"thread.read\", {{ threadId: {:?} }}); return {{ ok: true, id: t.threadId || t.id || {:?} }};",
+                thread_id.as_str(),
+                thread_id.as_str()
+            )
+        }),
+    )
+    .await;
+    assert_eq!(
+        read_cell["status"], "ok",
+        "read-only thread.read inside goat_run must succeed in Plan mode: {read_cell}"
+    );
+    assert_eq!(read_cell["value"]["status"], "completed", "{read_cell}");
+    assert_eq!(read_cell["value"]["value"]["ok"], true, "{read_cell}");
+
+    // 2. Direct `goat_call` for mutating tools MUST fail with `permission_denied` /
+    //    `plan_mode_read_only`, open zero approval cards, and not burn `clientRequestId`.
+    let write_cases: Vec<(&str, Value)> = vec![
+        (
+            "memory.remember",
+            json!({
+                "scope": "user",
+                "text": "Blocked memory in plan mode",
+                "clientRequestId": "s301-key-mem"
+            }),
+        ),
+        (
+            "decision.request",
+            json!({
+                "title": "Blocked decision",
+                "context": "Should not open",
+                "options": [
+                    { "id": "a", "label": "A", "consequence": "A" },
+                    { "id": "b", "label": "B", "consequence": "B" }
+                ],
+                "clientRequestId": "s301-key-dec"
+            }),
+        ),
+        (
+            "appearance.theme_set",
+            json!({
+                "clear": true,
+                "clientRequestId": "s301-key-theme"
+            }),
+        ),
+        (
+            "schedule.create",
+            json!({
+                "title": "Blocked schedule",
+                "prompt": "Should not create",
+                "schedule": { "type": "interval", "everyMs": 300_000 },
+                "clientRequestId": "s301-key-sched"
+            }),
+        ),
+        (
+            "thread.send",
+            json!({
+                "threadId": thread_id.as_str(),
+                "text": "Blocked send",
+                "clientRequestId": "s301-key-send"
+            }),
+        ),
+    ];
+
+    for (idx, (path, args)) in write_cases.iter().enumerate() {
+        let resp = mcp_tool_call_envelope(
+            &client,
+            mcp_url,
+            &mcp_token,
+            10 + idx as u64,
+            "goat_call",
+            json!({ "path": path, "args": args }),
+        )
+        .await;
+        assert_eq!(
+            resp["status"], "error",
+            "direct goat_call {path} must fail in Plan mode: {resp}"
+        );
+        assert_eq!(
+            resp["error"]["code"], "permission_denied",
+            "direct goat_call {path} wrong error code: {resp}"
+        );
+        assert_eq!(
+            resp["error"]["reason"], "plan_mode_read_only",
+            "direct goat_call {path} wrong reason: {resp}"
+        );
+    }
+
+    // Verify `clientRequestId` was NOT burned: reusing `s301-key-mem` with different text still
+    // fails with `plan_mode_read_only` (not `idempotency_conflict`).
+    let reuse_resp = mcp_tool_call_envelope(
+        &client,
+        mcp_url,
+        &mcp_token,
+        25,
+        "goat_call",
+        json!({
+            "path": "memory.remember",
+            "args": {
+                "scope": "user",
+                "text": "Different payload same key",
+                "clientRequestId": "s301-key-mem"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(reuse_resp["error"]["reason"], "plan_mode_read_only");
+
+    // 3. Inside `goat_run`, all 5 mutating tools MUST ALSO fail with `plan_mode_read_only`!
+    let cases_json = serde_json::to_string(
+        &write_cases
+            .iter()
+            .map(|(p, a)| json!({ "path": p, "args": a }))
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let write_cell = mcp_tool_call_envelope(
+        &client,
+        mcp_url,
+        &mcp_token,
+        30,
+        "goat_run",
+        json!({
+            "code": format!(
+                r#"
+const cases = {cases_json};
+const out = [];
+for (const c of cases) {{
+  try {{
+    await goat.call(c.path, c.args);
+    out.push({{ path: c.path, ok: true }});
+  }} catch (e) {{
+    out.push({{ path: c.path, ok: false, code: e.code, reason: e.reason }});
+  }}
+}}
+return out;
+"#
+            )
+        }),
+    )
+    .await;
+    assert_eq!(write_cell["status"], "ok", "{write_cell}");
+    assert_eq!(write_cell["value"]["status"], "completed", "{write_cell}");
+    for entry in write_cell["value"]["value"].as_array().unwrap() {
+        let path = entry["path"].as_str().unwrap();
+        assert_eq!(entry["ok"], false, "goat_run {path} must fail: {entry}");
+        assert_eq!(
+            entry["reason"], "plan_mode_read_only",
+            "goat_run {path} must return plan_mode_read_only: {entry}"
+        );
+    }
+
+    // 4. Zero approval cards (`LogEvent::RequestOpened`) opened on the thread!
+    let lines = running.host.store().read_after(&thread_id, 0).unwrap();
+    let opened_count = lines
+        .iter()
+        .filter(|l| matches!(l.event, LogEvent::RequestOpened(_)))
+        .count();
+    assert_eq!(
+        opened_count, 0,
+        "Plan mode blocks must open zero approval/decision cards"
+    );
+
+    running.shutdown().await;
+}

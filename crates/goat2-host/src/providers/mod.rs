@@ -2309,6 +2309,62 @@ impl Providers {
             server_password,
         })
     }
+
+    /// Whether the provider instance's configured `launchArgs` fold to a read-only Plan
+    /// permission mode (matching Claude's `--permission-mode` / `--dangerously-skip-permissions`
+    /// launch-arg folding).
+    pub(crate) fn instance_launch_args_is_plan_mode(
+        &self,
+        instance_id: &ProviderInstanceId,
+    ) -> bool {
+        let raw = {
+            let state = self.state.lock().expect("providers");
+            state
+                .instances
+                .iter()
+                .find(|i| i.instance_id == instance_id.as_str())
+                .and_then(|i| i.config.get(settings::LAUNCH_ARGS))
+                .cloned()
+        };
+        let Some(raw) = raw else {
+            return false;
+        };
+        launch_args_is_plan_mode(&settings::tokenize_launch_args(&raw))
+    }
+}
+
+pub(crate) fn launch_args_is_plan_mode(args: &[String]) -> bool {
+    let mut is_plan = false;
+    let mut index = 0;
+    while index < args.len() {
+        let word = &args[index];
+        index += 1;
+        let Some(flag) = word.strip_prefix("--") else {
+            continue;
+        };
+        let (name, value) = if let Some((n, v)) = flag.split_once('=') {
+            (n, Some(v))
+        } else {
+            let takes_value = index < args.len() && !args[index].starts_with("--");
+            if takes_value && flag != "dangerously-skip-permissions" {
+                let v = args[index].as_str();
+                index += 1;
+                (flag, Some(v))
+            } else {
+                (flag, None)
+            }
+        };
+        match name {
+            "permission-mode" => {
+                is_plan = value.is_some_and(crate::core::mcp_ops::is_plan_mode_key);
+            }
+            "dangerously-skip-permissions" if value.is_none() || value == Some("true") => {
+                is_plan = false;
+            }
+            _ => {}
+        }
+    }
+    is_plan
 }
 
 pub(crate) fn secret_config_storage_key(key: &str) -> String {

@@ -342,7 +342,66 @@ fn normalize_runtime_mode(mode: &goat2_contracts::RuntimeMode) -> goat2_contract
     }
 }
 
+/// Whether a mode string represents read-only Plan mode (e.g. `"plan"`, `"plan_mode"`,
+/// `"plan-mode"`, `"architect/plan"`, `"readonly_plan"`), avoiding false positives such as
+/// `"explanation"`.
+pub(crate) fn is_plan_mode_key(text: &str) -> bool {
+    let tail = text.trim().rsplit(['#', '/']).next().unwrap_or("").trim();
+    let key: String = tail
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    key == "plan" || key.starts_with("plan") || key.ends_with("plan") || key.contains("planmode")
+}
+
+fn is_plan_mode_option_id(id: &str) -> bool {
+    let key: String = id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    matches!(
+        key.as_str(),
+        "interactionmode" | "mode" | "permissionmode" | "collaborationmode"
+    )
+}
+
 impl Host {
+    /// Host-authoritative check for whether `thread_id` is currently in read-only Plan mode.
+    pub(crate) fn is_thread_in_plan_mode(&self, thread_id: &ThreadId) -> bool {
+        let Some(card) = self.inner.store.card(thread_id) else {
+            return false;
+        };
+        if matches!(
+            &card.engine.runtime_mode,
+            goat2_contracts::RuntimeMode::Unknown(mode) if is_plan_mode_key(mode)
+        ) {
+            return true;
+        }
+        if card
+            .engine
+            .model_selection
+            .options
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .any(|opt| {
+                is_plan_mode_option_id(&opt.id)
+                    && matches!(
+                        &opt.value,
+                        goat2_contracts::ProviderOptionSelectionValue::Text(v)
+                            if is_plan_mode_key(v)
+                    )
+            })
+        {
+            return true;
+        }
+        self.inner
+            .providers
+            .instance_launch_args_is_plan_mode(&card.engine.provider_instance_id)
+    }
+
     /// Writes commit only while the caller's run is still the thread's active run (the MCP
     /// layer checks the caller once at admission; this fences a call that outlived its run).
     pub(crate) async fn fence(
@@ -3335,6 +3394,10 @@ impl McpHost for Host {
             .store
             .card(&caller.thread_id)
             .is_some_and(|card| crate::core::is_plan_mode_card(&card))
+    }
+
+    async fn caller_in_plan_mode(&self, caller: &Caller) -> bool {
+        self.is_thread_in_plan_mode(&caller.thread_id)
     }
 
     async fn screen_run(
