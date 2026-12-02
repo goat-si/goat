@@ -204,7 +204,8 @@ function Bolt({ ultra = false, size = 10, color = "currentColor" }: { ultra?: bo
   );
 }
 
-export function ModelChip({ selection, onChange, onSwitchNow = null, label, disabled, error, applying, handoffReady = false, switchingStopsTurn = false, scopeKey = null, locked = null, variant = "composer", popupAlign, openRequestNonce }: {
+export function ModelChip({ selection, onChange, onSwitchNow = null, label, disabled, error, applying, handoffReady = false, switchingStopsTurn = false, scopeKey = null, locked = null, variant = "composer", popupAlign, openRequestNonce, entriesOverride }: {
+  entriesOverride?: ServerProviderEntry[] | null;
   selection: Selection;
   /** A model change is waiting for the host: sending waits too, so the chip says why. */
   applying?: boolean;
@@ -231,7 +232,8 @@ export function ModelChip({ selection, onChange, onSwitchNow = null, label, disa
   openRequestNonce?: number;
 }) {
   const t = useWebT();
-  const entries = useProviderEntries() ?? [];
+  const localEntries = useProviderEntries();
+  const entries = (entriesOverride === undefined ? localEntries : entriesOverride) ?? [];
   const [open, setOpen] = useState(false);
   const [deferredSelection, setDeferredSelection] = useState<Selection | null>(null);
   const ref = useRef<HTMLDivElement>(null);
@@ -431,6 +433,7 @@ export function ModelChip({ selection, onChange, onSwitchNow = null, label, disa
         <AnchoredPopup anchor={ref} popupRef={popupRef} placement={placement} zIndex={30} data-model-chip-popup="">
           <ModelPicker
             entries={entries}
+            remote={entriesOverride !== undefined}
             selection={deferredSelection ?? selection}
             activeSelection={selection}
             width={406}
@@ -579,7 +582,8 @@ function TraitSwitch({ on, label, onChange }: { on: boolean; label: string; onCh
  * Opens on the currently selected model's provider tab without auto-focusing Search; picking a model keeps
  * the panel open so effort and speed follow it.
  */
-export function ModelPicker({ entries, selection, activeSelection, width, onPick, onClose, locked = null, switchingStopsTurn = false }: {
+export function ModelPicker({ entries, selection, activeSelection, width, onPick, onClose, locked = null, switchingStopsTurn = false, remote = false }: {
+  remote?: boolean;
   entries: ServerProviderEntry[];
   selection: Selection;
   /** Currently running selection when a cross-provider switch is deferred until next turn. */
@@ -704,9 +708,9 @@ export function ModelPicker({ entries, selection, activeSelection, width, onPick
           </RailButton>
         ))}
         <div style={{ flex: "1 1 0%" }} />
-        <RailButton label="Add a provider" active={false} onClick={() => { onClose(); openProviders({ view: "add" }); }}>
+        {!remote && <RailButton label="Add a provider" active={false} onClick={() => { onClose(); openProviders({ view: "add" }); }}>
           <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16" fill="none" stroke={MUTED} strokeWidth="2" strokeLinecap="round" /></svg>
-        </RailButton>
+        </RailButton>}
       </div>
       <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0 }}>
         <div style={{ display: "flex", flex: "1 1 0%", minHeight: 0 }}>
@@ -728,7 +732,7 @@ export function ModelPicker({ entries, selection, activeSelection, width, onPick
                       </div>
                     ) : null}
                   </div>
-                  {s.need && s.entry ? <NeedsYouPanel entry={s.entry} need={s.need} onDone={onClose} /> : null}
+                  {s.need && s.entry ? remote ? <div style={{ ...text(12, MUTED), padding: 8 }}>Set up this provider on the selected machine.</div> : <NeedsYouPanel entry={s.entry} need={s.need} onDone={onClose} /> : null}
                   <div role="list" aria-label={`${s.title} models`} style={{ display: "flex", flexDirection: "column" }}>
                     {s.rows.map(({ entry, model }) => {
                       const selected = entry.instanceId === selection.instanceId && (current ? current.slug === model.slug : model.slug === selection.model);

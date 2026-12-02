@@ -37,7 +37,7 @@ import {
   writeWorkspaceFile,
 } from "../goat2/files/hostFiles.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
-import { readNewThreadDraft, setGoat2HostProjects } from "../goat2/newThreadDraft";
+import { readLocalHostProjects, setGoat2HostProjects } from "../goat2/newThreadDraft";
 import { currentPalettePort, recordCreatedProjectAlias } from "../goat2/palette/palettePort";
 import { timelineHostAtom } from "../goat2/timeline/hostItems.ts";
 
@@ -84,12 +84,12 @@ export async function updateProjectOnHost(
     }
     const updated = result.value?.project;
     if (updated) {
-      const draft = readNewThreadDraft();
-      const exists = draft.hostProjects.some((project) => project.id === updated.id);
+      const local = readLocalHostProjects();
+      const exists = local.projects.some((project) => project.id === updated.id);
       const nextProjects = exists
-        ? draft.hostProjects.map((project) => (project.id === updated.id ? updated : project))
-        : [...draft.hostProjects, updated];
-      setGoat2HostProjects(nextProjects, draft.projectsUnavailable);
+        ? local.projects.map((project) => (project.id === updated.id ? updated : project))
+        : [...local.projects, updated];
+      setGoat2HostProjects(nextProjects, local.unavailable);
     }
     return AsyncResult.success(undefined);
   } catch (e) {
@@ -177,9 +177,9 @@ export const projectEnvironment = {
           return AsyncResult.failure(Cause.fail(new Error(opened.error)));
         }
         recordCreatedProjectAlias(target.input.projectId, opened);
-        const draft = readNewThreadDraft();
-        if (!draft.hostProjects.some((project) => project.id === opened.project.id)) {
-          setGoat2HostProjects([...draft.hostProjects, opened.project], draft.projectsUnavailable);
+        const local = readLocalHostProjects();
+        if (!local.projects.some((project) => project.id === opened.project.id)) {
+          setGoat2HostProjects([...local.projects, opened.project], local.unavailable);
         }
         return AsyncResult.success(undefined);
       } catch (e) {

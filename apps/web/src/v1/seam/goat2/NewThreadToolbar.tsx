@@ -12,6 +12,7 @@ import type { DraftId } from "../composerDraftStore";
 import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "./environment";
 import { GOAT2_NEW_THREAD_DRAFT_ID, GOAT2_SCRATCH_PROJECT_ID, chooseNewThreadEnvMode, newThreadProject, setNewThreadWorkspace, useNewThreadDraft } from "./newThreadDraft";
 import type { ThreadId } from "@goat/contracts";
+import { NewThreadMachinePicker } from "./NewThreadMachinePicker";
 
 export function NewThreadToolbar() {
   const draft = useNewThreadDraft();
@@ -21,7 +22,8 @@ export function NewThreadToolbar() {
   ];
   return (
     <div data-new-thread-toolbar="" className="pointer-events-auto">
-      <BranchToolbar
+      <NewThreadMachinePicker />
+      {draft.machine ? project.id !== GOAT2_SCRATCH_PROJECT_ID ? <><label className="text-xs text-muted-foreground">Workspace <select aria-label="Workspace" value={draft.workspace.envMode} onChange={(event) => chooseNewThreadEnvMode(event.target.value as "local" | "worktree")} className="rounded border bg-background px-1 py-0.5 text-foreground"><option value="local">Current workspace</option><option value="worktree" disabled={!draft.worktreeProjectIds.includes(project.id)}>New worktree</option></select></label>{draft.workspace.envMode === "worktree" ? <label className="ml-2 text-xs text-muted-foreground"><input type="checkbox" checked={draft.workspace.startFromOrigin} onChange={(event) => setNewThreadWorkspace({ startFromOrigin: event.target.checked })} /> Start from origin</label> : null}</> : null : <BranchToolbar
         environmentId={GOAT2_ENVIRONMENT_ID}
         threadId={GOAT2_NEW_THREAD_DRAFT_ID as ThreadId}
         projectId={project.id}
@@ -35,7 +37,7 @@ export function NewThreadToolbar() {
         onStartFromOriginChange={(startFromOrigin) => setNewThreadWorkspace({ startFromOrigin })}
         envLocked={false}
         availableEnvironments={environments}
-      />
+      />}
     </div>
   );
 }

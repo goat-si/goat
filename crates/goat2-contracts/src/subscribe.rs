@@ -349,6 +349,19 @@ fn default_include_uncommitted() -> bool {
     rename_all_fields = "camelCase"
 )]
 pub enum ClientFrame {
+    /// Fetch the remote machine's new-thread choices. This is a read and is retried afresh.
+    #[serde(deserialize_with = "closed_open_machine")]
+    #[schemars(extend("additionalProperties" = false))]
+    GetMachineNewThreadOptions {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[schemars(with = "ClosedMachineRef")]
+        machine: crate::MachineRef,
+    },
     /// Open a remote machine. R-D handles remote connections; until then it is unavailable.
     #[serde(deserialize_with = "closed_open_machine")]
     #[schemars(extend("additionalProperties" = false))]
@@ -3882,7 +3895,10 @@ impl ClientFrame {
     /// The command's `clientRequestId`, the idempotency key. `None` for subscription frames.
     pub fn client_request_id(&self) -> Option<&str> {
         match self {
-            Self::OpenMachine {
+            Self::GetMachineNewThreadOptions {
+                client_request_id, ..
+            }
+            | Self::OpenMachine {
                 client_request_id, ..
             }
             | Self::SetMachineInterest {
@@ -4307,9 +4323,26 @@ pub enum StartMode {
 }
 
 /// `command_result.value`: ids the command created or touched.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MachineNewThreadOptions {
+    pub projects: Vec<crate::Project>,
+    pub providers: Vec<ServerProviderEntry>,
+    /// Projects whose folders are inside a Git working tree.
+    pub worktree_project_ids: Vec<crate::ProjectId>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandValue {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "MachineNewThreadOptions")]
+    pub machine_new_thread_options: Option<MachineNewThreadOptions>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

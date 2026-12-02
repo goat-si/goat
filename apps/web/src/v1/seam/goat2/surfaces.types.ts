@@ -210,7 +210,7 @@ export declare function targetNewThreadMachine(machine: import("@goat2/contracts
 export declare function usePublishHostProjects(projects: ReadonlyArray<import("@goat2/contracts-rs").Project>, unavailable?: string | null): void;
 /** The new thread's start: the chosen project's folder (undefined without a project), its title and its default model. */
 export declare function useNewThreadTarget(): {
-  readonly machine: import("@goat2/contracts-rs").MachineRef | null;
+  readonly machine: import("@goat2/contracts-rs").MachineRef | null; readonly selectionMachineKey: string; readonly providers: import("@goat2/contracts-rs").ServerProviderEntry[] | null;
   readonly cwd: string | undefined;
   /** start_thread's projectId (C5-22): the chosen host project; undefined for "No project". */
   readonly projectId: string | undefined;

@@ -7,7 +7,7 @@ import { scopeProjectRef } from "@goat/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import { latestOpenThreadOf } from "../goat2/addProject";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
-import { newThreadDraftSession, targetNewThread, useNewThreadDraft } from "../goat2/newThreadDraft";
+import { localNewThreadProject, newThreadDraftSession, targetNewThread, useNewThreadDraft } from "../goat2/newThreadDraft";
 import { consumeCreatedProjectAlias, currentPalettePort, usePalettePort } from "../goat2/palette/palettePort";
 import { cardShell } from "../goat2/sidebar/cardShell";
 
@@ -42,7 +42,7 @@ export function useHandleNewThread(): {
   readonly defaultProjectRef: ScopedProjectRef | null;
   readonly handleNewThread: NewThreadHandler;
 } {
-  useNewThreadDraft();
+  const state = useNewThreadDraft();
   const port = usePalettePort();
   const draft = newThreadDraftSession();
   const activeThreadId = port?.activeThreadId ?? null;
@@ -50,9 +50,9 @@ export function useHandleNewThread(): {
   const activeCard = activeThreadId ? cards[activeThreadId] ?? null : null;
   const activeThread = activeCard && activeCard.kind !== "bot" ? cardShell(activeCard, cards) : null;
   return {
-    activeDraftThread: activeThread === null ? draft : null,
+    activeDraftThread: activeThread === null && !state.machine ? draft : null,
     activeThread,
-    defaultProjectRef: scopeProjectRef(draft.environmentId, draft.projectId),
+    defaultProjectRef: scopeProjectRef(draft.environmentId, state.machine ? localNewThreadProject().id : draft.projectId),
     handleNewThread,
   };
 }

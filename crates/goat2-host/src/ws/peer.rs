@@ -38,19 +38,21 @@ pub const MESH_CAP_REMOTE_DISPATCH: &str = "remote_dispatch/1";
 /// Peer accepts `callerThreadTitle` and `launchedBy` on `PeerRpcBody::LaunchThread`.
 pub const MESH_CAP_REMOTE_DISPATCH_LINEAGE: &str = "remote_dispatch.lineage/1";
 pub const MESH_CAP_UI_START_THREAD: &str = "ui_start_thread/1";
+pub const MESH_CAP_UI_NEW_THREAD_OPTIONS: &str = "ui_new_thread_options/1";
 pub const MESH_CAP_MEMORY_SYNC: &str = goat2_mesh::memory_sync::MESH_CAP_MEMORY_SYNC;
 /// Capability advertised only when a live remote-update transport executor is configured.
 pub const MESH_CAP_REMOTE_UPDATE: &str = "remote_update/1";
 pub const MESH_CAP_MUX: &str = "mux/1";
 /// Peer serves local-only thread search queries on [PEER_SEARCH_PATH].
 pub const MESH_CAP_SEARCH_THREADS: &str = "search_threads/1";
-pub const MESH_CAPABILITIES: [&str; 9] = [
+pub const MESH_CAPABILITIES: [&str; 10] = [
     "cards",
     "host_status",
     "usage",
     MESH_CAP_REMOTE_DISPATCH,
     MESH_CAP_REMOTE_DISPATCH_LINEAGE,
     MESH_CAP_UI_START_THREAD,
+    MESH_CAP_UI_NEW_THREAD_OPTIONS,
     MESH_CAP_MEMORY_SYNC,
     MESH_CAP_MUX,
     MESH_CAP_SEARCH_THREADS,

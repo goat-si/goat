@@ -2674,6 +2674,36 @@
   "oneOf": [
     {
       "additionalProperties": false,
+      "description": "Fetch the remote machine's new-thread choices. This is a read and is retried afresh.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "get_machine_new_thread_options",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "machine"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "Open a remote machine. R-D handles remote connections; until then it is unavailable.",
       "properties": {
         "clientRequestId": {

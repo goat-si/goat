@@ -49,8 +49,8 @@ use crate::pen_links::PenLinks;
 use crate::remote_links::{HelloCheck, read_hello, ws_config};
 use crate::util::{new_id, now_rfc3339};
 use crate::ws::peer::{
-    MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_DISPATCH_LINEAGE, MESH_CAP_UI_START_THREAD,
-    PEER_RPC_PATH, Peer, PeerIo,
+    MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_DISPATCH_LINEAGE, MESH_CAP_UI_NEW_THREAD_OPTIONS,
+    MESH_CAP_UI_START_THREAD, PEER_RPC_PATH, Peer, PeerIo,
 };
 
 /// Maximum UTF-16 code units permitted for an `origin.report` summary (v1 `origin.ts`).
@@ -334,6 +334,7 @@ pub struct PeerRpcRequest {
     deny_unknown_fields
 )]
 pub enum PeerRpcBody {
+    UiNewThreadOptions {},
     UiStartThread {
         request: UiStartRequest,
     },
@@ -1092,6 +1093,7 @@ struct PeerRpcClient {
     peer_name: String,
     supports_lineage: bool,
     supports_ui_start: bool,
+    supports_ui_new_thread_options: bool,
     deadline: tokio::time::Instant,
 }
 
@@ -1201,6 +1203,11 @@ async fn open_and_handshake_peer_rpc(
         .capabilities
         .iter()
         .any(|c| c == MESH_CAP_UI_START_THREAD);
+    let supports_ui_new_thread_options = hello
+        .hello
+        .capabilities
+        .iter()
+        .any(|c| c == MESH_CAP_UI_NEW_THREAD_OPTIONS);
 
     Ok(PeerRpcClient {
         socket,
@@ -1209,6 +1216,7 @@ async fn open_and_handshake_peer_rpc(
         peer_name,
         supports_lineage,
         supports_ui_start,
+        supports_ui_new_thread_options,
         deadline,
     })
 }
@@ -1399,6 +1407,88 @@ pub(crate) async fn local_device_id(host: &Host) -> Option<String> {
 }
 
 /// UI peer launch: everything through the handshake is known to be pre-send.
+pub(crate) async fn ui_new_thread_options(
+    host: &Host,
+    machine: &MachineRef,
+) -> Result<goat2_contracts::MachineNewThreadOptions, crate::core::commands::Refused> {
+    use crate::api::Reason;
+    use crate::core::commands::Refused;
+    let name = if machine.name.trim().is_empty() {
+        &machine.node_id
+    } else {
+        &machine.name
+    };
+    let svc = &host.inner.remote_dispatch;
+    let dialer = svc.current_dialer().ok_or_else(|| {
+        Refused::passing(
+            Reason::NotAvailable,
+            format!("Cannot reach {name}: this machine is not connected to a Pen mesh"),
+        )
+    })?;
+    let node = dialer.resolve_ui_device(&machine.node_id).ok_or_else(|| Refused::passing(
+        Reason::NotAvailable, format!("{name} is not connected right now: it is offline, not running GOAT 2, or no longer in this Pen mesh")))?;
+    let client = open_and_handshake_peer_rpc(svc, &node)
+        .await
+        .map_err(|error| {
+            if let SurfaceResult::Error { error } = &error
+                && error.reason == "remote_outdated"
+            {
+                return Refused::passing(
+                    Reason::NotAvailable,
+                    format!("{name} runs an older GOAT 2 that cannot provide new thread options; update it from Fleet"),
+                );
+            }
+            let detail = match error {
+                SurfaceResult::Error { error } => error.message,
+                _ => "no answer".to_owned(),
+            };
+            Refused::passing(
+                Reason::NotAvailable,
+                format!("{name} is unreachable: {detail}"),
+            )
+        })?;
+    if client.peer_node_id != node || client.peer_device_id != machine.node_id {
+        return Err(Refused::passing(
+            Reason::NotAvailable,
+            format!(
+                "{name} answered with a different machine identity; check Fleet for an identity alert"
+            ),
+        ));
+    }
+    if !client.supports_ui_new_thread_options {
+        return Err(Refused::passing(
+            Reason::NotAvailable,
+            format!(
+                "{name} runs an older GOAT 2 that cannot provide new thread options; update it from Fleet"
+            ),
+        ));
+    }
+    let (response, _, _) = send_peer_rpc(client, PeerRpcBody::UiNewThreadOptions {})
+        .await
+        .map_err(|_| {
+            Refused::passing(
+                Reason::NotAvailable,
+                format!("{name} is unreachable while loading new thread options"),
+            )
+        })?;
+    if !response.ok {
+        let detail = response
+            .error
+            .map(|e| e.message)
+            .unwrap_or_else(|| "missing response".to_owned());
+        return Err(Refused::passing(
+            Reason::NotAvailable,
+            format!("Cannot load new thread options from {name}: {detail}"),
+        ));
+    }
+    serde_json::from_value(response.value.unwrap_or_default()).map_err(|_| {
+        Refused::passing(
+            Reason::NotAvailable,
+            format!("{name} returned invalid new thread options"),
+        )
+    })
+}
+
 pub(crate) async fn ui_start_remote(
     host: &Host,
     machine: &MachineRef,
@@ -2736,6 +2826,91 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
 pub async fn handle_peer_rpc(host: &Host, peer: &Peer, req: PeerRpcRequest) -> PeerRpcResponse {
     let req_id = req.req_id;
     let result = match req.body {
+        PeerRpcBody::UiNewThreadOptions {} => {
+            let projects = match host.watch_projects() {
+                Ok(rx) => rx.borrow().clone(),
+                Err(reason) => {
+                    return PeerRpcResponse::from_surface(
+                        req_id,
+                        SurfaceResult::err(ErrorCode::Unavailable, "not_available", reason, true),
+                    );
+                }
+            };
+            let mut provider_rx = host.watch_providers();
+            let providers = if provider_rx.borrow().is_some() {
+                provider_rx.borrow().clone()
+            } else {
+                match tokio::time::timeout(
+                    Duration::from_secs(20),
+                    provider_rx.wait_for(Option::is_some),
+                )
+                .await
+                {
+                    Ok(Ok(value)) => value.clone(),
+                    _ => None,
+                }
+            };
+            match providers {
+                Some(providers) => {
+                    let roots: Vec<_> = projects
+                        .iter()
+                        .map(|project| {
+                            (
+                                project.id.clone(),
+                                project.workspace_root.as_str().to_owned(),
+                            )
+                        })
+                        .collect();
+                    let checks = futures_util::stream::iter(roots.into_iter().map(
+                        |(id, root)| async move {
+                            let result = crate::worktree::git::Git::default()
+                                .run(
+                                    "new_thread_options",
+                                    std::path::Path::new(&root),
+                                    &["rev-parse", "--is-inside-work-tree"],
+                                    crate::worktree::git::GitOptions {
+                                        allow_non_zero_exit: true,
+                                        timeout: Some(Duration::from_secs(10)),
+                                        ..Default::default()
+                                    },
+                                )
+                                .await;
+                            result.map(|out| (id, out.success() && out.stdout.trim() == "true"))
+                        },
+                    ))
+                    .buffer_unordered(4)
+                    .collect::<Vec<_>>()
+                    .await;
+                    let mut worktree_project_ids = Vec::new();
+                    for check in checks {
+                        match check {
+                            Ok((id, true)) => worktree_project_ids.push(id),
+                            Ok((_, false)) => {}
+                            Err(_) => {
+                                return PeerRpcResponse::from_surface(
+                                    req_id,
+                                    SurfaceResult::err(
+                                        ErrorCode::Unavailable,
+                                        "not_available",
+                                        "could not check project worktree support",
+                                        true,
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                    SurfaceResult::ok(
+                        json!({ "projects": projects, "providers": providers.into_iter().filter(|p| p.enabled).collect::<Vec<_>>(), "worktreeProjectIds": worktree_project_ids }),
+                    )
+                }
+                None => SurfaceResult::err(
+                    ErrorCode::Unavailable,
+                    "not_available",
+                    "providers are still loading",
+                    true,
+                ),
+            }
+        }
         PeerRpcBody::UiStartThread { request } => handle_ui_start(host, peer, request).await,
         PeerRpcBody::LaunchThread {
             caller_thread_id,

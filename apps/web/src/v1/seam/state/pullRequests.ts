@@ -34,7 +34,7 @@ import {
   useForgePort,
   type ForgePort,
 } from "../goat2/forge/forgePort";
-import { GOAT2_SCRATCH_ROOT, listedProjects, newThreadProject } from "../goat2/newThreadDraft";
+import { GOAT2_SCRATCH_ROOT, listedProjects, newThreadProject, readNewThreadDraft } from "../goat2/newThreadDraft";
 import { currentPalettePort } from "../goat2/palette/palettePort";
 import { timelineHostAtom } from "../goat2/timeline/hostItems";
 
@@ -135,7 +135,7 @@ function resolveForgeCwd(
     if (activeCwd && activeCwd.trim().length > 0) return activeCwd;
   }
   const currentProject = newThreadProject();
-  if (currentProject.workspaceRoot !== GOAT2_SCRATCH_ROOT && currentProject.workspaceRoot.trim().length > 0) {
+  if (!readNewThreadDraft().machine && currentProject.workspaceRoot !== GOAT2_SCRATCH_ROOT && currentProject.workspaceRoot.trim().length > 0) {
     return currentProject.workspaceRoot;
   }
   const firstProject = projects.find(

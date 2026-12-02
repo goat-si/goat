@@ -775,6 +775,7 @@ pub fn phone_frame_allowed(frame: &ClientFrame) -> bool {
         | ClientFrame::SubscribeFleet { .. }
         | ClientFrame::SubscribeFleetSummary { .. }
         | ClientFrame::OpenMachine { .. }
+        | ClientFrame::GetMachineNewThreadOptions { .. }
         | ClientFrame::SetMachineInterest { .. }
         | ClientFrame::SubscribeSettings { .. }
         | ClientFrame::SubscribeMemory { .. }

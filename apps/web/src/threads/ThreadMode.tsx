@@ -35,7 +35,7 @@ import {
 } from "./useReadBaselines.ts";
 import { duration } from "../lib/format.ts";
 import { useComposerDock } from "../requests/useDock.tsx";
-import { DEFAULT_SELECTION, ModelChip, defaultSelection, modelChangePending, startableSelection, selectionToSend, useModelChangePending, useThreadModelChange, type Selection } from "../providers/ModelChip.tsx";
+import { DEFAULT_SELECTION, ModelChip, modelChangePending, startableSelection, selectionToSend, useModelChangePending, useThreadModelChange, type Selection } from "../providers/ModelChip.tsx";
 import { useProviderLock } from "../providers/lock.ts";
 import { followUpModeOf, followUpSendButtonLabels } from "../host/followUpMode.ts";
 import { runWithThreadConfirmation } from "./threadConfirmations.ts";
@@ -59,6 +59,7 @@ import { isDesktopComputerUseCursor } from "../host/agentCursor.ts";
 import { pushSidebarUndo } from "../v1/seam/components/sidebar/sidebarUndoStore.ts";
 import { ChildThreadApprovals } from "../v1/seam/goat2/composer/ChildThreadApprovals.tsx";
 import { ComposerTasksBadge } from "../v1/seam/goat2/composer/ComposerTasksBadge.tsx";
+import { knownRemoteThread, selectionForMachine } from "./newThreadRemote.ts";
 
 function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevision, onOpenThread, onOpenAgent }: {
   threadId: string; client: HostClient; selectedAgentKey: string | undefined;
@@ -851,7 +852,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
   /** The banners and composer below the timeline: one box the terminal drawer measures (v1's composer overlay). */
   composerAreaRef?: (element: HTMLDivElement | null) => void;
 }) {
-  const providerEntries = useProviderEntries();
+  const localProviderEntries = useProviderEntries(); const newTarget = useNewThreadTarget(); const providerEntries = !card && newTarget.machine ? newTarget.providers : localProviderEntries;
   const providersRefused = useProvidersRefused();
   const client = useClient();
   const thread = useThread(card?.id ?? null);
@@ -946,8 +947,8 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
   // and both providers support context handoff; a new thread picks freely.
   const providerLock = useProviderLock(card);
   // Until the person picks (or a project applies its model), a new thread runs the catalog's default (defaultSelection).
-  const [pickedNewSelection, setNewSelection] = useState<Selection | null>(null);
-  const newSelection = pickedNewSelection ?? defaultSelection(providerEntries);
+  const [pickedNewSelection, setPickedNewSelection] = useState<{ machine: string; selection: Selection } | null>(null); const selectionMachine = newTarget.selectionMachineKey; const setNewSelection = (selection: Selection | null) => setPickedNewSelection(selection ? { machine: selectionMachine, selection } : null);
+  const newSelection = selectionForMachine(pickedNewSelection, selectionMachine, providerEntries, !card && newTarget.machine !== null);
   const displayedSelection = card ? modelChange.selection ?? DEFAULT_SELECTION : newSelection ?? DEFAULT_SELECTION;
   const usage = useProviderUsage(displayedSelection);
   const contextUsage = view?.usage?.usage ?? card?.contextUsage ?? null;
@@ -961,16 +962,15 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
         intentionallyClosed: snap.intentionallyClosed,
         demo: snap.demo,
         fenced,
-        providerUsage: usage,
+        providerUsage: !card && newTarget.machine ? null : usage,
         lines: view?.lines,
         cardStatus: card?.status ?? null,
         locale,
       }),
-    [snap.connection, snap.everConnected, snap.disconnectCount, snap.intentionallyClosed, snap.demo, fenced, usage, view?.lines, card?.status, locale],
+    [snap.connection, snap.everConnected, snap.disconnectCount, snap.intentionallyClosed, snap.demo, fenced, usage, view?.lines, card?.status, card, newTarget.machine, locale],
   );
   // The new thread's project (v1 draft hero): its folder is start_thread's cwd, and choosing it applies its default model
   // as v1 applies project defaults to a fresh draft.
-  const newTarget = useNewThreadTarget();
   useEffect(() => {
     const m = newTarget.modelSelection;
     if (m) setNewSelection({ instanceId: m.instanceId, model: m.model, ...(m.options ? { options: m.options.map((o) => ({ id: o.id, value: o.value })) } : {}) });
@@ -1121,7 +1121,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
     }
     // Fast stated for a model with a Fast switch, as the chip shows it (v1 withImplicitFastModeDefault).
     // The model must be one an enabled provider lists now (startableSelection); otherwise say why and keep the text.
-    const startable = startableSelection(newSelection, providerEntries, providersRefused);
+    const startable = startableSelection(newSelection, providerEntries, newTarget.machine ? null : providersRefused);
     if (!startable.ok) { setError(startable.reason); return; }
     const outgoingText = appendSnapShotContextToMessage(text, uploads.items);
     const title = (text || sentAttachments[0]?.name || "Attachment").slice(0, 80);
@@ -1140,7 +1140,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
       composer.clearAfterSend(snapshot.text, snapshot.largePastes);
       if (sentAttachments.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id));
       resetNewThreadWorkspace();
-      if (newTarget.machine) shortcutActionToast("success", webT("thread.remoteStarted", { name: newTarget.machine.name || newTarget.machine.nodeId }, locale));
+      if (newTarget.machine) { shortcutActionToast("success", webT("thread.remoteStarted", { name: newTarget.machine.name || newTarget.machine.nodeId }, locale)); if (mounted.current && knownRemoteThread(client.getSnapshot().state.cards, r.value.threadId, newTarget.machine)) { replaceNextPlace(); onStarted(r.value.threadId); } }
       else if (mounted.current) { replaceNextPlace(); onStarted(r.value.threadId); }
     } else if (!r.ok) {
       composer.restoreAfterFailedSend(snapshot);
@@ -1199,7 +1199,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
     providerDriver: activeProviderDriver,
     sideChatAvailable,
     canFork,
-    suspended: editing !== null || dock.active === "question" || dock.inputDisabled,
+    suspended: editing !== null || dock.active === "question" || dock.inputDisabled || (!card && newTarget.machine !== null),
     editorRef: inputRef,
     onOpenModelPicker: () => setModelPickerNonce((n) => n + 1),
     ...(onOpenComputerUseSettings ? { onOpenComputerUseSettings } : {}),
@@ -1446,7 +1446,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
             onStash={() => (editing !== null || dock.active === "question" ? false : composer.stashCurrentDraft())}
             {...(editing === null && dock.active !== "question" ? { onPasteFiles: (files) => uploads.add([...files]) } : {})}
             {...(editing === null ? { onLargePaste: composer.handleLargePaste, onRemoveLargePaste: composer.removeLargePaste, onExpandLargePaste: composer.expandLargePaste } : {})} /></>}
-          picker={<>{card ? <ContextUsageRing usage={contextUsage} modelName={displayedSelection.model} /> : null}<ModelChip selection={displayedSelection} onChange={card ? modelChange.change : setNewSelection} label={card?.title ?? "New thread"} error={modelChange.error} applying={card ? modelChange.applying : false} handoffReady={Boolean(card?.handoffPending && !running)} switchingStopsTurn={running} locked={providerLock} openRequestNonce={modelPickerNonce} /></>}
+          picker={<>{card ? <ContextUsageRing usage={contextUsage} modelName={displayedSelection.model} /> : null}<ModelChip selection={displayedSelection} onChange={card ? modelChange.change : setNewSelection} label={card?.title ?? "New thread"} error={modelChange.error} applying={card ? modelChange.applying : false} handoffReady={Boolean(card?.handoffPending && !running)} switchingStopsTurn={running} locked={providerLock} openRequestNonce={modelPickerNonce} {...(!card && newTarget.machine ? { entriesOverride: newTarget.providers } : {})} /></>}
           runtimeMode={runtimeMode} onRuntimeModeChange={changeRuntimeMode}
           dropTargetKey={card ? `thread:${card.id}` : sideChatOf ? `side:${sideChatOf.id}` : "thread:new"}
           onDropThreadContext={canDropThreadContext ? handleDropThreadContext : null}

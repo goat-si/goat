@@ -1422,7 +1422,6 @@
       "type": "object"
     },
     "CommandValue": {
-      "description": "`command_result.value`: ids the command created or touched.",
       "properties": {
         "accepted": {
           "type": [
@@ -1582,6 +1581,9 @@
             }
           ],
           "description": "Result of list_refs."
+        },
+        "machineNewThreadOptions": {
+          "$ref": "#/$defs/MachineNewThreadOptions"
         },
         "mcpCallTool": {
           "anyOf": [
@@ -6422,6 +6424,37 @@
           ]
         }
       },
+      "type": "object"
+    },
+    "MachineNewThreadOptions": {
+      "additionalProperties": false,
+      "description": "`command_result.value`: ids the command created or touched.",
+      "properties": {
+        "projects": {
+          "items": {
+            "$ref": "#/$defs/Project"
+          },
+          "type": "array"
+        },
+        "providers": {
+          "items": {
+            "$ref": "#/$defs/ServerProviderEntry"
+          },
+          "type": "array"
+        },
+        "worktreeProjectIds": {
+          "description": "Projects whose folders are inside a Git working tree.",
+          "items": {
+            "$ref": "#/$defs/ProjectId"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "projects",
+        "providers",
+        "worktreeProjectIds"
+      ],
       "type": "object"
     },
     "MachinePath": {
