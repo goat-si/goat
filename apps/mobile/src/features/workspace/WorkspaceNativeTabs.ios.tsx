@@ -32,6 +32,7 @@ import {
   WorkspaceSlotOptionsContext,
 } from "../../native/v5-workspace-context";
 import { useCompactWorkspaceTabs, useSystemWorkspaceTabBar } from "./useSystemWorkspaceTabBar";
+import { RenderErrorBoundary } from "../../components/RenderErrorBoundary";
 import { useControlTheme } from "../../components/ui/useControlTheme";
 import { useDeviceType } from "../../native/native-layout-metrics";
 import { WorkspaceSidebarTabs } from "./WorkspaceSidebarTabs";
@@ -118,7 +119,9 @@ function RetainedWorkspaceTab(props: {
   return content ? (
     <NativeWorkspaceTabActivityContext value={activity}>
       <WorkspaceSlotOptionsContext value={slotOptions}>
-        <WorkspaceTabsContext value={content.workspace}>{body}</WorkspaceTabsContext>
+        <WorkspaceTabsContext value={content.workspace}>
+          <RenderErrorBoundary resetKeys={[identity]}>{body}</RenderErrorBoundary>
+        </WorkspaceTabsContext>
       </WorkspaceSlotOptionsContext>
     </NativeWorkspaceTabActivityContext>
   ) : null;
@@ -171,8 +174,11 @@ export function WorkspaceNativeTabs(props: {
   const [shownController, setShownController] = useState(selectedController);
   // A native slot can be reused by a different destination when a tab is enabled or disabled.
   const retainedController = slots.find(({ identity }) => identity === shownController?.identity);
+  // When the floating iPhone tab bar drives selection (systemTabBar === false), its UIKit pill
+  // moves immediately on touch; switch Tabs.Host in the same commit that mounts the incoming tab
+  // instead of holding an extra animation frame behind readySlots.
   const visibleController =
-    selectedController && readySlots.has(selectedController.identity)
+    selectedController && (!systemTabBar || readySlots.has(selectedController.identity))
       ? selectedController
       : (retainedController ?? selectedController);
   if (visibleController?.identity !== shownController?.identity) {

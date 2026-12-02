@@ -65,6 +65,14 @@ function registryFor(native: GoatPenSocketNativeModule): NativeRegistry {
   native.addListener("message", (payload) => {
     registry.sockets.get(payload.id)?.handleMessage(payload.data, payload.binary === true);
   });
+  native.addListener("messages", (payload) => {
+    const socket = registry.sockets.get(payload.id);
+    if (socket === undefined || !Array.isArray(payload.frames)) return;
+    for (const frame of payload.frames) {
+      if (socket.readyState !== OPEN) break;
+      socket.handleMessage(frame.data, frame.binary === true);
+    }
+  });
   native.addListener("close", (payload) => {
     registry.sockets.get(payload.id)?.handleClose(payload.code ?? 1006, payload.reason ?? "");
   });
@@ -228,6 +236,12 @@ class NativePenRelaySocket implements PenRelaySocketLike {
     handler?.(event);
     const entries = this.listeners.get(type);
     if (entries === undefined || entries.size === 0) return;
+    if (entries.size === 1) {
+      for (const listener of entries) {
+        listener(event);
+      }
+      return;
+    }
     for (const listener of Array.from(entries)) {
       listener(event);
     }

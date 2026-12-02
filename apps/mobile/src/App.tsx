@@ -4,7 +4,7 @@ import { installPermissionUpdateNotice } from "./features/connection/permissionU
 import * as Linking from "expo-linking";
 import * as SplashScreen from "expo-splash-screen";
 import { requireNativeModule } from "expo";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Platform, StatusBar } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
@@ -130,7 +130,7 @@ disposeOnFoundationReplace(typeof module === "undefined" ? undefined : module.ho
 // read, or a list that does not lay out, from holding the splash screen.
 const SPLASH_WAIT_MS = 350;
 
-function SplashScreenCoordinator() {
+function SplashScreenCoordinatorActive({ onHidden }: { readonly onHidden: () => void }) {
   const { isReady } = useAppearancePreferences();
   const shellCachesRead = useAtomValue(shellCachesReadAtom);
   const homeRowsPending = useLaunchSplashHomeRowsPending();
@@ -156,9 +156,17 @@ function SplashScreenCoordinator() {
     hidden.current = true;
     settleLaunchSplashHomeRows();
     void SplashScreen.hide();
-  }, [isReady, shellCachesRead, homeRowsPending, waitEnded]);
+    onHidden();
+  }, [isReady, shellCachesRead, homeRowsPending, waitEnded, onHidden]);
 
   return null;
+}
+
+function SplashScreenCoordinator() {
+  const [done, setDone] = useState(false);
+  const handleHidden = useCallback(() => setDone(true), []);
+  // Unmount once the splash hides so shellCachesReadAtom drops its per-environment shell subscriptions.
+  return done ? null : <SplashScreenCoordinatorActive onHidden={handleHidden} />;
 }
 
 export default function App() {
@@ -167,7 +175,7 @@ export default function App() {
     () =>
       subscribeComposerDraftModelReconciliation({
         registry: appAtomRegistry,
-        threadShellAtom: environmentThreadShells.threadShellAtom,
+        threadShellAtom: environmentThreadShells.quietThreadShellAtom,
         threadRefsAtom: environmentThreadShells.threadRefsAtom,
         shellStateAtom: environmentShell.stateAtom,
         pendingThreadIdsAtom: threadEnvironment.pendingThreadIdsAtom,

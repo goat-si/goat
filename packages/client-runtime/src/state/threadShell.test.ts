@@ -189,6 +189,80 @@ describe("v2 thread shell lists", () => {
     registry.dispose();
   });
 
+  it("keeps navigationThreadShellsAtom quiet during active streaming ticks and emits on status or title changes", () => {
+    const { registry, threads, snapshotAtom } = makeHarness();
+    const runId = RunId.make("nav-streaming-run");
+    const tick1 = DateTime.add(v2Now, { seconds: 10 });
+    const tick2 = DateTime.add(v2Now, { seconds: 20 });
+    const tick3 = DateTime.add(v2Now, { seconds: 30 });
+    const running: OrchestrationV2ThreadShell = {
+      ...v2ThreadShell,
+      latestRunId: runId,
+      activeRunId: runId,
+      status: "running",
+      itemCount: 3,
+      visibleItemCount: 2,
+      updatedAt: v2Now,
+    };
+    const snapshot = { ...v2ShellSnapshot, threads: [running] };
+    registry.set(snapshotAtom(environmentId), snapshot);
+    const dispose = registry.mount(threads.navigationThreadShellsAtom);
+    const before = registry.get(threads.navigationThreadShellsAtom);
+    expect(before).toHaveLength(1);
+
+    // Streaming bumps updatedAt / itemCount / visibleItemCount while active — navigation stays stable.
+    registry.set(snapshotAtom(environmentId), {
+      ...snapshot,
+      threads: [
+        {
+          ...running,
+          itemCount: 8,
+          visibleItemCount: 5,
+          updatedAt: tick1,
+        },
+      ],
+    });
+    expect(registry.get(threads.navigationThreadShellsAtom)).toBe(before);
+
+    // Title or run-completion changes emit immediately.
+    registry.set(snapshotAtom(environmentId), {
+      ...snapshot,
+      threads: [
+        {
+          ...running,
+          title: "Renamed while running",
+          itemCount: 9,
+          visibleItemCount: 6,
+          updatedAt: tick2,
+        },
+      ],
+    });
+    const renamed = registry.get(threads.navigationThreadShellsAtom);
+    expect(renamed).not.toBe(before);
+    expect(renamed[0]?.title).toBe("Renamed while running");
+
+    registry.set(snapshotAtom(environmentId), {
+      ...snapshot,
+      threads: [
+        {
+          ...running,
+          title: "Renamed while running",
+          activeRunId: null,
+          status: "completed",
+          itemCount: 10,
+          visibleItemCount: 7,
+          updatedAt: tick3,
+        },
+      ],
+    });
+    const completed = registry.get(threads.navigationThreadShellsAtom);
+    expect(completed).not.toBe(renamed);
+    expect(completed[0]?.updatedAt).toBe(DateTime.formatIso(tick3));
+
+    dispose();
+    registry.dispose();
+  });
+
   it("keeps a live subagent question visible without flagging its parent", () => {
     const { registry, threads, snapshotAtom } = makeHarness();
     const root = v2ThreadShell;

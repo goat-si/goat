@@ -98,7 +98,10 @@ vi.mock("./threads", async () => {
       setRuntimeMode: state.runtime,
       setInteractionMode: state.interaction,
     },
-    environmentThreadShells: { threadShellsAtom: state.threadShells },
+    environmentThreadShells: {
+      threadShellsAtom: state.threadShells,
+      quietThreadShellsAtom: state.threadShells,
+    },
     threadFamilies: {
       mount: state.familyMount,
       familyAtom: () => Atom.make(AsyncResult.success({})),

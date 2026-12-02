@@ -296,4 +296,36 @@ describe("createNativePenRelaySocketFactory", () => {
     expect(removed).not.toHaveBeenCalled();
     expect(socket.readyState).toBe(3);
   });
+
+  it("delivers batched messages frames in order and stops mid-batch if closed", () => {
+    const mock = createMockNativeModule();
+    const factory = createNativePenRelaySocketFactory(mock.module);
+    const socket = factory(
+      "wss://pen-relay.pos090001.workers.dev/v1/client/aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    );
+    const id = mock.lastId();
+    mock.emit("open", { id });
+
+    const received: Array<unknown> = [];
+    socket.addEventListener("message", (event) => {
+      received.push(event.data);
+      if (event.data === "stop-here") {
+        socket.close(1000, "done");
+      }
+    });
+
+    mock.emit("messages", {
+      id,
+      frames: [
+        { data: new Uint8Array([1, 2]), binary: true },
+        { data: "stop-here", binary: false },
+        { data: "must-not-arrive", binary: false },
+      ],
+    });
+
+    expect(received).toHaveLength(2);
+    expect(Array.from(received[0] as Uint8Array)).toEqual([1, 2]);
+    expect(received[1]).toBe("stop-here");
+    expect(socket.readyState).toBe(2);
+  });
 });

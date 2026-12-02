@@ -637,7 +637,7 @@ export const deliveryInputsAtom = Atom.make((get) => {
     editingQueuedMessageIds: get(editingQueuedMessageIdsAtom),
     queuedMessagesByThreadKey,
     shellStatuses: get(threadOutboxShellStatusesAtom),
-    threads: get(environmentThreadShells.threadShellsAtom),
+    threads: get(environmentThreadShells.quietThreadShellsAtom),
     projects: get(environmentProjects.projectsAtom),
     serverConfigs: get(environmentServerConfigsAtom),
     connectedEnvironments,
@@ -652,7 +652,7 @@ export const settledCreationOutcomeKeysAtom = Atom.make((get): ReadonlyArray<str
   const outcomes = get(pendingThreadCreationOutcomesAtom);
   const entries = Object.entries(outcomes);
   if (entries.length === 0) return EMPTY_SETTLED_CREATION_OUTCOME_KEYS;
-  const threads = get(environmentThreadShells.threadShellsAtom);
+  const threads = get(environmentThreadShells.quietThreadShellsAtom);
   return entries.flatMap(([threadKey, outcome]) =>
     outcome.kind === "delivered" &&
     threads.some(

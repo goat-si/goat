@@ -1,16 +1,24 @@
 import { requireOptionalNativeModule } from "expo";
 
-export type GoatPenSocketEventName = "open" | "message" | "close" | "error";
+export type GoatPenSocketEventName = "open" | "message" | "messages" | "close" | "error";
 
 export interface GoatPenSocketOpenPayload {
   readonly id: number;
   readonly extensions?: string;
 }
 
-export interface GoatPenSocketMessagePayload {
-  readonly id: number;
+export interface GoatPenSocketFrame {
   readonly data?: Uint8Array | string;
   readonly binary?: boolean;
+}
+
+export interface GoatPenSocketMessagePayload extends GoatPenSocketFrame {
+  readonly id: number;
+}
+
+export interface GoatPenSocketMessagesPayload {
+  readonly id: number;
+  readonly frames?: ReadonlyArray<GoatPenSocketFrame>;
 }
 
 export interface GoatPenSocketClosePayload {
@@ -27,6 +35,7 @@ export interface GoatPenSocketErrorPayload {
 export interface GoatPenSocketEventMap {
   readonly open: GoatPenSocketOpenPayload;
   readonly message: GoatPenSocketMessagePayload;
+  readonly messages: GoatPenSocketMessagesPayload;
   readonly close: GoatPenSocketClosePayload;
   readonly error: GoatPenSocketErrorPayload;
 }

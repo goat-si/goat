@@ -104,14 +104,17 @@ export function beginPendingThreadOrder(pending: PendingThreadOrder) {
   // A derived atom tells its listeners about changes only once it has been computed.
   appAtomRegistry.get(hiddenGoatBotThreadKeysAtom);
   unsubscribers.push(
-    appAtomRegistry.subscribe(environmentThreadShells.threadShellsAtom, refresh),
+    appAtomRegistry.subscribe(environmentThreadShells.quietThreadShellsAtom, refresh),
     appAtomRegistry.subscribe(environmentServerConfigsAtom, refresh),
     appAtomRegistry.subscribe(queuedThreadKeysAtom, refresh),
     appAtomRegistry.subscribe(hiddenGoatBotThreadKeysAtom, refresh),
     minuteTick.subscribe(refresh),
   );
   armWake(
-    nextSnoozeWakeAfter(appAtomRegistry.get(environmentThreadShells.threadShellsAtom), Date.now()),
+    nextSnoozeWakeAfter(
+      appAtomRegistry.get(environmentThreadShells.quietThreadShellsAtom),
+      Date.now(),
+    ),
   );
   return {
     isPending: () => {
