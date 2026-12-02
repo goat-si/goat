@@ -415,6 +415,7 @@ function SecretRequestCardContent({
             <Input
               id={setupKeyId}
               type={showSecret ? "text" : "password"}
+              autoComplete="one-time-code"
               autoCorrect="off"
               autoCapitalize="off"
               spellCheck={false}

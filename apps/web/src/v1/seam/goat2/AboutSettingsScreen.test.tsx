@@ -98,12 +98,30 @@ describe("AboutSettingsScreen", () => {
     expect(idleBtn?.getAttribute("aria-checked")).toBe("true");
     expect(quitBtn?.getAttribute("aria-checked")).toBe("false");
     expect(pausedBtn?.getAttribute("aria-checked")).toBe("false");
+    expect(idleBtn?.tabIndex).toBe(0);
+    expect(quitBtn?.tabIndex).toBe(-1);
+    expect(pausedBtn?.tabIndex).toBe(-1);
+
+    act(() => {
+      idleBtn?.focus();
+      idleBtn?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+    });
+    expect(document.activeElement).toBe(quitBtn);
+    act(() => {
+      quitBtn?.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true }));
+    });
+    expect(document.activeElement).toBe(pausedBtn);
 
     act(() => {
       quitBtn?.click();
       pausedBtn?.click();
     });
-    expect(onInstallPolicyChange.mock.calls).toEqual([["install-on-quit"], ["paused"]]);
+    expect(onInstallPolicyChange.mock.calls).toEqual([
+      ["install-on-quit"],
+      ["paused"],
+      ["install-on-quit"],
+      ["paused"],
+    ]);
 
     act(() => {
       setWebLocaleForTest("ko");

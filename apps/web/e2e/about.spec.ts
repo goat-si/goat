@@ -56,5 +56,5 @@ test("a page with no build stamp says so", async ({ page }) => {
   await openAbout(page);
   const about = page.locator('[data-settings-page="about"]');
   await expect(about.getByRole("button", { name: "Copy version unknown" })).toBeVisible();
-  await expect(about).toContainText("No build stamp: this page is not running in the GOAT 2 app.");
+  await expect(about).toContainText("Build details are unavailable outside the desktop app.");
 });

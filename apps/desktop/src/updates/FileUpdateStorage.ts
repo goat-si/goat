@@ -67,14 +67,12 @@ export class FileUpdateStorage implements UpdateStoragePort {
   private readonly directory: string;
   private readonly pendingPath: string;
   private readonly channelPath: string;
-  private readonly installPolicyPath: string;
   private readonly installRecord: InstallRecordPort;
 
   constructor(directory: string, appVersion: string) {
     this.directory = directory;
     this.pendingPath = join(directory, PENDING_DESKTOP_UPDATE_FILE);
     this.channelPath = join(directory, DESKTOP_UPDATE_CHANNEL_FILE);
-    this.installPolicyPath = join(directory, DESKTOP_UPDATE_INSTALL_POLICY_FILE);
     this.installRecord = makeUpdateInstallRecord(directory, appVersion);
   }
 
@@ -178,34 +176,6 @@ export class FileUpdateStorage implements UpdateStoragePort {
       throw new Error(`Invalid desktop update channel: ${String(channel)}`);
     }
     await writeFileAtomically(this.directory, DESKTOP_UPDATE_CHANNEL_FILE, `${JSON.stringify({ channel })}\n`);
-  }
-
-  async readSavedInstallPolicy(): Promise<DesktopUpdateInstallPolicy | null> {
-    let text: string;
-    try {
-      text = await readFile(this.installPolicyPath, "utf8");
-    } catch (error) {
-      if (getErrnoCode(error) === "ENOENT") return null;
-      throw error;
-    }
-
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(text);
-    } catch (error) {
-      if (error instanceof SyntaxError) {
-        await rm(this.installPolicyPath, { force: true });
-        return null;
-      }
-      throw error;
-    }
-
-    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-      const installPolicy = (parsed as Record<string, unknown>)["installPolicy"];
-      if (isDesktopUpdateInstallPolicy(installPolicy)) return installPolicy;
-    }
-    await rm(this.installPolicyPath, { force: true });
-    return null;
   }
 
   async writeSavedInstallPolicy(installPolicy: DesktopUpdateInstallPolicy): Promise<void> {

@@ -10,7 +10,7 @@
 //   About, with a way back.
 // - Not carried: the mobile app and nightly beta rows (no GOAT 2 mobile release yet), the privacy policy row (no GOAT 2
 //   policy page yet) and Diagnostics (no GOAT 2 diagnostics page yet).
-import { useState } from "react";
+import { useRef, useState, type KeyboardEvent } from "react";
 import { useWebLocale, useWebT, webT, type WebLocale, type WebTranslationKey } from "../../../i18n/index.ts";
 import { AboutVersionTitle } from "../../components/settings/AboutVersionTitle";
 import { OpenSourceLicensesPanel } from "../../components/settings/OpenSourceLicenses";
@@ -46,8 +46,31 @@ export type AboutUpdateStatusView = AboutUpdateStatusProps;
 
 export function AboutSettingsScreen({ updateStatus }: { readonly updateStatus?: AboutUpdateStatusView } = {}) {
   const [showLicenses, setShowLicenses] = useState(false);
+  const policyButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const t = useWebT();
   const locale = useWebLocale();
+
+  const handleInstallPolicyKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    const count = INSTALL_POLICY_OPTIONS.length;
+    let nextIndex: number | null = null;
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+      nextIndex = (index + 1) % count;
+    } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+      nextIndex = (index - 1 + count) % count;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = count - 1;
+    }
+    if (nextIndex === null) return;
+    event.preventDefault();
+    const nextOption = INSTALL_POLICY_OPTIONS[nextIndex];
+    if (!nextOption) return;
+    policyButtonRefs.current[nextIndex]?.focus();
+    if (!updateStatus?.installPolicyDisabled) {
+      updateStatus?.onInstallPolicyChange?.(nextOption.value);
+    }
+  };
 
   if (showLicenses) {
     return (
@@ -103,14 +126,18 @@ export function AboutSettingsScreen({ updateStatus }: { readonly updateStatus?: 
                   aria-label={t("settings.about.installPolicyTitle")}
                   className="inline-flex flex-wrap items-center gap-1 rounded-lg border border-border bg-muted/40 p-0.5"
                 >
-                  {INSTALL_POLICY_OPTIONS.map((option) => {
+                  {INSTALL_POLICY_OPTIONS.map((option, index) => {
                     const selected = updateStatus.installPolicy === option.value;
                     return (
                       <Button
                         key={option.value}
+                        ref={(node) => {
+                          policyButtonRefs.current[index] = node;
+                        }}
                         type="button"
                         role="radio"
                         aria-checked={selected}
+                        tabIndex={selected ? 0 : -1}
                         data-install-policy={option.value}
                         size="xs"
                         variant={selected ? "secondary" : "ghost"}
@@ -118,6 +145,7 @@ export function AboutSettingsScreen({ updateStatus }: { readonly updateStatus?: 
                           Boolean(updateStatus.installPolicyDisabled) ||
                           !updateStatus.onInstallPolicyChange
                         }
+                        onKeyDown={(event) => handleInstallPolicyKeyDown(event, index)}
                         onClick={() => updateStatus.onInstallPolicyChange?.(option.value)}
                       >
                         {t(option.labelKey)}

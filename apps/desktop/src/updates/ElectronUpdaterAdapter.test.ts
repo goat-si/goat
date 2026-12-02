@@ -837,4 +837,64 @@ describe("ElectronUpdaterAdapter", () => {
     await cleanAdapter.quitAndInstall();
     assert.equal(installCalls, 1);
   });
+
+  it("installs a downloaded update on quit through ElectronUpdaterAdapter when installPolicy is install-on-quit", async () => {
+    const dir = await makeTempDir();
+    const storage = createFileUpdateStorage(join(dir, "state"), "1.0.0");
+    const payload = Buffer.from("quit-install-payload");
+    const manifest: UpdateFeedManifest = {
+      version: "1.1.0",
+      url: "http://127.0.0.1:41234/goat2-1.1.0.zip",
+      sha256: sha256Hex(payload),
+      size: payload.byteLength,
+      releaseNotes: "- feat: install on quit",
+    };
+
+    let beforeQuitCalled = 0;
+    let installedFile: string | null = null;
+    const adapter = createElectronUpdaterAdapter({
+      currentVersion: "1.0.0",
+      cacheDir: join(dir, "cache"),
+      feedBaseUrl: "http://127.0.0.1:41234/feed",
+      fetch: async (input) => {
+        if (String(input).endsWith(".json")) {
+          return new Response(JSON.stringify(manifest), { status: 200 });
+        }
+        return chunkedResponse([payload], { "content-length": String(payload.byteLength) });
+      },
+      verifyDownloadedArtifact: async () => undefined,
+      onBeforeQuitAndInstall: () => {
+        beforeQuitCalled += 1;
+      },
+      installUpdate: async (file) => {
+        installedFile = file;
+      },
+    });
+
+    const updates = new DesktopUpdates({
+      currentVersion: "1.0.0",
+      channel: "latest",
+      installPolicy: "install-on-quit",
+      updater: adapter,
+      storage,
+      runningWork: { count: () => 0, subscribe: () => () => undefined },
+      askInstall: async () => "now",
+      autoDownload: false,
+    });
+    updates.configure();
+    try {
+      await updates.check();
+      const dlRes = await updates.download();
+      assert.equal(dlRes.completed, true);
+      assert.equal(installedFile, null);
+
+      const installedOnQuit = await updates.installOnQuit();
+      assert.equal(installedOnQuit, true);
+      assert.equal(beforeQuitCalled, 1);
+      assert.equal(installedFile, join(dir, "cache", "goat2-1.1.0.zip"));
+      assert.equal(await storage.readNotAppliedInstallVersion(), "1.1.0");
+    } finally {
+      updates.dispose();
+    }
+  });
 });

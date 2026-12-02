@@ -163,19 +163,16 @@ describe("FileUpdateStorage", () => {
     assert.equal(await storage.readSavedChannel(), null);
   });
 
-  it("persists, validates, and cleans up saved install policy preferences", async () => {
+  it("persists and reads saved install policy preferences synchronously", async () => {
     const dir = await makeTempDir();
     const storage = createFileUpdateStorage(dir, "1.0.0");
 
-    assert.equal(await storage.readSavedInstallPolicy(), null);
     assert.equal(readSavedInstallPolicySync(dir), null);
 
     await storage.writeSavedInstallPolicy("install-on-quit");
-    assert.equal(await storage.readSavedInstallPolicy(), "install-on-quit");
     assert.equal(readSavedInstallPolicySync(dir), "install-on-quit");
 
     await storage.writeSavedInstallPolicy("paused");
-    assert.equal(await storage.readSavedInstallPolicy(), "paused");
     assert.equal(readSavedInstallPolicySync(dir), "paused");
 
     await writeFile(
@@ -183,10 +180,9 @@ describe("FileUpdateStorage", () => {
       JSON.stringify({ installPolicy: "never" }),
       "utf8",
     );
-    assert.equal(await storage.readSavedInstallPolicy(), null);
-    assert.equal(existsSync(join(dir, DESKTOP_UPDATE_INSTALL_POLICY_FILE)), false);
+    assert.equal(readSavedInstallPolicySync(dir), null);
 
     await writeFile(join(dir, DESKTOP_UPDATE_INSTALL_POLICY_FILE), "{corrupt", "utf8");
-    assert.equal(await storage.readSavedInstallPolicy(), null);
+    assert.equal(readSavedInstallPolicySync(dir), null);
   });
 });

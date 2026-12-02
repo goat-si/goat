@@ -191,6 +191,7 @@ describe("V1ThreadPrChip direct-open picker, arrow navigation, and EN/KO localiz
     });
     await flush();
     const clickable121 = document.body.querySelector<HTMLButtonElement>('[data-thread-pr-switcher-item="121"]');
+    expect(clickable121?.getAttribute("aria-label")).toContain(pr121.title);
     await act(async () => {
       clickable121?.click();
     });

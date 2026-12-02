@@ -105,7 +105,18 @@ function toWireSchedule(schedule: RoutineSchedule): ScheduledTaskSchedule {
       ...(weekdays ? { weekdays } : {}),
     };
   }
-  return { type: "webhook" };
+  const signatureHeader = asString(schedule.signatureHeader);
+  return {
+    type: "webhook",
+    ...(signatureHeader
+      ? {
+          signature: {
+            header: signatureHeader,
+            secretSet: Boolean(schedule.signatureSet),
+          },
+        }
+      : {}),
+  };
 }
 
 function parseRoutineEntry(raw: unknown): RoutineEntry | null {

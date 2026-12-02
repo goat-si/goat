@@ -425,3 +425,87 @@ test("setInstallPolicy updates autoInstallOnAppQuit, cancels deferred idle insta
   assert.equal(idle.installPolicy, "restart-when-idle");
   assert.equal(feed.autoInstallOnAppQuit, false);
 });
+
+test("restart-when-idle automatically installs once running work finishes or after idle delay", async (t) => {
+  const feed = new FakeUpdateFeed();
+  const work = new Work();
+  work.set(1);
+  const updates = new DesktopUpdates({
+    currentVersion: "1.0.0",
+    channel: "latest",
+    installPolicy: "restart-when-idle",
+    updater: feed,
+    runningWork: work,
+    storage: new FakeUpdateStorage(),
+    askInstall: async () => "now",
+    autoDownload: false,
+    idleInstallDelayMs: 5,
+  });
+  t.after(() => updates.dispose());
+  updates.configure();
+  feed.check = async () => feed.emit("update-available", { version: "1.1.0" });
+  feed.download = async () => feed.emit("update-downloaded", { version: "1.1.0", downloadedFile: "/update.zip" });
+
+  await updates.check();
+  await updates.download();
+  // Because work is running at download finish, restart-when-idle defers until work drops to 0.
+  assert.equal(updates.getState().pendingRestartReason, "running-work");
+  assert.equal(feed.calls.filter(c => c === "install").length, 0);
+
+  work.set(0);
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.equal(feed.calls.filter(c => c === "install").length, 1);
+
+  // Also prove idle timer installs when work is already 0 at download completion.
+  const idleFeed = new FakeUpdateFeed();
+  const idleWork = new Work();
+  const idleUpdates = new DesktopUpdates({
+    currentVersion: "1.0.0",
+    channel: "latest",
+    installPolicy: "restart-when-idle",
+    updater: idleFeed,
+    runningWork: idleWork,
+    storage: new FakeUpdateStorage(),
+    askInstall: async () => "now",
+    autoDownload: false,
+    idleInstallDelayMs: 5,
+  });
+  t.after(() => idleUpdates.dispose());
+  idleUpdates.configure();
+  idleFeed.check = async () => idleFeed.emit("update-available", { version: "1.2.0" });
+  idleFeed.download = async () => idleFeed.emit("update-downloaded", { version: "1.2.0", downloadedFile: "/update.zip" });
+  await idleUpdates.check();
+  await idleUpdates.download();
+  await new Promise(resolve => setTimeout(resolve, 25));
+  assert.equal(idleFeed.calls.filter(c => c === "install").length, 1);
+});
+
+test("installOnQuit installs only when policy is install-on-quit and a verified file is downloaded", async (t) => {
+  const feed = new FakeUpdateFeed();
+  const storage = new FakeUpdateStorage();
+  const work = new Work();
+  const updates = new DesktopUpdates({
+    currentVersion: "1.0.0",
+    channel: "latest",
+    installPolicy: "paused",
+    updater: feed,
+    runningWork: work,
+    storage,
+    askInstall: async () => "now",
+    autoDownload: false,
+  });
+  t.after(() => updates.dispose());
+  updates.configure();
+  feed.check = async () => feed.emit("update-available", { version: "1.1.0" });
+  feed.download = async () => feed.emit("update-downloaded", { version: "1.1.0", downloadedFile: "/update.zip" });
+  await updates.check();
+  await updates.download();
+
+  assert.equal(await updates.installOnQuit(), false);
+  assert.equal(feed.calls.filter(c => c === "install").length, 0);
+
+  updates.setInstallPolicy("install-on-quit");
+  assert.equal(await updates.installOnQuit(), true);
+  assert.equal(storage.installTarget, "1.1.0");
+  assert.equal(feed.calls.filter(c => c === "install").length, 1);
+});

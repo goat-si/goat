@@ -107,7 +107,7 @@ describe("SecretRequestCard accessibility & password manager compatibility (WCAG
     const loginInputs = [...loginView.container.querySelectorAll<HTMLInputElement>("input")];
     expect(loginInputs[0]?.getAttribute("autocomplete")).toBe("username");
     expect(loginInputs[1]?.getAttribute("autocomplete")).toBe("current-password");
-    expect(loginInputs[2]?.getAttribute("autocomplete")).toBeNull();
+    expect(loginInputs[2]?.getAttribute("autocomplete")).toBe("one-time-code");
 
     const cardView = mount(
       <SecretRequestCard

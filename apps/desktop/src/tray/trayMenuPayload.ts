@@ -63,9 +63,9 @@ export function parseTrayMenuPayload(value: unknown): TrayMenuPayload | null {
 
   let bots: TrayBot[] | undefined;
   if (v.bots !== undefined) {
-    if (!Array.isArray(v.bots) || v.bots.length > MAX_TRAY_BOTS) return null;
+    if (!Array.isArray(v.bots)) return null;
     bots = [];
-    for (const item of v.bots) {
+    for (const item of v.bots.slice(0, MAX_TRAY_BOTS)) {
       if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
       const b = item as Record<string, unknown>;
       if (!isNonEmptyId(b.botId) || !isNonEmptyId(b.threadId) ||

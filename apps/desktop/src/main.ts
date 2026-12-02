@@ -1481,13 +1481,16 @@ const PREVIEW_CLOSE_ON_QUIT_MS = 2_000;
 let previewClosedForQuit = false;
 let previewClosingForQuit = false;
 app.on("will-quit", (event) => {
+  const alreadyQuittingForUpdate = isQuittingForUpdate;
   isQuittingForUpdate = false;
-  desktopUpdaterController.dispose();
   backgroundThrottling.releaseAll();
   powerGuard.releaseAll();
   permissionDock.destroy();
   localPreviewProtocol.revokeAll();
-  if (previewClosedForQuit) return;
+  if (previewClosedForQuit) {
+    desktopUpdaterController.dispose();
+    return;
+  }
   event.preventDefault();
   if (previewClosingForQuit) return;
   previewClosingForQuit = true;
@@ -1510,6 +1513,14 @@ app.on("will-quit", (event) => {
     ]);
     clearTimeout(timer);
     if (outcome === "timeout") log(`browser close on quit took over ${PREVIEW_CLOSE_ON_QUIT_MS} ms; quitting anyway`);
+    if (!alreadyQuittingForUpdate) {
+      try {
+        await desktopUpdates.installOnQuit();
+      } catch (error) {
+        log(`update install on quit failed: ${String(error)}`);
+      }
+    }
+    desktopUpdaterController.dispose();
     previewClosedForQuit = true;
     app.exit(0);
   })();

@@ -621,6 +621,9 @@ describe("Branch Delete UI (BranchPickerDeletableItem + Command Palette Delete b
     act(() => {
       document.body.querySelector<HTMLButtonElement>('[data-branch-delete-action="feat/focus-safe"]')?.click();
     });
+    // While delete is in-flight, focus must return to the trigger instead of dropping to document.body.
+    expect(document.activeElement).toBe(trigger);
+    expect(document.activeElement).not.toBe(document.body);
     const req = h.sent.find((f) => f.type === "git_delete_branch");
     if (req?.type === "git_delete_branch") {
       await act(async () => {
@@ -655,5 +658,83 @@ describe("Branch Delete UI (BranchPickerDeletableItem + Command Palette Delete b
     expect(document.body.querySelector('[data-branch-delete-confirm="feat/focus-safe"]')).toBeNull();
     const restoredTrigger = document.body.querySelector<HTMLButtonElement>('[data-branch-actions-trigger="feat/focus-safe"]');
     expect(document.activeElement).toBe(restoredTrigger);
+  });
+
+  it("opens the ⋯ menu via Shift+F10 from the combobox search input and moves focus to search input after delete succeeds", async () => {
+    const h = makeHarness();
+    h.open();
+    setGoat2RefsClient(h.client);
+    const ref = makeRef("feat/highlighted");
+    let mounted = true;
+    const renderPicker = () => (
+      <V1Boundary>
+        <div data-slot="combobox-popup">
+          <input data-slot="combobox-input" aria-label="Search refs" />
+          <Combobox items={[ref.name]} open value="main">
+            {mounted ? (
+              <BranchPickerDeletableItem
+                branch={ref}
+                projectCwd="/repo"
+                branchCwd="/repo"
+                currentBranch="main"
+                canWriteSourceControl
+                index={0}
+                onClick={() => {}}
+                onDeleted={() => {
+                  mounted = false;
+                  root.render(renderPicker());
+                }}
+              />
+            ) : null}
+          </Combobox>
+        </div>
+      </V1Boundary>
+    );
+
+    await act(async () => {
+      root.render(renderPicker());
+    });
+    await flush();
+
+    const searchInput = document.body.querySelector<HTMLInputElement>('[data-slot="combobox-input"]');
+    const comboboxItem = document.body.querySelector<HTMLElement>('[data-slot="combobox-item"]');
+    expect(searchInput).not.toBeNull();
+    expect(comboboxItem).not.toBeNull();
+    // Base UI Combobox marks the highlighted row with data-highlighted while focus stays in the search input.
+    comboboxItem?.setAttribute("data-highlighted", "");
+
+    act(() => {
+      searchInput?.focus();
+      searchInput?.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true, cancelable: true }),
+      );
+    });
+    const deleteAction = document.body.querySelector<HTMLButtonElement>('[data-branch-delete-action="feat/highlighted"]');
+    expect(deleteAction).not.toBeNull();
+    expect(document.activeElement).toBe(deleteAction);
+
+    act(() => {
+      deleteAction?.click();
+    });
+    const req = h.sent.find((f) => f.type === "git_delete_branch");
+    expect(req).toBeDefined();
+    if (req?.type === "git_delete_branch") {
+      await act(async () => {
+        h.emit({
+          type: "command_result",
+          reqId: req.reqId,
+          ok: true,
+          value: {
+            gitDeleteBranch: {
+              branch: "feat/highlighted",
+              forced: false,
+              deletedSha: "deadbeef1234567890",
+            },
+          },
+        });
+      });
+    }
+    await flush();
+    expect(document.activeElement).toBe(searchInput);
   });
 });

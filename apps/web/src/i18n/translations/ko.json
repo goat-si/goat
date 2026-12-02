@@ -1180,7 +1180,7 @@
   "desktop.updates.downloadedWaitingDescription": "업데이트{version} 다운로드가 완료되었고 실행 중인 작업이 끝나면 설치돼요.",
   "desktop.updates.downloadedInstallOnQuitDescription": "업데이트{version} 다운로드가 완료되었고 GOAT를 종료할 때 설치돼요.",
   "desktop.updates.downloadedPausedDescription": "업데이트{version} 다운로드가 완료되었어요. 자동 설치가 일시 중지되어 있어요.",
-  "desktop.updates.downloadedReadyDescription": "업데이트{version}을 설치할 준비가 되었어요.",
+  "desktop.updates.downloadedReadyDescription": "업데이트{version} 설치 준비가 되었어요.",
   "desktop.updates.installAction": "설치 후 재시작",
   "desktop.updates.errorFallback": "업데이트를 확인하지 못했어요.",
   "desktop.updates.retryAction": "다시 시도",

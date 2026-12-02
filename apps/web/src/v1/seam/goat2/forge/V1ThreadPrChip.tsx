@@ -460,7 +460,7 @@ export function V1ThreadPrChip({
                           aria-selected={isSelected}
                           tabIndex={isSelected ? 0 : -1}
                           data-thread-pr-switcher-item={String(pr.number)}
-                          aria-label={webT("threadPr.openDetailsAria", { number: pr.number })}
+                          aria-label={`${webT("threadPr.openDetailsAria", { number: pr.number })}: ${pr.title}`}
                           onMouseEnter={() =>
                             setSelectedKeyEntry({ scope: currentScope, key: itemKey })
                           }

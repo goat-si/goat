@@ -177,6 +177,7 @@ describe("createHostRoutinesStore", () => {
       schedule: {
         type: "webhook",
         signatureSet: false,
+        signatureHeader: "X-Hub-Signature-256",
         webhookUrl: "https://ignored.local",
         webhookUrlUnavailableReason: null,
       },
@@ -188,7 +189,13 @@ describe("createHostRoutinesStore", () => {
       title: "Webhook sync",
       prompt: "Run sync",
       enabled: true,
-      schedule: { type: "webhook" },
+      schedule: {
+        type: "webhook",
+        signature: {
+          header: "X-Hub-Signature-256",
+          secretSet: false,
+        },
+      },
       notificationPolicy: "all_runs",
     });
     expect(res).toMatchObject({

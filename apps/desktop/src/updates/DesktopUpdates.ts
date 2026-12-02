@@ -29,12 +29,14 @@ export interface DesktopUpdatesOptions {
   sleep?: (ms: number) => Promise<void>;
   now?: () => Date;
   checkTimeoutMs?: number;
+  idleInstallDelayMs?: number;
   autoDownload?: boolean;
 }
 export interface UpdateActionResult { accepted: boolean; completed: boolean; state: DesktopUpdateState }
 class UpdateCheckTimeout extends Error {}
 const STARTUP_DELAY = 15_000;
 const POLL_INTERVAL = 4 * 60 * 60_000;
+const DEFAULT_IDLE_INSTALL_DELAY_MS = 60_000;
 
 function updateInfo(value: unknown): UpdateInfo | null {
   if (!value || typeof value !== "object") return null;
@@ -52,6 +54,7 @@ export class DesktopUpdates {
   private listeners = new Set<(state: DesktopUpdateState) => void>();
   private handlers: Array<[UpdaterEvent, UpdaterListener]> = [];
   private timers: ReturnType<typeof setTimeout>[] = [];
+  private idleInstallTimer: ReturnType<typeof setTimeout> | undefined;
   private stopWork: (() => void) | undefined;
   private deferredVersion: string | null = null;
   private activeDownload: { version: string; channel: DesktopUpdateChannel; received: boolean; file?: string } | null = null;
@@ -83,6 +86,54 @@ export class DesktopUpdates {
     port.channel = channel; port.allowPrerelease = channel === "nightly"; port.allowDowngrade = false;
     port.autoDownload = false; port.autoInstallOnAppQuit = this.state.installPolicy === "install-on-quit";
   }
+  private clearIdleInstallSchedule(): void {
+    if (this.idleInstallTimer !== undefined) {
+      clearTimeout(this.idleInstallTimer);
+      this.idleInstallTimer = undefined;
+    }
+    this.deferredVersion = null;
+    this.stopWork?.();
+    this.stopWork = undefined;
+  }
+  private scheduleRestartWhenIdle(): void {
+    if (
+      this.disposed ||
+      this.state.installPolicy !== "restart-when-idle" ||
+      this.state.status !== "downloaded" ||
+      !this.state.downloadedVersion
+    ) {
+      return;
+    }
+    if (this.options.runningWork.count() > 0) {
+      this.deferInstall();
+      return;
+    }
+    if (this.idleInstallTimer !== undefined) {
+      clearTimeout(this.idleInstallTimer);
+      this.idleInstallTimer = undefined;
+    }
+    const version = this.state.downloadedVersion;
+    const delayMs = Math.max(0, this.options.idleInstallDelayMs ?? DEFAULT_IDLE_INSTALL_DELAY_MS);
+    const timer = setTimeout(() => {
+      this.idleInstallTimer = undefined;
+      if (
+        this.disposed ||
+        this.action ||
+        this.state.installPolicy !== "restart-when-idle" ||
+        this.state.status !== "downloaded" ||
+        this.state.downloadedVersion !== version
+      ) {
+        return;
+      }
+      if (this.options.runningWork.count() > 0) {
+        this.deferInstall();
+        return;
+      }
+      void this.install();
+    }, delayMs);
+    timer.unref?.();
+    this.idleInstallTimer = timer;
+  }
   setInstallPolicy(policy: DesktopUpdateInstallPolicy): DesktopUpdateState {
     if (this.state.installPolicy === policy) return this.state;
     if (this.configured && this.state.channel !== "dev") {
@@ -90,20 +141,51 @@ export class DesktopUpdates {
     }
     let pendingRestartReason = this.state.pendingRestartReason;
     if (policy === "paused") {
-      this.deferredVersion = null;
-      this.stopWork?.();
-      this.stopWork = undefined;
+      this.clearIdleInstallSchedule();
       pendingRestartReason = this.state.status === "downloaded" ? "paused" : null;
     } else if (policy === "install-on-quit") {
-      this.deferredVersion = null;
-      this.stopWork?.();
-      this.stopWork = undefined;
+      this.clearIdleInstallSchedule();
       pendingRestartReason = null;
     } else if (pendingRestartReason === "paused") {
       pendingRestartReason = null;
     }
     this.set({ ...this.state, installPolicy: policy, pendingRestartReason });
+    if (policy === "restart-when-idle" && this.state.status === "downloaded") {
+      this.scheduleRestartWhenIdle();
+    }
     return this.state;
+  }
+  async installOnQuit(): Promise<boolean> {
+    if (
+      this.disposed ||
+      !this.configured ||
+      this.action ||
+      this.state.channel === "dev" ||
+      this.state.installPolicy !== "install-on-quit" ||
+      this.state.status !== "downloaded" ||
+      !this.state.downloadedVersion ||
+      !this.downloadedFile
+    ) {
+      return false;
+    }
+    const version = this.state.downloadedVersion;
+    if (compareSemverVersions(version, this.state.currentVersion) <= 0) {
+      return false;
+    }
+    if (!(await this.options.storage.downloadedFileExists(this.downloadedFile))) {
+      return false;
+    }
+    this.action = "install";
+    try {
+      await this.options.storage.writeInstallRecord(version);
+      await this.options.updater.quitAndInstall();
+      return true;
+    } catch {
+      await this.options.storage.removeInstallRecord().catch(() => undefined);
+      return false;
+    } finally {
+      this.action = null;
+    }
   }
   configure(): void {
     if (this.configured || this.disposed || this.state.channel === "dev") return;
@@ -186,7 +268,7 @@ export class DesktopUpdates {
     this.disposed = true;
     for (const timer of this.timers) clearTimeout(timer);
     this.timers = [];
-    this.stopWork?.(); this.stopWork = undefined; this.deferredVersion = null;
+    this.clearIdleInstallSchedule();
     for (const [event, handler] of this.handlers) this.options.updater.off(event, handler);
     this.handlers = []; this.configured = false;
   }
@@ -236,7 +318,7 @@ export class DesktopUpdates {
     await this.ready;
     if (this.action) throw new Error(`Cannot change the desktop update channel while an update ${this.action} action is in progress.`);
     if (this.state.channel === channel) return this.state;
-    this.stopWork?.(); this.stopWork = undefined; this.deferredVersion = null;
+    this.clearIdleInstallSchedule();
     await this.options.storage.writePendingUpdate(null);
     this.downloadedFile = undefined;
     this.set({ ...initialState(this.options.currentVersion, channel), installPolicy: this.state.installPolicy, ...this.options.runtimeInfo });
@@ -292,7 +374,14 @@ export class DesktopUpdates {
       this.activeDownload = null;
       if (releaseAction) {
         this.action = null;
-        if (this.deferredVersion && this.options.runningWork.count() === 0) void this.installWhenIdle();
+        if (this.deferredVersion && this.options.runningWork.count() === 0) {
+          void this.installWhenIdle();
+        } else if (
+          this.state.status === "downloaded" &&
+          this.state.installPolicy === "restart-when-idle"
+        ) {
+          this.scheduleRestartWhenIdle();
+        }
       }
     }
   }
@@ -302,7 +391,7 @@ export class DesktopUpdates {
     if (!this.configured || this.disposed || this.action || this.state.status !== "downloaded" || !this.state.downloadedVersion) return this.result(false);
     const version = this.state.downloadedVersion;
     if (!this.isVersionTransitionAllowed(version)) return this.result(false);
-    this.deferredVersion = null; this.stopWork?.(); this.stopWork = undefined;
+    this.clearIdleInstallSchedule();
     this.set({ ...this.state, pendingRestartReason: null });
     this.action = "install";
     try {

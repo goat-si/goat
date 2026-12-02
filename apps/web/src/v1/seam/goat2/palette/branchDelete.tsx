@@ -136,6 +136,7 @@ export function BranchPickerDeletableItem({
     readonly unmergedCount: number | null;
   } | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const rowRef = useRef<HTMLDivElement | null>(null);
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const deleteActionRef = useRef<HTMLButtonElement | null>(null);
@@ -147,9 +148,33 @@ export function BranchPickerDeletableItem({
     branchCwd !== null &&
     isBranchEligibleForDelete(refName, currentBranch);
 
-  // ratchet-allow react-effect-hooks -- manages focus entry, Escape dismissal, and outside-click dismissal for the branch actions menu
+  // ratchet-allow react-effect-hooks -- manages popup Shift+F10/ContextMenu opening, focus entry, Escape dismissal, and outside-click dismissal for the branch actions menu
   useEffect(() => {
-    if (!canDelete || !menuOpen) return;
+    if (!canDelete) return;
+    if (!menuOpen) {
+      const popup = rowRef.current?.closest('[data-slot="combobox-popup"]');
+      if (!popup) return;
+      const handlePopupKeyDown = (event: Event) => {
+        if (!(event instanceof globalThis.KeyboardEvent) || deleting) return;
+        const isContextShortcut =
+          (event.shiftKey && event.key === "F10") || event.key === "ContextMenu";
+        if (!isContextShortcut) return;
+        const row = rowRef.current;
+        if (!row) return;
+        const isHighlighted =
+          row.querySelector('[data-slot="combobox-item"][data-highlighted], [data-highlighted]') !==
+            null ||
+          (document.activeElement instanceof Node && row.contains(document.activeElement));
+        if (!isHighlighted) return;
+        event.preventDefault();
+        event.stopPropagation();
+        setMenuOpen(true);
+      };
+      popup.addEventListener("keydown", handlePopupKeyDown, true);
+      return () => {
+        popup.removeEventListener("keydown", handlePopupKeyDown, true);
+      };
+    }
     deleteActionRef.current?.focus();
     const handleOutsidePointer = (event: MouseEvent | PointerEvent) => {
       const target = event.target;
@@ -171,7 +196,7 @@ export function BranchPickerDeletableItem({
       document.removeEventListener("mousedown", handleOutsidePointer, true);
       document.removeEventListener("keydown", handleDocumentKeyDown, true);
     };
-  }, [canDelete, menuOpen]);
+  }, [canDelete, menuOpen, deleting]);
 
   // ratchet-allow react-effect-hooks -- focuses Cancel on inline unmerged confirm and restores focus to the trigger on cancel or menu close
   useEffect(() => {
@@ -212,7 +237,7 @@ export function BranchPickerDeletableItem({
   };
 
   const handleRowKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    if (event.shiftKey && event.key === "F10" && !deleting) {
+    if (((event.shiftKey && event.key === "F10") || event.key === "ContextMenu") && !deleting) {
       stopEvent(event);
       setMenuOpen(true);
     }
@@ -220,7 +245,13 @@ export function BranchPickerDeletableItem({
 
   const executeDelete = (force: boolean) => {
     if (deleting) return;
+    const searchInput =
+      rowRef.current
+        ?.closest('[data-slot="combobox-popup"]')
+        ?.querySelector<HTMLElement>('[data-slot="combobox-input"], input, [role="combobox"]') ??
+      null;
     setDeleting(true);
+    restoreTriggerFocusRef.current = true;
     setMenuOpen(false);
     void deleteGoat2Branch({
       cwd: branchCwd,
@@ -229,7 +260,11 @@ export function BranchPickerDeletableItem({
       ...(threadId ? { threadId } : {}),
     })
       .then((deleted) => {
+        restoreTriggerFocusRef.current = false;
         setUnmergedPrompt(null);
+        if (searchInput && searchInput.isConnected) {
+          searchInput.focus();
+        }
         onDeleted?.();
         showBranchDeletedUndoToast({
           cwd: branchCwd,
@@ -265,6 +300,7 @@ export function BranchPickerDeletableItem({
   if (unmergedPrompt !== null) {
     return (
       <div
+        ref={rowRef}
         data-branch-delete-confirm={itemValue}
         onPointerDown={stopEvent}
         onMouseDown={stopEvent}
@@ -320,6 +356,7 @@ export function BranchPickerDeletableItem({
 
   return (
     <div
+      ref={rowRef}
       className="group/branch-row relative flex w-full items-center"
       onKeyDown={handleRowKeyDown}
     >
@@ -357,11 +394,12 @@ export function BranchPickerDeletableItem({
           aria-label={t("branchDelete.actionsAria", { branch: itemValue })}
           aria-haspopup="menu"
           aria-expanded={menuOpen}
-          disabled={deleting}
+          aria-disabled={deleting || undefined}
           onPointerDown={stopEvent}
           onMouseDown={stopEvent}
           onClick={(event) => {
             stopEvent(event);
+            if (deleting) return;
             setMenuOpen((prev) => {
               if (prev) restoreTriggerFocusRef.current = true;
               return !prev;
