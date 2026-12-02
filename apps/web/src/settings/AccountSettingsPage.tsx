@@ -1,6 +1,7 @@
 // Settings › Account (UX-P10-ACCOUNT): account profile & status, browser/device-code sign-in handoff,
 // live linked machines & paired devices summary from HostClient, and local-only mode preference.
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { confirmDialog, openExternalUrl } from "@v1/surfaces";
 import type { FleetFeed } from "../host/client.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import type { PhonesFeed } from "../host/phones.ts";
@@ -86,52 +87,13 @@ type BusyAction = "sign_in" | "cancel_sign_in" | "sign_out" | "local_only" | "re
 
 const NOOP_SUBSCRIBE = () => () => {};
 const EMPTY_FLEET: FleetFeed = { snapshot: null, unavailable: null };
-const EMPTY_PHONES: PhonesFeed = {
-  known: false,
-  capacity: null,
-  phones: null,
-  pairings: [],
-  ended: [],
-  unavailable: null,
-};
-
+const EMPTY_PHONES: PhonesFeed = { known: false, capacity: null, phones: null, pairings: [], ended: [], unavailable: null };
 const INLINE_BUTTON_CONTENT: CSSProperties = { display: "inline-flex", alignItems: "center", gap: 6 };
 const ACTION_ROW: CSSProperties = { display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" };
-const ROW_BETWEEN: CSSProperties = {
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "space-between",
-  gap: 12,
-  flexWrap: "wrap",
-};
-const ICON_CIRCLE_40: CSSProperties = {
-  width: 40,
-  height: 40,
-  borderRadius: "50%",
-  border: "1px solid var(--goat2-border, #ECECEC)",
-  backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "center",
-  flexShrink: 0,
-};
-const ALERT_BOX_STYLE: CSSProperties = {
-  backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-  border: "1px solid var(--goat2-danger-border, #F2C9C9)",
-  borderRadius: 8,
-  padding: "8px 12px",
-  ...text(12, "var(--goat2-danger, #D83A3A)"),
-};
-const ENTITLEMENT_CHIP_STYLE: CSSProperties = {
-  display: "inline-flex",
-  alignItems: "center",
-  gap: 5,
-  backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-  border: "1px solid var(--goat2-border, #ECECEC)",
-  borderRadius: 999,
-  padding: "2px 9px",
-  ...text(11, INK, 500),
-};
+const ROW_BETWEEN: CSSProperties = { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" };
+const ICON_CIRCLE_40: CSSProperties = { width: 40, height: 40, borderRadius: "50%", border: "1px solid var(--goat2-border, #ECECEC)", backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 };
+const ALERT_BOX_STYLE: CSSProperties = { backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)", border: "1px solid var(--goat2-danger-border, #F2C9C9)", borderRadius: 8, padding: "8px 12px", ...text(12, "var(--goat2-danger, #D83A3A)") };
+const ENTITLEMENT_CHIP_STYLE: CSSProperties = { display: "inline-flex", alignItems: "center", gap: 5, backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)", border: "1px solid var(--goat2-border, #ECECEC)", borderRadius: 999, padding: "2px 9px", ...text(11, INK, 500) };
 
 export function readLocalOnlyPreference(): boolean {
   try {
@@ -184,13 +146,27 @@ export function getAccountInitials(displayName: string, email?: string | null): 
   return "";
 }
 
+const MAX_AVATAR_DATA_URL_LENGTH = 262_144;
+const RASTER_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/i;
+
+function isLoopbackHostname(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  return lower === "localhost" || lower === "127.0.0.1" || lower === "::1" || lower === "[::1]";
+}
+
+export function accountSignInFlowKey(flow: AccountSignInFlow): string {
+  return `${flow.mode}|${flow.userCode ?? ""}|${flow.verificationUrl ?? ""}|${flow.expiresAt ?? ""}`;
+}
+
 export function sanitizeExternalUrl(url: string | null | undefined): string | null {
   if (!url) return null;
   const trimmed = url.trim();
   if (trimmed.length === 0) return null;
   try {
     const parsed = new URL(trimmed);
-    return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed.toString() : null;
+    if (parsed.protocol === "https:") return parsed.toString();
+    if (parsed.protocol === "http:" && isLoopbackHostname(parsed.hostname)) return parsed.toString();
+    return null;
   } catch {
     return null;
   }
@@ -200,7 +176,9 @@ export function sanitizeAvatarUrl(url: string | null | undefined): string | null
   if (!url) return null;
   const trimmed = url.trim();
   if (trimmed.length === 0) return null;
-  if (trimmed.toLowerCase().startsWith("data:image/")) return trimmed;
+  if (trimmed.length <= MAX_AVATAR_DATA_URL_LENGTH && RASTER_DATA_IMAGE_RE.test(trimmed)) {
+    return trimmed;
+  }
   return sanitizeExternalUrl(trimmed);
 }
 
@@ -211,11 +189,12 @@ export function openSafeExternalUrl(url: string, onOpenExternalUrl?: (url: strin
     onOpenExternalUrl(safeUrl);
     return true;
   }
-  if (typeof window !== "undefined") {
-    window.open(safeUrl, "_blank", "noopener,noreferrer");
-    return true;
-  }
-  return false;
+  void openExternalUrl(safeUrl).catch(() => {
+    if (typeof window !== "undefined") {
+      window.open(safeUrl, "_blank", "noopener,noreferrer");
+    }
+  });
+  return true;
 }
 
 export function formatExpiryDisplay(expiresAt: string, locale: WebLocale): string {
@@ -248,6 +227,7 @@ function AccountAvatar({
       <img
         src={safeAvatarUrl}
         alt={displayName}
+        referrerPolicy="no-referrer"
         data-account-avatar-image=""
         onError={() => setFailedUrl(safeAvatarUrl)}
         style={{
@@ -329,9 +309,9 @@ export function AccountSettingsMain({
   const [fleetFeed, setFleetFeed] = useState<FleetFeed>(EMPTY_FLEET);
   const [phonesFeed, setPhonesFeed] = useState<PhonesFeed>(EMPTY_PHONES);
   const [busyAction, setBusyAction] = useState<BusyAction>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
-  const [copiedCode, setCopiedCode] = useState<string | null>(null);
-  const [copyError, setCopyError] = useState<string | null>(null);
+  const [scopedActionError, setScopedActionError] = useState<{ readonly scope: string; readonly message: string } | null>(null);
+  const [scopedCopiedCode, setScopedCopiedCode] = useState<{ readonly scope: string; readonly code: string } | null>(null);
+  const [scopedCopyError, setScopedCopyError] = useState<{ readonly scope: string; readonly message: string } | null>(null);
   const mountedRef = useRef(true);
 
   const connection = useSyncExternalStore(
@@ -355,13 +335,30 @@ export function AccountSettingsMain({
     };
   }, [client, needFleetFeed, needPhonesFeed]);
 
+  const hasLocalOnlyControl = onContinueLocalOnly !== undefined;
+
   const effectiveSession: AccountSessionState =
     session ??
     (client !== null && connection === "connecting"
       ? { status: "loading" }
       : client !== null && connection === "closed"
         ? { status: "disconnected" }
-        : { status: "unavailable", localOnly: localOnlyPref });
+        : { status: "unavailable", localOnly: hasLocalOnlyControl && localOnlyPref });
+
+  const sessionScope =
+    effectiveSession.status === "signing_in"
+      ? `signing_in:${accountSignInFlowKey(effectiveSession.flow)}`
+      : effectiveSession.status === "signed_in"
+        ? `signed_in:${effectiveSession.profile.accountId}`
+        : effectiveSession.status === "signed_out"
+          ? `signed_out:${effectiveSession.localOnly ? "local" : "default"}`
+          : effectiveSession.status === "unavailable"
+            ? `unavailable:${effectiveSession.localOnly ? "local" : "default"}`
+            : effectiveSession.status;
+
+  const actionError = scopedActionError?.scope === sessionScope ? scopedActionError.message : null;
+  const copiedCode = scopedCopiedCode?.scope === sessionScope ? scopedCopiedCode.code : null;
+  const copyError = scopedCopyError?.scope === sessionScope ? scopedCopyError.message : null;
 
   const resolvedMachinesCount: number | null =
     linkedMachinesCount !== undefined
@@ -391,8 +388,9 @@ export function AccountSettingsMain({
 
   const runAction = async (kind: Exclude<BusyAction, null>, task: () => Promise<void> | void) => {
     if (busyAction !== null) return;
+    const scopeAtStart = sessionScope;
     setBusyAction(kind);
-    setActionError(null);
+    setScopedActionError(null);
     try {
       await task();
     } catch (error) {
@@ -401,55 +399,74 @@ export function AccountSettingsMain({
         error instanceof Error && error.message.trim().length > 0
           ? error.message
           : webT("settings.account.actionErrorFallback");
-      setActionError(message);
+      setScopedActionError({ scope: scopeAtStart, message });
     } finally {
       if (mountedRef.current) setBusyAction(null);
     }
   };
 
   const handleStartSignIn = () => {
-    if (onStartSignIn) void runAction("sign_in", onStartSignIn);
+    if (!onStartSignIn) return;
+    void runAction("sign_in", async () => {
+      await onStartSignIn();
+      writeLocalOnlyPreference(false);
+      if (mountedRef.current) setLocalOnlyPref(false);
+    });
   };
   const handleCancelSignIn = () => {
     if (onCancelSignIn) void runAction("cancel_sign_in", onCancelSignIn);
   };
-  const handleSignOut = () => {
-    if (onSignOut) void runAction("sign_out", onSignOut);
+  const handleSignOut = (displayName: string) => {
+    if (!onSignOut || busyAction !== null) return;
+    void runAction("sign_out", async () => {
+      const confirmed = await confirmDialog(
+        webT("settings.account.signOutConfirm", { name: displayName }),
+        { variant: "destructive" },
+      );
+      if (!confirmed || !mountedRef.current) return;
+      await onSignOut();
+    });
   };
   const handleRetry = () => {
     if (onRetry) void runAction("retry", onRetry);
   };
   const handleContinueLocalOnly = (enabled: boolean) => {
+    if (!hasLocalOnlyControl) return;
     void runAction("local_only", async () => {
-      writeLocalOnlyPreference(enabled);
-      setLocalOnlyPref(enabled);
       await onContinueLocalOnly?.(enabled);
+      writeLocalOnlyPreference(enabled);
+      if (mountedRef.current) setLocalOnlyPref(enabled);
     });
   };
 
   const handleCopyCode = async (code: string) => {
-    setCopyError(null);
+    const scopeAtStart = sessionScope;
+    setScopedCopyError(null);
     try {
       if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
         throw new Error("clipboard unavailable");
       }
       await navigator.clipboard.writeText(code);
-      if (mountedRef.current) setCopiedCode(code);
+      if (mountedRef.current) setScopedCopiedCode({ scope: scopeAtStart, code });
     } catch {
       if (mountedRef.current) {
-        setCopiedCode(null);
-        setCopyError(webT("settings.account.copyError"));
+        setScopedCopiedCode(null);
+        setScopedCopyError({ scope: scopeAtStart, message: webT("settings.account.copyError") });
       }
     }
   };
 
   const pill = statusPillMeta(effectiveSession);
   const machinesSummary =
-    resolvedMachinesCount === null
-      ? webT("settings.account.machinesUnavailable")
-      : resolvedMachinesCount === 1
+    resolvedMachinesCount !== null
+      ? resolvedMachinesCount === 1
         ? webT("settings.account.machinesCountOne")
-        : webT("settings.account.machinesCountOther", { count: resolvedMachinesCount });
+        : webT("settings.account.machinesCountOther", { count: resolvedMachinesCount })
+      : linkedMachinesCount === null || client === null
+        ? webT("settings.account.noHostConnected")
+        : fleetFeed.unavailable !== null
+          ? fleetFeed.unavailable
+          : webT("settings.account.checkingStatus");
 
   const machinesOnlineDescription =
     resolvedMachinesCount !== null && resolvedOnlineMachinesCount !== null
@@ -457,14 +474,25 @@ export function AccountSettingsMain({
       : undefined;
 
   const phonesSummary =
-    resolvedDevicesCount === null
-      ? webT("settings.account.phonesUnavailable")
-      : resolvedDevicesCount === 1
+    resolvedDevicesCount !== null
+      ? resolvedDevicesCount === 1
         ? webT("settings.account.phonesCountOne")
-        : webT("settings.account.phonesCountOther", { count: resolvedDevicesCount });
+        : webT("settings.account.phonesCountOther", { count: resolvedDevicesCount })
+      : linkedDevicesCount === null || client === null
+        ? webT("settings.account.noHostConnected")
+        : !phonesFeed.known
+          ? webT("settings.account.checkingStatus")
+          : phonesFeed.unavailable !== null
+            ? phonesFeed.unavailable
+            : phonesFeed.capacity === null
+              ? webT("settings.account.phonesUnavailable")
+              : webT("settings.account.checkingStatus");
 
   const showEnableLocalInCard3 =
-    !isLocalOnly && (effectiveSession.status === "signed_out" || effectiveSession.status === "unavailable");
+    hasLocalOnlyControl &&
+    !isLocalOnly &&
+    (effectiveSession.status === "signed_out" || effectiveSession.status === "unavailable");
+  const showDisableLocalInCard3 = hasLocalOnlyControl && isLocalOnly;
   const showSwitchToSignInInCard3 = isLocalOnly && onStartSignIn !== undefined;
 
   return (
@@ -516,11 +544,8 @@ export function AccountSettingsMain({
                   <button
                     type="button"
                     data-account-sign-out=""
-                    aria-label={webT("settings.account.signOutConfirm", {
-                      name: effectiveSession.profile.displayName,
-                    })}
                     disabled={busyAction !== null}
-                    onClick={handleSignOut}
+                    onClick={() => handleSignOut(effectiveSession.profile.displayName)}
                     style={{ ...SECONDARY_BUTTON, ...disabledStyle(busyAction !== null) }}
                   >
                     {busyAction === "sign_out"
@@ -691,7 +716,7 @@ export function AccountSettingsMain({
                 </div>
               ) : null}
 
-              {onStartSignIn || !effectiveSession.localOnly ? (
+              {onStartSignIn || (hasLocalOnlyControl && !effectiveSession.localOnly) ? (
                 <div style={ACTION_ROW}>
                   {onStartSignIn ? (
                     <button
@@ -706,7 +731,7 @@ export function AccountSettingsMain({
                         : webT("settings.account.signInAction")}
                     </button>
                   ) : null}
-                  {!effectiveSession.localOnly ? (
+                  {hasLocalOnlyControl && !effectiveSession.localOnly ? (
                     <button
                       type="button"
                       data-account-continue-local=""
@@ -794,7 +819,7 @@ export function AccountSettingsMain({
                 </div>
               </div>
 
-              {!effectiveSession.localOnly ? (
+              {hasLocalOnlyControl && !effectiveSession.localOnly ? (
                 <div style={ACTION_ROW}>
                   <button
                     type="button"
@@ -883,51 +908,64 @@ export function AccountSettingsMain({
           </div>
         </section>
 
-        {/* Card 3: Local-Only Mode */}
-        <section
-          aria-label={webT("settings.account.localModeSectionTitle")}
-          data-account-local-mode-card=""
-          style={CARD_STYLE}
-        >
-          <CardHeader
-            title={webT("settings.account.localModeSectionTitle")}
-            description={webT("settings.account.localModeSectionSubtitle")}
-            action={
-              <StatusPill
-                label={webT(isLocalOnly ? "settings.account.localModeActive" : "settings.account.localModeInactive")}
-                tone={isLocalOnly ? "ready" : "muted"}
-                dot={isLocalOnly}
-              />
-            }
-          />
+        {/* Card 3: Local-Only Mode (shown only when caller/host supports toggling local-only mode) */}
+        {hasLocalOnlyControl ? (
+          <section
+            aria-label={webT("settings.account.localModeSectionTitle")}
+            data-account-local-mode-card=""
+            style={CARD_STYLE}
+          >
+            <CardHeader
+              title={webT("settings.account.localModeSectionTitle")}
+              description={webT("settings.account.localModeSectionSubtitle")}
+              action={
+                <StatusPill
+                  label={webT(isLocalOnly ? "settings.account.localModeActive" : "settings.account.localModeInactive")}
+                  tone={isLocalOnly ? "ready" : "muted"}
+                  dot={isLocalOnly}
+                />
+              }
+            />
 
-          {showEnableLocalInCard3 || showSwitchToSignInInCard3 ? (
-            <div style={{ ...ACTION_ROW, paddingTop: 10, borderTop: `1px solid ${LINE}` }}>
-              {showEnableLocalInCard3 ? (
-                <button
-                  type="button"
-                  data-account-enable-local=""
-                  disabled={busyAction !== null}
-                  onClick={() => handleContinueLocalOnly(true)}
-                  style={{ ...SECONDARY_BUTTON, ...disabledStyle(busyAction !== null) }}
-                >
-                  {webT("settings.account.continueLocalAction")}
-                </button>
-              ) : null}
-              {showSwitchToSignInInCard3 ? (
-                <button
-                  type="button"
-                  data-account-switch-sign-in=""
-                  disabled={busyAction !== null}
-                  onClick={handleStartSignIn}
-                  style={{ ...SECONDARY_BUTTON, ...disabledStyle(busyAction !== null) }}
-                >
-                  {webT("settings.account.switchToSignInAction")}
-                </button>
-              ) : null}
-            </div>
-          ) : null}
-        </section>
+            {showEnableLocalInCard3 || showDisableLocalInCard3 || showSwitchToSignInInCard3 ? (
+              <div style={{ ...ACTION_ROW, paddingTop: 10, borderTop: `1px solid ${LINE}` }}>
+                {showEnableLocalInCard3 ? (
+                  <button
+                    type="button"
+                    data-account-enable-local=""
+                    disabled={busyAction !== null}
+                    onClick={() => handleContinueLocalOnly(true)}
+                    style={{ ...SECONDARY_BUTTON, ...disabledStyle(busyAction !== null) }}
+                  >
+                    {webT("settings.account.continueLocalAction")}
+                  </button>
+                ) : null}
+                {showDisableLocalInCard3 ? (
+                  <button
+                    type="button"
+                    data-account-disable-local=""
+                    disabled={busyAction !== null}
+                    onClick={() => handleContinueLocalOnly(false)}
+                    style={{ ...SECONDARY_BUTTON, ...disabledStyle(busyAction !== null) }}
+                  >
+                    {webT("settings.account.turnOffLocalAction")}
+                  </button>
+                ) : null}
+                {showSwitchToSignInInCard3 ? (
+                  <button
+                    type="button"
+                    data-account-switch-sign-in=""
+                    disabled={busyAction !== null}
+                    onClick={handleStartSignIn}
+                    style={{ ...SECONDARY_BUTTON, ...disabledStyle(busyAction !== null) }}
+                  >
+                    {webT("settings.account.switchToSignInAction")}
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+          </section>
+        ) : null}
       </div>
     </div>
   );

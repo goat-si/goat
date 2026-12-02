@@ -96,11 +96,11 @@ const EXTRA_NAV_SEARCH_ITEMS: ReadonlyArray<NavSearchItem> = [
   {
     id: "account-profile",
     title: "Account",
-    description: "Manage your GOAT account, sync mode, local-only mode, and linked machines.",
+    description: "View your GOAT account status, sign in or out, and check linked machines.",
     section: "General",
     path: SETTINGS_ACCOUNT_PATH,
     pageLabel: "Account",
-    keywords: ["account", "sign in", "sign out", "login", "logout", "local", "profile", "sync", "plan", "devices"],
+    keywords: ["account", "sign in", "sign out", "login", "logout", "local", "profile", "plan", "devices"],
   },
   {
     id: "interface-font",

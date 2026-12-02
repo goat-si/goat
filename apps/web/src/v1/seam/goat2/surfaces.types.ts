@@ -15,6 +15,8 @@ export declare function copyThreadReferenceMarkdown(card: import("@goat2/contrac
 export declare function hasFavoriteEditorBridge(): boolean;
 /** Opens a workspace folder in the user's preferred editor via shell.openInEditor (W8-4 editor.openFavorite). */
 export declare function openPathInFavoriteEditor(cwd: string, projectRoot?: string): Promise<boolean>;
+/** Opens an external web URL through GOAT's localApi shell helper (falling back to window.open). */
+export declare function openExternalUrl(url: string): Promise<void>;
 
 export interface V1ProviderSubagentRowProps {
   readonly provider: import("@goat2/contracts-rs").ServerProviderEntry | null;

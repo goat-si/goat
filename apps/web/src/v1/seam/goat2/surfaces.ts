@@ -6,6 +6,7 @@ import { toastManager } from "../../components/ui/toast";
 import { projectGroupTitleNeedsUpdate } from "../../components/settings/ProjectSettingsPanel.logic";
 import { copyThreadReference } from "../lib/copyThreadReference";
 import { hasFavoriteEditorBridge as hasFavoriteEditorBridgeFn, openPathInFavoriteEditor as openPathInFavoriteEditorFn } from "../editorPreferences";
+import { readLocalApi } from "../localApi";
 import { threadLinkMarkdown } from "./sidebar/threadMenu.ts";
 export const projectTitleNeedsUpdate: typeof Api.projectTitleNeedsUpdate = (title, custom, next, edited) => projectGroupTitleNeedsUpdate([{ title, hasCustomTitle: custom }], next, edited);
 export const projectSettingsToast: typeof Api.projectSettingsToast = (type, title, description) => { toastManager.add({ type, title, ...(description ? { description } : {}) }); };
@@ -23,6 +24,16 @@ export const copyThreadReferenceMarkdown: typeof Api.copyThreadReferenceMarkdown
 export const hasFavoriteEditorBridge: typeof Api.hasFavoriteEditorBridge = hasFavoriteEditorBridgeFn;
 export const openPathInFavoriteEditor: typeof Api.openPathInFavoriteEditor = (cwd, projectRoot) =>
   openPathInFavoriteEditorFn(cwd, projectRoot ? { projectRoot } : undefined);
+export const openExternalUrl: typeof Api.openExternalUrl = async (url) => {
+  const localApi = readLocalApi();
+  if (localApi) {
+    await localApi.shell.openExternal(url);
+    return;
+  }
+  if (typeof window !== "undefined") {
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
+};
 import { V1Boundary as Boundary } from "../V1Boundary.tsx";
 import { V1Fixture as Fixture } from "../fixture/V1Fixture.tsx";
 import { setGoat2Location, setGoat2Navigator } from "../npm/tanstack-react-router";

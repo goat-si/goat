@@ -795,7 +795,7 @@ describe("U-26: RailAccountMenu honest local account header", () => {
       }),
     ).toEqual({
       name: "로컬 모드",
-      subtitle: "설정 및 환경설정",
+      subtitle: "환경설정",
       connectionTone: null,
     });
     expect(
@@ -830,7 +830,7 @@ describe("U-26: RailAccountMenu honest local account header", () => {
 
     const popup = document.body.querySelector<HTMLElement>('[data-slot="menu-popup"]')!;
     expect(popup.querySelector("[data-rail-account-name]")?.textContent).toBe("로컬 모드");
-    expect(popup.querySelector("[data-rail-account-subtitle]")?.textContent).toBe("설정 및 환경설정");
+    expect(popup.querySelector("[data-rail-account-subtitle]")?.textContent).toBe("환경설정");
     expect(popup.querySelector('[data-rail-account-action="account"]')?.textContent).toContain("계정");
     expect(popup.querySelector('[data-rail-account-action="settings"]')?.textContent).toContain("설정");
     expect(popup.querySelector('[data-rail-account-action="shortcuts"]')?.textContent).toContain("단축키");

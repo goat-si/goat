@@ -128,7 +128,7 @@ describe("AccountSignInStep (J0 onboarding)", () => {
     });
     expect(onOpenExternalUrl).toHaveBeenCalledWith("https://example.com/activate");
 
-    // Cancel invokes onCancelSignIn and returns cleanly to choice screen.
+    // Cancel invokes onCancelSignIn, returns cleanly to choice screen, and stays cancelled across cloned flow objects.
     const cancelBtn = container.querySelector<HTMLButtonElement>("[data-j0-cancel]");
     act(() => {
       cancelBtn?.click();
@@ -137,13 +137,29 @@ describe("AccountSignInStep (J0 onboarding)", () => {
     expect(onCancelSignIn).toHaveBeenCalledTimes(1);
     expect(container.querySelector('[data-j0-choice="sign-in"]')).not.toBeNull();
 
+    // Parent re-rendering with a fresh object for the same cancelled flow does not re-open the handoff.
+    rerender({
+      session: {
+        status: "signing_in",
+        flow: {
+          mode: "device_code",
+          userCode: "WXYZ-1234",
+          verificationUrl: "https://example.com/activate",
+          expiresAt: "in 5 minutes",
+        },
+      },
+      onCancelSignIn,
+      onOpenExternalUrl,
+    });
+    expect(container.querySelector('[data-j0-choice="sign-in"]')).not.toBeNull();
+
     // Browser mode handoff without code + unsafe URL blocked.
     rerender({
       session: {
         status: "signing_in",
         flow: {
           mode: "browser",
-          verificationUrl: "javascript:alert(1)",
+          verificationUrl: "http://example.com/insecure",
         },
       },
       onCancelSignIn,
@@ -185,8 +201,11 @@ describe("AccountSignInStep (J0 onboarding)", () => {
     expect(onJoinHome).toHaveBeenCalledTimes(1);
   });
 
-  it("persists local-only choice, transitions to local-ready, continues setup, and supports Back", async () => {
-    const onContinueLocalOnly = vi.fn();
+  it("persists local-only choice only after callback resolves, transitions to local-ready, continues setup, and supports Back", async () => {
+    const onContinueLocalOnly = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Storage unavailable"))
+      .mockResolvedValue(undefined);
     const onCompleteLocal = vi.fn();
     const { container } = mountStep({
       onContinueLocalOnly,
@@ -198,9 +217,16 @@ describe("AccountSignInStep (J0 onboarding)", () => {
       localBtn?.click();
     });
     await flush();
+    expect(localStorage.getItem(ACCOUNT_LOCAL_ONLY_STORAGE_KEY)).toBeNull();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("Storage unavailable");
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-j0-action="fallback-local"]')?.click();
+    });
+    await flush();
 
     expect(localStorage.getItem(ACCOUNT_LOCAL_ONLY_STORAGE_KEY)).toBe("true");
-    expect(onContinueLocalOnly).toHaveBeenCalledTimes(1);
+    expect(onContinueLocalOnly).toHaveBeenCalledTimes(2);
     expect(container.textContent).toContain("Ready in local mode");
 
     const continueBtn = container.querySelector<HTMLButtonElement>('[data-j0-action="continue-setup"]');
@@ -295,8 +321,8 @@ describe("AccountSignInStep (J0 onboarding)", () => {
     });
 
     expect(container.textContent).toContain("1단계 · 계정");
-    expect(container.querySelector("h1")?.textContent).toBe("GOAT 사용 방식을 선택하세요");
-    expect(container.textContent).toContain("로그인하고 원격으로 동기화");
+    expect(container.querySelector("h1")?.textContent).toBe("GOAT 사용 방식을 선택해 주세요");
+    expect(container.textContent).toContain("로그인하고 원격으로 연결");
     expect(container.textContent).toContain("계정 없이 로컬로 계속");
 
     const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>("button"));

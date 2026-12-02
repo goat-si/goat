@@ -31,6 +31,7 @@ import {
   MenuShortcut,
   MenuTrigger,
 } from "../../components/ui/menu";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { isMacPlatform } from "../../lib/utils";
 import { useTheme, type ThemeMode } from "../hooks/useTheme";
 import { V1Boundary } from "../V1Boundary";
@@ -281,24 +282,31 @@ export function RailAccountMenu({
   return (
     <V1Boundary data-rail-account="" style={{ display: "contents" }}>
       <Menu open={menuOpen} onOpenChange={(open) => setMenuOpen(open)}>
-        <MenuTrigger
-          render={
-            <button
-              type="button"
-              aria-label={translate("rail.account.triggerAria")}
-              data-active={active || undefined}
-              aria-current={active ? "page" : undefined}
-              className="flex size-[30px] shrink-0 cursor-pointer items-center justify-center rounded-lg hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-[active=true]:bg-accent data-popup-open:bg-accent"
-            />
-          }
-        >
-          <span
-            aria-hidden
-            className="flex size-[22px] items-center justify-center rounded-full bg-muted text-muted-foreground"
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <MenuTrigger
+                render={
+                  <button
+                    type="button"
+                    aria-label={translate("rail.account.triggerAria")}
+                    data-active={active || undefined}
+                    aria-current={active ? "page" : undefined}
+                    className="flex size-[30px] shrink-0 cursor-pointer items-center justify-center rounded-lg hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-[active=true]:bg-accent data-popup-open:bg-accent"
+                  />
+                }
+              />
+            }
           >
-            <UserRoundIcon className="size-3.5" />
-          </span>
-        </MenuTrigger>
+            <span
+              aria-hidden
+              className="flex size-[22px] items-center justify-center rounded-full bg-muted text-muted-foreground"
+            >
+              <UserRoundIcon className="size-3.5" />
+            </span>
+          </TooltipTrigger>
+          <TooltipPopup side="right">{translate("rail.account.triggerAria")}</TooltipPopup>
+        </Tooltip>
         <MenuPopup side="right" align="end" className="w-[16rem] min-w-[248px]">
           <div
             data-rail-account-header=""

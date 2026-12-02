@@ -5,13 +5,13 @@ import { useState, type CSSProperties } from "react";
 import { useWebLocale, useWebT } from "../i18n/index.ts";
 import { FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
 import {
+  accountSignInFlowKey,
   formatExpiryDisplay,
   getAccountInitials,
   openSafeExternalUrl,
   sanitizeExternalUrl,
   writeLocalOnlyPreference,
   type AccountSessionState,
-  type AccountSignInFlow,
 } from "../settings/AccountSettingsPage.tsx";
 import {
   CARD_STYLE,
@@ -131,17 +131,29 @@ export function AccountSignInStep({
   const locale = useWebLocale();
 
   const [localPhase, setLocalPhase] = useState<LocalStepPhase>("choose");
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [scopedErrorMessage, setScopedErrorMessage] = useState<{ readonly scope: string; readonly message: string } | null>(null);
   const [busy, setBusy] = useState<BusyKind>(null);
-  const [copiedCode, setCopiedCode] = useState<string | null>(null);
-  const [copyError, setCopyError] = useState<string | null>(null);
-  const [cancelledFlow, setCancelledFlow] = useState<AccountSignInFlow | null>(null);
+  const [scopedCopiedCode, setScopedCopiedCode] = useState<{ readonly scope: string; readonly code: string } | null>(null);
+  const [scopedCopyError, setScopedCopyError] = useState<{ readonly scope: string; readonly message: string } | null>(null);
+  const [cancelledFlowKey, setCancelledFlowKey] = useState<string | null>(null);
+
+  const sessionScope =
+    session?.status === "signing_in"
+      ? `signing_in:${accountSignInFlowKey(session.flow)}`
+      : session?.status === "signed_in"
+        ? `signed_in:${session.profile.accountId}`
+        : (session?.status ?? "none");
+
+  const errorMessage = scopedErrorMessage?.scope === sessionScope ? scopedErrorMessage.message : null;
+  const copiedCode = scopedCopiedCode?.scope === sessionScope ? scopedCopiedCode.code : null;
+  const copyError = scopedCopyError?.scope === sessionScope ? scopedCopyError.message : null;
 
   const hostDisconnected = !hostConnected || session?.status === "disconnected";
   const authUnavailable = !authAvailable || session?.status === "unavailable";
   const canStartSignIn = !hostDisconnected && !authUnavailable && onStartSignIn !== undefined;
 
-  const isSigningIn = session?.status === "signing_in" && cancelledFlow !== session.flow;
+  const activeFlowKey = session?.status === "signing_in" ? accountSignInFlowKey(session.flow) : null;
+  const isSigningIn = activeFlowKey !== null && cancelledFlowKey !== activeFlowKey;
   const sessionError = session?.status === "signed_out" && session.error ? session.error : null;
 
   const activeView: "signed_in" | "signing_in" | "local_ready" | "error" | "choose" =
@@ -151,25 +163,27 @@ export function AccountSignInStep({
         ? "signing_in"
         : localPhase === "local_ready"
           ? "local_ready"
-          : localPhase === "error" || sessionError !== null
+          : (localPhase === "error" && errorMessage !== null) || sessionError !== null
             ? "error"
             : "choose";
 
   const handleStartSignIn = async () => {
     if (!canStartSignIn || !onStartSignIn || busy !== null) return;
+    const scopeAtStart = sessionScope;
     setBusy("sign_in");
-    setErrorMessage(null);
-    setCopyError(null);
-    setCancelledFlow(null);
+    setScopedErrorMessage(null);
+    setScopedCopyError(null);
+    setCancelledFlowKey(null);
     try {
       await onStartSignIn();
+      writeLocalOnlyPreference(false);
       setLocalPhase("choose");
     } catch (error) {
       const detail =
         error instanceof Error && error.message.trim().length > 0
           ? error.message
           : webT("onboarding.account.signInErrorFallback");
-      setErrorMessage(detail);
+      setScopedErrorMessage({ scope: scopeAtStart, message: detail });
       setLocalPhase("error");
     } finally {
       setBusy(null);
@@ -178,20 +192,21 @@ export function AccountSignInStep({
 
   const handleCancelSignIn = async () => {
     if (busy !== null) return;
+    const scopeAtStart = sessionScope;
     setBusy("cancel");
-    setErrorMessage(null);
-    setCopyError(null);
-    const activeFlow = session?.status === "signing_in" ? session.flow : null;
+    setScopedErrorMessage(null);
+    setScopedCopyError(null);
+    const currentFlowKey = session?.status === "signing_in" ? accountSignInFlowKey(session.flow) : null;
     try {
       await onCancelSignIn?.();
-      setCancelledFlow(activeFlow);
+      setCancelledFlowKey(currentFlowKey);
       setLocalPhase("choose");
     } catch (error) {
       const detail =
         error instanceof Error && error.message.trim().length > 0
           ? error.message
           : webT("onboarding.account.signInErrorFallback");
-      setErrorMessage(detail);
+      setScopedErrorMessage({ scope: scopeAtStart, message: detail });
     } finally {
       setBusy(null);
     }
@@ -199,18 +214,19 @@ export function AccountSignInStep({
 
   const handleContinueLocalOnly = async () => {
     if (busy !== null) return;
+    const scopeAtStart = sessionScope;
     setBusy("local");
-    setErrorMessage(null);
+    setScopedErrorMessage(null);
     try {
-      writeLocalOnlyPreference(true);
       await onContinueLocalOnly?.();
+      writeLocalOnlyPreference(true);
       setLocalPhase("local_ready");
     } catch (error) {
       const detail =
         error instanceof Error && error.message.trim().length > 0
           ? error.message
           : webT("onboarding.account.signInErrorFallback");
-      setErrorMessage(detail);
+      setScopedErrorMessage({ scope: scopeAtStart, message: detail });
       setLocalPhase("error");
     } finally {
       setBusy(null);
@@ -218,16 +234,17 @@ export function AccountSignInStep({
   };
 
   const handleCopyCode = async (code: string) => {
-    setCopyError(null);
+    const scopeAtStart = sessionScope;
+    setScopedCopyError(null);
     try {
       if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
         throw new Error("clipboard unavailable");
       }
       await navigator.clipboard.writeText(code);
-      setCopiedCode(code);
+      setScopedCopiedCode({ scope: scopeAtStart, code });
     } catch {
-      setCopiedCode(null);
-      setCopyError(webT("onboarding.account.copyError"));
+      setScopedCopiedCode(null);
+      setScopedCopyError({ scope: scopeAtStart, message: webT("onboarding.account.copyError") });
     }
   };
 
@@ -578,7 +595,7 @@ export function AccountSignInStep({
                 type="button"
                 data-j0-action="back"
                 onClick={() => {
-                  setErrorMessage(null);
+                  setScopedErrorMessage(null);
                   setLocalPhase("choose");
                 }}
                 style={{ ...SECONDARY_BUTTON, padding: "7px 14px" }}
