@@ -1668,6 +1668,9 @@ impl ScreenChild {
                                                         let reply_app_name = reply
                                                             .value
                                                             .get("appName")
+                                                            // A bind's reply is the driver's window
+                                                            // row, which names its app app_name.
+                                                            .or_else(|| reply.value.get("app_name"))
                                                             .or_else(|| reply.value.get("name"))
                                                             .or_else(|| {
                                                                 reply
