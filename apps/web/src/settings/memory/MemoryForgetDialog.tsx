@@ -112,10 +112,10 @@ export function MemoryForgetDialog({
             <blockquote
               style={{
                 margin: 0,
-                padding: "8px 12px",
+                padding: "10px 12px",
+                borderRadius: 8,
                 backgroundColor: "var(--goat2-surface-subtle)",
                 border: "1px solid var(--goat2-border)",
-                borderRadius: 6,
                 ...text(12, MUTED),
                 lineHeight: 1.55,
                 maxWidth: "65ch",

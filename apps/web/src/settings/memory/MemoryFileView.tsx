@@ -66,11 +66,11 @@ const MARKDOWN_COMPONENTS: Components = {
   blockquote: ({ children }) => (
     <blockquote
       style={{
-        margin: "0 0 10px",
-        padding: "8px 12px",
+        margin: "0 0 12px",
+        padding: "10px 12px",
+        borderRadius: 8,
         backgroundColor: "var(--goat2-surface-subtle)",
         border: "1px solid var(--goat2-border)",
-        borderRadius: 6,
         color: MUTED,
         lineHeight: 1.55,
         maxWidth: "65ch",
