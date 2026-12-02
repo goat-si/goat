@@ -1407,6 +1407,16 @@ export const client_frame__merge_back_run = {
   "type": "merge_back"
 } satisfies ClientFrame;
 
+export const client_frame__native_app_icon_url = {
+  "app": {
+    "_tag": "bundle-id",
+    "bundleId": "com.apple.Safari"
+  },
+  "clientRequestId": "c",
+  "reqId": "r",
+  "type": "native_app_icon_url"
+} satisfies ClientFrame;
+
 export const client_frame__open_machine = {
   "clientRequestId": "open-1",
   "machine": {

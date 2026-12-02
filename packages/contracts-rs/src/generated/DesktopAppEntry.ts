@@ -23,6 +23,11 @@ bundleId?: string,
  */
 path?: string,
 /**
+ * Optional host-served relative asset URL (`/api/assets/<token>/native-app-icon.png`) or
+ * inline PNG data URL for this app's icon when already cached or resolved without blocking.
+ */
+iconUrl?: string,
+/**
  * Search aliases combining localized name, English/filesystem name, and bundle identifier
  * (e.g. `["메모", "Notes", "com.apple.Notes"]`) so queries in any locale find the app.
  */

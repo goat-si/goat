@@ -862,6 +862,93 @@
       ],
       "type": "object"
     },
+    "NativeAppIconRef": {
+      "description": "Reference to a native desktop application whose icon the host should resolve and serve as PNG\n(matches GOAT 1 `NativeAppIconReference` plus `bundle-id` alias).",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "macOS `.app` bundle path (strictly validated on the host against traversal/symlinks).",
+          "properties": {
+            "_tag": {
+              "const": "app-path",
+              "type": "string"
+            },
+            "path": {
+              "maxLength": 2048,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "macOS bundle identifier (e.g. `\"com.apple.Safari\"`).",
+          "properties": {
+            "_tag": {
+              "const": "bundle-id",
+              "type": "string"
+            },
+            "bundleId": {
+              "maxLength": 512,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9._-]+$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "bundleId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "GOAT 1 `app-id` identifier (macOS bundle identifier or app id, e.g. `\"com.apple.Safari\"`).",
+          "properties": {
+            "_tag": {
+              "const": "app-id",
+              "type": "string"
+            },
+            "appId": {
+              "maxLength": 512,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9._-]+$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "appId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "App display name fallback (e.g. `\"Safari\"`).",
+          "properties": {
+            "_tag": {
+              "const": "display-name",
+              "type": "string"
+            },
+            "displayName": {
+              "maxLength": 160,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "displayName"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "NothingSent": {
       "const": true,
       "description": "The literal true, required on a refusal.",
@@ -5938,6 +6025,36 @@
         "cwd",
         "relativePath",
         "contents"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Mint a capability URL for a native desktop application icon PNG (GOAT 1 `native-app-icon`\nparity). Resolves `.app` bundle icons without triggering OS permission prompts, caches\nbounded 64x64 PNGs under `<dataDir>/cache/native-app-icons/`, and serves them through the\nhost's `/api/assets/{token}/native-app-icon.png` route. Answer: `command_result` with\n`assetUrl`, or `not_found` / `not_available` when unavailable. A read: answered afresh,\nnever replayed.",
+      "properties": {
+        "app": {
+          "$ref": "#/$defs/NativeAppIconRef"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "native_app_icon_url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "app"
       ],
       "type": "object"
     },

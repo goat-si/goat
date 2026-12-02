@@ -126,6 +126,29 @@ export function createGoat2AssetUrl(
       );
   }
 
+  if (resource._tag === "native-app-icon") {
+    return wire
+      .command({
+        type: "native_app_icon_url",
+        app: resource.app,
+      })
+      .pipe(
+        Effect.flatMap((value) => {
+          const asset = value?.assetUrl;
+          if (!asset) return Effect.fail(new AssetWorkspaceAssetNotFoundError({ resource }));
+          return Effect.succeed<AssetCreateUrlResult>({
+            relativeUrl: asset.relativeUrl,
+            expiresAt: asset.expiresAt,
+          });
+        }),
+        Effect.mapError((error) =>
+          error instanceof AssetWorkspaceAssetNotFoundError
+            ? error
+            : mapAssetError(resource, error),
+        ),
+      );
+  }
+
   return Effect.fail(new AssetPreviewTypeValidationError({ resource }));
 }
 

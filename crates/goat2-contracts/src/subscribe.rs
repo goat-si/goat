@@ -2291,6 +2291,23 @@ pub enum ClientFrame {
         #[schemars(with = "crate::workspace_files::WorkspaceTextFormat")]
         text_format: Option<crate::workspace_files::WorkspaceTextFormat>,
     },
+    /// Mint a capability URL for a native desktop application icon PNG (GOAT 1 `native-app-icon`
+    /// parity). Resolves `.app` bundle icons without triggering OS permission prompts, caches
+    /// bounded 64x64 PNGs under `<dataDir>/cache/native-app-icons/`, and serves them through the
+    /// host's `/api/assets/{token}/native-app-icon.png` route. Answer: `command_result` with
+    /// `assetUrl`, or `not_found` / `not_available` when unavailable. A read: answered afresh,
+    /// never replayed.
+    #[serde(deserialize_with = "closed_native_app_icon_url")]
+    #[schemars(extend("additionalProperties" = false))]
+    NativeAppIconUrl {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        app: crate::desktop_apps::NativeAppIconRef,
+    },
     /// Mint a URL for a workspace file (images, PDF, media; v1 FilePreviewPanel.tsx:1015 minted one
     /// with `assetEnvironment.createUrl`). Paths as `workspace_read_file`. Answer: `command_result`
     /// with `assetUrl`, the same shape and rules as `create_asset_url` (the host's one asset service,
@@ -4059,6 +4076,9 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::WorkspaceAssetUrl {
+                client_request_id, ..
+            }
+            | Self::NativeAppIconUrl {
                 client_request_id, ..
             }
             | Self::WorkspaceGitStatus {
@@ -6135,6 +6155,11 @@ closed_frame!(closed_list_desktop_apps, (String, String, Option<ThreadId>), {
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] thread_id: Option<ThreadId>
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));
+closed_frame!(closed_native_app_icon_url, (String, String, crate::desktop_apps::NativeAppIconRef), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    app: crate::desktop_apps::NativeAppIconRef
+}, |r: Raw| (r.req_id, r.client_request_id, r.app));
 closed_frame!(closed_revoke_computer_use_app, (String, String, ThreadId, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,

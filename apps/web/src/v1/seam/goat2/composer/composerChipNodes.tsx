@@ -25,6 +25,7 @@ import {
 } from "../../../components/solar";
 import { serializeComposerFileLink } from "../../../packages/shared/src/composerTrigger.ts";
 import { cn } from "../../../lib/utils";
+import { buildNativeAppIconRef, NativeAppLogo } from "../../assets/NativeAppLogo.tsx";
 
 export const COMPOSER_CHIP_NODE_NAMES = [
   "composer-mention",
@@ -111,6 +112,8 @@ export interface ThreadChipAttrs {
 export interface AppChipAttrs {
   readonly bundleId: string;
   readonly name: string;
+  readonly bundlePath?: string | undefined;
+  readonly iconUrl?: string | undefined;
   readonly windowId: string;
   readonly windowTitle: string;
   readonly label: string;
@@ -225,14 +228,19 @@ export function createAppChipAttrs(
   bundleId: string,
   name: string,
   window?: { readonly windowId: string; readonly title: string } | null,
+  icon?: { readonly bundlePath?: string | undefined; readonly iconUrl?: string | undefined } | null,
 ): AppChipAttrs {
   const cleanName = name.trim() || bundleId.trim();
   const windowId = window?.windowId?.trim() ?? "";
   const windowTitle = window?.title?.trim() ?? "";
   const label = windowId && windowTitle ? `${cleanName} · ${windowTitle}` : cleanName;
+  const bundlePath = icon?.bundlePath?.trim() || undefined;
+  const iconUrl = icon?.iconUrl?.trim() || undefined;
   return {
     bundleId: bundleId.trim(),
     name: cleanName,
+    ...(bundlePath !== undefined ? { bundlePath } : {}),
+    ...(iconUrl !== undefined ? { iconUrl } : {}),
     windowId,
     windowTitle,
     label,
@@ -410,6 +418,8 @@ function ComposerThreadNodeView({ node, selected }: NodeViewProps) {
 function ComposerAppNodeView({ node, selected }: NodeViewProps) {
   const bundleId = String(node.attrs.bundleId ?? "");
   const name = String(node.attrs.name ?? "") || bundleId;
+  const bundlePath = String(node.attrs.bundlePath ?? "") || undefined;
+  const iconUrl = String(node.attrs.iconUrl ?? "") || undefined;
   const windowTitle = String(node.attrs.windowTitle ?? "");
   const label = String(node.attrs.label ?? "") || (windowTitle ? `${name} · ${windowTitle}` : name);
   const source = String(node.attrs.source ?? "");
@@ -428,7 +438,12 @@ function ComposerAppNodeView({ node, selected }: NodeViewProps) {
         data-composer-app-chip="true"
         data-app-bundle-id={bundleId}
       >
-        <MonitorIcon aria-hidden="true" />
+        <NativeAppLogo
+          app={buildNativeAppIconRef({ bundlePath, bundleId, name })}
+          iconUrl={iconUrl}
+          className="size-3.5"
+          fallback={<MonitorIcon aria-hidden="true" />}
+        />
         <ContextChipLabel>{label}</ContextChipLabel>
       </ContextChip>
     </NodeViewWrapper>
@@ -618,6 +633,8 @@ export const ComposerAppExtension = Node.create({
     return {
       bundleId: { default: "" },
       name: { default: "" },
+      bundlePath: { default: "" },
+      iconUrl: { default: "" },
       windowId: { default: "" },
       windowTitle: { default: "" },
       label: { default: "" },

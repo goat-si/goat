@@ -147,6 +147,7 @@ fn desktop_apps_listing_enforces_bounds_and_deny_unknown_fields() {
                 name: format!("App {i}"),
                 bundle_id: None,
                 path: None,
+                icon_url: None,
                 aliases: Vec::new(),
                 running: false,
                 frontmost: false,
@@ -197,4 +198,67 @@ fn command_result_desktop_apps_and_host_status_flag_round_trip() {
     let mut null_result = frame;
     null_result["value"]["desktopApps"] = Value::Null;
     assert!(serde_json::from_value::<HostFrame>(null_result).is_err());
+}
+
+#[test]
+fn native_app_icon_url_frame_and_icon_url_field_validate_strictly() {
+    for app in [
+        json!({ "_tag": "app-path", "path": "/Applications/Safari.app" }),
+        json!({ "_tag": "bundle-id", "bundleId": "com.apple.Safari" }),
+        json!({ "_tag": "app-id", "appId": "com.apple.Safari" }),
+        json!({ "_tag": "display-name", "displayName": "Safari" }),
+    ] {
+        let frame = json!({
+            "type": "native_app_icon_url",
+            "reqId": "r1",
+            "clientRequestId": "c1",
+            "app": app,
+        });
+        let parsed: ClientFrame = serde_json::from_value(frame.clone()).unwrap();
+        assert_eq!(serde_json::to_value(parsed).unwrap(), frame);
+    }
+
+    // Invalid bundle/app ids, display names with slashes, unknown fields are rejected
+    for bad_app in [
+        json!({ "_tag": "bundle-id", "bundleId": "com.apple/Safari" }),
+        json!({ "_tag": "app-id", "appId": "../etc/passwd" }),
+        json!({ "_tag": "display-name", "displayName": "bad/name" }),
+        json!({ "_tag": "app-path", "path": "" }),
+        json!({ "_tag": "bundle-id", "bundleId": "com.apple.Safari", "extra": true }),
+    ] {
+        let frame = json!({
+            "type": "native_app_icon_url",
+            "reqId": "r1",
+            "clientRequestId": "c1",
+            "app": bad_app,
+        });
+        assert!(serde_json::from_value::<ClientFrame>(frame).is_err());
+    }
+
+    // DesktopAppEntry iconUrl accepts relative /api/assets/... and data:image/png;base64,...
+    let valid_entry = json!({
+        "id": "com.apple.Safari",
+        "name": "Safari",
+        "path": "/Applications/Safari.app",
+        "iconUrl": "/api/assets/abcdef0123456789/native-app-icon.png",
+        "running": true,
+        "frontmost": false,
+        "installed": true,
+        "alwaysAllowed": false
+    });
+    let parsed_entry: DesktopAppEntry = serde_json::from_value(valid_entry.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed_entry).unwrap(), valid_entry);
+
+    // Rejects javascript:, http:, null, or traversal in iconUrl
+    for bad_url in [
+        json!("javascript:alert(1)"),
+        json!("https://evil.example/icon.png"),
+        json!("/api/assets/../secret.png"),
+        json!("data:image/svg+xml;base64,PHN2Zz4="),
+        Value::Null,
+    ] {
+        let mut bad_entry = valid_entry.clone();
+        bad_entry["iconUrl"] = bad_url;
+        assert!(serde_json::from_value::<DesktopAppEntry>(bad_entry).is_err());
+    }
 }

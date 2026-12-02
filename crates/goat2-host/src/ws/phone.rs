@@ -875,6 +875,8 @@ pub fn phone_frame_allowed(frame: &ClientFrame) -> bool {
         | ClientFrame::AnswerPhonePairing { .. }
         | ClientFrame::CancelPhoneInvite { .. }
         | ClientFrame::RemovePhones { .. }
+        // Denied: host-local native app icon URL minting (desktop-only)
+        | ClientFrame::NativeAppIconUrl { .. }
         // Denied: host-local settings, MCP, global skills
         | ClientFrame::UpdateSettings { .. }
         | ClientFrame::UpsertMcpServer { .. }

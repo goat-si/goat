@@ -440,6 +440,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<GlobalSkillsInventory>(&cfg)?;
         export::<SkillSource>(&cfg)?;
         export::<DesktopAppsListing>(&cfg)?;
+        export::<NativeAppIconRef>(&cfg)?;
         export::<McpServerConfig>(&cfg)?;
         export::<McpServerInput>(&cfg)?;
         export::<BuiltInSkillName>(&cfg)?;

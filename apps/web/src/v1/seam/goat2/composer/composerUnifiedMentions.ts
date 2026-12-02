@@ -97,6 +97,8 @@ export interface UnifiedAppItem {
   readonly category: "Apps" | "Recent";
   readonly bundleId: string;
   readonly name: string;
+  readonly bundlePath?: string | undefined;
+  readonly iconUrl?: string | undefined;
   readonly localizedName?: string | undefined;
   readonly running: boolean;
   readonly frontmostBeforeGoat?: boolean | undefined;
@@ -111,6 +113,8 @@ export interface UnifiedWindowItem {
   readonly category: "Apps" | "Windows";
   readonly bundleId: string;
   readonly appName: string;
+  readonly bundlePath?: string | undefined;
+  readonly iconUrl?: string | undefined;
   readonly windowId: string;
   readonly windowTitle: string;
   readonly nested: boolean;
@@ -249,6 +253,8 @@ function appItemFromCuApp(app: CuApp, category: "Apps" | "Recent"): UnifiedAppIt
     category,
     bundleId: app.bundleId,
     name: displayName,
+    ...(app.bundlePath ? { bundlePath: app.bundlePath } : {}),
+    ...(app.iconUrl ? { iconUrl: app.iconUrl } : {}),
     ...(app.localizedName ? { localizedName: app.localizedName } : {}),
     running: app.running,
     ...(app.frontmostBeforeGoat ? { frontmostBeforeGoat: true } : {}),
@@ -269,6 +275,8 @@ function windowItemFromPayload(
     category: nested ? "Apps" : "Windows",
     bundleId: payload.app.bundleId,
     appName,
+    ...(payload.app.bundlePath ? { bundlePath: payload.app.bundlePath } : {}),
+    ...(payload.app.iconUrl ? { iconUrl: payload.app.iconUrl } : {}),
     windowId: payload.window.windowId,
     windowTitle: payload.window.title,
     nested,

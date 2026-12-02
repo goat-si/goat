@@ -81,6 +81,10 @@ function resourceCacheKey(
   cwd: string | null,
   revision?: string | null,
 ): string {
+  // Native app icons are machine-global, not scoped to a single thread or workspace folder.
+  if (resource._tag === "native-app-icon") {
+    return JSON.stringify([environmentId, "", "", revision ?? "", resource]);
+  }
   return JSON.stringify([environmentId, threadId ?? "", cwd ?? "", revision ?? "", resource]);
 }
 
@@ -89,7 +93,8 @@ function isSupportedResource(resource: AssetResource): boolean {
     resource._tag === "attachment" ||
     resource._tag === "workspace-file" ||
     resource._tag === "media-file" ||
-    resource._tag === "draft-workspace-file"
+    resource._tag === "draft-workspace-file" ||
+    resource._tag === "native-app-icon"
   );
 }
 

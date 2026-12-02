@@ -282,17 +282,28 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
           recordMentionPick(item.id, latchQuery);
           editor?.replaceTriggerWithChip(current, {
             type: "composer-app",
-            attrs: createAppChipAttrs(item.bundleId, item.name),
+            attrs: createAppChipAttrs(item.bundleId, item.name, null, {
+              bundlePath: item.bundlePath,
+              iconUrl: item.iconUrl,
+            }),
           });
           break;
         case "window":
           recordMentionPick(item.id, latchQuery);
           editor?.replaceTriggerWithChip(current, {
             type: "composer-app",
-            attrs: createAppChipAttrs(item.bundleId, item.appName, {
-              windowId: item.windowId,
-              title: item.windowTitle,
-            }),
+            attrs: createAppChipAttrs(
+              item.bundleId,
+              item.appName,
+              {
+                windowId: item.windowId,
+                title: item.windowTitle,
+              },
+              {
+                bundlePath: item.bundlePath,
+                iconUrl: item.iconUrl,
+              },
+            ),
           });
           break;
         case "path":

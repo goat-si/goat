@@ -366,6 +366,7 @@ export type * from "./ModelBadge.ts";
 export type * from "./ModelCapabilities.ts";
 export type * from "./ModelSelection.ts";
 export type * from "./NativeAgentSummary.ts";
+export type * from "./NativeAppIconRef.ts";
 export type * from "./NativeItemRef.ts";
 export type * from "./NativeRefStrength.ts";
 export type * from "./NeedsYou.ts";

@@ -939,6 +939,7 @@ fn is_reserved_read_command(frame: &Command) -> bool {
         Command::ListWorktrees { .. }
             | Command::ListComputerUseApps { .. }
             | Command::ListDesktopApps { .. }
+            | Command::NativeAppIconUrl { .. }
             | Command::GetThreadWorkspaceStatus { .. }
     ) || (matches!(frame, Command::ComputerUsePermissions { .. }) && crate::cua::status::serves())
 }
@@ -997,6 +998,10 @@ async fn handle_read_command(host: &Host, key: String, frame: Command) -> Comman
     if let Command::ListDesktopApps { thread_id, .. } = &frame {
         crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
         return Box::pin(list_desktop_apps(host, thread_id.clone())).await;
+    }
+    if let Command::NativeAppIconUrl { app, .. } = &frame {
+        crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
+        return Box::pin(native_app_icon_url(host, app.clone())).await;
     }
     if let Command::GetThreadWorkspaceStatus { thread_id, .. } = &frame {
         crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
@@ -2401,6 +2406,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::SearchAcpRegistry { .. } => 7,
         Command::ChangeThreadWorkspace { .. }
         | Command::CreateAssetUrl { .. }
+        | Command::NativeAppIconUrl { .. }
         | Command::CreateProject { .. }
         | Command::DeleteProject { .. }
         | Command::GetTurnItem { .. }
@@ -3753,6 +3759,10 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
         Command::ListDesktopApps { .. } => Err(Refused::passing(
             Reason::NotAvailable,
             "desktop apps listing is not available on this host",
+        )),
+        Command::NativeAppIconUrl { .. } => Err(Refused::passing(
+            Reason::NotAvailable,
+            "native app icons are not available on this host",
         )),
         Command::RevokeComputerUseApp { thread_id, app, .. } => {
             Box::pin(revoke_computer_use_app(host, thread_id, app)).await
@@ -6631,6 +6641,7 @@ async fn list_desktop_apps(host: &Host, thread_id: Option<ThreadId>) -> CommandR
     let has_app_engine = host.inner.opts.app_engine.is_some();
     let computer_use_enabled = has_app_engine && !computer_use_disabled_by_setting;
     let home_dir = host.inner.opts.skills_home_dir.clone();
+    let assets = host.inner.assets.clone();
 
     let listing = tokio::task::spawn_blocking(move || {
         let always_allowed = match (&desk, &thread_id) {
@@ -6645,7 +6656,9 @@ async fn list_desktop_apps(host: &Host, thread_id: Option<ThreadId>) -> CommandR
             has_app_engine,
             home_dir: home_dir.as_deref(),
         };
-        crate::cua::desktop_apps::list_desktop_apps(&ctx, provider.as_deref())
+        let mut listing = crate::cua::desktop_apps::list_desktop_apps(&ctx, provider.as_deref());
+        crate::cua::desktop_apps::enrich_desktop_app_icons(&mut listing.apps, &assets);
+        listing
     })
     .await
     .map_err(|_| command_error(Reason::Internal, "could not list desktop apps"))?;
@@ -6654,6 +6667,45 @@ async fn list_desktop_apps(host: &Host, thread_id: Option<ThreadId>) -> CommandR
         desktop_apps: Some(listing),
         ..CommandValue::default()
     })
+}
+
+/// Lane CM-5: resolves a native desktop app icon (`.app` path, bundle/app id, or display name)
+/// without triggering OS permission prompts, caches bounded 64x64 PNGs under
+/// `<dataDir>/cache/native-app-icons/`, and mints a `/api/assets/{token}/native-app-icon.png` URL.
+async fn native_app_icon_url(host: &Host, app: goat2_contracts::NativeAppIconRef) -> CommandReply {
+    let assets = host.inner.assets.clone();
+    let provider = host.desktop_apps_provider().cloned();
+    let home_dir = host.inner.opts.skills_home_dir.clone();
+
+    let minted = tokio::task::spawn_blocking(move || {
+        let bundle_path = crate::cua::desktop_apps::find_app_bundle_path(
+            &app,
+            home_dir.as_deref(),
+            provider.as_deref(),
+        )
+        .ok_or(crate::assets::AssetError::NotFound)?;
+        assets.mint_native_app_icon_for_bundle(&bundle_path, true)
+    })
+    .await
+    .map_err(|_| command_error(Reason::Internal, "native app icon lookup did not finish"))?;
+
+    match minted {
+        Ok(url) => Ok(CommandValue {
+            asset_url: Some(url),
+            ..CommandValue::default()
+        }),
+        Err(crate::assets::AssetError::Outside | crate::assets::AssetError::InvalidId) => Err(
+            command_error(Reason::InvalidRequest, "invalid native app bundle path"),
+        ),
+        Err(crate::assets::AssetError::NotFound) => Err(command_error(
+            Reason::AttachmentNotFound,
+            "native app icon was not found",
+        )),
+        Err(_) => Err(command_error(
+            Reason::Internal,
+            "could not resolve native app icon",
+        )),
+    }
 }
 
 /// `handoff_take_over`: the thread, an open request and its kind are checked here; the take over

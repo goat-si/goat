@@ -41,6 +41,12 @@
           "description": "True when this app is the currently frontmost/active desktop application.",
           "type": "boolean"
         },
+        "iconUrl": {
+          "description": "Optional host-served relative asset URL (`/api/assets/<token>/native-app-icon.png`) or\ninline PNG data URL for this app's icon when already cached or resolved without blocking.",
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": "string"
+        },
         "id": {
           "description": "Canonical app identifier used for computer use targeting and approvals (macOS bundle id\nsuch as `\"com.apple.Safari\"`, or display name / executable fallback).",
           "maxLength": 256,

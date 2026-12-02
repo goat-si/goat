@@ -414,3 +414,81 @@ describe("asset URL minted already stale by this clock", () => {
     expect(withLocalMinimumLife({ url: "u", expiresAt: now - 5 }, now).expiresAt).toBe(now + 120_000);
   });
 });
+
+describe("native-app-icon asset URL resolution", () => {
+  it("mints native-app-icon resources via native_app_icon_url and shares cache across threads", async () => {
+    const listeners = new Set<() => void>();
+    const snapshot: HostSnapshot = {
+      state: emptyState(),
+      connection: "open",
+      everConnected: true,
+      disconnectCount: 0,
+      fromCache: false,
+      outbox: [],
+      demo: null,
+    };
+    const command = vi.fn((body: Record<string, unknown>) => {
+      if (body.type === "native_app_icon_url") {
+        return Promise.resolve({
+          ok: true,
+          value: {
+            assetUrl: {
+              relativeUrl: "/api/assets/deadbeef/native-app-icon.png",
+              expiresAt: Date.now() + 300_000,
+            },
+          },
+        });
+      }
+      return Promise.resolve({ ok: false });
+    });
+    const fakeClient = {
+      command,
+      getSnapshot: () => snapshot,
+      subscribe: (cb: () => void) => {
+        listeners.add(cb);
+        return () => listeners.delete(cb);
+      },
+      setDocumentHidden: () => {},
+    } as unknown as HostClient;
+
+    const minted = await mintAssetResourceUrl(
+      fakeClient,
+      { _tag: "native-app-icon", app: { _tag: "app-path", path: "/Applications/Safari.app" } },
+      { threadId: null, cwd: null },
+    );
+    expect(minted?.url).toContain("/api/assets/deadbeef/native-app-icon.png");
+    expect(command).toHaveBeenCalledWith({
+      type: "native_app_icon_url",
+      app: { _tag: "app-path", path: "/Applications/Safari.app" },
+    });
+
+    const resources = [
+      { _tag: "native-app-icon" as const, app: { _tag: "app-id" as const, appId: "com.apple.Safari" } },
+    ];
+    function Probe({ threadId }: { readonly threadId: string }) {
+      const [url] = useAssetUrls(EnvironmentId.make("goat2-local"), resources);
+      return createElement("span", { "data-thread": threadId }, url ?? "loading");
+    }
+
+    command.mockClear();
+    const host = render(
+      createElement(
+        HostProvider,
+        { value: { client: fakeClient, now: () => new Date(), desktop: false, build: null } },
+        createElement(
+          "div",
+          null,
+          createElement(TimelineThreadContext.Provider, { value: "thread-a" }, createElement(Probe, { threadId: "a" })),
+          createElement(TimelineThreadContext.Provider, { value: "thread-b" }, createElement(Probe, { threadId: "b" })),
+        ),
+      ),
+    );
+    for (let i = 0; i < 6; i += 1) {
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+    expect(host.querySelector('[data-thread="a"]')?.textContent).toContain("/api/assets/deadbeef/native-app-icon.png");
+    expect(host.querySelector('[data-thread="b"]')?.textContent).toContain("/api/assets/deadbeef/native-app-icon.png");
+  });
+});

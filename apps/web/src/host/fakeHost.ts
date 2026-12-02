@@ -1055,7 +1055,7 @@ export class FakeHost implements Transport {
     // likewise (ClientFrame StopAgents): a retry runs again and reports the current state.
     // get_thread_workspace_status is a read reserved the same way (C5-37 review P1), and search_threads (P5-S) and
     // workspace search (P3-F).
-    if (frame.type === "handoff_take_over" || frame.type === "stop_agents" || frame.type === "get_thread_workspace_status" || frame.type === "computer_use_permissions" || frame.type === "list_computer_use_apps" || frame.type === "list_desktop_apps" || frame.type === "list_worktrees" || frame.type === "search_threads"
+    if (frame.type === "handoff_take_over" || frame.type === "stop_agents" || frame.type === "get_thread_workspace_status" || frame.type === "computer_use_permissions" || frame.type === "list_computer_use_apps" || frame.type === "list_desktop_apps" || frame.type === "native_app_icon_url" || frame.type === "list_worktrees" || frame.type === "search_threads"
       || frame.type === "workspace_search_entries" || frame.type === "workspace_search_contents") {
       const result = this.run(frame);
       if (!seen) this.results.set(clientRequestId, { args: key, result, rerun: true });
@@ -2117,6 +2117,32 @@ export class FakeHost implements Transport {
         const asset = t.assets?.[frame.attachmentId];
         if (!asset) return this.unavailable("attachment_not_found", "not_found", "This attachment is no longer available.");
         return this.ok({ assetUrl: { relativeUrl: asset.body.startsWith(`data:${asset.mime};base64,`) ? asset.body : `data:${asset.mime};charset=utf-8,${encodeURIComponent(asset.body)}`, expiresAt: Date.parse(this.opts.now()) + 3_600_000 } });
+      }
+      case "native_app_icon_url": {
+        const listing = this.desktopAppsListing ?? DEFAULT_FAKE_DESKTOP_APPS;
+        const appRef = frame.app;
+        if (appRef._tag === "app-path") {
+          const p = appRef.path;
+          if (!p.startsWith("/") || p.includes("..") || !p.toLowerCase().endsWith(".app")) {
+            return this.fail("invalid_request", "Invalid native app bundle path.");
+          }
+        }
+        const matched = listing.apps.find((entry) => {
+          if (appRef._tag === "app-path") return entry.path?.toLowerCase() === appRef.path.toLowerCase();
+          if (appRef._tag === "bundle-id") return entry.bundleId?.toLowerCase() === appRef.bundleId.toLowerCase() || entry.id.toLowerCase() === appRef.bundleId.toLowerCase();
+          if (appRef._tag === "app-id") return entry.bundleId?.toLowerCase() === appRef.appId.toLowerCase() || entry.id.toLowerCase() === appRef.appId.toLowerCase();
+          return (
+            entry.name.toLowerCase() === appRef.displayName.toLowerCase() ||
+            (entry.aliases?.some((a) => a.toLowerCase() === appRef.displayName.toLowerCase()) ?? false)
+          );
+        });
+        if (!matched) {
+          return this.unavailable("not_found", "not_found", "Native app icon was not found.");
+        }
+        const relativeUrl =
+          matched.iconUrl ??
+          "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+        return this.ok({ assetUrl: { relativeUrl, expiresAt: Date.parse(this.opts.now()) + 3_600_000 } });
       }
       // P3-R serves this in the real host (McpApp rows); the demo host does not.
       case "mcp_app_request":

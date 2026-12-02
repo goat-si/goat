@@ -38,6 +38,7 @@ import {
   type SkillSourceKind,
 } from "../../../../composer/composerCatalogTypes.ts";
 import { v1PortalRoot } from "../../base-ui/portalRoot.ts";
+import { buildNativeAppIconRef, NativeAppLogo } from "../../assets/NativeAppLogo.tsx";
 import type { ComposerTriggerKind } from "./composerTriggerEngine.ts";
 import type {
   ComposerTriggerItem,
@@ -123,7 +124,16 @@ function ItemIcon({ item }: { readonly item: ComposerTriggerItem }) {
     case "app":
       return (
         <span className="relative inline-flex shrink-0 items-center justify-center">
-          <MonitorIcon className={iconClass} aria-hidden="true" />
+          <NativeAppLogo
+            app={buildNativeAppIconRef({
+              bundlePath: item.bundlePath,
+              bundleId: item.bundleId,
+              name: item.name,
+            })}
+            iconUrl={item.iconUrl}
+            className="size-3.5"
+            fallback={<MonitorIcon className={iconClass} aria-hidden="true" />}
+          />
           {item.running ? (
             <span
               data-app-running="true"
@@ -134,7 +144,18 @@ function ItemIcon({ item }: { readonly item: ComposerTriggerItem }) {
         </span>
       );
     case "window":
-      return <BrowserIcon className={iconClass} aria-hidden="true" />;
+      return (
+        <NativeAppLogo
+          app={buildNativeAppIconRef({
+            bundlePath: item.bundlePath,
+            bundleId: item.bundleId,
+            name: item.appName,
+          })}
+          iconUrl={item.iconUrl}
+          className="size-3.5"
+          fallback={<BrowserIcon className={iconClass} aria-hidden="true" />}
+        />
+      );
     case "category":
       switch (item.prefix) {
         case "@skill:":
