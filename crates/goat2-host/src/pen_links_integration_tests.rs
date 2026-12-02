@@ -340,6 +340,43 @@ async fn setup_two_hosts() -> TwoHostFixture {
     }
 }
 
+#[tokio::test]
+async fn ui_start_exact_binding_requires_member_and_no_identity_alert() {
+    let fixture = setup_two_hosts().await;
+    assert_eq!(
+        fixture
+            .pen_links
+            .resolve_bound_device(REMOTE_DEVICE_ID)
+            .as_deref(),
+        Some(REMOTE_PEN_NODE)
+    );
+    assert_eq!(fixture.pen_links.resolve_bound_device("Remote Box"), None);
+    assert_eq!(
+        fixture.pen_links.resolve_bound_device(REMOTE_PEN_NODE),
+        None
+    );
+    fixture.local.inner.identity_alerts.raise(
+        REMOTE_PEN_NODE,
+        "changed-device",
+        crate::pen_links::Refusal::NodeChanged {
+            before: REMOTE_DEVICE_ID.into(),
+        },
+        None,
+    );
+    assert_eq!(
+        fixture.pen_links.resolve_bound_device(REMOTE_DEVICE_ID),
+        None
+    );
+    fixture.local.inner.identity_alerts.clear(REMOTE_PEN_NODE);
+    fixture
+        .pen_links
+        .sync(&[member(LOCAL_PEN_NODE, "Local Mac", true)]);
+    assert_eq!(
+        fixture.pen_links.resolve_bound_device(REMOTE_DEVICE_ID),
+        None
+    );
+}
+
 type UiSocket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 

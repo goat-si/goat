@@ -147,6 +147,7 @@ export interface FleetGraphCardProps {
   readonly onSelect: (id: string) => void;
   readonly onClearSelection: () => void;
   readonly onOpenSettings: (machineId: string) => void;
+  readonly onNewThread?: ((machineId: string) => void) | undefined;
 }
 
 export function FleetGraphCard(props: FleetGraphCardProps) {
@@ -337,6 +338,7 @@ export function FleetGraphCard(props: FleetGraphCardProps) {
               <span style={{ ...text(12, 16, INK, 500), maxWidth: 180, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                 {selectedMachine.label}
               </span>
+              {selectedMachine.id !== view.currentMachineId && props.onNewThread ? <button type="button" className="bg-transparent transition-colors hover:bg-[var(--goat2-surface-muted,#F3F3F3)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ border: "none", borderRadius: 6, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", cursor: "pointer", paddingBlock: 2, paddingInline: 7, whiteSpace: "nowrap", ...text(11, 15, MUTED, 500) }} onClick={() => { closeFullscreen(false); props.onNewThread?.(selectedMachine.id); }}>{webT("sidebar.projects.newThreadIn", { name: selectedMachine.label })}</button> : null}
               <button
                 type="button"
                 onClick={() => {

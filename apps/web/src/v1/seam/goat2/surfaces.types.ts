@@ -205,10 +205,12 @@ export declare const V1StartedThreadCanvas: ComponentType<{ threadId: string; ca
 export declare const V1ThreadDetailsPopover: ComponentType<{ threadId: string; card: import("@goat2/contracts-rs").ThreadCard; cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>; agents?: ReactNode }>;
 /** After a started thread: the next new thread starts on the project checkout (v1 drops the draft after a send). */
 export declare function resetNewThreadWorkspace(): void;
+export declare function targetNewThreadMachine(machine: import("@goat2/contracts-rs").MachineRef): void;
 /** Thread mode publishes the host's projects for v1's project lists (the hero's picker). */
 export declare function usePublishHostProjects(projects: ReadonlyArray<import("@goat2/contracts-rs").Project>, unavailable?: string | null): void;
 /** The new thread's start: the chosen project's folder (undefined without a project), its title and its default model. */
 export declare function useNewThreadTarget(): {
+  readonly machine: import("@goat2/contracts-rs").MachineRef | null;
   readonly cwd: string | undefined;
   /** start_thread's projectId (C5-22): the chosen host project; undefined for "No project". */
   readonly projectId: string | undefined;
@@ -1323,6 +1325,7 @@ export declare const V1FleetScreen: ComponentType<{
   readonly onSelectMachine: (machineId: string | null) => void;
   /** A machine row's "Settings…": Settings › Machines on that machine. */
   readonly onOpenSettings: (machineId: string) => void;
+  readonly onNewThread?: ((machineId: string) => void) | undefined;
   /** Optional host cordon toggle callback. */
   readonly onCordonMachine?: ((machineId: string, cordoned: boolean) => void | Promise<void>) | undefined;
   /** Optional host drain toggle callback. */

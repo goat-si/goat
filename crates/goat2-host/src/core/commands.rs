@@ -264,7 +264,7 @@ impl Refused {
     }
     /// A refusal of a passing condition given before the command wrote or sent anything. Use it
     /// only where both hold (see [passing_refusal] for the sites).
-    pub(super) fn passing(reason: Reason, message: impl Into<String>) -> Self {
+    pub(crate) fn passing(reason: Reason, message: impl Into<String>) -> Self {
         Self {
             error: command_error(reason, message),
             passing: true,
@@ -1202,15 +1202,53 @@ async fn handle_read_command(host: &Host, key: String, frame: Command) -> Comman
     Err(command_error(Reason::InvalidRequest, "not a read command"))
 }
 
+/// A start naming this machine's own device id is a local start (kept out of
+/// [handle_merge_back_inner]'s frame: its tests run close to the debug stack limit).
+async fn local_machine_start(host: &Host, frame: &mut Command) {
+    let local = crate::mcp::remote_dispatch::local_device_id(host).await;
+    if let Command::StartThread { machine, .. } = frame
+        && machine.as_ref().map(|m| m.node_id.as_str()) == local.as_deref()
+        && local.is_some()
+    {
+        *machine = None;
+    }
+}
+
+/// A remote start in flight answers repeats with an unknown outcome until it settles.
+#[inline(never)]
+fn reserve_remote_start(host: &Host, key: &str, args: &serde_json::Value) {
+    host.inner.dedupe.lock().expect("dedupe").insert_if_absent(
+        key.to_owned(),
+        DedupeEntry {
+            args: Some(args.clone()),
+            rebuilt: None,
+            reply: Err(command_error(
+                Reason::UnknownOutcome,
+                "remote launch is in progress",
+            )),
+            rerun: true,
+        },
+    );
+}
+
 async fn handle_merge_back_inner(
     host: &Host,
-    frame: Command,
+    mut frame: Command,
     caller_run: Option<CallerRun>,
     conn_id: u64,
     conn_alive: Option<Arc<std::sync::atomic::AtomicBool>>,
 ) -> CommandReply {
     // refresh_providers answers within REFRESH_ANSWER_WITHIN of its arrival.
     let arrived = tokio::time::Instant::now();
+    if matches!(
+        frame,
+        Command::StartThread {
+            machine: Some(_),
+            ..
+        }
+    ) {
+        Box::pin(local_machine_start(host, &mut frame)).await;
+    }
     // A secret answer bypasses DedupeCache, in_flight, and command_lock completely (docs/structure/71
     // I-3): values are never serialized into dedupe args, logged, written to goat.jsonl, or echoed
     // in replies. Per-request serialization happens inside SecretRequests::answer.
@@ -1570,12 +1608,22 @@ async fn handle_merge_back_inner(
             // Pen 2 remote machine open/interest may dial a remote peer: never under the command lock.
             | Command::OpenMachine { .. }
             | Command::SetMachineInterest { .. }
+            | Command::StartThread { machine: Some(_), .. }
     );
     let (guard, answered) = if alongside {
         // Not registered: the first call's entry stays the one repeats see.
         drop(guard);
         (None, None)
     } else if unlocked {
+        if matches!(
+            frame,
+            Command::StartThread {
+                machine: Some(_),
+                ..
+            }
+        ) {
+            reserve_remote_start(host, &key, &args);
+        }
         let (answered, reply) = tokio::sync::watch::channel(None);
         host.inner.in_flight.lock().expect("in flight").insert(
             key.clone(),
@@ -1600,6 +1648,10 @@ async fn handle_merge_back_inner(
                 | Command::GitCreateBranch { .. }
                 | Command::GitCheckoutBranch { .. }
                 | Command::GitDeleteBranch { .. }
+                | Command::StartThread {
+                    machine: Some(_),
+                    ..
+                }
         ),
     };
     // A file save's cached reply keeps no path; a replay rebuilds it from the retry's own arguments
@@ -3503,11 +3555,62 @@ async fn execute_1(
             }
         }
         Command::StartThread {
-            machine: Some(_), ..
-        } => Err(Refused::passing(
-            Reason::NotAvailable,
-            "remote machines are not available yet",
-        )),
+            machine: Some(machine),
+            client_request_id,
+            kind,
+            title,
+            bot_id,
+            parent,
+            side_chat_of,
+            model_selection,
+            runtime_mode,
+            cwd,
+            text,
+            attachments,
+            mode,
+            workspace_strategy,
+            project_id,
+            ..
+        } => {
+            if kind != ThreadKind::User
+                || bot_id.is_some()
+                || parent.is_some()
+                || side_chat_of.is_some()
+                || attachments.as_ref().is_some_and(|a| !a.is_empty())
+                || mode.is_some()
+            {
+                return Err(command_error(
+                    Reason::InvalidRequest,
+                    "unsupported remote start options",
+                )
+                .into());
+            }
+            let model_selection = model_selection.ok_or_else(|| {
+                command_error(Reason::InvalidRequest, "modelSelection is required")
+            })?;
+            if runtime_mode
+                .as_ref()
+                .is_some_and(|m| crate::bot::routing::exceeds(&RuntimeMode::FullAccess, m))
+            {
+                return Err(command_error(Reason::NotAllowed, "unsupported runtime mode").into());
+            }
+            // Boxed: the peer dial and handshake would otherwise grow every command future (stack overflow in debug tests).
+            Box::pin(crate::mcp::remote_dispatch::ui_start_remote(
+                host,
+                &machine,
+                crate::mcp::remote_dispatch::UiStartRequest {
+                    client_request_id,
+                    title,
+                    model_selection,
+                    runtime_mode,
+                    cwd,
+                    text,
+                    workspace_strategy,
+                    project_id,
+                },
+            ))
+            .await
+        }
         Command::StartThread {
             client_request_id,
             kind,

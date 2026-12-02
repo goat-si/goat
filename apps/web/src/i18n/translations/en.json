@@ -1040,6 +1040,8 @@
   "sidebar.projects.showLess": "Show less",
   "sidebar.projects.snoozedRow": "Snoozed · {count}",
   "sidebar.projects.newThreadIn": "New thread in {name}",
+  "thread.remoteTarget": "Run on {name}",
+  "thread.remoteStarted": "Started on {name}",
   "sidebar.projects.moreActionsFor": "More actions for {name}",
   "sidebar.projects.menuNewThread": "New thread in project",
   "sidebar.projects.menuFilterByProject": "Filter by project",

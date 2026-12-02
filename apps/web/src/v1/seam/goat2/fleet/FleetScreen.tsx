@@ -191,6 +191,7 @@ export interface FleetScreenProps {
   readonly selectedMachineId: string | null;
   readonly onSelectMachine: (machineId: string | null) => void;
   readonly onOpenSettings: (machineId: string) => void;
+  readonly onNewThread?: ((machineId: string) => void) | undefined;
   /** Optional host cordon toggle callback (new runs paused on this host). */
   readonly onCordonMachine?: ((machineId: string, cordoned: boolean) => void | Promise<void>) | undefined;
   /** Optional host drain toggle callback (finish active runs then pause). */
@@ -448,6 +449,7 @@ export function FleetScreen(props: FleetScreenProps) {
               onSelect={toggle}
               onClearSelection={() => props.onSelectMachine(null)}
               onOpenSettings={props.onOpenSettings}
+              onNewThread={props.onNewThread}
             />
             <FleetMachinesTable
               view={view}
