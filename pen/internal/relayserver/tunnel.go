@@ -9,9 +9,12 @@ const (
 	// single /v2/tunnel/<nodeId> WebSocket when Server.MaxTunnelStreams is 0 and
 	// Server.MaxActivePerNode is not raised above it.
 	DefaultMaxTunnelStreams = ActiveMax
-	// DefaultMaxTunnelRejectedOpens caps rejected or pending-evicted stream opens per tunnel
-	// socket before the relay closes the tunnel with 4429 to stop OPEN/CLOSE churn.
+	// DefaultMaxTunnelRejectedOpens is the burst cap on rejected or self-evicted stream opens per
+	// tunnel socket before the relay closes the tunnel with 4429 to stop OPEN/CLOSE churn.
 	DefaultMaxTunnelRejectedOpens = 16
+	// DefaultTunnelRejectedOpensPerSec is the refill rate (tokens/s) of each tunnel's rejected-open
+	// decay bucket so sparse transient rejections never kill a healthy long-lived tunnel.
+	DefaultTunnelRejectedOpensPerSec = 1
 	// DefaultTunnelOpensPerSec and DefaultTunnelOpenBurst bound how fast a single tunnel socket
 	// may send FrameOpen; past the bucket the tunnel closes with 4429.
 	DefaultTunnelOpensPerSec = 64
@@ -49,6 +52,17 @@ func (rm *room) allowTunnelOpen(t *sock) bool {
 		return false
 	}
 	t.openBucket.tokens--
+	return true
+}
+
+func (rm *room) consumeTunnelReject(t *sock) bool {
+	burst := float64(rm.srv.maxTunnelRejectedOpens())
+	now := rm.srv.traffic.clock()
+	t.rejectBucket.refill(now, DefaultTunnelRejectedOpensPerSec, burst)
+	if t.rejectBucket.tokens < 1 {
+		return false
+	}
+	t.rejectBucket.tokens--
 	return true
 }
 
@@ -146,12 +160,14 @@ func (rm *room) openTunnelStream(t *sock, clientSID uint32) {
 		rm.rejectTunnelStreamReserved(t, clientSID, wire.CodeCaps)
 		return
 	}
-	rm.makePendingRoom(t.ip)
-	if t.rejectedOpens > rm.srv.maxTunnelRejectedOpens() {
-		up.out.unreserve(2 * sessionFrameCost)
-		t.out.unreserve(sessionFrameCost)
-		rm.closeTunnel(t, wire.CodeCaps, "relay", true)
-		return
+	evictedOwn := rm.makePendingRoomFor(t.ip, t)
+	for range evictedOwn {
+		if !rm.consumeTunnelReject(t) {
+			up.out.unreserve(2 * sessionFrameCost)
+			t.out.unreserve(sessionFrameCost)
+			rm.closeTunnel(t, wire.CodeCaps, "relay", true)
+			return
+		}
 	}
 	roomSID := rm.nextSid()
 	st := &sock{
@@ -185,11 +201,10 @@ func (rm *room) openTunnelStream(t *sock, clientSID uint32) {
 }
 
 // rejectTunnelStreamReserved consumes the caller's sessionFrameCost reservation on t.out to emit
-// a logical FrameClose, or unreserves and closes the tunnel 4429 once rejected opens exceed cap.
-// rm.mu held.
+// a logical FrameClose, or unreserves and closes the tunnel 4429 once rejected opens exhaust the
+// tunnel's decaying reject bucket. rm.mu held.
 func (rm *room) rejectTunnelStreamReserved(t *sock, clientSID uint32, code uint16) {
-	t.rejectedOpens++
-	if t.rejectedOpens > rm.srv.maxTunnelRejectedOpens() {
+	if !rm.consumeTunnelReject(t) {
 		t.out.unreserve(sessionFrameCost)
 		rm.closeTunnel(t, wire.CodeCaps, "relay", true)
 		return
@@ -212,7 +227,6 @@ func (rm *room) closeTunnelStream(st *sock, code uint16, notifyTunnel bool) {
 	if st.closed {
 		return
 	}
-	wasPending := st.pending
 	st.closed = true
 	if st.deadline != nil {
 		st.deadline.Stop()
@@ -230,9 +244,6 @@ func (rm *room) closeTunnelStream(st *sock, code uint16, notifyTunnel bool) {
 	rm.srv.ended(st, code)
 	if t == nil {
 		return
-	}
-	if notifyTunnel && wasPending && code == wire.CodeCaps {
-		t.rejectedOpens++
 	}
 	if st.tunnelHeld {
 		st.tunnelHeld = false

@@ -117,8 +117,9 @@ type Server struct {
 	// MaxTunnelStreams caps concurrent logical streams per /v2/tunnel/<nodeId> socket (0 defaults
 	// to max(DefaultMaxTunnelStreams, MaxActivePerNode)).
 	MaxTunnelStreams int
-	// MaxTunnelRejectedOpens caps rejected/evicted stream opens per /v2/tunnel/<nodeId> socket
-	// before the tunnel closes 4429 (0 defaults to DefaultMaxTunnelRejectedOpens).
+	// MaxTunnelRejectedOpens sets the decaying-bucket burst of rejected/self-evicted stream opens
+	// per /v2/tunnel/<nodeId> socket before the tunnel closes 4429 (0 defaults to
+	// DefaultMaxTunnelRejectedOpens).
 	MaxTunnelRejectedOpens int
 	// TunnelOpensPerSec and TunnelOpenBurst rate-limit logical stream OPEN frames per tunnel
 	// socket (0 uses DefaultTunnelOpensPerSec / DefaultTunnelOpenBurst).
@@ -763,14 +764,14 @@ type sock struct {
 	origin    string
 	challenge []byte
 	ent       *Entitlement
-	// tunnel (roleTunnel: active clientSID -> stream map, open rate bucket & rejected open count;
+	// tunnel (roleTunnel: active clientSID -> stream map, open rate & rejected-open decay buckets;
 	// logical stream: parent tunnel, clientSID, and whether a CLOSE reservation is held on tunnel.out)
-	tunnel        *sock
-	clientSID     uint32
-	streams       map[uint32]*sock
-	tunnelHeld    bool
-	openBucket    tokenBucket
-	rejectedOpens int
+	tunnel       *sock
+	clientSID    uint32
+	streams      map[uint32]*sock
+	tunnelHeld   bool
+	openBucket   tokenBucket
+	rejectBucket tokenBucket
 	// client
 	sid     uint32
 	order   uint64
@@ -992,6 +993,13 @@ const (
 // once (an SSH client or several forwarded connections).
 // Scans only rm.pendingClients (size <= PendingMax), never active sessions in rm.clients.
 func (rm *room) makePendingRoom(ip string) {
+	rm.makePendingRoomFor(ip, nil)
+}
+
+// makePendingRoomFor enforces PendingMax and returns how many evicted pending streams belonged to
+// callerTunnel (0 when callerTunnel is nil).
+func (rm *room) makePendingRoomFor(ip string, callerTunnel *sock) int {
+	evictedOwn := 0
 	for len(rm.pendingClients) >= PendingMax {
 		bySource := make(map[string][]*sock, len(rm.pendingClients))
 		for _, c := range rm.pendingClients {
@@ -1009,8 +1017,12 @@ func (rm *room) makePendingRoom(ip string) {
 				oldest = c
 			}
 		}
+		if callerTunnel != nil && oldest.tunnel == callerTunnel {
+			evictedOwn++
+		}
 		rm.endSession(oldest, wire.CodeCaps)
 	}
+	return evictedOwn
 }
 
 func (k *sock) readLoop() {
@@ -1367,7 +1379,7 @@ func (rm *room) closeSock(k *sock, code uint16) {
 		return
 	}
 	if k.role == roleTunnel {
-		rm.closeTunnel(k, code, "relay", false)
+		rm.closeTunnel(k, code, "relay", rm.uplink != nil)
 		return
 	}
 	if k.closed {

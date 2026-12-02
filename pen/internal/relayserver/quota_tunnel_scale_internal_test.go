@@ -838,3 +838,68 @@ func TestEntitlementBoundQuotaAndV2TunnelOverCapSiblings(t *testing.T) {
 		t.Fatalf("QuotaAccounts after prune = %d, want 0", got)
 	}
 }
+
+func TestV2TunnelRejectBucketDecaysAndSparesNodePromotionRejections(t *testing.T) {
+	lv := newLive(t, DefaultLimits())
+	clk := &fakeClock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)}
+	lv.s.traffic.now = clk.Now
+	lv.s.EnableV2Tunnel = true
+	lv.s.MaxActivePerNode = 1
+	lv.s.MaxTunnelStreams = 2
+	lv.s.MaxTunnelRejectedOpens = 3
+
+	id := newID(t)
+	n := lv.uplink(id, true)
+	tun := dialTunnel(t, lv, id.NodeID(), false)
+
+	// Stream 1 becomes active and holds the single MaxActivePerNode slot.
+	sendFrame(t, tun, wire.Frame{Type: wire.FrameOpen, SID: 1})
+	up1 := n.nextOpen(t)
+	n.data(t, up1, 16)
+	if f := readFrame(t, tun); f.Type != wire.FrameData || f.SID != 1 {
+		t.Fatalf("stream 1 initial frame = %+v, want DATA sid=1", f)
+	}
+
+	// 10 node-side promotion rejections (far past MaxTunnelRejectedOpens=3) must NOT kill the tunnel.
+	for csid := uint32(10); csid < 20; csid++ {
+		sendFrame(t, tun, wire.Frame{Type: wire.FrameOpen, SID: csid})
+		upSID := n.nextOpen(t)
+		n.data(t, upSID, 8)
+		if f := readFrame(t, tun); f.Type != wire.FrameClose || f.SID != csid || f.CloseCode() != wire.CodeCaps {
+			t.Fatalf("promotion reject sid=%d got %+v (code %d), want CLOSE 4429", csid, f, f.CloseCode())
+		}
+		n.wantClose(t, upSID, wire.CodeCaps)
+	}
+
+	// Stream 1 is still healthy.
+	sendFrame(t, tun, wire.Frame{Type: wire.FrameData, SID: 1, Payload: []byte("alive")})
+	if f := n.nextFrame(t, up1); f.Type != wire.FrameData || string(f.Payload) != "alive" {
+		t.Fatalf("stream 1 after promotion rejects = %+v, want DATA alive", f)
+	}
+
+	// Hold a second stream pending so MaxTunnelStreams=2 is full, then trigger 3 immediate
+	// admission rejections (draining the burst of 3 without killing the tunnel).
+	sendFrame(t, tun, wire.Frame{Type: wire.FrameOpen, SID: 2})
+	_ = n.nextOpen(t)
+	for csid := uint32(30); csid < 33; csid++ {
+		sendFrame(t, tun, wire.Frame{Type: wire.FrameOpen, SID: csid})
+		if f := readFrame(t, tun); f.Type != wire.FrameClose || f.SID != csid || f.CloseCode() != wire.CodeCaps {
+			t.Fatalf("burst reject sid=%d got %+v (code %d), want CLOSE 4429", csid, f, f.CloseCode())
+		}
+	}
+
+	// Advancing the clock refills the reject bucket so spread-out rejections do not kill the tunnel.
+	clk.Add(5 * time.Second)
+	for csid := uint32(40); csid < 43; csid++ {
+		sendFrame(t, tun, wire.Frame{Type: wire.FrameOpen, SID: csid})
+		if f := readFrame(t, tun); f.Type != wire.FrameClose || f.SID != csid || f.CloseCode() != wire.CodeCaps {
+			t.Fatalf("post-decay reject sid=%d got %+v (code %d), want CLOSE 4429", csid, f, f.CloseCode())
+		}
+	}
+
+	// One more immediate rejected open past the refilled burst closes the tunnel 4429.
+	sendFrame(t, tun, wire.Frame{Type: wire.FrameOpen, SID: 43})
+	if got := readClose(t, tun); got != int(wire.CodeCaps) {
+		t.Fatalf("tunnel close past reject burst = %d, want %d", got, wire.CodeCaps)
+	}
+}
