@@ -1,25 +1,44 @@
-// Wave A-2 browser tab operations for ScreenRelay.ts (all 22 new ops on top of the original 7).
-// Interactive input ops run over AutomationPort's closed CDP lease; DOM/capture/tab-management ops
+// Browser tab operations for ScreenRelay.ts (Wave A-2 + Wave 2 parity S2-01..S2-08 & S2-19).
+// Interactive input ops run over AutomationPort's closed CDP lease; DOM/capture/tab-management/secret ops
 // run through AutomationPort's typed methods (CaptureRedaction + DeliverySession).
 import type {
   AgentTabRef,
   AutomationPort,
   AutomationReceipt,
-  AutomationRefusal,
   CdpLease,
   CdpProjected,
 } from "../preview/automation/AutomationPort.ts";
-import type { Observation, ObservedElement } from "../preview/automation/Observation.ts";
+import type { ObservedElement } from "../preview/automation/Observation.ts";
+import {
+  serveFetchOp,
+  serveFillCardOp,
+  serveFillLoginOp,
+  serveFillSecretOp,
+  serveReadPageOp,
+  serveScreenshotOp,
+  serveTablessOp,
+} from "./ScreenTabExtras.ts";
+import {
+  attachVerification,
+  captureActionSnapshot,
+  checkCondition,
+  classifyBrowserActionOutcome,
+  findByRoleSelector,
+  findElementForTarget,
+  isRefusal,
+  parseCondition,
+  parseRoleSelector,
+  parseTarget,
+  receiptToOutcome,
+  refused,
+  resolveTargetNode,
+  toCssPoint,
+  type ScreenTabOutcome,
+  type ScreenTabTarget,
+} from "./ScreenTabVerify.ts";
 
-export type ScreenTabOutcome =
-  | {
-      readonly kind: "ok";
-      readonly tabRef?: AgentTabRef;
-      readonly value?: unknown;
-      readonly receipt?: { readonly kind: "dispatched"; readonly requestId: string };
-    }
-  | { readonly kind: "refused"; readonly reason: string }
-  | { readonly kind: "unknown"; readonly reason: string };
+export type { ScreenTabOutcome };
+export { serveTablessOp };
 
 export const EFFECTING_OPS: ReadonlySet<string> = new Set([
   "open",
@@ -41,6 +60,9 @@ export const EFFECTING_OPS: ReadonlySet<string> = new Set([
   "dialog",
   "upload",
   "evaluate",
+  "fill_secret",
+  "fill_login",
+  "fill_card",
 ]);
 
 export const READ_OPS: ReadonlySet<string> = new Set([
@@ -54,26 +76,13 @@ export const READ_OPS: ReadonlySet<string> = new Set([
   "status",
   "read_page",
   "wait_for",
+  "fetch",
 ]);
 
 export const KNOWN_OPS: ReadonlySet<string> = new Set([...EFFECTING_OPS, ...READ_OPS]);
 
-type ScreenTabTarget =
-  | { readonly kind: "ref"; readonly elementRef: { readonly frameId?: string; readonly backendNodeId: number } }
-  | { readonly kind: "selector"; readonly selector: string }
-  | { readonly kind: "point"; readonly point: { readonly x: number; readonly y: number } };
-
-interface ScreenTabCondition {
-  readonly text?: string;
-  readonly urlIncludes?: string;
-  readonly urlGlob?: string;
-  readonly loadState?: "idle" | "loading" | "loaded" | "failed";
-  readonly target?: ScreenTabTarget;
-  readonly enabled?: boolean;
-  readonly checked?: boolean;
-  readonly selected?: boolean;
-  readonly state?: string;
-}
+const MAX_SELECT_VALUES = 64;
+const DEFAULT_WAIT_FOR_TIMEOUT_MS = 15_000;
 
 const MODIFIER_BITS: Readonly<Record<string, number>> = {
   alt: 1,
@@ -102,17 +111,6 @@ const NAMED_KEYS: Readonly<Record<string, { readonly key: string; readonly code:
   PageDown: { key: "PageDown", code: "PageDown", vk: 34 },
 };
 
-const refused = (reason: string): ScreenTabOutcome => ({ kind: "refused", reason });
-
-const isRefusal = (value: unknown): value is AutomationRefusal =>
-  typeof value === "object" && value !== null && (value as { kind?: unknown }).kind === "refused";
-
-function receiptToOutcome(receipt: AutomationReceipt): ScreenTabOutcome {
-  if (receipt.kind === "dispatched") return { kind: "ok", receipt: { kind: "dispatched", requestId: receipt.requestId } };
-  if (receipt.kind === "refused") return refused(receipt.reason);
-  return { kind: "unknown", reason: receipt.reason };
-}
-
 /** Derives a valid ledger sub-requestId from the host's `<epoch>.<client>:<seq>` without exceeding 95 client chars. */
 function stepRequestId(baseId: string, step: string): string {
   const dot = baseId.indexOf(".");
@@ -137,74 +135,6 @@ function parseModifiers(raw: unknown): number | null {
   return mask;
 }
 
-function parseTarget(raw: unknown): ScreenTabTarget | null {
-  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const obj = raw as Record<string, unknown>;
-  if (obj["kind"] === "ref") {
-    const el = obj["elementRef"];
-    if (el === null || typeof el !== "object" || Array.isArray(el)) return null;
-    const node = el as Record<string, unknown>;
-    if (!Number.isSafeInteger(node["backendNodeId"]) || (node["backendNodeId"] as number) <= 0) return null;
-    const frameId = node["frameId"];
-    if (frameId !== undefined && typeof frameId !== "string") return null;
-    return {
-      kind: "ref",
-      elementRef: {
-        backendNodeId: node["backendNodeId"] as number,
-        ...(frameId !== undefined ? { frameId } : {}),
-      },
-    };
-  }
-  if (obj["kind"] === "selector") {
-    const selector = obj["selector"];
-    if (typeof selector !== "string" || selector.length === 0 || selector.length > 2_048) return null;
-    return { kind: "selector", selector };
-  }
-  if (obj["kind"] === "point") {
-    const pt = obj["point"];
-    if (pt === null || typeof pt !== "object" || Array.isArray(pt)) return null;
-    const coords = pt as Record<string, unknown>;
-    if (typeof coords["x"] !== "number" || !Number.isFinite(coords["x"]) || typeof coords["y"] !== "number" || !Number.isFinite(coords["y"])) {
-      return null;
-    }
-    return { kind: "point", point: { x: coords["x"], y: coords["y"] } };
-  }
-  return null;
-}
-
-function parseCondition(raw: unknown): ScreenTabCondition | null {
-  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const obj = raw as Record<string, unknown>;
-  const loadState = obj["loadState"];
-  if (loadState !== undefined && loadState !== "idle" && loadState !== "loading" && loadState !== "loaded" && loadState !== "failed") {
-    return null;
-  }
-  let target: ScreenTabTarget | undefined;
-  if (obj["target"] !== undefined) {
-    const parsed = parseTarget(obj["target"]);
-    if (!parsed) return null;
-    target = parsed;
-  }
-  if (obj["text"] !== undefined && typeof obj["text"] !== "string") return null;
-  if (obj["urlIncludes"] !== undefined && typeof obj["urlIncludes"] !== "string") return null;
-  if (obj["urlGlob"] !== undefined && typeof obj["urlGlob"] !== "string") return null;
-  if (obj["enabled"] !== undefined && typeof obj["enabled"] !== "boolean") return null;
-  if (obj["checked"] !== undefined && typeof obj["checked"] !== "boolean") return null;
-  if (obj["selected"] !== undefined && typeof obj["selected"] !== "boolean") return null;
-  if (obj["state"] !== undefined && typeof obj["state"] !== "string") return null;
-  return {
-    ...(typeof obj["text"] === "string" ? { text: obj["text"] } : {}),
-    ...(typeof obj["urlIncludes"] === "string" ? { urlIncludes: obj["urlIncludes"] } : {}),
-    ...(typeof obj["urlGlob"] === "string" ? { urlGlob: obj["urlGlob"] } : {}),
-    ...(loadState !== undefined ? { loadState } : {}),
-    ...(target !== undefined ? { target } : {}),
-    ...(typeof obj["enabled"] === "boolean" ? { enabled: obj["enabled"] } : {}),
-    ...(typeof obj["checked"] === "boolean" ? { checked: obj["checked"] } : {}),
-    ...(typeof obj["selected"] === "boolean" ? { selected: obj["selected"] } : {}),
-    ...(typeof obj["state"] === "string" ? { state: obj["state"] } : {}),
-  };
-}
-
 function quadCenter(quad: unknown): { readonly x: number; readonly y: number } | null {
   if (!Array.isArray(quad) || quad.length < 8) return null;
   const nums = quad.slice(0, 8);
@@ -214,79 +144,77 @@ function quadCenter(quad: unknown): { readonly x: number; readonly y: number } |
   return { x: Math.round(x), y: Math.round(y) };
 }
 
-function parseRoleSelector(selector: string): { readonly role: string; readonly name?: string } | null {
-  const match = /^role=([a-zA-Z0-9_-]+)(?:\[name=("(?:[^"\\]|\\.)*")(?:\s+s)?\])?$/.exec(selector.trim());
-  if (!match) return null;
-  const role = match[1]?.toLowerCase();
-  if (!role) return null;
-  if (match[2] === undefined) return { role };
-  try {
-    const name = JSON.parse(match[2]) as unknown;
-    return typeof name === "string" ? { role, name } : null;
-  } catch {
-    return null;
-  }
-}
-
-function findByRoleSelector(obs: Observation, parsed: { readonly role: string; readonly name?: string }): ObservedElement | null {
-  return (
-    obs.elements.find(
-      (el) =>
-        el.role.toLowerCase() === parsed.role &&
-        (parsed.name === undefined || el.name === parsed.name || el.text === parsed.name),
-    ) ?? null
-  );
-}
-
-async function resolveTargetNode(
-  port: AutomationPort,
-  tabRef: AgentTabRef,
-  target: ScreenTabTarget,
-): Promise<{ readonly backendNodeId: number } | ScreenTabOutcome> {
-  if (target.kind === "ref") return { backendNodeId: target.elementRef.backendNodeId };
-  if (target.kind === "selector") {
-    const roleQuery = parseRoleSelector(target.selector);
-    if (roleQuery) {
-      const obs = await port.observe(tabRef);
-      if (isRefusal(obs)) return refused(obs.reason);
-      const match = findByRoleSelector(obs, roleQuery);
-      return match ? { backendNodeId: match.backendNodeId } : refused("field_mismatch");
-    }
-    const found = await port.querySelector(tabRef, target.selector);
-    if (isRefusal(found)) return refused(found.reason);
-    if (found.backendNodeId === null) return refused("field_mismatch");
-    return { backendNodeId: found.backendNodeId };
-  }
-  return refused("params_not_allowed");
-}
-
 interface StepState {
   effectStarted: boolean;
   readonly deadline: number;
   readonly now: () => number;
 }
 
-const screenshotScales = new WeakMap<AutomationPort, Map<string, { readonly generation: number; readonly scaleX: number; readonly scaleY: number }>>();
-
-function recordScreenshotScale(port: AutomationPort, tabRef: AgentTabRef, width: number, height: number, cssWidth?: number, cssHeight?: number): void {
-  const scaleX = cssWidth !== undefined && cssWidth > 0 && width > 0 ? width / cssWidth : 1;
-  const scaleY = cssHeight !== undefined && cssHeight > 0 && height > 0 ? height / cssHeight : 1;
-  let byTab = screenshotScales.get(port);
-  if (!byTab) {
-    byTab = new Map();
-    screenshotScales.set(port, byTab);
-  }
-  byTab.set(tabRef.tabId, { generation: tabRef.generation, scaleX, scaleY });
-}
-
-function toCssPoint(port: AutomationPort, tabRef: AgentTabRef, point: { readonly x: number; readonly y: number }): { readonly x: number; readonly y: number } {
-  const entry = screenshotScales.get(port)?.get(tabRef.tabId);
-  if (!entry || entry.generation !== tabRef.generation || (entry.scaleX === 1 && entry.scaleY === 1)) return point;
-  return { x: Math.round(point.x / entry.scaleX), y: Math.round(point.y / entry.scaleY) };
-}
-
 const failStep = (state: StepState, reason: string): ScreenTabOutcome =>
   state.effectStarted ? { kind: "unknown", reason: "lost_channel" } : refused(reason);
+
+async function resolveTargetNodeWithTimeout(
+  port: AutomationPort,
+  tabRef: AgentTabRef,
+  target: ScreenTabTarget,
+  timeoutMs: number | undefined,
+  deadline: number,
+  now: () => number,
+): Promise<{ readonly backendNodeId: number } | ScreenTabOutcome> {
+  if (target.kind === "point" || timeoutMs === undefined || timeoutMs <= 0) {
+    return resolveTargetNode(port, tabRef, target);
+  }
+  const waitBudget = Math.min(timeoutMs, Math.max(0, deadline - now()));
+  const until = now() + waitBudget;
+  const maxPolls = Math.ceil(waitBudget / 100) + 2;
+  let polls = 0;
+  while (true) {
+    if (now() >= deadline) return refused("expired");
+    const found = await resolveTargetNode(port, tabRef, target);
+    if (!("kind" in found) || found.kind !== "refused" || found.reason !== "field_mismatch") return found;
+    polls += 1;
+    const left = Math.min(until, deadline) - now();
+    if (left <= 0 || polls >= maxPolls) return found;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(100, left)));
+  }
+}
+
+async function resolveObservedElementForChecked(
+  port: AutomationPort,
+  tabRef: AgentTabRef,
+  target: ScreenTabTarget,
+  timeoutMs: number | undefined,
+  deadline: number,
+  now: () => number,
+): Promise<{ readonly element: ObservedElement | null } | ScreenTabOutcome> {
+  const waitBudget = timeoutMs !== undefined && timeoutMs > 0 ? Math.min(timeoutMs, Math.max(0, deadline - now())) : 0;
+  const until = now() + waitBudget;
+  const maxPolls = waitBudget > 0 ? Math.ceil(waitBudget / 100) + 2 : 1;
+  let polls = 0;
+  while (true) {
+    if (now() >= deadline) return refused("expired");
+    const obs = await port.observe(tabRef);
+    if (isRefusal(obs)) return refused(obs.reason);
+    let element: ObservedElement | null = null;
+    if (target.kind === "selector") {
+      const roleQuery = parseRoleSelector(target.selector);
+      if (roleQuery) {
+        element = findByRoleSelector(obs, roleQuery);
+      } else {
+        const queried = await port.querySelector(tabRef, target.selector);
+        if (isRefusal(queried)) return refused(queried.reason);
+        element = findElementForTarget(port, tabRef, obs, target, queried.backendNodeId);
+      }
+    } else {
+      element = findElementForTarget(port, tabRef, obs, target, null);
+    }
+    if (element !== null) return { element };
+    polls += 1;
+    const left = Math.min(until, deadline) - now();
+    if (left <= 0 || polls >= maxPolls) return { element: null };
+    await new Promise((resolve) => setTimeout(resolve, Math.min(100, left)));
+  }
+}
 
 async function resolveTargetPoint(
   port: AutomationPort,
@@ -295,9 +223,10 @@ async function resolveTargetPoint(
   target: ScreenTabTarget,
   scrollStepId: string,
   state: StepState,
-): Promise<{ readonly x: number; readonly y: number } | ScreenTabOutcome> {
+  preResolvedNodeId?: number,
+): Promise<{ readonly x: number; readonly y: number; readonly backendNodeId?: number } | ScreenTabOutcome> {
   if (target.kind === "point") return toCssPoint(port, tabRef, target.point);
-  const node = await resolveTargetNode(port, tabRef, target);
+  const node = preResolvedNodeId !== undefined ? { backendNodeId: preResolvedNodeId } : await resolveTargetNode(port, tabRef, target);
   if ("kind" in node) return state.effectStarted ? { kind: "unknown", reason: "lost_channel" } : node;
   const scrolled = await sendEffectStep(lease, "DOM.scrollIntoViewIfNeeded", { backendNodeId: node.backendNodeId }, scrollStepId, state);
   if ("kind" in scrolled) return scrolled;
@@ -307,7 +236,7 @@ async function resolveTargetPoint(
     const quads = quadsRes.result["quads"];
     if (Array.isArray(quads) && quads.length > 0) {
       const center = quadCenter(quads[0]);
-      if (center) return center;
+      if (center) return { ...center, backendNodeId: node.backendNodeId };
     }
   }
   if (state.now() >= state.deadline) return failStep(state, "expired");
@@ -315,7 +244,7 @@ async function resolveTargetPoint(
   if (isRefusal(boxRes)) return failStep(state, boxRes.reason);
   const model = boxRes.result["model"] as Record<string, CdpProjected> | undefined;
   const center = quadCenter(model?.["content"]);
-  return center ?? failStep(state, "unavailable");
+  return center ? { ...center, backendNodeId: node.backendNodeId } : failStep(state, "unavailable");
 }
 
 async function sendEffectStep(
@@ -373,131 +302,6 @@ function keyDescriptor(rawKey: string, modifiers: number): { readonly key: strin
   return { key: rawKey };
 }
 
-/** Linear-time wildcard matcher (`*` and `?`) with zero regex backtracking. */
-function globMatches(pattern: string, value: string): boolean {
-  let p = 0;
-  let v = 0;
-  let star = -1;
-  let match = 0;
-  while (v < value.length) {
-    if (p < pattern.length && (pattern[p] === "?" || pattern[p] === value[v])) {
-      p += 1;
-      v += 1;
-    } else if (p < pattern.length && pattern[p] === "*") {
-      star = p;
-      match = v;
-      p += 1;
-    } else if (star !== -1) {
-      p = star + 1;
-      match += 1;
-      v = match;
-    } else {
-      return false;
-    }
-  }
-  while (p < pattern.length && pattern[p] === "*") p += 1;
-  return p === pattern.length;
-}
-
-function findElementForTarget(
-  port: AutomationPort,
-  tabRef: AgentTabRef,
-  obs: Observation,
-  target: ScreenTabTarget,
-  resolvedNodeId: number | null,
-): ObservedElement | null {
-  if (target.kind === "ref") {
-    return obs.elements.find((el) => el.backendNodeId === target.elementRef.backendNodeId) ?? null;
-  }
-  if (target.kind === "selector") {
-    if (resolvedNodeId === null) return null;
-    return obs.elements.find((el) => el.backendNodeId === resolvedNodeId) ?? null;
-  }
-  const { x, y } = toCssPoint(port, tabRef, target.point);
-  return (
-    obs.elements.find(
-      (el) =>
-        el.bounds !== undefined &&
-        x >= el.bounds.x &&
-        x <= el.bounds.x + el.bounds.width &&
-        y >= el.bounds.y &&
-        y <= el.bounds.y + el.bounds.height,
-    ) ?? null
-  );
-}
-
-async function checkCondition(
-  port: AutomationPort,
-  tabRef: AgentTabRef,
-  condition: ScreenTabCondition,
-): Promise<{ readonly met: boolean; readonly url: string; readonly title: string; readonly navPhase: string } | ScreenTabOutcome> {
-  const status = await port.tabStatus(tabRef);
-  if (isRefusal(status)) return refused(status.reason);
-  let met = true;
-  if (condition.loadState !== undefined && status.navPhase !== condition.loadState) met = false;
-  if (met && condition.urlIncludes !== undefined && !status.url.includes(condition.urlIncludes)) met = false;
-  if (met && condition.urlGlob !== undefined && !globMatches(condition.urlGlob, status.url)) met = false;
-
-  const needsObserve = condition.text !== undefined || condition.target !== undefined;
-  if (met && needsObserve) {
-    const obs = await port.observe(tabRef);
-    if (isRefusal(obs)) return refused(obs.reason);
-    if (condition.text !== undefined) {
-      const needle = condition.text;
-      const hasText =
-        obs.title.includes(needle) ||
-        obs.elements.some((el) => (el.text?.includes(needle) ?? false) || (el.name?.includes(needle) ?? false));
-      if (!hasText) met = false;
-    }
-    if (met && condition.target !== undefined) {
-      let element: ObservedElement | null = null;
-      if (condition.target.kind === "selector") {
-        const roleQuery = parseRoleSelector(condition.target.selector);
-        if (roleQuery) {
-          element = findByRoleSelector(obs, roleQuery);
-        } else {
-          const queried = await port.querySelector(tabRef, condition.target.selector);
-          if (isRefusal(queried)) return refused(queried.reason);
-          element = findElementForTarget(port, tabRef, obs, condition.target, queried.backendNodeId);
-        }
-      } else {
-        element = findElementForTarget(port, tabRef, obs, condition.target, null);
-      }
-      if (!element) {
-        met = condition.state === "hidden" || condition.state === "detached";
-      } else {
-        const states = element.states ?? [];
-        if (condition.enabled !== undefined) {
-          const isEnabled = !states.includes("disabled");
-          if (isEnabled !== condition.enabled) met = false;
-        }
-        if (met && condition.checked !== undefined) {
-          const isChecked = element.field?.checked ?? states.includes("checked");
-          if (isChecked !== condition.checked) met = false;
-        }
-        if (met && condition.selected !== undefined) {
-          const isSelected = states.includes("selected");
-          if (isSelected !== condition.selected) met = false;
-        }
-        if (met && condition.state !== undefined) {
-          if (condition.state === "visible") {
-            if (states.includes("offscreen") || states.includes("occluded")) met = false;
-          } else if (condition.state === "hidden") {
-            if (!states.includes("offscreen") && !states.includes("occluded")) met = false;
-          } else if (condition.state === "detached") {
-            met = false;
-          } else if (condition.state !== "attached") {
-            if (!states.includes(condition.state as ObservedElement["states"] extends ReadonlyArray<infer S> | undefined ? S : never)) {
-              met = false;
-            }
-          }
-        }
-      }
-    }
-  }
-  return { met, url: status.url, title: status.title, navPhase: status.navPhase };
-}
-
 async function withLease(
   port: AutomationPort,
   tabRef: AgentTabRef,
@@ -551,40 +355,7 @@ async function clickAt(
   return primaryReceipt ? receiptToOutcome(primaryReceipt) : failStep(state, "unavailable");
 }
 
-/** Handles tabless ops (`list_tabs`, `select_tab`). Returns null if op requires a `tabRef`. */
-export async function serveTablessOp(
-  port: AutomationPort,
-  op: string,
-  request: Record<string, unknown>,
-  maxReplyBytes: number,
-): Promise<ScreenTabOutcome | null> {
-  if (op === "list_tabs") {
-    const listed = await port.listTabs();
-    if (isRefusal(listed)) return refused(listed.reason);
-    const value = { tabs: listed.tabs };
-    return Buffer.byteLength(JSON.stringify(value), "utf8") <= maxReplyBytes ? { kind: "ok", value } : refused("unavailable");
-  }
-  if (op === "select_tab") {
-    const tabId = request["tabId"];
-    const url = request["url"];
-    if ((tabId !== undefined && typeof tabId !== "string") || (url !== undefined && typeof url !== "string")) {
-      return refused("params_not_allowed");
-    }
-    const selected = await port.selectTab({
-      ...(typeof tabId === "string" ? { tabId } : {}),
-      ...(typeof url === "string" ? { url } : {}),
-    });
-    if (isRefusal(selected)) return refused(selected.reason);
-    return {
-      kind: "ok",
-      tabRef: selected.tabRef,
-      value: { owner: selected.owner, url: selected.url, title: selected.title },
-    };
-  }
-  return null;
-}
-
-/** Serves the 20 new per-tab operations (all ops beyond the original 7 and the 2 tabless ops). */
+/** Serves per-tab operations beyond the original core relay ops. */
 export async function serveExtendedTabOp(input: {
   readonly port: AutomationPort;
   readonly op: string;
@@ -603,26 +374,98 @@ export async function serveExtendedTabOp(input: {
       const button = request["button"] ?? "left";
       const count = request["count"] ?? 1;
       const modifiers = parseModifiers(request["modifiers"]);
-      if (!target || (button !== "left" && button !== "right") || !Number.isSafeInteger(count) || (count as number) < 1 || (count as number) > 3 || modifiers === null) {
+      const checked = request["checked"];
+      const timeoutMs = request["timeoutMs"];
+      if (
+        !target ||
+        (button !== "left" && button !== "right") ||
+        !Number.isSafeInteger(count) ||
+        (count as number) < 1 ||
+        (count as number) > 3 ||
+        modifiers === null ||
+        (checked !== undefined && typeof checked !== "boolean") ||
+        (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || (timeoutMs as number) < 0))
+      ) {
         return refused("params_not_allowed");
       }
+      const waitMs = typeof timeoutMs === "number" ? timeoutMs : undefined;
+      let preResolvedNodeId: number | undefined;
+      if (typeof checked === "boolean") {
+        const obsEl = await resolveObservedElementForChecked(port, tabRef, target, waitMs, deadline, now);
+        if ("kind" in obsEl) return obsEl;
+        if (obsEl.element) {
+          const currentChecked = obsEl.element.field?.checked ?? obsEl.element.states?.includes("checked") ?? false;
+          if (currentChecked === checked) {
+            return {
+              kind: "ok",
+              value: {
+                pressed: false,
+                checked: currentChecked,
+                _verification: { verdict: "confirmed", evidence: ["observed:already_in_state"] },
+              },
+            };
+          }
+          preResolvedNodeId = obsEl.element.backendNodeId;
+        }
+      }
+      if (preResolvedNodeId === undefined && target.kind !== "point" && waitMs !== undefined && waitMs > 0) {
+        const resolved = await resolveTargetNodeWithTimeout(port, tabRef, target, waitMs, deadline, now);
+        if ("kind" in resolved) return resolved;
+        preResolvedNodeId = resolved.backendNodeId;
+      }
+      const targetNodeForVerify = preResolvedNodeId ?? (target.kind === "ref" ? target.elementRef.backendNodeId : undefined);
+      const before = await captureActionSnapshot(port, tabRef, {
+        ...(targetNodeForVerify !== undefined ? { targetBackendNodeId: targetNodeForVerify } : {}),
+        deadline,
+        now,
+      });
       const steps = newSteps();
-      return withLease(port, tabRef, async (lease) => {
-        const pt = await resolveTargetPoint(port, lease, tabRef, target, stepRequestId(id, "s0"), steps);
+      const outcome = await withLease(port, tabRef, async (lease) => {
+        const pt = await resolveTargetPoint(port, lease, tabRef, target, stepRequestId(id, "s0"), steps, preResolvedNodeId);
         if ("kind" in pt) return pt;
         return clickAt(lease, pt, { button, count: count as number, modifiers, id }, steps);
       });
+      if (outcome.kind !== "ok" || !before) return outcome;
+      const after = await captureActionSnapshot(port, tabRef, {
+        ...(targetNodeForVerify !== undefined ? { targetBackendNodeId: targetNodeForVerify } : {}),
+        deadline,
+        now,
+      });
+      return attachVerification(outcome, classifyBrowserActionOutcome("click", before, after));
     }
     case "hover": {
       const target = parseTarget(request["target"]);
-      if (!target) return refused("params_not_allowed");
+      const timeoutMs = request["timeoutMs"];
+      if (!target || (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || (timeoutMs as number) < 0))) {
+        return refused("params_not_allowed");
+      }
+      const waitMs = typeof timeoutMs === "number" ? timeoutMs : undefined;
+      let preResolvedNodeId: number | undefined;
+      if (target.kind !== "point" && waitMs !== undefined && waitMs > 0) {
+        const resolved = await resolveTargetNodeWithTimeout(port, tabRef, target, waitMs, deadline, now);
+        if ("kind" in resolved) return resolved;
+        preResolvedNodeId = resolved.backendNodeId;
+      }
+      const targetNodeForVerify = preResolvedNodeId ?? (target.kind === "ref" ? target.elementRef.backendNodeId : undefined);
+      const before = await captureActionSnapshot(port, tabRef, {
+        ...(targetNodeForVerify !== undefined ? { targetBackendNodeId: targetNodeForVerify } : {}),
+        deadline,
+        now,
+      });
       const steps = newSteps();
-      return withLease(port, tabRef, async (lease) => {
-        const pt = await resolveTargetPoint(port, lease, tabRef, target, stepRequestId(id, "s0"), steps);
+      const outcome = await withLease(port, tabRef, async (lease) => {
+        const pt = await resolveTargetPoint(port, lease, tabRef, target, stepRequestId(id, "s0"), steps, preResolvedNodeId);
         if ("kind" in pt) return pt;
         const moved = await sendEffectStep(lease, "Input.dispatchMouseEvent", { type: "mouseMoved", x: pt.x, y: pt.y }, id, steps);
         return "kind" in moved ? moved : receiptToOutcome(moved.receipt);
       });
+      if (outcome.kind !== "ok" || !before) return outcome;
+      const after = await captureActionSnapshot(port, tabRef, {
+        ...(targetNodeForVerify !== undefined ? { targetBackendNodeId: targetNodeForVerify } : {}),
+        deadline,
+        now,
+      });
+      return attachVerification(outcome, classifyBrowserActionOutcome("hover", before, after));
     }
     case "type_text": {
       const text = request["text"];
@@ -630,8 +473,14 @@ export async function serveExtendedTabOp(input: {
       const rawTarget = request["target"];
       const target = rawTarget === undefined ? undefined : parseTarget(rawTarget);
       if (rawTarget !== undefined && !target) return refused("params_not_allowed");
+      const targetNodeForVerify = target?.kind === "ref" ? target.elementRef.backendNodeId : undefined;
+      const before = await captureActionSnapshot(port, tabRef, {
+        ...(targetNodeForVerify !== undefined ? { targetBackendNodeId: targetNodeForVerify } : {}),
+        deadline,
+        now,
+      });
       const steps = newSteps();
-      return withLease(port, tabRef, async (lease) => {
+      const outcome = await withLease(port, tabRef, async (lease) => {
         if (target) {
           const pt = await resolveTargetPoint(port, lease, tabRef, target, stepRequestId(id, "c0"), steps);
           if ("kind" in pt) return pt;
@@ -641,6 +490,13 @@ export async function serveExtendedTabOp(input: {
         const inserted = await sendEffectStep(lease, "Input.insertText", { text }, id, steps);
         return "kind" in inserted ? inserted : receiptToOutcome(inserted.receipt);
       });
+      if (outcome.kind !== "ok" || !before) return outcome;
+      const after = await captureActionSnapshot(port, tabRef, {
+        ...(targetNodeForVerify !== undefined ? { targetBackendNodeId: targetNodeForVerify } : {}),
+        deadline,
+        now,
+      });
+      return attachVerification(outcome, classifyBrowserActionOutcome("type_text", before, after));
     }
     case "press_key": {
       const key = request["key"];
@@ -648,9 +504,10 @@ export async function serveExtendedTabOp(input: {
       if (typeof key !== "string" || key.length === 0 || key.length > 64 || modifiers === null) {
         return refused("params_not_allowed");
       }
+      const before = await captureActionSnapshot(port, tabRef, { deadline, now });
       const desc = keyDescriptor(key, modifiers);
       const steps = newSteps();
-      return withLease(port, tabRef, async (lease) => {
+      const outcome = await withLease(port, tabRef, async (lease) => {
         const downParams: Record<string, unknown> = {
           type: "keyDown",
           key: desc.key,
@@ -672,6 +529,9 @@ export async function serveExtendedTabOp(input: {
         if ("kind" in up) return up;
         return receiptToOutcome(down.receipt);
       });
+      if (outcome.kind !== "ok" || !before) return outcome;
+      const after = await captureActionSnapshot(port, tabRef, { deadline, now });
+      return attachVerification(outcome, classifyBrowserActionOutcome("press_key", before, after));
     }
     case "scroll": {
       const deltaX = request["deltaX"] ?? 0;
@@ -689,6 +549,7 @@ export async function serveExtendedTabOp(input: {
       }
       const steps = newSteps();
       return withLease(port, tabRef, async (lease) => {
+        const before = await captureActionSnapshot(port, tabRef, { lease, readScroll: true, deadline, now });
         let point: { readonly x: number; readonly y: number } = { x: 100, y: 100 };
         if (target) {
           const pt = await resolveTargetPoint(port, lease, tabRef, target, stepRequestId(id, "s0"), steps);
@@ -710,15 +571,24 @@ export async function serveExtendedTabOp(input: {
           id,
           steps,
         );
-        return "kind" in wheel ? wheel : receiptToOutcome(wheel.receipt);
+        const outcome = "kind" in wheel ? wheel : receiptToOutcome(wheel.receipt);
+        if (outcome.kind !== "ok" || !before) return outcome;
+        const after = await captureActionSnapshot(port, tabRef, { lease, readScroll: true, deadline, now });
+        return attachVerification(outcome, classifyBrowserActionOutcome("scroll", before, after));
       });
     }
     case "set_value": {
       const target = parseTarget(request["target"]);
       const text = request["text"];
       if (!target || typeof text !== "string") return refused("params_not_allowed");
+      const targetNodeForVerify = target.kind === "ref" ? target.elementRef.backendNodeId : undefined;
+      const before = await captureActionSnapshot(port, tabRef, {
+        ...(targetNodeForVerify !== undefined ? { targetBackendNodeId: targetNodeForVerify } : {}),
+        deadline,
+        now,
+      });
       const steps = newSteps();
-      return withLease(port, tabRef, async (lease) => {
+      const outcome = await withLease(port, tabRef, async (lease) => {
         const pt = await resolveTargetPoint(port, lease, tabRef, target, stepRequestId(id, "c0"), steps);
         if ("kind" in pt) return pt;
         const clicked = await clickAt(lease, pt, { button: "left", count: 1, modifiers: 0, id, stepPrefix: "c" }, steps);
@@ -744,13 +614,21 @@ export async function serveExtendedTabOp(input: {
         const inserted = await sendEffectStep(lease, "Input.insertText", { text }, id, steps);
         return "kind" in inserted ? inserted : receiptToOutcome(inserted.receipt);
       });
+      if (outcome.kind !== "ok" || !before) return outcome;
+      const after = await captureActionSnapshot(port, tabRef, {
+        ...(targetNodeForVerify !== undefined ? { targetBackendNodeId: targetNodeForVerify } : {}),
+        deadline,
+        now,
+      });
+      return attachVerification(outcome, classifyBrowserActionOutcome("set_value", before, after));
     }
     case "drag": {
       const from = parseTarget(request["from"]);
       const to = parseTarget(request["to"]);
       if (!from || !to) return refused("params_not_allowed");
+      const before = await captureActionSnapshot(port, tabRef, { deadline, now });
       const steps = newSteps();
-      return withLease(port, tabRef, async (lease) => {
+      const outcome = await withLease(port, tabRef, async (lease) => {
         const start = await resolveTargetPoint(port, lease, tabRef, from, stepRequestId(id, "f0"), steps);
         if ("kind" in start) return start;
         const end = await resolveTargetPoint(port, lease, tabRef, to, stepRequestId(id, "t0"), steps);
@@ -783,6 +661,9 @@ export async function serveExtendedTabOp(input: {
         );
         return "kind" in rel ? rel : receiptToOutcome(rel.receipt);
       });
+      if (outcome.kind !== "ok" || !before) return outcome;
+      const after = await captureActionSnapshot(port, tabRef, { deadline, now });
+      return attachVerification(outcome, classifyBrowserActionOutcome("drag", before, after));
     }
     case "select_text": {
       const target = parseTarget(request["target"]);
@@ -819,23 +700,36 @@ export async function serveExtendedTabOp(input: {
       const target = parseTarget(request["target"]);
       const value = request["value"];
       const label = request["label"];
+      const values = request["values"];
+      const validValues =
+        values === undefined ||
+        (Array.isArray(values) &&
+          values.length >= 1 &&
+          values.length <= MAX_SELECT_VALUES &&
+          values.every((item): item is string => typeof item === "string"));
       if (
         !target ||
         (value !== undefined && typeof value !== "string") ||
         (label !== undefined && typeof label !== "string") ||
-        (value === undefined && label === undefined)
+        !validValues ||
+        (value === undefined && label === undefined && values === undefined)
       ) {
         return refused("params_not_allowed");
       }
       const node = await resolveTargetNode(port, tabRef, target);
       if ("kind" in node) return node;
-      return receiptToOutcome(
+      const before = await captureActionSnapshot(port, tabRef, { targetBackendNodeId: node.backendNodeId, deadline, now });
+      const outcome = receiptToOutcome(
         await port.selectOption(id, tabRef, node.backendNodeId, {
           ...(typeof value === "string" ? { value } : {}),
           ...(typeof label === "string" ? { label } : {}),
+          ...(Array.isArray(values) ? { values: values as ReadonlyArray<string> } : {}),
           deadlineAt: deadline,
         }),
       );
+      if (outcome.kind !== "ok" || !before) return outcome;
+      const after = await captureActionSnapshot(port, tabRef, { targetBackendNodeId: node.backendNodeId, deadline, now });
+      return attachVerification(outcome, classifyBrowserActionOutcome("select", before, after));
     }
     case "upload": {
       const target = parseTarget(request["target"]);
@@ -845,16 +739,24 @@ export async function serveExtendedTabOp(input: {
       }
       const node = await resolveTargetNode(port, tabRef, target);
       if ("kind" in node) return node;
-      return receiptToOutcome(await port.uploadFiles(id, tabRef, node.backendNodeId, files, { deadlineAt: deadline }));
+      const before = await captureActionSnapshot(port, tabRef, { targetBackendNodeId: node.backendNodeId, deadline, now });
+      const outcome = receiptToOutcome(await port.uploadFiles(id, tabRef, node.backendNodeId, files, { deadlineAt: deadline }));
+      if (outcome.kind !== "ok" || !before) return outcome;
+      const after = await captureActionSnapshot(port, tabRef, { targetBackendNodeId: node.backendNodeId, deadline, now });
+      return attachVerification(outcome, classifyBrowserActionOutcome("upload", before, after));
     }
     case "reload": {
       const ignoreCache = request["ignoreCache"];
       if (ignoreCache !== undefined && typeof ignoreCache !== "boolean") return refused("params_not_allowed");
+      const before = await captureActionSnapshot(port, tabRef, { deadline, now });
       const steps = newSteps();
-      return withLease(port, tabRef, async (lease) => {
+      const outcome = await withLease(port, tabRef, async (lease) => {
         const res = await sendEffectStep(lease, "Page.reload", { ...(ignoreCache !== undefined ? { ignoreCache } : {}) }, id, steps);
         return "kind" in res ? res : receiptToOutcome(res.receipt);
       });
+      if (outcome.kind !== "ok" || !before) return outcome;
+      const after = await captureActionSnapshot(port, tabRef, { deadline, now });
+      return attachVerification(outcome, classifyBrowserActionOutcome("reload", before, after));
     }
     case "dialog": {
       const accept = request["accept"];
@@ -862,8 +764,9 @@ export async function serveExtendedTabOp(input: {
       if (typeof accept !== "boolean" || (promptText !== undefined && typeof promptText !== "string")) {
         return refused("params_not_allowed");
       }
+      const before = await captureActionSnapshot(port, tabRef, { readDialog: true, deadline, now });
       const steps = newSteps();
-      return withLease(port, tabRef, async (lease) => {
+      const outcome = await withLease(port, tabRef, async (lease) => {
         const res = await sendEffectStep(
           lease,
           "Page.handleJavaScriptDialog",
@@ -873,6 +776,9 @@ export async function serveExtendedTabOp(input: {
         );
         return "kind" in res ? res : receiptToOutcome(res.receipt);
       });
+      if (outcome.kind !== "ok" || !before) return outcome;
+      const after = await captureActionSnapshot(port, tabRef, { readDialog: true, deadline, now });
+      return attachVerification(outcome, classifyBrowserActionOutcome("dialog", before, after));
     }
     case "claim": {
       const res = await port.claimTab(id, tabRef, { deadlineAt: deadline });
@@ -893,42 +799,18 @@ export async function serveExtendedTabOp(input: {
       if (isRefusal(status)) return refused(status.reason);
       return { kind: "ok", value: status };
     }
-    case "read_page": {
-      const maxChars = request["maxChars"];
-      if (maxChars !== undefined && (!Number.isSafeInteger(maxChars) || (maxChars as number) < 1)) {
-        return refused("params_not_allowed");
-      }
-      const cap = typeof maxChars === "number" ? maxChars : undefined;
-      // Leave headroom in observe()'s total text budget for title/url/frame slots so small maxChars still reads body text.
-      const obs = await port.observe(tabRef, cap !== undefined ? { limits: { maxTextChars: cap + 16_384 } } : undefined);
-      if (isRefusal(obs)) return refused(obs.reason);
-      const chunks: string[] = [];
-      for (const el of obs.elements) {
-        if (el.omitted !== undefined) continue;
-        const piece = el.text?.trim() || (el.role !== "text" ? el.name?.trim() : "");
-        if (piece) chunks.push(piece);
-      }
-      let text = chunks.join("\n");
-      let cut = false;
-      if (cap !== undefined && text.length > cap) {
-        text = text.slice(0, cap);
-        cut = true;
-      }
-      const value = { url: obs.url, title: obs.title, text, truncated: obs.truncated || cut, omitted: obs.omitted };
-      return Buffer.byteLength(JSON.stringify(value), "utf8") <= maxReplyBytes ? { kind: "ok", value } : refused("unavailable");
-    }
-    case "screenshot": {
-      const captured = await port.capturePng(tabRef, { deadlineAt: deadline });
-      if (isRefusal(captured)) return refused(captured.reason);
-      recordScreenshotScale(port, tabRef, captured.width, captured.height, captured.cssWidth, captured.cssHeight);
-      const value = {
-        mimeType: captured.mimeType,
-        base64: Buffer.from(captured.png).toString("base64"),
-        width: captured.width,
-        height: captured.height,
-      };
-      return Buffer.byteLength(JSON.stringify(value), "utf8") <= maxReplyBytes ? { kind: "ok", value } : refused("unavailable");
-    }
+    case "read_page":
+      return serveReadPageOp(input);
+    case "screenshot":
+      return serveScreenshotOp(input);
+    case "fetch":
+      return serveFetchOp(input);
+    case "fill_secret":
+      return serveFillSecretOp(input);
+    case "fill_login":
+      return serveFillLoginOp(input);
+    case "fill_card":
+      return serveFillCardOp(input);
     case "verify_state": {
       const condition = parseCondition(request["condition"]);
       if (!condition) return refused("params_not_allowed");
@@ -942,7 +824,7 @@ export async function serveExtendedTabOp(input: {
       if (!condition || (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || (timeoutMs as number) < 0))) {
         return refused("params_not_allowed");
       }
-      const waitBudget = Math.min(typeof timeoutMs === "number" ? timeoutMs : 5_000, Math.max(0, deadline - now()));
+      const waitBudget = Math.min(typeof timeoutMs === "number" ? timeoutMs : DEFAULT_WAIT_FOR_TIMEOUT_MS, Math.max(0, deadline - now()));
       const until = now() + waitBudget;
       const maxPolls = Math.ceil(waitBudget / 100) + 2;
       let polls = 0;

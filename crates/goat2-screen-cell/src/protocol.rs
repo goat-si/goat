@@ -18,6 +18,9 @@ use std::{
 const FRAME: usize = 256 * 1024;
 const MAX_BINDINGS: usize = 4096;
 const MAX_BINDING_BYTES: usize = 2048;
+const MAX_JOURNAL_ENTRIES: usize = 128;
+const MAX_JOURNAL_BYTES: usize = 16 * 1024;
+const MAX_PARTIAL_BYTES: usize = 16 * 1024;
 const CODE_MODE_MAX_CALLS: usize = 64;
 const CODE_MODE_DEFAULT_PENDING: usize = 8;
 const MAX_GOAT_CALLS_PER_TOOL: usize = 16;
@@ -451,6 +454,9 @@ struct Bridge {
     host_error_bytes: usize,
     host_errors_truncated: bool,
     host_errors_may_have_landed: bool,
+    journal: Vec<Json>,
+    journal_bytes: usize,
+    journal_truncated: bool,
     console: Vec<String>,
     console_bytes: usize,
     console_truncated: bool,
@@ -524,6 +530,33 @@ impl Bridge {
             return Err("screen call limit exceeded");
         }
         Ok((data, target))
+    }
+
+    fn record_journal(&mut self, call_id: u64, method: &str, ok: bool, error: Option<&Json>) {
+        if self.journal.len() >= MAX_JOURNAL_ENTRIES {
+            self.journal_truncated = true;
+            return;
+        }
+        let mut entry = json!({
+            "callId": call_id,
+            "method": method,
+            "ok": ok,
+        });
+        if let Some(err) = error {
+            if let Some(code) = err.get("code").and_then(Json::as_str) {
+                entry["errorCode"] = json!(code);
+            }
+            if host_error_may_have_landed(err) {
+                entry["mayHaveLanded"] = json!(true);
+            }
+        }
+        let size = serde_json::to_vec(&entry).map_or(usize::MAX, |bytes| bytes.len());
+        if size <= MAX_JOURNAL_BYTES.saturating_sub(self.journal_bytes) {
+            self.journal_bytes += size;
+            self.journal.push(entry);
+        } else {
+            self.journal_truncated = true;
+        }
     }
 
     fn reply_binding(&mut self, pending: &Pending, envelope: &Json) -> Option<u64> {
@@ -608,6 +641,8 @@ fn is_task_goat_path(path: &str) -> bool {
 struct Engine {
     dispatch: Option<Persistent<Function<'static>>>,
     receipt: Option<Persistent<Function<'static>>>,
+    reset_results: Option<Persistent<Function<'static>>>,
+    read_results: Option<Persistent<Function<'static>>>,
     /// {plainCell, sloppyProbe, keptCell} from CELL_SCOPE, in the trusted context.
     scope: Option<Persistent<rquickjs::Object<'static>>>,
     bridge: Rc<RefCell<Bridge>>,
@@ -634,6 +669,8 @@ impl Drop for Engine {
         self.tracked.borrow_mut().clear();
         self.dispatch.take();
         self.receipt.take();
+        self.reset_results.take();
+        self.read_results.take();
         self.scope.take();
         self.ctx.take();
         self.trusted.take();
@@ -731,11 +768,14 @@ impl Engine {
             host_error_bytes: 0,
             host_errors_truncated: false,
             host_errors_may_have_landed: false,
+            journal: Vec::new(),
+            journal_bytes: 0,
+            journal_truncated: false,
             console: vec![],
             console_bytes: 0,
             console_truncated: false,
         }));
-        let (dispatch, receipt, screen, console, goat, scope) = trusted.with(|ctx| -> rquickjs::Result<_> {
+        let (dispatch, receipt, reset_results, read_results, screen, console, goat, scope) = trusted.with(|ctx| -> rquickjs::Result<_> {
             strip_dangerous_globals(&ctx)?;
             let b=bridge.clone();
             let host=Function::new(ctx.clone(), move |ctx: Ctx<'_>, method:String, args:Option<String>, binding:Option<u64>| {
@@ -854,13 +894,13 @@ impl Engine {
             })?;
             let guest = Array::new(ctx.clone())?; guest.set(0, guest_object.restore(&ctx)?)?; guest.set(1, guest_array.restore(&ctx)?)?; guest.set(2, guest_state.restore(&ctx)?)?; guest.set(3, guest_promise.restore(&ctx)?)?; guest.set(4, guest_error.restore(&ctx)?)?;
             let native_fns = Array::new(ctx.clone())?; native_fns.set(0, host)?; native_fns.set(1, goat_host)?;
-            let install:Function=ctx.eval(format!("(__natives,__log,__hostGroup,__platform,__bytes,__guest,__inputFits) => {{ const __native = __natives[0], __goatNative = __natives[1]; const __guestObjectPrototype = __guest[0], __guestArrayPrototype = __guest[1], __guestState = __guest[2], __guestPromise = __guest[3], __guestError = __guest[4]; const pending = new Map(); const receipts = new WeakMap(); const partials = new WeakMap(); const __rememberPartial = Function.prototype.call.bind(WeakMap.prototype.set, partials); const __readPartial = Function.prototype.call.bind(WeakMap.prototype.get, partials); const __rememberReceipt = Function.prototype.call.bind(WeakMap.prototype.set, receipts); const __readReceipt = Function.prototype.call.bind(WeakMap.prototype.get, receipts); const __host = (method,args,key) => {{ const id=__native(method,args,key); return new Promise((resolve,reject)=>pending.set(id,[resolve,reject])); }}; const __goatHost = (method,path,args,parallel,callLine) => {{ const id=__goatNative(method,path,args,parallel,callLine); return new Promise((resolve,reject)=>pending.set(id,[resolve,reject])); }}; {NOTES}\n{PRELUDE}\n{GOAT_PRELUDE}\n return [(id,ok,payload,bindingKey) => {{ const pair=pending.get(id); if(pair) {{ pending.delete(id); if (ok) pair[0]({{payload,bindingKey,callId:id}}); else pair[1]({{payload,callId:id}}); }} }}, (error) => {{ const partial = __readPartial(error); return partial === undefined ? __readReceipt(error) : 'partial:' + partial; }}]; }}"))?; let platform = if cfg!(target_os = "macos") { "darwin" } else { std::env::consts::OS }; let functions: Array=install.call((native_fns,log,group,platform,bytes,guest,input_fits))?; let dispatch: Function=functions.get(0)?; let receipt: Function=functions.get(1)?;
+            let install:Function=ctx.eval(format!("(__natives,__log,__hostGroup,__platform,__bytes,__guest,__inputFits) => {{ const __native = __natives[0], __goatNative = __natives[1]; const __guestObjectPrototype = __guest[0], __guestArrayPrototype = __guest[1], __guestState = __guest[2], __guestPromise = __guest[3], __guestError = __guest[4]; const pending = new Map(); const receipts = new WeakMap(); const partials = new WeakMap(); const __rememberPartial = Function.prototype.call.bind(WeakMap.prototype.set, partials); const __readPartial = Function.prototype.call.bind(WeakMap.prototype.get, partials); const __rememberReceipt = Function.prototype.call.bind(WeakMap.prototype.set, receipts); const __readReceipt = Function.prototype.call.bind(WeakMap.prototype.get, receipts); const __host = (method,args,key) => {{ const id=__native(method,args,key); return new Promise((resolve,reject)=>pending.set(id,[resolve,reject])); }}; const __goatHost = (method,path,args,parallel,callLine) => {{ const id=__goatNative(method,path,args,parallel,callLine); return new Promise((resolve,reject)=>pending.set(id,[resolve,reject])); }}; {NOTES}\n{PRELUDE}\n{GOAT_PRELUDE}\n return [(id,ok,payload,bindingKey) => {{ const pair=pending.get(id); if(pair) {{ pending.delete(id); if (ok) pair[0]({{payload,bindingKey,callId:id}}); else pair[1]({{payload,callId:id}}); }} }}, (error) => {{ const partial = __readPartial(error); return partial === undefined ? __readReceipt(error) : 'partial:' + partial; }}, () => {{ __screenResults.length = 0; }}, () => {{ try {{ return __screenResults.length ? __jsonStringify(__screenResults) : ''; }} catch (_) {{ return ''; }} }}]; }}"))?; let platform = if cfg!(target_os = "macos") { "darwin" } else { std::env::consts::OS }; let functions: Array=install.call((native_fns,log,group,platform,bytes,guest,input_fits))?; let dispatch: Function=functions.get(0)?; let receipt: Function=functions.get(1)?; let reset_results: Function=functions.get(2)?; let read_results: Function=functions.get(3)?;
             let screen: Value = ctx.globals().get("screen")?;
             let console: Value = ctx.globals().get("console")?;
             let goat: Value = ctx.globals().get("goat")?;
             let scope: rquickjs::Object = ctx.eval(CELL_SCOPE)?;
             ctx.eval::<(), _>(include_str!("freeze_intrinsics.js"))?;
-            Ok((Persistent::save(&ctx,dispatch), Persistent::save(&ctx,receipt), Persistent::save(&ctx,screen), Persistent::save(&ctx,console), Persistent::save(&ctx,goat), Persistent::save(&ctx,scope)))
+            Ok((Persistent::save(&ctx,dispatch), Persistent::save(&ctx,receipt), Persistent::save(&ctx,reset_results), Persistent::save(&ctx,read_results), Persistent::save(&ctx,screen), Persistent::save(&ctx,console), Persistent::save(&ctx,goat), Persistent::save(&ctx,scope)))
         })?;
         ctx.with(|ctx| -> rquickjs::Result<()> {
             ctx.globals().set("screen", screen.restore(&ctx)?)?;
@@ -883,6 +923,8 @@ impl Engine {
             overflow,
             dispatch: Some(dispatch),
             receipt: Some(receipt),
+            reset_results: Some(reset_results),
+            read_results: Some(read_results),
             scope: Some(scope),
             poisoned: false,
         })
@@ -1147,6 +1189,56 @@ fn start_cell<'js>(
     }
 }
 
+fn reset_partial_results(engine: &Engine) {
+    if let (Some(trusted), Some(reset_fn)) =
+        (engine.trusted.as_ref(), engine.reset_results.as_ref())
+    {
+        trusted.with(|ctx| {
+            if let Ok(func) = reset_fn.clone().restore(&ctx)
+                && let Err(err) = func.call::<_, ()>(())
+                && matches!(err, rquickjs::Error::Exception)
+            {
+                let _ = ctx.catch();
+            }
+        });
+    }
+}
+
+fn read_partial_results(engine: &Engine) -> Option<Vec<Json>> {
+    let read_fn = engine.read_results.as_ref()?;
+    let raw = engine.trusted.as_ref()?.with(|ctx| {
+        let func = read_fn.clone().restore(&ctx).ok()?;
+        match func.call::<_, String>(()) {
+            Ok(text) => Some(text),
+            Err(err) => {
+                if matches!(err, rquickjs::Error::Exception) {
+                    let _ = ctx.catch();
+                }
+                None
+            }
+        }
+    })?;
+    if raw.is_empty() {
+        return None;
+    }
+    let items: Vec<Json> = serde_json::from_str(&raw).ok()?;
+    if items.is_empty() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(items.len());
+    let mut bytes = 2usize; // `[]`
+    for item in items {
+        let item_bytes = serde_json::to_vec(&item).map_or(usize::MAX, |v| v.len());
+        let comma = usize::from(!out.is_empty());
+        if bytes.saturating_add(comma).saturating_add(item_bytes) > MAX_PARTIAL_BYTES {
+            break;
+        }
+        bytes += comma + item_bytes;
+        out.push(item);
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 fn evaluate(
     engine: &mut Engine,
     input: &mut Input,
@@ -1167,6 +1259,7 @@ fn evaluate(
     if expired(end) {
         return failure(id, "deadline", "Cell deadline expired before execution.");
     }
+    reset_partial_results(engine);
     engine.rt.set_memory_limit(limits.heap);
     engine.rt.set_max_stack_size(limits.stack);
     engine.deadline.set(Some(end));
@@ -1193,6 +1286,9 @@ fn evaluate(
         b.host_error_bytes = 0;
         b.host_errors_truncated = false;
         b.host_errors_may_have_landed = false;
+        b.journal.clear();
+        b.journal_bytes = 0;
+        b.journal_truncated = false;
         b.limits = limits.clone();
         b.console.clear();
         b.console_bytes = 0;
@@ -1349,10 +1445,24 @@ fn evaluate(
                     .len()
                     > limits.output
                 {
+                    let method_name = engine
+                        .bridge
+                        .borrow()
+                        .pending
+                        .get(&call_id)
+                        .map(|p| p.method.clone());
+                    let mut bridge = engine.bridge.borrow_mut();
                     if reply.get("error").is_some() {
-                        let mut bridge = engine.bridge.borrow_mut();
                         bridge.host_errors_truncated = true;
                         bridge.host_errors_may_have_landed = true;
+                    }
+                    if let Some(method_name) = method_name {
+                        bridge.record_journal(
+                            call_id,
+                            &method_name,
+                            false,
+                            Some(&json!({"code": "reply_too_large", "effectStarted": true})),
+                        );
                     }
                     return Err(rquickjs::Error::new_from_js_message(
                         "reply",
@@ -1367,6 +1477,7 @@ fn evaluate(
                 if let Some(error) = reply.get("error") {
                     {
                         let mut b = engine.bridge.borrow_mut();
+                        b.record_journal(call_id, &pending.method, false, Some(error));
                         b.host_errors_may_have_landed |= host_error_may_have_landed(error);
                         let size = serde_json::to_vec(error)
                             .map_err(|_| rquickjs::Error::Unknown)?
@@ -1393,10 +1504,11 @@ fn evaluate(
                     } else {
                         json!({"v":value})
                     };
-                    let binding = engine
-                        .bridge
-                        .borrow_mut()
-                        .reply_binding(&pending, &envelope);
+                    let binding = {
+                        let mut b = engine.bridge.borrow_mut();
+                        b.record_journal(call_id, &pending.method, true, None);
+                        b.reply_binding(&pending, &envelope)
+                    };
                     engine
                         .dispatch
                         .as_ref()
@@ -1442,9 +1554,10 @@ fn evaluate(
         engine.slice_tripped.set(false);
         OUTPUT_DEADLINE.with(|deadline| deadline.set(None));
         engine.tracked.borrow_mut().clear();
+        let partial = read_partial_results(engine);
         let mut b = engine.bridge.borrow_mut();
         let unawaited: Vec<u64> = b.pending.keys().copied().collect();
-        let aborted_result = json!({
+        let mut aborted_result = json!({
             "t": "result",
             "cellId": id,
             "status": "aborted",
@@ -1460,6 +1573,15 @@ fn evaluate(
             "hostErrorsTruncated": b.host_errors_truncated,
             "hostErrorsMayHaveLanded": b.host_errors_may_have_landed,
         });
+        if let Some(partial) = partial {
+            aborted_result["partial"] = json!(partial);
+        }
+        if !b.journal.is_empty() {
+            aborted_result["journal"] = json!(b.journal);
+        }
+        if b.journal_truncated {
+            aborted_result["journalTruncated"] = json!(true);
+        }
         b.pending.clear();
         return aborted_result;
     }
@@ -1526,7 +1648,19 @@ fn evaluate(
     result["hostErrors"] = json!(b.host_errors);
     result["hostErrorsTruncated"] = json!(b.host_errors_truncated);
     result["hostErrorsMayHaveLanded"] = json!(b.host_errors_may_have_landed);
+    if !b.journal.is_empty() {
+        result["journal"] = json!(b.journal);
+    }
+    if b.journal_truncated {
+        result["journalTruncated"] = json!(true);
+    }
     b.pending.clear();
+    drop(b);
+    if result["status"] != "completed"
+        && let Some(partial) = read_partial_results(engine)
+    {
+        result["partial"] = json!(partial);
+    }
     result
 }
 
@@ -2078,5 +2212,127 @@ mod tests {
         }
         assert!(!is_task_goat_path("thread.read"));
         assert!(!is_task_goat_path("task.list"));
+    }
+
+    #[test]
+    fn partial_results_reset_per_cell_and_emit_journal_with_error_receipts() {
+        let mut engine = Engine::new(0).unwrap();
+        let limits = Limits::parse(&json!({}), CellMode::Screen).unwrap();
+
+        // Cell 1: open tab, observe (recorded in __screenResults), then throw in guest code.
+        let tab_ref = json!({
+            "kind": "tab",
+            "environmentId": "env",
+            "runId": "r1",
+            "turnId": "t1",
+            "id": "target-1",
+            "generation": 1
+        });
+        let replies_c1 = format!(
+            "{}\n{}\n",
+            json!({"t":"reply","cellId":"c1","callId":1,"result":{"v":{"targetRef":tab_ref}}}),
+            json!({"t":"reply","cellId":"c1","callId":2,"result":{"v":{"targetRef":tab_ref,"observationId":"obs1","mode":"full","indexedText":"[1] button \"Go\"","elements":[{"index":1,"role":"button","name":"Go","ref":{"targetId":"target-1","observationId":"obs1","backendNodeId":1}}]}}}),
+        );
+        let mut input1 = Input::from_bytes(replies_c1.into_bytes());
+        let frame1 = json!({
+            "runId": "r1",
+            "turnId": "t1",
+            "cellId": "c1",
+            "code": "const t = await screen.openTab({url:'http://localhost:3000'}); await t.observe(); throw new Error('guest boom');",
+            "deadlineMs": now_ms() + 5000
+        });
+        let out1 = evaluate(
+            &mut engine,
+            &mut input1,
+            &frame1,
+            limits.clone(),
+            Instant::now() + Duration::from_secs(5),
+        );
+        assert_eq!(out1["status"], "failed", "{out1}");
+        let partial1 = out1["partial"]
+            .as_array()
+            .expect("partial emitted on failure");
+        assert_eq!(partial1.len(), 1, "{out1}");
+        assert_eq!(partial1[0]["call"], "observe");
+        let journal1 = out1["journal"].as_array().expect("journal emitted");
+        assert_eq!(journal1.len(), 2, "{out1}");
+        assert_eq!(
+            journal1[0],
+            json!({"callId": 1, "method": "open_tab", "ok": true})
+        );
+        assert_eq!(
+            journal1[1],
+            json!({"callId": 2, "method": "observe", "ok": true})
+        );
+
+        // Cell 2: succeeds cleanly — partial is NOT emitted and prior __screenResults are cleared.
+        let mut input2 = Input::empty();
+        let frame2 = json!({
+            "runId": "r1",
+            "turnId": "t1",
+            "cellId": "c2",
+            "code": "return 'ok';",
+            "deadlineMs": now_ms() + 5000
+        });
+        let out2 = evaluate(
+            &mut engine,
+            &mut input2,
+            &frame2,
+            limits.clone(),
+            Instant::now() + Duration::from_secs(5),
+        );
+        assert_eq!(out2["status"], "completed", "{out2}");
+        assert!(out2.get("partial").is_none(), "{out2}");
+        assert!(out2.get("journal").is_none(), "{out2}");
+
+        // Cell 3: fails with no calls — confirms __screenResults from cell 1 did NOT leak.
+        let mut input3 = Input::empty();
+        let frame3 = json!({
+            "runId": "r1",
+            "turnId": "t1",
+            "cellId": "c3",
+            "code": "throw new Error('fresh failure');",
+            "deadlineMs": now_ms() + 5000
+        });
+        let out3 = evaluate(
+            &mut engine,
+            &mut input3,
+            &frame3,
+            limits.clone(),
+            Instant::now() + Duration::from_secs(5),
+        );
+        assert_eq!(out3["status"], "failed", "{out3}");
+        assert!(
+            out3.get("partial").is_none(),
+            "stale __screenResults leaked: {out3}"
+        );
+
+        // Cell 4: host error with effectStarted: true is recorded in journal with errorCode + mayHaveLanded.
+        let replies_c4 = format!(
+            "{}\n",
+            json!({"t":"reply","cellId":"c4","callId":3,"error":{"code":"unknown_outcome","message":"may have landed","effectStarted":true,"safety":{"possibleCommit":true}}}),
+        );
+        let mut input4 = Input::from_bytes(replies_c4.into_bytes());
+        let frame4 = json!({
+            "runId": "r1",
+            "turnId": "t1",
+            "cellId": "c4",
+            "code": "await screen.listTabs();",
+            "deadlineMs": now_ms() + 5000
+        });
+        let out4 = evaluate(
+            &mut engine,
+            &mut input4,
+            &frame4,
+            limits,
+            Instant::now() + Duration::from_secs(5),
+        );
+        assert_eq!(out4["status"], "failed", "{out4}");
+        assert_eq!(out4["hostErrorsMayHaveLanded"], true, "{out4}");
+        assert_eq!(
+            out4["journal"],
+            json!([{"callId": 3, "method": "list_tabs", "ok": false, "errorCode": "unknown_outcome", "mayHaveLanded": true}]),
+            "{out4}"
+        );
     }
 }

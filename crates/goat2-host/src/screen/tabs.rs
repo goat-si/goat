@@ -12,14 +12,15 @@ use crate::cursor::{
 use base64::Engine as _;
 use goat2_contracts::AgentCursorPoint;
 use goat2_contracts::screen_relay::{
-    ScreenRelayFilePath, ScreenRelayKey, ScreenRelaySelector, ScreenRelayShortText,
-    ScreenRelayTabId, ScreenRelayText, ScreenRelayUrl, ScreenTabCondition, ScreenTabElementRef,
-    ScreenTabHistoryDirection, ScreenTabModifier, ScreenTabMouseButton, ScreenTabNavPhase,
-    ScreenTabObserveLimits, ScreenTabOutcome, ScreenTabPoint, ScreenTabReceiptKind, ScreenTabRef,
-    ScreenTabRequest, ScreenTabTarget, ScreenTabTextSelection,
+    ScreenRelayFilePath, ScreenRelayKey, ScreenRelaySecretValue, ScreenRelaySelector,
+    ScreenRelayShortText, ScreenRelayTabId, ScreenRelayText, ScreenRelayUrl, ScreenTabCondition,
+    ScreenTabElementRef, ScreenTabHistoryDirection, ScreenTabImageFormat, ScreenTabLoadState,
+    ScreenTabModifier, ScreenTabMouseButton, ScreenTabObserveLimits, ScreenTabOutcome,
+    ScreenTabPoint, ScreenTabReadFormat, ScreenTabReceiptKind, ScreenTabRef, ScreenTabRequest,
+    ScreenTabScreenshotRegion, ScreenTabSecretFillKind, ScreenTabTarget, ScreenTabTextSelection,
 };
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Mutex;
 use tokio::time::Instant;
 
@@ -48,6 +49,29 @@ const TRUNCATED_ELEMENT_NAME_MAX_JSON_BYTES: usize = 256;
 /// Byte overhead of the `{"v":...}` result wrapper checked by the screen cell against `return_bytes`.
 const RESULT_WRAPPER_BYTES: usize = r#"{"v":}"#.len();
 
+/// One rendered element row retained from a tab's latest observation for safe diffing.
+#[derive(Clone)]
+struct StoredTabObservationRow {
+    index: usize,
+    key: (Option<String>, u64),
+    rendered_body: String,
+}
+
+/// Snapshot of a tab's latest observation used to compute `+`/`~`/`-` diffs safely.
+#[derive(Clone)]
+struct StoredTabObservation {
+    observation_id: String,
+    surface_generation: Option<u64>,
+    url: Option<String>,
+    interactive_only: bool,
+    full_page: bool,
+    scope: Option<String>,
+    frames: BTreeSet<Option<String>>,
+    frame_list: Option<Value>,
+    rows: Vec<StoredTabObservationRow>,
+    next_index: usize,
+}
+
 /// A tab targetRef the host minted for an open or select, and the desktop tab it names.
 pub(super) struct StoredTab {
     minted: Value,
@@ -55,6 +79,7 @@ pub(super) struct StoredTab {
     viewport: Option<(f64, f64)>,
     element_centers: HashMap<(Option<String>, u64), (f64, f64)>,
     last_point: Option<AgentCursorPoint>,
+    last_observation: Option<StoredTabObservation>,
 }
 
 /// The tab methods the relay serves.
@@ -74,10 +99,15 @@ pub(super) enum TabMethod {
     Reload,
     Status,
     ReadPage,
+    Fetch,
     Select,
     Evaluate,
     Dialog,
     Upload,
+    FillSecret,
+    FillLogin,
+    FillCard,
+    FillOneTimeCode,
     Screenshot,
     Click,
     RightClick,
@@ -110,10 +140,15 @@ impl TabMethod {
             "reload_tab" => Self::Reload,
             "tab_status" => Self::Status,
             "read_page" => Self::ReadPage,
+            "fetch_tab" => Self::Fetch,
             "select" => Self::Select,
             "tab_evaluate" => Self::Evaluate,
             "tab_dialog" => Self::Dialog,
             "tab_upload" => Self::Upload,
+            "tab_fill_secret" => Self::FillSecret,
+            "tab_fill_login" => Self::FillLogin,
+            "tab_fill_card" => Self::FillCard,
+            "tab_fill_one_time_code" => Self::FillOneTimeCode,
             "observe" if tab_target => Self::Observe,
             "screenshot" if tab_target => Self::Screenshot,
             "click" if tab_target => Self::Click,
@@ -142,6 +177,7 @@ impl TabMethod {
             | Self::SelectTab
             | Self::Status
             | Self::ReadPage
+            | Self::Fetch
             | Self::WaitFor => false,
             Self::Open
             | Self::Close
@@ -163,7 +199,11 @@ impl TabMethod {
             | Self::Select
             | Self::Dialog
             | Self::Upload
-            | Self::Evaluate => true,
+            | Self::Evaluate
+            | Self::FillSecret
+            | Self::FillLogin
+            | Self::FillCard
+            | Self::FillOneTimeCode => true,
         }
     }
 }
@@ -193,6 +233,7 @@ pub(super) struct TabCallCtx<'a> {
     pub return_bytes: usize,
     pub image_bytes: usize,
     pub cursor_phases: Option<&'a ScreenCursorPhases>,
+    pub secret_requests: Option<&'a crate::secrets::SecretRequests>,
 }
 
 fn tab_cursor_ref(ctx: &TabCallCtx<'_>, tab_ref: &ScreenTabRef) -> ScreenTargetRef {
@@ -418,7 +459,11 @@ fn emit_tab_action_cursor(
                     out.push((pt, true));
                 }
             }
-            ScreenTabRequest::Scroll { target, .. } | ScreenTabRequest::TypeText { target, .. } => {
+            ScreenTabRequest::Scroll { target, .. }
+            | ScreenTabRequest::TypeText { target, .. }
+            | ScreenTabRequest::FillSecret { target, .. }
+            | ScreenTabRequest::FillLogin { target, .. }
+            | ScreenTabRequest::FillCard { target, .. } => {
                 if let Some(pt) =
                     resolve_target_cursor_point(target.as_ref(), stored.as_deref(), true)
                 {
@@ -641,16 +686,10 @@ fn parse_condition(args: &Value) -> Result<ScreenTabCondition, ConditionParseErr
         .get("condition")
         .filter(|v| v.is_object())
         .unwrap_or(args);
-    if src.get("value").is_some() {
-        return Err(ConditionParseError::Unsupported(
-            "Waiting on field values is not supported on tabs yet; nothing was sent.",
-            "Wait on text, url, load, target, enabled, checked, selected, or state instead.",
-        ));
-    }
     if src.get("download").is_some() {
         return Err(ConditionParseError::Unsupported(
             "Waiting on downloads is not supported on tabs yet; nothing was sent.",
-            "Wait on text, url, load, or target instead.",
+            "Wait on text, url, load, value, or target instead.",
         ));
     }
     let text = match src.get("text") {
@@ -679,9 +718,21 @@ fn parse_condition(args: &Value) -> Result<ScreenTabCondition, ConditionParseErr
     };
     let load_state = match src.get("loadState") {
         None => None,
+        Some(v) => {
+            let parsed = serde_json::from_value::<ScreenTabLoadState>(v.clone())
+                .map_err(|_| ConditionParseError::Invalid)?;
+            if !parsed.is_known() {
+                return Err(ConditionParseError::Invalid);
+            }
+            Some(parsed)
+        }
+    };
+    let value = match src.get("value") {
+        None => None,
         Some(v) => Some(
-            serde_json::from_value::<ScreenTabNavPhase>(v.clone())
-                .map_err(|_| ConditionParseError::Invalid)?,
+            v.as_str()
+                .and_then(ScreenRelayText::new)
+                .ok_or(ConditionParseError::Invalid)?,
         ),
     };
     let target = match src.get("target") {
@@ -708,6 +759,7 @@ fn parse_condition(args: &Value) -> Result<ScreenTabCondition, ConditionParseErr
         url_includes,
         url_glob,
         load_state,
+        value,
         target,
         enabled,
         checked,
@@ -723,6 +775,42 @@ fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     let width = u32::from_be_bytes(bytes.get(16..20)?.try_into().ok()?);
     let height = u32::from_be_bytes(bytes.get(20..24)?.try_into().ok()?);
     Some((width, height))
+}
+
+fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.get(..2)? != [0xFF, 0xD8] {
+        return None;
+    }
+    let be16 = |at: usize| -> Option<u32> {
+        Some(u32::from(u16::from_be_bytes(
+            bytes.get(at..at + 2)?.try_into().ok()?,
+        )))
+    };
+    let mut at = 2usize;
+    loop {
+        if *bytes.get(at)? != 0xFF {
+            return None;
+        }
+        let marker = *bytes.get(at + 1)?;
+        if marker == 0xFF {
+            at += 1;
+            continue;
+        }
+        if matches!(marker, 0xD8 | 0x01 | 0xD0..=0xD7) {
+            at += 2;
+            continue;
+        }
+        let length = be16(at + 2)? as usize;
+        if matches!(marker, 0xC0..=0xCF) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) {
+            let height = be16(at + 5)?;
+            let width = be16(at + 7)?;
+            return (width > 0 && height > 0).then_some((width, height));
+        }
+        if marker == 0xDA || length < 2 {
+            return None;
+        }
+        at += 2 + length;
+    }
 }
 
 fn store_screenshot_image(
@@ -745,22 +833,38 @@ fn store_screenshot_image(
             "Take the screenshot again.",
         ));
     };
-    if !bytes.starts_with(&PNG_SIGNATURE) {
+    let (mime_type, dims) = if bytes.starts_with(&PNG_SIGNATURE) {
+        ("image/png", png_dimensions(&bytes))
+    } else if bytes.starts_with(&[0xFF, 0xD8]) {
+        ("image/jpeg", jpeg_dimensions(&bytes))
+    } else {
         return Err(refused(
             "invalid_image",
-            "The desktop returned a screenshot that is not a valid PNG.",
+            "The desktop returned a screenshot that is not a valid PNG or JPEG.",
             "Take the screenshot again.",
         ));
-    }
-    let ihdr = png_dimensions(&bytes);
-    let width = value
-        .get("width")
+    };
+    let pixel_width = value
+        .get("pixelWidth")
         .and_then(Value::as_u64)
-        .or_else(|| ihdr.map(|(w, _)| u64::from(w)));
-    let height = value
-        .get("height")
+        .or_else(|| dims.map(|(w, _)| u64::from(w)))
+        .or_else(|| value.get("width").and_then(Value::as_u64));
+    let pixel_height = value
+        .get("pixelHeight")
         .and_then(Value::as_u64)
-        .or_else(|| ihdr.map(|(_, h)| u64::from(h)));
+        .or_else(|| dims.map(|(_, h)| u64::from(h)))
+        .or_else(|| value.get("height").and_then(Value::as_u64));
+    let width = value.get("width").and_then(Value::as_u64).or(pixel_width);
+    let height = value.get("height").and_then(Value::as_u64).or(pixel_height);
+    let scale = value
+        .get("scale")
+        .and_then(Value::as_f64)
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .or_else(|| match (pixel_width, width) {
+            (Some(pw), Some(cw)) if cw > 0 => Some(pw as f64 / cw as f64),
+            _ => None,
+        })
+        .unwrap_or(1.0);
 
     let mut held = images.lock().unwrap();
     let total: usize = held.iter().map(|i| i.bytes.len()).sum();
@@ -774,20 +878,27 @@ fn store_screenshot_image(
     let image_ref = crate::util::new_id("img");
     held.push(AppImage {
         image_ref: image_ref.clone(),
-        mime_type: "image/png",
+        mime_type,
         bytes,
     });
     let mut meta = json!({
         "imageRef": image_ref,
-        "mimeType": "image/png",
+        "mimeType": mime_type,
         "observationId": observation_id,
         "regionId": crate::util::new_id("reg"),
+        "scale": scale,
     });
     if let Some(w) = width {
         meta["width"] = json!(w);
     }
     if let Some(h) = height {
         meta["height"] = json!(h);
+    }
+    if let Some(pw) = pixel_width {
+        meta["pixelWidth"] = json!(pw);
+    }
+    if let Some(ph) = pixel_height {
+        meta["pixelHeight"] = json!(ph);
     }
     Ok(meta)
 }
@@ -1109,6 +1220,7 @@ fn truncate_observation_to_fit(obs: &mut Value, lines: &[String], max_bytes: usi
         return true;
     }
     obs["truncated"] = json!(true);
+    obs["complete"] = json!(false);
 
     let mut elements = obs
         .get_mut("elements")
@@ -1226,84 +1338,275 @@ fn truncate_observation_to_fit(obs: &mut Value, lines: &[String], max_bytes: usi
     true
 }
 
-/// The cell's view of a desktop observation: numbered elements, the indexed text, and the host
-/// targetRef. Content stays as the desktop masked it.
-fn observation(
+struct ObserveMeta {
+    interactive_only: bool,
+    full_page: bool,
+    scope: Option<String>,
+    want_diff: bool,
+    base_observation_id: Option<String>,
+}
+
+fn render_element_body(element: &Value) -> String {
+    let role = element["role"].as_str().unwrap_or("generic");
+    if let Some(reason) = element["omitted"].as_str() {
+        return format!("{role} (omitted: {reason})");
+    }
+    let mut body = role.to_owned();
+    if let Some(name) = element["name"].as_str() {
+        body.push_str(&format!(" {name:?}"));
+    }
+    if let Some(text) = element["text"].as_str() {
+        body.push(' ');
+        body.push_str(text);
+    }
+    if let Some(href) = element["href"].as_str() {
+        body.push_str(&format!(" -> {href}"));
+    }
+    if let Some(states) = element["states"].as_array().filter(|s| !s.is_empty()) {
+        let states: Vec<&str> = states.iter().filter_map(Value::as_str).collect();
+        body.push_str(&format!(" [{}]", states.join(", ")));
+    }
+    body
+}
+
+fn build_observation(
     value: &Value,
     target_ref: &Value,
     generation: u64,
     cut: bool,
-) -> (Value, Vec<String>) {
+    meta: &ObserveMeta,
+    previous: Option<&StoredTabObservation>,
+) -> (Value, Vec<String>, StoredTabObservation) {
     let observation_id = crate::util::new_id("obs");
     let target_id = target_ref.get("id").cloned().unwrap_or(Value::Null);
+    let raw_elements = value["elements"].as_array();
+    let current_surface_gen = value.get("surfaceGeneration").and_then(Value::as_u64);
+    let current_url = value.get("url").and_then(Value::as_str).map(str::to_owned);
+    let current_frame_list = value.get("frames").cloned();
+
+    let mut current_frames = BTreeSet::new();
+    let mut current_keys_seen = BTreeSet::new();
+    let mut has_valid_unique_keys = true;
+    for el in raw_elements.into_iter().flatten() {
+        let frame_id = el.get("frameId").and_then(Value::as_str).map(str::to_owned);
+        current_frames.insert(frame_id.clone());
+        match el.get("backendNodeId").and_then(Value::as_u64) {
+            Some(node_id) => {
+                if !current_keys_seen.insert((frame_id, node_id)) {
+                    has_valid_unique_keys = false;
+                }
+            }
+            None => has_valid_unique_keys = false,
+        }
+    }
+
+    let mut reset_reason: Option<&'static str> = None;
+    let diff_base = if meta.want_diff || meta.base_observation_id.is_some() {
+        match previous {
+            None => {
+                reset_reason = Some("no_base_observation");
+                None
+            }
+            Some(prev) => {
+                if meta
+                    .base_observation_id
+                    .as_deref()
+                    .is_some_and(|b| b != prev.observation_id)
+                {
+                    reset_reason = Some("base_observation_mismatch");
+                    None
+                } else if prev.surface_generation != current_surface_gen
+                    || current_surface_gen.is_none()
+                {
+                    reset_reason = Some("surface_generation_changed");
+                    None
+                } else if prev.url != current_url {
+                    reset_reason = Some("url_changed");
+                    None
+                } else if (prev.interactive_only, prev.full_page, prev.scope.as_deref())
+                    != (meta.interactive_only, meta.full_page, meta.scope.as_deref())
+                {
+                    reset_reason = Some("filter_changed");
+                    None
+                } else if prev.frames != current_frames || prev.frame_list != current_frame_list {
+                    reset_reason = Some("frame_changed");
+                    None
+                } else if !has_valid_unique_keys {
+                    reset_reason = Some("unkeyed_elements");
+                    None
+                } else {
+                    Some(prev)
+                }
+            }
+        }
+    } else {
+        None
+    };
+
     let mut lines = Vec::new();
     let mut elements = Vec::new();
-    for (i, element) in value["elements"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .enumerate()
-    {
-        let index = i + 1;
-        let role = element["role"].as_str().unwrap_or("generic");
-        if let Some(reason) = element["omitted"].as_str() {
-            lines.push(format!("[{index}] {role} (omitted: {reason})"));
+    let mut stored_rows = Vec::new();
+    let mut next_index = 1usize;
+
+    let (mode, base_id_out, indexed_text) = if let Some(prev) = diff_base {
+        let prev_map: HashMap<&(Option<String>, u64), &StoredTabObservationRow> =
+            prev.rows.iter().map(|r| (&r.key, r)).collect();
+        let mut cur_keys = BTreeSet::new();
+        next_index = prev.next_index;
+        let mut diff_lines = Vec::new();
+        for element in raw_elements.into_iter().flatten() {
+            let role = element["role"].as_str().unwrap_or("generic");
+            let frame_id = element
+                .get("frameId")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let backend_node_id = element
+                .get("backendNodeId")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let key = (frame_id, backend_node_id);
+            cur_keys.insert(key.clone());
+            let body = render_element_body(element);
+            let index = if let Some(old) = prev_map.get(&key) {
+                if old.rendered_body != body {
+                    diff_lines.push(format!("~ [{}] {body}", old.index));
+                }
+                old.index
+            } else {
+                let assigned = next_index;
+                next_index += 1;
+                diff_lines.push(format!("+ [{assigned}] {body}"));
+                assigned
+            };
+            lines.push(format!("[{index}] {body}"));
+            stored_rows.push(StoredTabObservationRow {
+                index,
+                key,
+                rendered_body: body,
+            });
+            let mut entry = json!({
+                "index": index,
+                "role": role,
+                "ref": {
+                    "targetId": target_id,
+                    "observationId": observation_id,
+                    "frameId": element["frameId"],
+                    "backendNodeId": element["backendNodeId"],
+                }
+            });
+            if let Some(name) = element.get("name").filter(|n| n.is_string()) {
+                entry["name"] = name.clone();
+            }
+            elements.push(entry);
+        }
+        for old in &prev.rows {
+            if !cur_keys.contains(&old.key) {
+                diff_lines.push(format!("- [{}] {}", old.index, old.rendered_body));
+            }
+        }
+        let text = if diff_lines.is_empty() {
+            format!(
+                "no change since {}; numbers as in that observation",
+                prev.observation_id
+            )
         } else {
-            let mut line = format!("[{index}] {role}");
-            if let Some(name) = element["name"].as_str() {
-                line.push_str(&format!(" {name:?}"));
+            diff_lines.join("\n")
+        };
+        ("diff", Some(prev.observation_id.clone()), text)
+    } else {
+        for (i, element) in raw_elements.into_iter().flatten().enumerate() {
+            let index = i + 1;
+            next_index = index + 1;
+            let role = element["role"].as_str().unwrap_or("generic");
+            let body = render_element_body(element);
+            lines.push(format!("[{index}] {body}"));
+            if let Some(node_id) = element.get("backendNodeId").and_then(Value::as_u64) {
+                let frame_id = element
+                    .get("frameId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                stored_rows.push(StoredTabObservationRow {
+                    index,
+                    key: (frame_id, node_id),
+                    rendered_body: body,
+                });
             }
-            if let Some(text) = element["text"].as_str() {
-                line.push(' ');
-                line.push_str(text);
+            let mut entry = json!({
+                "index": index,
+                "role": role,
+                "ref": {
+                    "targetId": target_id,
+                    "observationId": observation_id,
+                    "frameId": element["frameId"],
+                    "backendNodeId": element["backendNodeId"],
+                }
+            });
+            if let Some(name) = element.get("name").filter(|n| n.is_string()) {
+                entry["name"] = name.clone();
             }
-            if let Some(href) = element["href"].as_str() {
-                line.push_str(&format!(" -> {href}"));
-            }
-            if let Some(states) = element["states"].as_array().filter(|s| !s.is_empty()) {
-                let states: Vec<&str> = states.iter().filter_map(Value::as_str).collect();
-                line.push_str(&format!(" [{}]", states.join(", ")));
-            }
-            lines.push(line);
+            elements.push(entry);
         }
-        let mut entry = json!({
-            "index": index,
-            "role": role,
-            "ref": {
-                "targetId": target_id,
-                "observationId": observation_id,
-                "frameId": element["frameId"],
-                "backendNodeId": element["backendNodeId"],
-            }
-        });
-        if let Some(name) = element.get("name").filter(|n| n.is_string()) {
-            entry["name"] = name.clone();
-        }
-        elements.push(entry);
-    }
+        ("full", None, lines.join("\n"))
+    };
+
     let omitted: Vec<Value> = value["omitted"]["byReason"]
         .as_object()
         .into_iter()
         .flatten()
         .map(|(kind, count)| json!({"kind": kind, "count": count}))
         .collect();
+    let truncated = cut || value["truncated"] == true;
+    let scope_label = value
+        .get("scope")
+        .and_then(Value::as_str)
+        .or(meta.scope.as_deref())
+        .unwrap_or("page");
+    let complete = value
+        .get("complete")
+        .and_then(Value::as_bool)
+        .unwrap_or(!truncated);
+    let loading = value
+        .get("loading")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let mut shown = json!({
         "observationId": observation_id,
-        "mode": "full",
+        "mode": mode,
         "url": value["url"],
         "title": value["title"],
         "targetRef": target_ref,
         "targetGeneration": generation,
         "surfaceGeneration": value["surfaceGeneration"],
-        "truncated": cut || value["truncated"] == true,
+        "scope": scope_label,
+        "complete": complete,
+        "truncated": truncated,
+        "loading": loading,
         "omitted": omitted,
         "elements": elements,
-        "indexedText": lines.join("\n"),
+        "indexedText": indexed_text,
     });
+    if let Some(base_id) = base_id_out {
+        shown["baseObservationId"] = json!(base_id);
+    }
+    if let Some(reason) = reset_reason {
+        shown["resetReason"] = json!(reason);
+    }
     if let Some(dialog) = value.get("dialog").filter(|d| d.is_object()) {
         shown["dialog"] = dialog.clone();
     }
-    (shown, lines)
+    let snapshot = StoredTabObservation {
+        observation_id,
+        surface_generation: current_surface_gen,
+        url: current_url,
+        interactive_only: meta.interactive_only,
+        full_page: meta.full_page,
+        scope: meta.scope.clone(),
+        frames: current_frames,
+        frame_list: current_frame_list,
+        rows: stored_rows,
+        next_index,
+    };
+    (shown, lines, snapshot)
 }
 
 /// Mint a host-owned targetRef for a tab owned by this thread and record it in `bindings.tabs`.
@@ -1372,10 +1675,395 @@ fn mint_tab_binding(
                 viewport: None,
                 element_centers: HashMap::new(),
                 last_point: None,
+                last_observation: None,
             },
         );
     }
     Ok((out, tab_ref))
+}
+
+fn map_secret_error(err: &crate::secrets::SecretRequestError) -> Value {
+    use goat2_contracts::SecretRequestFailureReason as R;
+    let (code, next_step) = match err.reason {
+        R::RefUnavailable | R::RefExpired => (
+            "credential_unavailable",
+            "Ask the person for the credential again with goat_handoff_create.",
+        ),
+        R::OriginMismatch => (
+            "origin_mismatch",
+            "Navigate to the matching origin before filling this credential.",
+        ),
+        R::InvalidRef
+        | R::LoginRef
+        | R::CardRef
+        | R::OriginRequired
+        | R::OriginBound
+        | R::NotAFileRequest
+        | R::InvalidCard
+        | R::InvalidAuthenticatorSetupKey
+        | R::AnswerMismatch
+        | R::TooShortForSignIn => (
+            "invalid_argument",
+            "Check the secretRef and fill method before retrying.",
+        ),
+        _ => (
+            "credential_unavailable",
+            "Ask the person for the credential with goat_handoff_create.",
+        ),
+    };
+    refused(code, &err.to_string(), next_step)
+}
+
+fn parse_delivery(value: &Value) -> crate::secrets::LoginDelivery {
+    match value.get("delivery").and_then(Value::as_str) {
+        Some("none") => crate::secrets::LoginDelivery::None,
+        Some("partial") => crate::secrets::LoginDelivery::Partial,
+        Some("complete") => crate::secrets::LoginDelivery::Complete,
+        Some("uncertain") => crate::secrets::LoginDelivery::Uncertain,
+        _ if value.get("filled") == Some(&Value::Bool(false)) => {
+            crate::secrets::LoginDelivery::None
+        }
+        _ => crate::secrets::LoginDelivery::Complete,
+    }
+}
+
+fn delivery_receipt(delivery: crate::secrets::LoginDelivery) -> Value {
+    let delivery_str = match delivery {
+        crate::secrets::LoginDelivery::None => "none",
+        crate::secrets::LoginDelivery::Partial => "partial",
+        crate::secrets::LoginDelivery::Complete => "complete",
+        crate::secrets::LoginDelivery::Uncertain => "uncertain",
+    };
+    json!({
+        "filled": delivery != crate::secrets::LoginDelivery::None,
+        "delivery": delivery_str,
+    })
+}
+
+fn classify_browser_action_outcome(
+    method: TabMethod,
+    value: &mut Value,
+) -> (Option<&'static str>, Vec<String>) {
+    let Some(verification) = value
+        .as_object_mut()
+        .and_then(|obj| obj.remove("_verification"))
+    else {
+        return (None, Vec::new());
+    };
+    if !method.effecting() {
+        return (None, Vec::new());
+    }
+    let verdict = verification.get("verdict").and_then(Value::as_str);
+    let Some(raw_evidence) = verification.get("evidence").and_then(Value::as_array) else {
+        return (None, Vec::new());
+    };
+    if verdict != Some("confirmed") || raw_evidence.is_empty() {
+        return (None, Vec::new());
+    }
+    let mut evidence = Vec::with_capacity(raw_evidence.len());
+    for item in raw_evidence {
+        let Some(s) = item.as_str() else {
+            return (None, Vec::new());
+        };
+        if !s.starts_with("observed:") {
+            return (None, Vec::new());
+        }
+        evidence.push(s.to_owned());
+    }
+    (Some("confirmed"), evidence)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn handle_secret_fill(
+    port: &dyn TabPort,
+    ctx: &TabCallCtx<'_>,
+    thread: &goat2_contracts::ThreadId,
+    method: TabMethod,
+    args: &Value,
+    tab_ref: ScreenTabRef,
+) -> (Value, bool) {
+    let Some(secret_ref_raw) = args
+        .get("secretRef")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    else {
+        return (
+            invalid_arg(
+                "secretRef must be a non-empty string; nothing was sent.",
+                "Pass the secretRef returned by a secret request.",
+            ),
+            false,
+        );
+    };
+    let Ok(target) = parse_target(args) else {
+        return (
+            invalid_arg(
+                "Invalid target for secret fill; nothing was sent.",
+                "Pass a valid element ref, selector, or omit target.",
+            ),
+            false,
+        );
+    };
+    let Some(secrets) = ctx.secret_requests else {
+        return (
+            refused(
+                "credential_unavailable",
+                "No credential store is available on this host; nothing was sent.",
+                "Ask the person for the credential with goat_handoff_create.",
+            ),
+            false,
+        );
+    };
+    // Query the tab's live URL directly from the desktop (never trusting cell-supplied origins).
+    let status_reply = match send_and_unwrap(
+        port,
+        thread,
+        ScreenTabRequest::Status {
+            tab_ref: tab_ref.clone(),
+        },
+        ctx.deadline,
+        false,
+    )
+    .await
+    {
+        Ok(reply) => reply,
+        Err(err) => return err,
+    };
+    let live_url = status_reply
+        .value
+        .get("url")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let Some(origin) = crate::secrets::normalize_secret_origin(live_url) else {
+        return (
+            refused(
+                "origin_required",
+                "This tab is not on an http(s) origin; nothing was sent.",
+                "Navigate to an http(s) sign-in page before filling credentials.",
+            ),
+            false,
+        );
+    };
+    if let crate::secrets::HostAccessDecision::Blocked(signal) =
+        crate::secrets::evaluate_url(live_url, crate::secrets::BlockedActionKind::SecretFill)
+    {
+        return (
+            refused(
+                crate::secrets::BLOCKED_HOST_CODE,
+                &signal.reason,
+                "Ask the person to sign in or complete this step directly with goat_handoff_create.",
+            ),
+            false,
+        );
+    }
+    let Some(origin_url) = ScreenRelayUrl::new(&origin) else {
+        return (
+            refused(
+                "origin_required",
+                "This tab's origin is not a valid http(s) URL; nothing was sent.",
+                "Navigate to an http(s) sign-in page before filling credentials.",
+            ),
+            false,
+        );
+    };
+    let secret_ref = crate::secrets::SecretRef::new(secret_ref_raw);
+    let fill_target = crate::secrets::FillTarget {
+        secret_ref: &secret_ref,
+        thread_id: thread,
+        origin: &origin,
+    };
+
+    match method {
+        TabMethod::FillSecret => {
+            let secret = match secrets
+                .consume_for_origin(&secret_ref, thread, &origin)
+                .await
+            {
+                Ok(secret) => secret,
+                Err(err) => return (map_secret_error(&err), false),
+            };
+            let Some(value) = ScreenRelaySecretValue::new(secret.into_inner()) else {
+                return (
+                    refused(
+                        "credential_unavailable",
+                        "Stored credential could not be sent to the browser; nothing was sent.",
+                        "Ask the person for the credential again with goat_handoff_create.",
+                    ),
+                    false,
+                );
+            };
+            let req = ScreenTabRequest::FillSecret {
+                tab_ref,
+                target,
+                origin: origin_url,
+                kind: ScreenTabSecretFillKind::Secret,
+                value,
+            };
+            match send_and_unwrap(port, thread, req, ctx.deadline, true).await {
+                Ok(ok) => {
+                    let delivery = parse_delivery(&ok.value);
+                    (json!({"result": {"v": delivery_receipt(delivery)}}), true)
+                }
+                Err(err) => err,
+            }
+        }
+        TabMethod::FillLogin => {
+            let refused_before_send: Mutex<Option<(Value, bool)>> = Mutex::new(None);
+            let outcome = secrets
+                .use_login(fill_target, |login| {
+                    let refused_slot = &refused_before_send;
+                    async move {
+                        let (Some(username), Some(password)) = (
+                            ScreenRelaySecretValue::new(login.username),
+                            ScreenRelaySecretValue::new(login.password),
+                        ) else {
+                            *refused_slot.lock().unwrap() = Some((
+                                refused(
+                                    "credential_unavailable",
+                                    "Stored login credential could not be sent to the browser; nothing was sent.",
+                                    "Ask the person for the credential again with goat_handoff_create.",
+                                ),
+                                false,
+                            ));
+                            return Ok(crate::secrets::LoginDelivery::None);
+                        };
+                        let req = ScreenTabRequest::FillLogin {
+                            tab_ref,
+                            target,
+                            origin: origin_url,
+                            username,
+                            password,
+                        };
+                        match send_and_unwrap(port, thread, req, ctx.deadline, true).await {
+                            Ok(ok) => Ok(parse_delivery(&ok.value)),
+                            Err((err_body, false)) => {
+                                *refused_slot.lock().unwrap() = Some((err_body, false));
+                                Ok(crate::secrets::LoginDelivery::None)
+                            }
+                            Err(err) => Err(err),
+                        }
+                    }
+                })
+                .await;
+            if let Some(err) = refused_before_send.into_inner().unwrap() {
+                return err;
+            }
+            match outcome {
+                Ok(delivery) => (json!({"result": {"v": delivery_receipt(delivery)}}), true),
+                Err(crate::secrets::UseError::Secret(err)) => (map_secret_error(&err), false),
+                Err(crate::secrets::UseError::Fill(err)) => err,
+            }
+        }
+        TabMethod::FillCard => {
+            let refused_before_send: Mutex<Option<(Value, bool)>> = Mutex::new(None);
+            let outcome = secrets
+                .use_card(fill_target, |card| {
+                    let refused_slot = &refused_before_send;
+                    async move {
+                        let (
+                            Some(number),
+                            Some(expiry_month),
+                            Some(expiry_year),
+                            Some(cvc),
+                            Some(name),
+                        ) = (
+                            ScreenRelaySecretValue::new(card.number),
+                            ScreenRelaySecretValue::new(card.expiry_month),
+                            ScreenRelaySecretValue::new(card.expiry_year),
+                            ScreenRelaySecretValue::new(card.cvc),
+                            ScreenRelaySecretValue::new(card.name),
+                        )
+                        else {
+                            *refused_slot.lock().unwrap() = Some((
+                                refused(
+                                    "credential_unavailable",
+                                    "Stored card details could not be sent to the browser; nothing was sent.",
+                                    "Ask the person for the card details again with goat_handoff_create.",
+                                ),
+                                false,
+                            ));
+                            return Ok(crate::secrets::LoginDelivery::None);
+                        };
+                        let req = ScreenTabRequest::FillCard {
+                            tab_ref,
+                            target,
+                            origin: origin_url,
+                            number,
+                            expiry_month,
+                            expiry_year,
+                            cvc,
+                            name,
+                        };
+                        match send_and_unwrap(port, thread, req, ctx.deadline, true).await {
+                            Ok(ok) => Ok(parse_delivery(&ok.value)),
+                            Err((err_body, false)) => {
+                                *refused_slot.lock().unwrap() = Some((err_body, false));
+                                Ok(crate::secrets::LoginDelivery::None)
+                            }
+                            Err(err) => Err(err),
+                        }
+                    }
+                })
+                .await;
+            if let Some(err) = refused_before_send.into_inner().unwrap() {
+                return err;
+            }
+            match outcome {
+                Ok(delivery) => (json!({"result": {"v": delivery_receipt(delivery)}}), true),
+                Err(crate::secrets::UseError::Secret(err)) => (map_secret_error(&err), false),
+                Err(crate::secrets::UseError::Fill(err)) => err,
+            }
+        }
+        TabMethod::FillOneTimeCode => {
+            let refused_before_send: Mutex<Option<(Value, bool)>> = Mutex::new(None);
+            let outcome = secrets
+                .use_one_time_code(fill_target, |setup| {
+                    let refused_slot = &refused_before_send;
+                    async move {
+                        let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+                        let Some(code) =
+                            crate::secrets::authenticator::generate_code(&setup, now_ms)
+                                .and_then(ScreenRelaySecretValue::new)
+                        else {
+                            *refused_slot.lock().unwrap() = Some((
+                                refused(
+                                    "credential_unavailable",
+                                    "Could not generate a one-time code; nothing was sent.",
+                                    "Ask the person for a one-time code with goat_handoff_create.",
+                                ),
+                                false,
+                            ));
+                            return Ok(crate::secrets::LoginDelivery::None);
+                        };
+                        let req = ScreenTabRequest::FillSecret {
+                            tab_ref,
+                            target,
+                            origin: origin_url,
+                            kind: ScreenTabSecretFillKind::OneTimeCode,
+                            value: code,
+                        };
+                        match send_and_unwrap(port, thread, req, ctx.deadline, true).await {
+                            Ok(ok) => Ok(parse_delivery(&ok.value)),
+                            Err((err_body, false)) => {
+                                *refused_slot.lock().unwrap() = Some((err_body, false));
+                                Ok(crate::secrets::LoginDelivery::None)
+                            }
+                            Err(err) => Err(err),
+                        }
+                    }
+                })
+                .await;
+            if let Some(err) = refused_before_send.into_inner().unwrap() {
+                return err;
+            }
+            match outcome {
+                Ok(delivery) => (json!({"result": {"v": delivery_receipt(delivery)}}), true),
+                Err(crate::secrets::UseError::Secret(err)) => (map_secret_error(&err), false),
+                Err(crate::secrets::UseError::Fill(err)) => err,
+            }
+        }
+        _ => unreachable!("handle_secret_fill only handles fill methods"),
+    }
 }
 
 /// One relayed tab call. Returns the reply body ({result} or {error}) and whether its effect
@@ -1437,6 +2125,21 @@ pub(super) async fn call(
     let wants_observe_screenshot =
         method == TabMethod::Observe && args.get("screenshot") == Some(&Value::Bool(true));
 
+    if matches!(
+        method,
+        TabMethod::FillSecret
+            | TabMethod::FillLogin
+            | TabMethod::FillCard
+            | TabMethod::FillOneTimeCode
+    ) {
+        let Some((_minted, tab_ref)) = resolve() else {
+            return (stale(), false);
+        };
+        return handle_secret_fill(port, ctx, &thread, method, &args, tab_ref).await;
+    }
+
+    let mut observe_meta: Option<ObserveMeta> = None;
+
     let (request, target) = match method {
         TabMethod::Open => match url() {
             Some(url) => (ScreenTabRequest::Open { url }, None),
@@ -1444,17 +2147,7 @@ pub(super) async fn call(
         },
         TabMethod::ListTabs => (ScreenTabRequest::ListTabs {}, None),
         TabMethod::SelectTab => {
-            if args.get("mentionId").is_some() || args.get("identity").is_some() {
-                return (
-                    refused(
-                        "unsupported",
-                        "Selecting a tab by mentionId or identity is not supported yet; nothing was sent.",
-                        "Pass tabId or url from screen.listTabs().",
-                    ),
-                    false,
-                );
-            }
-            let tab_id = match args.get("tabId") {
+            let mut tab_id = match args.get("tabId") {
                 None => None,
                 Some(v) => match v.as_str().and_then(ScreenRelayTabId::new) {
                     Some(id) => Some(id),
@@ -1476,7 +2169,55 @@ pub(super) async fn call(
                     None => return (bad_url(), false),
                 },
             };
-            (ScreenTabRequest::SelectTab { tab_id, url }, None)
+            let mention_id = match args.get("mentionId") {
+                None => None,
+                Some(v) => match v.as_str().and_then(ScreenRelayTabId::new) {
+                    Some(id) => Some(id),
+                    None => {
+                        return (
+                            invalid_arg(
+                                "mentionId must be a non-empty string without control characters; nothing was sent.",
+                                "Pass a valid mentionId string.",
+                            ),
+                            false,
+                        );
+                    }
+                },
+            };
+            let identity = match args.get("identity") {
+                None => None,
+                Some(v) => match v.as_str().and_then(ScreenRelayTabId::new) {
+                    Some(id) => Some(id),
+                    None => {
+                        return (
+                            invalid_arg(
+                                "identity must be a non-empty string without control characters; nothing was sent.",
+                                "Pass a valid tab identity string.",
+                            ),
+                            false,
+                        );
+                    }
+                },
+            };
+            if tab_id.is_none()
+                && let Some(ref ident) = identity
+            {
+                let table = tabs.lock().unwrap();
+                if table.turn == ctx.turn_id
+                    && let Some(stored) = table.tabs.get(ident.as_str())
+                {
+                    tab_id = Some(stored.tab.tab_id.clone());
+                }
+            }
+            (
+                ScreenTabRequest::SelectTab {
+                    tab_id,
+                    url,
+                    mention_id,
+                    identity,
+                },
+                None,
+            )
         }
         _ => {
             let Some((minted, tab_ref)) = resolve() else {
@@ -1511,43 +2252,118 @@ pub(super) async fn call(
                             false,
                         );
                     };
-                    ScreenTabRequest::Observe {
-                        tab_ref: tab_ref.clone(),
-                        limits: Some(limits),
-                    }
-                }
-                TabMethod::Logs => {
-                    let since = match args.get("since") {
+                    let Ok(interactive_only) = parse_bool_opt(args.get("interactiveOnly")) else {
+                        return (
+                            invalid_arg(
+                                "interactiveOnly must be a boolean; nothing was sent.",
+                                "Pass interactiveOnly: true or false.",
+                            ),
+                            false,
+                        );
+                    };
+                    let Ok(full_page) = parse_bool_opt(args.get("fullPage")) else {
+                        return (
+                            invalid_arg(
+                                "fullPage must be a boolean; nothing was sent.",
+                                "Pass fullPage: true or false.",
+                            ),
+                            false,
+                        );
+                    };
+                    let scope = match args.get("scope") {
                         None => None,
-                        Some(v) => match v.as_u64().filter(|n| *n < (1u64 << 53)) {
-                            Some(n) => Some(n),
+                        Some(v) => match v.as_str().and_then(ScreenRelaySelector::new) {
+                            Some(sel) => Some(sel),
                             None => {
                                 return (
                                     invalid_arg(
-                                        "since must be a whole number; nothing was sent.",
-                                        "Pass the next value an earlier logs() call returned.",
+                                        "scope must be a non-empty CSS selector up to 2048 characters; nothing was sent.",
+                                        "Pass a valid CSS selector for scope or omit it.",
                                     ),
                                     false,
                                 );
                             }
                         },
                     };
+                    let want_diff = args.get("mode").and_then(Value::as_str) == Some("diff")
+                        || args.get("diff") == Some(&Value::Bool(true));
+                    let base_observation_id = args
+                        .get("baseObservationId")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                    observe_meta = Some(ObserveMeta {
+                        interactive_only: interactive_only.unwrap_or(false),
+                        full_page: full_page.unwrap_or(false),
+                        scope: scope.as_ref().map(|s| s.as_str().to_owned()),
+                        want_diff,
+                        base_observation_id,
+                    });
+                    ScreenTabRequest::Observe {
+                        tab_ref: tab_ref.clone(),
+                        limits: Some(limits),
+                        interactive_only,
+                        full_page,
+                        scope,
+                    }
+                }
+                TabMethod::Logs => {
+                    let (since, since_timestamp_ms) = match args.get("since") {
+                        None => (None, None),
+                        Some(Value::Number(num)) => {
+                            match num.as_u64().filter(|n| *n < (1u64 << 53)) {
+                                Some(n) if n >= 1_000_000_000_000 => (None, Some(n)),
+                                Some(n) => (Some(n), None),
+                                None => {
+                                    return (
+                                        invalid_arg(
+                                            "since must be a non-negative integer or ISO 8601 timestamp; nothing was sent.",
+                                            "Pass the next sequence value or an ISO 8601 instant.",
+                                        ),
+                                        false,
+                                    );
+                                }
+                            }
+                        }
+                        Some(Value::String(s)) => {
+                            let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s) else {
+                                return (
+                                    invalid_arg(
+                                        "since string must be a valid RFC 3339 / ISO 8601 timestamp; nothing was sent.",
+                                        "Pass an ISO 8601 instant such as \"2026-12-01T00:00:00Z\".",
+                                    ),
+                                    false,
+                                );
+                            };
+                            let ms = dt.timestamp_millis();
+                            if ms < 0 || (ms as u64) >= (1u64 << 53) {
+                                return (
+                                    invalid_arg(
+                                        "since timestamp must be a non-negative instant; nothing was sent.",
+                                        "Pass a valid ISO 8601 instant after 1970-01-01T00:00:00Z.",
+                                    ),
+                                    false,
+                                );
+                            }
+                            (None, Some(ms as u64))
+                        }
+                        Some(_) => {
+                            return (
+                                invalid_arg(
+                                    "since must be a non-negative integer or ISO 8601 timestamp; nothing was sent.",
+                                    "Pass the next sequence value or an ISO 8601 instant.",
+                                ),
+                                false,
+                            );
+                        }
+                    };
                     ScreenTabRequest::Logs {
                         tab_ref: tab_ref.clone(),
                         since,
+                        since_timestamp_ms,
                     }
                 }
                 TabMethod::Click | TabMethod::RightClick => {
-                    if args.get("checked").is_some() {
-                        return (
-                            refused(
-                                "unsupported",
-                                "click({checked}) is not supported on tabs yet; nothing was sent.",
-                                "Inspect the control's checked state with observe() before clicking it.",
-                            ),
-                            false,
-                        );
-                    }
                     let target = match parse_target(&args) {
                         Ok(Some(t)) => t,
                         _ => {
@@ -1604,12 +2420,32 @@ pub(super) async fn call(
                             false,
                         );
                     };
+                    let Ok(checked) = parse_bool_opt(args.get("checked")) else {
+                        return (
+                            invalid_arg(
+                                "checked must be a boolean; nothing was sent.",
+                                "Pass checked: true or false.",
+                            ),
+                            false,
+                        );
+                    };
+                    let Ok(timeout_ms) = parse_u32_opt(args.get("timeoutMs")) else {
+                        return (
+                            invalid_arg(
+                                "timeoutMs must be a non-negative integer; nothing was sent.",
+                                "Pass timeoutMs in milliseconds.",
+                            ),
+                            false,
+                        );
+                    };
                     ScreenTabRequest::Click {
                         tab_ref: tab_ref.clone(),
                         target,
                         button,
                         count,
                         modifiers,
+                        checked,
+                        timeout_ms,
                     }
                 }
                 TabMethod::Hover => {
@@ -1625,9 +2461,19 @@ pub(super) async fn call(
                             );
                         }
                     };
+                    let Ok(timeout_ms) = parse_u32_opt(args.get("timeoutMs")) else {
+                        return (
+                            invalid_arg(
+                                "timeoutMs must be a non-negative integer; nothing was sent.",
+                                "Pass timeoutMs in milliseconds.",
+                            ),
+                            false,
+                        );
+                    };
                     ScreenTabRequest::Hover {
                         tab_ref: tab_ref.clone(),
                         target,
+                        timeout_ms,
                     }
                 }
                 TabMethod::TypeText => {
@@ -1934,12 +2780,91 @@ pub(super) async fn call(
                     ScreenTabRequest::WaitFor {
                         tab_ref: tab_ref.clone(),
                         condition: Box::new(condition),
-                        timeout_ms,
+                        timeout_ms: Some(timeout_ms.unwrap_or(15_000)),
                     }
                 }
-                TabMethod::Screenshot => ScreenTabRequest::Screenshot {
-                    tab_ref: tab_ref.clone(),
-                },
+                TabMethod::Screenshot => {
+                    let region = match args.get("region") {
+                        None => None,
+                        Some(v) => {
+                            let Some(obj) = v.as_object() else {
+                                return (
+                                    invalid_arg(
+                                        "region must be an object with x, y, width, and height; nothing was sent.",
+                                        "Pass region: { x, y, width, height } with positive width and height.",
+                                    ),
+                                    false,
+                                );
+                            };
+                            let (Some(x), Some(y), Ok(Some(width)), Ok(Some(height))) = (
+                                obj.get("x").and_then(parse_i32_coord),
+                                obj.get("y").and_then(parse_i32_coord),
+                                parse_u32_opt(obj.get("width")),
+                                parse_u32_opt(obj.get("height")),
+                            ) else {
+                                return (
+                                    invalid_arg(
+                                        "region requires finite x, y and positive integer width, height; nothing was sent.",
+                                        "Pass region: { x, y, width, height } with width > 0 and height > 0.",
+                                    ),
+                                    false,
+                                );
+                            };
+                            if width == 0 || height == 0 {
+                                return (
+                                    invalid_arg(
+                                        "region width and height must be positive; nothing was sent.",
+                                        "Pass region: { x, y, width, height } with width > 0 and height > 0.",
+                                    ),
+                                    false,
+                                );
+                            }
+                            Some(ScreenTabScreenshotRegion {
+                                x,
+                                y,
+                                width,
+                                height,
+                            })
+                        }
+                    };
+                    let format = match args.get("format") {
+                        None => None,
+                        Some(v) => match v.as_str() {
+                            Some("png") => Some(ScreenTabImageFormat::Png),
+                            Some("jpeg") => Some(ScreenTabImageFormat::Jpeg),
+                            _ => {
+                                return (
+                                    invalid_arg(
+                                        "format must be \"png\" or \"jpeg\"; nothing was sent.",
+                                        "Omit format or pass \"png\" or \"jpeg\".",
+                                    ),
+                                    false,
+                                );
+                            }
+                        },
+                    };
+                    let quality = match args.get("quality") {
+                        None => None,
+                        Some(v) => match v.as_u64().filter(|n| (1..=100).contains(n)) {
+                            Some(q) => Some(q as u8),
+                            None => {
+                                return (
+                                    invalid_arg(
+                                        "quality must be an integer from 1 to 100; nothing was sent.",
+                                        "Pass quality between 1 and 100.",
+                                    ),
+                                    false,
+                                );
+                            }
+                        },
+                    };
+                    ScreenTabRequest::Screenshot {
+                        tab_ref: tab_ref.clone(),
+                        region,
+                        format,
+                        quality,
+                    }
+                }
                 TabMethod::Claim => ScreenTabRequest::Claim {
                     tab_ref: tab_ref.clone(),
                 },
@@ -1992,10 +2917,173 @@ pub(super) async fn call(
                             false,
                         );
                     };
+                    let format = match args.get("format") {
+                        None => None,
+                        Some(v) => match v.as_str() {
+                            Some("markdown") => Some(ScreenTabReadFormat::Markdown),
+                            Some("text") => Some(ScreenTabReadFormat::Text),
+                            _ => {
+                                return (
+                                    invalid_arg(
+                                        "format must be \"markdown\" or \"text\"; nothing was sent.",
+                                        "Omit format or pass \"markdown\" or \"text\".",
+                                    ),
+                                    false,
+                                );
+                            }
+                        },
+                    };
+                    let Ok(offset) = parse_u32_opt(args.get("offset")) else {
+                        return (
+                            invalid_arg(
+                                "offset must be a non-negative integer; nothing was sent.",
+                                "Pass offset as a non-negative integer.",
+                            ),
+                            false,
+                        );
+                    };
+                    let revision = match args.get("revision") {
+                        None => None,
+                        Some(v) => match v.as_str().and_then(ScreenRelayShortText::new) {
+                            Some(rev) => Some(rev),
+                            None => {
+                                return (
+                                    invalid_arg(
+                                        "revision must be a non-empty string up to 256 characters; nothing was sent.",
+                                        "Pass the revision returned by an earlier read() call.",
+                                    ),
+                                    false,
+                                );
+                            }
+                        },
+                    };
+                    let Ok(max_bytes) = parse_u32_opt(args.get("maxBytes")) else {
+                        return (
+                            invalid_arg(
+                                "maxBytes must be a non-negative integer; nothing was sent.",
+                                "Pass maxBytes as a positive integer.",
+                            ),
+                            false,
+                        );
+                    };
+                    let max_return_u32 = u32::try_from(ctx.return_bytes).unwrap_or(u32::MAX);
+                    let max_bytes = max_bytes.map(|n| n.min(max_return_u32));
+                    let Ok(settle_ms) = parse_u32_opt(args.get("settleMs")) else {
+                        return (
+                            invalid_arg(
+                                "settleMs must be a non-negative integer; nothing was sent.",
+                                "Pass settleMs between 0 and 10000.",
+                            ),
+                            false,
+                        );
+                    };
+                    if settle_ms.is_some_and(|ms| ms > 10_000) {
+                        return (
+                            invalid_arg(
+                                "settleMs must be at most 10000; nothing was sent.",
+                                "Pass settleMs between 0 and 10000.",
+                            ),
+                            false,
+                        );
+                    }
+                    let Ok(timeout_ms) = parse_u32_opt(args.get("timeoutMs")) else {
+                        return (
+                            invalid_arg(
+                                "timeoutMs must be a non-negative integer; nothing was sent.",
+                                "Pass timeoutMs between 0 and 30000.",
+                            ),
+                            false,
+                        );
+                    };
+                    if timeout_ms.is_some_and(|ms| ms > 30_000) {
+                        return (
+                            invalid_arg(
+                                "timeoutMs must be at most 30000; nothing was sent.",
+                                "Pass timeoutMs between 0 and 30000.",
+                            ),
+                            false,
+                        );
+                    }
+                    let scope = match args.get("scope") {
+                        None => None,
+                        Some(v) => match v.as_str().and_then(ScreenRelaySelector::new) {
+                            Some(sel) => Some(sel),
+                            None => {
+                                return (
+                                    invalid_arg(
+                                        "scope must be a non-empty CSS selector up to 2048 characters; nothing was sent.",
+                                        "Pass a valid CSS selector for scope or omit it.",
+                                    ),
+                                    false,
+                                );
+                            }
+                        },
+                    };
                     let cap = safe_read_page_max_chars(ctx.return_bytes);
                     let max_chars = Some(max_chars.map_or(cap, |n| n.min(cap)));
                     ScreenTabRequest::ReadPage {
                         tab_ref: tab_ref.clone(),
+                        max_chars,
+                        format,
+                        offset,
+                        revision,
+                        max_bytes,
+                        settle_ms,
+                        timeout_ms,
+                        scope,
+                    }
+                }
+                TabMethod::Fetch => {
+                    let Some(raw_url) = args.get("url").and_then(Value::as_str) else {
+                        return (bad_url(), false);
+                    };
+                    let Ok(parsed_url) = url::Url::parse(raw_url) else {
+                        return (bad_url(), false);
+                    };
+                    if !matches!(parsed_url.scheme(), "http" | "https") {
+                        return (
+                            refused(
+                                "blocked_url",
+                                "tab.fetch only allows http:// and https:// URLs; nothing was sent.",
+                                "Pass an http:// or https:// URL.",
+                            ),
+                            false,
+                        );
+                    }
+                    let Some(url) = ScreenRelayUrl::new(raw_url) else {
+                        return (bad_url(), false);
+                    };
+                    let format = match args.get("format") {
+                        None => None,
+                        Some(v) => match v.as_str() {
+                            Some("markdown") => Some(ScreenTabReadFormat::Markdown),
+                            Some("text") => Some(ScreenTabReadFormat::Text),
+                            _ => {
+                                return (
+                                    invalid_arg(
+                                        "format must be \"markdown\" or \"text\"; nothing was sent.",
+                                        "Omit format or pass \"markdown\" or \"text\".",
+                                    ),
+                                    false,
+                                );
+                            }
+                        },
+                    };
+                    let Ok(max_chars) = parse_u32_opt(args.get("maxChars")) else {
+                        return (
+                            invalid_arg(
+                                "maxChars must be a non-negative integer; nothing was sent.",
+                                "Pass maxChars as a positive integer.",
+                            ),
+                            false,
+                        );
+                    };
+                    let cap = safe_read_page_max_chars(ctx.return_bytes);
+                    let max_chars = Some(max_chars.map_or(cap, |n| n.min(cap)));
+                    ScreenTabRequest::Fetch {
+                        tab_ref: tab_ref.clone(),
+                        url,
+                        format,
                         max_chars,
                     }
                 }
@@ -2020,7 +3108,7 @@ pub(super) async fn call(
                                 return (
                                     invalid_arg(
                                         "Invalid option value for select; nothing was sent.",
-                                        "Pass a string value or label.",
+                                        "Pass a string value, label, or values array.",
                                     ),
                                     false,
                                 );
@@ -2035,18 +3123,47 @@ pub(super) async fn call(
                                 return (
                                     invalid_arg(
                                         "Invalid option label for select; nothing was sent.",
-                                        "Pass a string value or label.",
+                                        "Pass a string value, label, or values array.",
                                     ),
                                     false,
                                 );
                             }
                         },
                     };
-                    if value.is_none() && label.is_none() {
+                    let values = match args.get("values") {
+                        None => None,
+                        Some(v) => {
+                            let Some(arr) = v.as_array().filter(|a| (1..=64).contains(&a.len()))
+                            else {
+                                return (
+                                    invalid_arg(
+                                        "values must be an array of 1 to 64 strings; nothing was sent.",
+                                        "Pass a non-empty array of string values.",
+                                    ),
+                                    false,
+                                );
+                            };
+                            let mut parsed = Vec::with_capacity(arr.len());
+                            for item in arr {
+                                let Some(s) = item.as_str().and_then(ScreenRelayText::new) else {
+                                    return (
+                                        invalid_arg(
+                                            "Each entry in values must be a valid string; nothing was sent.",
+                                            "Pass valid string values.",
+                                        ),
+                                        false,
+                                    );
+                                };
+                                parsed.push(s);
+                            }
+                            Some(parsed)
+                        }
+                    };
+                    if value.is_none() && label.is_none() && values.is_none() {
                         return (
                             invalid_arg(
-                                "select requires value or label; nothing was sent.",
-                                "Pass value or label for the option to select.",
+                                "select requires value, label, or values; nothing was sent.",
+                                "Pass value, label, or values for the option(s) to select.",
                             ),
                             false,
                         );
@@ -2056,6 +3173,7 @@ pub(super) async fn call(
                         target,
                         value,
                         label,
+                        values,
                     }
                 }
                 TabMethod::Evaluate => {
@@ -2158,7 +3276,13 @@ pub(super) async fn call(
                         files,
                     }
                 }
-                TabMethod::Open | TabMethod::ListTabs | TabMethod::SelectTab => {
+                TabMethod::Open
+                | TabMethod::ListTabs
+                | TabMethod::SelectTab
+                | TabMethod::FillSecret
+                | TabMethod::FillLogin
+                | TabMethod::FillCard
+                | TabMethod::FillOneTimeCode => {
                     unreachable!("handled above")
                 }
             };
@@ -2264,12 +3388,38 @@ pub(super) async fn call(
             if let Some(id) = minted_id.as_deref() {
                 update_stored_tab_geometry(tabs, id, &ok.value, true);
             }
-            let (mut obs, lines) = observation(&ok.value, &minted, tab.generation, ok.truncated);
+            let prev_obs = minted_id.as_deref().and_then(|id| {
+                tabs.lock()
+                    .unwrap()
+                    .tabs
+                    .get(id)
+                    .and_then(|s| s.last_observation.clone())
+            });
+            let meta = observe_meta.unwrap_or(ObserveMeta {
+                interactive_only: false,
+                full_page: false,
+                scope: None,
+                want_diff: false,
+                base_observation_id: None,
+            });
+            let (mut obs, lines, snapshot) = build_observation(
+                &ok.value,
+                &minted,
+                tab.generation,
+                ok.truncated,
+                &meta,
+                prev_obs.as_ref(),
+            );
             if wants_observe_screenshot {
                 let shot_reply = match send_and_unwrap(
                     port,
                     &thread,
-                    ScreenTabRequest::Screenshot { tab_ref: tab },
+                    ScreenTabRequest::Screenshot {
+                        tab_ref: tab,
+                        region: None,
+                        format: None,
+                        quality: None,
+                    },
                     ctx.deadline,
                     false,
                 )
@@ -2287,11 +3437,20 @@ pub(super) async fn call(
                     Err(err) => return (err, false),
                 }
             }
-            let _ = truncate_observation_to_fit(
-                &mut obs,
-                &lines,
-                ctx.return_bytes.saturating_sub(RESULT_WRAPPER_BYTES),
-            );
+            let max_obs_bytes = ctx.return_bytes.saturating_sub(RESULT_WRAPPER_BYTES);
+            if obs["mode"] == "diff" && json_byte_len(&obs) > max_obs_bytes {
+                // Fall back to full mode before truncating so `lines` matches `elements`.
+                obs["mode"] = json!("full");
+                obs.as_object_mut().map(|o| o.remove("baseObservationId"));
+                obs["resetReason"] = json!("budget");
+                obs["indexedText"] = json!(lines.join("\n"));
+            }
+            let _ = truncate_observation_to_fit(&mut obs, &lines, max_obs_bytes);
+            if let Some(id) = minted_id.as_deref()
+                && let Some(stored) = tabs.lock().unwrap().tabs.get_mut(id)
+            {
+                stored.last_observation = Some(snapshot);
+            }
             obs
         }
         TabMethod::Screenshot => {
@@ -2321,7 +3480,7 @@ pub(super) async fn call(
                 ok.value
             }
         }
-        TabMethod::ReadPage => {
+        TabMethod::ReadPage | TabMethod::Fetch => {
             let mut page = if ok.value.is_null() {
                 json!({})
             } else {
@@ -2365,10 +3524,17 @@ pub(super) async fn call(
         }
     };
 
+    let mut value = value;
+    let (verdict, evidence) = classify_browser_action_outcome(method, &mut value);
+
     // Host backstop: non-observe replies (or an observe envelope that cannot fit even after
     // truncation) over the cell's return limit are refused; an effect stays possibly landed.
-    // Measure the exact `{"v": value}` result object checked by the cell protocol.
-    let result_payload = json!({"v": value});
+    // Measure the exact `{"v": value, ...}` result object checked by the cell protocol.
+    let mut result_payload = json!({"v": value});
+    if let Some(c) = verdict {
+        result_payload["c"] = json!(c);
+        result_payload["e"] = json!(evidence);
+    }
     let size = json_byte_len(&result_payload);
     if size > ctx.return_bytes {
         let body = if effecting {
@@ -2386,8 +3552,6 @@ pub(super) async fn call(
         };
         return (body, effecting);
     }
-    // A dispatch receipt proves only that the desktop sent the input, never that the page
-    // observably changed; omit `c` so the prelude honestly reports `verdict: "unverifiable"`.
     (json!({"result": result_payload}), effecting)
 }
 
@@ -2705,8 +3869,9 @@ mod tests {
         assert_eq!(result.possibly_landed_call_ids, vec![1, 3, 4]);
     }
 
-    /// Review P1-4: unsupported prelude options (waitFor({value}), waitFor({download}),
-    /// click({checked}), select_tab({mentionId})) are refused before anything leaves the host.
+    /// Review P1-4 + W2-C: `waitFor({download: true})` remains refused before anything leaves the
+    /// host, while newly wired options (`waitFor({value})`, `click({checked})`,
+    /// `screen.tab({mentionId})`) forward cleanly to the desktop.
     #[tokio::test]
     async fn unsupported_prelude_options_are_refused_before_sending() {
         let relay = relay();
@@ -2719,8 +3884,8 @@ mod tests {
             "const t = await screen.openTab({url:'http://localhost:3000'}); \
             const out = []; \
             for (const step of [ \
-                () => t.waitFor({value: 'abc'}), \
                 () => t.waitFor({download: true}), \
+                () => t.waitFor({value: 'abc'}), \
                 () => t.click('#box', {checked: true}), \
                 () => screen.tab({mentionId: 'm-1'}) \
             ]) { \
@@ -2734,16 +3899,17 @@ mod tests {
             result.frame["value"],
             json!([
                 ["unsupported", true],
-                ["unsupported", true],
-                ["unsupported", true],
-                ["unsupported", true]
+                ["ok", false],
+                ["ok", false],
+                ["ok", false]
             ]),
             "{}",
             result.frame
         );
-        // Only the initial open reached the desktop; every unsupported option was refused pre-send.
-        assert_eq!(desktop.requests().len(), 1);
-        assert_eq!(result.possibly_landed_call_ids, vec![1]);
+        // Open + waitFor({value}) + click({checked}) + select_tab({mentionId}) reached desktop;
+        // waitFor({download: true}) was refused pre-send.
+        assert_eq!(desktop.requests().len(), 4);
+        assert_eq!(result.possibly_landed_call_ids, vec![1, 4]);
     }
 
     /// Exercises all remaining wired tab ops across two cells (staying under the 16-call per-cell cap).
@@ -2901,6 +4067,7 @@ mod tests {
             return_bytes: 65_536,
             image_bytes: 1_048_576,
             cursor_phases: None,
+            secret_requests: None,
         };
         let mut b = crate::screen::child::Bindings::default();
         b.turn = "turn-sec".into();
@@ -3107,6 +4274,7 @@ mod tests {
             return_bytes,
             image_bytes: 1_048_576,
             cursor_phases: None,
+            secret_requests: None,
         };
         let open_frame = json!({"method": "open_tab", "args": [{"url": "http://localhost:3000"}]});
         let (opened, _) = super::call(
@@ -3183,6 +4351,7 @@ mod tests {
             return_bytes: 65_536,
             image_bytes: 1_048_576,
             cursor_phases: None,
+            secret_requests: None,
         };
         let small_frame = json!({
             "method": "observe",
@@ -3291,6 +4460,7 @@ mod tests {
             return_bytes,
             image_bytes: 1_048_576,
             cursor_phases: None,
+            secret_requests: None,
         };
         let frame = json!({"method": "observe", "targetRef": target_ref, "args": [{"targetRef": target_ref}]});
         let (reply, landed) = super::call(
@@ -3370,6 +4540,7 @@ mod tests {
                 return_bytes,
                 image_bytes: 1_048_576,
                 cursor_phases: None,
+                secret_requests: None,
             };
             let frame = json!({"method": "observe", "targetRef": target_ref, "args": [{"targetRef": target_ref}]});
             let (reply, landed) = super::call(
@@ -3457,6 +4628,7 @@ mod tests {
             return_bytes,
             image_bytes: 1_048_576,
             cursor_phases: None,
+            secret_requests: None,
         };
         let frame = json!({"method": "observe", "targetRef": target_ref, "args": [{"targetRef": target_ref}]});
         let (reply, landed) = super::call(
@@ -3552,6 +4724,7 @@ mod tests {
             return_bytes: 64,
             image_bytes: 1_048_576,
             cursor_phases: None,
+            secret_requests: None,
         };
         let frame = json!({"method": "observe", "targetRef": target_ref, "args": [{"targetRef": target_ref}]});
         let (reply, landed) = super::call(
@@ -3632,6 +4805,7 @@ mod tests {
             return_bytes,
             image_bytes: 1_048_576,
             cursor_phases: None,
+            secret_requests: None,
         };
         let frame = json!({
             "method": "observe",
@@ -3866,6 +5040,1013 @@ mod tests {
         assert_eq!(
             events.lock().unwrap().last().map(|e| &e.snapshot.phase),
             Some(&AgentCursorPhase::Yielded)
+        );
+    }
+
+    fn sample_jpeg_bytes() -> Vec<u8> {
+        // Minimal JPEG header with SOF0 declaring width=32 (0x0020), height=16 (0x0010).
+        vec![
+            0xFF, 0xD8, // SOI
+            0xFF, 0xC0, 0x00, 0x0B, 0x08, // SOF0, len=11, precision=8
+            0x00, 0x10, // height = 16
+            0x00, 0x20, // width = 32
+            0x01, 0x01, 0x11, 0x00, // 1 component
+            0xFF, 0xD9, // EOI
+        ]
+    }
+
+    #[tokio::test]
+    async fn tab_fetch_validates_scheme_forwards_options_and_truncates() {
+        use goat2_contracts::screen_relay::ScreenTabReadFormat;
+        let relay = relay();
+        let seen_fetch = Arc::new(std::sync::Mutex::new(None));
+        let seen_clone = seen_fetch.clone();
+        let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+            ScreenTabRequest::Fetch {
+                url,
+                format,
+                max_chars,
+                ..
+            } => {
+                *seen_clone.lock().unwrap() = Some((url.as_str().to_owned(), *format, *max_chars));
+                Some(ok(Some(json!({
+                    "status": 200,
+                    "text": "x".repeat(4000),
+                    "format": "markdown"
+                }))))
+            }
+            other => desktop(other),
+        });
+        let s = supervisor(&relay, None);
+
+        let res = cell_with_limits(
+            &s,
+            "turn-fetch",
+            "c-fetch",
+            r#"
+            const t = await screen.openTab({url: 'https://app.example'});
+            const blocked = [];
+            for (const bad of ['file:///etc/passwd', 'javascript:alert(1)', 'data:text/plain,hi']) {
+                try { await t.fetch(bad); blocked.push('ok'); }
+                catch (e) { blocked.push([e.code, e.nothingSent]); }
+            }
+            const fetched = await t.fetch('https://app.example/docs', { format: 'markdown', maxChars: 1000 });
+            return { blocked, status: fetched.status, truncated: fetched.truncated, textLen: fetched.text.length };
+            "#,
+            json!({"returnBytes": 1024}),
+        )
+        .await;
+        assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+        assert_eq!(
+            res.frame["value"]["blocked"],
+            json!([
+                ["blocked_url", true],
+                ["blocked_url", true],
+                ["blocked_url", true]
+            ])
+        );
+        assert_eq!(res.frame["value"]["status"], 200);
+        assert_eq!(res.frame["value"]["truncated"], true);
+        assert!(res.frame["value"]["textLen"].as_u64().unwrap() < 1024);
+        let captured = seen_fetch
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("fetch reached desktop");
+        assert_eq!(captured.0, "https://app.example/docs");
+        assert_eq!(captured.1, Some(ScreenTabReadFormat::Markdown));
+        assert!(captured.2.unwrap() <= 1000);
+        // Only open_tab is effecting; fetch is read-only.
+        assert_eq!(res.possibly_landed_call_ids, vec![1]);
+    }
+
+    #[tokio::test]
+    async fn tab_secret_fills_without_store_return_credential_unavailable() {
+        let relay = relay();
+        let desktop = FakeDesktop::attach(&relay, desktop);
+        let s = supervisor(&relay, None);
+
+        let res = cell(
+            &s,
+            "turn-nosec",
+            "c-nosec",
+            r#"
+            const t = await screen.openTab({url: 'https://app.example/login'});
+            const out = [];
+            for (const step of [
+                () => t.fillSecret('#pw', 'secret-ref:0123456789abcdef0123456789abcdef'),
+                () => t.fillLogin('secret-ref:0123456789abcdef0123456789abcdef'),
+                () => t.fillCard('secret-ref:0123456789abcdef0123456789abcdef'),
+                () => t.fillOneTimeCode('secret-ref:0123456789abcdef0123456789abcdef'),
+            ]) {
+                try { await step(); out.push(['ok', false]); }
+                catch (e) { out.push([e.code, e.nothingSent]); }
+            }
+            return out;
+            "#,
+        )
+        .await;
+        assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+        assert_eq!(
+            res.frame["value"],
+            json!([
+                ["credential_unavailable", true],
+                ["credential_unavailable", true],
+                ["credential_unavailable", true],
+                ["credential_unavailable", true]
+            ]),
+            "{}",
+            res.frame
+        );
+        // Only open_tab reached desktop; none of the fills were dispatched.
+        assert_eq!(desktop.requests().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn tab_secret_fills_resolve_live_origin_never_leak_values_and_block_idp() {
+        use crate::secrets::{
+            FileSecretStore, LedgerError, LedgerRequest, SecretRequestLedger, SecretRequests,
+            system_clock,
+        };
+        use goat2_contracts::screen_relay::ScreenTabSecretFillKind;
+        use goat2_contracts::{
+            RequestId, SecretRequest, SecretRequestAnswer, SecretRequestAnswerInput,
+            SecretRequestKind, SecretRequestStatus, ThreadId,
+        };
+
+        struct MemLedger(std::sync::Mutex<std::collections::HashMap<String, SecretRequest>>);
+        #[async_trait::async_trait]
+        impl SecretRequestLedger for MemLedger {
+            async fn load(
+                &self,
+                _thread_id: &ThreadId,
+                request_id: &RequestId,
+            ) -> Result<Option<LedgerRequest>, LedgerError> {
+                Ok(self
+                    .0
+                    .lock()
+                    .unwrap()
+                    .get(request_id.as_str())
+                    .cloned()
+                    .map(|request| LedgerRequest {
+                        request,
+                        asker_active: true,
+                    }))
+            }
+            async fn scope(&self, _thread_id: &ThreadId) -> Result<String, LedgerError> {
+                Ok("proj-1".into())
+            }
+            async fn record(
+                &self,
+                _thread_id: &ThreadId,
+                request: &SecretRequest,
+            ) -> Result<(), LedgerError> {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .insert(request.request_id.as_str().to_owned(), request.clone());
+                Ok(())
+            }
+        }
+
+        let scratch = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+            .join(".cache/goat2/scratch/w2c");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let dir = tempfile::tempdir_in(&scratch).unwrap();
+        let store = Arc::new(FileSecretStore::open(dir.path()).unwrap());
+        let ledger = Arc::new(MemLedger(std::sync::Mutex::new(
+            std::collections::HashMap::new(),
+        )));
+        let secrets =
+            Arc::new(SecretRequests::new(store, ledger.clone(), None, system_clock()).unwrap());
+
+        let tid = ThreadId::new("t");
+        let add_req = |id: &str, kind: SecretRequestKind, origin: &str| {
+            ledger.0.lock().unwrap().insert(
+                id.to_owned(),
+                SecretRequest {
+                    request_id: RequestId::from(id),
+                    kind,
+                    label: "cred".into(),
+                    reason: "login".into(),
+                    placeholder: None,
+                    delivery: None,
+                    status: SecretRequestStatus::Pending,
+                    site_origin: Some(origin.into()),
+                    requested_by: tid.clone(),
+                    device: None,
+                },
+            );
+        };
+
+        add_req(
+            "req-secret",
+            SecretRequestKind::Secret,
+            "https://app.example",
+        );
+        secrets
+            .answer(SecretRequestAnswerInput {
+                thread_id: tid.clone(),
+                request_id: RequestId::from("req-secret"),
+                answer: SecretRequestAnswer::Save {
+                    secret: "CANARY-SECRET-VALUE-999".into(),
+                },
+            })
+            .await
+            .unwrap();
+        let secret_ref = secrets
+            .saved_ref(&tid, &RequestId::from("req-secret"))
+            .unwrap();
+
+        add_req("req-login", SecretRequestKind::Login, "https://app.example");
+        secrets
+            .answer(SecretRequestAnswerInput {
+                thread_id: tid.clone(),
+                request_id: RequestId::from("req-login"),
+                answer: SecretRequestAnswer::SaveLogin {
+                    username: "canary-user".into(),
+                    password: "CANARY-PASSWORD-888".into(),
+                    authenticator_setup_key: Some("JBSWY3DPEHPK3PXP".into()),
+                },
+            })
+            .await
+            .unwrap();
+        let login_ref = secrets
+            .saved_ref(&tid, &RequestId::from("req-login"))
+            .unwrap();
+
+        add_req("req-card", SecretRequestKind::Card, "https://app.example");
+        secrets
+            .answer(SecretRequestAnswerInput {
+                thread_id: tid.clone(),
+                request_id: RequestId::from("req-card"),
+                answer: SecretRequestAnswer::SaveCard {
+                    number: "4111111111111111".into(),
+                    expiry_month: "12".into(),
+                    expiry_year: "2030".into(),
+                    cvc: "777".into(),
+                    name: "Canary Holder".into(),
+                },
+            })
+            .await
+            .unwrap();
+        let card_ref = secrets
+            .saved_ref(&tid, &RequestId::from("req-card"))
+            .unwrap();
+
+        let live_url = Arc::new(std::sync::Mutex::new(
+            "https://app.example/login".to_owned(),
+        ));
+        let live_url_for_desktop = live_url.clone();
+        let received_fills = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let fills_for_desktop = received_fills.clone();
+
+        let relay = relay();
+        let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+            ScreenTabRequest::Status { .. } => {
+                let u = live_url_for_desktop.lock().unwrap().clone();
+                Some(ok(Some(
+                    json!({"url": u, "title": "Sign in", "phase": "loaded"}),
+                )))
+            }
+            ScreenTabRequest::FillSecret {
+                origin,
+                kind,
+                value,
+                ..
+            } => {
+                assert_eq!(origin.as_str(), "https://app.example");
+                match kind {
+                    ScreenTabSecretFillKind::Secret => {
+                        assert_eq!(value.as_str(), "CANARY-SECRET-VALUE-999");
+                        fills_for_desktop.lock().unwrap().push("secret".into());
+                    }
+                    ScreenTabSecretFillKind::OneTimeCode => {
+                        assert_eq!(value.as_str().len(), 6);
+                        assert!(value.as_str().bytes().all(|b| b.is_ascii_digit()));
+                        fills_for_desktop.lock().unwrap().push("totp".into());
+                    }
+                }
+                Some(ok(Some(json!({"filled": true, "delivery": "complete"}))))
+            }
+            ScreenTabRequest::FillLogin {
+                origin,
+                username,
+                password,
+                ..
+            } => {
+                assert_eq!(origin.as_str(), "https://app.example");
+                assert_eq!(username.as_str(), "canary-user");
+                assert_eq!(password.as_str(), "CANARY-PASSWORD-888");
+                fills_for_desktop.lock().unwrap().push("login".into());
+                Some(ok(Some(json!({"filled": true, "delivery": "complete"}))))
+            }
+            ScreenTabRequest::FillCard {
+                origin,
+                number,
+                cvc,
+                ..
+            } => {
+                assert_eq!(origin.as_str(), "https://app.example");
+                assert_eq!(number.as_str(), "4111111111111111");
+                assert_eq!(cvc.as_str(), "777");
+                fills_for_desktop.lock().unwrap().push("card".into());
+                Some(ok(Some(json!({"filled": true, "delivery": "complete"}))))
+            }
+            other => desktop(other),
+        });
+        let s = supervisor(&relay, None).with_secret_requests(Some(secrets.clone()));
+
+        // 1. Origin mismatch refused without consuming secret or sending Fill*.
+        *live_url.lock().unwrap() = "https://evil.example/phish".into();
+        let mismatch = cell(
+            &s,
+            "turn-sec",
+            "c-mismatch",
+            &format!(
+                "const t = await screen.openTab({{url:'https://evil.example/phish'}}); \
+                 try {{ await t.fillSecret('#pw', '{}'); return 'ok'; }} \
+                 catch (e) {{ return [e.code, e.nothingSent]; }}",
+                secret_ref.as_str()
+            ),
+        )
+        .await;
+        assert_eq!(
+            mismatch.frame["value"],
+            json!(["origin_mismatch", true]),
+            "{}",
+            mismatch.frame
+        );
+        assert!(received_fills.lock().unwrap().is_empty());
+
+        // 2. Blocked IdP host refused before touching secret store.
+        *live_url.lock().unwrap() = "https://accounts.google.com/signin".into();
+        let blocked = cell(
+            &s,
+            "turn-sec",
+            "c-blocked",
+            &format!(
+                "const t = await screen.openTab({{url:'https://accounts.google.com/signin'}}); \
+                 try {{ await t.fillLogin('{}'); return 'ok'; }} \
+                 catch (e) {{ return [e.code, e.nothingSent]; }}",
+                login_ref.as_str()
+            ),
+        )
+        .await;
+        assert_eq!(
+            blocked.frame["value"],
+            json!(["blocked_host", true]),
+            "{}",
+            blocked.frame
+        );
+        assert!(received_fills.lock().unwrap().is_empty());
+
+        // 3. Matching origin fills secret, login, one-time code, and card cleanly with zero value leak.
+        *live_url.lock().unwrap() = "https://app.example/login".into();
+        let filled = cell(
+            &s,
+            "turn-sec",
+            "c-fill",
+            &format!(
+                "const t = await screen.openTab({{url:'https://app.example/login'}}); \
+                 const r1 = await t.fillSecret('#pw', '{}'); \
+                 const r2 = await t.fillLogin('{}'); \
+                 const r3 = await t.fillOneTimeCode('{}'); \
+                 const r4 = await t.fillCard('{}'); \
+                 return [r1, r2, r3, r4];",
+                secret_ref.as_str(),
+                login_ref.as_str(),
+                login_ref.as_str(),
+                card_ref.as_str()
+            ),
+        )
+        .await;
+        assert_eq!(filled.frame["status"], "completed", "{}", filled.frame);
+        let expected_receipt = json!({"filled": true, "delivery": "complete"});
+        assert_eq!(
+            filled.frame["value"],
+            json!([
+                expected_receipt,
+                expected_receipt,
+                expected_receipt,
+                expected_receipt
+            ])
+        );
+        let serialized_frame = filled.frame.to_string();
+        for canary in [
+            "CANARY-SECRET-VALUE-999",
+            "CANARY-PASSWORD-888",
+            "canary-user",
+            "JBSWY3DPEHPK3PXP",
+            "4111111111111111",
+            "Canary Holder",
+        ] {
+            assert!(
+                !serialized_frame.contains(canary),
+                "canary secret {canary} leaked to cell frame: {serialized_frame}"
+            );
+        }
+        assert_eq!(
+            *received_fills.lock().unwrap(),
+            vec!["secret", "login", "totp", "card"]
+        );
+    }
+
+    #[tokio::test]
+    async fn tab_logs_supports_seq_epoch_ms_and_iso8601_since() {
+        let relay = relay();
+        let seen = Arc::new(std::sync::Mutex::new(
+            Vec::<(Option<u64>, Option<u64>)>::new(),
+        ));
+        let seen_c = seen.clone();
+        let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+            ScreenTabRequest::Logs {
+                since,
+                since_timestamp_ms,
+                ..
+            } => {
+                seen_c.lock().unwrap().push((*since, *since_timestamp_ms));
+                Some(ok(Some(json!({"entries": [], "next": 5, "dropped": 0}))))
+            }
+            other => desktop(other),
+        });
+        let s = supervisor(&relay, None);
+
+        let res = cell(
+            &s,
+            "turn-logs",
+            "c-logs",
+            r#"
+            const t = await screen.openTab({url: 'http://localhost:3000'});
+            await t.logs({ since: 42 });
+            await t.logs({ since: 1700000000000 });
+            await t.logs({ since: '2026-12-01T00:00:00Z' });
+            const bad = [];
+            for (const v of ['not-a-date', '1969-12-31T23:59:59Z', -5]) {
+                try { await t.logs({ since: v }); bad.push('ok'); }
+                catch (e) { bad.push([e.code, e.nothingSent]); }
+            }
+            return bad;
+            "#,
+        )
+        .await;
+        assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+        assert_eq!(
+            res.frame["value"],
+            json!([
+                ["invalid_argument", true],
+                ["invalid_argument", true],
+                ["invalid_argument", true]
+            ])
+        );
+        let expected_iso_ms = chrono::DateTime::parse_from_rfc3339("2026-12-01T00:00:00Z")
+            .unwrap()
+            .timestamp_millis() as u64;
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![
+                (Some(42), None),
+                (None, Some(1_700_000_000_000)),
+                (None, Some(expected_iso_ms)),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn tab_select_supports_two_arg_handle_string_array_and_legacy_forms() {
+        let relay = relay();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let seen_c = seen.clone();
+        let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+            ScreenTabRequest::Select {
+                target,
+                value,
+                label,
+                values,
+                ..
+            } => {
+                seen_c.lock().unwrap().push(json!({
+                    "target": target,
+                    "value": value.as_ref().map(|v| v.as_str()),
+                    "label": label.as_ref().map(|v| v.as_str()),
+                    "values": values.as_ref().map(|vs| vs.iter().map(|v| v.as_str()).collect::<Vec<_>>()),
+                }));
+                Some(ok(Some(json!({"sent": true}))))
+            }
+            other => desktop(other),
+        });
+        let s = supervisor(&relay, None);
+
+        let res = cell(
+            &s,
+            "turn-sel",
+            "c-sel",
+            r#"
+            const t = await screen.openTab({url: 'http://localhost:3000'});
+            const o = await t.observe();
+            await t.select(o.ref(1), 'US');
+            await t.select('#tags', ['a', 'b']);
+            await t.select('#country', { label: 'Canada' });
+            await t.select({ selector: '#multi', values: ['x', 'y'] });
+            return true;
+            "#,
+        )
+        .await;
+        assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+        let recorded = seen.lock().unwrap();
+        assert_eq!(recorded.len(), 4, "{recorded:?}");
+        assert_eq!(recorded[0]["target"]["kind"], "ref");
+        assert_eq!(recorded[0]["value"], "US");
+        assert_eq!(recorded[1]["target"]["selector"], "#tags");
+        assert_eq!(recorded[1]["values"], json!(["a", "b"]));
+        assert_eq!(recorded[2]["label"], "Canada");
+        assert_eq!(recorded[3]["target"]["selector"], "#multi");
+        assert_eq!(recorded[3]["values"], json!(["x", "y"]));
+    }
+
+    #[tokio::test]
+    async fn tab_observe_forwards_filters_computes_diffs_and_resets_when_unsafe() {
+        let relay = relay();
+        let step = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let step_c = step.clone();
+        let seen_opts = Arc::new(std::sync::Mutex::new(Vec::<(
+            Option<bool>,
+            Option<bool>,
+            Option<String>,
+        )>::new()));
+        let opts_c = seen_opts.clone();
+        let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+            ScreenTabRequest::Observe {
+                interactive_only,
+                full_page,
+                scope,
+                ..
+            } => {
+                opts_c.lock().unwrap().push((
+                    *interactive_only,
+                    *full_page,
+                    scope.as_ref().map(|s| s.as_str().to_owned()),
+                ));
+                let n = step_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let payload = match n {
+                    0 => json!({
+                        "version": 1, "surfaceGeneration": 10, "url": "https://app.example/", "title": "App", "frames": [],
+                        "elements": [
+                            {"frameId": "f", "backendNodeId": 10, "role": "button", "name": "Keep"},
+                            {"frameId": "f", "backendNodeId": 20, "role": "button", "name": "Before"},
+                            {"frameId": "f", "backendNodeId": 30, "role": "link", "name": "Gone"}
+                        ],
+                        "truncated": false, "omitted": {"total": 0, "byReason": {}}
+                    }),
+                    1 => json!({
+                        "version": 1, "surfaceGeneration": 10, "url": "https://app.example/", "title": "App", "frames": [],
+                        "elements": [
+                            {"frameId": "f", "backendNodeId": 10, "role": "button", "name": "Keep"},
+                            {"frameId": "f", "backendNodeId": 20, "role": "button", "name": "After"},
+                            {"frameId": "f", "backendNodeId": 40, "role": "button", "name": "Added"}
+                        ],
+                        "truncated": false, "omitted": {"total": 0, "byReason": {}}
+                    }),
+                    _ => json!({
+                        "version": 1, "surfaceGeneration": 11, "url": "https://app.example/", "title": "App", "frames": [],
+                        "elements": [
+                            {"frameId": "f", "backendNodeId": 10, "role": "button", "name": "Keep"}
+                        ],
+                        "truncated": false, "omitted": {"total": 0, "byReason": {}}
+                    }),
+                };
+                Some(ok(Some(payload)))
+            }
+            other => desktop(other),
+        });
+        let s = supervisor(&relay, None);
+
+        let res = cell(
+            &s,
+            "turn-diff",
+            "c-diff",
+            r#"
+            const t = await screen.openTab({url: 'https://app.example/'});
+            const o1 = await t.observe({ interactiveOnly: true, fullPage: true, scope: '#app' });
+            const o2 = await t.observe({ interactiveOnly: true, fullPage: true, scope: '#app', baseObservationId: o1.observationId });
+            await t.click(o2.ref(1));
+            const o3 = await t.observe({ interactiveOnly: true, fullPage: true, scope: '#app' });
+            return {
+                o1: { mode: o1.mode, scope: o1.scope, complete: o1.complete, loading: o1.loading },
+                o2: { mode: o2.mode, baseMatches: o2.baseObservationId === o1.observationId, text: o2.text },
+                o3: { mode: o3.mode, resetReason: o3.resetReason }
+            };
+            "#,
+        )
+        .await;
+        assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+        let v = &res.frame["value"];
+        assert_eq!(
+            v["o1"],
+            json!({"mode": "full", "scope": "#app", "complete": true, "loading": false})
+        );
+        assert_eq!(v["o2"]["mode"], "diff");
+        assert_eq!(v["o2"]["baseMatches"], true);
+        let diff_text = v["o2"]["text"].as_str().unwrap();
+        assert!(diff_text.contains("~ [2] button \"After\""), "{diff_text}");
+        assert!(diff_text.contains("+ [4] button \"Added\""), "{diff_text}");
+        assert!(diff_text.contains("- [3] link \"Gone\""), "{diff_text}");
+        assert_eq!(v["o3"]["mode"], "full");
+        assert_eq!(v["o3"]["resetReason"], "surface_generation_changed");
+        assert_eq!(
+            seen_opts.lock().unwrap()[0],
+            (Some(true), Some(true), Some("#app".to_owned()))
+        );
+    }
+
+    #[tokio::test]
+    async fn tab_wait_verify_click_hover_forward_new_options_and_defaults() {
+        use goat2_contracts::screen_relay::ScreenTabLoadState;
+        let relay = relay();
+        let captured = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let cap_c = captured.clone();
+        let _desktop = FakeDesktop::attach(&relay, move |req| {
+            match req {
+                ScreenTabRequest::WaitFor {
+                    condition,
+                    timeout_ms,
+                    ..
+                } => {
+                    cap_c.lock().unwrap().push(json!({
+                        "op": "wait_for",
+                        "loadState": condition.load_state,
+                        "value": condition.value.as_ref().map(|v| v.as_str()),
+                        "timeoutMs": timeout_ms,
+                    }));
+                }
+                ScreenTabRequest::Click {
+                    checked,
+                    timeout_ms,
+                    ..
+                } => {
+                    cap_c.lock().unwrap().push(json!({
+                        "op": "click",
+                        "checked": checked,
+                        "timeoutMs": timeout_ms,
+                    }));
+                }
+                ScreenTabRequest::Hover { timeout_ms, .. } => {
+                    cap_c.lock().unwrap().push(json!({
+                        "op": "hover",
+                        "timeoutMs": timeout_ms,
+                    }));
+                }
+                _ => {}
+            }
+            desktop(req)
+        });
+        let s = supervisor(&relay, None);
+
+        let res = cell(
+            &s,
+            "turn-w5",
+            "c-w5",
+            r#"
+            const t = await screen.openTab({url: 'http://localhost:3000'});
+            await t.waitFor({ text: 'Ready' });
+            await t.waitFor({ load: 'networkIdle', value: 'hello' }, 4000);
+            await t.verify({ load: 'domContentLoaded' });
+            await t.click('#cb', { checked: true, timeoutMs: 3500 });
+            await t.hover('#tip', { timeoutMs: 2500 });
+            let badLoad = null;
+            try { await t.waitFor({ load: 'bogus' }); }
+            catch (e) { badLoad = [e.code, e.nothingSent]; }
+            return badLoad;
+            "#,
+        )
+        .await;
+        assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+        assert_eq!(res.frame["value"], json!(["invalid_argument", true]));
+        let caps = captured.lock().unwrap();
+        assert_eq!(caps.len(), 5, "{caps:?}");
+        assert_eq!(caps[0]["timeoutMs"], 15_000);
+        assert_eq!(caps[1]["loadState"], json!(ScreenTabLoadState::NetworkIdle));
+        assert_eq!(caps[1]["value"], "hello");
+        assert_eq!(caps[1]["timeoutMs"], 4000);
+        assert_eq!(
+            caps[2]["loadState"],
+            json!(ScreenTabLoadState::DomContentLoaded)
+        );
+        assert_eq!(
+            caps[3],
+            json!({"op": "click", "checked": true, "timeoutMs": 3500})
+        );
+        assert_eq!(caps[4], json!({"op": "hover", "timeoutMs": 2500}));
+    }
+
+    #[tokio::test]
+    async fn tab_select_forwards_mention_id_and_resolves_turn_identity() {
+        let relay = relay();
+        let captured = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let cap_c = captured.clone();
+        let _desktop = FakeDesktop::attach(&relay, move |req| {
+            if let ScreenTabRequest::SelectTab {
+                tab_id,
+                url,
+                mention_id,
+                identity,
+            } = req
+            {
+                cap_c.lock().unwrap().push(json!({
+                    "tabId": tab_id.as_ref().map(|v| v.as_str()),
+                    "url": url.as_ref().map(|v| v.as_str()),
+                    "mentionId": mention_id.as_ref().map(|v| v.as_str()),
+                    "identity": identity.as_ref().map(|v| v.as_str()),
+                }));
+            }
+            desktop(req)
+        });
+        let s = supervisor(&relay, None);
+
+        let res = cell(
+            &s,
+            "turn-s6",
+            "c-s6",
+            r#"
+            const t = await screen.openTab({url: 'http://localhost:3000'});
+            await screen.tab({ mentionId: 'm-42' });
+            await screen.tab({ identity: t.identity });
+            return t.identity;
+            "#,
+        )
+        .await;
+        assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+        let identity = res.frame["value"].as_str().unwrap();
+        let caps = captured.lock().unwrap();
+        assert_eq!(caps.len(), 2, "{caps:?}");
+        assert_eq!(caps[0]["mentionId"], "m-42");
+        assert_eq!(caps[1]["identity"], identity);
+        assert_eq!(
+            caps[1]["tabId"], "tab-1",
+            "identity matching an open turn tab must resolve its tabId"
+        );
+    }
+
+    #[tokio::test]
+    async fn tab_read_validates_and_forwards_all_options_and_preserves_pagination() {
+        let relay = relay();
+        let seen = Arc::new(std::sync::Mutex::new(None::<Value>));
+        let seen_c = seen.clone();
+        let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+            ScreenTabRequest::ReadPage {
+                max_chars,
+                format,
+                offset,
+                revision,
+                max_bytes,
+                settle_ms,
+                timeout_ms,
+                scope,
+                ..
+            } => {
+                *seen_c.lock().unwrap() = Some(json!({
+                    "maxChars": max_chars,
+                    "format": format,
+                    "offset": offset,
+                    "revision": revision.as_ref().map(|r| r.as_str()),
+                    "maxBytes": max_bytes,
+                    "settleMs": settle_ms,
+                    "timeoutMs": timeout_ms,
+                    "scope": scope.as_ref().map(|s| s.as_str()),
+                }));
+                Some(ok(Some(json!({
+                    "text": "# Heading\nBody",
+                    "format": "markdown",
+                    "offset": 128,
+                    "nextOffset": 256,
+                    "hasMore": true,
+                    "revision": "rev-2"
+                }))))
+            }
+            other => desktop(other),
+        });
+        let s = supervisor(&relay, None);
+
+        let res = cell(
+            &s,
+            "turn-read",
+            "c-read",
+            r#"
+            const t = await screen.openTab({url: 'http://localhost:3000'});
+            const bad = [];
+            for (const opts of [{ settleMs: 20000 }, { timeoutMs: 60000 }, { format: 'html' }, { bogus: 1 }]) {
+                try { await t.read(opts); bad.push('ok'); }
+                catch (e) { bad.push([e.code, e.nothingSent]); }
+            }
+            const page = await t.read({
+                format: 'markdown', offset: 128, revision: 'rev-2',
+                maxBytes: 4096, maxChars: 2000, settleMs: 500, timeoutMs: 10000, scope: 'main'
+            });
+            return { bad, page };
+            "#,
+        )
+        .await;
+        assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+        assert_eq!(
+            res.frame["value"]["bad"],
+            json!([
+                ["invalid_argument", true],
+                ["invalid_argument", true],
+                ["invalid_argument", true],
+                ["invalid_argument", true]
+            ])
+        );
+        assert_eq!(res.frame["value"]["page"]["nextOffset"], 256);
+        assert_eq!(res.frame["value"]["page"]["hasMore"], true);
+        assert_eq!(res.frame["value"]["page"]["revision"], "rev-2");
+        let forwarded = seen.lock().unwrap().clone().expect("read_page forwarded");
+        assert_eq!(
+            forwarded,
+            json!({
+                "maxChars": 2000,
+                "format": "markdown",
+                "offset": 128,
+                "revision": "rev-2",
+                "maxBytes": 4096,
+                "settleMs": 500,
+                "timeoutMs": 10000,
+                "scope": "main"
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn tab_screenshot_supports_region_jpeg_quality_and_dimensions() {
+        let relay = relay();
+        let seen_ops = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let seen_c = seen_ops.clone();
+        let jpeg_b64 = base64::engine::general_purpose::STANDARD.encode(sample_jpeg_bytes());
+        let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+            ScreenTabRequest::Observe { .. } => {
+                seen_c.lock().unwrap().push(json!("observe"));
+                desktop(req)
+            }
+            ScreenTabRequest::Screenshot {
+                region,
+                format,
+                quality,
+                ..
+            } => {
+                seen_c.lock().unwrap().push(json!({
+                    "op": "screenshot",
+                    "region": region,
+                    "format": format,
+                    "quality": quality,
+                }));
+                Some(ok(Some(json!({
+                    "base64": jpeg_b64,
+                    "width": 16,
+                    "height": 8
+                }))))
+            }
+            other => desktop(other),
+        });
+        let s = supervisor(&relay, None);
+
+        let ticket = s.admit("t").unwrap();
+        let held_images = ticket.images();
+        let res = s
+            .run(
+                ticket,
+                CellRequest {
+                    run_id: "run",
+                    turn_id: "turn-shot",
+                    cell_id: "c-shot",
+                    code: r#"
+                        const t = await screen.openTab({url: 'http://localhost:3000'});
+                        const bad = [];
+                        for (const opts of [
+                            { region: { x: 0, y: 0, width: 0, height: 10 } },
+                            { quality: 0 },
+                            { quality: 101 },
+                            { bogus: true }
+                        ]) {
+                            try { await t.screenshot(opts); bad.push('ok'); }
+                            catch (e) { bad.push([e.code, e.nothingSent]); }
+                        }
+                        const shot = await t.screenshot({
+                            region: { x: 10, y: 20, width: 300, height: 200 },
+                            format: 'jpeg',
+                            quality: 80
+                        });
+                        return { bad, shot };
+                    "#,
+                    reset: false,
+                    limits: json!({}),
+                    wall_ms: 30_000,
+                    mode: crate::screen::goat_port::CellMode::Screen,
+                    code_ctx: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+        assert_eq!(
+            res.frame["value"]["bad"],
+            json!([
+                ["invalid_argument", true],
+                ["invalid_argument", true],
+                ["invalid_argument", true],
+                ["invalid_argument", true]
+            ])
+        );
+        let shot = &res.frame["value"]["shot"];
+        assert_eq!(shot["mimeType"], "image/jpeg");
+        assert_eq!(shot["pixelWidth"], 32);
+        assert_eq!(shot["pixelHeight"], 16);
+        assert_eq!(shot["width"], 16);
+        assert_eq!(shot["height"], 8);
+        assert_eq!(shot["scale"], 2.0);
+        // Must have called screenshot directly without an extra observe.
+        let ops = seen_ops.lock().unwrap();
+        assert_eq!(ops.len(), 1, "{ops:?}");
+        assert_eq!(
+            ops[0],
+            json!({
+                "op": "screenshot",
+                "region": {"x": 10, "y": 20, "width": 300, "height": 200},
+                "format": "jpeg",
+                "quality": 80
+            })
+        );
+        let images = held_images.lock().unwrap();
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0].mime_type, "image/jpeg");
+    }
+
+    #[tokio::test]
+    async fn browser_action_verification_confirms_only_observed_evidence_and_fails_closed() {
+        let relay = relay();
+        let click_n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let click_c = click_n.clone();
+        let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+            ScreenTabRequest::Click { .. } => {
+                let n = click_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let reply = match n {
+                    0 => json!({
+                        "sent": true,
+                        "_verification": {
+                            "verdict": "confirmed",
+                            "evidence": ["observed:dom_mutated", "observed:url_changed"]
+                        }
+                    }),
+                    1 => json!({
+                        "sent": true,
+                        "_verification": {
+                            "verdict": "confirmed",
+                            "evidence": ["unobserved:guess"]
+                        }
+                    }),
+                    2 => json!({
+                        "sent": true,
+                        "_verification": {
+                            "verdict": "confirmed",
+                            "evidence": []
+                        }
+                    }),
+                    _ => json!({"sent": true}),
+                };
+                Some(ok(Some(reply)))
+            }
+            other => desktop(other),
+        });
+        let s = supervisor(&relay, None);
+
+        let res = cell(
+            &s,
+            "turn-ver",
+            "c-ver",
+            r#"
+            const t = await screen.openTab({url: 'http://localhost:3000'});
+            const r0 = await t.click('#a', { verify: true });
+            const r1 = await t.click('#b', { verify: true });
+            const r2 = await t.click('#c', { verify: true });
+            const r3 = await t.click('#d', { verify: true });
+            return {
+                verdicts: [r0.verdict, r1.verdict, r2.verdict, r3.verdict],
+                r0Evidence: r0.result.debug.evidence,
+                r0HasRawVerification: '_verification' in r0.result.debug.value,
+                r1HasRawVerification: '_verification' in r1.result.debug.value
+            };
+            "#,
+        )
+        .await;
+        assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+        assert_eq!(
+            res.frame["value"],
+            json!({
+                "verdicts": ["confirmed", "unverifiable", "unverifiable", "unverifiable"],
+                "r0Evidence": ["observed:dom_mutated", "observed:url_changed"],
+                "r0HasRawVerification": false,
+                "r1HasRawVerification": false
+            }),
+            "{}",
+            res.frame
         );
     }
 }

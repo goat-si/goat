@@ -1,0 +1,472 @@
+// Extracted S2-01 (fetch, fill_secret, fill_login, fill_card), S2-06 (select_tab), S2-07 (read_page),
+// and S2-08 (screenshot) handlers for ScreenTabOps.ts so every module stays well below 950 lines.
+import { createHash } from "node:crypto";
+import type { AgentTabRef, AutomationPort } from "../preview/automation/AutomationPort.ts";
+import type { Observation } from "../preview/automation/Observation.ts";
+import {
+  attachVerification,
+  captureActionSnapshot,
+  classifyBrowserActionOutcome,
+  isRefusal,
+  parseTarget,
+  receiptToOutcome,
+  recordScreenshotScale,
+  refused,
+  resolveTargetNode,
+  type ScreenTabOutcome,
+} from "./ScreenTabVerify.ts";
+
+export interface ExtraOpInput {
+  readonly port: AutomationPort;
+  readonly id: string;
+  readonly tabRef: AgentTabRef;
+  readonly request: Record<string, unknown>;
+  readonly deadline: number;
+  readonly now: () => number;
+  readonly maxReplyBytes: number;
+}
+
+/** Handles tabless ops (`list_tabs`, `select_tab`). Returns null if op requires a `tabRef`. */
+export async function serveTablessOp(
+  port: AutomationPort,
+  op: string,
+  request: Record<string, unknown>,
+  maxReplyBytes: number,
+): Promise<ScreenTabOutcome | null> {
+  if (op === "list_tabs") {
+    const listed = await port.listTabs();
+    if (isRefusal(listed)) return refused(listed.reason);
+    const value = { tabs: listed.tabs };
+    return Buffer.byteLength(JSON.stringify(value), "utf8") <= maxReplyBytes ? { kind: "ok", value } : refused("unavailable");
+  }
+  if (op === "select_tab") {
+    const tabId = request["tabId"];
+    const url = request["url"];
+    const mentionId = request["mentionId"];
+    const identity = request["identity"];
+    if (
+      (tabId !== undefined && typeof tabId !== "string") ||
+      (url !== undefined && typeof url !== "string") ||
+      (mentionId !== undefined && typeof mentionId !== "string") ||
+      (identity !== undefined && typeof identity !== "string")
+    ) {
+      return refused("params_not_allowed");
+    }
+    const selected = await port.selectTab({
+      ...(typeof tabId === "string" ? { tabId } : {}),
+      ...(typeof url === "string" ? { url } : {}),
+      ...(typeof mentionId === "string" ? { mentionId } : {}),
+      ...(typeof identity === "string" ? { identity } : {}),
+    });
+    if (isRefusal(selected)) return refused(selected.reason);
+    return {
+      kind: "ok",
+      tabRef: selected.tabRef,
+      value: { owner: selected.owner, url: selected.url, title: selected.title },
+    };
+  }
+  return null;
+}
+
+function renderObservedPage(obs: Observation, format: "markdown" | "text"): string {
+  const lines: string[] = [];
+  for (const el of obs.elements) {
+    if (el.omitted !== undefined) continue;
+    const piece = el.text?.trim() || (el.role !== "text" ? el.name?.trim() : "") || "";
+    if (format === "text") {
+      if (piece) lines.push(piece);
+      continue;
+    }
+    if (el.role === "heading" && piece) {
+      const level = typeof el.level === "number" && el.level >= 1 && el.level <= 6 ? el.level : 1;
+      lines.push(`${"#".repeat(level)} ${piece}`);
+    } else if (el.role === "link" && el.href) {
+      const label = piece || el.href;
+      lines.push(`[${label}](${el.href})`);
+    } else if (el.role === "listitem" && piece) {
+      lines.push(`- ${piece}`);
+    } else if (el.role === "code" && piece) {
+      lines.push(`\`${piece}\``);
+    } else if (piece) {
+      lines.push(piece);
+    }
+  }
+  return lines.join("\n");
+}
+
+function isUtf8Continuation(byte: number | undefined): boolean {
+  return byte !== undefined && (byte & 0xc0) === 0x80;
+}
+
+function sliceUtf8Safe(
+  fullBuf: Buffer,
+  requestedOffset: number,
+  maxBytes: number | undefined,
+  maxChars: number | undefined,
+): { readonly startByte: number; readonly endByte: number; readonly text: string } {
+  const totalBytes = fullBuf.byteLength;
+  let startByte = Math.min(Math.max(0, requestedOffset), totalBytes);
+  while (startByte < totalBytes && isUtf8Continuation(fullBuf[startByte])) {
+    startByte += 1;
+  }
+  let endByte = maxBytes !== undefined ? Math.min(totalBytes, startByte + maxBytes) : totalBytes;
+  if (endByte < totalBytes) {
+    while (endByte > startByte && isUtf8Continuation(fullBuf[endByte])) {
+      endByte -= 1;
+    }
+  }
+  let text = fullBuf.subarray(startByte, endByte).toString("utf8");
+  if (maxChars !== undefined && text.length > maxChars) {
+    let charCap = maxChars;
+    if (charCap > 0) {
+      const code = text.charCodeAt(charCap - 1);
+      if (code >= 0xd800 && code <= 0xdbff) charCap -= 1;
+    }
+    text = text.slice(0, charCap);
+    endByte = startByte + Buffer.byteLength(text, "utf8");
+  }
+  return { startByte, endByte, text };
+}
+
+export async function serveReadPageOp(input: ExtraOpInput): Promise<ScreenTabOutcome> {
+  const { port, tabRef, request, deadline, now, maxReplyBytes } = input;
+  const format = request["format"] ?? "markdown";
+  const offset = request["offset"] ?? 0;
+  const revision = request["revision"];
+  const maxBytes = request["maxBytes"];
+  const maxChars = request["maxChars"];
+  const settleMs = request["settleMs"];
+  const timeoutMs = request["timeoutMs"];
+  const scope = request["scope"];
+  if (
+    (format !== "markdown" && format !== "text") ||
+    !Number.isSafeInteger(offset) ||
+    (offset as number) < 0 ||
+    (revision !== undefined && typeof revision !== "string") ||
+    (maxBytes !== undefined && (!Number.isSafeInteger(maxBytes) || (maxBytes as number) < 1)) ||
+    (maxChars !== undefined && (!Number.isSafeInteger(maxChars) || (maxChars as number) < 1)) ||
+    (settleMs !== undefined && (!Number.isSafeInteger(settleMs) || (settleMs as number) < 0)) ||
+    (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || (timeoutMs as number) < 0)) ||
+    (scope !== undefined && (typeof scope !== "string" || scope.length === 0 || scope.length > 2_048))
+  ) {
+    return refused("params_not_allowed");
+  }
+  const effectiveDeadline = typeof timeoutMs === "number" ? Math.min(deadline, now() + timeoutMs) : deadline;
+  if (now() >= effectiveDeadline) return refused("expired");
+  if (typeof settleMs === "number" && settleMs > 0) {
+    const waitMs = Math.min(settleMs, Math.max(0, effectiveDeadline - now()));
+    if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
+    if (now() >= effectiveDeadline) return refused("expired");
+  }
+  const cap = typeof maxChars === "number" ? maxChars : undefined;
+  const byteCap = typeof maxBytes === "number" ? maxBytes : undefined;
+  const offsetNum = offset as number;
+  // Leave headroom in observe()'s budget when reading from offset 0 with only maxChars; preserve full budget for pagination.
+  const observeOpts = {
+    ...(offsetNum === 0 && cap !== undefined && byteCap === undefined ? { limits: { maxTextChars: cap + 16_384 } } : {}),
+    ...(typeof scope === "string" ? { scope } : {}),
+  };
+  const obs = await port.observe(tabRef, Object.keys(observeOpts).length > 0 ? observeOpts : undefined);
+  if (isRefusal(obs)) return refused(obs.reason);
+  const fullText = renderObservedPage(obs, format);
+  const fullBuf = Buffer.from(fullText, "utf8");
+  const totalBytes = fullBuf.byteLength;
+  const hash = createHash("sha256").update(fullBuf).digest("hex").slice(0, 12);
+  const currentRevision = `r-${obs.surfaceGeneration}-${hash}`;
+  if (typeof revision === "string" && revision !== currentRevision) {
+    return refused("stale_generation");
+  }
+  const { startByte, endByte, text } = sliceUtf8Safe(fullBuf, offsetNum, byteCap, cap);
+  const nextOffset = endByte < totalBytes ? endByte : undefined;
+  const truncated = obs.truncated || endByte < totalBytes;
+  const value = {
+    url: obs.url,
+    title: obs.title,
+    text,
+    format,
+    offset: startByte,
+    ...(nextOffset !== undefined ? { nextOffset } : {}),
+    totalBytes,
+    revision: currentRevision,
+    truncated,
+    omitted: obs.omitted,
+  };
+  return Buffer.byteLength(JSON.stringify(value), "utf8") <= maxReplyBytes ? { kind: "ok", value } : refused("unavailable");
+}
+
+function parseRegion(raw: unknown): { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const { x, y, width, height } = obj;
+  if (
+    typeof x !== "number" ||
+    !Number.isFinite(x) ||
+    x < 0 ||
+    typeof y !== "number" ||
+    !Number.isFinite(y) ||
+    y < 0 ||
+    typeof width !== "number" ||
+    !Number.isFinite(width) ||
+    width <= 0 ||
+    typeof height !== "number" ||
+    !Number.isFinite(height) ||
+    height <= 0
+  ) {
+    return null;
+  }
+  return { x, y, width, height };
+}
+
+export async function serveScreenshotOp(input: ExtraOpInput): Promise<ScreenTabOutcome> {
+  const { port, tabRef, request, deadline, maxReplyBytes } = input;
+  const rawRegion = request["region"];
+  const region = rawRegion === undefined ? undefined : parseRegion(rawRegion);
+  const format = request["format"];
+  const quality = request["quality"];
+  if (
+    (rawRegion !== undefined && !region) ||
+    (format !== undefined && format !== "png" && format !== "jpeg") ||
+    (quality !== undefined && (typeof quality !== "number" || !Number.isFinite(quality) || quality < 1 || quality > 100))
+  ) {
+    return refused("params_not_allowed");
+  }
+  const captured = await port.capturePng(tabRef, {
+    deadlineAt: deadline,
+    ...(region ? { region } : {}),
+    ...(format !== undefined ? { format } : {}),
+    ...(typeof quality === "number" ? { quality } : {}),
+  });
+  if (isRefusal(captured)) return refused(captured.reason);
+  if (region === undefined) {
+    recordScreenshotScale(port, tabRef, captured.width, captured.height, captured.cssWidth, captured.cssHeight);
+  }
+  const pixelWidth = captured.width;
+  const pixelHeight = captured.height;
+  const cssWidth = captured.cssWidth ?? pixelWidth;
+  const cssHeight = captured.cssHeight ?? pixelHeight;
+  const scale = cssWidth > 0 ? Math.round((pixelWidth / cssWidth) * 1000) / 1000 : 1;
+  const value = {
+    mimeType: captured.mimeType,
+    base64: Buffer.from(captured.png).toString("base64"),
+    width: pixelWidth,
+    height: pixelHeight,
+    pixelWidth,
+    pixelHeight,
+    cssWidth,
+    cssHeight,
+    scale,
+  };
+  return Buffer.byteLength(JSON.stringify(value), "utf8") <= maxReplyBytes ? { kind: "ok", value } : refused("unavailable");
+}
+
+export async function serveFetchOp(input: ExtraOpInput): Promise<ScreenTabOutcome> {
+  const { port, tabRef, request, deadline, maxReplyBytes } = input;
+  const url = request["url"];
+  const format = request["format"];
+  const maxChars = request["maxChars"];
+  if (
+    typeof url !== "string" ||
+    url.length === 0 ||
+    (format !== undefined && format !== "markdown" && format !== "text") ||
+    (maxChars !== undefined && (!Number.isSafeInteger(maxChars) || (maxChars as number) < 1))
+  ) {
+    return refused("params_not_allowed");
+  }
+  if (typeof port.fetchInTab !== "function") return refused("unavailable");
+  const fetched = await port.fetchInTab(tabRef, url, {
+    ...(format !== undefined ? { format } : {}),
+    ...(typeof maxChars === "number" ? { maxChars } : {}),
+    deadlineAt: deadline,
+  });
+  if (isRefusal(fetched)) return refused(fetched.reason);
+  return Buffer.byteLength(JSON.stringify(fetched), "utf8") <= maxReplyBytes ? { kind: "ok", value: fetched } : refused("unavailable");
+}
+
+async function resolveOptionalFillNode(
+  port: AutomationPort,
+  tabRef: AgentTabRef,
+  rawTarget: unknown,
+): Promise<{ readonly backendNodeId?: number } | ScreenTabOutcome> {
+  if (rawTarget === undefined) return {};
+  const target = parseTarget(rawTarget);
+  if (!target || target.kind === "point") return refused("params_not_allowed");
+  const resolved = await resolveTargetNode(port, tabRef, target);
+  if ("kind" in resolved) return resolved;
+  return { backendNodeId: resolved.backendNodeId };
+}
+
+export async function serveFillSecretOp(input: ExtraOpInput): Promise<ScreenTabOutcome> {
+  const { port, id, tabRef, request, deadline, now } = input;
+  const origin = request["origin"];
+  const value = request["value"];
+  const fillKind = request["kind"];
+  if (
+    typeof origin !== "string" ||
+    origin.length === 0 ||
+    typeof value !== "string" ||
+    value.length === 0 ||
+    (fillKind !== undefined && fillKind !== "secret" && fillKind !== "one_time_code")
+  ) {
+    return refused("params_not_allowed");
+  }
+  const node = await resolveOptionalFillNode(port, tabRef, request["target"]);
+  if ("kind" in node) return node;
+  const before = await captureActionSnapshot(port, tabRef, {
+    ...(node.backendNodeId !== undefined ? { targetBackendNodeId: node.backendNodeId } : {}),
+    deadline,
+    now,
+  });
+  const receipt = await port.fillSecret(
+    id,
+    tabRef,
+    { origin, ...(node.backendNodeId !== undefined ? { backendNodeId: node.backendNodeId } : {}), deadlineAt: deadline },
+    value,
+  );
+  const base = receiptToOutcome(receipt);
+  if (base.kind !== "ok") return base;
+  const after = before
+    ? await captureActionSnapshot(port, tabRef, {
+        ...(node.backendNodeId !== undefined ? { targetBackendNodeId: node.backendNodeId } : {}),
+        deadline,
+        now,
+      })
+    : null;
+  const verification = classifyBrowserActionOutcome("fill_secret", before, after);
+  return attachVerification({ ...base, value: { filled: true, delivery: "complete" } }, verification);
+}
+
+const optNonEmptyString = (raw: unknown): string | undefined | null => {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "string") return null;
+  return raw.length > 0 ? raw : undefined;
+};
+
+export async function serveFillLoginOp(input: ExtraOpInput): Promise<ScreenTabOutcome> {
+  const { port, id, tabRef, request, deadline, now } = input;
+  const origin = request["origin"];
+  const nested =
+    typeof request["credentials"] === "object" && request["credentials"] !== null && !Array.isArray(request["credentials"])
+      ? (request["credentials"] as Record<string, unknown>)
+      : undefined;
+  const username = optNonEmptyString(request["username"] ?? nested?.["username"]);
+  const password = optNonEmptyString(request["password"] ?? nested?.["password"]);
+  if (
+    typeof origin !== "string" ||
+    origin.length === 0 ||
+    username === null ||
+    password === null ||
+    (!username && !password)
+  ) {
+    return refused("params_not_allowed");
+  }
+  if (typeof port.fillLogin !== "function") return refused("unavailable");
+  const node = await resolveOptionalFillNode(port, tabRef, request["target"]);
+  if ("kind" in node) return node;
+  const before = await captureActionSnapshot(port, tabRef, {
+    ...(node.backendNodeId !== undefined ? { targetBackendNodeId: node.backendNodeId } : {}),
+    deadline,
+    now,
+  });
+  const res = await port.fillLogin(
+    id,
+    tabRef,
+    { origin, ...(node.backendNodeId !== undefined ? { backendNodeId: node.backendNodeId } : {}), deadlineAt: deadline },
+    { ...(username !== undefined ? { username } : {}), ...(password !== undefined ? { password } : {}) },
+  );
+  const base = receiptToOutcome(res.receipt);
+  if (base.kind !== "ok") return base;
+  const delivery = res.delivery ?? "none";
+  const filledFields = res.filledFields;
+  const after = before
+    ? await captureActionSnapshot(port, tabRef, {
+        ...(node.backendNodeId !== undefined ? { targetBackendNodeId: node.backendNodeId } : {}),
+        deadline,
+        now,
+      })
+    : null;
+  const verification = classifyBrowserActionOutcome("fill_login", before, after);
+  return attachVerification(
+    {
+      ...base,
+      value: {
+        filled: delivery !== "none",
+        delivery,
+        ...(filledFields !== undefined ? { filledFields } : {}),
+      },
+    },
+    verification,
+  );
+}
+
+export async function serveFillCardOp(input: ExtraOpInput): Promise<ScreenTabOutcome> {
+  const { port, id, tabRef, request, deadline, now } = input;
+  const origin = request["origin"];
+  const nested =
+    typeof request["card"] === "object" && request["card"] !== null && !Array.isArray(request["card"])
+      ? (request["card"] as Record<string, unknown>)
+      : undefined;
+  const number = optNonEmptyString(request["number"] ?? nested?.["number"]);
+  const expMonth = optNonEmptyString(
+    request["expiryMonth"] ?? request["expMonth"] ?? nested?.["expiryMonth"] ?? nested?.["expMonth"],
+  );
+  const expYear = optNonEmptyString(
+    request["expiryYear"] ?? request["expYear"] ?? nested?.["expiryYear"] ?? nested?.["expYear"],
+  );
+  const cvc = optNonEmptyString(request["cvc"] ?? nested?.["cvc"]);
+  const name = optNonEmptyString(request["name"] ?? nested?.["name"]);
+  if (
+    typeof origin !== "string" ||
+    origin.length === 0 ||
+    number === null ||
+    expMonth === null ||
+    expYear === null ||
+    cvc === null ||
+    name === null ||
+    (!number && !expMonth && !expYear && !cvc && !name)
+  ) {
+    return refused("params_not_allowed");
+  }
+  if (typeof port.fillCard !== "function") return refused("unavailable");
+  const node = await resolveOptionalFillNode(port, tabRef, request["target"]);
+  if ("kind" in node) return node;
+  const before = await captureActionSnapshot(port, tabRef, {
+    ...(node.backendNodeId !== undefined ? { targetBackendNodeId: node.backendNodeId } : {}),
+    deadline,
+    now,
+  });
+  const res = await port.fillCard(
+    id,
+    tabRef,
+    { origin, ...(node.backendNodeId !== undefined ? { backendNodeId: node.backendNodeId } : {}), deadlineAt: deadline },
+    {
+      ...(number !== undefined ? { number } : {}),
+      ...(expMonth !== undefined ? { expMonth } : {}),
+      ...(expYear !== undefined ? { expYear } : {}),
+      ...(cvc !== undefined ? { cvc } : {}),
+      ...(name !== undefined ? { name } : {}),
+    },
+  );
+  const base = receiptToOutcome(res.receipt);
+  if (base.kind !== "ok") return base;
+  const delivery = res.delivery ?? "none";
+  const filledFields = res.filledFields;
+  const after = before
+    ? await captureActionSnapshot(port, tabRef, {
+        ...(node.backendNodeId !== undefined ? { targetBackendNodeId: node.backendNodeId } : {}),
+        deadline,
+        now,
+      })
+    : null;
+  const verification = classifyBrowserActionOutcome("fill_card", before, after);
+  return attachVerification(
+    {
+      ...base,
+      value: {
+        filled: delivery !== "none",
+        delivery,
+        ...(filledFields !== undefined ? { filledFields } : {}),
+      },
+    },
+    verification,
+  );
+}

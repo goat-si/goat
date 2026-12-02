@@ -439,7 +439,11 @@ const __target = (binding, note, owner, extraProps = {}) => {
         : arg;
     const args = { ...withRegion, ...(!tab && __debug && ['get_window_state', 'get_accessibility_tree', 'screenshot'].includes(method) ? { debug: true } : {}), targetRef: ref };
     if (method === 'tab_evaluate') return __call(method, args);
-    if (method === 'tab_fill_login' || method === 'tab_fill_card' || method === 'tab_fill_one_time_code') return __checked(method, args).then((reply) => reply.v);
+    if (method === 'tab_fill_secret' || method === 'tab_fill_login' || method === 'tab_fill_card' || method === 'tab_fill_one_time_code')
+      return __checked(method, args).then((reply) => {
+        __remember({ call: method, filled: reply.v?.filled === true });
+        return reply.v;
+      });
     if (__inputs.has(method)) return __reply(method, [args]).then((reply) => done(reply, args));
     return __call(method, args).then((value) => {
       if (tab && value && typeof value.siteNote === 'string') currentNote = value.siteNote;
@@ -669,11 +673,15 @@ const __target = (binding, note, owner, extraProps = {}) => {
     return observation;
   };
   const observe = async (arg = {}) => {
-    if (__legacy(arg)) {
+    const isTabBaseOnly = tab && arg !== null && typeof arg === 'object' && !Array.isArray(arg) &&
+      'baseObservationId' in arg && !('mode' in arg) && !('ref' in arg) && !('elementRef' in arg) &&
+      !('point' in arg) && !('x' in arg) && !('selector' in arg) && !('targetRef' in arg) &&
+      !('sourceRef' in arg) && !('deltaY' in arg) && !('deltaX' in arg) && !('urlIncludes' in arg) && !('loadState' in arg);
+    if (__legacy(arg) && !isTabBaseOnly) {
       try { const { elements: _elements, ...value } = remember(await call(tab ? 'observe' : 'get_accessibility_tree', arg)); return value; }
       catch (raw) { if (!tab && arg.after === undefined) seen.observation = undefined; throw __error(raw); }
     }
-    __only('observe options', arg, tab ? ['diff', 'screenshot', 'interactiveOnly', 'fullPage', 'scope'] : ['diff', 'screenshot', 'interactiveOnly', 'after', 'query', 'depth', 'within']);
+    __only('observe options', arg, tab ? ['diff', 'screenshot', 'interactiveOnly', 'fullPage', 'scope', 'baseObservationId'] : ['diff', 'screenshot', 'interactiveOnly', 'after', 'query', 'depth', 'within']);
     if (!tab && [arg.after, arg.query, arg.depth, arg.within].filter((each) => each !== undefined).length > 1)
       throw new ScreenError('invalid_argument', 'Pass one of after, query, depth or within; nothing was sent.', true);
     if (!tab && arg.within !== undefined && !seen.observation)
@@ -681,9 +689,12 @@ const __target = (binding, note, owner, extraProps = {}) => {
     // The host drops a tab's screenshot points on every read.
     if (tab) retire();
     if (!tab && arg.query !== undefined) __only('observe query', arg.query, ['role', 'name', 'text', 'id']);
-    const diff = arg.diff !== false && seen.observation !== undefined;
+    const explicitBase = tab && typeof arg.baseObservationId === 'string' && arg.baseObservationId.length > 0 ? arg.baseObservationId : undefined;
+    if (tab && arg.baseObservationId !== undefined && explicitBase === undefined)
+      throw new ScreenError('invalid_argument', 'baseObservationId must be a nonempty string; nothing was sent.', true);
+    const diff = arg.diff !== false && (explicitBase !== undefined || seen.observation !== undefined);
     const page = !tab && (arg.after !== undefined || arg.within !== undefined);
-    const base = diff ? { mode: 'diff', baseObservationId: seen.observation.observationId } : {};
+    const base = diff ? { mode: 'diff', baseObservationId: explicitBase ?? seen.observation.observationId } : {};
     const options = tab
       ? { ...base, ...(arg.screenshot ? { screenshot: true } : {}), ...(arg.interactiveOnly ? { interactiveOnly: true } : {}), ...(arg.fullPage ? { fullPage: true } : {}), ...(arg.scope ? { scope: arg.scope } : {}) }
       : arg.within !== undefined ? { within: arg.within, withinBase: seen.observation.observationId }
@@ -978,7 +989,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
     ...common,
     ...__tabExtras(tab, call, aim, act, seen, preflight),
     status: () => call('tab_status'),
-    read: (arg = {}) => call('read_page', arg),
+    read: (arg = {}) => call('read_page', __only('read options', arg, ['format', 'offset', 'revision', 'maxBytes', 'maxChars', 'settleMs', 'timeoutMs', 'scope'])),
     fetch: async (url, options = {}) =>
       (await __checked('fetch_tab', { ...__only('fetch options', options, ['format', 'maxChars']), url, targetRef: ref })).v,
     claim: () => call('claim_tab'),
@@ -989,15 +1000,41 @@ const __target = (binding, note, owner, extraProps = {}) => {
     back: () => act('back', 'back_tab', {}),
     forward: () => act('forward', 'forward_tab', {}),
     close: () => call('close_tab'),
-    select: (arg = {}) => legacyInput('select', arg),
-    // The same read as observe({screenshot:true}). Its element list never reaches the caller,
-    // so numbers wait for the next observe() instead of silently meaning other elements.
+    select: (target, valueOrOptions) => {
+      if (valueOrOptions === undefined) return legacyInput('select', target);
+      checkTarget(target);
+      if (Array.isArray(target) || __winPt(target))
+        throw new ScreenError('invalid_argument', 'Name the select control by number, handle, selector or role and name; nothing was sent.', true);
+      let choice;
+      if (typeof valueOrOptions === 'string') {
+        choice = { value: valueOrOptions };
+      } else if (Array.isArray(valueOrOptions)) {
+        choice = { values: valueOrOptions };
+      } else if (valueOrOptions !== null && typeof valueOrOptions === 'object') {
+        choice = __only('select options', valueOrOptions, ['value', 'label', 'values']);
+      } else {
+        throw new ScreenError('invalid_argument', 'select takes a string value, string array, or { value?, label?, values? }; nothing was sent.', true);
+      }
+      return act('select', 'select', { ...aim(target), ...choice });
+    },
+    // Without options, keep the observe({screenshot:true}) path; with region/format/quality,
+    // call screenshot directly and retire element numbers so they wait for the next observe().
     screenshot: async (arg) => {
-      if (arg !== undefined && (arg === null || typeof arg !== 'object' || Object.keys(arg).length > 0))
-        throw new ScreenError('invalid_argument', 'tab.screenshot() takes no options; nothing was sent.', true);
-      const { image, ms, phases } = await observe({ screenshot: true });
+      if (arg === undefined || (arg !== null && typeof arg === 'object' && !Array.isArray(arg) && Object.keys(arg).length === 0)) {
+        const { image, ms, phases } = await observe({ screenshot: true });
+        seen.observation = undefined;
+        return { ...(ms === undefined ? {} : { ms, phases }), ...image };
+      }
+      const opts = __only('screenshot options', arg, ['region', 'format', 'quality']);
+      if (opts.region !== undefined) __only('screenshot region', opts.region, ['x', 'y', 'width', 'height']);
+      const image = await call('screenshot', opts);
       seen.observation = undefined;
-      return { ...(ms === undefined ? {} : { ms, phases }), ...image };
+      if (image && typeof image === 'object') {
+        seen.image = image;
+        seen.replaced = false;
+        seen.retired = false;
+      }
+      return image;
     },
   } : {
     ...common,
@@ -1031,7 +1068,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
     endForeground: () => call('end_foreground'),
   };
   // Each method's arguments are checked before normalizing could drop anything; a handle only fills a target slot.
-  const targetSlots = { click: [0], hover: [0], type: [1], press: [1], scroll: [0], setValue: [0], drag: [0, 1], selectText: [0], fillSecret: [0], fillLogin: [1], fillCard: [1], fillOneTimeCode: [1], upload: [0] };
+  const targetSlots = { click: [0], hover: [0], type: [1], press: [1], scroll: [0], setValue: [0], drag: [0, 1], selectText: [0], select: [0], fillSecret: [0], fillLogin: [1], fillCard: [1], fillOneTimeCode: [1], upload: [0] };
   for (const key of Object.keys(surface)) {
     const method = surface[key];
     if (typeof method !== 'function') continue;

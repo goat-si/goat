@@ -11621,6 +11621,12 @@
       "pattern": "^[0-9a-f]{32}\\.host[0-9a-f]{16}-[0-9]{1,20}:[0-9]{1,15}$",
       "type": "string"
     },
+    "ScreenRelaySecretValue": {
+      "description": "Secret value for host-mediated tab credential fills (1..=8192 chars, no control chars\nother than \\n, \\r, \\t). Custom Debug is always redacted so values never reach logs.",
+      "maxLength": 8192,
+      "minLength": 1,
+      "type": "string"
+    },
     "ScreenRelaySelector": {
       "description": "A CSS or role selector for tab interactions (1..=2048 chars, no control chars).",
       "maxLength": 2048,
@@ -11685,7 +11691,7 @@
           "type": "boolean"
         },
         "loadState": {
-          "$ref": "#/$defs/ScreenTabNavPhase"
+          "$ref": "#/$defs/ScreenTabLoadState"
         },
         "selected": {
           "type": "boolean"
@@ -11704,6 +11710,9 @@
         },
         "urlIncludes": {
           "$ref": "#/$defs/ScreenRelayUrl"
+        },
+        "value": {
+          "$ref": "#/$defs/ScreenRelayText"
         }
       },
       "type": "object"
@@ -11735,6 +11744,33 @@
       ],
       "type": "string"
     },
+    "ScreenTabImageFormat": {
+      "description": "Encoded image format for tab screenshots.",
+      "enum": [
+        "png",
+        "jpeg"
+      ],
+      "type": "string"
+    },
+    "ScreenTabLoadState": {
+      "anyOf": [
+        {
+          "enum": [
+            "idle",
+            "loading",
+            "loaded",
+            "failed",
+            "load",
+            "domContentLoaded",
+            "networkIdle"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "ScreenTabModifier": {
       "description": "Keyboard modifier for click and press_key operations.",
       "enum": [
@@ -11752,22 +11788,6 @@
         "right"
       ],
       "type": "string"
-    },
-    "ScreenTabNavPhase": {
-      "anyOf": [
-        {
-          "enum": [
-            "idle",
-            "loading",
-            "loaded",
-            "failed"
-          ],
-          "type": "string"
-        },
-        {
-          "type": "string"
-        }
-      ]
     },
     "ScreenTabObserveLimits": {
       "additionalProperties": false,
@@ -11806,6 +11826,14 @@
         "y"
       ],
       "type": "object"
+    },
+    "ScreenTabReadFormat": {
+      "description": "Output format for read_page and fetch operations.",
+      "enum": [
+        "markdown",
+        "text"
+      ],
+      "type": "string"
     },
     "ScreenTabRef": {
       "additionalProperties": false,
@@ -11917,12 +11945,21 @@
           "additionalProperties": false,
           "description": "Read the page (observe).",
           "properties": {
+            "fullPage": {
+              "type": "boolean"
+            },
+            "interactiveOnly": {
+              "type": "boolean"
+            },
             "limits": {
               "$ref": "#/$defs/ScreenTabObserveLimits"
             },
             "op": {
               "const": "observe",
               "type": "string"
+            },
+            "scope": {
+              "$ref": "#/$defs/ScreenRelaySelector"
             },
             "tabRef": {
               "$ref": "#/$defs/ScreenTabRef"
@@ -11936,13 +11973,19 @@
         },
         {
           "additionalProperties": false,
-          "description": "Read console and network logs after a sequence number (logs).",
+          "description": "Read console and network logs after a sequence number or timestamp (logs).",
           "properties": {
             "op": {
               "const": "logs",
               "type": "string"
             },
             "since": {
+              "format": "uint64",
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "sinceTimestampMs": {
               "format": "uint64",
               "maximum": 9007199254740991,
               "minimum": 0,
@@ -11983,6 +12026,9 @@
             "button": {
               "$ref": "#/$defs/ScreenTabMouseButton"
             },
+            "checked": {
+              "type": "boolean"
+            },
             "count": {
               "format": "uint8",
               "maximum": 255,
@@ -12004,6 +12050,12 @@
             },
             "target": {
               "$ref": "#/$defs/ScreenTabTarget"
+            },
+            "timeoutMs": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
             }
           },
           "required": [
@@ -12026,6 +12078,12 @@
             },
             "target": {
               "$ref": "#/$defs/ScreenTabTarget"
+            },
+            "timeoutMs": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
             }
           },
           "required": [
@@ -12234,11 +12292,23 @@
         },
         {
           "additionalProperties": false,
-          "description": "Capture a PNG screenshot of the tab.",
+          "description": "Capture a PNG or JPEG screenshot of the tab.",
           "properties": {
+            "format": {
+              "$ref": "#/$defs/ScreenTabImageFormat"
+            },
             "op": {
               "const": "screenshot",
               "type": "string"
+            },
+            "quality": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "region": {
+              "$ref": "#/$defs/ScreenTabScreenshotRegion"
             },
             "tabRef": {
               "$ref": "#/$defs/ScreenTabRef"
@@ -12266,8 +12336,14 @@
         },
         {
           "additionalProperties": false,
-          "description": "Select an existing tab by id or url.",
+          "description": "Select an existing tab by id, url, mentionId, or identity.",
           "properties": {
+            "identity": {
+              "$ref": "#/$defs/ScreenRelayTabId"
+            },
+            "mentionId": {
+              "$ref": "#/$defs/ScreenRelayTabId"
+            },
             "op": {
               "const": "select_tab",
               "type": "string"
@@ -12366,7 +12442,22 @@
           "additionalProperties": false,
           "description": "Extract readable page text.",
           "properties": {
+            "format": {
+              "$ref": "#/$defs/ScreenTabReadFormat"
+            },
+            "maxBytes": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
             "maxChars": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offset": {
               "format": "uint32",
               "maximum": 4294967295,
               "minimum": 0,
@@ -12376,8 +12467,26 @@
               "const": "read_page",
               "type": "string"
             },
+            "revision": {
+              "$ref": "#/$defs/ScreenRelayShortText"
+            },
+            "scope": {
+              "$ref": "#/$defs/ScreenRelaySelector"
+            },
+            "settleMs": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
             "tabRef": {
               "$ref": "#/$defs/ScreenTabRef"
+            },
+            "timeoutMs": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
             }
           },
           "required": [
@@ -12405,6 +12514,12 @@
             },
             "value": {
               "$ref": "#/$defs/ScreenRelayText"
+            },
+            "values": {
+              "items": {
+                "$ref": "#/$defs/ScreenRelayText"
+              },
+              "type": "array"
             }
           },
           "required": [
@@ -12519,6 +12634,148 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
+          "description": "Fetch a URL inside the tab's page context.",
+          "properties": {
+            "format": {
+              "$ref": "#/$defs/ScreenTabReadFormat"
+            },
+            "maxChars": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "op": {
+              "const": "fetch",
+              "type": "string"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            },
+            "url": {
+              "$ref": "#/$defs/ScreenRelayUrl"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef",
+            "url"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Fill a single secret or one-time code directly into the page without exposing it to JS.",
+          "properties": {
+            "kind": {
+              "$ref": "#/$defs/ScreenTabSecretFillKind"
+            },
+            "op": {
+              "const": "fill_secret",
+              "type": "string"
+            },
+            "origin": {
+              "$ref": "#/$defs/ScreenRelayUrl"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            },
+            "target": {
+              "$ref": "#/$defs/ScreenTabTarget"
+            },
+            "value": {
+              "$ref": "#/$defs/ScreenRelaySecretValue"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef",
+            "origin",
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Fill a saved login credential directly into the page without exposing it to JS.",
+          "properties": {
+            "op": {
+              "const": "fill_login",
+              "type": "string"
+            },
+            "origin": {
+              "$ref": "#/$defs/ScreenRelayUrl"
+            },
+            "password": {
+              "$ref": "#/$defs/ScreenRelaySecretValue"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            },
+            "target": {
+              "$ref": "#/$defs/ScreenTabTarget"
+            },
+            "username": {
+              "$ref": "#/$defs/ScreenRelaySecretValue"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef",
+            "origin",
+            "username",
+            "password"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Fill a saved payment card directly into the page without exposing it to JS.",
+          "properties": {
+            "cvc": {
+              "$ref": "#/$defs/ScreenRelaySecretValue"
+            },
+            "expiryMonth": {
+              "$ref": "#/$defs/ScreenRelaySecretValue"
+            },
+            "expiryYear": {
+              "$ref": "#/$defs/ScreenRelaySecretValue"
+            },
+            "name": {
+              "$ref": "#/$defs/ScreenRelaySecretValue"
+            },
+            "number": {
+              "$ref": "#/$defs/ScreenRelaySecretValue"
+            },
+            "op": {
+              "const": "fill_card",
+              "type": "string"
+            },
+            "origin": {
+              "$ref": "#/$defs/ScreenRelayUrl"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            },
+            "target": {
+              "$ref": "#/$defs/ScreenTabTarget"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef",
+            "origin",
+            "number",
+            "expiryMonth",
+            "expiryYear",
+            "cvc",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
           "$ref": "#/$defs/ScreenTabRequestUnknown",
           "description": "An op from a newer host, preserved unchanged. The desktop answers refused\nunsupported_op without doing anything."
         }
@@ -12562,7 +12819,11 @@
               "wait_for",
               "evaluate",
               "dialog",
-              "upload"
+              "upload",
+              "fetch",
+              "fill_secret",
+              "fill_login",
+              "fill_card"
             ]
           },
           "type": "string"
@@ -12572,6 +12833,47 @@
         "op"
       ],
       "type": "object"
+    },
+    "ScreenTabScreenshotRegion": {
+      "additionalProperties": false,
+      "description": "Cropped viewport region for a tab screenshot.",
+      "properties": {
+        "height": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "width": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "x": {
+          "format": "int32",
+          "type": "integer"
+        },
+        "y": {
+          "format": "int32",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
+      "type": "object"
+    },
+    "ScreenTabSecretFillKind": {
+      "description": "Kind of single-value secret fill dispatched over the live relay.",
+      "enum": [
+        "secret",
+        "one_time_code"
+      ],
+      "type": "string"
     },
     "ScreenTabTarget": {
       "description": "How an action identifies an element or location inside a tab.",

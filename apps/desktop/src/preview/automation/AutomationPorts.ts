@@ -23,6 +23,8 @@
 // scrubbed, masked) and admits through the thread's delivery session.
 // Not yet (refused method_not_allowed until their slice): capture / fillSecret / requestHandoff (I4).
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
+import type { RedactedCaptureOptions } from "../Screencast.ts";
+import type { DomFetchError, DomFetchOk, DomFillOutcome } from "./AutomationDomHelpers.ts";
 import { normalizePreviewUrl } from "../previewUrl.ts";
 import { isSensitiveField, redactText, REDACTION_REPLACEMENT } from "@goat2/secret-redaction";
 import { createDeliverySessions } from "./DeliverySession.ts";
@@ -105,11 +107,19 @@ export interface AutomationTabSource {
   navigate(runtimeTabId: string, url: string, deadlineAt?: number): Promise<void>;
   goBack(runtimeTabId: string, deadlineAt?: number): Promise<void>;
   goForward(runtimeTabId: string, deadlineAt?: number): Promise<void>;
-  /** Redacted PNG capture through CaptureRedaction (in-memory, no disk write). */
+  /** Redacted PNG/JPEG capture through CaptureRedaction (in-memory, no disk write). */
   captureRedactedPng?(
     runtimeTabId: string,
+    options?: RedactedCaptureOptions,
   ): Promise<
-    | { readonly png: Uint8Array; readonly width: number; readonly height: number; readonly cssWidth?: number; readonly cssHeight?: number }
+    | {
+        readonly png: Uint8Array;
+        readonly width: number;
+        readonly height: number;
+        readonly cssWidth?: number;
+        readonly cssHeight?: number;
+        readonly mimeType?: "image/png" | "image/jpeg";
+      }
     | "devtools_open"
     | "redaction_refused"
     | "unavailable"
@@ -128,7 +138,7 @@ export interface AutomationTabSource {
   selectOption?(
     runtimeTabId: string,
     backendNodeId: number,
-    opts: { readonly value?: string; readonly label?: string },
+    opts: { readonly value?: string; readonly label?: string; readonly values?: ReadonlyArray<string> },
   ): Promise<"ok" | "field_mismatch" | "params_not_allowed" | "devtools_open" | "unavailable" | null>;
   selectTextInNode?(
     runtimeTabId: string,
@@ -146,6 +156,31 @@ export interface AutomationTabSource {
     expression: string,
     timeoutMs: number,
   ): Promise<{ readonly value: unknown } | "devtools_open" | "unavailable" | "expired" | null>;
+  fetchInTab?(
+    runtimeTabId: string,
+    url: string,
+    opts: { readonly format?: "markdown" | "text"; readonly timeoutMs: number },
+  ): Promise<DomFetchOk | DomFetchError | "params_not_allowed" | "devtools_open" | "unavailable" | "expired" | null>;
+  matchElementValue?(
+    runtimeTabId: string,
+    backendNodeId: number,
+    expectedValue: string,
+  ): Promise<{ readonly matches: boolean } | "devtools_open" | "unavailable" | null>;
+  fillSecretField?(
+    runtimeTabId: string,
+    backendNodeId: number | undefined,
+    value: string,
+  ): Promise<"ok" | "field_mismatch" | "devtools_open" | "unavailable" | null>;
+  fillLoginFields?(
+    runtimeTabId: string,
+    backendNodeId: number | undefined,
+    credentials: { readonly username?: string; readonly password?: string },
+  ): Promise<DomFillOutcome | "devtools_open" | "unavailable" | null>;
+  fillCardFields?(
+    runtimeTabId: string,
+    backendNodeId: number | undefined,
+    card: { readonly number?: string; readonly expMonth?: string; readonly expYear?: string; readonly cvc?: string; readonly name?: string },
+  ): Promise<DomFillOutcome | "devtools_open" | "unavailable" | null>;
 }
 
 /** The scoped thread key's parts, or null (the same split as the web's parseScopedThreadKey). */
@@ -206,6 +241,91 @@ function consoleText(params: unknown): string {
       .join(" "),
   );
 }
+
+const INTERACTIVE_ROLES: ReadonlySet<string> = new Set([
+  "button",
+  "link",
+  "textbox",
+  "searchbox",
+  "combobox",
+  "checkbox",
+  "radio",
+  "switch",
+  "slider",
+  "spinbutton",
+  "tab",
+  "menuitem",
+  "menuitemcheckbox",
+  "menuitemradio",
+  "option",
+  "treeitem",
+  "gridcell",
+]);
+
+function filterDraftElements<
+  T extends {
+    readonly backendNodeId: number;
+    readonly parentBackendNodeId: number | null;
+    readonly role: string;
+    readonly field?: unknown;
+    readonly href?: string;
+    readonly states?: ReadonlyArray<string>;
+    readonly sensitive?: boolean;
+    readonly omitted?: string;
+  },
+>(
+  elements: ReadonlyArray<T>,
+  opts: { readonly scopeNodeId?: number | null; readonly interactiveOnly?: boolean; readonly fullPage?: boolean },
+): ReadonlyArray<T> {
+  let out = elements;
+  if (opts.scopeNodeId !== undefined) {
+    if (opts.scopeNodeId === null) {
+      out = [];
+    } else {
+      const childrenByParent = new Map<number, number[]>();
+      for (const el of out) {
+        if (el.parentBackendNodeId !== null) {
+          const list = childrenByParent.get(el.parentBackendNodeId);
+          if (list) list.push(el.backendNodeId);
+          else childrenByParent.set(el.parentBackendNodeId, [el.backendNodeId]);
+        }
+      }
+      const allowed = new Set<number>([opts.scopeNodeId]);
+      const stack = [opts.scopeNodeId];
+      while (stack.length > 0) {
+        const current = stack.pop();
+        if (current === undefined) continue;
+        const children = childrenByParent.get(current);
+        if (!children) continue;
+        for (const childId of children) {
+          if (!allowed.has(childId)) {
+            allowed.add(childId);
+            stack.push(childId);
+          }
+        }
+      }
+      out = out.filter((el) => allowed.has(el.backendNodeId));
+    }
+  }
+  if (opts.interactiveOnly === true) {
+    out = out.filter(
+      (el) =>
+        el.sensitive === true ||
+        el.omitted === "sensitive" ||
+        INTERACTIVE_ROLES.has(el.role) ||
+        el.field !== undefined ||
+        el.href !== undefined ||
+        (el.states?.includes("pointer") ?? false) ||
+        (el.states?.includes("focused") ?? false),
+    );
+  }
+  if (opts.fullPage === false) {
+    out = out.filter((el) => !(el.states?.includes("offscreen") ?? false));
+  }
+  return out;
+}
+
+const LOG_TIMESTAMP_THRESHOLD_MS = 1_000_000_000_000;
 
 interface AgentTab {
   readonly threadKey: string;
@@ -653,6 +773,17 @@ export function createAutomationPorts(deps: {
       async observe(ref, options) {
         const checked = live(ref);
         if ("kind" in checked) return checked;
+        let scopeNodeId: number | null | undefined;
+        if (options?.scope !== undefined) {
+          if (!deps.tabs.querySelector) {
+            return refusal("unavailable", "Selector lookup is not wired on this desktop build.");
+          }
+          const queried = await deps.tabs.querySelector(ref.tabId, options.scope);
+          if (queried === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
+          if (queried === "unavailable") return refusal("unavailable", "Scope lookup failed; try again.");
+          if (queried === null) return refusal("tab_closed", `Tab ${ref.tabId} has no live page.`);
+          scopeNodeId = queried.backendNodeId;
+        }
         const sources = await deps.tabs.observeSources(ref.tabId);
         if (sources === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
         if (sources === "unavailable") return refusal("unavailable", "The page could not be read (too large, or the debugger failed); try again.");
@@ -678,7 +809,18 @@ export function createAutomationPorts(deps: {
           const asked = options?.limits?.[key];
           if (typeof asked === "number" && Number.isFinite(asked) && asked >= 0) limits[key] = Math.min(limits[key], Math.floor(asked));
         }
-        const observation = finalizeObservation(draft, masking, limits);
+        const filteredDraft =
+          scopeNodeId !== undefined || options?.interactiveOnly === true || options?.fullPage === false
+            ? {
+                ...draft,
+                elements: filterDraftElements(draft.elements, {
+                  ...(scopeNodeId !== undefined ? { scopeNodeId } : {}),
+                  ...(options?.interactiveOnly !== undefined ? { interactiveOnly: options.interactiveOnly } : {}),
+                  ...(options?.fullPage !== undefined ? { fullPage: options.fullPage } : {}),
+                }),
+              }
+            : draft;
+        const observation = finalizeObservation(filteredDraft, masking, limits);
         const delivery = sessions.admit(threadKey, observationSlots(observation));
         if ("kind" in delivery) return delivery;
         return { ...observation, delivery };
@@ -694,15 +836,34 @@ export function createAutomationPorts(deps: {
         const collector = recheck.tab.logs as LogCollector;
         const masking = sessions.masking(threadKey);
         if ("kind" in masking) return masking;
-        const logs = finalizeLogs({ ref, entries: collector.entries, dropped: collector.dropped, since: Number.isFinite(since) ? since : 0 }, masking);
+        let sinceSeq = 0;
+        let sinceTimestampMs: number | undefined;
+        if (typeof since === "number") {
+          if (Number.isFinite(since)) {
+            if (since >= LOG_TIMESTAMP_THRESHOLD_MS) sinceTimestampMs = since;
+            else sinceSeq = since;
+          }
+        } else if (since && typeof since === "object") {
+          if (typeof since.since === "number" && Number.isFinite(since.since)) sinceSeq = since.since;
+          if (typeof since.sinceTimestampMs === "number" && Number.isFinite(since.sinceTimestampMs)) {
+            sinceTimestampMs = since.sinceTimestampMs;
+          }
+        }
+        const logs = finalizeLogs(
+          {
+            ref,
+            entries: collector.entries,
+            dropped: collector.dropped,
+            since: sinceSeq,
+            ...(sinceTimestampMs !== undefined ? { sinceTimestampMs } : {}),
+          },
+          masking,
+        );
         const delivery = sessions.admit(threadKey, logsSlots(logs));
         if ("kind" in delivery) return delivery;
         return { ...logs, delivery };
       },
       ...actions,
-      async fillSecret() {
-        return notYet("fillSecret()");
-      },
       async requestHandoff() {
         return notYet("requestHandoff()");
       },

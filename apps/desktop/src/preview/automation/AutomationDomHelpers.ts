@@ -27,9 +27,124 @@ function getAttr(attributes: ReadonlyArray<string> | undefined, name: string): s
   return null;
 }
 
+const MAX_FETCH_BODY_BYTES = 256 * 1024;
+
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#(\d+);/g, (_m, dec: string) => {
+      const code = Number(dec);
+      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "";
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_m, hex: string) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "";
+    });
+}
+
+function stripBlockedHtmlBlocks(html: string): string {
+  let out = html.replace(/<!--[\s\S]*?-->/g, "");
+  for (const tag of ["script", "style", "noscript"]) {
+    const pattern = new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?<\\/${tag}>`, "gi");
+    out = out.replace(pattern, "");
+  }
+  return out;
+}
+
+/** Renders HTML to structured markdown or plain text, stripping script/style/noscript blocks. */
+export function renderFetchedHtml(html: string, format: "markdown" | "text"): string {
+  let body = stripBlockedHtmlBlocks(html);
+  if (format === "markdown") {
+    body = body
+      .replace(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/gi, (_m, lvl: string, inner: string) => {
+        const clean = decodeHtmlEntities(inner.replace(/<[^>]+>/g, "")).trim();
+        return clean ? `\n\n${"#".repeat(Number(lvl))} ${clean}\n\n` : "\n";
+      })
+      .replace(/<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (_m, href: string, inner: string) => {
+        const label = decodeHtmlEntities(inner.replace(/<[^>]+>/g, "")).trim();
+        return label ? `[${label}](${href.trim()})` : href.trim();
+      })
+      .replace(/<li\b[^>]*>([\s\S]*?)<\/li>/gi, (_m, inner: string) => {
+        const clean = decodeHtmlEntities(inner.replace(/<[^>]+>/g, "")).trim();
+        return clean ? `\n- ${clean}` : "";
+      })
+      .replace(/<code\b[^>]*>([\s\S]*?)<\/code>/gi, (_m, inner: string) => {
+        const clean = decodeHtmlEntities(inner.replace(/<[^>]+>/g, "")).trim();
+        return clean ? `\`${clean}\`` : "";
+      });
+  }
+  body = body
+    .replace(/<(?:br|hr)\b[^>]*\/?>/gi, "\n")
+    .replace(/<\/(?:p|div|section|article|header|footer|main|aside|tr|li|blockquote|pre|h[1-6])>/gi, "\n")
+    .replace(/<[^>]+>/g, "");
+  const decoded = decodeHtmlEntities(body);
+  return decoded
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((line) => line.replace(/[ \t]+/g, " ").trim())
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+function classifyFetchError(message: string, crossOrigin: boolean): "cors" | "csp" | "dns" | "network" {
+  const lower = message.toLowerCase();
+  if (lower.includes("content security policy") || lower.includes("csp") || lower.includes("refused to connect")) return "csp";
+  if (lower.includes("enotfound") || lower.includes("err_name_not_resolved") || lower.includes("dns") || lower.includes("name not resolved")) return "dns";
+  if (lower.includes("cors") || lower.includes("cross-origin") || lower.includes("access-control")) return "cors";
+  if (crossOrigin && lower.includes("failed to fetch")) return "cors";
+  return "network";
+}
+
 function mapSessionError(session: LiveSession): "devtools_open" | "unavailable" | null {
   if (session.isDestroyed()) return null;
   return session.isDevToolsOpened() ? "devtools_open" : "unavailable";
+}
+
+async function resolveNodeOrActiveObject(
+  found: LiveSession,
+  backendNodeId: number | undefined,
+  fallbackExpr: string,
+): Promise<string | null> {
+  if (backendNodeId !== undefined) {
+    const resolved = (await found.send("DOM.resolveNode", { backendNodeId })) as { object?: { objectId?: string } };
+    return resolved.object?.objectId ?? null;
+  }
+  const evaluated = (await found.send("Runtime.evaluate", {
+    expression: fallbackExpr,
+    returnByValue: false,
+  })) as { result?: { objectId?: string } };
+  return evaluated.result?.objectId ?? null;
+}
+
+const RELEASE_OBJECT = async (found: LiveSession, objectId: string | null): Promise<void> => {
+  if (!objectId) return;
+  await found.send("Runtime.releaseObject", { objectId }).catch(() => undefined);
+};
+
+export interface DomFetchOk {
+  readonly kind: "ok";
+  readonly url: string;
+  readonly status: number;
+  readonly ok: boolean;
+  readonly contentType: string;
+  readonly text: string;
+  readonly truncated: boolean;
+}
+
+export interface DomFetchError {
+  readonly kind: "fetch_error";
+  readonly detail: "cors" | "csp" | "dns" | "network";
+}
+
+export interface DomFillOutcome {
+  readonly delivery: "complete" | "partial" | "none";
+  readonly filledFields: ReadonlyArray<string>;
 }
 
 export function createAutomationDomHelpers(sessionFor: SessionLookup) {
@@ -79,19 +194,45 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
     async selectOption(
       tabId: string,
       backendNodeId: number,
-      opts: { readonly value?: string; readonly label?: string },
+      opts: { readonly value?: string; readonly label?: string; readonly values?: ReadonlyArray<string> },
     ): Promise<"ok" | "field_mismatch" | "params_not_allowed" | "devtools_open" | "unavailable" | null> {
       const found = await sessionFor(tabId);
       if (found === null || typeof found === "string") return found;
+      let objectId: string | null = null;
       try {
         const described = (await found.send("DOM.describeNode", { backendNodeId })) as { node?: DescribedNode };
         if (described.node?.nodeName?.toUpperCase() !== "SELECT") return "field_mismatch";
         const resolved = (await found.send("DOM.resolveNode", { backendNodeId })) as { object?: { objectId?: string } };
-        const objectId = resolved.object?.objectId;
+        objectId = resolved.object?.objectId ?? null;
         if (!objectId) return "unavailable";
-        const fn = `function(targetValue, targetLabel) {
+        const fn = `function(targetValue, targetLabel, targetValues) {
           if (!this || this.tagName !== "SELECT") return "mismatch";
           const options = Array.from(this.options || []);
+          const matchesWanted = (opt, wanted) => {
+            if (opt.value === wanted) return true;
+            const lbl = (opt.label || opt.textContent || "").trim();
+            return lbl === wanted;
+          };
+          if (Array.isArray(targetValues)) {
+            if (targetValues.length === 0) return "not_found";
+            if (targetValues.length > 1 && !this.multiple) return "not_multiple";
+            const matched = [];
+            for (const wanted of targetValues) {
+              const foundOpt = options.find((opt) => matchesWanted(opt, wanted));
+              if (!foundOpt) return "not_found";
+              matched.push(foundOpt);
+            }
+            if (this.multiple) {
+              const matchedSet = new Set(matched);
+              for (const opt of options) opt.selected = matchedSet.has(opt);
+            } else {
+              matched[0].selected = true;
+              this.value = matched[0].value;
+            }
+            this.dispatchEvent(new Event("input", { bubbles: true }));
+            this.dispatchEvent(new Event("change", { bubbles: true }));
+            return "ok";
+          }
           const match = options.find((opt) => {
             if (targetValue !== null && opt.value === targetValue) return true;
             if (targetLabel !== null) {
@@ -110,16 +251,22 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
         const response = (await found.send("Runtime.callFunctionOn", {
           objectId,
           functionDeclaration: fn,
-          arguments: [{ value: opts.value ?? null }, { value: opts.label ?? null }],
+          arguments: [
+            { value: opts.value ?? null },
+            { value: opts.label ?? null },
+            { value: opts.values ? [...opts.values] : null },
+          ],
           returnByValue: true,
         })) as { result?: { value?: unknown } };
         const outcome = response.result?.value;
         if (outcome === "ok") return "ok";
         if (outcome === "mismatch") return "field_mismatch";
-        if (outcome === "not_found") return "params_not_allowed";
+        if (outcome === "not_found" || outcome === "not_multiple") return "params_not_allowed";
         return "unavailable";
       } catch {
         return mapSessionError(found);
+      } finally {
+        await RELEASE_OBJECT(found, objectId);
       }
     },
 
@@ -243,6 +390,373 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
         return mapSessionError(found);
       } finally {
         clearTimeout(timer);
+      }
+    },
+
+    async fetchInTab(
+      tabId: string,
+      url: string,
+      opts: { readonly format?: "markdown" | "text"; readonly timeoutMs: number },
+    ): Promise<DomFetchOk | DomFetchError | "params_not_allowed" | "devtools_open" | "unavailable" | "expired" | null> {
+      let parsedUrl: URL;
+      try {
+        parsedUrl = new URL(url);
+      } catch {
+        return "params_not_allowed";
+      }
+      if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") return "params_not_allowed";
+      const found = await sessionFor(tabId);
+      if (found === null || typeof found === "string") return found;
+      const format = opts.format ?? "markdown";
+      const timeoutMs = Math.max(100, Math.min(opts.timeoutMs, 15_000));
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const expr = `(async (targetUrl, maxBytes, ms) => {
+          const controller = typeof AbortController === "function" ? new AbortController() : null;
+          const timerId = setTimeout(() => { if (controller) controller.abort(); }, ms);
+          let crossOrigin = false;
+          try {
+            crossOrigin = new URL(targetUrl, window.location.href).origin !== window.location.origin;
+          } catch {}
+          try {
+            const res = await fetch(targetUrl, {
+              method: "GET",
+              credentials: "same-origin",
+              redirect: "follow",
+              ...(controller ? { signal: controller.signal } : {}),
+            });
+            const contentType = res.headers ? (res.headers.get("content-type") || "") : "";
+            let truncated = false;
+            let rawText = "";
+            if (res.body && typeof res.body.getReader === "function") {
+              const reader = res.body.getReader();
+              const chunks = [];
+              let total = 0;
+              while (true) {
+                const step = await reader.read();
+                if (step.done) break;
+                const chunk = step.value;
+                if (total + chunk.byteLength > maxBytes) {
+                  chunks.push(chunk.subarray(0, Math.max(0, maxBytes - total)));
+                  truncated = true;
+                  try { await reader.cancel(); } catch {}
+                  break;
+                }
+                chunks.push(chunk);
+                total += chunk.byteLength;
+              }
+              const merged = new Uint8Array(chunks.reduce((acc, c) => acc + c.byteLength, 0));
+              let off = 0;
+              for (const c of chunks) { merged.set(c, off); off += c.byteLength; }
+              rawText = new TextDecoder("utf-8", { fatal: false }).decode(merged);
+            } else {
+              const buf = new Uint8Array(await res.arrayBuffer());
+              if (buf.byteLength > maxBytes) {
+                truncated = true;
+                rawText = new TextDecoder("utf-8", { fatal: false }).decode(buf.subarray(0, maxBytes));
+              } else {
+                rawText = new TextDecoder("utf-8", { fatal: false }).decode(buf);
+              }
+            }
+            return { kind: "ok", url: res.url || targetUrl, status: res.status, ok: res.ok, contentType, body: rawText, truncated };
+          } catch (err) {
+            return { kind: "err", message: String(err && err.message ? err.message : err), crossOrigin };
+          } finally {
+            clearTimeout(timerId);
+          }
+        })(${JSON.stringify(parsedUrl.toString())}, ${MAX_FETCH_BODY_BYTES}, ${timeoutMs})`;
+        const evalPromise = found.send("Runtime.evaluate", {
+          expression: expr,
+          returnByValue: true,
+          awaitPromise: true,
+          timeout: timeoutMs,
+        }) as Promise<{ result?: { value?: Record<string, unknown> }; exceptionDetails?: unknown }>;
+        const timeoutPromise = new Promise<"timed_out">((resolve) => {
+          timer = setTimeout(() => resolve("timed_out"), timeoutMs + 250);
+        });
+        const settled = await Promise.race([evalPromise, timeoutPromise]);
+        if (settled === "timed_out") return "expired";
+        if (settled.exceptionDetails !== undefined) return "unavailable";
+        const val = settled.result?.value;
+        if (!val || typeof val !== "object") return "unavailable";
+        if (val["kind"] === "err") {
+          const msg = typeof val["message"] === "string" ? val["message"] : "";
+          const crossOrigin = val["crossOrigin"] === true;
+          return { kind: "fetch_error", detail: classifyFetchError(msg, crossOrigin) };
+        }
+        if (val["kind"] !== "ok") return "unavailable";
+        const contentType = typeof val["contentType"] === "string" ? val["contentType"] : "";
+        const rawBody = typeof val["body"] === "string" ? val["body"] : "";
+        const isHtml = /\b(?:text\/html|application\/xhtml\+xml)\b/i.test(contentType);
+        const text = isHtml ? renderFetchedHtml(rawBody, format) : rawBody;
+        return {
+          kind: "ok",
+          url: typeof val["url"] === "string" ? val["url"] : parsedUrl.toString(),
+          status: typeof val["status"] === "number" ? val["status"] : 0,
+          ok: val["ok"] === true,
+          contentType,
+          text,
+          truncated: val["truncated"] === true,
+        };
+      } catch {
+        return mapSessionError(found);
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+
+    async matchElementValue(
+      tabId: string,
+      backendNodeId: number,
+      expectedValue: string,
+    ): Promise<{ readonly matches: boolean } | "devtools_open" | "unavailable" | null> {
+      const found = await sessionFor(tabId);
+      if (found === null || typeof found === "string") return found;
+      let objectId: string | null = null;
+      try {
+        objectId = await resolveNodeOrActiveObject(found, backendNodeId, "null");
+        if (!objectId) return { matches: false };
+        const fn = `function(expected) {
+          if (!this) return false;
+          if (typeof this.value === "string") return this.value === expected;
+          return ((this.textContent || "").trim()) === expected;
+        }`;
+        const response = (await found.send("Runtime.callFunctionOn", {
+          objectId,
+          functionDeclaration: fn,
+          arguments: [{ value: expectedValue }],
+          returnByValue: true,
+        })) as { result?: { value?: unknown } };
+        return { matches: response.result?.value === true };
+      } catch {
+        return mapSessionError(found);
+      } finally {
+        await RELEASE_OBJECT(found, objectId);
+      }
+    },
+
+    async fillSecretField(
+      tabId: string,
+      backendNodeId: number | undefined,
+      value: string,
+    ): Promise<"ok" | "field_mismatch" | "devtools_open" | "unavailable" | null> {
+      const found = await sessionFor(tabId);
+      if (found === null || typeof found === "string") return found;
+      let objectId: string | null = null;
+      try {
+        objectId = await resolveNodeOrActiveObject(found, backendNodeId, "document.activeElement");
+        if (!objectId) return "field_mismatch";
+        const fn = `function(secretVal) {
+          const el = this;
+          if (!el || el.nodeType !== 1) return "mismatch";
+          if (el.disabled || el.readOnly) return "mismatch";
+          const tag = (el.tagName || "").toUpperCase();
+          const nonEditableTypes = new Set(["button", "submit", "reset", "file", "checkbox", "radio", "image", "hidden"]);
+          if (tag === "INPUT") {
+            const type = (el.type || "text").toLowerCase();
+            if (nonEditableTypes.has(type)) return "mismatch";
+            if (typeof el.focus === "function") el.focus();
+            const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
+            if (setter) setter.call(el, secretVal);
+            else el.value = secretVal;
+            el.dispatchEvent(new Event("input", { bubbles: true }));
+            el.dispatchEvent(new Event("change", { bubbles: true }));
+            return "ok";
+          }
+          if (tag === "TEXTAREA") {
+            if (typeof el.focus === "function") el.focus();
+            const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")?.set;
+            if (setter) setter.call(el, secretVal);
+            else el.value = secretVal;
+            el.dispatchEvent(new Event("input", { bubbles: true }));
+            el.dispatchEvent(new Event("change", { bubbles: true }));
+            return "ok";
+          }
+          if (el.isContentEditable) {
+            if (typeof el.focus === "function") el.focus();
+            el.textContent = secretVal;
+            el.dispatchEvent(new Event("input", { bubbles: true }));
+            el.dispatchEvent(new Event("change", { bubbles: true }));
+            return "ok";
+          }
+          return "mismatch";
+        }`;
+        const response = (await found.send("Runtime.callFunctionOn", {
+          objectId,
+          functionDeclaration: fn,
+          arguments: [{ value }],
+          returnByValue: true,
+        })) as { result?: { value?: unknown } };
+        return response.result?.value === "ok" ? "ok" : "field_mismatch";
+      } catch {
+        return mapSessionError(found);
+      } finally {
+        await RELEASE_OBJECT(found, objectId);
+      }
+    },
+
+    async fillLoginFields(
+      tabId: string,
+      backendNodeId: number | undefined,
+      credentials: { readonly username?: string; readonly password?: string },
+    ): Promise<DomFillOutcome | "devtools_open" | "unavailable" | null> {
+      const found = await sessionFor(tabId);
+      if (found === null || typeof found === "string") return found;
+      let objectId: string | null = null;
+      try {
+        objectId = await resolveNodeOrActiveObject(found, backendNodeId, "document.activeElement || document.body");
+        if (!objectId) return { delivery: "none", filledFields: [] };
+        const fn = `function(username, password) {
+          const scope = (this && typeof this.closest === "function" && this.closest("form")) || document;
+          const isEditable = (el) => el && el.tagName === "INPUT" && !el.disabled && !el.readOnly;
+          const setVal = (el, val) => {
+            if (typeof el.focus === "function") el.focus();
+            const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
+            if (setter) setter.call(el, val);
+            else el.value = val;
+            el.dispatchEvent(new Event("input", { bubbles: true }));
+            el.dispatchEvent(new Event("change", { bubbles: true }));
+          };
+          const inputs = Array.from(scope.querySelectorAll("input")).filter(isEditable);
+          let passEl = (isEditable(this) && (this.type || "").toLowerCase() === "password")
+            ? this
+            : inputs.find((i) => (i.type || "").toLowerCase() === "password") || null;
+          const userMeta = (i) => ((i.getAttribute("autocomplete") || "") + " " + (i.name || "") + " " + (i.id || "") + " " + (i.placeholder || "")).toLowerCase();
+          const nonUserTypes = new Set(["password", "hidden", "submit", "button", "checkbox", "radio", "file", "reset", "image"]);
+          let userEl = (isEditable(this) && !nonUserTypes.has((this.type || "text").toLowerCase())) ? this : null;
+          if (!userEl) {
+            userEl = inputs.find((i) => !nonUserTypes.has((i.type || "text").toLowerCase()) && (
+              (i.type || "").toLowerCase() === "email" ||
+              /\\b(username|email|login|user|account|identifier)\\b/.test(userMeta(i))
+            )) || null;
+          }
+          if (!userEl && passEl) {
+            const passIdx = inputs.indexOf(passEl);
+            for (let idx = passIdx - 1; idx >= 0; idx -= 1) {
+              if (!nonUserTypes.has((inputs[idx].type || "text").toLowerCase())) { userEl = inputs[idx]; break; }
+            }
+          }
+          const filled = [];
+          const wantedCount = (username !== null ? 1 : 0) + (password !== null ? 1 : 0);
+          if (username !== null && userEl) { setVal(userEl, username); filled.push("username"); }
+          if (password !== null && passEl) { setVal(passEl, password); filled.push("password"); }
+          const delivery = filled.length === 0 ? "none" : filled.length >= wantedCount ? "complete" : "partial";
+          return { delivery, filledFields: filled };
+        }`;
+        const response = (await found.send("Runtime.callFunctionOn", {
+          objectId,
+          functionDeclaration: fn,
+          arguments: [{ value: credentials.username ?? null }, { value: credentials.password ?? null }],
+          returnByValue: true,
+        })) as { result?: { value?: { delivery?: unknown; filledFields?: unknown } } };
+        const val = response.result?.value;
+        const delivery = val?.delivery === "complete" || val?.delivery === "partial" || val?.delivery === "none" ? val.delivery : "none";
+        const filledFields = Array.isArray(val?.filledFields)
+          ? val.filledFields.filter((f): f is string => typeof f === "string")
+          : [];
+        return { delivery, filledFields };
+      } catch {
+        return mapSessionError(found);
+      } finally {
+        await RELEASE_OBJECT(found, objectId);
+      }
+    },
+
+    async fillCardFields(
+      tabId: string,
+      backendNodeId: number | undefined,
+      card: { readonly number?: string; readonly expMonth?: string; readonly expYear?: string; readonly cvc?: string; readonly name?: string },
+    ): Promise<DomFillOutcome | "devtools_open" | "unavailable" | null> {
+      const found = await sessionFor(tabId);
+      if (found === null || typeof found === "string") return found;
+      let objectId: string | null = null;
+      try {
+        objectId = await resolveNodeOrActiveObject(found, backendNodeId, "document.activeElement || document.body");
+        if (!objectId) return { delivery: "none", filledFields: [] };
+        const fn = `function(num, expMonth, expYear, cvc, name) {
+          const scope = (this && typeof this.closest === "function" && this.closest("form")) || document;
+          const controls = Array.from(scope.querySelectorAll("input, select")).filter((el) => !el.disabled && !el.readOnly);
+          const meta = (el) => [el.getAttribute("autocomplete") || "", el.name || "", el.id || "", el.placeholder || "", el.getAttribute("aria-label") || ""].join(" ").toLowerCase();
+          const setControl = (el, val) => {
+            if (el.tagName === "SELECT") {
+              const opts = Array.from(el.options || []);
+              const target = String(val).trim();
+              const noZero = target.replace(/^0+/, "");
+              const twoDigit = target.length === 4 ? target.slice(-2) : target;
+              const opt = opts.find((o) => o.value === target || o.value === noZero || o.value === twoDigit || (o.textContent || "").trim() === target);
+              if (!opt) return false;
+              opt.selected = true;
+              el.value = opt.value;
+            } else {
+              if (typeof el.focus === "function") el.focus();
+              const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
+              if (setter) setter.call(el, val);
+              else el.value = val;
+            }
+            el.dispatchEvent(new Event("input", { bubbles: true }));
+            el.dispatchEvent(new Event("change", { bubbles: true }));
+            return true;
+          };
+          const used = new Set();
+          const findField = (ac, regex) => {
+            const byAc = controls.find((el) => !used.has(el) && (el.getAttribute("autocomplete") || "").toLowerCase().includes(ac));
+            if (byAc) { used.add(byAc); return byAc; }
+            const byMeta = controls.find((el) => !used.has(el) && regex.test(meta(el)));
+            if (byMeta) { used.add(byMeta); return byMeta; }
+            return null;
+          };
+          const filled = [];
+          const wanted = [num, expMonth, expYear, cvc, name].filter((v) => v !== null).length;
+          if (num !== null) {
+            const el = findField("cc-number", /card.?num|cc.?num|cardnumber|pan/);
+            if (el && setControl(el, num)) filled.push("number");
+          }
+          const monthEl = expMonth !== null ? findField("cc-exp-month", /exp.?month|cc.?month|\\bmonth\\b/) : null;
+          const yearEl = expYear !== null ? findField("cc-exp-year", /exp.?year|cc.?year|\\byear\\b/) : null;
+          if (monthEl && expMonth !== null && setControl(monthEl, expMonth)) filled.push("expMonth");
+          if (yearEl && expYear !== null && setControl(yearEl, expYear)) filled.push("expYear");
+          if (!monthEl && !yearEl && (expMonth !== null || expYear !== null)) {
+            const expEl = findField("cc-exp", /cc.?exp|expir|mm\\s*\\/\\s*yy/);
+            const mm = (expMonth || "").padStart(2, "0");
+            const yy = (expYear || "").slice(-2);
+            if (expEl && setControl(expEl, mm && yy ? mm + "/" + yy : (mm || yy))) {
+              if (expMonth !== null) filled.push("expMonth");
+              if (expYear !== null) filled.push("expYear");
+            }
+          }
+          if (cvc !== null) {
+            const el = findField("cc-csc", /cvc|cvv|csc|security.?code/);
+            if (el && setControl(el, cvc)) filled.push("cvc");
+          }
+          if (name !== null) {
+            const el = findField("cc-name", /card.?name|cardholder|name.?on.?card/);
+            if (el && setControl(el, name)) filled.push("name");
+          }
+          const delivery = filled.length === 0 ? "none" : filled.length >= wanted ? "complete" : "partial";
+          return { delivery, filledFields: filled };
+        }`;
+        const response = (await found.send("Runtime.callFunctionOn", {
+          objectId,
+          functionDeclaration: fn,
+          arguments: [
+            { value: card.number ?? null },
+            { value: card.expMonth ?? null },
+            { value: card.expYear ?? null },
+            { value: card.cvc ?? null },
+            { value: card.name ?? null },
+          ],
+          returnByValue: true,
+        })) as { result?: { value?: { delivery?: unknown; filledFields?: unknown } } };
+        const val = response.result?.value;
+        const delivery = val?.delivery === "complete" || val?.delivery === "partial" || val?.delivery === "none" ? val.delivery : "none";
+        const filledFields = Array.isArray(val?.filledFields)
+          ? val.filledFields.filter((f): f is string => typeof f === "string")
+          : [];
+        return { delivery, filledFields };
+      } catch {
+        return mapSessionError(found);
+      } finally {
+        await RELEASE_OBJECT(found, objectId);
       }
     },
   };

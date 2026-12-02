@@ -178,11 +178,11 @@ export const createPreviewManager = (
       navigate: (tabId, url, deadlineAt) => tabs.navigate(tabId, url, deadlineAt),
       goBack: async (tabId, deadlineAt) => void (await tabs.goBack(tabId, deadlineAt)),
       goForward: async (tabId, deadlineAt) => void (await tabs.goForward(tabId, deadlineAt)),
-      captureRedactedPng: async (tabId) => {
+      captureRedactedPng: async (tabId, options) => {
         const found = await sessionFor(tabId);
         if (found === null || typeof found === "string") return found;
         try {
-          return await screencast.captureRedactedPng(tabId);
+          return await screencast.captureRedactedPng(tabId, options);
         } catch (error) {
           if (error instanceof PreviewCaptureRedactionError) return "redaction_refused";
           if (error instanceof PreviewAutomationDevToolsOpenError || found.wc.isDevToolsOpened()) return "devtools_open";

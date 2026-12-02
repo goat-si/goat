@@ -390,7 +390,7 @@ fn request_tab(request: &ScreenTabRequest) -> Option<&ScreenTabRef> {
         | ScreenTabRequest::Drag { tab_ref, .. }
         | ScreenTabRequest::SelectText { tab_ref, .. }
         | ScreenTabRequest::VerifyState { tab_ref, .. }
-        | ScreenTabRequest::Screenshot { tab_ref }
+        | ScreenTabRequest::Screenshot { tab_ref, .. }
         | ScreenTabRequest::Claim { tab_ref }
         | ScreenTabRequest::Keep { tab_ref, .. }
         | ScreenTabRequest::Reload { tab_ref, .. }
@@ -400,7 +400,11 @@ fn request_tab(request: &ScreenTabRequest) -> Option<&ScreenTabRef> {
         | ScreenTabRequest::WaitFor { tab_ref, .. }
         | ScreenTabRequest::Evaluate { tab_ref, .. }
         | ScreenTabRequest::Dialog { tab_ref, .. }
-        | ScreenTabRequest::Upload { tab_ref, .. } => Some(tab_ref),
+        | ScreenTabRequest::Upload { tab_ref, .. }
+        | ScreenTabRequest::Fetch { tab_ref, .. }
+        | ScreenTabRequest::FillSecret { tab_ref, .. }
+        | ScreenTabRequest::FillLogin { tab_ref, .. }
+        | ScreenTabRequest::FillCard { tab_ref, .. } => Some(tab_ref),
         ScreenTabRequest::Open { .. }
         | ScreenTabRequest::ListTabs {}
         | ScreenTabRequest::SelectTab { .. }
@@ -1216,6 +1220,9 @@ mod tests {
         let observe = |tab_ref| ScreenTabRequest::Observe {
             tab_ref,
             limits: None,
+            interactive_only: None,
+            full_page: None,
+            scope: None,
         };
         let refused = |send: TabSend| match send {
             TabSend::Answered(ScreenTabOutcome::Refused { reason, .. }) => Some(reason),
@@ -1610,6 +1617,9 @@ mod tests {
         let observe = |generation| ScreenTabRequest::Observe {
             tab_ref: tab("env:t", "a", generation),
             limits: None,
+            interactive_only: None,
+            full_page: None,
+            scope: None,
         };
         assert!(matches!(
             relay.send(&ThreadId::new("t"), observe(1), soon()).await,
@@ -1671,6 +1681,9 @@ mod tests {
                 let observe = ScreenTabRequest::Observe {
                     tab_ref: tab("env:t", "a", 1),
                     limits: None,
+                    interactive_only: None,
+                    full_page: None,
+                    scope: None,
                 };
                 relay.send(&ThreadId::new("t"), observe, soon()).await
             })
@@ -1863,9 +1876,14 @@ mod tests {
             button: None,
             count: None,
             modifiers: None,
+            checked: None,
+            timeout_ms: None,
         };
         let shot = ScreenTabRequest::Screenshot {
             tab_ref: tab("env:t", "tab-2", 2),
+            region: None,
+            format: None,
+            quality: None,
         };
         let r1 = relay.send(&ThreadId::new("t"), click, soon()).await;
         assert!(

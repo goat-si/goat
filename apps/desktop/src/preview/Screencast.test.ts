@@ -449,4 +449,61 @@ describe("PreviewManager artifacts", () => {
       { width: 1280, height: 720, cssWidth: 1920, cssHeight: 1080 },
     );
   });
+
+  it("crops by region and encodes JPEG with SOF dimensions in captureRedactedPng (S2-08)", async () => {
+    const makePngHeader = (width: number, height: number): Buffer => {
+      const buf = Buffer.alloc(33);
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buf, 0);
+      buf.writeUInt32BE(13, 8);
+      buf.write("IHDR", 12, "ascii");
+      buf.writeUInt32BE(width, 16);
+      buf.writeUInt32BE(height, 20);
+      return buf;
+    };
+    const makeJpegHeader = (width: number, height: number): Buffer => {
+      const buf = Buffer.alloc(20);
+      buf[0] = 0xff;
+      buf[1] = 0xd8;
+      buf[2] = 0xff;
+      buf[3] = 0xc0;
+      buf.writeUInt16BE(11, 4);
+      buf[6] = 8;
+      buf.writeUInt16BE(height, 7);
+      buf.writeUInt16BE(width, 9);
+      buf[18] = 0xff;
+      buf[19] = 0xd9;
+      return buf;
+    };
+    const croppedRects: Array<{ x: number; y: number; width: number; height: number }> = [];
+    const jpegQualities: number[] = [];
+    const croppable = (w: number, h: number) => ({
+      toPNG: () => makePngHeader(w, h),
+      toJPEG: (q: number) => {
+        jpegQualities.push(q);
+        return makeJpegHeader(w, h);
+      },
+      getSize: () => ({ width: w, height: h }),
+      crop: (rect: { x: number; y: number; width: number; height: number }) => {
+        croppedRects.push(rect);
+        return croppable(rect.width, rect.height);
+      },
+    });
+    const kit = makeManager();
+    const guest = makeCaptureGuest({ capturePage: async () => croppable(800, 600) });
+    kit.setFromId(() => guest.wc);
+    await register(kit, "tab_crop", guest);
+
+    const shot = await kit.manager.screencast.captureRedactedPng("tab_crop", {
+      region: { x: 15, y: 25, width: 300, height: 150 },
+      format: "jpeg",
+      quality: 72,
+    });
+    assert.deepEqual(croppedRects, [{ x: 15, y: 25, width: 300, height: 150 }]);
+    assert.deepEqual(jpegQualities, [72]);
+    assert.equal(shot.mimeType, "image/jpeg");
+    assert.equal(shot.width, 300);
+    assert.equal(shot.height, 150);
+    assert.equal(shot.cssWidth, 300);
+    assert.equal(shot.cssHeight, 150);
+  });
 });

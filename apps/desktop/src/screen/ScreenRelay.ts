@@ -25,6 +25,45 @@
 // node --test.
 import { deadlineClock, type AgentTabRef, type AutomationEvent, type AutomationPort, type AutomationReceipt, type AutomationRefusal } from "../preview/automation/AutomationPort.ts";
 import { EFFECTING_OPS, KNOWN_OPS, serveExtendedTabOp, serveTablessOp, type ScreenTabOutcome } from "./ScreenTabOps.ts";
+import { attachVerification, captureActionSnapshot, classifyBrowserActionOutcome } from "./ScreenTabVerify.ts";
+
+const LOG_TIMESTAMP_THRESHOLD_MS = 1_000_000_000_000;
+const ISO_8601_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i;
+
+function parseLogsSince(
+  request: Record<string, unknown>,
+): number | { readonly since?: number; readonly sinceTimestampMs?: number } | null {
+  const rawSince = request["since"];
+  const rawTs = request["sinceTimestampMs"];
+  let sinceSeq: number | undefined;
+  let sinceTimestampMs: number | undefined;
+  if (rawTs !== undefined) {
+    if (!Number.isSafeInteger(rawTs) || (rawTs as number) < 0) return null;
+    sinceTimestampMs = rawTs as number;
+  }
+  if (rawSince !== undefined) {
+    if (typeof rawSince === "number") {
+      if (!Number.isSafeInteger(rawSince) || rawSince < 0) return null;
+      if (rawSince >= LOG_TIMESTAMP_THRESHOLD_MS) {
+        sinceTimestampMs = sinceTimestampMs !== undefined ? Math.max(sinceTimestampMs, rawSince) : rawSince;
+      } else {
+        sinceSeq = rawSince;
+      }
+    } else if (typeof rawSince === "string") {
+      const trimmed = rawSince.trim();
+      if (!ISO_8601_DATE_PATTERN.test(trimmed)) return null;
+      const parsed = Date.parse(trimmed);
+      if (!Number.isFinite(parsed) || parsed < 0) return null;
+      sinceTimestampMs = sinceTimestampMs !== undefined ? Math.max(sinceTimestampMs, parsed) : parsed;
+    } else {
+      return null;
+    }
+  }
+  if (sinceTimestampMs !== undefined) {
+    return { ...(sinceSeq !== undefined ? { since: sinceSeq } : {}), sinceTimestampMs };
+  }
+  return sinceSeq ?? 0;
+}
 
 // C5-44 guide frames; v1 MacPermissions.ts:31-43 and ipc/methods/cua.ts @ 916b5ccc1b2.
 type GuideResult = { shown: true } | { already_granted: true } | { refused: true; reason: "unsupported" | "not_authorized" | "unavailable" | "expired" };
@@ -160,28 +199,54 @@ export async function serveRequest(port: AutomationPort, id: string, request: Re
     switch (op) {
       case "close":
         return receiptOutcome(await port.closeAgentTab(id, tabRef, { deadlineAt: deadline }));
-      case "navigate":
+      case "navigate": {
         if (typeof url !== "string") return refused("params_not_allowed");
-        return receiptOutcome(await port.navigate(id, tabRef, url, { deadlineAt: deadline }));
+        const before = typeof port.tabStatus === "function" ? await captureActionSnapshot(port, tabRef, { deadline, now }) : null;
+        const outcome = receiptOutcome(await port.navigate(id, tabRef, url, { deadlineAt: deadline }));
+        if (outcome.kind !== "ok" || !before) return outcome;
+        const after = await captureActionSnapshot(port, tabRef, { deadline, now });
+        return attachVerification(outcome, classifyBrowserActionOutcome("navigate", before, after));
+      }
       case "history": {
         const direction = request["direction"];
         if (direction !== "back" && direction !== "forward") return refused("params_not_allowed");
-        return receiptOutcome(await port.history(id, tabRef, direction, { deadlineAt: deadline }));
+        const before = typeof port.tabStatus === "function" ? await captureActionSnapshot(port, tabRef, { deadline, now }) : null;
+        const outcome = receiptOutcome(await port.history(id, tabRef, direction, { deadlineAt: deadline }));
+        if (outcome.kind !== "ok" || !before) return outcome;
+        const after = await captureActionSnapshot(port, tabRef, { deadline, now });
+        return attachVerification(outcome, classifyBrowserActionOutcome("history", before, after));
       }
       case "observe": {
         const limits = (request["limits"] ?? {}) as { elements?: unknown; totalChars?: unknown };
+        const interactiveOnly = request["interactiveOnly"];
+        const fullPage = request["fullPage"];
+        const scope = request["scope"];
+        if (
+          (interactiveOnly !== undefined && typeof interactiveOnly !== "boolean") ||
+          (fullPage !== undefined && typeof fullPage !== "boolean") ||
+          (scope !== undefined && (typeof scope !== "string" || scope.length === 0 || scope.length > 2_048))
+        ) {
+          return refused("params_not_allowed");
+        }
         const lowered = {
           ...(Number.isSafeInteger(limits.elements) ? { maxElements: limits.elements as number } : {}),
           ...(Number.isSafeInteger(limits.totalChars) ? { maxTextChars: limits.totalChars as number } : {}),
         };
-        const observed = await port.observe(tabRef, Object.keys(lowered).length ? { limits: lowered } : undefined);
+        const observeOptions = {
+          ...(Object.keys(lowered).length ? { limits: lowered } : {}),
+          ...(interactiveOnly !== undefined ? { interactiveOnly } : {}),
+          ...(fullPage !== undefined ? { fullPage } : {}),
+          ...(scope !== undefined ? { scope } : {}),
+        };
+        const observed = await port.observe(tabRef, Object.keys(observeOptions).length ? observeOptions : undefined);
         if (isRefusal(observed)) return refused(observed.reason);
         const value = readValue(observed as unknown as Record<string, unknown>);
         return value === null ? refused("unavailable") : { kind: "ok", value };
       }
       case "logs": {
-        const since = request["since"];
-        const logs = await port.logs(tabRef, Number.isSafeInteger(since) ? (since as number) : 0);
+        const parsedSince = parseLogsSince(request);
+        if (parsedSince === null) return refused("params_not_allowed");
+        const logs = await port.logs(tabRef, parsedSince);
         if (isRefusal(logs)) return refused(logs.reason);
         const value = readValue(logs as unknown as Record<string, unknown>);
         return value === null ? refused("unavailable") : { kind: "ok", value };

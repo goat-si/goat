@@ -22,6 +22,85 @@ const FRAME_LIMIT: u64 = 256 * 1024;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 const BACKSTOP: Duration = Duration::from_secs(2);
 const NEEDS_HUMAN_ABORT_WAIT: Duration = Duration::from_millis(500);
+const MAX_WINDOWS_OPENED: usize = 64;
+
+#[derive(Default)]
+struct OpenedWindowsTracker {
+    entries: Vec<Value>,
+    seen: std::collections::BTreeSet<String>,
+    truncated: bool,
+    unverified: bool,
+}
+
+impl OpenedWindowsTracker {
+    fn collect(&mut self, value: &Value) {
+        if value.get("windowsOpenedTruncated") == Some(&Value::Bool(true)) {
+            self.truncated = true;
+        }
+        if value.get("windowsOpenedUnverified") == Some(&Value::Bool(true)) {
+            self.unverified = true;
+        }
+        if let Some(items) = value.get("windowsOpened").and_then(Value::as_array) {
+            for item in items {
+                let key = item
+                    .get("window_id")
+                    .or_else(|| item.get("windowId"))
+                    .and_then(|v| {
+                        v.as_u64()
+                            .map(|n| n.to_string())
+                            .or_else(|| v.as_str().map(str::to_owned))
+                    })
+                    .or_else(|| item.as_u64().map(|n| n.to_string()))
+                    .or_else(|| item.as_str().map(str::to_owned))
+                    .unwrap_or_else(|| item.to_string());
+                self.push(key, item.clone());
+            }
+        }
+        for field in ["_observed", "e"] {
+            if let Some(lines) = value.get(field).and_then(Value::as_array) {
+                for line in lines.iter().filter_map(Value::as_str) {
+                    if let Some(id_str) = line.strip_prefix("observed:window_opened:")
+                        && !id_str.is_empty()
+                        && id_str.len() <= 16
+                        && id_str.bytes().all(|b| b.is_ascii_digit())
+                    {
+                        let entry = match id_str.parse::<u64>() {
+                            Ok(wid) => json!({"window_id": wid}),
+                            Err(_) => json!({"window_id": id_str}),
+                        };
+                        self.push(id_str.to_owned(), entry);
+                    }
+                }
+            }
+        }
+    }
+
+    fn push(&mut self, key: String, item: Value) {
+        if self.seen.contains(&key) {
+            return;
+        }
+        if self.entries.len() >= MAX_WINDOWS_OPENED {
+            self.truncated = true;
+            return;
+        }
+        self.seen.insert(key);
+        self.entries.push(item);
+    }
+
+    fn apply_to_frame(&self, frame: &mut Value) {
+        if let Some(obj) = frame.as_object_mut() {
+            if !self.entries.is_empty() {
+                obj.insert("windowsOpened".into(), json!(self.entries));
+            }
+            if self.truncated {
+                obj.insert("windowsOpenedTruncated".into(), json!(true));
+            }
+            if self.unverified {
+                obj.insert("windowsOpenedUnverified".into(), json!(true));
+            }
+        }
+    }
+}
 
 struct CallBudget {
     used: u32,
@@ -698,6 +777,35 @@ impl ScreenChild {
         images: std::sync::Arc<std::sync::Mutex<Vec<super::app_port::AppImage>>>,
         actions: std::sync::Arc<std::sync::Mutex<super::supervisor::CellActions>>,
     ) -> Result<ChildRunOutput, ChildError> {
+        self.run_with_engine_and_secrets(
+            request,
+            thread,
+            engine,
+            tab_port,
+            cursor_phases,
+            None,
+            bindings,
+            landed,
+            images,
+            actions,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn run_with_engine_and_secrets(
+        &mut self,
+        request: CellRequest<'_>,
+        thread: &str,
+        engine: Option<std::sync::Arc<dyn super::app_port::AppEngine>>,
+        tab_port: Option<std::sync::Arc<dyn super::relay::TabPort>>,
+        cursor_phases: Option<crate::cursor::ScreenCursorPhases>,
+        secret_requests: Option<std::sync::Arc<crate::secrets::SecretRequests>>,
+        bindings: std::sync::Arc<std::sync::Mutex<Bindings>>,
+        landed: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<u64>>>,
+        images: std::sync::Arc<std::sync::Mutex<Vec<super::app_port::AppImage>>>,
+        actions: std::sync::Arc<std::sync::Mutex<super::supervisor::CellActions>>,
+    ) -> Result<ChildRunOutput, ChildError> {
         let CellRequest {
             run_id,
             turn_id,
@@ -835,6 +943,7 @@ impl ScreenChild {
             let mut read_set: JoinSet<GoatDone> = JoinSet::new();
             let mut write_queue: VecDeque<PendingWrite> = VecDeque::new();
             let mut write_inflight: Option<InFlightWrite> = None;
+            let mut windows_opened = OpenedWindowsTracker::default();
 
             loop {
                 enum Event {
@@ -880,6 +989,8 @@ impl ScreenChild {
                                 if let Some(w) = write_inflight.take() {
                                     w.handle.abort();
                                 }
+                                let mut frame = frame;
+                                windows_opened.apply_to_frame(&mut frame);
                                 let poisoned = frame
                                     .get("poisoned")
                                     .and_then(Value::as_bool)
@@ -1234,6 +1345,7 @@ impl ScreenChild {
                                         return_bytes: app_limits.return_bytes as usize,
                                         image_bytes: app_limits.image_bytes as usize,
                                         cursor_phases: cursor_phases.as_ref(),
+                                        secret_requests: secret_requests.as_deref(),
                                     };
                                     let (body, may_have_landed) = super::tabs::call(
                                         tab_port.as_deref(),
@@ -1371,6 +1483,7 @@ impl ScreenChild {
                                             }
                                             match result {
                                                 Ok(mut reply) => {
+                                                    windows_opened.collect(&reply.value);
                                                     bindings
                                                         .lock()
                                                         .unwrap()
