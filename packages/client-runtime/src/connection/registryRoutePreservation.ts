@@ -14,7 +14,7 @@ import type * as EnvironmentSupervisor from "./supervisor.ts";
  * its priority rank after a secondary/fallback route is registered, so the live session can
  * stay open and absorb the updated entry in-place.
  */
-export function canPreserveConnectedActiveRoute(input: {
+function canPreserveConnectedActiveRoute(input: {
   readonly previous: ConnectionCatalogEntry;
   readonly next: ConnectionCatalogEntry;
   readonly state: SupervisorConnectionState;

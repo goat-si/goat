@@ -503,7 +503,7 @@ export const make = Effect.gen(function* () {
     fromMemory: boolean,
   ) {
     // Provisional memory reads reuse cached scan-reader results instead of running sync SQLite scans.
-    const scans: Effect.Effect<readonly (readonly ScannedDir[])[]> = fromMemory
+    const scans: Effect.Effect<readonly (readonly ScannedDir[])[], UsageReadError> = fromMemory
       ? Effect.sync(() => [[...lastScanReaderDirs.values()].flat()])
       : Effect.forEach(
           scanReaders,
