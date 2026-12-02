@@ -64,9 +64,9 @@ export const MEMORY_FTS_ALLOCATED_RESUME_BYTES = 100663296;
  * Steady-state ceiling for every memory_* btree on one server, measured with dbstat. Local
  * writes that add content are refused at or above it; forgetting always proceeds.
  */
-export const MEMORY_STORE_BUDGET_BYTES = 104857600;
+export const MEMORY_STORE_BUDGET_BYTES = 268435456;
 /** Where a healthy memory store sits. Storage samples above it log a warning. */
-export const MEMORY_STORE_TARGET_BYTES = 52428800;
+export const MEMORY_STORE_TARGET_BYTES = 134217728;
 /**
  * Default ceiling for orchestration history: the state database minus memory and free pages.
  * While history is above it, compaction trims bulky tool output in idle threads. Configurable

@@ -933,16 +933,14 @@ const make = Effect.gen(function* () {
       }
       yield* sweepStage("maintenance", maintenance.cycle(environmentId));
       if (now >= retentionDueAt) {
-        // One pass walks the whole outbox in fixed pages. On a store from before retention the
-        // first pass is the one-time compaction; later passes find little to delete.
-        let after: number | null = 0;
-        while (after !== null) {
-          const page: { readonly nextRowId: number | null } = yield* sweepStage(
-            "maintenance",
+        // One pass walks outbox and deleted-thread lineage in fixed pages, yielding between pages.
+        for (const prune of [
+          (after: number) =>
             store.pruneSettledSummaryWork(environmentId, after, MEMORY_RETENTION_PAGE_ROWS),
-          );
-          after = page.nextRowId;
-          yield* Effect.yieldNow;
+          (after: number) => store.pruneDeletedThreadLineages(environmentId, after, 32),
+        ]) {
+          for (let after: number | null = 0; after !== null; yield* Effect.yieldNow)
+            after = (yield* sweepStage("maintenance", prune(after))).nextRowId;
         }
         retentionDueAt = now + Maintenance.MEMORY_STORAGE_SAMPLE_INTERVAL_MS;
       }

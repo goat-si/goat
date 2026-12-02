@@ -253,6 +253,50 @@ export const makeStorageMaintenance = (kernel: Pick<StoreKernel, "sql" | "transa
       nextRowId: (page[0]?.rows ?? 0) < Math.max(1, pageRows) ? null : last,
     };
   });
+  // Thread deletion clears lineage on the event stream, but threads deleted earlier can leave
+  // rows behind. Deleting revisions first keeps foreign keys and provenance usage counters exact.
+  const pruneDeletedThreadLineages = Effect.fn("MemoryStore.pruneDeletedThreadLineages")(function* (
+    environment: M.EnvironmentId,
+    afterRowId: number,
+    pageRows: number,
+  ) {
+    return yield* transact(
+      Effect.gen(function* () {
+        const page = yield* stored(
+          "thread-lineage-page",
+          sql<{
+            last: number | null;
+            rows: number;
+          }>`SELECT max(rowid) AS last,count(*) AS rows FROM (SELECT rowid FROM memory_thread_lineages WHERE rowid>${afterRowId} ORDER BY rowid LIMIT ${Math.max(1, pageRows)})`,
+        );
+        const last = page[0]?.last ?? null;
+        if (last === null) return { removed: 0, nextRowId: null };
+        const deleted = yield* stored(
+          "thread-lineage-deleted",
+          sql<{
+            environment_id: string;
+            thread_id: string;
+          }>`SELECT l.environment_id,l.thread_id FROM memory_thread_lineages l NOT INDEXED
+            WHERE l.rowid>${afterRowId} AND l.rowid<=${last} AND l.environment_id=${environment}
+            AND EXISTS (SELECT 1 FROM orchestration_v2_projection_threads t WHERE t.thread_id=l.thread_id AND t.deleted_at IS NOT NULL)`,
+        );
+        for (const row of deleted) {
+          yield* stored(
+            "thread-lineage-deleted-revisions-purge",
+            sql`DELETE FROM memory_thread_lineage_revisions WHERE environment_id=${row.environment_id} AND thread_id=${row.thread_id}`,
+          );
+          yield* stored(
+            "thread-lineage-deleted-purge",
+            sql`DELETE FROM memory_thread_lineages WHERE environment_id=${row.environment_id} AND thread_id=${row.thread_id}`,
+          );
+        }
+        return {
+          removed: deleted.length,
+          nextRowId: (page[0]?.rows ?? 0) < Math.max(1, pageRows) ? null : last,
+        };
+      }),
+    );
+  });
   const recordSample = Effect.fn("MemoryStore.recordSample")(function* (
     environment: M.EnvironmentId,
     input: M.MemoryStorageSample,
@@ -321,6 +365,7 @@ export const makeStorageMaintenance = (kernel: Pick<StoreKernel, "sql" | "transa
     mergeFts,
     storeBudgetBytes,
     pruneSettledSummaryWork,
+    pruneDeletedThreadLineages,
     recordSample,
     samples,
   };

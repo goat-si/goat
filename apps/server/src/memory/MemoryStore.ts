@@ -211,6 +211,7 @@ const make = Effect.gen(function* () {
     mergeFts,
     storeBudgetBytes,
     pruneSettledSummaryWork,
+    pruneDeletedThreadLineages,
     recordSample,
     samples,
   } = storageMaintenance;
@@ -571,6 +572,7 @@ const make = Effect.gen(function* () {
     measureAllocation,
     storeBudgetBytes,
     pruneSettledSummaryWork,
+    pruneDeletedThreadLineages,
     mergeFts,
     cleanupDerived,
     recordSample,

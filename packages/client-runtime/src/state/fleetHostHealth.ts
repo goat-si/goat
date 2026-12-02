@@ -93,7 +93,7 @@ export interface HostStoragePresentation {
   readonly tone: HostHealthTone;
   readonly memory: HostStorageMeter;
   readonly history: HostStorageMeter;
-  /** "History 6.7 GB of 2 GB · memory 12 MB of 100 MB". */
+  /** "History 6.7 GB of 2 GB · memory 12 MB of 256 MB". */
   readonly summary: string;
   /** "84 threads archived, 310 MB, restore on open"; null when none are, or the host predates it. */
   readonly archive: string | null;

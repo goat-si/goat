@@ -623,12 +623,32 @@ export const makeHubLedger = (
       if (rows.length < page || last === undefined) break;
       cursor = last.hub_sequence;
     }
+    const terminalWorkBytes =
+      (yield* stored(
+        "hub-compact-terminal-work-eligible",
+        sql<{
+          bytes: number;
+        }>`SELECT coalesce(sum(length(CAST(metadata_json AS BLOB))+coalesce(length(CAST(ticket_json AS BLOB)),0)+coalesce(length(CAST(frozen_claim_json AS BLOB)),0)),0) AS bytes FROM memory_outbox o WHERE space=${space} AND kind IN ('sync','resolve','revert_intent','rebuild') AND status IN ('completed','failed','cancelled') AND terminal_at<=${logCutoff(now, true)} AND NOT EXISTS(SELECT 1 FROM memory_pending_forget_intents f WHERE f.space=o.space AND f.operation_id=json_extract(o.metadata_json,'$.operationId'))`,
+      ))[0]?.bytes ?? 0;
+    const nextTerminalWork =
+      (yield* stored(
+        "hub-compact-terminal-work-next-eligible",
+        sql<{
+          at: number | null;
+        }>`SELECT min(terminal_at) AS at FROM memory_outbox o WHERE space=${space} AND kind IN ('sync','resolve','revert_intent','rebuild') AND status IN ('completed','failed','cancelled') AND terminal_at>${logCutoff(now, true)} AND NOT EXISTS(SELECT 1 FROM memory_pending_forget_intents f WHERE f.space=o.space AND f.operation_id=json_extract(o.metadata_json,'$.operationId'))`,
+      ))[0]?.at ?? null;
+    const earliestNext =
+      next !== undefined && nextTerminalWork !== null
+        ? Math.min(next, nextTerminalWork)
+        : next !== undefined
+          ? next
+          : nextTerminalWork;
     return {
-      eligibleLogicalBytes: [...eligible.operations, ...eligible.events].reduce(
-        (sum, row) => sum + row.bytes,
-        0,
-      ),
-      nextEligibleAtMs: next === undefined ? null : next + M.MEMORY_LOG_PRESSURE_RETENTION_MS,
+      eligibleLogicalBytes:
+        [...eligible.operations, ...eligible.events].reduce((sum, row) => sum + row.bytes, 0) +
+        terminalWorkBytes,
+      nextEligibleAtMs:
+        earliestNext === null ? null : earliestNext + M.MEMORY_LOG_PRESSURE_RETENTION_MS,
     };
   });
   const compactEligibleHistoryTx: MemoryStoreShape["compactEligibleHistoryTx"] = Effect.fn(
@@ -754,7 +774,7 @@ export const makeHubLedger = (
       sql<{
         id: string;
         bytes: number;
-      }>`SELECT id,length(CAST(metadata_json AS BLOB))+coalesce(length(CAST(ticket_json AS BLOB)),0)+coalesce(length(CAST(frozen_claim_json AS BLOB)),0) AS bytes FROM memory_outbox o WHERE space=${input.memorySpaceId} AND kind IN ('sync','resolve','revert_intent','rebuild') AND status IN ('completed','failed','cancelled') AND terminal_at<=${input.now - M.MEMORY_LOG_RETENTION_MS} AND NOT EXISTS(SELECT 1 FROM memory_pending_forget_intents f WHERE f.space=o.space AND f.operation_id=json_extract(o.metadata_json,'$.operationId')) ORDER BY terminal_at,id LIMIT ${Math.max(0, limit - removedRows)}`,
+      }>`SELECT id,length(CAST(metadata_json AS BLOB))+coalesce(length(CAST(ticket_json AS BLOB)),0)+coalesce(length(CAST(frozen_claim_json AS BLOB)),0) AS bytes FROM memory_outbox o WHERE space=${input.memorySpaceId} AND kind IN ('sync','resolve','revert_intent','rebuild') AND status IN ('completed','failed','cancelled') AND terminal_at<=${logCutoff(input.now, input.pressure)} AND NOT EXISTS(SELECT 1 FROM memory_pending_forget_intents f WHERE f.space=o.space AND f.operation_id=json_extract(o.metadata_json,'$.operationId')) ORDER BY terminal_at,id LIMIT ${Math.max(0, limit - removedRows)}`,
     );
     for (const work of terminalWork) {
       yield* stored(
@@ -782,14 +802,21 @@ export const makeHubLedger = (
           maxRows: removedRows >= limit ? limit : Number.POSITIVE_INFINITY,
         })
       : { operations: [], events: [] };
+    const remainingTerminalWorkBytes = input.pressure
+      ? ((yield* stored(
+          "hub-compact-terminal-work-remaining",
+          sql<{
+            bytes: number;
+          }>`SELECT coalesce(sum(length(CAST(metadata_json AS BLOB))+coalesce(length(CAST(ticket_json AS BLOB)),0)+coalesce(length(CAST(frozen_claim_json AS BLOB)),0)),0) AS bytes FROM memory_outbox o WHERE space=${input.memorySpaceId} AND kind IN ('sync','resolve','revert_intent','rebuild') AND status IN ('completed','failed','cancelled') AND terminal_at<=${logCutoff(input.now, true)} AND NOT EXISTS(SELECT 1 FROM memory_pending_forget_intents f WHERE f.space=o.space AND f.operation_id=json_extract(o.metadata_json,'$.operationId'))`,
+        ))[0]?.bytes ?? 0)
+      : 0;
     const status: M.MemoryCompactionStatus = {
       lastRunAtUtc: M.MemoryUtcTimestamp.make(DateTime.formatIso(DateTime.makeUnsafe(input.now))),
       removedRows,
       reclaimedLogicalBytes,
-      reclaimableLogicalBytes: [...remaining.operations, ...remaining.events].reduce(
-        (sum, row) => sum + row.bytes,
-        0,
-      ),
+      reclaimableLogicalBytes:
+        [...remaining.operations, ...remaining.events].reduce((sum, row) => sum + row.bytes, 0) +
+        remainingTerminalWorkBytes,
       // A live bootstrap handle keeps the floor below the published checkpoint.
       blockedReasons:
         input.pressure &&

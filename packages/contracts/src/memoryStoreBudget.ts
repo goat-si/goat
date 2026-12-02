@@ -1,7 +1,7 @@
 import * as DateTime from "effect/DateTime";
 import { MEMORY_STORE_BUDGET_BYTES } from "./memory.ts";
 
-/** Over MEMORY_STORE_TARGET_BYTES, log rows the published checkpoint covers are kept one day. */
+/** Over MEMORY_STORE_TARGET_BYTES, covered log rows and terminal work rows are kept one day. */
 export const MEMORY_LOG_PRESSURE_RETENTION_MS = 86400000;
 
 /**
@@ -39,7 +39,7 @@ export const memoryStoreFullMessage = (input: {
       ? "This machine does not host the memory hub, so it cannot clean the shared memory log."
       : input.nextEligibleAtMs !== null
         ? `Automatic cleanup already ran and may free more space after ${DateTime.formatIso(DateTime.makeUnsafe(input.nextEligibleAtMs))}; try again then.`
-        : "Automatic cleanup already ran and cannot free more space now; sync records expire 30 days after they complete.",
+        : "Automatic cleanup already ran and cannot free more space now.",
     "Forgetting a memory frees only its own text, so it helps only when many memories are no longer needed (Settings → Memory, or memory_forget). memory_sync_status shows what uses the space.",
   ]
     .filter((part) => part !== "")

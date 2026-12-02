@@ -392,6 +392,18 @@ export interface LocalStoreShape {
     { readonly removed: number; readonly nextRowId: number | null },
     MemoryStorageError
   >;
+  /**
+   * Deletes thread lineage headers and revisions for threads already marked deleted in the
+   * thread projection, among the pageRows lineage rows after afterRowId.
+   */
+  readonly pruneDeletedThreadLineages: (
+    environment: M.EnvironmentId,
+    afterRowId: number,
+    pageRows: number,
+  ) => Effect.Effect<
+    { readonly removed: number; readonly nextRowId: number | null },
+    MemoryStorageError
+  >;
   readonly mergeFts: () => Effect.Effect<boolean, MemoryStorageError>;
   readonly recordSample: (
     environment: M.EnvironmentId,
