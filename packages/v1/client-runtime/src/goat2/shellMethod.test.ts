@@ -43,6 +43,23 @@ const hostWithSnapshot = () => makeHostDouble({ subscriptions: {
 } });
 
 describe("GOAT 2 shell stream", () => {
+  it("exposes a remote card's request hint without inventing a request id", async () => {
+    const machine = { nodeId: "peer-1", name: "Mac Studio" };
+    const host = makeHostDouble({ subscriptions: {
+      subscribe_cards: [{ type: "card_changed", card: { ...card("same"), machine, status: "needs_you", openAsks: 1, needsYou: { kind: "usage_limit", summary: "Latest request" } } }, { type: "cards_caught_up", cursor: { epoch: "e", cardSeq: 1 } }],
+      subscribe_projects: [{ type: "projects", projects: [] }],
+      subscribe_inbox: [{ type: "inbox", items: [] }],
+    } });
+    const snapshot = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(host.socket);
+      return yield* subscribeGoat2Shell(wire, {}, { includeRemote: true }).pipe(
+        Stream.filter((entry) => entry.kind === "snapshot"), Stream.runHead, Effect.map(Option.getOrThrow),
+      );
+    })));
+    expect(snapshot).toMatchObject({ kind: "snapshot", snapshot: { threads: [
+      { id: "goat2-remote:peer-1:same", remoteMachine: machine, remoteNeedsYou: true, pendingRuntimeRequest: null },
+    ] } });
+  });
   it("receives a remote card after the session raises fleet interest", async () => {
     let fleetSub = "";
     let cardsSub = "";
