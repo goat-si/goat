@@ -273,11 +273,14 @@ pub(crate) async fn register(
         return Err("Only open pull requests can be watched".to_owned());
     }
     let cursor = cursor(&detail, Some(&activity), None)?;
-    let _lock = host.inner.pr_watch_lock.lock().await;
+    // Lock order: the caller's fence first, then pr_watch_lock. The actor awaits pr_watch_lock in
+    // end_thread (Stop/Organize/settle) while thread_stop holds a caller's fence across another
+    // actor's Stop, so taking pr_watch_lock first and then a fence can deadlock the host.
     let _fence = host
         .fence(caller)
         .await
         .map_err(|_| "calling run ended while starting the watch".to_owned())?;
+    let _lock = host.inner.pr_watch_lock.lock().await;
     if host
         .runtime_of(&caller.thread_id)
         .is_some_and(|runtime| runtime.stopping)
@@ -309,11 +312,12 @@ pub(crate) async fn unregister(
     thread: &ThreadId,
     pr: Option<&PullRequestRef>,
 ) -> std::io::Result<bool> {
-    let _lock = host.inner.pr_watch_lock.lock().await;
+    // Lock order: fence first, then pr_watch_lock (see register).
     let _fence = host
         .fence(caller)
         .await
         .map_err(|_| std::io::Error::other("calling run ended while stopping the watch"))?;
+    let _lock = host.inner.pr_watch_lock.lock().await;
     let mut watches = read(&path(host))?;
     let before = watches.len();
     watches.retain(|w| &w.thread_id != thread || pr.is_some_and(|pr| !same(w, thread, pr)));
