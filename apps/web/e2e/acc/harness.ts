@@ -174,12 +174,13 @@ async function spawnHostProcess(
 
 export async function startRealHost(
   scenarioId: string,
-  options?: { extraEnv?: Record<string, string> },
+  options?: { extraEnv?: Record<string, string>; seedDataDir?: (dataDir: string) => void },
 ): Promise<ManagedHost> {
   const scenarioScratch = join(SCRATCH_ROOT, scenarioId);
   rmSync(scenarioScratch, { recursive: true, force: true });
   const dataDir = join(scenarioScratch, "data");
   mkdirSync(dataDir, { recursive: true });
+  options?.seedDataDir?.(dataDir);
 
   const port = await allocateFreePort();
   const token = randomBytes(18).toString("hex");
@@ -279,8 +280,19 @@ export async function saveFailureArtifacts(
   } catch {
     /* page may already be closed */
   }
+  let errorBoundaryDetails = "";
+  try {
+    const detailsSummary = page.getByText("Error details", { exact: true });
+    if (await detailsSummary.isVisible({ timeout: 500 }).catch(() => false)) {
+      await detailsSummary.click().catch(() => {});
+      errorBoundaryDetails = (await page.locator('[role="alert"]').innerText().catch(() => "")) || "";
+    }
+  } catch {
+    /* ignore */
+  }
   const logText = [
     extraInfo ? `=== failure context ===\n${extraInfo}\n` : "",
+    errorBoundaryDetails ? `=== error boundary ===\n${errorBoundaryDetails}\n` : "",
     host ? host.readHostLogTail(150) : "(no host)",
   ]
     .filter(Boolean)

@@ -11,7 +11,7 @@ export default defineConfig({
   testDir: "e2e/acc",
   testMatch: "*.spec.ts",
   outputDir: "e2e/acc/.results",
-  workers: 1,
+  workers: Number(process.env.GOAT2_ACC_WORKERS ?? 2),
   retries: 0,
   timeout: 180_000,
   expect: { timeout: 20_000 },
