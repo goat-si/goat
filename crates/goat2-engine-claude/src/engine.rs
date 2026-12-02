@@ -5729,6 +5729,10 @@ mod tool_redaction_tests {
                     "mcp__goat__goat_screen_run",
                     json!({"code": "secret_screen_code()"}),
                 ),
+                (
+                    "mcp__goat__goat_run",
+                    json!({"code": "secret_code_cell()"}),
+                ),
             ]
             .into_iter()
             .enumerate()
@@ -5764,13 +5768,17 @@ mod tool_redaction_tests {
                 });
                 assert_eq!(key, req_id);
                 assert_eq!(kind, RequestKind::Approval);
-                if tool_name == "mcp__goat__goat_screen_run" {
+                if matches!(
+                    tool_name,
+                    "mcp__goat__goat_screen_run" | "mcp__goat__goat_run"
+                ) {
                     assert_eq!(summary, "Screen tool");
                     assert!(!summary.contains("secret_screen_code"));
+                    assert!(!summary.contains("secret_code_cell"));
                 }
-                if tool_name == "mcp__goat__goat_call" {
-                    // R2-P2-1: `mcp__goat__goat_call` must suppress session-wide always-allow
-                    // options and never emit `updatedPermissions` on AcceptForSession.
+                if matches!(tool_name, "mcp__goat__goat_call" | "mcp__goat__goat_run") {
+                    // `mcp__goat__goat_call` and `mcp__goat__goat_run` must suppress session-wide
+                    // always-allow options and never emit `updatedPermissions` on AcceptForSession.
                     if let Some(TurnItemBody::ApprovalRequest { options, .. }) =
                         item.as_ref().map(|i| &i.body)
                     {
@@ -5779,7 +5787,7 @@ mod tool_redaction_tests {
                                 o.decision,
                                 goat2_contracts::ApprovalDecision::AcceptForSession
                             )),
-                            "goat_call must suppress AcceptForSession option: {options:?}"
+                            "{tool_name} must suppress AcceptForSession option: {options:?}"
                         );
                     }
                     let res = permission_result(
@@ -5795,7 +5803,7 @@ mod tool_redaction_tests {
                     );
                     assert!(
                         res.get("updatedPermissions").is_none(),
-                        "goat_call must not emit updatedPermissions: {res}"
+                        "{tool_name} must not emit updatedPermissions: {res}"
                     );
                 }
                 if tool_name == "mcp__goat__goat_call" && input.get("command").is_some() {

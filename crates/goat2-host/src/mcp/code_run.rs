@@ -134,7 +134,9 @@ impl GoatCallPort for ServiceGoatCallPort {
                 Ok(c) => c,
                 Err(err) => return Self::surface_to_outcome(err.into(), true),
             };
-            let res = describe(&args, &fresh_caller, self.grant.screen_capable, true);
+            // Hide `screen.run` and `code.run` inside a code cell since recursive calls to them
+            // are unconditionally refused below.
+            let res = describe(&args, &fresh_caller, false, false);
             return Self::surface_to_outcome(res, true);
         }
 

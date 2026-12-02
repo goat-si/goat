@@ -43,7 +43,7 @@ use outbound::{
     ANTIGRAVITY_MCP_RESULT_MAX_BYTES, DEFAULT_MCP_RESULT_MAX_BYTES,
     STRUCTURED_CONTENT_DUPLICATE_MAX_BYTES, tool_result, tool_result_with_cap,
 };
-use outbound::{is_write_effect, mcp_result_max_bytes, tool_result_with_policy};
+use outbound::{mcp_result_max_bytes, tool_result_with_policy, uses_write_receipt_cap};
 
 /// GOAT 1 `screen-target/36` JavaScript cell API contract, ported verbatim from
 /// `packages/v1/contracts/src/screenTargetApi.ts` and attached to `screen.run`'s guide.
@@ -2641,12 +2641,16 @@ impl ServerHandler for Service {
         let (result, is_write) = match entry(req.name.as_ref()).and_then(|e| e["path"].as_str()) {
             Some("screen.run") => (
                 self.call(grant, "screen.run", args).await,
-                is_write_effect(entry("screen.run")),
+                uses_write_receipt_cap(entry("screen.run")),
             ),
             // `code.run` returns arbitrary JS results and enforces its own per-call write receipts
-            // and replay journal; apply the caller's outbound `max_bytes` cap (e.g. 8 KiB for
-            // Antigravity, 32 KiB default) rather than the 256 KiB write-receipt bypass.
-            Some("code.run") => (self.call(grant, "code.run", args).await, false),
+            // and replay journal; `uses_write_receipt_cap` keeps it on the caller's outbound
+            // `max_bytes` cap (e.g. 8 KiB for Antigravity, 32 KiB default) both directly and via
+            // `goat_call`.
+            Some("code.run") => (
+                self.call(grant, "code.run", args).await,
+                uses_write_receipt_cap(entry("code.run")),
+            ),
             Some("surface.describe") => (
                 match self.host.caller(&grant).await {
                     Ok(caller) => {
@@ -2672,7 +2676,7 @@ impl ServerHandler for Service {
                             false,
                         )
                     } else {
-                        let target_is_write = is_write_effect(entry(&target_path));
+                        let target_is_write = uses_write_receipt_cap(entry(&target_path));
                         (
                             self.call(grant, &target_path, target_args).await,
                             target_is_write,
@@ -2689,7 +2693,7 @@ impl ServerHandler for Service {
             },
             Some(path) => (
                 self.call(grant, path, args).await,
-                is_write_effect(entry(path)),
+                uses_write_receipt_cap(entry(path)),
             ),
             None => return Err(ErrorData::invalid_params("Unknown tool", None)),
         };

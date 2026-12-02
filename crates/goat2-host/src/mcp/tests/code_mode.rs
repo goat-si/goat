@@ -145,6 +145,18 @@ impl CodeModeMockHost {
                 code_mode_setting: ProviderCodeMode::Auto,
             },
         );
+        grants.insert(
+            "antigravity".to_owned(),
+            McpGrant {
+                thread_id: ThreadId::new("thr_antigravity"),
+                process_generation: 1,
+                host_generation: 1,
+                screen_capable: true,
+                driver_kind: Some("antigravity".to_owned()),
+                provider_instance_id: Some("antigravity".to_owned()),
+                code_mode_setting: ProviderCodeMode::Auto,
+            },
+        );
         Arc::new(Self {
             supervisor: Arc::new(Supervisor::new(code_cell_helper_path())),
             journals,
@@ -1462,4 +1474,87 @@ return { count: list.threads.length, upd };
         "step 0 must replay from durable SQLite without re-executing after restart"
     );
     assert_eq!(host2.provider_update_calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn goat_call_code_run_respects_antigravity_8kib_outbound_cap_and_hides_recursive_tools() {
+    let host = CodeModeMockHost::new();
+    let app = router_with_challenge_store(
+        host.clone(),
+        Arc::new(crate::http_guard::McpChallengeStore::new()),
+        false,
+    );
+    let (url, server) = spawn_mcp_server(app).await;
+    let client = reqwest::Client::new();
+
+    // 1. Returning ~20 KiB through `goat_call` (`goat_run` and `code.run` spellings) as an
+    //    Antigravity caller MUST stay bounded by `ANTIGRAVITY_MCP_RESULT_MAX_BYTES` (8 KiB) rather
+    //    than taking the 256 KiB write-receipt bypass.
+    let big_code = r#"return { payload: "x".repeat(20 * 1024) };"#;
+    for (idx, target) in ["goat_run", "code.run"].into_iter().enumerate() {
+        let resp = post_mcp(
+            &client,
+            &url,
+            "antigravity",
+            json!({
+                "jsonrpc": "2.0",
+                "id": idx + 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "goat_call",
+                    "arguments": {
+                        "path": target,
+                        "args": { "code": big_code }
+                    }
+                }
+            }),
+        )
+        .await;
+        let text = resp["result"]["content"][0]["text"]
+            .as_str()
+            .expect("tool text content");
+        assert!(
+            text.len() <= ANTIGRAVITY_MCP_RESULT_MAX_BYTES,
+            "goat_call -> {target} for antigravity must fit 8 KiB, got {} bytes",
+            text.len()
+        );
+        let parsed: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(parsed["status"], "ok", "{parsed}");
+        assert_eq!(parsed["truncated"], true, "{parsed}");
+    }
+
+    // 2. `goat.describe` inside a cell hides `code.run` and `screen.run` because the cell refuses
+    //    recursive calls to them.
+    let desc_resp = post_mcp(
+        &client,
+        &url,
+        "antigravity",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "tools/call",
+            "params": {
+                "name": "goat_run",
+                "arguments": {
+                    "code": r#"
+let codeMissing = false;
+let screenMissing = false;
+try { await goat.describe({ path: "code.run" }); } catch (e) { codeMissing = true; }
+try { await goat.describe({ path: "screen.run" }); } catch (e) { screenMissing = true; }
+return { codeMissing, screenMissing };
+"#
+                }
+            }
+        }),
+    )
+    .await;
+    let desc_text = desc_resp["result"]["content"][0]["text"]
+        .as_str()
+        .expect("describe tool text");
+    let desc_val: Value = serde_json::from_str(desc_text).unwrap();
+    assert_eq!(desc_val["value"]["status"], "completed", "{desc_val}");
+    assert_eq!(desc_val["value"]["value"]["codeMissing"], true);
+    assert_eq!(desc_val["value"]["value"]["screenMissing"], true);
+
+    server.abort();
 }

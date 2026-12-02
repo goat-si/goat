@@ -48,6 +48,17 @@ pub(super) fn is_write_effect(entry: Option<&Value>) -> bool {
         .is_some_and(|effect| matches!(effect, "write" | "destructive"))
 }
 
+/// Whether a tool's `Ok` result qualifies for the 256 KiB write-receipt bypass.
+/// `code.run` (`goat_run`) is registered with `effect: "write"`, but returns arbitrary JS values
+/// and enforces its own per-call journal/receipts, so its outbound payload stays bounded by the
+/// caller's `max_bytes` cap (e.g. 8 KiB for Antigravity, 32 KiB default) whether called directly
+/// or through `goat_call`.
+pub(super) fn uses_write_receipt_cap(entry: Option<&Value>) -> bool {
+    entry.is_some_and(|e| {
+        e.get("path").and_then(Value::as_str) != Some("code.run") && is_write_effect(Some(e))
+    })
+}
+
 fn utf8_prefix(s: &str, max_bytes: usize) -> &str {
     if s.len() <= max_bytes {
         return s;
