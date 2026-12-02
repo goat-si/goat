@@ -45,7 +45,7 @@ import { AgentsSurface } from "../agents/AgentsSurface.tsx";
 import { useProviderUsage } from "../agents/useProviderUsage.ts";
 import { ContextUsageRing } from "./ContextUsageRing.tsx";
 import { deriveStatusBanners, StatusBanners } from "./StatusBanners.tsx";
-import { useWebLocale } from "../i18n/index.ts";
+import { useWebLocale, webT } from "../i18n/index.ts";
 import { WorkspaceRestoreBanner } from "@v1/surfaces";
 import { createStopAgentsPort } from "../agents/stopAgents.ts";
 import { AgentHistoryRecovery } from "../agents/agentHistory.ts";
@@ -749,29 +749,40 @@ interface DesktopCursorStatus {
 }
 
 const NOOP_CURSOR_UNSUBSCRIBE = () => {};
+const NOOP_CURSOR_SUBSCRIBE = () => NOOP_CURSOR_UNSUBSCRIBE;
 
-function useDesktopAgentCursor(client: HostClient, threadId: string | null): DesktopCursorStatus | null {
-  const subRef = useRef<{
-    client: HostClient;
-    threadId: string | null;
-    subscribe: (listener: () => void) => () => void;
-    last: DesktopCursorStatus | null;
-  } | null>(null);
+interface ThreadCursorSubscriptionEntry {
+  readonly subscribe: (listener: () => void) => () => void;
+  last: DesktopCursorStatus | null;
+}
 
-  if (!subRef.current || subRef.current.client !== client || subRef.current.threadId !== threadId) {
-    subRef.current = {
-      client,
-      threadId,
-      subscribe: (listener: () => void) =>
-        threadId ? client.subscribeThreadAgentCursor(threadId, listener) : NOOP_CURSOR_UNSUBSCRIBE,
+const desktopCursorEntries = new WeakMap<HostClient, Map<string, ThreadCursorSubscriptionEntry>>();
+
+function getDesktopCursorEntry(client: HostClient, threadId: string): ThreadCursorSubscriptionEntry {
+  let byThread = desktopCursorEntries.get(client);
+  if (!byThread) {
+    byThread = new Map();
+    desktopCursorEntries.set(client, byThread);
+  }
+  let entry = byThread.get(threadId);
+  if (!entry) {
+    entry = {
+      subscribe: (listener: () => void) => client.subscribeThreadAgentCursor(threadId, listener),
       last: null,
     };
+    byThread.set(threadId, entry);
   }
+  return entry;
+}
+
+function useDesktopAgentCursor(client: HostClient, threadId: string | null): DesktopCursorStatus | null {
+  const entry = threadId ? getDesktopCursorEntry(client, threadId) : null;
 
   const read = (): DesktopCursorStatus | null => {
-    const raw = threadId ? client.getThreadAgentCursor(threadId) : null;
+    if (!threadId || !entry) return null;
+    const raw = client.getThreadAgentCursor(threadId);
     if (!raw || !isActiveDesktopCursor(raw)) {
-      if (subRef.current) subRef.current.last = null;
+      entry.last = null;
       return null;
     }
     const next: DesktopCursorStatus = {
@@ -780,7 +791,7 @@ function useDesktopAgentCursor(client: HostClient, threadId: string | null): Des
       needsYou: raw.needsYou === true,
       label: raw.label ?? null,
     };
-    const prev = subRef.current?.last ?? null;
+    const prev = entry.last;
     if (
       prev !== null &&
       prev.targetId === next.targetId &&
@@ -790,11 +801,51 @@ function useDesktopAgentCursor(client: HostClient, threadId: string | null): Des
     ) {
       return prev;
     }
-    if (subRef.current) subRef.current.last = next;
+    entry.last = next;
     return next;
   };
 
-  return useSyncExternalStore(subRef.current.subscribe, read, () => null);
+  return useSyncExternalStore(entry ? entry.subscribe : NOOP_CURSOR_SUBSCRIBE, read, () => null);
+}
+
+export async function executeReturnToBotAction(args: {
+  readonly cardId: string | null;
+  readonly resumeComputerUsePause?: (() => void | Promise<void>) | undefined;
+  readonly openHandoffRequestId: string | null;
+  readonly emergencyStopped: boolean;
+  readonly resolveHandoff: (
+    threadId: string,
+    requestId: string,
+  ) => Promise<{ readonly ok: boolean; readonly error?: { readonly message?: string } }>;
+  readonly resumeComputerUse: () => Promise<{
+    readonly ok: boolean;
+    readonly error?: { readonly message?: string };
+  }>;
+  readonly clearThreadAgentCursor: (threadId: string) => void;
+  readonly setError: (message: string | null) => void;
+  readonly translate: (key: "cua.returnToBot.failed" | "cua.returnToBot.noActiveHandoff") => string;
+}): Promise<void> {
+  if (args.resumeComputerUsePause) {
+    await args.resumeComputerUsePause();
+    return;
+  }
+  if (args.cardId && args.openHandoffRequestId) {
+    const result = await args.resolveHandoff(args.cardId, args.openHandoffRequestId);
+    if (result.ok) {
+      args.clearThreadAgentCursor(args.cardId);
+    }
+    return;
+  }
+  if (args.emergencyStopped) {
+    const result = await args.resumeComputerUse();
+    if (result.ok && args.cardId) {
+      args.clearThreadAgentCursor(args.cardId);
+    } else if (!result.ok) {
+      args.setError(result.error?.message ?? args.translate("cua.returnToBot.failed"));
+    }
+    return;
+  }
+  args.setError(args.translate("cua.returnToBot.noActiveHandoff"));
 }
 
 /**
@@ -974,32 +1025,29 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
     cursorNeedsYou: desktopCursor?.needsYou === true,
     dockState: dock.cuaState,
   });
-  const handleReturnToBot = () => {
-    if (dock.resumeComputerUsePause) {
-      dock.resumeComputerUsePause();
-      return;
-    }
-    const openHandoff = card
-      ? thread.openRequests.find((req) => req.kind === "handoff")
-      : undefined;
-    if (card && openHandoff) {
-      void run({
-        type: "resolve_request",
-        threadId: card.id,
-        requestId: openHandoff.requestId,
-        outcome: "accept",
-      }).then((result) => {
-        if (result.ok) client.clearThreadAgentCursor(card.id);
+  const returningToBotRef = useRef(false);
+  const handleReturnToBot = async () => {
+    if (returningToBotRef.current) return;
+    returningToBotRef.current = true;
+    try {
+      const openHandoff = card
+        ? thread.openRequests.find((req) => req.kind === "handoff")
+        : undefined;
+      await executeReturnToBotAction({
+        cardId: card?.id ?? null,
+        resumeComputerUsePause: dock.resumeComputerUsePause,
+        openHandoffRequestId: openHandoff?.requestId ?? null,
+        emergencyStopped: snap.computerUseState.emergencyStopped,
+        resolveHandoff: (threadId, requestId) =>
+          run({ type: "resolve_request", threadId, requestId, outcome: "accept" }),
+        resumeComputerUse: () => client.resumeComputerUse(),
+        clearThreadAgentCursor: (threadId) => client.clearThreadAgentCursor(threadId),
+        setError,
+        translate: (key) => webT(key, undefined, locale),
       });
-      return;
+    } finally {
+      returningToBotRef.current = false;
     }
-    void client.resumeComputerUse().then((result) => {
-      if (result.ok && card) {
-        client.clearThreadAgentCursor(card.id);
-      } else if (!result.ok) {
-        setError(result.error?.message ?? "Could not return control to the bot.");
-      }
-    });
   };
   const followUpBehavior = useFollowUpBehavior();
   // A follow-up to an open thread, from this composer or from its side chat's Send to main thread: while a model change

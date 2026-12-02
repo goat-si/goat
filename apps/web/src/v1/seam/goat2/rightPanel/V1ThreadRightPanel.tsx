@@ -544,10 +544,11 @@ function PresentRightPanel(
             width="sm"
             data-side-chat-overflow-menu=""
           >
-            <div className="flex flex-col gap-0.5">
+            <div role="menu" aria-label={webT("sideChat.overflow.moreActions")} className="flex flex-col gap-0.5">
               {props.onNewSideChat ? (
                 <button
                   type="button"
+                  role="menuitem"
                   data-side-chat-menu-new=""
                   onClick={() => {
                     setSideChatMenuOpen(false);
@@ -563,6 +564,7 @@ function PresentRightPanel(
               {props.onOpenSideChatThread ? (
                 <button
                   type="button"
+                  role="menuitem"
                   data-side-chat-menu-open-full=""
                   onClick={() => {
                     setSideChatMenuOpen(false);
@@ -582,6 +584,7 @@ function PresentRightPanel(
                   ) : null}
                   <button
                     type="button"
+                    role="menuitem"
                     aria-expanded={archivedListExpanded}
                     data-side-chat-archived-toggle=""
                     onClick={() => setArchivedListExpanded((prev) => !prev)}

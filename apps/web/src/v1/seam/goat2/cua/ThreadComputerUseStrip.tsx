@@ -154,8 +154,11 @@ export function ThreadComputerUseStrip({
 }: ThreadComputerUseStripProps) {
   const [stopping, setStopping] = useState(false);
   const [resuming, setResuming] = useState(false);
+  const [returning, setReturning] = useState(false);
+  const returningRef = useRef(false);
   const stopSeqRef = useRef(0);
   const resumeSeqRef = useRef(0);
+  const returnSeqRef = useRef(0);
 
   const derived = deriveThreadComputerUseStatus({
     emergencyStopped,
@@ -186,6 +189,20 @@ export function ThreadComputerUseStrip({
     void Promise.resolve(onResumeComputerUse()).finally(() => {
       if (resumeSeqRef.current === seq) {
         setResuming(false);
+      }
+    });
+  };
+
+  const handleReturnToBot = () => {
+    if (!onReturnToBot || returning || returningRef.current) return;
+    returningRef.current = true;
+    const seq = returnSeqRef.current + 1;
+    returnSeqRef.current = seq;
+    setReturning(true);
+    void Promise.resolve(onReturnToBot()).finally(() => {
+      returningRef.current = false;
+      if (returnSeqRef.current === seq) {
+        setReturning(false);
       }
     });
   };
@@ -251,12 +268,12 @@ export function ThreadComputerUseStrip({
       <ComputerUseStatusPill
         status={derived.status}
         pausedByHumanInput={derived.pausedByHumanInput}
-        busy={stopping || resuming}
+        busy={stopping || resuming || returning}
         {...(botName !== undefined ? { botName } : {})}
         {...(derived.status === "agent_controlling"
           ? { onStop: () => handleStop(DEFAULT_ESC_STOP_REASON) }
           : {})}
-        {...(onReturnToBot ? { onReturnToBot } : {})}
+        {...(onReturnToBot ? { onReturnToBot: handleReturnToBot } : {})}
         {...(onResumePause ? { onResume: onResumePause } : {})}
         {...(onOpenSettings ? { onOpenSettings } : {})}
         {...(locale !== undefined ? { locale } : {})}

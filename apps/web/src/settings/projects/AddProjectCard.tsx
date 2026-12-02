@@ -247,7 +247,7 @@ export function AddProjectCard({
     if (!parsedClone.ok) return;
     const cmd = parsedClone.target.gitCloneCommand;
     if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
-      setError(webT("settings.projects.add.cloneFallbackDescription"));
+      setError(webT("settings.projects.add.cloneCopyFailed"));
       return;
     }
     void navigator.clipboard
@@ -258,7 +258,7 @@ export function AddProjectCard({
       })
       .catch(() => {
         setCopiedCloneCmd(false);
-        setError(webT("settings.projects.add.cloneFallbackDescription"));
+        setError(webT("settings.projects.add.cloneCopyFailed"));
       });
   };
 

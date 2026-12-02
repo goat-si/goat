@@ -144,7 +144,6 @@ function isUnsupportedCommand(result: CommandResult): boolean {
     reason === "unsupported_command" ||
     reason === "not_available" ||
     reason === "bad_frame" ||
-    reason === "no_answer" ||
     /not a valid [a-z0-9_]+ frame/i.test(message) ||
     /unsupported command/i.test(message) ||
     /unknown command/i.test(message)
@@ -156,6 +155,12 @@ function isDisconnectedResult(result: CommandResult): boolean {
   return reason === "not_connected" || reason === "disconnected";
 }
 
+/**
+ * Capability gate: scheduled-task WS commands are enabled only when the connected host
+ * advertises `scheduledTasks: true` or `routines: true` in `host_status`. Hosts that only
+ * expose `schedule.*` on the agent MCP surface degrade cleanly without receiving unsupported
+ * WS frames.
+ */
 function probeHostRoutinesSupport(client: HostClient): Promise<boolean> {
   const maybeWatch = (
     client as unknown as {

@@ -363,8 +363,8 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
             if (!result.ok) {
               toastManager.add({
                 type: "error",
-                title: "Could not resume computer use",
-                description: result.error?.message || "The host did not resume computer use.",
+                title: webT("cua.resume.failedTitle"),
+                description: result.error?.message || webT("cua.resume.failedDescription"),
               });
             }
           })
@@ -373,8 +373,8 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
       .catch((err: unknown) => {
         toastManager.add({
           type: "error",
-          title: "Could not resume computer use",
-          description: err instanceof Error ? err.message : "The host did not resume computer use.",
+          title: webT("cua.resume.failedTitle"),
+          description: err instanceof Error ? err.message : webT("cua.resume.failedDescription"),
         });
       })
       .finally(() => {

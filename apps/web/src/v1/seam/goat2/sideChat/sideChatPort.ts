@@ -272,7 +272,7 @@ function retire(client: Client, parentId: string, entries: readonly SideChatArch
 
 /**
  * Closes side chat tabs immediately (no confirmation modal):
- * - Empty tabs (never talked to, no messages or queued outbox input) close cleanly without sending archive_thread or popping a toast.
+ * - Empty tabs (never talked to, no messages or queued outbox input) delete the empty host thread quietly without archiving or popping a toast.
  * - Talked-to side chats archive immediately with a 5s Undo toast.
  */
 export function closeSideChats(client: Client, parentId: string, threadIds: readonly string[]): void {
@@ -297,11 +297,20 @@ export function closeSideChats(client: Client, parentId: string, threadIds: read
     }
   }
   if (emptyIds.length > 0) {
+    clearSideChatDrafts(emptyIds);
     for (const threadId of emptyIds) {
       retired.add(threadId);
       useRightPanelStore.getState().closeSurface(refOf(parentId), sideChatSurfaceId(threadId));
+      const task = client.command({ type: "delete_thread", threadId }).then((result) => {
+        closing.delete(threadId);
+        if (!result.ok) {
+          // If the host could not delete the empty thread, keep it retired locally and let reconciliation settle.
+          return;
+        }
+        retired.delete(threadId);
+      });
+      closing.set(threadId, task);
     }
-    clearSideChatDrafts(emptyIds);
   }
   if (talkedToEntries.length > 0) {
     retire(client, parentId, talkedToEntries);

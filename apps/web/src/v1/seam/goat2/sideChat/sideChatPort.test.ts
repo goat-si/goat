@@ -195,7 +195,7 @@ it("counts archived siblings when numbering new side chats and keeps labels perm
   expect(labels.get("t-perm-2")).toBe("Side 2");
 });
 
-it("closes an empty never-talked-to side chat cleanly without archiving or showing a toast", () => {
+it("deletes an empty never-talked-to side chat quietly without archiving or showing a toast", async () => {
   const cards: Record<string, ThreadCard> = {
     "t-main-empty": card("t-main-empty"),
     "t-empty-1": card("t-empty-1", {
@@ -208,8 +208,11 @@ it("closes an empty never-talked-to side chat cleanly without archiving or showi
   const commands: unknown[] = [];
   const client = {
     getSnapshot: () => ({ state: { cards, threads: {} }, outbox: [] }),
-    command: async (body: unknown) => {
+    command: async (body: { type: string; threadId?: string }) => {
       commands.push(body);
+      if (body.type === "delete_thread" && body.threadId) {
+        delete cards[body.threadId];
+      }
       return { type: "command_result", reqId: "r", ok: true, value: {} } as unknown as CommandResult;
     },
   } as unknown as Parameters<typeof closeSideChats>[0];
@@ -221,7 +224,9 @@ it("closes an empty never-talked-to side chat cleanly without archiving or showi
 
   closeSideChats(client, "t-main-empty", ["t-empty-1"]);
 
-  expect(commands).toEqual([]);
+  await vi.waitFor(() => {
+    expect(commands).toEqual([{ type: "delete_thread", threadId: "t-empty-1" }]);
+  });
   expect(toastAddSpy).not.toHaveBeenCalled();
   expect(liveSideChats(cards, "t-main-empty")).toEqual([]);
   expect(
@@ -263,7 +268,10 @@ it("archives and toasts only talked-to tabs when closing a mix of empty and talk
 
   closeSideChats(client, "t-main-mix", ["t-mix-empty", "t-mix-talked"]);
 
-  expect(commands).toEqual([{ type: "archive_thread", threadId: "t-mix-talked", archived: true }]);
+  expect(commands).toEqual([
+    { type: "delete_thread", threadId: "t-mix-empty" },
+    { type: "archive_thread", threadId: "t-mix-talked", archived: true },
+  ]);
   expect(toastAddSpy).toHaveBeenCalledTimes(1);
   expect((toastAddSpy.mock.calls[0]?.[0] as { title?: string }).title).toBe("Side 2 archived");
 });

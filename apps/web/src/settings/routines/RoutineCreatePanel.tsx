@@ -67,20 +67,20 @@ export function RoutineCreatePanel({ locale, copy, onSubmit, onCancel }: Routine
   const webhookHeaderId = `${idPrefix}-webhook-header`;
   const policyId = `${idPrefix}-policy`;
 
-  const defaults = loadRoutinesGlobalSettings();
+  const [initialDefaults] = useState(() => loadRoutinesGlobalSettings());
   const [title, setTitle] = useState("");
   const [prompt, setPrompt] = useState("");
   const [scheduleType, setScheduleType] = useState<RoutineScheduleType>(
-    defaults.defaultScheduleType,
+    initialDefaults.defaultScheduleType,
   );
   const [intervalMinutes, setIntervalMinutes] = useState(
-    String(defaults.defaultIntervalMinutes),
+    String(initialDefaults.defaultIntervalMinutes),
   );
-  const [timeOfDay, setTimeOfDay] = useState(defaults.defaultTimeOfDay);
+  const [timeOfDay, setTimeOfDay] = useState(initialDefaults.defaultTimeOfDay);
   const [weekdays, setWeekdays] = useState<readonly number[]>([]);
   const [webhookHeader, setWebhookHeader] = useState("");
   const [notificationPolicy, setNotificationPolicy] = useState<RoutineNotificationPolicy>(
-    defaults.defaultNotificationPolicy,
+    initialDefaults.defaultNotificationPolicy,
   );
 
   const [submitting, setSubmitting] = useState(false);

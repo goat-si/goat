@@ -417,15 +417,33 @@ export function ThreadSidebarProjectsView({
                     {bucket.threads.length}
                   </span>
                 ) : null}
-                {!expanded && urgentThreads.length > 0 ? (
-                  <span
-                    data-project-attention-dot={bucket.key}
-                    aria-hidden="true"
-                    title={webT("sidebar.projects.attentionCount", { count: urgentThreads.length })}
-                    className="size-1.5 shrink-0 rounded-full"
-                    style={{ backgroundColor: "var(--goat2-accent-blue, #0169CC)" }}
-                  />
-                ) : null}
+                {!expanded && urgentThreads.length > 0 ? (() => {
+                  const needsYouCount = urgentThreads.filter((item) => {
+                    const card = cardByKey.get(keyOf(item));
+                    return card?.status === "needs_you" || card?.needsYou != null;
+                  }).length;
+                  const dotLabel =
+                    needsYouCount > 0
+                      ? webT("sidebar.projects.attentionCount", { count: needsYouCount })
+                      : webT("sidebar.projects.activeCount", { count: urgentThreads.length });
+                  return (
+                    <>
+                      <span
+                        data-project-attention-dot={bucket.key}
+                        data-project-attention-kind={needsYouCount > 0 ? "needs-you" : "active"}
+                        aria-hidden="true"
+                        className="size-1.5 shrink-0 rounded-full"
+                        style={{
+                          backgroundColor:
+                            needsYouCount > 0
+                              ? "var(--goat2-accent-blue, #0169CC)"
+                              : "var(--goat2-muted, #8C8C8C)",
+                        }}
+                      />
+                      <span className="sr-only">{dotLabel}</span>
+                    </>
+                  );
+                })() : null}
               </button>
 
               {bucket.primaryProjectRef !== null ? (

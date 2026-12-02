@@ -133,27 +133,11 @@ function WithProviders({ children }: { children: ReactNode }) {
 function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) {
   const locale = useWebLocale();
   const webT = useWebT();
-  const [ui, rawSetUi] = useUi(store);
-  const [railRoutinesActive, setRailRoutinesActive] = useState(false);
-  const setUi = useCallback<UiStore["set"]>(
-    (patch) => {
-      const resolved = typeof patch === "function" ? patch(store.get()) : patch;
-      if (
-        resolved.mode !== undefined ||
-        resolved.settingsPath !== undefined ||
-        resolved.threadId !== undefined ||
-        resolved.botId !== undefined
-      ) {
-        setRailRoutinesActive(false);
-      }
-      rawSetUi(resolved);
-    },
-    [rawSetUi, store],
-  );
+  const [ui, setUi] = useUi(store);
   // Back / forward (v1 HistoryNavigationButtons) walk the places the person went (ui-state/history.ts).
   useEffect(() => bindUiHistory(store), [store]);
   // Thread read baselines in every mode (threads/readState.ts).
-  useReadBaselines(ui, rawSetUi);
+  useReadBaselines(ui, setUi);
   // v1 decision inbox summary (gap G6): the rail's Inbox count is the requests waiting on the person.
   const inbox = useV1InboxSummary();
   // Cards and bots only: streamed text in an open thread does not re-render the workspace.
@@ -220,7 +204,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const responsiveRightPanel = useResponsiveSidebar(ui.panelOpen, toggleDesktopRightPanel);
   const toggleBotRightPanel = responsiveRightPanel.toggle;
   const closeRightPanelOverlay = responsiveRightPanel.closeOverlay;
-  const modeHasSidebar = !railRoutinesActive && ui.mode !== "inbox" && ui.mode !== "usage";
+  const modeHasSidebar = ui.mode !== "inbox" && ui.mode !== "usage" && ui.mode !== "routines";
   useEffect(() => {
     if (ui.mode !== "bots") closeRightPanelOverlay();
     if (!modeHasSidebar) closeSidebarOverlay();
@@ -367,11 +351,11 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
               : webTForLocale("nav.inbox", undefined, locale),
             () => setUi({ mode: "inbox" }),
             {
-              "data-active": !railRoutinesActive && ui.mode === "inbox",
+              "data-active": ui.mode === "inbox",
               title: inbox.count > 0
                 ? webTForLocale("nav.inboxWaitingTitle", { count: inbox.count }, locale)
                 : webTForLocale("nav.inbox", undefined, locale),
-              ...(!railRoutinesActive && ui.mode === "inbox" ? { "aria-current": "page" as const } : {}),
+              ...(ui.mode === "inbox" ? { "aria-current": "page" as const } : {}),
             },
           )} />
           {inbox.count > 0 ? <P.RailBadge count={inbox.count} /> : null}
@@ -396,9 +380,9 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
             webTForLocale("nav.usage", undefined, locale),
             () => setUi({ mode: "usage" }),
             {
-              "data-active": !railRoutinesActive && ui.mode === "usage",
+              "data-active": ui.mode === "usage",
               title: webTForLocale("nav.usageShortcut", undefined, locale),
-              ...(!railRoutinesActive && ui.mode === "usage" ? { "aria-current": "page" as const } : {}),
+              ...(ui.mode === "usage" ? { "aria-current": "page" as const } : {}),
             },
           )}
         />
@@ -455,17 +439,17 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
           <circle cx="16" cy="16" r="6" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       ),
-      onOpen: () => setRailRoutinesActive(true),
+      onOpen: () => setUi({ mode: "routines" }),
       renderRailItem: () => (
         <P.RailRoutines
           key="scheduled"
           button={btn(
             webTForLocale("nav.routines", undefined, locale),
-            () => setRailRoutinesActive(true),
+            () => setUi({ mode: "routines" }),
             {
-              "data-active": railRoutinesActive,
+              "data-active": ui.mode === "routines",
               title: webTForLocale("nav.routines", undefined, locale),
-              ...(railRoutinesActive ? { "aria-current": "page" as const } : {}),
+              ...(ui.mode === "routines" ? { "aria-current": "page" as const } : {}),
             },
           )}
         />
@@ -488,15 +472,15 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
             webTForLocale("nav.fleet", undefined, locale),
             () => setUi({ mode: "fleet" }),
             {
-              "data-active": !railRoutinesActive && ui.mode === "fleet",
+              "data-active": ui.mode === "fleet",
               title: webTForLocale("nav.fleet", undefined, locale),
-              ...(!railRoutinesActive && ui.mode === "fleet" ? { "aria-current": "page" as const } : {}),
+              ...(ui.mode === "fleet" ? { "aria-current": "page" as const } : {}),
             },
           )}
         />
       ),
     },
-  }), [forgeEnabled, inbox.count, locale, railRoutinesActive, setUi, ui.mode, ui.threadId]);
+  }), [forgeEnabled, inbox.count, locale, setUi, ui.mode, ui.threadId]);
 
   const railMoreDestinations = useMemo<RailMoreDestinationEntry[]>(
     () =>
@@ -517,14 +501,14 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
 
   const railExtra = ui.railBots.map((id) => rows.find((r) => r.botId === id)).filter((r): r is BotRowData => !!r && r.role !== "main").map((r) => (
     <P.RailMainBot key={r.botId} face={<Face bot={r} size={17} place="rail" />} badge={railCount(r) > 0 ? <P.RailBadge count={railCount(r)} /> : null}
-      button={btn(r.name, () => setUi({ mode: "bots", botId: r.botId, panelThreadId: null }), { "data-active": !railRoutinesActive && ui.mode === "bots" && ui.botId === r.botId, title: r.name })} />
+      button={btn(r.name, () => setUi({ mode: "bots", botId: r.botId, panelThreadId: null }), { "data-active": ui.mode === "bots" && ui.botId === r.botId, title: r.name })} />
   ));
   const rail = (
     <P.Rail
       main={main ? <P.RailMainBot face={<Face bot={main} size={17} place="rail" />} badge={needsCount > 0 ? <P.RailBadge count={needsCount} /> : null}
-        button={btn(main.name, () => setUi({ mode: "bots", botId: main.botId, panelThreadId: null }), { "data-active": !railRoutinesActive && ui.mode === "bots" && ui.botId === main.botId, title: main.name })} /> : null}
+        button={btn(main.name, () => setUi({ mode: "bots", botId: main.botId, panelThreadId: null }), { "data-active": ui.mode === "bots" && ui.botId === main.botId, title: main.name })} /> : null}
       extra={railExtra}
-      home={<RailThreadsButton active={!railRoutinesActive && ui.mode === "threads"} button={{ "aria-label": webT("nav.threads"), onClick: () => setUi({ mode: "threads" }) }} />}
+      home={<RailThreadsButton active={ui.mode === "threads"} button={{ "aria-label": webT("nav.threads"), onClick: () => setUi({ mode: "threads" }) }} />}
       more={<div ref={railMoreRef} style={{ position: "relative" }}>
         <P.RailMore button={btn(webT("nav.moreCustomizeRail"), () => setRailSearch((v) => !v), { "data-active": railSearch, title: webT("nav.moreCustomizeRail") })} />
         {railSearch && (
@@ -576,7 +560,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       }
       bottom={
         <RailAccountMenu
-          active={!railRoutinesActive && ui.mode === "settings"}
+          active={ui.mode === "settings"}
           build={build ? `${build.commit.slice(0, 7)}${build.dirty ? "+" : ""} · ${build.branch}` : demo ? "Demo" : null}
           settingsPath={ui.settingsPath ?? SETTINGS_GENERAL_PATH}
           onOpen={(path) => setUi({ mode: "settings", settingsPath: path, settingsSearch: {} })}
@@ -739,7 +723,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   );
 
   let screen: ReactNode;
-  if (railRoutinesActive) {
+  if (ui.mode === "routines") {
     screen = (
       <P.Frame
         top={renderTopBar(<TopBarTitle>{webT("nav.routines")}</TopBarTitle>, stamp)}
@@ -877,7 +861,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         : ui.settingsPath === SETTINGS_CHANNELS_PATH
           ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<ChannelsSettingsMain />} />
         : ui.settingsPath === SETTINGS_ROUTINES_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<RoutinesGlobalSettingsMain onOpenRoutines={() => setRailRoutinesActive(true)} />} />
+          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<RoutinesGlobalSettingsMain onOpenRoutines={() => setUi({ mode: "routines" })} />} />
         : ui.settingsPath === SETTINGS_SECRETS_PATH
           ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<SecretsSettingsMain />} />
         : ui.settingsPath === SETTINGS_ARCHIVED_PATH

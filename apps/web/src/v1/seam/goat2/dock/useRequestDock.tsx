@@ -39,6 +39,7 @@ import { readComputerUsePermissions } from "../../../../host/computerUsePermissi
 import { isHelperUnreachable } from "../../../../host/computerUseViewModel.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { useWebT } from "../../../../i18n/index.ts";
+import { webT } from "../../../../i18n/index.ts";
 import { derivePendingUserInputProgress } from "../../../pendingUserInput.ts";
 import { composerPlaceholder } from "../../../composerPlaceholder.ts";
 import { ComposerBanner } from "../../../components/chat/ComposerBanner.tsx";
@@ -436,24 +437,28 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
         const perms = await readComputerUsePermissions(true, (body) => hostClient.command(body));
         if (checkSeqRef.current !== seq || activeRequestIdRef.current !== requestId) return;
         if (perms === null) {
-          setError("Could not check computer-use helper status.");
+          setError(webT("cua.checkPermissions.failed", undefined, input.locale));
           return;
         }
         if (isHelperUnreachable(perms)) {
-          setError("Helper did not answer. Try checking again in a moment.");
+          setError(webT("cua.checkPermissions.helperUnreachable", undefined, input.locale));
           return;
         }
         if (perms.state === "ready") {
           await send({ requestId, outcome: "accept" });
           return;
         }
-        setError("Permissions are still needed. Open settings to allow access.");
+        setError(webT("cua.checkPermissions.stillNeeded", undefined, input.locale));
         return;
       }
       await send({ requestId, outcome: "accept" });
     } catch (err: unknown) {
       if (checkSeqRef.current !== seq || activeRequestIdRef.current !== requestId) return;
-      setError(err instanceof Error ? err.message : "Could not check computer-use helper status.");
+      setError(
+        err instanceof Error
+          ? err.message
+          : webT("cua.checkPermissions.failed", undefined, input.locale),
+      );
     } finally {
       if (checkSeqRef.current === seq) {
         setCheckingPermissions(false);

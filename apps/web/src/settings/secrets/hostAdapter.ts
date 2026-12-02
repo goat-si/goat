@@ -71,7 +71,6 @@ function isUnsupportedCommand(result: CommandResult): boolean {
     reason === "unsupported_command" ||
     reason === "not_available" ||
     reason === "bad_frame" ||
-    reason === "no_answer" ||
     /not a valid [a-z0-9_]+ frame/i.test(message) ||
     /unsupported command/i.test(message) ||
     /unknown command/i.test(message)
@@ -83,6 +82,12 @@ function isDisconnectedResult(result: CommandResult): boolean {
   return reason === "not_connected" || reason === "disconnected";
 }
 
+/**
+ * Capability gate: secrets WS commands (`list_secrets`, `create_secret`, `rotate_secret`,
+ * `revoke_secret`) are enabled only when the connected host advertises `secrets: true` in
+ * `host_status`. Hosts without that capability flag degrade immediately without receiving
+ * unsupported frames.
+ */
 function probeHostSecretsSupport(client: HostClient): Promise<boolean> {
   const maybeWatch = (
     client as unknown as {

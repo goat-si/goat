@@ -109,7 +109,8 @@ export function RoutinesGlobalSettingsMain({
     const nextIntervalError =
       !Number.isFinite(parsedInterval) ||
       !Number.isInteger(parsedInterval) ||
-      parsedInterval < 1
+      parsedInterval < 1 ||
+      parsedInterval > 43_200
         ? copy.intervalInvalidError
         : null;
     const normalizedTime = validateTimeOfDay(timeOfDay);
