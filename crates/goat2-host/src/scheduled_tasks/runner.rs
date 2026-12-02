@@ -868,6 +868,199 @@ impl ScheduledTaskService {
         host.track(&handle);
     }
 
+    /// Drain the durable gateway outbox. The host owns this task and restarts it on startup.
+    pub(crate) fn start_webhook_consumer(
+        self: &Arc<Self>,
+        host: &Host,
+        gateway: Arc<crate::gateway::store::GatewayStore>,
+    ) {
+        let service = self.clone();
+        let host_clone = host.clone();
+        let handle = tokio::spawn(async move {
+            while !host_clone.is_shutting_down() {
+                match gateway.pending_webhooks(64) {
+                    Ok(deliveries) => {
+                        for delivery in deliveries {
+                            if host_clone.is_shutting_down() {
+                                break;
+                            }
+                            match service.accept_webhook(&host_clone, &delivery).await {
+                                Ok(()) => {
+                                    if let Err(err) =
+                                        gateway.complete_webhook(&delivery.delivery_id)
+                                    {
+                                        tracing::warn!(
+                                            kind = err.kind(),
+                                            "webhook outbox completion failed"
+                                        );
+                                    }
+                                }
+                                Err(err) => tracing::warn!(%err, "webhook admission deferred"),
+                            }
+                        }
+                    }
+                    Err(err) => tracing::warn!(kind = err.kind(), "webhook outbox read failed"),
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        });
+        host.track(&handle);
+    }
+
+    pub(crate) async fn accept_webhook(
+        &self,
+        host: &Host,
+        delivery: &crate::gateway::store::PendingWebhook,
+    ) -> Result<(), ScheduleError> {
+        let Some(mut task) = self.get_task(&delivery.webhook_id)? else {
+            self.store
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .fail_orphan_webhook(&delivery.delivery_id, &delivery.webhook_id)?;
+            tracing::warn!(task_id = %delivery.webhook_id, "webhook delivery refused: scheduled task not found");
+            return Ok(());
+        };
+        let received_at_ms = i64::try_from(delivery.received_at_ms)
+            .map_err(|_| ScheduleError::Internal("invalid webhook timestamp".into()))?;
+        let record = WebhookDeliveryRecord {
+            id: delivery.delivery_id.clone(),
+            task_id: task.id.clone(),
+            received_at_ms,
+            method: "POST".into(),
+            content_type: None,
+            body_bytes: delivery.body.len() as u64,
+            outcome: "pending".into(),
+            signature_verified: true,
+            pending_window: Some(true),
+            firing_accepted: Some(false),
+            missing_fields: Vec::new(),
+            error: None,
+        };
+        let (state, target) = self
+            .store
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .intake_webhook(&record)?;
+        if state != "pending" {
+            return Ok(());
+        }
+        if !task.enabled || !task.schedule.is_webhook() {
+            self.store
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .finish_webhook(
+                    &delivery.delivery_id,
+                    false,
+                    Some("scheduled webhook task disabled or invalid"),
+                )?;
+            return Ok(());
+        }
+        let filters = match &task.schedule {
+            StoredSchedule::Webhook { filters, .. } => filters.as_deref().unwrap_or(&[]),
+            _ => unreachable!(),
+        };
+        let filtered = super::webhook_template::failed_filter(filters, delivery).is_some();
+        let (prompt, missing) = super::webhook_template::render(
+            &task.prompt,
+            delivery,
+            &uuid::Uuid::new_v4().simple().to_string(),
+        );
+        self.store
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .prepare_webhook(
+                &delivery.delivery_id,
+                &missing,
+                filtered,
+                delivery.headers.get("content-type").map(String::as_str),
+            )?;
+        if filtered {
+            return Ok(());
+        }
+        task.prompt = prompt;
+        if let Some(target) = target {
+            let tid = ThreadId::new(target.clone());
+            if host.inner.store.card(&tid).is_some() {
+                let lines = host.inner.store.read_after(&tid, 0).map_err(|_| {
+                    ScheduleError::Internal("cannot inspect prior webhook admission".into())
+                })?;
+                if lines.iter().any(|line| matches!(&line.event, LogEvent::InputAccepted(input) if input.client_request_id == delivery.delivery_id)) {
+                    let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
+                    let current = store.get_task(&task.id)?;
+                    if current.as_ref().is_some_and(|current| !current.recent_runs.iter().any(|run| run.firing_id == delivery.delivery_id)) {
+                        let now = self.now_ms();
+                        let recovered = LastRunRecord {
+                            firing_id: delivery.delivery_id.clone(), run_id: None, thread_id: Some(target.clone()),
+                            status: "failed".into(), dispatch_status: "accepted".into(),
+                            requested_at: format_rfc3339_ms(received_at_ms), dispatched_at: Some(format_rfc3339_ms(now)),
+                            completed_at: Some(format_rfc3339_ms(now)),
+                            error: Some("host restarted after input admission; turn outcome is unknown".into()), notification_suppressed: None,
+                        };
+                        store.record_dispatch_failed(&task.id, now, recovered, "host restarted after input admission; turn outcome is unknown")?;
+                    }
+                    store.finish_webhook(&delivery.delivery_id, true, None)?;
+                    return Ok(());
+                }
+                task.bound_thread_id = Some(target);
+            } else if task.bound_thread_id.is_some() {
+                self.store
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .finish_webhook(
+                        &delivery.delivery_id,
+                        false,
+                        Some("webhook target is unavailable"),
+                    )?;
+                return Ok(());
+            }
+        } else if task.bound_thread_id.is_none() {
+            // The target id is deterministic and committed before creation, closing the crash
+            // window between a new thread's durable creation and recording its identity.
+            let target = format!("thr-{}", delivery.delivery_id);
+            self.store
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .webhook_target(&delivery.delivery_id, &target)?;
+            if host
+                .inner
+                .store
+                .card(&ThreadId::new(target.clone()))
+                .is_some()
+            {
+                task.bound_thread_id = Some(target);
+            }
+        }
+        let result = self
+            .dispatch_task_inner(host, task, self.now_ms(), Some(&delivery.delivery_id))
+            .await;
+        match result {
+            Ok(_) => self
+                .store
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .finish_webhook(&delivery.delivery_id, true, None)?,
+            Err(ScheduleError::Conflict(_)) => {
+                return Err(ScheduleError::Conflict("webhook task dispatch busy".into()));
+            }
+            Err(err) => {
+                // Internal failures may follow actor admission, including a scheduler DB error.
+                // Retry reconciliation against the persisted target log instead of marking failure.
+                if matches!(&err, ScheduleError::Internal(_)) {
+                    return Err(err);
+                }
+                self.store
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .finish_webhook(
+                        &delivery.delivery_id,
+                        false,
+                        Some("scheduled webhook dispatch refused or failed"),
+                    )?;
+            }
+        }
+        Ok(())
+    }
+
     async fn ticker_loop(self: Arc<Self>, host: Host) {
         let mut last_maintenance_ms = self.now_ms();
         loop {
@@ -955,6 +1148,16 @@ impl ScheduledTaskService {
         task: TaskRecord,
         now_ms: i64,
     ) -> Result<RunNowOutcome, ScheduleError> {
+        self.dispatch_task_inner(host, task, now_ms, None).await
+    }
+
+    async fn dispatch_task_inner(
+        &self,
+        host: &Host,
+        task: TaskRecord,
+        now_ms: i64,
+        webhook_id: Option<&str>,
+    ) -> Result<RunNowOutcome, ScheduleError> {
         if host.is_shutting_down() {
             return Err(ScheduleError::Internal("host is shutting down".to_owned()));
         }
@@ -966,7 +1169,9 @@ impl ScheduledTaskService {
             ))
         })?;
 
-        let firing_id = crate::util::new_id("fire");
+        let firing_id = webhook_id
+            .map(str::to_owned)
+            .unwrap_or_else(|| crate::util::new_id("fire"));
         let requested_at = format_rfc3339_ms(now_ms);
         let is_fresh_thread = task.bound_thread_id.is_none();
 
@@ -1045,9 +1250,10 @@ impl ScheduledTaskService {
                         }
                     };
                 let title = clamp_chars(&task.title, CARD_TITLE_MAX_CHARS);
+                let deterministic_target = webhook_id.map(|id| ThreadId::new(format!("thr-{id}")));
                 let card = create_thread(
                     host,
-                    None,
+                    deterministic_target,
                     NewThread {
                         kind: ThreadKind::User,
                         title,
@@ -1087,6 +1293,13 @@ impl ScheduledTaskService {
                 (tid, persist_bound)
             }
         };
+
+        if let Some(delivery_id) = webhook_id {
+            self.store
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .webhook_target(delivery_id, target_tid.as_str())?;
+        }
 
         // Track this firing before sending `Msg::Input` so any immediate tool call on a fresh
         // scheduled thread is immediately recognized as a scheduled task run.
@@ -1156,7 +1369,7 @@ impl ScheduledTaskService {
                 };
                 let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
                 let _ = store.record_dispatch_failed(&task.id, now_ms, failed_run, &err_msg);
-                return Err(ScheduleError::Internal(err_msg));
+                return Err(ScheduleError::PermissionDenied(err_msg));
             }
             Err(_) => {
                 let err_msg = "thread actor stopped before admitting scheduled input".to_owned();

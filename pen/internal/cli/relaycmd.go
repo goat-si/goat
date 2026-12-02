@@ -202,6 +202,7 @@ type serveConfig struct {
 	entitlementKeys     map[string]ed25519.PublicKey
 	entitlementIssuer   string
 	entitlementAudience string
+	entitlementRoom     string
 	requireEntitlement  bool
 }
 
@@ -234,6 +235,7 @@ func parseServe(args []string, stderr io.Writer) (serveConfig, error) {
 	fs.StringVar(&entitlementKeysFile, "entitlement-keys-file", "", "file of trusted Ed25519 entitlement public keys (JSON or kid=base64url lines)")
 	fs.StringVar(&c.entitlementIssuer, "entitlement-issuer", "", "required iss claim for entitlement tokens")
 	fs.StringVar(&c.entitlementAudience, "entitlement-audience", "", "required aud claim for entitlement tokens")
+	fs.StringVar(&c.entitlementRoom, "entitlement-room", "", "required signed mesh ID (one mesh per relay process)")
 	fs.BoolVar(&c.requireEntitlement, "require-entitlement", false, "refuse uplinks without a verified relay-allowed entitlement")
 	if err := fs.Parse(args); err != nil {
 		return c, err
@@ -251,6 +253,15 @@ func parseServe(args []string, stderr io.Writer) (serveConfig, error) {
 		return c, err
 	}
 	c.entitlementKeys = entKeys
+	if c.entitlementRoom != "" && (!relayserver.ValidRoomID(c.entitlementRoom) || !ident.ValidNodeID(c.entitlementRoom)) {
+		return c, errors.New("invalid --entitlement-room")
+	}
+	if c.entitlementRoom != "" && len(c.entitlementKeys) == 0 {
+		return c, errors.New("--entitlement-room needs trusted entitlement keys")
+	}
+	if c.entitlementRoom != "" {
+		c.requireEntitlement = true
+	}
 	if c.requireEntitlement && len(c.entitlementKeys) == 0 {
 		return c, errors.New("--require-entitlement needs at least one --entitlement-key or --entitlement-keys-file")
 	}
@@ -374,6 +385,7 @@ func serveOn(ctx context.Context, c serveConfig, ln net.Listener, ready func(add
 			Keys:             c.entitlementKeys,
 			Issuer:           c.entitlementIssuer,
 			ExpectedAudience: c.entitlementAudience,
+			ExpectedRoom:     c.entitlementRoom,
 		}
 	}
 	rs.RequireEntitlement = c.requireEntitlement

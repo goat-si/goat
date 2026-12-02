@@ -9,6 +9,7 @@ pub(crate) mod gate;
 pub mod runner;
 pub mod store;
 pub mod time;
+mod webhook_template;
 
 #[cfg(test)]
 mod tests;

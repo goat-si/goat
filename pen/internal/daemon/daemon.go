@@ -895,6 +895,11 @@ func (d *Daemon) viewChanged() {
 	if _, _, err := d.ownerGuard.ReconcileView(v); err != nil {
 		d.opt.Logf("owner lineage reconcile: %v", err)
 	}
+	if old != nil && old.Account != nil && v.Account == nil {
+		if _, err := d.AccountLogout(); err != nil {
+			d.opt.Logf("clear unbound account: %v", err)
+		}
+	}
 	d.forgetRevoked(old, v)
 	d.writeKnownHosts()
 }

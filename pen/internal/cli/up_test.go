@@ -300,3 +300,18 @@ func TestDaemonOptionsWiresZeroRelayAnonymousAndPushRevoker(t *testing.T) {
 		t.Fatal("ZeroRelayAnonymous not wired from PEN_ZERO_RELAY_ANONYMOUS")
 	}
 }
+
+func TestServiceRestoresExplicitZeroRelaySetting(t *testing.T) {
+	st := tmpStore(t)
+	if !serviceZeroRelay(st, true) {
+		t.Fatal("anonymous default lost")
+	}
+	for _, value := range []bool{true, false} {
+		if err := st.WriteAtomic("zero-relay-anonymous", []byte(strconv.FormatBool(value)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := serviceZeroRelay(st, !value); got != value {
+			t.Fatalf("got %v want %v", got, value)
+		}
+	}
+}

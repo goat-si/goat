@@ -1818,7 +1818,9 @@ func NewHTTPPushRevoker(baseURL string, id *ident.Identity, now func() time.Time
 	if now == nil {
 		now = time.Now
 	}
-	hc := &http.Client{Timeout: 15 * time.Second}
+	hc := &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
 	signPubB64 := ident.B64.EncodeToString(id.SignPub)
 	return func(ctx context.Context, accountID string, deviceIDs []string) error {
 		if ctx == nil {

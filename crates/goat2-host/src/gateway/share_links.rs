@@ -66,6 +66,15 @@ fn system_clock_ms() -> u64 {
 #[derive(Clone)]
 pub struct GuestShareSigningKey([u8; 32]);
 
+impl Drop for GuestShareSigningKey {
+    fn drop(&mut self) {
+        for byte in &mut self.0 {
+            unsafe { std::ptr::write_volatile(byte, 0) };
+        }
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 impl GuestShareSigningKey {
     /// Construct a signing key from 32 raw bytes.
     pub const fn from_bytes(bytes: [u8; 32]) -> Self {
@@ -81,13 +90,17 @@ impl GuestShareSigningKey {
 
     /// Load or create a persisted 256-bit signing key in a [SecretStore].
     pub fn from_secret_store(store: &dyn SecretStore, name: &str) -> Result<Self, ShareLinkError> {
-        let raw = store
+        let mut raw = store
             .get_or_create_random(name, 32)
             .map_err(|err| ShareLinkError::SecretStore(err.kind()))?;
-        let bytes: [u8; 32] = raw
-            .try_into()
-            .map_err(|_| ShareLinkError::InvalidSigningKey)?;
-        Ok(Self(bytes))
+        let result = <[u8; 32]>::try_from(raw.as_slice())
+            .map(Self)
+            .map_err(|_| ShareLinkError::InvalidSigningKey);
+        for byte in &mut raw {
+            unsafe { std::ptr::write_volatile(byte, 0) };
+        }
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+        result
     }
 
     fn as_bytes(&self) -> &[u8; 32] {
@@ -441,6 +454,15 @@ impl GuestShareService {
         token: &str,
         expected_thread_id: &ThreadId,
     ) -> Result<VerifiedGuestShare, ShareLinkError> {
+        let verified = self.verify_token(token)?;
+        if verified.thread_id != *expected_thread_id {
+            return Err(ShareLinkError::ScopeMismatch);
+        }
+        Ok(verified)
+    }
+
+    /// Authenticate the signed claim and registry before returning its thread identity.
+    pub fn verify_token(&self, token: &str) -> Result<VerifiedGuestShare, ShareLinkError> {
         // 1. Strict envelope format & length bounds.
         if token.is_empty()
             || token.len() > MAX_TOKEN_BYTES
@@ -532,11 +554,6 @@ impl GuestShareService {
             return Err(ShareLinkError::ScopeMismatch);
         }
         drop(state);
-
-        // 6. Thread scope isolation check.
-        if claims.thread_id != *expected_thread_id {
-            return Err(ShareLinkError::ScopeMismatch);
-        }
 
         Ok(VerifiedGuestShare {
             share_id: claims.share_id,

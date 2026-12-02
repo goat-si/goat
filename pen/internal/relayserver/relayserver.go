@@ -488,7 +488,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		acctSet[k] = struct{}{}
 	}
-	abort := s.closing
+	abort := s.closing || (k.ent != nil && s.Entitlements != nil && s.Entitlements.isRevokedAt(k.ent, s.entitlementNow()))
 	rm := s.rooms[nodeID]
 	if rm == nil {
 		rm = &room{
@@ -771,9 +771,6 @@ func (s *Server) verifyUplinkEntitlement(r *http.Request, nodeID string) (*Entit
 	}
 	if ent.NodeID == "" || ent.NodeID != nodeID {
 		return nil, http.StatusForbidden, "entitlement node mismatch"
-	}
-	if ent.Room != "" && ent.Room != nodeID {
-		return nil, http.StatusForbidden, "entitlement room mismatch"
 	}
 	return ent, 0, ""
 }

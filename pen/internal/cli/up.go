@@ -33,7 +33,7 @@ func RunUp(args []string, stdout, stderr io.Writer) int {
 	noService := fs.Bool("no-service", false, "never install a service (systemd, launchd or a Windows logon task)")
 	spawnDaemon := fs.Bool("spawn-daemon", false, "internal: start the daemon detached, print its pid and exit")
 	supervise := fs.Bool("supervise", false, "internal: the Windows logon task's action; runs the daemon and restarts it after a crash")
-	zeroRelayAnon := fs.Bool("zero-relay-anonymous", false, "open zero relay uplinks while anonymous (until signed in)")
+	zeroRelayAnon := fs.Bool("zero-relay-anonymous", true, "open zero relay uplinks while anonymous (until signed in)")
 	if _, err := parse(fs, args); err != nil {
 		return 2
 	}
@@ -51,6 +51,10 @@ func RunUp(args []string, stdout, stderr io.Writer) int {
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return fail(stderr, err)
 		}
+	}
+	// Service managers restart the process without the original command line.
+	if (*service || *supervise || startedByService()) && !flagPassed(fs, "zero-relay-anonymous") {
+		*zeroRelayAnon = serviceZeroRelay(st, *zeroRelayAnon)
 	}
 	if *spawnDaemon {
 		return spawnDetached(st, stdout, stderr)
@@ -145,7 +149,9 @@ func RunUp(args []string, stdout, stderr io.Writer) int {
 	if mode == "none" {
 		err = startDetachedWithZeroRelay(st, *zeroRelayAnon)
 	} else {
-		err = startService(mode, st)
+		if err = st.WriteAtomic("zero-relay-anonymous", []byte(strconv.FormatBool(*zeroRelayAnon)), 0o600); err == nil {
+			err = startService(mode, st)
+		}
 	}
 	if err != nil {
 		return fail(stderr, err)
@@ -180,9 +186,7 @@ func runForeground(st *state.Store, stderr io.Writer, zeroRelayAnon bool) int {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	opt := daemonOptions(st)
-	if zeroRelayAnon {
-		opt.ZeroRelayAnonymous = true
-	}
+	opt.ZeroRelayAnonymous = zeroRelayAnon
 	if ready := readyFile(); ready != nil {
 		opt.Ready = func() {
 			ready.WriteString("ready\n")
@@ -234,9 +238,7 @@ func startDetachedWithZeroRelay(st *state.Store, zeroRelayAnon bool) error {
 	err = startDetachedCmd(func() *exec.Cmd {
 		cmd := exec.Command(exe, "up", "--spawn-daemon")
 		env := append(os.Environ(), state.HomeEnv()+"="+st.Dir)
-		if zeroRelayAnon {
-			env = append(env, state.Env("ZERO_RELAY_ANONYMOUS")+"=1")
-		}
+		env = append(env, state.Env("ZERO_RELAY_ANONYMOUS")+"="+strconv.FormatBool(zeroRelayAnon))
 		cmd.Env = env
 		cmd.Stderr = logf
 		return cmd
@@ -284,6 +286,9 @@ func spawnDetached(st *state.Store, stdout, stderr io.Writer) int {
 	var cmd *exec.Cmd
 	err = startDetachedCmd(func() *exec.Cmd {
 		cmd = exec.Command(exe, "up", "--foreground")
+		if setting := os.Getenv(state.Env("ZERO_RELAY_ANONYMOUS")); setting != "" {
+			cmd.Args = append(cmd.Args, "--zero-relay-anonymous="+setting)
+		}
 		cmd.Env = append(os.Environ(), state.HomeEnv()+"="+st.Dir)
 		cmd.Stdout, cmd.Stderr = logf, logf
 		return cmd
@@ -329,4 +334,17 @@ func sameRelays(states []daemon.RelayState, want []string) bool {
 		}
 	}
 	return true
+}
+
+// serviceZeroRelay restores the setting selected when the service was installed.
+func serviceZeroRelay(st *state.Store, fallback bool) bool {
+	b, err := os.ReadFile(st.Path("zero-relay-anonymous"))
+	if err != nil {
+		return fallback
+	}
+	saved, err := strconv.ParseBool(strings.TrimSpace(string(b)))
+	if err != nil {
+		return fallback
+	}
+	return saved
 }
