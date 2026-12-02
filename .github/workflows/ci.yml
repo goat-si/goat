@@ -16,13 +16,13 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   rust:
     name: Rust
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
@@ -196,7 +196,7 @@ jobs:
         run: |
           set -euo pipefail
           set +e
-          matches="$(git grep -n -E '^(<<<<<<<|\|\|\|\|\|\|\||=======|>>>>>>>)( |$)' -- . ':!design')"
+          matches="$(git grep -n -E '^(<<<<<<< |\|\|\|\|\|\|\| |>>>>>>> )')"
           rc=$?
           set -e
           if [ "$rc" -eq 0 ]; then

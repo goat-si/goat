@@ -130,6 +130,75 @@ export function formatCheckpointTargetLabel(turn: number): string {
   return turn === 0 ? "thread start" : `Turn ${turn}`;
 }
 
+export interface CheckpointItemFilesSummary {
+  readonly count: number;
+  readonly additions: number;
+  readonly deletions: number;
+}
+
+export interface ResolveCheckpointItemRollbackTargetInput {
+  readonly checkpointId: string;
+  readonly visibleTurnItems: ReadonlyArray<{
+    readonly item: {
+      readonly type: string;
+      readonly checkpointId?: string;
+      readonly runId?: string | null;
+      readonly filesTotal?: CheckpointItemFilesSummary | null;
+      readonly files?: ReadonlyArray<{ readonly additions: number; readonly deletions: number }>;
+    };
+  }>;
+  readonly hostCheckpoints: ReadonlyArray<{ readonly runId: string | null; readonly turn: number }>;
+  readonly turnDiffSummaries: ReadonlyArray<{ readonly runId: string | null; readonly checkpointTurnCount?: number | null }>;
+}
+
+export interface ResolvedCheckpointItemRollbackTarget {
+  readonly turn: number | null;
+  readonly runId: string | null;
+  readonly filesSummary: CheckpointItemFilesSummary | null;
+}
+
+/**
+ * Resolves a checkpoint timeline item to its host turn number using only authoritative
+ * host checkpoint records or turn diff summaries. Never guesses from `item.ordinal`.
+ */
+export function resolveCheckpointItemRollbackTarget(
+  input: ResolveCheckpointItemRollbackTargetInput,
+): ResolvedCheckpointItemRollbackTarget {
+  let matchedTurn: number | null = null;
+  let matchedRunId: string | null = null;
+  let filesSummary: CheckpointItemFilesSummary | null = null;
+
+  for (const projectedItem of input.visibleTurnItems) {
+    const item = projectedItem.item;
+    if (item.type === "checkpoint" && item.checkpointId === input.checkpointId) {
+      matchedRunId = item.runId ?? null;
+      if (item.filesTotal) {
+        filesSummary = item.filesTotal;
+      } else if (item.files && item.files.length > 0) {
+        filesSummary = {
+          count: item.files.length,
+          additions: item.files.reduce((sum, f) => sum + f.additions, 0),
+          deletions: item.files.reduce((sum, f) => sum + f.deletions, 0),
+        };
+      }
+      if (matchedRunId === null) {
+        matchedTurn = 0;
+      } else {
+        const hostTurn = input.hostCheckpoints.find((t) => t.runId === matchedRunId);
+        const summary = input.turnDiffSummaries.find((s) => s.runId === matchedRunId);
+        matchedTurn = hostTurn?.turn ?? summary?.checkpointTurnCount ?? null;
+      }
+      break;
+    }
+  }
+
+  return {
+    turn: matchedTurn,
+    runId: matchedRunId,
+    filesSummary,
+  };
+}
+
 export interface ExecuteCheckpointRollbackInput {
   readonly client: HostClient;
   readonly threadId: string;

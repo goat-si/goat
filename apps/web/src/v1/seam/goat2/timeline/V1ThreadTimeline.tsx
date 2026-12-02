@@ -65,6 +65,7 @@ import {
   currentThreadUndoMarker,
   executeCheckpointRollback,
   isUndoStateValidForThread,
+  resolveCheckpointItemRollbackTarget,
   useCheckpointRollbackStore,
   useThreadCheckpoints,
 } from "../../state/checkpointRollback.ts";
@@ -662,36 +663,13 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
 
   const handleRollbackCheckpoint = (input: { readonly checkpointId: string; readonly scopeId: string }) => {
     if (!supportsConversationRollback) return;
-    let matchedTurn: number | null = null;
-    let matchedRunId: string | null = null;
-    let filesSummary: CheckpointRollbackDialogRequest["filesSummary"] = null;
-    for (const projectedItem of projected.visibleTurnItems) {
-      const item = projectedItem.item;
-      if (item.type === "checkpoint" && item.checkpointId === input.checkpointId) {
-        matchedRunId = item.runId;
-        if (item.filesTotal) {
-          filesSummary = item.filesTotal;
-        } else if (item.files.length > 0) {
-          filesSummary = {
-            count: item.files.length,
-            additions: item.files.reduce((sum, f) => sum + f.additions, 0),
-            deletions: item.files.reduce((sum, f) => sum + f.deletions, 0),
-          };
-        }
-        if (item.runId === null) {
-          matchedTurn = 0;
-        } else {
-          const hostTurn = hostCheckpoints.turns.find((t) => t.runId === item.runId);
-          const summary = turnDiffSummaries.find((s) => s.runId === item.runId);
-          const itemOrdinal =
-            typeof item.ordinal === "number" && Number.isInteger(item.ordinal) && item.ordinal >= 0
-              ? item.ordinal
-              : null;
-          matchedTurn = hostTurn?.turn ?? summary?.checkpointTurnCount ?? itemOrdinal;
-        }
-        break;
-      }
-    }
+    const { turn: matchedTurn, runId: matchedRunId, filesSummary } =
+      resolveCheckpointItemRollbackTarget({
+        checkpointId: input.checkpointId,
+        visibleTurnItems: projected.visibleTurnItems,
+        hostCheckpoints: hostCheckpoints.turns,
+        turnDiffSummaries,
+      });
     if (matchedTurn === null) {
       toastManager.add({
         type: "error",

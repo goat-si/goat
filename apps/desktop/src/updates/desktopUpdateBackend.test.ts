@@ -250,6 +250,32 @@ describe("resolveDesktopReleasePublicKeys", () => {
       env: { GOAT2_RELEASE_PUBLIC_KEY: envOther },
     });
     assert.equal(bundledCorrupt.ok, false);
+
+    // Packaged build with missing bundled key MUST NOT fall back to env vars (F2)
+    const emptyResourcesDir = join(dir, "empty-resources");
+    await mkdir(emptyResourcesDir, { recursive: true });
+    const packagedMissingBundled = resolveDesktopReleasePublicKeys({
+      isPackaged: true,
+      resourcesPath: emptyResourcesDir,
+      env: {
+        GOAT2_RELEASE_PUBLIC_KEY: envOther,
+        GOAT2_RELEASE_PUBLIC_KEY_PATH: realFile,
+      },
+    });
+    assert.equal(packagedMissingBundled.ok, false);
+    if (!packagedMissingBundled.ok) {
+      assert.match(packagedMissingBundled.reason, /bundled.*missing/i);
+    }
+
+    const packagedNoResourcesPath = resolveDesktopReleasePublicKeys({
+      isPackaged: true,
+      resourcesPath: "   ",
+      env: { GOAT2_RELEASE_PUBLIC_KEY: envOther },
+    });
+    assert.equal(packagedNoResourcesPath.ok, false);
+    if (!packagedNoResourcesPath.ok) {
+      assert.match(packagedNoResourcesPath.reason, /bundled.*missing/i);
+    }
   });
 });
 
@@ -689,18 +715,20 @@ describe("createDesktopUpdaterBackend", () => {
       }
     }
 
-    // 2. Unsupported artifact extension (e.g. .sh on darwin) refused even with valid Ed25519 signature
-    {
-      const caseDir = join(dir, "bad-ext");
+    // 2. Unsupported artifact extensions (.sh and .zip on darwin — F4) refused even with valid Ed25519 signature
+    for (const [label, fileName, payload] of [
+      ["bad-ext-sh", "goat2-1.2.0.sh", Buffer.from("#!/bin/sh\necho nope\n")],
+      ["bad-ext-zip", "goat2-1.2.0.zip", Buffer.from("PK\x03\x04dummy-zip")],
+    ] as const) {
+      const caseDir = join(dir, label);
       const userDataDir = join(caseDir, "userData");
       const execPath = join(caseDir, "goat2-desktop");
       await mkdir(caseDir, { recursive: true });
       await writeFile(execPath, "original-binary");
 
-      const payload = Buffer.from("#!/bin/sh\necho nope\n");
       const fixture = makeSignedFixture(payload, {
         version: "1.2.0",
-        fileName: "goat2-1.2.0.sh",
+        fileName,
         signWith: privateKey,
       });
 

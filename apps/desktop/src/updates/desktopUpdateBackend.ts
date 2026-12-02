@@ -50,7 +50,7 @@ const BASE64_STANDARD_RE = /^[A-Za-z0-9+/]+={0,2}$/u;
 const ALLOWED_INSTALLER_EXTENSIONS_BY_PLATFORM: Readonly<
   Record<string, readonly string[]>
 > = {
-  darwin: [".dmg", ".pkg", ".zip"],
+  darwin: [".dmg", ".pkg"],
   win32: [".exe", ".msi", ".msix"],
   linux: [".appimage", ".deb", ".rpm", ".tar.gz"],
 };
@@ -275,12 +275,14 @@ function readRegularBoundedKeyFile(
 
 /**
  * Resolves trusted Ed25519 release public key(s) in strict precedence order:
- * 1. Bundled `<resourcesPath>/release-public-key.pem` in packaged builds (authoritative; never
- *    overridable by environment variables, and fails closed if present but invalid).
- * 2. `GOAT2_RELEASE_PUBLIC_KEY_PATH` (regular non-symlink bounded file; fails closed if missing
- *    or invalid without falling back to inline env vars).
- * 3. `GOAT2_RELEASE_PUBLIC_KEY` (inline Ed25519 public key).
- * 4. Otherwise fails closed (`ok: false`).
+ * 1. Packaged builds (`isPackaged === true`): strictly require the bundled
+ *    `<resourcesPath>/release-public-key.pem`. Environment variables are never consulted in
+ *    packaged builds, and missing/invalid bundled keys fail closed (`ok: false`).
+ * 2. Unpackaged dev builds (`isPackaged !== true`):
+ *    - `GOAT2_RELEASE_PUBLIC_KEY_PATH` (regular non-symlink bounded file; fails closed if missing
+ *      or invalid without falling back to inline env vars).
+ *    - `GOAT2_RELEASE_PUBLIC_KEY` (inline Ed25519 public key).
+ * 3. Otherwise fails closed (`ok: false`).
  */
 export function resolveDesktopReleasePublicKeys(
   input: ResolveDesktopReleasePublicKeysInput = {},
@@ -289,25 +291,33 @@ export function resolveDesktopReleasePublicKeys(
 
   if (input.isPackaged === true) {
     const resourcesPath = trimNonEmpty(input.resourcesPath);
-    if (resourcesPath !== undefined) {
-      const bundledPath = join(resourcesPath, BUNDLED_RELEASE_PUBLIC_KEY_FILENAME);
-      try {
-        const bundled = readRegularBoundedKeyFile(
-          bundledPath,
-          "Bundled release public key file",
-        );
-        if (bundled.kind === "ok") {
-          return { ok: true, source: "bundled", keysPem: bundled.keysPem };
-        }
-      } catch (error) {
-        return {
-          ok: false,
-          reason:
-            error instanceof Error
-              ? error.message
-              : "Bundled release public key file is invalid.",
-        };
+    if (resourcesPath === undefined) {
+      return {
+        ok: false,
+        reason: "Bundled Ed25519 release public key is missing in this packaged build.",
+      };
+    }
+    const bundledPath = join(resourcesPath, BUNDLED_RELEASE_PUBLIC_KEY_FILENAME);
+    try {
+      const bundled = readRegularBoundedKeyFile(
+        bundledPath,
+        "Bundled release public key file",
+      );
+      if (bundled.kind === "ok") {
+        return { ok: true, source: "bundled", keysPem: bundled.keysPem };
       }
+      return {
+        ok: false,
+        reason: "Bundled Ed25519 release public key is missing in this packaged build.",
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        reason:
+          error instanceof Error
+            ? error.message
+            : "Bundled release public key file is invalid.",
+      };
     }
   }
 

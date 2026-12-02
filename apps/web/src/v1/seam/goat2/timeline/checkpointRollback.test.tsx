@@ -40,8 +40,10 @@ import { deriveRevertTurnCountByUserMessageId } from "../../../sessionRevert.ts"
 import { deriveTimelineEntriesFromVisibleTurnItems } from "../../../session-logic.ts";
 import {
   executeCheckpointRollback,
+  resolveCheckpointItemRollbackTarget,
   useCheckpointRollbackStore,
 } from "../../state/checkpointRollback.ts";
+import { projectGoat2Thread } from "./projectThread.ts";
 import { V1I18n } from "../i18n.tsx";
 import { projectGoat2Lines } from "./projectThread.ts";
 import { deriveTurnDiffSummaries } from "./turnDiffSummaries.ts";
@@ -605,5 +607,72 @@ describe("Checkpoint Rollback UI, Undo safety & FakeHost", () => {
     });
     expect(invalidOutcome.ok).toBe(false);
     expect(commandSpy.mock.calls.length).toBe(beforeCount);
+  });
+
+  it("refuses checkpoint rollback without guessing item.ordinal when runId is absent from host checkpoints and turn diffs (F1)", async () => {
+    const world = demoWorld();
+    const t0 = "2026-12-01T12:00:00.000Z";
+    const card = makeCard("t-rb-unmapped");
+    // Checkpoint item belongs to a late runId ("r-unmapped") whose TurnItem.ordinal is 0,
+    // and neither hostCheckpoints nor turnDiffSummaries map that runId to a host turn number.
+    const lines: LogLine[] = [
+      makeLine(1, t0, {
+        type: "item.completed",
+        runId: "r-unmapped",
+        engineLocator: null,
+        item: makeItem("t-rb-unmapped", "r-unmapped", "ckpt-unmapped-1", t0, {
+          type: "checkpoint",
+          checkpointId: "ckpt-unmapped",
+          scopeId: "scope-unmapped",
+          status: "completed",
+          files: [{ path: "src/app.ts", kind: "modified", additions: 2, deletions: 1 }],
+        }),
+      }),
+    ];
+    world.threads[card.id] = { card, lines };
+    const fake = new FakeHost(world, { connect: "open" });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
+    const commandSpy = vi.spyOn(client, "command");
+    const toastSpy = vi.spyOn(toastManager, "add").mockReturnValue("toast-unmapped");
+
+    const projected = projectGoat2Thread({ threadId: card.id, lines, streaming: {} });
+    const unresolved = resolveCheckpointItemRollbackTarget({
+      checkpointId: "ckpt-unmapped",
+      visibleTurnItems: projected.visibleTurnItems,
+      hostCheckpoints: [{ runId: "r-other", turn: 3 }],
+      turnDiffSummaries: [{ runId: "r-other", checkpointTurnCount: 3 }],
+    });
+    // Must stay null rather than falling back to TurnItem.ordinal (0).
+    expect(unresolved.turn).toBeNull();
+    expect(unresolved.runId).toBe("r-unmapped");
+    expect(unresolved.filesSummary).toEqual({ count: 1, additions: 2, deletions: 1 });
+
+    // Authoritative host checkpoint mapping still resolves the exact host turn.
+    const resolved = resolveCheckpointItemRollbackTarget({
+      checkpointId: "ckpt-unmapped",
+      visibleTurnItems: projected.visibleTurnItems,
+      hostCheckpoints: [{ runId: "r-unmapped", turn: 4 }],
+      turnDiffSummaries: [],
+    });
+    expect(resolved.turn).toBe(4);
+
+    // Passing unresolved turn to executeCheckpointRollback refuses safely without sending revert_checkpoint.
+    const refused = await executeCheckpointRollback({
+      client,
+      threadId: card.id,
+      ...(unresolved.turn !== null ? { turn: unresolved.turn } : {}),
+      restoreFiles: true,
+    });
+    expect(refused.ok).toBe(false);
+    expect(toastSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "error",
+        title: "Could not roll back checkpoint",
+        description: "The target turn for this checkpoint could not be identified.",
+      }),
+    );
+    expect(commandSpy).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: "revert_checkpoint" }),
+    );
   });
 });
