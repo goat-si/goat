@@ -2517,7 +2517,7 @@ export const layerWsRpc = (
                 environmentId,
                 sessionId: currentSessionId,
                 reachHosts: currentSession.scopes.includes(AuthOrchestrationOperateScope),
-                ...(input.local === true ? { local: true } : {}),
+                ...(input.local === true ? { local: true } : { interactive: true }),
               }),
             ),
           ),

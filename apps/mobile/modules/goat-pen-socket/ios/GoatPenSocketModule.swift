@@ -197,7 +197,7 @@ private final class GoatPenSocketConnections {
       let reasonData = reason.isEmpty ? nil : reason.data(using: .utf8)
       // Bound close completion so a half-open relay TCP path cannot leak NWConnection or entries.
       let timeoutWork = DispatchWorkItem { [weak self] in
-        self?.finishLocked(id: id, code: code, reason: reason)
+        self?.finishLocked(id: id, code: 1006, reason: reason)
       }
       queue.asyncAfter(deadline: .now() + .seconds(3), execute: timeoutWork)
       entry.connection.send(

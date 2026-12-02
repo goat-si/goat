@@ -111,6 +111,8 @@ export interface HostStatusMcpServiceShape {
     readonly sessionId: string;
     readonly reachHosts: boolean;
     readonly local?: boolean;
+    /** Interactive UI callers cap per-host wait at HOST_STATUS_CLIENT_REMOTE_WAIT_MS; fleet callers keep 10s. */
+    readonly interactive?: true;
   }) => Effect.Effect<GoatHostStatusResult, OrchestratorMcpFailure>;
 }
 
@@ -536,7 +538,7 @@ const make = Effect.gen(function* () {
     };
     return yield* read(scope, client.reachHosts && client.local !== true ? {} : { local: true }, {
       shared: true,
-      remoteWaitMs: HOST_STATUS_CLIENT_REMOTE_WAIT_MS,
+      ...(client.interactive === true ? { remoteWaitMs: HOST_STATUS_CLIENT_REMOTE_WAIT_MS } : {}),
     });
   });
 

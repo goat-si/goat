@@ -96,7 +96,7 @@ export const layerReporter = Layer.effectDiscard(
             // and an interrupt leaking out here would end the reporting loop for good.
             // The timeout covers a live connection that never answers, which would stall it.
             .pipe(Effect.timeout(`${REPORT_TIMEOUT_MS} millis`), Effect.ignoreCause),
-        { concurrency: 4, discard: true },
+        { concurrency: "unbounded", discard: true },
       );
     }).pipe(Effect.withSpan("mobile.backgroundActivity.report"));
 

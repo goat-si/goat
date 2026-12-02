@@ -56,12 +56,14 @@ import { InvalidUsageCache, loadScanCachePages } from "./usageCacheStream.ts";
 import { dropArchivedOriginals } from "./usageArchiveCache.ts";
 import {
   CachedSource,
+  collectScanReaderDirs,
   decodeCachedSources,
   decodeRatesCache,
   encodeRatesCache,
   encodeUsageRecordKey,
   isLaterRead,
   makeFileRecordReader,
+  makeScanReaderCache,
   makeSupersededCacheRemover,
   makeUsageInstances,
   makeWithinDir,
@@ -69,7 +71,6 @@ import {
   resolveSourceOwners,
   resolveUsageHostId,
   type ScannedDir,
-  scanReaders,
   sharedSessionProviders,
   sharedSessions,
   type TranscriptSource,
@@ -492,7 +493,7 @@ export const make = Effect.gen(function* () {
           ),
         );
 
-  const lastScanReaderDirs = new Map<string, readonly ScannedDir[]>();
+  const scanReaderCache = makeScanReaderCache();
 
   const collectDirs = Effect.fn("UsageService.collectDirs")(function* (
     { dirs, pending }: Effect.Success<ReturnType<typeof resolveTranscriptDirs>>,
@@ -502,52 +503,18 @@ export const make = Effect.gen(function* () {
     awaitRefresh: boolean,
     fromMemory: boolean,
   ) {
-    // Provisional memory reads reuse cached scan-reader results instead of running sync SQLite scans.
-    const scans: Effect.Effect<readonly (readonly ScannedDir[])[], UsageReadError> = fromMemory
-      ? Effect.sync(() => [[...lastScanReaderDirs.values()].flat()])
-      : Effect.forEach(
-          scanReaders,
-          ({ driver, reader }) =>
-            usageInstances(driver, settings).pipe(
-              Effect.flatMap((instances) =>
-                reader.scan({
-                  instances,
-                  settings,
-                  windowStartMs,
-                  retentionCutoffMs,
-                  withHistoryPruneGuard: historyPruneGuard(settings.usageHistoryRetentionDays),
-                  awaitRefresh,
-                }),
-              ),
-              Effect.flatMap((sources) =>
-                Effect.forEach(sources, ({ volumeId, ...source }) =>
-                  Effect.map(
-                    volumeId === undefined
-                      ? Effect.all({
-                          volumeId: Effect.promise(() => readDirectoryVolumeId(source.dir)),
-                          physical: physicalSourceIdentity(source.dir),
-                        })
-                      : Effect.succeed({ volumeId, physical: {} }),
-                    (identity): ScannedDir => ({
-                      ...source,
-                      files:
-                        source.files?.map((file) => ({ ...file, malformedRecords: [] })) ?? null,
-                      provider: reader.provider,
-                      volumeId: identity.volumeId,
-                      ...identity.physical,
-                    }),
-                  ),
-                ),
-              ),
-              Effect.tap((resolvedDirs) =>
-                Effect.sync(() => {
-                  lastScanReaderDirs.set(reader.provider, resolvedDirs);
-                }),
-              ),
-              Effect.provideContext(readerContext),
-            ),
-          { concurrency: "unbounded" },
-        );
+    const scans = collectScanReaderDirs({
+      cache: scanReaderCache,
+      settings,
+      windowStartMs,
+      retentionCutoffMs,
+      awaitRefresh,
+      fromMemory,
+      usageInstances,
+      withHistoryPruneGuard: historyPruneGuard(settings.usageHistoryRetentionDays),
+      physicalSourceIdentity,
+      readerContext,
+    });
 
     // Scan independent sources together, directories sequentially to bound open files; keep order, since the first copy decides a duplicate's bucket.
     const [transcripts, scanDirs] = yield* Effect.all(
@@ -625,19 +592,16 @@ export const make = Effect.gen(function* () {
         resolved.dirs.every(
           (source) => (coveredSince.get(coverageKey(source)) ?? Infinity) <= windowStartMs,
         );
+      const provisionalRates = loadSavedRates.pipe(
+        Effect.andThen(
+          Effect.suspend(() =>
+            rates.size > 0 ? Effect.forkIn(serviceScope)(ensureRates(false)) : ensureRates(false),
+          ),
+        ),
+      );
       const [, scanned] = yield* Effect.all(
         [
-          provisional
-            ? loadSavedRates.pipe(
-                Effect.andThen(
-                  Effect.suspend(() =>
-                    ratesFetchedAtMs === null
-                      ? Effect.forkIn(serviceScope)(ensureRates(false))
-                      : Effect.void,
-                  ),
-                ),
-              )
-            : Effect.void,
+          fromMemory ? loadSavedRates : provisional ? provisionalRates : Effect.void,
           collectDirs(
             resolved,
             windowStartMs,
