@@ -3714,3 +3714,9 @@ Pure TS/Web slice wiring v1 thread context chip drag-and-drop into `V1ThreadComp
 provider colors and empty state from `origin/dev` `064e2b2814d05951c0493410f04582e56ea94243`,
 `apps/mobile/src/features/usage/UsageRouteScreen.tsx:553-612`. The period-only card and caption are
 new for the GOAT 2 ledger's missing day-by-model intersection; v1 has no equivalent card there.
+## Lane CQ — composer thread search
+
+| GOAT 2 | GOAT 1 (`916b5ccc1b2`) | Treatment |
+|---|---|---|
+| `apps/web/src/v1/seam/goat2/composer/composerUnifiedMentions.ts`, `useComposerTriggerSources.ts` | `packages/client-runtime/src/composerThreadItems.ts:109-145`, `packages/client-runtime/src/state/threadSearch.ts:331-350`, `apps/web/src/components/chat/ComposerCommandMenu.tsx:171` | Adapted: exclude active, archived and subagent threads; label remote machines and retain related search rows with stable host-scoped identities. GOAT 2 additionally excludes bots and side chats. |
+| `crates/goat2-host/src/search/{mod,query,federated,ws}.rs` | `apps/server/src/orchestration-v2/ThreadSearch.ts:225-236` | Adapted for GOAT 2's indexed and federated search: carry kind and side-chat metadata to the composer, alongside peer identity and machine name. |

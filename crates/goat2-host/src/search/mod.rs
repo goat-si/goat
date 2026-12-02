@@ -40,8 +40,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use goat2_contracts::{
-    Actor, DeliveryOutcome, LogEvent, LogLine, ProjectId, ThreadCard, ThreadId, ThreadSearchSource,
-    ThreadStatus, TurnItemBody,
+    Actor, DeliveryOutcome, LogEvent, LogLine, ProjectId, ThreadCard, ThreadId, ThreadKind,
+    ThreadSearchSource, ThreadStatus, TurnItemBody,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
@@ -52,7 +52,7 @@ pub use wrapper::{SearchingStore, catch_up_at_start, run_search};
 /// The index file in the data dir.
 pub const FILE_NAME: &str = "search.sqlite";
 /// Bumped when the tables change; another value recreates the file (it is a cache).
-const SCHEMA_VERSION: &str = "4";
+const SCHEMA_VERSION: &str = "5";
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -67,6 +67,8 @@ CREATE TABLE IF NOT EXISTS threads (
   title TEXT NOT NULL,
   project_id TEXT,
   status TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'user',
+  side_chat INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL,
   updated_ms INTEGER NOT NULL,
   -- The same time to the microsecond: orders threads updated within one millisecond.
@@ -155,6 +157,9 @@ pub struct SearchMatch {
     pub run_id: Option<String>,
     /// Remote machine/host identity for federated peer hits; `None` for local hits.
     pub host: Option<String>,
+    pub host_name: Option<String>,
+    pub kind: Option<ThreadKind>,
+    pub side_chat: Option<bool>,
 }
 
 /// How far the backfill of an incomplete index got, for "Indexing 120 of 980 threads".
@@ -305,6 +310,17 @@ fn status_from(text: &str) -> ThreadStatus {
     serde_json::from_value(serde_json::Value::String(text.to_owned())).unwrap_or(ThreadStatus::Idle)
 }
 
+fn kind_text(kind: &ThreadKind) -> String {
+    serde_json::to_value(kind)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_else(|| "user".to_owned())
+}
+
+fn kind_from(text: &str) -> ThreadKind {
+    serde_json::from_value(serde_json::Value::String(text.to_owned())).unwrap_or(ThreadKind::User)
+}
+
 /// A thread's row in `threads`.
 struct Row {
     epoch: String,
@@ -349,15 +365,15 @@ fn write_row(
     }
     conn.execute(
         "INSERT INTO threads (thread_id, epoch, indexed_seq, missing_to, meta_seq, title,
-           project_id, status, updated_at, updated_ms, archived, card_seq, updated_us)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+           project_id, status, updated_at, updated_ms, archived, card_seq, updated_us, kind, side_chat)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
          ON CONFLICT (thread_id) DO UPDATE SET epoch = excluded.epoch,
            indexed_seq = excluded.indexed_seq, missing_to = excluded.missing_to,
            meta_seq = excluded.meta_seq, title = excluded.title,
            project_id = excluded.project_id, status = excluded.status,
            updated_at = excluded.updated_at, updated_ms = excluded.updated_ms,
            updated_us = excluded.updated_us,
-           archived = excluded.archived, card_seq = excluded.card_seq",
+           archived = excluded.archived, card_seq = excluded.card_seq, kind = excluded.kind, side_chat = excluded.side_chat",
         params![
             id,
             card.epoch.as_str(),
@@ -372,6 +388,8 @@ fn write_row(
             card.archived_at.is_some(),
             card.card_seq as i64,
             parse_us(&card.updated_at).unwrap_or(0),
+            kind_text(&card.kind),
+            card.side_chat_of.is_some(),
         ],
     )?;
     Ok(())

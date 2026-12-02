@@ -9,7 +9,9 @@ use serde::{Deserialize, Deserializer, Serialize, de};
 use ts_rs::TS;
 
 use crate::limits::CARD_TITLE_MAX_CHARS;
-use crate::{ProjectId, RunId, SearchSnippet, ThreadId, ThreadSearchSource, ThreadStatus};
+use crate::{
+    ProjectId, RunId, SearchSnippet, ThreadId, ThreadKind, ThreadSearchSource, ThreadStatus,
+};
 
 /// v1 `THREAD_SEARCH_QUERY_MAX_LENGTH` (threadSearch.ts:16); the query is trimmed first.
 pub const THREAD_SEARCH_QUERY_MAX_CHARS: usize = 200;
@@ -111,6 +113,30 @@ pub struct ThreadSearchHit {
     #[ts(optional)]
     #[schemars(with = "String")]
     pub run_id: Option<RunId>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ThreadKind")]
+    pub kind: Option<ThreadKind>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub side_chat: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub host_name: Option<String>,
     /// Remote machine/host identity when the hit came from a federated peer; absent for local hits.
     #[serde(
         default,
