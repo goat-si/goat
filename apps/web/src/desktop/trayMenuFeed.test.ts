@@ -67,16 +67,37 @@ describe('desktop tray feed', () => {
       durationMs: 0,
       images: [],
     } as unknown as TurnItem;
-    const threads: Record<string, ThreadView> = {
-      't-work': viewWithRunning('t-work', { 'item-1': screenCellItem }),
+    const workView: ThreadView = {
+      ...viewWithRunning('t-work', { 'item-1': screenCellItem }),
+      lines: [
+        {
+          seq: 1,
+          at: '2026-12-01T11:00:00Z',
+          type: 'request.opened',
+          requestId: 'req-cu-1',
+          kind: 'approval',
+          summary: 'Allow Safari',
+          computerUseApp: { app: 'Safari' },
+        },
+        {
+          seq: 2,
+          at: '2026-12-01T11:00:01Z',
+          type: 'request.opened',
+          requestId: 'req-cu-2',
+          kind: 'approval',
+          summary: 'Allow Notes',
+          computerUseApp: { app: 'Notes' },
+        },
+      ] as unknown as ThreadView['lines'],
     };
-    const approvedApps = new Map<string, readonly string[]>([['t-work', ['Safari', 'Notes']]]);
+    const threads: Record<string, ThreadView> = {
+      't-work': workView,
+    };
 
     const menu = deriveTrayMenu(cards, 1, {
       bots,
       pinnedBotIds: ['ops'],
       threads,
-      computerUseAppsByThread: approvedApps,
     });
 
     expect(menu.computerUse).toEqual({ threadCount: 1, appCount: 2 });
@@ -86,7 +107,26 @@ describe('desktop tray feed', () => {
     ]);
   });
 
-  it('routes inbox, new thread, thread picks, bot picks, and stop-all-computer-use', () => {
+  it('does not show computer use for ordinary running threads without active screen control', () => {
+    const cards = [
+      card('t-edit', { activeRunId: 'run-edit', status: 'running', updatedAt: '2026-12-01T11:00:00Z' }),
+    ];
+    const editTool = {
+      id: 'item-edit',
+      threadId: 't-edit',
+      type: 'dynamic_tool',
+      toolName: 'file_edit',
+      status: 'running',
+    } as unknown as TurnItem;
+    const threads: Record<string, ThreadView> = {
+      't-edit': viewWithRunning('t-edit', { 'item-edit': editTool }),
+    };
+
+    const menu = deriveTrayMenu(cards, 0, { threads });
+    expect(menu.computerUse).toBeUndefined();
+  });
+
+  it('routes inbox, new thread, thread picks, bot picks, and stop-all-computer-use without revoking saved approvals', () => {
     const set = vi.fn();
     const command = vi.fn().mockResolvedValue({ ok: true });
     const screenCellItem = {
@@ -107,7 +147,10 @@ describe('desktop tray feed', () => {
             't-other': card('t-other', { activeRunId: 'run-other', status: 'running' }),
           },
           bots: {},
-          threads: { 't-cu': viewWithRunning('t-cu', { 'item-1': screenCellItem }) },
+          threads: {
+            't-cu': viewWithRunning('t-cu', { 'item-1': screenCellItem }),
+            't-other': viewWithRunning('t-other', {}),
+          },
         },
       }),
       command,
@@ -118,12 +161,7 @@ describe('desktop tray feed', () => {
     routeTrayAction({ kind: 'new-thread' }, ui, client);
     routeTrayAction({ kind: 'open-thread', threadId: 'thread' }, ui, client);
     routeTrayAction({ kind: 'open-bot', botId: 'ops', threadId: 't-ops' }, ui, client);
-    routeTrayAction(
-      { kind: 'stop-all-computer-use' },
-      ui,
-      client,
-      new Map([['t-cu', ['Notes']]]),
-    );
+    routeTrayAction({ kind: 'stop-all-computer-use' }, ui, client);
 
     expect(set.mock.calls).toEqual([
       [{ mode: 'inbox' }],
@@ -133,7 +171,6 @@ describe('desktop tray feed', () => {
     ]);
     expect(command.mock.calls).toEqual([
       [{ type: 'stop_thread', threadId: 't-cu' }],
-      [{ type: 'revoke_computer_use_app', threadId: 't-cu', app: 'Notes' }],
     ]);
   });
 

@@ -1073,13 +1073,13 @@ fn notification_policy_and_silent_sentinel_matrix() {
     assert!(!is_silent_reply("[SILENTLY] changed"));
     assert!(!is_silent_reply("All systems nominal"));
 
-    // AllRuns: notifies on normal success & failure, suppresses on succeeded + [SILENT].
+    // AllRuns: notifies on every run (including [SILENT] successes).
     assert!(should_notify_for_run(
         StoredNotificationPolicy::AllRuns,
         true,
         Some("Build green")
     ));
-    assert!(!should_notify_for_run(
+    assert!(should_notify_for_run(
         StoredNotificationPolicy::AllRuns,
         true,
         Some("[SILENT]")
@@ -1246,10 +1246,10 @@ async fn notification_policy_emits_or_suppresses_user_notified_end_to_end() {
         run_case(StoredNotificationPolicy::AllRuns, "Status changed", false).await,
         (1, Some(false))
     );
-    // 2. AllRuns + [SILENT] -> suppressed!
+    // 2. AllRuns + [SILENT] -> still notified (only ImportantUpdates suppresses [SILENT])!
     assert_eq!(
         run_case(StoredNotificationPolicy::AllRuns, "[SILENT]", false).await,
-        (0, Some(true))
+        (1, Some(false))
     );
     // 3. FailedRunsOnly + success -> suppressed!
     assert_eq!(

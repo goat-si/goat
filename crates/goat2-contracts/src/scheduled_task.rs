@@ -25,11 +25,13 @@ pub enum ScheduledTaskLastRunStatus {
 
 /// Non-secret webhook signature verification metadata.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScheduledTaskWebhookSignature {
+    #[schemars(length(min = 1, max = 256))]
     pub header: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
+    #[schemars(length(max = 64))]
     pub prefix: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -41,21 +43,25 @@ pub struct ScheduledTaskWebhookSignature {
     pub secret_set: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
+    #[schemars(length(min = 1, max = 256))]
     pub secret_ref: Option<String>,
 }
 
 /// Deduplication and coalescing rules for webhook triggers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScheduledTaskWebhookDedupe {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
+    #[schemars(length(min = 1, max = 256))]
     pub replay_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
+    #[schemars(length(min = 1, max = 256))]
     pub coalesce_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
+    #[schemars(range(min = 10, max = 3600))]
     pub coalesce_window_seconds: Option<u32>,
 }
 
@@ -72,8 +78,9 @@ pub enum ScheduledTaskWebhookFilterOp {
 
 /// Single JSON-path filter predicate for webhook triggers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScheduledTaskWebhookFilter {
+    #[schemars(length(min = 1, max = 256))]
     pub path: String,
     pub op: ScheduledTaskWebhookFilterOp,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -86,7 +93,8 @@ pub struct ScheduledTaskWebhookFilter {
 #[serde(
     tag = "type",
     rename_all = "snake_case",
-    rename_all_fields = "camelCase"
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
 )]
 pub enum ScheduledTaskSchedule {
     Interval {
@@ -96,9 +104,11 @@ pub enum ScheduledTaskSchedule {
         every_ms: u64,
     },
     FixedTime {
+        #[schemars(regex(pattern = r"^([01]\d|2[0-3]):[0-5]\d$"))]
         time_of_day: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
+        #[schemars(length(min = 1, max = 7))]
         weekdays: Option<Vec<u8>>,
     },
     Webhook {
@@ -107,12 +117,14 @@ pub enum ScheduledTaskSchedule {
         signature: Option<ScheduledTaskWebhookSignature>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
+        #[schemars(range(min = 1, max = 1440))]
         max_delivery_age_minutes: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         dedupe: Option<ScheduledTaskWebhookDedupe>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
+        #[schemars(length(max = 16))]
         filters: Option<Vec<ScheduledTaskWebhookFilter>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]

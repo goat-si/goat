@@ -3376,6 +3376,8 @@ pub enum ClientFrame {
         client_request_id: String,
     },
     /// List scheduled tasks on this host, optionally filtered by `projectId`.
+    #[serde(deserialize_with = "closed_list_scheduled_tasks")]
+    #[schemars(extend("additionalProperties" = false))]
     ListScheduledTasks {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
@@ -3385,9 +3387,12 @@ pub enum ClientFrame {
         client_request_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
+        #[schemars(length(min = 1, max = 256))]
         project_id: Option<String>,
     },
     /// Create a persistent scheduled task on this host.
+    #[serde(deserialize_with = "closed_create_scheduled_task")]
+    #[schemars(extend("additionalProperties" = false))]
     CreateScheduledTask {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
@@ -3397,10 +3402,13 @@ pub enum ClientFrame {
         client_request_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
+        #[schemars(length(min = 1, max = 256))]
         project_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
+        #[schemars(length(min = 1, max = 200))]
         title: Option<String>,
+        #[schemars(length(min = 1, max = 120_000))]
         prompt: String,
         schedule: crate::ScheduledTaskSchedule,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3411,12 +3419,15 @@ pub enum ClientFrame {
         enabled: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
+        #[schemars(length(min = 1, max = 256))]
         bound_thread_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         fresh_session: Option<bool>,
     },
     /// Partially update an existing scheduled task on this host.
+    #[serde(deserialize_with = "closed_update_scheduled_task")]
+    #[schemars(extend("additionalProperties" = false))]
     UpdateScheduledTask {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
@@ -3424,12 +3435,15 @@ pub enum ClientFrame {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
+        #[schemars(length(min = 1, max = 256))]
         scheduled_task_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
+        #[schemars(length(min = 1, max = 200))]
         title: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
+        #[schemars(length(min = 1, max = 120_000))]
         prompt: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
@@ -3446,12 +3460,15 @@ pub enum ClientFrame {
             skip_serializing_if = "Option::is_none"
         )]
         #[ts(optional)]
+        #[schemars(with = "crate::serde_util::Nullable<String>")]
         bound_thread_id: Option<Option<String>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         fresh_session: Option<bool>,
     },
     /// Permanently delete a scheduled task on this host.
+    #[serde(deserialize_with = "closed_delete_scheduled_task")]
+    #[schemars(extend("additionalProperties" = false))]
     DeleteScheduledTask {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
@@ -3459,9 +3476,12 @@ pub enum ClientFrame {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
+        #[schemars(length(min = 1, max = 256))]
         scheduled_task_id: String,
     },
     /// Trigger an immediate manual run of a scheduled task on this host.
+    #[serde(deserialize_with = "closed_run_scheduled_task")]
+    #[schemars(extend("additionalProperties" = false))]
     RunScheduledTask {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
@@ -3469,6 +3489,7 @@ pub enum ClientFrame {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
+        #[schemars(length(min = 1, max = 256))]
         scheduled_task_id: String,
     },
 }
@@ -5445,6 +5466,101 @@ closed_frame!(closed_list_worktrees, (String, String, Option<crate::ProjectText>
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     #[serde(default, deserialize_with = "crate::worktree_inventory::path::optional")] repo: Option<crate::ProjectText>
 }, |r: Raw| (r.req_id, r.client_request_id, r.repo));
+closed_frame!(closed_list_scheduled_tasks, (String, String, Option<String>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] project_id: Option<String>
+}, |r: Raw| (r.req_id, r.client_request_id, r.project_id));
+type CreateScheduledTaskFields = (
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    String,
+    crate::ScheduledTaskSchedule,
+    Option<crate::ScheduledTaskNotificationPolicy>,
+    Option<bool>,
+    Option<String>,
+    Option<bool>,
+);
+closed_frame!(
+    closed_create_scheduled_task,
+    CreateScheduledTaskFields,
+    {
+        #[serde(deserialize_with = "client_frame_id")] req_id: String,
+        #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] project_id: Option<String>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] title: Option<String>,
+        prompt: String,
+        schedule: crate::ScheduledTaskSchedule,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] notification_policy: Option<crate::ScheduledTaskNotificationPolicy>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] enabled: Option<bool>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] bound_thread_id: Option<String>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] fresh_session: Option<bool>,
+    },
+    |r: Raw| (
+        r.req_id,
+        r.client_request_id,
+        r.project_id,
+        r.title,
+        r.prompt,
+        r.schedule,
+        r.notification_policy,
+        r.enabled,
+        r.bound_thread_id,
+        r.fresh_session,
+    )
+);
+type UpdateScheduledTaskFields = (
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<crate::ScheduledTaskSchedule>,
+    Option<crate::ScheduledTaskNotificationPolicy>,
+    Option<bool>,
+    Option<Option<String>>,
+    Option<bool>,
+);
+closed_frame!(
+    closed_update_scheduled_task,
+    UpdateScheduledTaskFields,
+    {
+        #[serde(deserialize_with = "client_frame_id")] req_id: String,
+        #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+        scheduled_task_id: String,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] title: Option<String>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] prompt: Option<String>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] schedule: Option<crate::ScheduledTaskSchedule>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] notification_policy: Option<crate::ScheduledTaskNotificationPolicy>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] enabled: Option<bool>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nullable")] bound_thread_id: Option<Option<String>>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] fresh_session: Option<bool>,
+    },
+    |r: Raw| (
+        r.req_id,
+        r.client_request_id,
+        r.scheduled_task_id,
+        r.title,
+        r.prompt,
+        r.schedule,
+        r.notification_policy,
+        r.enabled,
+        r.bound_thread_id,
+        r.fresh_session,
+    )
+);
+closed_frame!(closed_delete_scheduled_task, (String, String, String), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    scheduled_task_id: String
+}, |r: Raw| (r.req_id, r.client_request_id, r.scheduled_task_id));
+closed_frame!(closed_run_scheduled_task, (String, String, String), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    scheduled_task_id: String
+}, |r: Raw| (r.req_id, r.client_request_id, r.scheduled_task_id));
 
 #[allow(clippy::too_many_arguments)]
 fn write_remove_worktree<S: serde::Serializer>(

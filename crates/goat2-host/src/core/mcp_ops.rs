@@ -3516,6 +3516,17 @@ impl McpHost for Host {
         ) {
             return internal(e);
         }
+        if self
+            .inner
+            .scheduled_tasks
+            .is_scheduled_task_origin(self, &caller.thread_id, &caller.run_id)
+            .await
+            .unwrap_or(false)
+        {
+            self.inner
+                .scheduled_tasks
+                .mark_scheduled_descendant(child.id.clone());
+        }
         let wait = args.mode == Some(StartMode::Wait);
         // Register the waiter before the child can finish; the run owns this child as a
         // wait-mode child until it ends, even if the wait times out.

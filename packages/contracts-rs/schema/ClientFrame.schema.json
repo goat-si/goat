@@ -1352,6 +1352,7 @@
       "description": "Trigger configuration for a scheduled task.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "properties": {
             "everyMs": {
               "format": "uint64",
@@ -1371,8 +1372,10 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "timeOfDay": {
+              "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
               "type": "string"
             },
             "type": {
@@ -1386,6 +1389,8 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "maxItems": 7,
+              "minItems": 1,
               "type": [
                 "array",
                 "null"
@@ -1399,6 +1404,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "allowChecksWithoutPullRequest": {
               "type": [
@@ -1420,6 +1426,7 @@
               "items": {
                 "$ref": "#/$defs/ScheduledTaskWebhookFilter"
               },
+              "maxItems": 16,
               "type": [
                 "array",
                 "null"
@@ -1427,8 +1434,8 @@
             },
             "maxDeliveryAgeMinutes": {
               "format": "uint32",
-              "maximum": 4294967295,
-              "minimum": 0,
+              "maximum": 1440,
+              "minimum": 1,
               "type": [
                 "integer",
                 "null"
@@ -1457,9 +1464,12 @@
       ]
     },
     "ScheduledTaskWebhookDedupe": {
+      "additionalProperties": false,
       "description": "Deduplication and coalescing rules for webhook triggers.",
       "properties": {
         "coalesceKey": {
+          "maxLength": 256,
+          "minLength": 1,
           "type": [
             "string",
             "null"
@@ -1467,14 +1477,16 @@
         },
         "coalesceWindowSeconds": {
           "format": "uint32",
-          "maximum": 4294967295,
-          "minimum": 0,
+          "maximum": 3600,
+          "minimum": 10,
           "type": [
             "integer",
             "null"
           ]
         },
         "replayKey": {
+          "maxLength": 256,
+          "minLength": 1,
           "type": [
             "string",
             "null"
@@ -1484,12 +1496,15 @@
       "type": "object"
     },
     "ScheduledTaskWebhookFilter": {
+      "additionalProperties": false,
       "description": "Single JSON-path filter predicate for webhook triggers.",
       "properties": {
         "op": {
           "$ref": "#/$defs/ScheduledTaskWebhookFilterOp"
         },
         "path": {
+          "maxLength": 256,
+          "minLength": 1,
           "type": "string"
         },
         "value": true
@@ -1512,6 +1527,7 @@
       "type": "string"
     },
     "ScheduledTaskWebhookSignature": {
+      "additionalProperties": false,
       "description": "Non-secret webhook signature verification metadata.",
       "properties": {
         "encoding": {
@@ -1521,9 +1537,12 @@
           ]
         },
         "header": {
+          "maxLength": 256,
+          "minLength": 1,
           "type": "string"
         },
         "prefix": {
+          "maxLength": 64,
           "type": [
             "string",
             "null"
@@ -1536,6 +1555,8 @@
           ]
         },
         "secretRef": {
+          "maxLength": 256,
+          "minLength": 1,
           "type": [
             "string",
             "null"
@@ -7825,6 +7846,7 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
       "description": "List scheduled tasks on this host, optionally filtered by `projectId`.",
       "properties": {
         "clientRequestId": {
@@ -7833,6 +7855,8 @@
           "type": "string"
         },
         "projectId": {
+          "maxLength": 256,
+          "minLength": 1,
           "type": [
             "string",
             "null"
@@ -7856,9 +7880,12 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
       "description": "Create a persistent scheduled task on this host.",
       "properties": {
         "boundThreadId": {
+          "maxLength": 256,
+          "minLength": 1,
           "type": [
             "string",
             "null"
@@ -7892,12 +7919,16 @@
           ]
         },
         "projectId": {
+          "maxLength": 256,
+          "minLength": 1,
           "type": [
             "string",
             "null"
           ]
         },
         "prompt": {
+          "maxLength": 120000,
+          "minLength": 1,
           "type": "string"
         },
         "reqId": {
@@ -7909,6 +7940,8 @@
           "$ref": "#/$defs/ScheduledTaskSchedule"
         },
         "title": {
+          "maxLength": 200,
+          "minLength": 1,
           "type": [
             "string",
             "null"
@@ -7929,6 +7962,7 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
       "description": "Partially update an existing scheduled task on this host.",
       "properties": {
         "boundThreadId": {
@@ -7965,6 +7999,8 @@
           ]
         },
         "prompt": {
+          "maxLength": 120000,
+          "minLength": 1,
           "type": [
             "string",
             "null"
@@ -7986,9 +8022,13 @@
           ]
         },
         "scheduledTaskId": {
+          "maxLength": 256,
+          "minLength": 1,
           "type": "string"
         },
         "title": {
+          "maxLength": 200,
+          "minLength": 1,
           "type": [
             "string",
             "null"
@@ -8008,6 +8048,7 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
       "description": "Permanently delete a scheduled task on this host.",
       "properties": {
         "clientRequestId": {
@@ -8021,6 +8062,8 @@
           "type": "string"
         },
         "scheduledTaskId": {
+          "maxLength": 256,
+          "minLength": 1,
           "type": "string"
         },
         "type": {
@@ -8037,6 +8080,7 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
       "description": "Trigger an immediate manual run of a scheduled task on this host.",
       "properties": {
         "clientRequestId": {
@@ -8050,6 +8094,8 @@
           "type": "string"
         },
         "scheduledTaskId": {
+          "maxLength": 256,
+          "minLength": 1,
           "type": "string"
         },
         "type": {

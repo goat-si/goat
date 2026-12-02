@@ -52,6 +52,7 @@ pub struct ScheduledTaskService {
     dispatching: Arc<Mutex<HashSet<String>>>,
     running: Arc<AtomicBool>,
     active_runs: Arc<Mutex<HashMap<String, ActiveScheduledRun>>>,
+    scheduled_descendants: Arc<Mutex<HashSet<ThreadId>>>,
 }
 
 impl ScheduledTaskService {
@@ -67,6 +68,7 @@ impl ScheduledTaskService {
             dispatching: Arc::new(Mutex::new(HashSet::new())),
             running: Arc::new(AtomicBool::new(false)),
             active_runs: Arc::new(Mutex::new(HashMap::new())),
+            scheduled_descendants: Arc::new(Mutex::new(HashSet::new())),
         }))
     }
 
@@ -80,6 +82,7 @@ impl ScheduledTaskService {
             dispatching: Arc::new(Mutex::new(HashSet::new())),
             running: Arc::new(AtomicBool::new(false)),
             active_runs: Arc::new(Mutex::new(HashMap::new())),
+            scheduled_descendants: Arc::new(Mutex::new(HashSet::new())),
         }))
     }
 
@@ -88,79 +91,187 @@ impl ScheduledTaskService {
         self.running.load(Ordering::SeqCst)
     }
 
-    /// Returns `true` if `(thread_id, run_id)` is currently executing a scheduled task firing
-    /// (either on a fresh unbound thread or a bound user thread). Used to hard-block recursive
-    /// `schedule.create` calls from scheduled task runs.
-    pub async fn is_scheduled_task_run(
+    /// Mark a child or launched thread spawned during a scheduled task run so it cannot bypass
+    /// the recursive scheduling hard-block.
+    pub(crate) fn mark_scheduled_descendant(&self, thread_id: ThreadId) {
+        let mut guard = self
+            .scheduled_descendants
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        guard.insert(thread_id);
+    }
+
+    /// Returns `Ok(true)` if `(thread_id, run_id)` is executing a scheduled task firing OR was
+    /// spawned/launched by a scheduled task run (including transitive descendants).
+    /// Returns `Err(())` if thread logs cannot be read so callers fail closed.
+    pub async fn is_scheduled_task_origin(
         &self,
         host: &Host,
         thread_id: &ThreadId,
         run_id: &RunId,
-    ) -> bool {
-        // Fast path: check active in-memory scheduled firings (covers both fresh-thread and
-        // bound-thread runs, including the window right before `RunStarted` reaches the watcher).
+    ) -> Result<bool, ()> {
+        // Fast path 1: descendant threads explicitly marked when spawned from a scheduled run.
         {
-            let active = self.active_runs.lock().unwrap_or_else(|p| p.into_inner());
-            let fold = host.inner.store.fold(thread_id);
-            for entry in active.values() {
-                if &entry.thread_id != thread_id {
-                    continue;
-                }
-                if entry.run_id.as_ref() == Some(run_id) {
-                    return true;
-                }
-                if entry.fresh_thread && entry.run_id.is_none() {
-                    return true;
-                }
-                if let (Some(input_id), Some(fold)) = (entry.input_id.as_ref(), fold.as_ref())
-                    && fold.active_run_id.as_ref() == Some(run_id)
-                    && fold.active_run_input_ids.contains(input_id)
-                {
-                    return true;
-                }
+            let descendants = self
+                .scheduled_descendants
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if descendants.contains(thread_id) {
+                return Ok(true);
             }
         }
 
-        // Durable fallback: inspect the thread log to see whether `run_id`'s starting inputs
-        // include a scheduled firing (`InputSource::System` with `fire_` client request ID).
-        let store = host.inner.store.clone();
-        let tid = thread_id.clone();
-        let rid = run_id.clone();
-        tokio::task::spawn_blocking(move || {
-            let Ok(lines) = store.read_after(&tid, 0) else {
-                return false;
-            };
-            let mut scheduled_inputs: HashSet<InputId> = HashSet::new();
-            for line in &lines {
-                match &line.event {
-                    LogEvent::InputAccepted(input)
-                        if input.from == InputSource::System
-                            && input.client_request_id.starts_with(SCHEDULED_FIRING_PREFIX) =>
-                    {
-                        scheduled_inputs.insert(input.input_id.clone());
+        // Fast path 2: active in-memory scheduled firings (covers both fresh-thread and
+        // bound-thread runs, including the window right before `RunStarted` reaches the watcher).
+        let active_snapshot: Vec<ActiveScheduledRun> = {
+            let active = self.active_runs.lock().unwrap_or_else(|p| p.into_inner());
+            active.values().cloned().collect()
+        };
+        let is_active_match = |tid: &ThreadId, rid: Option<&RunId>| -> bool {
+            let fold = host.inner.store.fold(tid);
+            for entry in &active_snapshot {
+                if &entry.thread_id != tid {
+                    continue;
+                }
+                if let Some(target_rid) = rid {
+                    if entry.run_id.as_ref() == Some(target_rid) {
+                        return true;
                     }
-                    LogEvent::RunStarted(started)
-                        if started.run_id == rid
-                            && started
-                                .input_ids
-                                .iter()
-                                .any(|id| scheduled_inputs.contains(id)) =>
+                    if entry.fresh_thread && entry.run_id.is_none() {
+                        return true;
+                    }
+                    if let (Some(input_id), Some(fold)) = (entry.input_id.as_ref(), fold.as_ref())
+                        && fold.active_run_id.as_ref() == Some(target_rid)
+                        && fold.active_run_input_ids.contains(input_id)
                     {
                         return true;
                     }
-                    LogEvent::InputDelivered(delivered)
-                        if delivered.run_id == rid
-                            && scheduled_inputs.contains(&delivered.input_id) =>
-                    {
-                        return true;
-                    }
-                    _ => {}
+                } else {
+                    return true;
                 }
             }
             false
+        };
+        if is_active_match(thread_id, Some(run_id)) {
+            return Ok(true);
+        }
+
+        // Durable check: inspect the thread log and walk `parent` / `launched_by` ancestry
+        // (fail-closed on any log read error).
+        let store = host.inner.store.clone();
+        let descendants_snapshot: HashSet<ThreadId> = {
+            let descendants = self
+                .scheduled_descendants
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            descendants.clone()
+        };
+        let start_tid = thread_id.clone();
+        let start_rid = run_id.clone();
+        tokio::task::spawn_blocking(move || {
+            const MAX_ANCESTRY_DEPTH: usize = 16;
+            let mut visited: HashSet<ThreadId> = HashSet::new();
+            let mut cur_tid = start_tid;
+            let mut cur_rid: Option<RunId> = Some(start_rid);
+
+            for _ in 0..MAX_ANCESTRY_DEPTH {
+                if !visited.insert(cur_tid.clone()) {
+                    break;
+                }
+                if descendants_snapshot.contains(&cur_tid) {
+                    return Ok(true);
+                }
+                let lines = store.read_after(&cur_tid, 0).map_err(|_| ())?;
+                let mut scheduled_inputs: HashSet<InputId> = HashSet::new();
+                let mut first_input_is_scheduled: Option<bool> = None;
+                for line in &lines {
+                    match &line.event {
+                        LogEvent::InputAccepted(input) => {
+                            let is_sched = input.from == InputSource::System
+                                && input.client_request_id.starts_with(SCHEDULED_FIRING_PREFIX);
+                            if first_input_is_scheduled.is_none() {
+                                first_input_is_scheduled = Some(is_sched);
+                            }
+                            if is_sched {
+                                scheduled_inputs.insert(input.input_id.clone());
+                            }
+                        }
+                        LogEvent::RunStarted(started)
+                            if cur_rid.as_ref() == Some(&started.run_id)
+                                && started
+                                    .input_ids
+                                    .iter()
+                                    .any(|id| scheduled_inputs.contains(id)) =>
+                        {
+                            return Ok(true);
+                        }
+                        LogEvent::InputDelivered(delivered)
+                            if cur_rid.as_ref() == Some(&delivered.run_id)
+                                && scheduled_inputs.contains(&delivered.input_id) =>
+                        {
+                            return Ok(true);
+                        }
+                        _ => {}
+                    }
+                }
+                // For an ancestor reached via `launched_by` without a recorded `run_id`,
+                // treat a fresh scheduled thread (whose first input was a scheduled firing)
+                // as scheduled origin.
+                if cur_rid.is_none() && first_input_is_scheduled == Some(true) {
+                    return Ok(true);
+                }
+
+                let Some(card) = store.card(&cur_tid) else {
+                    break;
+                };
+                if let Some(parent_ref) = card.parent {
+                    let parent_tid = parent_ref.thread_id;
+                    let parent_rid = parse_parent_run_from_item_id(parent_ref.by_item_id.as_str())
+                        .or_else(|| find_parent_run_for_child(&store, &parent_tid, &cur_tid));
+                    if active_snapshot.iter().any(|entry| {
+                        entry.thread_id == parent_tid
+                            && match parent_rid.as_ref() {
+                                Some(rid) => {
+                                    entry.run_id.as_ref() == Some(rid)
+                                        || (entry.fresh_thread && entry.run_id.is_none())
+                                }
+                                None => true,
+                            }
+                    }) {
+                        return Ok(true);
+                    }
+                    cur_tid = parent_tid;
+                    cur_rid = parent_rid;
+                } else if let Some(lineage) = card.launched_by
+                    && lineage.environment_id.is_none()
+                {
+                    let launcher_tid = ThreadId::new(lineage.thread_id.as_str().to_owned());
+                    let launcher_rid = lineage
+                        .run_id
+                        .as_ref()
+                        .map(|r| RunId::new(r.as_str().to_owned()));
+                    if active_snapshot.iter().any(|entry| {
+                        entry.thread_id == launcher_tid
+                            && match launcher_rid.as_ref() {
+                                Some(rid) => {
+                                    entry.run_id.as_ref() == Some(rid)
+                                        || (entry.fresh_thread && entry.run_id.is_none())
+                                }
+                                None => true,
+                            }
+                    }) {
+                        return Ok(true);
+                    }
+                    cur_tid = launcher_tid;
+                    cur_rid = launcher_rid;
+                } else {
+                    break;
+                }
+            }
+            Ok(false)
         })
         .await
-        .unwrap_or(false)
+        .map_err(|_| ())?
     }
 
     /// Current Unix epoch milliseconds from the configured clock.
@@ -669,10 +780,11 @@ impl ScheduledTaskService {
             return;
         }
         self.running.store(true, Ordering::SeqCst);
+        let running_guard = RunningGuard(Arc::clone(&self.running));
         let service = Arc::clone(self);
         let host_clone = host.clone();
         let handle = tokio::spawn(async move {
-            let _running_guard = RunningGuard(Arc::clone(&service.running));
+            let _running_guard = running_guard;
             service.ticker_loop(host_clone).await;
         });
         host.track(&handle);
@@ -1290,6 +1402,36 @@ impl ScheduledTaskService {
     }
 }
 
+/// Extract the parent `RunId` encoded in `ParentRef::by_item_id` (`mcp:<run_id>:thread.start:...`).
+fn parse_parent_run_from_item_id(by_item_id: &str) -> Option<RunId> {
+    let rest = by_item_id.strip_prefix("mcp:")?;
+    let (run_id, _) = rest.split_once(":thread.start:")?;
+    (!run_id.is_empty()).then(|| RunId::new(run_id.to_owned()))
+}
+
+/// Find the parent `RunId` that was active when `ChildStarted { child_thread_id }` was appended.
+fn find_parent_run_for_child(
+    store: &Arc<dyn crate::store::ThreadStore>,
+    parent_tid: &ThreadId,
+    child_tid: &ThreadId,
+) -> Option<RunId> {
+    let lines = store.read_after(parent_tid, 0).ok()?;
+    let mut active_run: Option<RunId> = None;
+    for line in &lines {
+        match &line.event {
+            LogEvent::RunStarted(started) => active_run = Some(started.run_id.clone()),
+            LogEvent::RunFinished(finished) if active_run.as_ref() == Some(&finished.run_id) => {
+                active_run = None;
+            }
+            LogEvent::ChildStarted(child) if &child.child_thread_id == child_tid => {
+                return active_run;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Returns `true` when an assistant reply starts with the `[SILENT]` suppression sentinel.
 pub(crate) fn is_silent_reply(text: &str) -> bool {
     let trimmed = text.trim();
@@ -1308,7 +1450,7 @@ pub(crate) fn should_notify_for_run(
 ) -> bool {
     let silent = reply.is_some_and(is_silent_reply);
     match policy {
-        StoredNotificationPolicy::AllRuns => !(succeeded && silent),
+        StoredNotificationPolicy::AllRuns => true,
         StoredNotificationPolicy::FailedRunsOnly => !succeeded,
         StoredNotificationPolicy::ImportantUpdates => !succeeded || !silent,
     }
@@ -1384,39 +1526,33 @@ async fn read_run_reply_and_notified(
     thread_id: &ThreadId,
     run_id: Option<&RunId>,
 ) -> (Option<String>, bool) {
+    let Some(rid) = run_id.cloned() else {
+        return (None, false);
+    };
     let thread_store = host.inner.store.clone();
     let tid = thread_id.clone();
-    let rid = run_id.cloned();
     tokio::task::spawn_blocking(move || {
         let mut last_assistant_text: Option<String> = None;
         let mut already_notified = false;
         if let Ok(lines) = thread_store.read_after(&tid, 0) {
             for line in &lines {
                 match &line.event {
-                    LogEvent::ItemCompleted(done) => {
-                        let run_matches = match &rid {
-                            Some(target) => done.run_id == *target,
-                            None => true,
-                        };
-                        if run_matches
-                            && done.item.parent_item_id.is_none()
-                            && let TurnItemBody::AssistantMessage { text, .. } = &done.item.body
-                        {
+                    LogEvent::ItemCompleted(done)
+                        if done.run_id == rid && done.item.parent_item_id.is_none() =>
+                    {
+                        if let TurnItemBody::AssistantMessage { text, .. } = &done.item.body {
                             last_assistant_text = Some(text.clone());
                         }
                     }
-                    LogEvent::UserNotified(notified) if rid.is_some() && notified.run_id == rid => {
+                    LogEvent::UserNotified(notified)
+                        if notified.run_id.as_ref() == Some(&rid)
+                            && notified.kind == NotifyKind::Result =>
+                    {
                         already_notified = true;
                     }
                     _ => {}
                 }
             }
-        }
-        if last_assistant_text.is_none()
-            && let Some(card) = thread_store.card(&tid)
-            && !card.latest_answer_excerpt.is_empty()
-        {
-            last_assistant_text = Some(card.latest_answer_excerpt);
         }
         (last_assistant_text, already_notified)
     })

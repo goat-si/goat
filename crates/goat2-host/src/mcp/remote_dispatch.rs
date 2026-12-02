@@ -1466,7 +1466,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             thread_title: normalized_launcher_title(&caller_card.title),
             via: Some(LaunchLineageVia::ThreadLaunch),
             work_kind: None,
-            run_id: None,
+            run_id: ProjectText::parse(caller.run_id.as_str()).ok(),
         });
     let card = match create_thread(
         host,
@@ -1531,6 +1531,17 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             },
         );
         host.inner.remote_dispatch.persist_locked(&guard.persisted);
+    }
+    if host
+        .inner
+        .scheduled_tasks
+        .is_scheduled_task_origin(host, &caller.thread_id, &caller.run_id)
+        .await
+        .unwrap_or(false)
+    {
+        host.inner
+            .scheduled_tasks
+            .mark_scheduled_descendant(card.id.clone());
     }
     if notify_on_completion && report_delivery == ReportDeliveryMode::Wake {
         spawn_local_completion_watcher(

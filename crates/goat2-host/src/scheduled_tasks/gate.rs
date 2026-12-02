@@ -372,21 +372,34 @@ pub(crate) async fn fence_and_authorize_schedule_write(
     let fenced = host.fence_lock(&caller.thread_id).lock_owned().await;
     let card = check_preconditions(host, caller)?;
 
-    // Hard-block recursive schedule.create from any active scheduled task run before opening
-    // any approval card or consuming an idempotency key.
-    if path == "schedule.create"
-        && host
+    // Hard-block recursive `schedule.create` and `schedule.run` from any active scheduled task
+    // run (or child/launched descendant of one) before opening any approval card or consuming
+    // an idempotency key. Fail closed if lineage logs cannot be read.
+    if matches!(path, "schedule.create" | "schedule.run") {
+        match host
             .inner
             .scheduled_tasks
-            .is_scheduled_task_run(host, &caller.thread_id, &caller.run_id)
+            .is_scheduled_task_origin(host, &caller.thread_id, &caller.run_id)
             .await
-    {
-        return Err(SurfaceResult::err(
-            ErrorCode::PermissionDenied,
-            "recursive_schedule_forbidden",
-            "Scheduled task runs cannot recursively create scheduled tasks.",
-            false,
-        ));
+        {
+            Ok(true) => {
+                let verb = if path == "schedule.run" {
+                    "trigger"
+                } else {
+                    "create"
+                };
+                return Err(SurfaceResult::err(
+                    ErrorCode::PermissionDenied,
+                    "recursive_schedule_forbidden",
+                    format!(
+                        "Scheduled task runs (and threads they spawn) cannot recursively {verb} scheduled tasks."
+                    ),
+                    false,
+                ));
+            }
+            Ok(false) => {}
+            Err(()) => return Err(unavailable()),
+        }
     }
 
     // `schedule.run` always requires full-access mode.

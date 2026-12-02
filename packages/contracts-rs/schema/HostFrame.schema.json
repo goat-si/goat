@@ -10142,6 +10142,7 @@
       "description": "Trigger configuration for a scheduled task.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "properties": {
             "everyMs": {
               "format": "uint64",
@@ -10161,8 +10162,10 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "timeOfDay": {
+              "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
               "type": "string"
             },
             "type": {
@@ -10176,6 +10179,8 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "maxItems": 7,
+              "minItems": 1,
               "type": [
                 "array",
                 "null"
@@ -10189,6 +10194,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "allowChecksWithoutPullRequest": {
               "type": [
@@ -10210,6 +10216,7 @@
               "items": {
                 "$ref": "#/$defs/ScheduledTaskWebhookFilter"
               },
+              "maxItems": 16,
               "type": [
                 "array",
                 "null"
@@ -10217,8 +10224,8 @@
             },
             "maxDeliveryAgeMinutes": {
               "format": "uint32",
-              "maximum": 4294967295,
-              "minimum": 0,
+              "maximum": 1440,
+              "minimum": 1,
               "type": [
                 "integer",
                 "null"
@@ -10373,9 +10380,12 @@
       "type": "object"
     },
     "ScheduledTaskWebhookDedupe": {
+      "additionalProperties": false,
       "description": "Deduplication and coalescing rules for webhook triggers.",
       "properties": {
         "coalesceKey": {
+          "maxLength": 256,
+          "minLength": 1,
           "type": [
             "string",
             "null"
@@ -10383,14 +10393,16 @@
         },
         "coalesceWindowSeconds": {
           "format": "uint32",
-          "maximum": 4294967295,
-          "minimum": 0,
+          "maximum": 3600,
+          "minimum": 10,
           "type": [
             "integer",
             "null"
           ]
         },
         "replayKey": {
+          "maxLength": 256,
+          "minLength": 1,
           "type": [
             "string",
             "null"
@@ -10400,12 +10412,15 @@
       "type": "object"
     },
     "ScheduledTaskWebhookFilter": {
+      "additionalProperties": false,
       "description": "Single JSON-path filter predicate for webhook triggers.",
       "properties": {
         "op": {
           "$ref": "#/$defs/ScheduledTaskWebhookFilterOp"
         },
         "path": {
+          "maxLength": 256,
+          "minLength": 1,
           "type": "string"
         },
         "value": true
@@ -10428,6 +10443,7 @@
       "type": "string"
     },
     "ScheduledTaskWebhookSignature": {
+      "additionalProperties": false,
       "description": "Non-secret webhook signature verification metadata.",
       "properties": {
         "encoding": {
@@ -10437,9 +10453,12 @@
           ]
         },
         "header": {
+          "maxLength": 256,
+          "minLength": 1,
           "type": "string"
         },
         "prefix": {
+          "maxLength": 64,
           "type": [
             "string",
             "null"
@@ -10452,6 +10471,8 @@
           ]
         },
         "secretRef": {
+          "maxLength": 256,
+          "minLength": 1,
           "type": [
             "string",
             "null"

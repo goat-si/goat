@@ -1613,3 +1613,271 @@ async fn mcp_schedule_writes_enforce_run_fence_for_ended_runs() {
 
     env.shutdown().await;
 }
+
+#[tokio::test]
+async fn scheduled_runs_and_descendant_threads_cannot_recursively_create_or_run_schedules() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock: ScheduleClock = Arc::new(|| 1_764_616_800_000);
+    let env = TestEnv::start(dir.path(), clock, false).await;
+
+    let origin_tid = start_thread(
+        &env.host,
+        "origin-full-access",
+        Some(RuntimeMode::FullAccess),
+    )
+    .await;
+    let origin_token = live_token(&env.host, &env.fake, &origin_tid).await;
+
+    // Create a fresh-thread task from the normal human thread.
+    let created = goat_call(
+        &env.mcp_url,
+        &origin_token,
+        "schedule.create",
+        json!({
+            "title": "Fresh task",
+            "prompt": "Check system health",
+            "bindToCurrentThread": false,
+            "schedule": { "type": "interval", "everyMs": 60_000 }
+        }),
+    )
+    .await;
+    assert_eq!(created["status"], "ok", "{created}");
+    let task_id = created["value"]["scheduledTaskId"]
+        .as_str()
+        .expect("task id")
+        .to_owned();
+
+    // Trigger the task manually from the normal human thread (allowed in FullAccess).
+    let run_res = goat_call(
+        &env.mcp_url,
+        &origin_token,
+        "schedule.run",
+        json!({ "taskId": task_id }),
+    )
+    .await;
+    assert_eq!(run_res["status"], "ok", "{run_res}");
+    let sched_tid = ThreadId::new(
+        run_res["value"]["threadId"]
+            .as_str()
+            .expect("scheduled thread id")
+            .to_owned(),
+    );
+    let sched_token = live_token(&env.host, &env.fake, &sched_tid).await;
+
+    // 1. Direct `schedule.run` from the scheduled run must be hard-blocked!
+    let self_run = goat_call(
+        &env.mcp_url,
+        &sched_token,
+        "schedule.run",
+        json!({ "taskId": task_id }),
+    )
+    .await;
+    assert_eq!(self_run["status"], "error", "{self_run}");
+    assert_eq!(self_run["error"]["reason"], "recursive_schedule_forbidden");
+
+    // 2. Spawning a child thread (`task.create`) from the scheduled run must carry
+    //    scheduled-origin taint so the child cannot bypass recursion blocking.
+    let child_start = goat_call(
+        &env.mcp_url,
+        &sched_token,
+        "task.create",
+        json!({
+            "task": "Attempt to schedule from child",
+            "title": "Scheduled child"
+        }),
+    )
+    .await;
+    assert_eq!(child_start["status"], "ok", "{child_start}");
+    let child_tid = ThreadId::new(
+        child_start["value"]["started"]["childThreadId"]
+            .as_str()
+            .expect("child thread id")
+            .to_owned(),
+    );
+    let child_token = live_token(&env.host, &env.fake, &child_tid).await;
+
+    let child_create = goat_call(
+        &env.mcp_url,
+        &child_token,
+        "schedule.create",
+        json!({
+            "prompt": "Bypass from child",
+            "schedule": { "type": "interval", "everyMs": 60_000 }
+        }),
+    )
+    .await;
+    assert_eq!(child_create["status"], "error", "{child_create}");
+    assert_eq!(
+        child_create["error"]["reason"],
+        "recursive_schedule_forbidden"
+    );
+
+    let child_run = goat_call(
+        &env.mcp_url,
+        &child_token,
+        "schedule.run",
+        json!({ "taskId": task_id }),
+    )
+    .await;
+    assert_eq!(child_run["status"], "error", "{child_run}");
+    assert_eq!(child_run["error"]["reason"], "recursive_schedule_forbidden");
+
+    env.shutdown().await;
+}
+
+#[tokio::test]
+async fn ws_scheduled_task_frames_are_closed_bounded_and_validate_bound_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock: ScheduleClock = Arc::new(|| 1_764_616_800_000);
+    let env = TestEnv::start(dir.path(), clock, false).await;
+
+    // 1. Unknown field (e.g. misspelled `boundThreadID`) must fail closed deserialization.
+    let bad_frame = serde_json::from_value::<goat2_contracts::ClientFrame>(json!({
+        "type": "create_scheduled_task",
+        "reqId": "r-bad",
+        "clientRequestId": "c-bad",
+        "prompt": "Check",
+        "schedule": { "type": "interval", "everyMs": 60_000 },
+        "boundThreadID": "typo"
+    }));
+    assert!(bad_frame.is_err(), "unknown fields must be rejected");
+
+    // 2. Oversized prompt (> 120_000 UTF-16 units) is rejected with InvalidRequest.
+    let huge_prompt = "x".repeat(120_001);
+    let too_big = env
+        .host
+        .command(goat2_contracts::ClientFrame::CreateScheduledTask {
+            req_id: "r-big".into(),
+            client_request_id: "c-big".into(),
+            project_id: None,
+            title: None,
+            prompt: huge_prompt,
+            schedule: goat2_contracts::ScheduledTaskSchedule::Interval { every_ms: 60_000 },
+            notification_policy: None,
+            enabled: None,
+            bound_thread_id: None,
+            fresh_session: None,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        too_big.code,
+        goat2_contracts::AgentSurfaceErrorCode::InvalidRequest
+    );
+
+    // 3. Nonexistent boundThreadId is rejected with ThreadNotFound.
+    let missing_bound = env
+        .host
+        .command(goat2_contracts::ClientFrame::CreateScheduledTask {
+            req_id: "r-missing-bound".into(),
+            client_request_id: "c-missing-bound".into(),
+            project_id: None,
+            title: None,
+            prompt: "Run on missing thread".into(),
+            schedule: goat2_contracts::ScheduledTaskSchedule::Interval { every_ms: 60_000 },
+            notification_policy: None,
+            enabled: None,
+            bound_thread_id: Some("does-not-exist".into()),
+            fresh_session: None,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(missing_bound.reason, "thread_not_found");
+
+    // 4. Create a project and a thread inside it; binding without projectId inherits the thread's project.
+    let proj_dir = dir.path().join("ws-proj");
+    std::fs::create_dir_all(&proj_dir).unwrap();
+    let proj_res = env
+        .host
+        .command(goat2_contracts::ClientFrame::CreateProject {
+            req_id: "p1".into(),
+            client_request_id: "p1".into(),
+            title: goat2_contracts::ProjectText::parse("WS Proj").unwrap(),
+            workspace_root: Some(
+                goat2_contracts::ProjectText::parse(&proj_dir.display().to_string()).unwrap(),
+            ),
+            create_workspace_root_if_missing: None,
+            default_model_selection: None,
+            scripts: None,
+        })
+        .await
+        .unwrap();
+    let proj_id = proj_res
+        .project_created
+        .expect("project_created")
+        .project
+        .id;
+    let bound_res = env
+        .host
+        .command(goat2_contracts::ClientFrame::StartThread {
+            attachments: None,
+            machine: None,
+            req_id: "st-p".into(),
+            client_request_id: "st-p".into(),
+            kind: ThreadKind::User,
+            title: Some("Proj thread".into()),
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "gpt-6-astra".into(),
+                options: None,
+            }),
+            runtime_mode: Some(RuntimeMode::FullAccess),
+            cwd: Some(proj_dir.display().to_string()),
+            project_id: Some(proj_id.clone()),
+            workspace_strategy: None,
+            text: None,
+            mode: None,
+        })
+        .await
+        .unwrap();
+    let bound_tid = bound_res.thread_id.expect("thread_id");
+
+    // Conflicting projectId + boundThreadId is rejected.
+    let conflict_proj = env
+        .host
+        .command(goat2_contracts::ClientFrame::CreateScheduledTask {
+            req_id: "r-conf".into(),
+            client_request_id: "c-conf".into(),
+            project_id: Some("other-project".into()),
+            title: None,
+            prompt: "Conflicting project".into(),
+            schedule: goat2_contracts::ScheduledTaskSchedule::Interval { every_ms: 60_000 },
+            notification_policy: None,
+            enabled: None,
+            bound_thread_id: Some(bound_tid.as_str().to_owned()),
+            fresh_session: None,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        conflict_proj.code,
+        goat2_contracts::AgentSurfaceErrorCode::InvalidRequest
+    );
+
+    // Omitted projectId inherits bound thread's project.
+    let created = env
+        .host
+        .command(goat2_contracts::ClientFrame::CreateScheduledTask {
+            req_id: "r-inherit".into(),
+            client_request_id: "c-inherit".into(),
+            project_id: None,
+            title: Some("Bound to project thread".into()),
+            prompt: "Ping project".into(),
+            schedule: goat2_contracts::ScheduledTaskSchedule::Interval { every_ms: 60_000 },
+            notification_policy: None,
+            enabled: None,
+            bound_thread_id: Some(bound_tid.as_str().to_owned()),
+            fresh_session: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        created.scheduled_task.expect("task").project_id,
+        proj_id.as_str()
+    );
+
+    env.shutdown().await;
+}

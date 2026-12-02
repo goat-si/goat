@@ -81,6 +81,8 @@ pub enum Reason {
     PairingNotFound,
     /// No scheduled task with that id exists.
     ScheduledTaskNotFound,
+    /// A scheduled task is already dispatching a firing.
+    ScheduledTaskBusy,
     /// create_phone_invite resent with the same clientRequestId (R-D; never a replay of the QR).
     InviteAlreadyCreated,
     /// An external operation may have succeeded, so repeating it is unsafe.
@@ -127,6 +129,7 @@ impl Reason {
             Self::AlreadyAnswered => "already_answered",
             Self::PairingNotFound => "pairing_not_found",
             Self::ScheduledTaskNotFound => "scheduled_task_not_found",
+            Self::ScheduledTaskBusy => "scheduled_task_busy",
             Self::InviteAlreadyCreated => "invite_already_created",
             Self::UnknownOutcome => "unknown_outcome",
             Self::HandoffPending => "handoff_pending",
@@ -162,6 +165,7 @@ impl Reason {
             | Self::IdentityChanged
             | Self::HandoffPending
             | Self::AlreadyAnswered
+            | Self::ScheduledTaskBusy
             | Self::InviteAlreadyCreated => AgentSurfaceErrorCode::Conflict,
             Self::ChildBudget | Self::PhonesFull | Self::SearchBusy => {
                 AgentSurfaceErrorCode::ResourceExhausted
@@ -181,7 +185,10 @@ impl Reason {
     pub fn retryable(self) -> bool {
         matches!(
             self,
-            Self::ChildBudget | Self::PhonesNotRevokedAtNode | Self::SearchBusy
+            Self::ChildBudget
+                | Self::PhonesNotRevokedAtNode
+                | Self::SearchBusy
+                | Self::ScheduledTaskBusy
         )
     }
 }

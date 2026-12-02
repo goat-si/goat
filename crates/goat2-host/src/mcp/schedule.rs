@@ -298,7 +298,11 @@ pub struct SchedulerStatusArgs {
 
 // ---------------------------------------------------------------- validation
 
-fn validate_nonblank_bounded(field: &str, raw: &str, max_utf16: usize) -> Result<(), String> {
+pub(crate) fn validate_nonblank_bounded(
+    field: &str,
+    raw: &str,
+    max_utf16: usize,
+) -> Result<(), String> {
     if raw.trim().is_empty() {
         return Err(format!("{field} must not be empty"));
     }
@@ -313,7 +317,7 @@ fn validate_nonblank_bounded(field: &str, raw: &str, max_utf16: usize) -> Result
     Ok(())
 }
 
-fn validate_prompt(prompt: &str) -> Result<(), String> {
+pub(crate) fn validate_prompt(prompt: &str) -> Result<(), String> {
     if prompt.trim().is_empty() {
         return Err("prompt must not be empty".into());
     }
@@ -325,7 +329,7 @@ fn validate_prompt(prompt: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_title(title: &str) -> Result<(), String> {
+pub(crate) fn validate_title(title: &str) -> Result<(), String> {
     validate_nonblank_bounded("title", title, MAX_TITLE_UTF16)
 }
 
@@ -333,7 +337,7 @@ fn validate_client_request_id(id: &str) -> Result<(), String> {
     validate_nonblank_bounded("clientRequestId", id, MAX_ID_UTF16)
 }
 
-fn validate_time_of_day(raw: &str) -> Result<(), String> {
+pub(crate) fn validate_time_of_day(raw: &str) -> Result<(), String> {
     let bytes = raw.as_bytes();
     if bytes.len() != 5
         || bytes[2] != b':'

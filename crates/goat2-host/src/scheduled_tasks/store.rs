@@ -24,20 +24,29 @@ use super::{
 /// Maximum catch-up grace window for fixed-time schedules (12 hours).
 const MAX_FIXED_TIME_GRACE_MS: i64 = 12 * 60 * 60 * 1000;
 
+/// Clamp legacy pre-existing interval schedules below `MIN_INTERVAL_MS` up to the minimum cadence
+/// so tasks saved before the 1-minute floor cannot spin on claim or tick.
+fn effective_schedule(schedule: &StoredSchedule) -> StoredSchedule {
+    match schedule {
+        StoredSchedule::Interval { every_ms } => StoredSchedule::Interval {
+            every_ms: (*every_ms).max(MIN_INTERVAL_MS),
+        },
+        other => other.clone(),
+    }
+}
+
 /// Compute the half-period catch-up grace window for a due scheduled task.
 /// Overdue firings beyond this window have `next_run_at_ms` advanced forward silently without
 /// dispatching so sleeping/restarted hosts never stampede stale scheduled runs.
 pub(crate) fn catch_up_grace_ms(schedule: &StoredSchedule, due_at_ms: i64) -> Option<i64> {
-    match schedule {
+    let schedule = effective_schedule(schedule);
+    match &schedule {
         StoredSchedule::Interval { every_ms } => {
-            if *every_ms == 0 {
-                return None;
-            }
             let half = (every_ms / 2).max(1);
             Some(i64::try_from(half).unwrap_or(i64::MAX))
         }
         StoredSchedule::FixedTime { .. } => {
-            let following_ms = compute_next_run_ms(schedule, due_at_ms)?;
+            let following_ms = compute_next_run_ms(&schedule, due_at_ms)?;
             let gap = following_ms.saturating_sub(due_at_ms);
             Some((gap / 2).clamp(MIN_INTERVAL_MS as i64, MAX_FIXED_TIME_GRACE_MS))
         }
@@ -487,7 +496,8 @@ impl ScheduleStore {
         let mut eligible = Vec::new();
         for mut task in due {
             let due_at_ms = task.next_run_at_ms.unwrap_or(now_ms);
-            let next_ms = compute_next_run_ms(&task.schedule, now_ms);
+            let effective = effective_schedule(&task.schedule);
+            let next_ms = compute_next_run_ms(&effective, now_ms);
             tx.execute(
                 "UPDATE scheduled_tasks SET next_run_at_ms = ?2, updated_at_ms = ?3 WHERE id = ?1",
                 params![task.id, next_ms, now_ms],
@@ -497,7 +507,7 @@ impl ScheduleStore {
             task.updated_at_ms = now_ms;
 
             let overdue_ms = now_ms.saturating_sub(due_at_ms);
-            if catch_up_grace_ms(&task.schedule, due_at_ms)
+            if catch_up_grace_ms(&effective, due_at_ms)
                 .is_some_and(|grace_ms| overdue_ms <= grace_ms)
             {
                 eligible.push(task);
