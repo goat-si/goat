@@ -19,6 +19,7 @@ import { SETTINGS_COMPUTER_USE_PATH } from "./SettingsMode.tsx";
 import { SETTINGS_GROUPS, settingsSection } from "./SettingsNav.tsx";
 import { PermissionsSettingsMain } from "./PermissionsPage.tsx";
 import { ComputerUseSettingsMain } from "./ComputerUseSettingsPage.tsx";
+import { threadKey } from "../host/threadIdentity.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -794,7 +795,9 @@ describe("Settings > Computer use", () => {
 
     const { container } = await renderWithHost(client, <ComputerUseSettingsMain />, true, 60);
 
-    expect(client.getSnapshot().state.cards[remoteThreadId]?.machine?.nodeId).toBe("remote-mac-studio");
+    // Remote cards are stored under their machine-scoped key (L1 S2), never under the bare thread id.
+    expect(client.getSnapshot().state.cards[threadKey(remoteThreadId, { nodeId: "remote-mac-studio" })]?.machine?.nodeId).toBe("remote-mac-studio");
+    expect(client.getSnapshot().state.cards[remoteThreadId]).toBeUndefined();
     const listFrames = fake.received.filter(
       (f): f is Extract<typeof f, { type: "list_computer_use_apps" }> => f.type === "list_computer_use_apps",
     );
