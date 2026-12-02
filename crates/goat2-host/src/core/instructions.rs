@@ -80,10 +80,6 @@ const RULE_MODELS_START_NATIVE: &str = "- Models: `provider.list` is the live ca
 
 const RULE_MODELS_START_NO_NATIVE: &str = "- Models: `provider.list` is the live catalog, custom models included. Put provider instance, model, and options in `target` on `thread.start`, then check the returned selection.";
 
-const RULE_WORKSPACES_WITH_HANDOFF: &str = "- Workspaces: use GOAT-managed worktrees for extra checkouts: `worktree.handoff` (this thread), `thread.launch` + `workspaceStrategy:{type:\"worktree\"}` (separate thread). Do not create ad-hoc worktrees or clones, or ask children to.";
-
-const RULE_WORKSPACES_NO_HANDOFF: &str = "- Workspaces: use GOAT-managed worktrees for extra checkouts: `thread.launch` + `workspaceStrategy:{type:\"worktree\"}` (separate thread). Do not create ad-hoc worktrees or clones, or ask children to.";
-
 const RULE_REMOTE_AGENTS: &str = "- Remote agents: `host` args dispatch to linked hosts. No remote DBs. Use shared `terminal.*` only for user-asked shell work; if a terminal grant is denied, ask the user and never use a hidden shell. Heavy/parallel work: pick the top `host.status {placement:{}}` host; avoid heavy work on critical hosts.";
 
 const RULE_WAITING: &str = "- Waiting: GOAT wakes this thread when a thread or task it started ends, asks, or loses its host; never poll or sleep: do other work, then end the turn, as after an async user question.";
@@ -190,14 +186,19 @@ pub fn orchestration_with_options(listed: impl Fn(&str) -> bool, native_subagent
     }
 
     if has_thread_launch {
-        push_rule(
-            &mut out,
-            if listed("worktree.handoff") {
-                RULE_WORKSPACES_WITH_HANDOFF
-            } else {
-                RULE_WORKSPACES_NO_HANDOFF
-            },
+        let mut rule =
+            String::from("- Workspaces: use GOAT-managed worktrees for extra checkouts: ");
+        if listed("worktree.handoff") {
+            rule.push_str("`worktree.handoff` (this thread), ");
+        }
+        rule.push_str(
+            "`thread.launch` + `workspaceStrategy:{type:\"worktree\"}` (separate thread)",
         );
+        if has_task_create {
+            rule.push_str(", `task.create` + `isolation:\"worktree\"` (child)");
+        }
+        rule.push_str(". Do not create ad-hoc worktrees or clones, or ask children to.");
+        push_rule(&mut out, &rule);
     }
 
     if listed("host.status") && listed("terminal.list") {
@@ -296,11 +297,311 @@ pub fn worktree_and_disk(listed: impl Fn(&str) -> bool) -> Option<String> {
     Some(out)
 }
 
+/// Pull-request workflow section (ported from v1 `GOAT_PULL_REQUEST_INSTRUCTIONS`), gated
+/// strictly on the `pull_request.*` paths this host serves.
+pub fn pull_requests(listed: impl Fn(&str) -> bool) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    if listed("pull_request.link") {
+        parts.push(
+            "Link each PR you create, take over, or push to with `pull_request.link` (full URL, each stack layer). If linking fails, say so. Skip PRs you only read or review."
+                .to_owned(),
+        );
+    }
+    if listed("pull_request.watch") {
+        let mut watch = String::from(
+            "Call `pull_request.watch` when asked to monitor, or when your work (a merge) waits on checks or reviews: push, then watch and end your turn. Otherwise act now or hand back. Children never watch, even if told to; their last line: PR <full URL>, head <SHA>, checks and reviews <state>. Links and watches persist across pushes. For PR waits, never poll or sleep.",
+        );
+        if listed("pull_request.unwatch") {
+            watch.push_str(" At handback, call `pull_request.unwatch`.");
+        }
+        parts.push(watch);
+    } else if listed("pull_request.unwatch") {
+        parts.push("At handback, stop monitoring with `pull_request.unwatch`.".to_owned());
+    }
+    let read_paths: Vec<&str> = [
+        "pull_request.list",
+        "pull_request.read",
+        "pull_request.checks",
+        "pull_request.activity",
+    ]
+    .into_iter()
+    .filter(|p| listed(p))
+    .collect();
+    if !read_paths.is_empty() {
+        let formatted: Vec<String> = read_paths.iter().map(|p| format!("`{p}`")).collect();
+        parts.push(format!(
+            "Inspect linked or specified PRs with {}.",
+            formatted.join(", ")
+        ));
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(format!("## GOAT pull requests\n\n{}", parts.join(" ")))
+}
+
+struct CatalogGroup {
+    label: &'static str,
+    paths: &'static [&'static str],
+}
+
+/// Complete grouped index of GOAT 2's implemented MCP catalog paths. Every entry is filtered at
+/// runtime through `listed` (plus session capability gates for `screen.run` and `code.run`) so
+/// unserved paths are never advertised. Verified by unit test against `src/mcp/registry.json` and
+/// `src/mcp/catalog/*.json`.
+const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
+    CatalogGroup {
+        label: "Core & cells",
+        paths: &["surface.describe", "surface.call", "code.run", "screen.run"],
+    },
+    CatalogGroup {
+        label: "Threads & tasks",
+        paths: &[
+            "thread.start",
+            "thread.launch",
+            "thread.status",
+            "thread.read",
+            "thread.diff",
+            "thread.list",
+            "thread.search",
+            "thread.send",
+            "thread.wait",
+            "thread.unwatch",
+            "thread.interrupt",
+            "thread.stop",
+            "thread.organize",
+            "thread.fork",
+            "thread.merge_back",
+            "thread.send_attachments",
+            "thread.report_result",
+            "task.create",
+            "task.read",
+            "task.cancel",
+            "origin.report",
+            "review_findings.record",
+            "review_findings.export",
+        ],
+    },
+    CatalogGroup {
+        label: "Queues & operations",
+        paths: &[
+            "queue.list",
+            "queue.read",
+            "queue.edit",
+            "queue.cancel",
+            "queue.reorder",
+            "queue.resume",
+            "queue.promote_to_steer",
+            "queued_run.start",
+            "operation.read",
+            "operation.wait",
+            "operation.cancel",
+        ],
+    },
+    CatalogGroup {
+        label: "Decisions, asks & handoffs",
+        paths: &[
+            "decision.request",
+            "decision.list",
+            "decision.read",
+            "decision.answer",
+            "decision.escalate",
+            "request.ask",
+            "handoff.create",
+            "handoff.withdraw",
+            "user.send",
+        ],
+    },
+    CatalogGroup {
+        label: "Pull requests",
+        paths: &[
+            "pull_request.link",
+            "pull_request.list",
+            "pull_request.watch",
+            "pull_request.unwatch",
+            "pull_request.read",
+            "pull_request.checks",
+            "pull_request.activity",
+        ],
+    },
+    CatalogGroup {
+        label: "Workspace, projects & worktrees",
+        paths: &[
+            "workspace.list",
+            "workspace.read",
+            "workspace.search",
+            "workspace.write",
+            "project.list",
+            "project.read",
+            "project.create",
+            "project.update",
+            "project.clone",
+            "project.delete",
+            "worktree.list",
+            "worktree.status",
+            "worktree.handoff",
+            "worktree.inventory",
+            "worktree.remove",
+            "worktree.cleanup",
+        ],
+    },
+    CatalogGroup {
+        label: "Terminals, visuals & attachments",
+        paths: &[
+            "terminal.list",
+            "terminal.read",
+            "terminal.open",
+            "terminal.write",
+            "terminal.clear",
+            "terminal.restart",
+            "terminal.close",
+            "html.render",
+            "attachment.prepare_upload",
+            "attachment.pending_list",
+            "attachment.discard",
+        ],
+    },
+    CatalogGroup {
+        label: "Memory & docs",
+        paths: &[
+            "memory.search",
+            "memory.read",
+            "memory.edit",
+            "memory.remember",
+            "memory.forget",
+            "memory.source",
+            "memory.status",
+            "docs.search",
+            "docs.read",
+        ],
+    },
+    CatalogGroup {
+        label: "Schedules & placement",
+        paths: &[
+            "schedule.create",
+            "schedule.list",
+            "schedule.update",
+            "schedule.delete",
+            "schedule.run",
+            "schedule.delivery_list",
+            "scheduler.status",
+        ],
+    },
+    CatalogGroup {
+        label: "Hosts, machines, SSH & updates",
+        paths: &[
+            "host.status",
+            "host.diagnostics",
+            "machine.status",
+            "machine.connect",
+            "machine.trust",
+            "machine.forget",
+            "machine.color_set",
+            "ssh.host_list",
+            "ssh.host_status",
+            "ssh.thread_launch",
+            "remote_update.status",
+            "remote_update.pre_stage",
+            "remote_update.apply_staged_restart",
+            "remote_update.rollback",
+        ],
+    },
+    CatalogGroup {
+        label: "Environment, providers & appearance",
+        paths: &[
+            "environment.read",
+            "environment.settings_read",
+            "environment.settings_update",
+            "environment.settings_schema",
+            "environment.usage",
+            "provider.list",
+            "provider.check",
+            "provider.set_enabled",
+            "provider.update",
+            "provider.set_default",
+            "appearance.theme_read",
+            "appearance.theme_set",
+        ],
+    },
+    CatalogGroup {
+        label: "Bots, skills, MCP, channels, secrets & CUA",
+        paths: &[
+            "bot.list",
+            "bot.read",
+            "bot.create",
+            "bot.update",
+            "bot.notes_read",
+            "bot.notes_change",
+            "skill.list",
+            "skill.set_enabled",
+            "mcp_server.list",
+            "mcp_server.status",
+            "channel.list",
+            "channel.status",
+            "secret.list",
+            "computer_use.request",
+            "computer_use.update",
+        ],
+    },
+];
+
+/// Compact, capability-gated index of every implemented GOAT MCP path on this host.
+/// Returns `None` when no catalog path is served.
+pub fn mcp_catalog(listed: impl Fn(&str) -> bool) -> Option<String> {
+    mcp_catalog_with_options(listed, true, true)
+}
+
+/// Like [mcp_catalog], additionally gating session-scoped tools (`screen.run`, `code.run`).
+pub fn mcp_catalog_with_options(
+    listed: impl Fn(&str) -> bool,
+    include_screen: bool,
+    include_code_mode: bool,
+) -> Option<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for group in MCP_CATALOG_GROUPS {
+        let active: Vec<String> = group
+            .paths
+            .iter()
+            .copied()
+            .filter(|path| match *path {
+                "screen.run" => include_screen && listed(path),
+                "code.run" => include_code_mode && listed(path),
+                _ => listed(path),
+            })
+            .map(|path| match path {
+                "surface.describe" => "`surface.describe` (`goat_describe`)".to_owned(),
+                "surface.call" => "`surface.call` (`goat_call`)".to_owned(),
+                "code.run" => "`code.run` (`goat_run`)".to_owned(),
+                "screen.run" => "`screen.run` (`goat_screen_run`)".to_owned(),
+                _ => format!("`{path}`"),
+            })
+            .collect();
+        if !active.is_empty() {
+            lines.push(format!("- {}: {}", group.label, active.join(", ")));
+        }
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "## GOAT MCP catalog\n\nCall paths below via `goat_call` `{{path,args}}` (call direct core/cell tools directly; inspect schemas with `goat_describe {{path}}`):\n\n{}",
+        lines.join("\n")
+    ))
+}
+
 /// What a minimal session appends to its engine's instructions: the development discipline always,
-/// the orchestration section only when the session has GOAT's tools (v1 `goatInstructionsText`).
+/// the orchestration, MCP catalog, and pull-request sections only when the session has GOAT's
+/// tools (v1 `goatInstructionsText`).
 pub fn session_text(has_goat_tools: bool, listed: impl Fn(&str) -> bool) -> String {
     if has_goat_tools {
-        format!("{DEVELOPMENT}\n\n{}", orchestration(listed))
+        let mut sections = vec![DEVELOPMENT.to_owned(), orchestration(&listed)];
+        if let Some(catalog) = mcp_catalog(&listed) {
+            sections.push(catalog);
+        }
+        if let Some(prs) = pull_requests(&listed) {
+            sections.push(prs);
+        }
+        sections.join("\n\n")
     } else {
         DEVELOPMENT.to_owned()
     }
@@ -444,9 +745,13 @@ pub fn runtime_info_text(
 /// Composes the full `append_system_prompt` for a GOAT 2 session:
 /// 1. `DEVELOPMENT` (always)
 /// 2. `orchestration_with_options` (when `has_goat_tools`)
-/// 3. `## Worktree and disk` (when `has_goat_tools` and `worktree.status` or `worktree.handoff` is listed)
-/// 4. `<browser>` core guidance (only when `has_goat_tools && browser && listed("screen.run")`)
-/// 5. `<runtime_info>` + active `<computer_use>` / `<screen_code>` sections (gated strictly on
+/// 3. `mcp_catalog_with_options` (when `has_goat_tools` and any catalog path is listed, gating
+///    `screen.run` and `code.run` on session capabilities)
+/// 4. `pull_requests` (when `has_goat_tools` and any `pull_request.*` path is listed)
+/// 5. `## Worktree and disk` (when `has_goat_tools` and `worktree.status` or `worktree.handoff` is listed)
+/// 6. `<code_mode>` core guidance (only when `has_goat_tools && code_mode_listed && listed("code.run")`)
+/// 7. `<browser>` core guidance (only when `has_goat_tools && browser && listed("screen.run")`)
+/// 8. `<runtime_info>` + active `<computer_use>` / `<screen_code>` sections (gated strictly on
 ///    live session capabilities and `listed("screen.run")`).
 pub fn compose_session_instructions(
     ctx: &SessionInstructionsContext,
@@ -455,6 +760,16 @@ pub fn compose_session_instructions(
     let mut sections: Vec<String> = vec![DEVELOPMENT.to_owned()];
     if ctx.has_goat_tools {
         sections.push(orchestration_with_options(&listed, ctx.native_subagents));
+        if let Some(catalog) = mcp_catalog_with_options(
+            &listed,
+            ctx.screen_code || ctx.browser || ctx.computer_use,
+            ctx.code_mode_listed,
+        ) {
+            sections.push(catalog);
+        }
+        if let Some(prs) = pull_requests(&listed) {
+            sections.push(prs);
+        }
         if ctx.code_mode_listed && listed("code.run") {
             sections.push(CODE_MODE_SKILL_CORE.to_owned());
         }
@@ -675,9 +990,11 @@ fn is_bare_slash_command(raw_text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
+    use std::path::Path;
 
-    fn assert_rule_lines_name_only_listed_paths(text: &str, listed: impl Fn(&str) -> bool) {
-        for line in text.lines().filter(|l| l.starts_with("- ")) {
+    fn assert_backticked_paths_listed(text: &str, listed: impl Fn(&str) -> bool) {
+        for line in text.lines() {
             let mut rest = line;
             while let Some(start) = rest.find('`') {
                 rest = &rest[start + 1..];
@@ -693,7 +1010,7 @@ mod tests {
                 if token == "terminal.*" {
                     assert!(
                         listed("terminal.list"),
-                        "rule mentions `terminal.*` when terminal.list is unlisted: {line}"
+                        "line mentions `terminal.*` when terminal.list is unlisted: {line}"
                     );
                     continue;
                 }
@@ -703,10 +1020,51 @@ mod tests {
                     && resource.chars().all(|c| c.is_ascii_lowercase() || c == '_')
                     && verb.chars().all(|c| c.is_ascii_lowercase() || c == '_')
                 {
-                    assert!(listed(token), "rule names unlisted path `{token}`: {line}");
+                    assert!(listed(token), "line names unlisted path `{token}`: {line}");
                 }
             }
         }
+    }
+
+    fn assert_rule_lines_name_only_listed_paths(text: &str, listed: impl Fn(&str) -> bool) {
+        let rules: String = text
+            .lines()
+            .filter(|l| l.starts_with("- "))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_backticked_paths_listed(&rules, listed);
+    }
+
+    fn load_implemented_mcp_catalog_paths() -> BTreeSet<String> {
+        let mcp_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/mcp");
+        let mut files = vec![mcp_dir.join("registry.json")];
+        let mut catalog_files: Vec<PathBuf> = std::fs::read_dir(mcp_dir.join("catalog"))
+            .expect("read src/mcp/catalog")
+            .filter_map(|entry| {
+                let path = entry.ok()?.path();
+                (path.extension().and_then(|e| e.to_str()) == Some("json")).then_some(path)
+            })
+            .collect();
+        catalog_files.sort();
+        files.extend(catalog_files);
+
+        let mut paths = BTreeSet::new();
+        for file in files {
+            let raw = std::fs::read_to_string(&file)
+                .unwrap_or_else(|e| panic!("failed to read {}: {e}", file.display()));
+            let entries: Vec<serde_json::Value> = serde_json::from_str(&raw)
+                .unwrap_or_else(|e| panic!("failed to parse {}: {e}", file.display()));
+            for entry in entries {
+                let path = entry["path"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("missing path in {}", file.display()));
+                assert!(
+                    paths.insert(path.to_owned()),
+                    "duplicate path `{path}` across MCP catalog files"
+                );
+            }
+        }
+        paths
     }
 
     #[test]
@@ -716,6 +1074,15 @@ mod tests {
         assert!(orchestration_with_options(|_| true, false).len() < 4000);
         assert!(orchestration(crate::mcp::listed).len() < 4000);
         assert!(orchestration_with_options(crate::mcp::listed, false).len() < 4000);
+        assert!(pull_requests(|_| true).expect("pull requests").len() < 4000);
+        assert!(
+            pull_requests(crate::mcp::listed)
+                .expect("pull requests")
+                .len()
+                < 4000
+        );
+        assert!(mcp_catalog(|_| true).expect("mcp catalog").len() < 4000);
+        assert!(mcp_catalog(crate::mcp::listed).expect("mcp catalog").len() < 4000);
         let ctx = SessionInstructionsContext {
             has_goat_tools: true,
             harness: "Codex".into(),
@@ -729,13 +1096,26 @@ mod tests {
             )),
             browser: true,
             computer_use: true,
-            code_mode_listed: false,
+            code_mode_listed: true,
             memory_block: None,
         };
         assert!(runtime_info_text(&ctx, |_| true).len() < 4000);
         assert!(browser_skill_core(|_| true).len() < 4000);
         assert!(worktree_and_disk(|_| true).unwrap().len() < 4000);
         assert!(worktree_and_disk(crate::mcp::listed).unwrap().len() < 4000);
+        let composed = compose_session_instructions(&ctx, crate::mcp::listed);
+        for (idx, chunk) in composed.split("\n\n## ").enumerate() {
+            let entry_len = if idx == 0 {
+                chunk.len()
+            } else {
+                chunk.len() + 3
+            };
+            assert!(
+                entry_len < 4000,
+                "composed section #{idx} exceeded Codex 4000-byte entry cap ({entry_len} bytes): {}",
+                chunk.lines().next().unwrap_or("")
+            );
+        }
     }
 
     #[test]
@@ -809,7 +1189,7 @@ mod tests {
                 "real surface should include `{expected}`: {real}"
             );
         }
-        for unlisted in ["memory.recall", "pull_request", "html.preview"] {
+        for unlisted in ["memory.recall", "html.preview"] {
             assert!(
                 !real.contains(unlisted),
                 "real surface must not include unlisted `{unlisted}`: {real}"
@@ -880,15 +1260,23 @@ mod tests {
         assert!(!text.contains("task.create"));
         assert_rule_lines_name_only_listed_paths(&text, models_start);
 
-        // Workspaces: `worktree.handoff` appears only when listed.
+        // Workspaces: `worktree.handoff` and `task.create` + `isolation:"worktree"` appear only when listed.
+        let ws_launch_only = |p: &str| p == "thread.launch";
         let ws_no_handoff = |p: &str| matches!(p, "thread.launch" | "task.create");
         let ws_with_handoff =
             |p: &str| matches!(p, "thread.launch" | "task.create" | "worktree.handoff");
+        let text_launch_only = orchestration(ws_launch_only);
         let text_no_handoff = orchestration(ws_no_handoff);
         let text_with_handoff = orchestration(ws_with_handoff);
+        assert!(text_launch_only.contains("- Workspaces:"));
+        assert!(!text_launch_only.contains("task.create"));
+        assert!(!text_launch_only.contains("worktree.handoff"));
         assert!(text_no_handoff.contains("- Workspaces:"));
+        assert!(text_no_handoff.contains("`task.create` + `isolation:\"worktree\"` (child)"));
         assert!(!text_no_handoff.contains("worktree.handoff"));
         assert!(text_with_handoff.contains("`worktree.handoff` (this thread)"));
+        assert!(text_with_handoff.contains("`task.create` + `isolation:\"worktree\"` (child)"));
+        assert_rule_lines_name_only_listed_paths(&text_launch_only, ws_launch_only);
         assert_rule_lines_name_only_listed_paths(&text_no_handoff, ws_no_handoff);
         assert_rule_lines_name_only_listed_paths(&text_with_handoff, ws_with_handoff);
 
@@ -990,8 +1378,11 @@ mod tests {
         assert!(!minimal.contains("<browser>"));
         assert!(!minimal.contains("<computer_use>"));
         assert!(!minimal.contains("<screen_code>"));
-        // Live GOAT 2 orchestration paths are present.
+        // Live GOAT 2 orchestration, pull-request, and catalog paths are present.
+        assert!(minimal.contains("## GOAT pull requests"));
+        assert!(minimal.contains("## GOAT MCP catalog"));
         assert!(minimal.contains("task.create"));
+        assert!(minimal.contains("isolation:\"worktree\""));
         assert!(minimal.contains("thread.launch"));
         assert!(minimal.contains("provider.list"));
         assert!(minimal.contains("host.status"));
@@ -1003,11 +1394,18 @@ mod tests {
         assert!(minimal.contains("## Worktree and disk"));
         assert!(minimal.contains("worktree.status"));
         assert!(minimal.contains("worktree.handoff"));
-        // Never claims unlisted tools or unimplemented worktree isolation options.
+        assert!(minimal.contains("pull_request.link"));
+        assert!(minimal.contains("pull_request.watch"));
+        assert!(minimal.contains("pull_request.unwatch"));
+        assert!(minimal.contains("pull_request.list"));
+        assert!(minimal.contains("pull_request.read"));
+        assert!(minimal.contains("pull_request.checks"));
+        assert!(minimal.contains("pull_request.activity"));
+        // Never claims unlisted tools, session-disabled cell tools or unimplemented worktree isolation options.
         assert!(!minimal.contains("memory.recall"));
-        assert!(!minimal.contains("pull_request"));
-        assert!(!minimal.contains("isolation:\"worktree\""));
         assert!(!minimal.contains("html.preview"));
+        assert!(!minimal.contains("`screen.run`"));
+        assert!(!minimal.contains("`code.run`"));
         // MCP-3b serves decision.request, so its lane rule is listed.
         assert!(minimal.contains("decision.request"));
 
@@ -1052,6 +1450,8 @@ mod tests {
         assert!(text_no_mcp.contains("<runtime_info>"));
         assert!(!text_no_mcp.contains("## GOAT orchestration"));
         assert!(!text_no_mcp.contains("## Worktree and disk"));
+        assert!(!text_no_mcp.contains("## GOAT pull requests"));
+        assert!(!text_no_mcp.contains("## GOAT MCP catalog"));
         assert!(!text_no_mcp.contains("<browser>"));
         assert!(!text_no_mcp.contains("<screen_code>"));
         assert!(!text_no_mcp.contains("<code_mode>"));
@@ -1062,12 +1462,109 @@ mod tests {
             code_mode_listed: true,
             ..full_caps.clone()
         };
-        assert!(
-            compose_session_instructions(&with_code_mode, crate::mcp::listed)
-                .contains("<code_mode>")
-        );
+        let composed_with_code_mode =
+            compose_session_instructions(&with_code_mode, crate::mcp::listed);
+        assert!(composed_with_code_mode.contains("<code_mode>"));
+        assert!(composed_with_code_mode.contains("`code.run` (`goat_run`)"));
+        assert!(composed_with_code_mode.contains("`screen.run` (`goat_screen_run`)"));
         let without_code_mode = compose_session_instructions(&with_code_mode, |p| p != "code.run");
         assert!(!without_code_mode.contains("<code_mode>"));
+        assert!(!without_code_mode.contains("`code.run`"));
+    }
+
+    #[test]
+    fn mcp_catalog_instructions_have_full_parity_with_implemented_registry() {
+        let catalog_paths = load_implemented_mcp_catalog_paths();
+        assert!(
+            !catalog_paths.is_empty(),
+            "expected implemented MCP catalog paths"
+        );
+        for path in &catalog_paths {
+            assert!(
+                crate::mcp::listed(path),
+                "catalog JSON path `{path}` is not registered in crate::mcp::listed"
+            );
+        }
+
+        let mut advertised_paths = BTreeSet::new();
+        for group in MCP_CATALOG_GROUPS {
+            for &path in group.paths {
+                assert!(
+                    advertised_paths.insert(path.to_owned()),
+                    "duplicate path `{path}` in MCP_CATALOG_GROUPS"
+                );
+                assert!(
+                    crate::mcp::listed(path),
+                    "MCP_CATALOG_GROUPS names unlisted path `{path}`"
+                );
+            }
+        }
+
+        let missing_from_instructions: Vec<&String> =
+            catalog_paths.difference(&advertised_paths).collect();
+        let extra_in_instructions: Vec<&String> =
+            advertised_paths.difference(&catalog_paths).collect();
+        assert!(
+            missing_from_instructions.is_empty(),
+            "implemented MCP catalog paths missing from instructions.rs: {missing_from_instructions:?}"
+        );
+        assert!(
+            extra_in_instructions.is_empty(),
+            "instructions.rs advertises paths not in MCP catalog: {extra_in_instructions:?}"
+        );
+
+        let catalog_section = mcp_catalog(crate::mcp::listed).expect("live mcp catalog");
+        let pr_section = pull_requests(crate::mcp::listed).expect("live pull requests section");
+        assert_backticked_paths_listed(&catalog_section, crate::mcp::listed);
+        assert_backticked_paths_listed(&pr_section, crate::mcp::listed);
+
+        let full_ctx = SessionInstructionsContext {
+            has_goat_tools: true,
+            harness: "Codex".into(),
+            model: Some("gpt-6.1-terra".into()),
+            model_name: None,
+            reasoning_effort: Some("high".into()),
+            native_subagents: true,
+            screen_code: true,
+            screen_code_skill_path: None,
+            browser: true,
+            computer_use: true,
+            code_mode_listed: true,
+            memory_block: None,
+        };
+        let composed = compose_session_instructions(&full_ctx, crate::mcp::listed);
+
+        for path in &catalog_paths {
+            let needle = format!("`{path}`");
+            assert!(
+                catalog_section.contains(&needle),
+                "mcp_catalog() missing implemented path `{path}`"
+            );
+            assert!(
+                composed.contains(&needle),
+                "compose_session_instructions() missing implemented path `{path}`"
+            );
+            if path.starts_with("pull_request.") {
+                assert!(
+                    pr_section.contains(&needle),
+                    "pull_requests() missing implemented path `{path}`"
+                );
+            }
+        }
+
+        // Empty surface omits both sections; partial surface emits only listed paths.
+        assert!(pull_requests(|_| false).is_none());
+        assert!(mcp_catalog(|_| false).is_none());
+        let partial = |p: &str| matches!(p, "pull_request.link" | "workspace.read");
+        let partial_prs = pull_requests(partial).expect("partial pull requests");
+        let partial_cat = mcp_catalog(partial).expect("partial catalog");
+        assert!(partial_prs.contains("`pull_request.link`"));
+        assert!(!partial_prs.contains("pull_request.watch"));
+        assert!(partial_cat.contains("`pull_request.link`"));
+        assert!(partial_cat.contains("`workspace.read`"));
+        assert!(!partial_cat.contains("workspace.write"));
+        assert_backticked_paths_listed(&partial_prs, partial);
+        assert_backticked_paths_listed(&partial_cat, partial);
     }
 
     #[test]

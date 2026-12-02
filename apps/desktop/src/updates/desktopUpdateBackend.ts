@@ -1,0 +1,589 @@
+import { createPublicKey } from "node:crypto";
+import { lstatSync, readFileSync } from "node:fs";
+import { lstat, realpath } from "node:fs/promises";
+import { basename, join, resolve, sep } from "node:path";
+import {
+  DesktopUpdates,
+  type InstallChoice,
+  type RunningWorkPort,
+} from "./DesktopUpdates.ts";
+import {
+  installDesktopUpdaterIpc,
+  type DesktopUpdaterIpcController,
+  type UpdaterBroadcastTarget,
+  type UpdaterIpcEvent,
+  type UpdaterIpcMain,
+} from "./DesktopUpdaterIpc.ts";
+import {
+  createElectronUpdaterAdapter,
+  type ElectronUpdaterAdapter,
+} from "./ElectronUpdaterAdapter.ts";
+import {
+  createFileUpdateStorage,
+  readSavedChannelSync,
+  readSavedInstallPolicySync,
+  type FileUpdateStorage,
+} from "./FileUpdateStorage.ts";
+import {
+  detectUpdateEnvironment,
+  resolveMacAppBundlePath,
+  type DetectedUpdateEnvironment,
+} from "./detectUpdateEnvironment.ts";
+import {
+  resolveDefaultDesktopUpdateChannel,
+  type DesktopUpdateChannel,
+} from "./updateChannels.ts";
+
+export const MAX_RELEASE_PUBLIC_KEY_BYTES = 16 * 1024;
+export const BUNDLED_RELEASE_PUBLIC_KEY_FILENAME = "release-public-key.pem";
+
+/** ASN.1 DER SubjectPublicKeyInfo prefix for raw 32-byte Ed25519 public keys (OID 1.3.101.112). */
+const ED25519_SPKI_PREFIX = Buffer.from([
+  0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+]);
+
+const PEM_PUBLIC_KEY_BLOCK_RE =
+  /-----BEGIN PUBLIC KEY-----[\s\S]*?-----END PUBLIC KEY-----/gu;
+const HEX_64_RE = /^[0-9a-f]{64}$/iu;
+const BASE64_STANDARD_RE = /^[A-Za-z0-9+/]+={0,2}$/u;
+
+const ALLOWED_INSTALLER_EXTENSIONS_BY_PLATFORM: Readonly<
+  Record<string, readonly string[]>
+> = {
+  darwin: [".dmg", ".pkg", ".zip"],
+  win32: [".exe", ".msi", ".msix"],
+  linux: [".appimage", ".deb", ".rpm", ".tar.gz"],
+};
+
+export interface ResolveDesktopReleasePublicKeysInput {
+  readonly isPackaged?: boolean;
+  readonly resourcesPath?: string | undefined;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+}
+
+export type ReleasePublicKeyResolution =
+  | {
+      readonly ok: true;
+      readonly source: "bundled" | "env-path" | "env-inline";
+      readonly keysPem: readonly string[];
+    }
+  | {
+      readonly ok: false;
+      readonly reason: string;
+    };
+
+export interface ResolveDesktopBundlePathInput {
+  readonly platform?: NodeJS.Platform;
+  readonly isPackaged?: boolean;
+  readonly execPath?: string;
+  readonly appPath?: string;
+}
+
+export interface CreateDesktopUpdaterBackendOptions<
+  TEvent extends UpdaterIpcEvent = UpdaterIpcEvent,
+> {
+  readonly appVersion: string;
+  readonly isPackaged: boolean;
+  readonly isDevChannel: boolean;
+  readonly userDataDir: string;
+  readonly execPath: string;
+  readonly appPath?: string;
+  readonly resourcesPath?: string;
+  readonly platform?: NodeJS.Platform;
+  readonly arch?: string;
+  readonly runningUnderARM64Translation?: boolean;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly packagedFeedBaseUrl?: string | null;
+  readonly fetch?: typeof globalThis.fetch;
+  readonly runningWork: RunningWorkPort & { dispose?: () => void };
+  readonly ipcMain: UpdaterIpcMain<TEvent>;
+  readonly isTrustedInvoke: (event: TEvent) => boolean;
+  readonly getBroadcastTargets: () => Iterable<UpdaterBroadcastTarget>;
+  readonly askInstall: () => Promise<InstallChoice>;
+  /** Launches a verified update installer on the host OS; empty string indicates success. */
+  readonly openVerifiedArtifact: (downloadedFile: string) => Promise<string>;
+  readonly quitApp: () => void;
+  readonly autoDownload?: boolean;
+  readonly checkTimeoutMs?: number;
+  readonly idleInstallDelayMs?: number;
+  readonly log?: (line: string) => void;
+}
+
+export interface DesktopUpdaterBackend {
+  readonly updates: DesktopUpdates;
+  readonly adapter: ElectronUpdaterAdapter;
+  readonly ipc: DesktopUpdaterIpcController;
+  readonly storage: FileUpdateStorage;
+  readonly environment: DetectedUpdateEnvironment;
+  readonly buildDefaultChannel: DesktopUpdateChannel;
+  readonly bundlePath: string | undefined;
+  readonly releaseKeyResolution: ReleasePublicKeyResolution;
+  configure(): void;
+  isQuittingForUpdate(): boolean;
+  clearQuittingForUpdate(): void;
+  installOnQuit(): Promise<boolean>;
+  dispose(): void;
+}
+
+function trimNonEmpty(value: string | undefined): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function getErrnoCode(error: unknown): string | undefined {
+  if (typeof error !== "object" || error === null) return undefined;
+  const code = (error as NodeJS.ErrnoException).code;
+  return typeof code === "string" ? code : undefined;
+}
+
+function spkiDerBufferToEd25519Pem(der: Buffer): string {
+  const key = createPublicKey({ key: der, format: "der", type: "spki" });
+  if (key.asymmetricKeyType !== "ed25519") {
+    throw new Error("Invalid Ed25519 release public key: key algorithm must be Ed25519.");
+  }
+  return key.export({ type: "spki", format: "pem" }).toString();
+}
+
+function extractEd25519PemFromBytes(bytes: Buffer): string | null {
+  if (bytes.length === 32) {
+    return spkiDerBufferToEd25519Pem(Buffer.concat([ED25519_SPKI_PREFIX, bytes]));
+  }
+  if (
+    bytes.length === 44 &&
+    bytes.subarray(0, ED25519_SPKI_PREFIX.length).equals(ED25519_SPKI_PREFIX)
+  ) {
+    return spkiDerBufferToEd25519Pem(bytes);
+  }
+  return null;
+}
+
+/**
+ * Decodes and strictly validates Ed25519 release public key(s) from:
+ * - SPKI PEM (`-----BEGIN PUBLIC KEY-----`, one or more blocks; supports escaped `\n` in env vars)
+ * - Raw 32-byte binary or 44-byte SPKI DER Buffer
+ * - 64-char hex (32-byte raw key)
+ * - Standard base64 encoding of 32-byte raw or 44-byte SPKI DER
+ *
+ * Fails closed (throws) on empty input, private keys, non-Ed25519 keys, trailing garbage, or
+ * oversized payloads.
+ */
+export function decodeEd25519PublicKeysToPem(raw: Buffer | string): readonly string[] {
+  const rawBuffer = Buffer.isBuffer(raw) ? raw : Buffer.from(raw, "utf8");
+  if (rawBuffer.byteLength === 0) {
+    throw new Error("Invalid Ed25519 release public key: key is empty.");
+  }
+  if (rawBuffer.byteLength > MAX_RELEASE_PUBLIC_KEY_BYTES) {
+    throw new Error("Invalid Ed25519 release public key: key exceeds maximum allowed size.");
+  }
+
+  if (Buffer.isBuffer(raw)) {
+    const binaryPem = extractEd25519PemFromBytes(raw);
+    if (binaryPem !== null) {
+      return [binaryPem];
+    }
+  }
+
+  const text = Buffer.isBuffer(raw) ? raw.toString("utf8") : raw;
+  const trimmed = text.trim();
+  if (trimmed.length === 0) {
+    throw new Error("Invalid Ed25519 release public key: key is empty.");
+  }
+
+  const normalizedPemText =
+    trimmed.includes("-----BEGIN PUBLIC KEY-----") && !trimmed.includes("\n") && trimmed.includes("\\n")
+      ? trimmed.replaceAll("\\n", "\n")
+      : trimmed;
+
+  if (normalizedPemText.includes("-----BEGIN PUBLIC KEY-----")) {
+    const matches = normalizedPemText.match(PEM_PUBLIC_KEY_BLOCK_RE);
+    if (matches === null || matches.length === 0) {
+      throw new Error("Invalid Ed25519 release public key: malformed PEM block.");
+    }
+    const remainder = normalizedPemText.replace(PEM_PUBLIC_KEY_BLOCK_RE, "").trim();
+    if (remainder.length > 0) {
+      throw new Error("Invalid Ed25519 release public key: unexpected content outside PEM block.");
+    }
+    const keysPem: string[] = [];
+    for (const block of matches) {
+      let keyObj: ReturnType<typeof createPublicKey>;
+      try {
+        keyObj = createPublicKey(block);
+      } catch {
+        throw new Error("Invalid Ed25519 release public key: failed to parse SPKI PEM.");
+      }
+      if (keyObj.asymmetricKeyType !== "ed25519") {
+        throw new Error("Invalid Ed25519 release public key: key algorithm must be Ed25519.");
+      }
+      keysPem.push(keyObj.export({ type: "spki", format: "pem" }).toString());
+    }
+    return keysPem;
+  }
+
+  if (trimmed.includes("-----BEGIN ")) {
+    throw new Error(
+      "Invalid Ed25519 release public key: only Ed25519 SPKI public keys are accepted.",
+    );
+  }
+
+  if (HEX_64_RE.test(trimmed)) {
+    const pem = extractEd25519PemFromBytes(Buffer.from(trimmed, "hex"));
+    if (pem !== null) return [pem];
+  }
+
+  const compact = trimmed.replace(/\s+/gu, "");
+  if (BASE64_STANDARD_RE.test(compact)) {
+    const decoded = Buffer.from(compact, "base64");
+    const roundtrip = decoded.toString("base64").replace(/=+$/u, "");
+    if (roundtrip === compact.replace(/=+$/u, "")) {
+      const pem = extractEd25519PemFromBytes(decoded);
+      if (pem !== null) return [pem];
+    }
+  }
+
+  throw new Error("Invalid Ed25519 release public key.");
+}
+
+function readRegularBoundedKeyFile(
+  filePath: string,
+  label: string,
+): { readonly kind: "missing" } | { readonly kind: "ok"; readonly keysPem: readonly string[] } {
+  let info: ReturnType<typeof lstatSync>;
+  try {
+    info = lstatSync(filePath);
+  } catch (error) {
+    if (getErrnoCode(error) === "ENOENT") {
+      return { kind: "missing" };
+    }
+    throw new Error(`${label} could not be inspected.`);
+  }
+  if (info.isSymbolicLink() || !info.isFile()) {
+    throw new Error(`${label} must be a regular non-symlink file.`);
+  }
+  if (info.size === 0) {
+    throw new Error(`${label} is empty.`);
+  }
+  if (info.size > MAX_RELEASE_PUBLIC_KEY_BYTES) {
+    throw new Error(`${label} exceeds maximum allowed size.`);
+  }
+  const raw = readFileSync(filePath);
+  if (raw.byteLength === 0 || raw.byteLength > MAX_RELEASE_PUBLIC_KEY_BYTES) {
+    throw new Error(`${label} is empty or exceeds maximum allowed size.`);
+  }
+  return { kind: "ok", keysPem: decodeEd25519PublicKeysToPem(raw) };
+}
+
+/**
+ * Resolves trusted Ed25519 release public key(s) in strict precedence order:
+ * 1. Bundled `<resourcesPath>/release-public-key.pem` in packaged builds (authoritative; never
+ *    overridable by environment variables, and fails closed if present but invalid).
+ * 2. `GOAT2_RELEASE_PUBLIC_KEY_PATH` (regular non-symlink bounded file; fails closed if missing
+ *    or invalid without falling back to inline env vars).
+ * 3. `GOAT2_RELEASE_PUBLIC_KEY` (inline Ed25519 public key).
+ * 4. Otherwise fails closed (`ok: false`).
+ */
+export function resolveDesktopReleasePublicKeys(
+  input: ResolveDesktopReleasePublicKeysInput = {},
+): ReleasePublicKeyResolution {
+  const env = input.env ?? process.env;
+
+  if (input.isPackaged === true) {
+    const resourcesPath = trimNonEmpty(input.resourcesPath);
+    if (resourcesPath !== undefined) {
+      const bundledPath = join(resourcesPath, BUNDLED_RELEASE_PUBLIC_KEY_FILENAME);
+      try {
+        const bundled = readRegularBoundedKeyFile(
+          bundledPath,
+          "Bundled release public key file",
+        );
+        if (bundled.kind === "ok") {
+          return { ok: true, source: "bundled", keysPem: bundled.keysPem };
+        }
+      } catch (error) {
+        return {
+          ok: false,
+          reason:
+            error instanceof Error
+              ? error.message
+              : "Bundled release public key file is invalid.",
+        };
+      }
+    }
+  }
+
+  const keyPath = trimNonEmpty(env["GOAT2_RELEASE_PUBLIC_KEY_PATH"]);
+  if (keyPath !== undefined) {
+    try {
+      const fromFile = readRegularBoundedKeyFile(
+        keyPath,
+        "Trusted release public key file",
+      );
+      if (fromFile.kind === "missing") {
+        return {
+          ok: false,
+          reason: "Trusted release public key file is missing.",
+        };
+      }
+      return { ok: true, source: "env-path", keysPem: fromFile.keysPem };
+    } catch (error) {
+      return {
+        ok: false,
+        reason:
+          error instanceof Error
+            ? error.message
+            : "Trusted release public key file is invalid.",
+      };
+    }
+  }
+
+  const inlineKey = trimNonEmpty(env["GOAT2_RELEASE_PUBLIC_KEY"]);
+  if (inlineKey !== undefined) {
+    try {
+      return {
+        ok: true,
+        source: "env-inline",
+        keysPem: decodeEd25519PublicKeysToPem(inlineKey),
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        reason:
+          error instanceof Error ? error.message : "Invalid Ed25519 release public key.",
+      };
+    }
+  }
+
+  return {
+    ok: false,
+    reason:
+      "Trusted Ed25519 release public key is not configured (set GOAT2_RELEASE_PUBLIC_KEY_PATH or GOAT2_RELEASE_PUBLIC_KEY).",
+  };
+}
+
+/**
+ * Resolves the running application bundle or executable path monitored for swap tampering.
+ * On macOS this targets the enclosing `.app` bundle when running inside one; on all other
+ * platforms (or unpackaged runs outside a `.app`) it monitors the running executable path.
+ */
+export function resolveDesktopBundlePath(
+  input: ResolveDesktopBundlePathInput,
+): string | undefined {
+  const platform = input.platform ?? process.platform;
+  const execPath = trimNonEmpty(input.execPath);
+  if (platform === "darwin") {
+    const fromExec = resolveMacAppBundlePath(execPath);
+    if (fromExec !== null) return fromExec;
+    const fromAppPath = resolveMacAppBundlePath(trimNonEmpty(input.appPath));
+    if (fromAppPath !== null) return fromAppPath;
+  }
+  return execPath;
+}
+
+function isAllowedInstallerFileName(filePath: string, platform: NodeJS.Platform): boolean {
+  const lowerName = basename(filePath).toLowerCase();
+  const allowed = ALLOWED_INSTALLER_EXTENSIONS_BY_PLATFORM[platform] ?? [];
+  return allowed.some((ext) => lowerName.endsWith(ext));
+}
+
+export async function validateVerifiedArtifactForInstall(
+  downloadedFile: string,
+  cacheDir: string,
+  platform: NodeJS.Platform,
+): Promise<void> {
+  const resolvedCacheDir = resolve(cacheDir);
+  const resolvedFile = resolve(downloadedFile);
+  const prefix = resolvedCacheDir.endsWith(sep) ? resolvedCacheDir : `${resolvedCacheDir}${sep}`;
+  if (!resolvedFile.startsWith(prefix)) {
+    throw new Error("Downloaded update artifact escapes the updater cache directory.");
+  }
+
+  let fileStat: Awaited<ReturnType<typeof lstat>>;
+  try {
+    fileStat = await lstat(resolvedFile);
+  } catch {
+    throw new Error("Downloaded update artifact is missing.");
+  }
+  if (fileStat.isSymbolicLink() || !fileStat.isFile() || fileStat.size <= 0) {
+    throw new Error("Downloaded update artifact must be a non-empty regular file.");
+  }
+
+  const realCacheDir = await realpath(resolvedCacheDir);
+  const realFile = await realpath(resolvedFile);
+  const realPrefix = realCacheDir.endsWith(sep) ? realCacheDir : `${realCacheDir}${sep}`;
+  if (!realFile.startsWith(realPrefix)) {
+    throw new Error("Downloaded update artifact real path escapes the updater cache directory.");
+  }
+
+  if (!isAllowedInstallerFileName(resolvedFile, platform)) {
+    throw new Error(
+      `Refusing to launch unsupported desktop update artifact type for ${platform}.`,
+    );
+  }
+}
+
+export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = UpdaterIpcEvent>(
+  options: CreateDesktopUpdaterBackendOptions<TEvent>,
+): DesktopUpdaterBackend {
+  const platform = options.platform ?? process.platform;
+  const arch = options.arch ?? process.arch;
+  const env = options.env ?? process.env;
+  const updatesDir = join(options.userDataDir, "updates");
+  const cacheDir = join(updatesDir, "cache");
+  const storage = createFileUpdateStorage(updatesDir, options.appVersion);
+  const bundlePath = resolveDesktopBundlePath({
+    platform,
+    isPackaged: options.isPackaged,
+    execPath: options.execPath,
+    ...(options.appPath !== undefined ? { appPath: options.appPath } : {}),
+  });
+  const macAppBundlePath =
+    platform === "darwin" ? resolveMacAppBundlePath(bundlePath ?? options.execPath) : null;
+
+  const environment = detectUpdateEnvironment({
+    appVersion: options.appVersion,
+    ...(options.isDevChannel ? { bundleId: "si.goat.goat2.dev" } : {}),
+    savedChannel: readSavedChannelSync(updatesDir),
+    platform,
+    arch,
+    ...(options.runningUnderARM64Translation !== undefined
+      ? { runningUnderARM64Translation: options.runningUnderARM64Translation }
+      : {}),
+    isPackaged: options.isPackaged,
+    execPath: options.execPath,
+    ...(macAppBundlePath !== null ? { appBundlePath: macAppBundlePath } : {}),
+  });
+  const buildDefaultChannel = resolveDefaultDesktopUpdateChannel(
+    options.appVersion,
+    options.isDevChannel ? "si.goat.goat2.dev" : undefined,
+  );
+
+  const releaseKeyResolution = resolveDesktopReleasePublicKeys({
+    isPackaged: options.isPackaged,
+    resourcesPath: options.resourcesPath,
+    env,
+  });
+  if (releaseKeyResolution.ok) {
+    options.log?.(
+      `updates: loaded ${releaseKeyResolution.keysPem.length} trusted Ed25519 release public key(s) from ${releaseKeyResolution.source}`,
+    );
+  } else {
+    options.log?.(
+      `updates: release public key unavailable (fail-closed): ${releaseKeyResolution.reason}`,
+    );
+  }
+
+  // Never allow environment-variable feed overrides in packaged builds.
+  const feedBaseUrl = !options.isPackaged
+    ? (trimNonEmpty(env["GOAT2_UPDATE_FEED_URL"]) ?? null)
+    : (trimNonEmpty(options.packagedFeedBaseUrl ?? undefined) ?? null);
+
+  let quittingForUpdate = false;
+  let installingOnQuit = false;
+
+  const adapter = createElectronUpdaterAdapter({
+    currentVersion: options.appVersion,
+    cacheDir,
+    feedBaseUrl,
+    platform,
+    arch,
+    ...(options.fetch !== undefined ? { fetch: options.fetch } : {}),
+    ...(bundlePath !== undefined ? { bundlePath } : {}),
+    requireSignature: true,
+    trustedPublicKeysPem: releaseKeyResolution.ok ? releaseKeyResolution.keysPem : [],
+    ...(releaseKeyResolution.ok ? {} : { trustedPublicKeysError: releaseKeyResolution.reason }),
+    verifyDownloadedArtifact: async (downloadedFile) => {
+      if (!releaseKeyResolution.ok) {
+        throw new Error(releaseKeyResolution.reason);
+      }
+      await validateVerifiedArtifactForInstall(downloadedFile, cacheDir, platform);
+    },
+    onBeforeQuitAndInstall: () => {
+      quittingForUpdate = true;
+    },
+    installUpdate: async (downloadedFile, info) => {
+      if (!releaseKeyResolution.ok) {
+        quittingForUpdate = false;
+        throw new Error(releaseKeyResolution.reason);
+      }
+      try {
+        const openError = await options.openVerifiedArtifact(downloadedFile);
+        if (typeof openError === "string" && openError.trim().length > 0) {
+          throw new Error(`Failed to open verified desktop update installer: ${openError.trim()}`);
+        }
+      } catch (error) {
+        quittingForUpdate = false;
+        throw error;
+      }
+      options.log?.(`updates: launched verified desktop update installer for ${info.version}`);
+      if (!installingOnQuit) {
+        options.quitApp();
+      }
+    },
+  });
+
+  const savedInstallPolicy = readSavedInstallPolicySync(updatesDir);
+  const updates = new DesktopUpdates({
+    currentVersion: options.appVersion,
+    channel: environment.channel,
+    ...(savedInstallPolicy !== null ? { installPolicy: savedInstallPolicy } : {}),
+    updater: adapter,
+    runningWork: options.runningWork,
+    storage,
+    runtimeInfo: environment.runtimeInfo,
+    ...(environment.installationNotice !== undefined
+      ? { installationNotice: environment.installationNotice }
+      : {}),
+    askInstall: options.askInstall,
+    ...(options.autoDownload !== undefined ? { autoDownload: options.autoDownload } : {}),
+    ...(options.checkTimeoutMs !== undefined ? { checkTimeoutMs: options.checkTimeoutMs } : {}),
+    ...(options.idleInstallDelayMs !== undefined
+      ? { idleInstallDelayMs: options.idleInstallDelayMs }
+      : {}),
+  });
+
+  const ipc = installDesktopUpdaterIpc({
+    ipcMain: options.ipcMain,
+    updates,
+    buildDefaultChannel,
+    isTrustedInvoke: options.isTrustedInvoke,
+    getBroadcastTargets: options.getBroadcastTargets,
+    ...(typeof options.runningWork.refresh === "function"
+      ? { beforeInstall: () => options.runningWork.refresh?.() ?? Promise.resolve() }
+      : {}),
+    onChannelChanged: (channel) => storage.writeSavedChannel(channel),
+    onInstallPolicyChanged: (policy) => storage.writeSavedInstallPolicy(policy),
+    onDispose: () => options.runningWork.dispose?.(),
+    ...(options.log !== undefined ? { log: options.log } : {}),
+  });
+
+  return {
+    updates,
+    adapter,
+    ipc,
+    storage,
+    environment,
+    buildDefaultChannel,
+    bundlePath,
+    releaseKeyResolution,
+    configure(): void {
+      updates.configure();
+    },
+    isQuittingForUpdate(): boolean {
+      return quittingForUpdate;
+    },
+    clearQuittingForUpdate(): void {
+      quittingForUpdate = false;
+    },
+    async installOnQuit(): Promise<boolean> {
+      installingOnQuit = true;
+      try {
+        return await updates.installOnQuit();
+      } finally {
+        installingOnQuit = false;
+      }
+    },
+    dispose(): void {
+      ipc.dispose();
+    },
+  };
+}

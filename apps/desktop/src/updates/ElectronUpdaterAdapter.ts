@@ -65,6 +65,8 @@ export interface ElectronUpdaterAdapterOptions {
   readonly nativeAutoUpdater?: NativeAutoUpdaterLike;
   /** Trusted PEM-encoded public keys used for detached artifact signature verification. */
   readonly trustedPublicKeysPem?: readonly string[];
+  /** Explicit fail-closed reason when release public key resolution failed or is missing. */
+  readonly trustedPublicKeysError?: string;
   /** When true, refuse any artifact that lacks a valid detached cryptographic signature. */
   readonly requireSignature?: boolean;
   /** Optional path to the running application bundle or executable monitored for swap tampering. */
@@ -326,6 +328,8 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
     readonly file: string;
     readonly info: DownloadedUpdateInfo;
     readonly fingerprint: ArtifactFingerprint;
+    readonly signature: Buffer | null;
+    readonly signatureAlgorithm: string | null;
     readonly signatureVerified: boolean;
   } | null = null;
   private bundleSnapshot: BundleSnapshot | null = null;
@@ -754,11 +758,14 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
         offer.signature !== null ||
         trustedKeys.length > 0;
       if (mustVerifySignature) {
+        if (trustedKeys.length === 0) {
+          throw new Error(
+            this.options.trustedPublicKeysError ??
+              "No trusted public keys are configured to verify the update signature.",
+          );
+        }
         if (offer.signature === null) {
           throw new Error("Downloaded update is missing a required cryptographic signature.");
-        }
-        if (trustedKeys.length === 0) {
-          throw new Error("No trusted public keys are configured to verify the update signature.");
         }
         const ok = await verifyDetachedSignatureFile(
           partPath,
@@ -792,6 +799,8 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
           sha256Hex: hashes.sha256Hex,
           sha512Hex: hashes.sha512Hex,
         },
+        signature: offer.signature,
+        signatureAlgorithm: offer.signatureAlgorithm,
         signatureVerified,
       };
       emitProgress(100);
@@ -836,6 +845,31 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
       if (await this.detectBundleSwap()) {
         this.lastDownloaded = null;
         throw new Error("Detected unexpected bundle or update artifact swap before installation.");
+      }
+      if (this.options.requireSignature === true) {
+        const trustedKeys = this.options.trustedPublicKeysPem ?? [];
+        if (trustedKeys.length === 0) {
+          throw new Error(
+            this.options.trustedPublicKeysError ??
+              "No trusted public keys are configured to verify the update signature.",
+          );
+        }
+        if (!downloaded.signatureVerified || downloaded.signature === null) {
+          throw new Error(
+            "Refusing to install downloaded update without code-signature verification.",
+          );
+        }
+        const ok = await verifyDetachedSignatureFile(
+          downloaded.file,
+          downloaded.fingerprint.size,
+          downloaded.signature,
+          trustedKeys,
+          downloaded.signatureAlgorithm,
+        );
+        if (!ok) {
+          this.lastDownloaded = null;
+          throw new Error("Downloaded update cryptographic signature verification failed.");
+        }
       }
       if (this.options.installUpdate !== undefined) {
         if (this.options.verifyDownloadedArtifact === undefined && !downloaded.signatureVerified) {

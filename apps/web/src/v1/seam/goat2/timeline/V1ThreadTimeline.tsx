@@ -683,7 +683,11 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
         } else {
           const hostTurn = hostCheckpoints.turns.find((t) => t.runId === item.runId);
           const summary = turnDiffSummaries.find((s) => s.runId === item.runId);
-          matchedTurn = hostTurn?.turn ?? summary?.checkpointTurnCount ?? null;
+          const itemOrdinal =
+            typeof item.ordinal === "number" && Number.isInteger(item.ordinal) && item.ordinal >= 0
+              ? item.ordinal
+              : null;
+          matchedTurn = hostTurn?.turn ?? summary?.checkpointTurnCount ?? itemOrdinal;
         }
         break;
       }

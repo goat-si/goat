@@ -5,7 +5,7 @@ import { withManyThreads } from "./demoManyThreads.ts";
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { desktopWakeups } from "./desktopWakeups.ts";
-import { HostClient, localStorageCache, type HostSnapshot } from "./client.ts";
+import { HostClient, localStorageCache, type HostSnapshot, type MachineOpenState } from "./client.ts";
 import { localStorageOutbox, memoryStorage } from "./outbox.ts";
 import { OfflineTransport, WebSocketTransport, type Transport } from "./transport.ts";
 import { FakeHost } from "./fakeHost.ts";
@@ -120,6 +120,34 @@ export function useMachineInterest(
     if (level !== "focus" && level !== "visible") return;
     return client.holdMachineInterest({ nodeId, name }, level, open === undefined ? undefined : { open });
   }, [client, nodeId, name, level, open]);
+}
+
+const IDLE_MACHINE_OPEN: MachineOpenState = Object.freeze({ status: "idle" });
+const NOOP_SUBSCRIBE = () => () => {};
+
+/**
+ * Subscribe to the latest `open_machine` dial outcome for `nodeId`.
+ * Safe outside `HostProvider` (returns `{ status: "idle" }`).
+ */
+export function useMachineOpenState(nodeId: string | null): MachineOpenState {
+  const client = useOptionalHostClient();
+  const subRef = useRef<{
+    client: HostClient | null;
+    nodeId: string | null;
+    subscribe: (cb: () => void) => () => void;
+  } | null>(null);
+  if (!subRef.current || subRef.current.client !== client || subRef.current.nodeId !== nodeId) {
+    subRef.current = {
+      client,
+      nodeId,
+      subscribe:
+        client && nodeId !== null
+          ? (cb) => client.watchMachineOpenState(nodeId, cb)
+          : NOOP_SUBSCRIBE,
+    };
+  }
+  const read = () => (client && nodeId !== null ? client.getMachineOpenState(nodeId) : IDLE_MACHINE_OPEN);
+  return useSyncExternalStore(subRef.current.subscribe, read, () => IDLE_MACHINE_OPEN);
 }
 
 /** The host client when a HostProvider is mounted, else null (v1 surfaces rendered alone, as in their browser tests). */

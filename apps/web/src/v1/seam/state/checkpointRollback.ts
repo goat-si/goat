@@ -173,23 +173,30 @@ export async function executeCheckpointRollback(
     return { ok: false, errorMessage: "A rollback is already in progress." };
   }
 
+  if (!undo && (turn === undefined || !Number.isInteger(turn) || turn < 0)) {
+    const message = "The target turn for this checkpoint could not be identified.";
+    toastManager.add({
+      type: "error",
+      title: "Could not roll back checkpoint",
+      description: message,
+    });
+    return { ok: false, errorMessage: message };
+  }
+
   store.setReverting(threadId, true);
   try {
-    const commandBody = undo
-      ? ({
-          type: "revert_checkpoint",
-          threadId,
-          restoreFiles,
-          undo: true,
-        } as const)
-      : ({
-          type: "revert_checkpoint",
-          threadId,
-          ...(turn !== undefined ? { turn } : {}),
-          restoreFiles,
-        } as const);
-
-    const response = await client.command(commandBody);
+    const response =
+      undo || turn === undefined
+        ? await client.revertCheckpoint({
+            threadId,
+            restoreFiles,
+            undo: true,
+          })
+        : await client.revertCheckpoint({
+            threadId,
+            turn,
+            restoreFiles,
+          });
     if (!response.ok) {
       const errorMessage = response.error?.message || "Failed to roll back checkpoint.";
       toastManager.add({

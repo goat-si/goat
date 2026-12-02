@@ -531,4 +531,189 @@ describe("3-tier machine interest across FleetMode, Settings, visibility, reconn
       "interest:remote-42:summary",
     ]);
   });
+
+  it("tracks HostClient.openMachine lifecycle, ignores stale responses, and resets on disconnect", async () => {
+    const transport = new ScriptedTransport();
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    cleanups.push(() => client.close());
+    transport.open();
+
+    const remote42: MachineRef = { nodeId: "remote-42", name: "Worker 042" };
+    const notifications: string[] = [];
+    const unsub = client.watchMachineOpenState(remote42.nodeId, () => {
+      notifications.push(client.getMachineOpenState(remote42.nodeId).status);
+    });
+    cleanups.push(unsub);
+
+    expect(client.getMachineOpenState(remote42.nodeId)).toEqual({ status: "idle" });
+
+    // 1. First open_machine fails -> error state recorded with exact CommandError.
+    transport.sent = [];
+    const firstPromise = client.openMachine(remote42, "open-req-1");
+    expect(client.getMachineOpenState(remote42.nodeId)).toEqual({
+      status: "opening",
+      machine: remote42,
+    });
+    const firstFrame = transport.sent.find(
+      (f): f is Extract<ClientFrame, { type: "open_machine" }> => f.type === "open_machine",
+    );
+    expect(firstFrame).toMatchObject({
+      type: "open_machine",
+      clientRequestId: "open-req-1",
+      machine: remote42,
+    });
+
+    transport.emit({
+      type: "command_result",
+      reqId: firstFrame!.reqId,
+      ok: false,
+      error: {
+        code: "unavailable",
+        reason: "not_available",
+        message: "the remote machine could not be reached over Pen 2",
+        retryable: true,
+      },
+    });
+    const firstResult = await firstPromise;
+    expect(firstResult.ok).toBe(false);
+    expect(client.getMachineOpenState(remote42.nodeId)).toEqual({
+      status: "error",
+      machine: remote42,
+      error: {
+        code: "unavailable",
+        reason: "not_available",
+        message: "the remote machine could not be reached over Pen 2",
+        retryable: true,
+      },
+    });
+
+    // 2. Stale out-of-order failure from dial #2 must not clobber newer dial #3.
+    transport.sent = [];
+    const dial2 = client.openMachine(remote42, "open-req-2");
+    const dial3 = client.openMachine(remote42, "open-req-3");
+    const openFrames = transport.sent.filter(
+      (f): f is Extract<ClientFrame, { type: "open_machine" }> => f.type === "open_machine",
+    );
+    expect(openFrames).toHaveLength(2);
+
+    transport.emit({
+      type: "command_result",
+      reqId: openFrames[0]!.reqId,
+      ok: false,
+      error: {
+        code: "unavailable",
+        reason: "not_available",
+        message: "stale failure",
+        retryable: true,
+      },
+    });
+    await dial2;
+    expect(client.getMachineOpenState(remote42.nodeId)).toEqual({
+      status: "opening",
+      machine: remote42,
+    });
+
+    transport.emit({
+      type: "command_result",
+      reqId: openFrames[1]!.reqId,
+      ok: true,
+    });
+    const thirdResult = await dial3;
+    expect(thirdResult.ok).toBe(true);
+    expect(client.getMachineOpenState(remote42.nodeId)).toEqual({
+      status: "open",
+      machine: remote42,
+    });
+
+    // 3. Transport close resets tracked open states back to idle.
+    transport.setState("closed");
+    expect(client.getMachineOpenState(remote42.nodeId)).toEqual({ status: "idle" });
+    expect(notifications).toEqual(["opening", "error", "opening", "opening", "open", "idle"]);
+  });
+
+  it("surfaces open_machine errors in FleetMode on remote table row selection and clears them on Retry success", async () => {
+    cleanups.push(installFleetDomShims());
+    const { transport, client, emitFleet } = createClientWithFleet(3);
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const ui: UiState = { ...DEFAULT_UI, mode: "fleet", fleetTab: "table", sidebarOpen: true };
+
+    act(() => {
+      root.render(
+        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+          <V1I18n>
+            <FleetMode ui={ui} setUi={vi.fn()} top={null} rail={null} />
+          </V1I18n>
+        </HostProvider>,
+      );
+    });
+    act(() => {
+      emitFleet();
+    });
+
+    // Click remote-2 row in FleetMachinesTable -> invokes open_machine + focus interest.
+    transport.sent = [];
+    const remoteRow = container.querySelector<HTMLElement>('[data-fleet-machine-row="remote-2"]');
+    expect(remoteRow).not.toBeNull();
+    act(() => {
+      remoteRow?.click();
+    });
+
+    const firstOpen = transport.sent.find(
+      (f): f is Extract<ClientFrame, { type: "open_machine" }> => f.type === "open_machine",
+    );
+    expect(firstOpen).toBeDefined();
+    expect(firstOpen?.machine).toEqual({ nodeId: "remote-2", name: "Worker 002" });
+
+    // Host refuses open_machine -> FleetMode renders accessible alert + Retry button.
+    await act(async () => {
+      transport.emit({
+        type: "command_result",
+        reqId: firstOpen!.reqId,
+        ok: false,
+        error: {
+          code: "unavailable",
+          reason: "not_available",
+          message: "the remote machine could not be reached over Pen 2",
+          retryable: true,
+        },
+      });
+    });
+
+    const errorBanner = container.querySelector('[data-fleet-open-error="remote-2"]');
+    expect(errorBanner).not.toBeNull();
+    expect(errorBanner?.getAttribute("role")).toBe("alert");
+    expect(errorBanner?.textContent).toContain("Worker 002");
+    expect(errorBanner?.textContent).toContain("the remote machine could not be reached over Pen 2");
+
+    // Clicking Retry re-invokes open_machine; host ok clears the alert cleanly.
+    transport.sent = [];
+    const retryBtn = container.querySelector<HTMLButtonElement>('[data-fleet-open-retry="remote-2"]');
+    expect(retryBtn).not.toBeNull();
+    act(() => {
+      retryBtn?.click();
+    });
+
+    const retryOpen = transport.sent.find(
+      (f): f is Extract<ClientFrame, { type: "open_machine" }> => f.type === "open_machine",
+    );
+    expect(retryOpen).toBeDefined();
+    expect(retryOpen?.machine).toEqual({ nodeId: "remote-2", name: "Worker 002" });
+
+    await act(async () => {
+      transport.emit({
+        type: "command_result",
+        reqId: retryOpen!.reqId,
+        ok: true,
+      });
+    });
+
+    expect(container.querySelector('[data-fleet-open-error="remote-2"]')).toBeNull();
+
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+  }, 15_000);
 });

@@ -1,0 +1,226 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - goat2
+      - main
+  pull_request:
+    branches:
+      - goat2
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: Rust
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+
+      # Matches rust-toolchain.toml (channel = "1.95", components = ["rustfmt", "clippy"]).
+      # Native deps (rusqlite bundled, zstd-sys, rquickjs-sys, ring) compile via system cc;
+      # reqwest uses rustls-tls (no OpenSSL system headers required on ubuntu-latest).
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95"
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Check workspace targets
+        run: cargo check --workspace --all-targets --locked
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      # goat2-host screen supervisor tests spawn target/debug/goat2-screen-cell,
+      # which a scoped `cargo test -p goat2-host` does not build automatically.
+      - name: Build screen-cell helper for host tests
+        run: cargo build --locked -p goat2-screen-cell
+
+      - name: Run core Rust tests
+        run: >-
+          cargo test --locked
+          -p goat2-contracts
+          -p goat2-memory
+          -p goat2-mesh
+          -p goat2-control
+          -p goat2-thread-store
+          -p goat2-host
+
+  pen:
+    name: Pen (Go)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: pen
+    steps:
+      - uses: actions/checkout@v4
+
+      # Matches go 1.26.0 in pen/go.mod.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: pen/go.mod
+          cache-dependency-path: pen/go.sum
+
+      - name: Check Go formatting
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted Go files in pen/:"
+            printf '%s\n' "$unformatted"
+            exit 1
+          fi
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run Go tests
+        run: go test -count=1 ./...
+
+  web-desktop:
+    name: Web & Desktop
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      # Reads packageManager ("pnpm@12.14.0") from root package.json.
+      - uses: pnpm/action-setup@v4
+
+      # Matches engines.node ("26.12.1") in root package.json.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26.12.1"
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck web
+        run: pnpm --filter @goat2/web typecheck
+
+      - name: Typecheck desktop
+        run: pnpm --filter @goat2/desktop typecheck
+
+      - name: Test web
+        run: pnpm --filter @goat2/web test
+
+      - name: Test desktop
+        run: pnpm --filter @goat2/desktop test
+
+      - name: Build web
+        run: pnpm --filter @goat2/web build
+
+      - name: Check static quality ratchets
+        run: pnpm check:ratchets
+
+  mobile:
+    name: Mobile
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      # Reads packageManager ("pnpm@12.14.0") from root package.json.
+      - uses: pnpm/action-setup@v4
+
+      # Matches engines.node ("26.12.1"), enforced by scripts/lib/node-runtime.ts in mobile vitest globalSetup.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26.12.1"
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck mobile
+        run: pnpm --filter @goat/mobile typecheck
+
+      - name: Test mobile
+        run: pnpm --filter @goat/mobile test
+
+  hygiene:
+    name: Repo Hygiene
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Reject *.dSYM bundles
+        shell: bash
+        run: |
+          set -euo pipefail
+          tracked_dsym="$(git ls-files | grep -E '(^|/)[^/]+\.dSYM(/|$)' || true)"
+          fs_dsym="$(find . \( -name '.git' -o -name 'node_modules' \) -prune -o -name '*.dSYM' -print || true)"
+          if [ -n "$tracked_dsym" ] || [ -n "$fs_dsym" ]; then
+            echo "ERROR: .dSYM artifact found in repository:"
+            [ -n "$tracked_dsym" ] && printf '%s\n' "$tracked_dsym"
+            [ -n "$fs_dsym" ] && printf '%s\n' "$fs_dsym"
+            exit 1
+          fi
+
+      - name: Reject tracked *.rej and *.orig files
+        shell: bash
+        run: |
+          set -euo pipefail
+          tracked_junk="$(git ls-files | grep -E '\.(rej|orig)$' || true)"
+          if [ -n "$tracked_junk" ]; then
+            echo "ERROR: Tracked .rej or .orig file found:"
+            printf '%s\n' "$tracked_junk"
+            exit 1
+          fi
+
+      - name: Reject merge conflict markers
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +e
+          matches="$(git grep -n -E '^(<<<<<<<|\|\|\|\|\|\|\||=======|>>>>>>>)( |$)' -- . ':!design')"
+          rc=$?
+          set -e
+          if [ "$rc" -eq 0 ]; then
+            echo "ERROR: Merge conflict markers found:"
+            printf '%s\n' "$matches"
+            exit 1
+          elif [ "$rc" -gt 1 ]; then
+            echo "ERROR: git grep failed with exit code $rc"
+            exit "$rc"
+          fi
+
+      - name: Reject private PRD URL leaks
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +e
+          matches="$(git grep -n -i -E 'goat2[.]lidgeai[.]com|prd[.]lidgeai[.]com|lidgeai[.]com/prd|github[.]com/goat-si/goat2?-(prd|design)')"
+          rc=$?
+          set -e
+          if [ "$rc" -eq 0 ]; then
+            echo "ERROR: Private PRD URL reference found in tracked files:"
+            printf '%s\n' "$matches"
+            exit 1
+          elif [ "$rc" -gt 1 ]; then
+            echo "ERROR: git grep failed with exit code $rc"
+            exit "$rc"
+          fi

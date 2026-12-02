@@ -32,6 +32,13 @@ export type ProjectsFeed = { readonly projects: ReadonlyArray<Project>; readonly
  * until the next snapshot replaces it, never cleared), or the host's refusal. Null snapshot only before the first one.
  */
 export type FleetFeed = { readonly snapshot: FleetSnapshot | null; readonly unavailable: string | null };
+/** Latest `open_machine` dial outcome for a remote machine on the current connection. */
+export type MachineOpenState =
+  | { readonly status: "idle" }
+  | { readonly status: "opening"; readonly machine: MachineRef }
+  | { readonly status: "open"; readonly machine: MachineRef }
+  | { readonly status: "error"; readonly machine: MachineRef; readonly error: CommandError };
+const IDLE_MACHINE_OPEN_STATE: MachineOpenState = Object.freeze({ status: "idle" });
 /**
  * The providers subscription (watchProviderState). generation changes with each new wire subscription, a disconnect and
  * the last watcher leaving; providers is the last list received (kept as history across a disconnect); refusal is the
@@ -296,6 +303,10 @@ export class HostClient {
   private readonly phonesFeed = new PhonesFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`);
   /** Live memory status feed (MS-H subscribe_memory -> memory_status). */
   private readonly memoryFeed = new MemoryStatusFeedController((frame) => this.send(frame), () => `memory-${++this.subCounter}`);
+  /** Per-machine `open_machine` status & error tracking, keyed by `machine.nodeId`. */
+  private machineOpenStates = new Map<string, MachineOpenState>();
+  private machineOpenGen = new Map<string, number>();
+  private machineOpenWatchers = new Map<string, Set<() => void>>();
   /** Per-machine Pen 2 interest holds (machineInterest.ts): keeps unselected remote machines at summary. */
   private readonly machineInterest = new MachineInterestCoordinator(
     {
@@ -303,6 +314,9 @@ export class HostClient {
         void this.openMachine(machine);
       },
       setMachineInterest: (machine, level) => {
+        if (level === "summary") {
+          this.clearMachineOpenState(machine.nodeId);
+        }
         void this.setMachineInterest(machine, level);
       },
     },
@@ -623,6 +637,7 @@ export class HostClient {
       this.hostCapability.onClosed();
       this.hostStatusFeed.onClosed();
       this.machineInterest.onClosed();
+      this.resetMachineOpenStates();
       // The providers subscription ends with the connection: its list stays as history, a refusal does not carry over.
       if (this.providerSubscribers() > 0) {
         this.providersSubId = null;
@@ -1668,7 +1683,118 @@ export class HostClient {
 
   /** Connect or reuse a remote machine's Pen 2 link and fetch its status. */
   openMachine(machine: MachineRef, clientRequestId = newId()): Promise<CommandResult> {
-    return this.command({ type: "open_machine", machine }, clientRequestId);
+    const nodeId = machine.nodeId;
+    const gen = (this.machineOpenGen.get(nodeId) ?? 0) + 1;
+    this.machineOpenGen.set(nodeId, gen);
+    this.setMachineOpenState(nodeId, { status: "opening", machine });
+    const pending = this.command({ type: "open_machine", machine }, clientRequestId);
+    return pending.then((result) => {
+      if (this.machineOpenGen.get(nodeId) === gen) {
+        if (result.ok) {
+          this.setMachineOpenState(nodeId, { status: "open", machine });
+        } else {
+          this.setMachineOpenState(nodeId, {
+            status: "error",
+            machine,
+            error: result.error ?? {
+              code: "unknown_outcome",
+              reason: "open_machine_failed",
+              message: "Could not connect to this machine.",
+              retryable: true,
+            },
+          });
+        }
+      }
+      return result;
+    });
+  }
+
+  /** Latest `open_machine` status for `nodeId` on the current host connection. */
+  getMachineOpenState(nodeId: string): MachineOpenState {
+    return this.machineOpenStates.get(nodeId) ?? IDLE_MACHINE_OPEN_STATE;
+  }
+
+  /** Subscribe to `open_machine` status transitions for `nodeId`. */
+  watchMachineOpenState(nodeId: string, cb: () => void): () => void {
+    let watchers = this.machineOpenWatchers.get(nodeId);
+    if (!watchers) {
+      watchers = new Set();
+      this.machineOpenWatchers.set(nodeId, watchers);
+    }
+    watchers.add(cb);
+    return () => {
+      watchers?.delete(cb);
+      if (watchers && watchers.size === 0) {
+        this.machineOpenWatchers.delete(nodeId);
+      }
+    };
+  }
+
+  private setMachineOpenState(nodeId: string, next: MachineOpenState): void {
+    this.machineOpenStates.set(nodeId, next);
+    const watchers = this.machineOpenWatchers.get(nodeId);
+    if (!watchers) return;
+    for (const cb of [...watchers]) cb();
+  }
+
+  private clearMachineOpenState(nodeId: string): void {
+    const gen = (this.machineOpenGen.get(nodeId) ?? 0) + 1;
+    this.machineOpenGen.set(nodeId, gen);
+    if (!this.machineOpenStates.delete(nodeId)) return;
+    const watchers = this.machineOpenWatchers.get(nodeId);
+    if (!watchers) return;
+    for (const cb of [...watchers]) cb();
+  }
+
+  private resetMachineOpenStates(): void {
+    const affected = new Set<string>([
+      ...this.machineOpenStates.keys(),
+      ...this.machineOpenGen.keys(),
+    ]);
+    for (const nodeId of affected) {
+      this.machineOpenGen.set(nodeId, (this.machineOpenGen.get(nodeId) ?? 0) + 1);
+    }
+    if (this.machineOpenStates.size === 0) return;
+    const notified = [...this.machineOpenStates.keys()];
+    this.machineOpenStates.clear();
+    for (const nodeId of notified) {
+      const watchers = this.machineOpenWatchers.get(nodeId);
+      if (!watchers) continue;
+      for (const cb of [...watchers]) cb();
+    }
+  }
+
+  /** Revert (or undo a revert of) a thread's workspace checkpoint via `revert_checkpoint`. */
+  revertCheckpoint(
+    input:
+      | {
+          readonly threadId: ThreadId;
+          readonly turn: number;
+          readonly restoreFiles: boolean;
+          readonly undo?: false;
+        }
+      | {
+          readonly threadId: ThreadId;
+          readonly restoreFiles: boolean;
+          readonly undo: true;
+        },
+    clientRequestId?: string,
+  ): Promise<CommandResult> {
+    const body =
+      input.undo === true
+        ? ({
+            type: "revert_checkpoint",
+            threadId: input.threadId,
+            restoreFiles: input.restoreFiles,
+            undo: true,
+          } as const)
+        : ({
+            type: "revert_checkpoint",
+            threadId: input.threadId,
+            turn: input.turn,
+            restoreFiles: input.restoreFiles,
+          } as const);
+    return clientRequestId === undefined ? this.command(body) : this.command(body, clientRequestId);
   }
 
   /** Elevate (`focus`/`visible`) or demote (`summary`) this UI connection's interest in a remote machine. */

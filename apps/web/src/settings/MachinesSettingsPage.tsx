@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import type { FleetAlert, FleetMachine, FleetSnapshot } from "@goat2/contracts-rs";
 import { useFleetFeed } from "../fleet/useFleetFeed.ts";
 import {
+  commandMessage,
   forgetKey,
   IdentityAlertCard,
   identityAlerts,
@@ -11,7 +12,7 @@ import {
   useMachineActions,
   type MachineActions,
 } from "../fleet/machineActions.tsx";
-import { useClient, useMachineInterest } from "../host/HostProvider.tsx";
+import { useClient, useMachineInterest, useMachineOpenState } from "../host/HostProvider.tsx";
 import { Planned, plannedProps } from "../planned/Planned.tsx";
 import { DevicesSection } from "./DevicesSection.tsx";
 import { useWebT, type WebTranslationKey, type WebTranslationVars } from "../i18n/index.ts";
@@ -138,16 +139,19 @@ function ForgetDevice({ machine, actions }: { readonly machine: FleetMachine; re
   );
 }
 
-/** Quiet Connect button for online remote peers that are not yet streaming live telemetry; integrates with MachineInterestCoordinator. */
+/** Quiet Connect button for online remote peers that are not yet streaming live telemetry; dials `open_machine` and holds focus interest. */
 function PeerConnectButton({ machine }: { readonly machine: FleetMachine }) {
   const webT = useWebT();
   const client = useClient();
   const [requested, setRequested] = useState(false);
   const releaseRef = useRef<(() => void) | null>(null);
+  const mountedRef = useRef(true);
 
   // oxlint-disable-next-line goat/react-effect-budget -- release held machine interest cleanly on unmount or machine change
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       releaseRef.current?.();
       releaseRef.current = null;
     };
@@ -156,8 +160,15 @@ function PeerConnectButton({ machine }: { readonly machine: FleetMachine }) {
   const handleConnect = () => {
     if (requested) return;
     setRequested(true);
-    releaseRef.current?.();
-    releaseRef.current = client.holdMachineInterest(machine.status.machine, "focus", { open: true });
+    if (releaseRef.current === null) {
+      releaseRef.current = client.holdMachineInterest(machine.status.machine, "focus", { open: false });
+    }
+    void client.openMachine(machine.status.machine).then((result) => {
+      if (!mountedRef.current) return;
+      if (!result.ok) {
+        setRequested(false);
+      }
+    });
   };
 
   return (
@@ -214,6 +225,11 @@ function Detail({
   const waitingOnYou = machine.work === undefined ? "—" : String(machine.work.attention);
   const showPeerConnect =
     !current && machine.status.state === "online" && (machine.sample == null || machine.cached === true);
+  const openState = useMachineOpenState(current ? null : machine.status.machine.nodeId);
+  const openError =
+    !current && openState.status === "error"
+      ? commandMessage({ type: "command_result", reqId: "", ok: false, error: openState.error })
+      : null;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 22, marginInline: "auto", maxWidth: 1180, width: "100%" }}>
@@ -247,6 +263,23 @@ function Detail({
         </div>
         {showPeerConnect ? <PeerConnectButton key={machine.status.machine.nodeId} machine={machine} /> : null}
       </div>
+
+      {openError !== null ? (
+        <div
+          role="alert"
+          data-peer-connect-error={machine.status.machine.nodeId}
+          style={{
+            backgroundColor: "var(--goat2-surface, #FFFFFF)",
+            borderRadius: 10,
+            boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+            paddingBlock: 8,
+            paddingInline: 12,
+            ...mText(12, 16, SECURITY_RED),
+          }}
+        >
+          {openError}
+        </div>
+      ) : null}
 
       <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
         <MetricCard

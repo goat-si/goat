@@ -131,17 +131,9 @@ import {
   publishInspectorDecision,
   stripInspectOptions,
 } from "./inspectorGuard.ts";
-import { DesktopUpdates, type InstallChoice } from "./updates/DesktopUpdates.ts";
-import { installDesktopUpdaterIpc } from "./updates/DesktopUpdaterIpc.ts";
-import { createElectronUpdaterAdapter } from "./updates/ElectronUpdaterAdapter.ts";
-import {
-  createFileUpdateStorage,
-  readSavedChannelSync,
-  readSavedInstallPolicySync,
-} from "./updates/FileUpdateStorage.ts";
+import type { InstallChoice } from "./updates/DesktopUpdates.ts";
+import { createDesktopUpdaterBackend } from "./updates/desktopUpdateBackend.ts";
 import { createHostRunningWorkAdapter } from "./updates/HostRunningWorkPort.ts";
-import { detectUpdateEnvironment } from "./updates/detectUpdateEnvironment.ts";
-import { resolveDefaultDesktopUpdateChannel } from "./updates/updateChannels.ts";
 import {
   installMacSnapShotIpc,
   normalizeScreenRecordingAccessStatus,
@@ -739,7 +731,7 @@ function createWindow(): BrowserWindow {
     clearDevelopmentLoadRetry();
     developmentLoadRetryIndex = 0;
     if (process.platform === "darwin") syncMacosWindowButtons(win);
-    desktopUpdaterController.syncTarget(win.webContents);
+    desktopUpdaterBackend.ipc.syncTarget(win.webContents);
   });
   win.webContents.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
     if (!isMainFrame) return;
@@ -876,59 +868,25 @@ const trustedInvoke = (event: {
 // origin (preview/ipc.ts); its state and open-link events go to the app's own pages.
 installPreviewIpc({ ipcMain, manager: previewManager, isTrustedAppFrame: trustedInvoke, log });
 
-let isQuittingForUpdate = false;
-const updatesDir = join(app.getPath("userData"), "updates");
-const updateStorage = createFileUpdateStorage(updatesDir, app.getVersion());
-const updateEnv = detectUpdateEnvironment({
+const desktopUpdaterBackend = createDesktopUpdaterBackend({
   appVersion: app.getVersion(),
-  ...(IS_DEV_CHANNEL ? { bundleId: "si.goat.goat2.dev" } : {}),
-  savedChannel: readSavedChannelSync(updatesDir),
+  isPackaged: app.isPackaged,
+  isDevChannel: IS_DEV_CHANNEL,
+  userDataDir: app.getPath("userData"),
+  execPath: process.execPath,
+  appPath: app.getAppPath(),
+  resourcesPath: process.resourcesPath,
   platform: process.platform,
   arch: process.arch,
   runningUnderARM64Translation: app.runningUnderARM64Translation,
-  isPackaged: app.isPackaged,
-  execPath: process.execPath,
-});
-const buildDefaultUpdateChannel = resolveDefaultDesktopUpdateChannel(
-  app.getVersion(),
-  IS_DEV_CHANNEL ? "si.goat.goat2.dev" : undefined,
-);
-const updaterAdapter = createElectronUpdaterAdapter({
-  currentVersion: app.getVersion(),
-  cacheDir: join(updatesDir, "cache"),
-  // Never allow environment-variable feed overrides in packaged builds.
-  feedBaseUrl: !app.isPackaged ? (process.env.GOAT2_UPDATE_FEED_URL ?? null) : null,
-  platform: process.platform,
-  arch: process.arch,
-  // Fail closed until a signed native installer (Squirrel.Mac / Authenticode) is wired:
-  // never hand a downloaded artifact directly to shell.openPath without signature verification.
-  verifyDownloadedArtifact: async () => {
-    throw new Error(
-      "Automatic desktop update installation is not yet available in this build; signed native updater verification is required.",
-    );
-  },
-  onBeforeQuitAndInstall: () => {
-    isQuittingForUpdate = true;
-  },
-  installUpdate: async () => {
-    isQuittingForUpdate = false;
-    throw new Error(
-      "Automatic desktop update installation is not yet available in this build; signed native updater verification is required.",
-    );
-  },
-});
-const savedInstallPolicy = readSavedInstallPolicySync(updatesDir);
-const desktopUpdates = new DesktopUpdates({
-  currentVersion: app.getVersion(),
-  channel: updateEnv.channel,
-  ...(savedInstallPolicy !== null ? { installPolicy: savedInstallPolicy } : {}),
-  updater: updaterAdapter,
+  env: process.env,
   runningWork: runningWorkAdapter,
-  storage: updateStorage,
-  runtimeInfo: updateEnv.runtimeInfo,
-  ...(updateEnv.installationNotice !== undefined
-    ? { installationNotice: updateEnv.installationNotice }
-    : {}),
+  ipcMain,
+  isTrustedInvoke: trustedInvoke,
+  getBroadcastTargets: () =>
+    liveAppWindows()
+      .filter((win) => isAppUrl(win.webContents.getURL()))
+      .map((win) => win.webContents),
   askInstall: async (): Promise<InstallChoice> => {
     const win = mainWindow();
     const options: Electron.MessageBoxOptions = {
@@ -945,20 +903,8 @@ const desktopUpdates = new DesktopUpdates({
       : dialog.showMessageBox(options));
     return response === 0 ? "now" : response === 1 ? "when-work-finishes" : "later";
   },
-});
-const desktopUpdaterController = installDesktopUpdaterIpc({
-  ipcMain,
-  updates: desktopUpdates,
-  buildDefaultChannel: buildDefaultUpdateChannel,
-  isTrustedInvoke: trustedInvoke,
-  getBroadcastTargets: () =>
-    liveAppWindows()
-      .filter((win) => isAppUrl(win.webContents.getURL()))
-      .map((win) => win.webContents),
-  beforeInstall: () => runningWorkAdapter.refresh(),
-  onChannelChanged: (channel) => updateStorage.writeSavedChannel(channel),
-  onInstallPolicyChanged: (policy) => updateStorage.writeSavedInstallPolicy(policy),
-  onDispose: () => runningWorkAdapter.dispose(),
+  openVerifiedArtifact: (filePath) => shell.openPath(filePath),
+  quitApp: () => app.quit(),
   log,
 });
 installMacSnapShotIpc({
@@ -1460,14 +1406,14 @@ if (!app.requestSingleInstanceLock()) {
         ? {
             checkForUpdates: () => {
               activateTrayWindow();
-              void desktopUpdates.check();
+              void desktopUpdaterBackend.updates.check();
             },
           }
         : {}),
       zoomMain,
       runMainContentsCommand,
     });
-    desktopUpdates.configure();
+    desktopUpdaterBackend.configure();
     const queuedStartupUrls = pendingOpenUrls.splice(0);
     handleOpenUrl = openIncomingUrl;
     handleOpenFile = deliverOpenFile;
@@ -1493,14 +1439,14 @@ const PREVIEW_CLOSE_ON_QUIT_MS = 2_000;
 let previewClosedForQuit = false;
 let previewClosingForQuit = false;
 app.on("will-quit", (event) => {
-  const alreadyQuittingForUpdate = isQuittingForUpdate;
-  isQuittingForUpdate = false;
+  const alreadyQuittingForUpdate = desktopUpdaterBackend.isQuittingForUpdate();
+  desktopUpdaterBackend.clearQuittingForUpdate();
   backgroundThrottling.releaseAll();
   powerGuard.releaseAll();
   permissionDock.destroy();
   localPreviewProtocol.revokeAll();
   if (previewClosedForQuit) {
-    desktopUpdaterController.dispose();
+    desktopUpdaterBackend.dispose();
     return;
   }
   event.preventDefault();
@@ -1527,12 +1473,12 @@ app.on("will-quit", (event) => {
     if (outcome === "timeout") log(`browser close on quit took over ${PREVIEW_CLOSE_ON_QUIT_MS} ms; quitting anyway`);
     if (!alreadyQuittingForUpdate) {
       try {
-        await desktopUpdates.installOnQuit();
+        await desktopUpdaterBackend.installOnQuit();
       } catch (error) {
         log(`update install on quit failed: ${String(error)}`);
       }
     }
-    desktopUpdaterController.dispose();
+    desktopUpdaterBackend.dispose();
     previewClosedForQuit = true;
     app.exit(0);
   })();
@@ -1590,15 +1536,14 @@ app.on("before-quit", (event) => {
   event.preventDefault();
   if (quitting || supervisor.state.phase === "stopping") return;
   quitting = true;
-  const ask = !quitFromSignal && !isQuittingForUpdate;
+  const ask = !quitFromSignal && !desktopUpdaterBackend.isQuittingForUpdate();
   quitFromSignal = false;
-  isQuittingForUpdate = false;
   void (async () => {
     const answer = await confirmQuit(ask);
     if (answer === "cancel") {
       log("quit: cancelled, work keeps running");
       quitting = false;
-      isQuittingForUpdate = false;
+      desktopUpdaterBackend.clearQuittingForUpdate();
       // A signal that arrived while the question was open does not decide a later quit.
       quitFromSignal = false;
       return;
@@ -1614,6 +1559,7 @@ app.on("before-quit", (event) => {
       };
       await (win ? dialog.showMessageBox(win, failed) : dialog.showMessageBox(failed));
       quitting = false;
+      desktopUpdaterBackend.clearQuittingForUpdate();
       quitFromSignal = false;
       return;
     }

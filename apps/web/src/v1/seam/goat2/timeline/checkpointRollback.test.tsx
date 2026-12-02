@@ -499,4 +499,111 @@ describe("Checkpoint Rollback UI, Undo safety & FakeHost", () => {
     });
     expect(container.querySelector("[data-checkpoint-undo-banner]")).toBeNull();
   });
+
+  it("rolls back to Turn 0 (thread start) via HostClient.revertCheckpoint and surfaces host refusals without mutating state", async () => {
+    const world = demoWorld();
+    const lines = threeTurnLines("t-rb-t0");
+    const card = makeCard("t-rb-t0");
+    world.threads[card.id] = { card, lines };
+    const fake = new FakeHost(world, { connect: "open" });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
+    const revertSpy = vi.spyOn(client, "revertCheckpoint");
+    const commandSpy = vi.spyOn(client, "command");
+    const toastSpy = vi.spyOn(toastManager, "add").mockReturnValue("toast-t0");
+    const onSetComposerDraft = vi.fn();
+
+    await act(async () => {
+      root.render(
+        createElement(HostProvider, {
+          value: { client, now: () => new Date(), desktop: false, build: null },
+          children: createElement(V1I18n, {
+            children: createElement(V1ThreadTimeline, {
+              threadId: card.id,
+              lines,
+              streaming: {},
+              cwd: "/repo",
+              onOpenThread: vi.fn(),
+              onSetComposerDraft,
+            }),
+          }),
+        }),
+      );
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    // Click Edit from here on user message 1 (rolls back to Turn 0 = thread start).
+    const editButtons = container.querySelectorAll<HTMLButtonElement>('button[aria-label="Edit from here"]');
+    expect(editButtons.length).toBe(3);
+    await act(async () => {
+      editButtons[0]!.click();
+    });
+
+    const dialog = document.querySelector("[data-checkpoint-rollback-dialog]");
+    expect(dialog).not.toBeNull();
+    expect(dialog?.textContent).toContain("Roll back workspace to thread start");
+
+    // 1. Simulate host refusal (e.g. non-git workspace): dialog stays open, error toast fires, diffEpoch stays 0.
+    commandSpy.mockResolvedValueOnce({
+      type: "command_result",
+      reqId: "refused-1",
+      ok: false,
+      error: {
+        code: "unavailable",
+        reason: "not_available",
+        message: "This thread's folder is not a git repository.",
+        retryable: false,
+      },
+    });
+    const confirmBtn = document.querySelector<HTMLButtonElement>("[data-checkpoint-confirm-restore]");
+    expect(confirmBtn).not.toBeNull();
+    await act(async () => {
+      confirmBtn!.click();
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    expect(revertSpy).toHaveBeenCalledWith({
+      threadId: "t-rb-t0",
+      turn: 0,
+      restoreFiles: true,
+    });
+    expect(toastSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "error",
+        title: "Could not roll back checkpoint",
+        description: "This thread's folder is not a git repository.",
+      }),
+    );
+    expect(document.querySelector("[data-checkpoint-rollback-dialog]")).not.toBeNull();
+    expect(useCheckpointRollbackStore.getState().diffEpochByThread[card.id] ?? 0).toBe(0);
+    expect(container.querySelector("[data-checkpoint-undo-banner]")).toBeNull();
+    expect(onSetComposerDraft).not.toHaveBeenCalled();
+
+    // 2. Retry succeeds against FakeHost: sends real revert_checkpoint for turn 0, bumps diffEpoch, sets composer, shows Undo.
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>("[data-checkpoint-confirm-restore]")!.click();
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    expect(commandSpy).toHaveBeenLastCalledWith({
+      type: "revert_checkpoint",
+      threadId: "t-rb-t0",
+      turn: 0,
+      restoreFiles: true,
+    });
+    expect(document.querySelector("[data-checkpoint-rollback-dialog]")).toBeNull();
+    expect(onSetComposerDraft).toHaveBeenCalledWith("Explain architecture");
+    expect(useCheckpointRollbackStore.getState().diffEpochByThread[card.id]).toBe(1);
+    const undoBanner = container.querySelector("[data-checkpoint-undo-banner]");
+    expect(undoBanner?.textContent).toContain("Workspace restored to thread start.");
+
+    // 3. Invalid invocation without turn (and undo !== true) is rejected before hitting the wire.
+    const beforeCount = commandSpy.mock.calls.length;
+    const invalidOutcome = await executeCheckpointRollback({
+      client,
+      threadId: card.id,
+      restoreFiles: true,
+    });
+    expect(invalidOutcome.ok).toBe(false);
+    expect(commandSpy.mock.calls.length).toBe(beforeCount);
+  });
 });

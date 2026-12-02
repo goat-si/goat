@@ -696,4 +696,84 @@ describe("Settings › Machines", () => {
     });
     expect(container.querySelector('[role="status"]')?.textContent).toBe("Online · GOAT 2.0.0");
   });
+
+  it("sends open_machine on PeerConnectButton click even when focus interest is held, surfaces errors, and clears them on retry success", async () => {
+    const machines = [
+      makeMachine("local-0", "This Mac", { state: "online", sample: baseSample }),
+      makeMachine("remote-unlinked", "Build Studio", {
+        state: "online",
+        sample: null,
+        work: { running: 1, attention: 0, agents: [{ instanceId: "codex", running: 1, attention: 0 }] },
+      }),
+    ];
+
+    const { container, transport } = mountMachines({ machines }, { initialMachineId: "remote-unlinked" });
+
+    // Initial selection already sent open_machine via useMachineInterest.
+    const initialOpens = transport.sent.filter(
+      (f): f is Extract<ClientFrame, { type: "open_machine" }> => f.type === "open_machine",
+    );
+    expect(initialOpens).toHaveLength(1);
+    expect(initialOpens[0]?.machine).toEqual({ nodeId: "remote-unlinked", name: "Build Studio" });
+
+    // Clicking Connect must still explicitly invoke open_machine (nudging a backing-off link).
+    transport.sent = [];
+    const connectBtn = container.querySelector<HTMLButtonElement>('[data-peer-connect="remote-unlinked"]');
+    expect(connectBtn).not.toBeNull();
+    expect(connectBtn?.textContent).toBe("Connect");
+
+    act(() => {
+      connectBtn?.click();
+    });
+    expect(connectBtn?.textContent).toBe("Connecting…");
+    expect(connectBtn?.disabled).toBe(true);
+
+    const explicitOpen = transport.sent.find(
+      (f): f is Extract<ClientFrame, { type: "open_machine" }> => f.type === "open_machine",
+    );
+    expect(explicitOpen).toBeDefined();
+    expect(explicitOpen?.machine).toEqual({ nodeId: "remote-unlinked", name: "Build Studio" });
+
+    // Host refuses open_machine -> button re-enables for retry and surfaces the refusal alert.
+    await act(async () => {
+      transport.emit({
+        type: "command_result",
+        reqId: explicitOpen!.reqId,
+        ok: false,
+        error: {
+          code: "unavailable",
+          reason: "not_available",
+          message: "the remote machine could not be reached over Pen 2",
+          retryable: true,
+        },
+      });
+    });
+
+    expect(connectBtn?.textContent).toBe("Connect");
+    expect(connectBtn?.disabled).toBe(false);
+    const errorAlert = container.querySelector('[data-peer-connect-error="remote-unlinked"]');
+    expect(errorAlert).not.toBeNull();
+    expect(errorAlert?.getAttribute("role")).toBe("alert");
+    expect(errorAlert?.textContent).toContain("the remote machine could not be reached over Pen 2");
+
+    // Clicking Connect again retries open_machine; ok response clears the alert.
+    transport.sent = [];
+    act(() => {
+      connectBtn?.click();
+    });
+    const retryOpen = transport.sent.find(
+      (f): f is Extract<ClientFrame, { type: "open_machine" }> => f.type === "open_machine",
+    );
+    expect(retryOpen).toBeDefined();
+
+    await act(async () => {
+      transport.emit({
+        type: "command_result",
+        reqId: retryOpen!.reqId,
+        ok: true,
+      });
+    });
+
+    expect(container.querySelector('[data-peer-connect-error="remote-unlinked"]')).toBeNull();
+  });
 });
