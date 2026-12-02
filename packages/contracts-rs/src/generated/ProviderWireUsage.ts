@@ -10,4 +10,9 @@ export type ProviderWireUsage = { providerInstanceId: ProviderInstanceId, checke
 /**
  * As [ProviderUsageSnapshot::status]; absent-only.
  */
-status?: ProviderUsageStatus, };
+status?: ProviderUsageStatus,
+/**
+ * Concise, secret-free diagnostic detail (for example why `status` is `unavailable`);
+ * absent-only (null invalid); older snapshots read as absent.
+ */
+statusDetail?: string, };

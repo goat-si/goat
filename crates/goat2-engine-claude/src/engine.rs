@@ -1711,6 +1711,7 @@ impl Inner {
                                 checked_at: util::now_rfc3339(),
                                 windows,
                                 status: None,
+                                status_detail: None,
                             },
                         });
                     }

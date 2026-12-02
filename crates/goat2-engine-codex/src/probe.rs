@@ -382,10 +382,20 @@ fn usage_from_snapshot(
                     ))
                 }
             }
-            Some(Err(_)) | None => ProbeUsageUpdate::Snapshot(crate::usage::unavailable_snapshot(
-                instance_id,
-                checked_at.to_string(),
-            )),
+            Some(Err(RateLimitsReadError::TimedOut)) => {
+                ProbeUsageUpdate::Snapshot(crate::usage::unavailable_snapshot(
+                    instance_id,
+                    checked_at.to_string(),
+                    Some("Codex rate-limits request timed out".to_owned()),
+                ))
+            }
+            Some(Err(RateLimitsReadError::Failed)) | None => {
+                ProbeUsageUpdate::Snapshot(crate::usage::unavailable_snapshot(
+                    instance_id,
+                    checked_at.to_string(),
+                    Some("Codex rate-limits request failed".to_owned()),
+                ))
+            }
         }
     } else if snapshot.account.account_type().is_some()
         || (snapshot.account.account.is_none() && snapshot.account.requires_openai_auth)
@@ -402,6 +412,11 @@ fn command_missing(error: &std::io::Error, binary_path: Option<&str>, cwd: &Path
     error.kind() == std::io::ErrorKind::NotFound && binary_path.is_none() && cwd.is_dir()
 }
 
+enum RateLimitsReadError {
+    TimedOut,
+    Failed,
+}
+
 /// v1 `CodexAppServerProviderSnapshot`, the parts GOAT 2 reports.
 struct Snapshot {
     version: Option<String>,
@@ -416,7 +431,7 @@ struct Snapshot {
     config: Option<Value>,
     /// `account/rateLimits/read` answer and answer timestamp (ms) for native-OpenAI ChatGPT
     /// accounts; `None` when unread.
-    rate_limits: Option<Result<(crate::usage::RateLimitsRead, i64), String>>,
+    rate_limits: Option<Result<(crate::usage::RateLimitsRead, i64), RateLimitsReadError>>,
 }
 
 /// A JSON object decoded as `T`. serde lets a JSON array fill a struct by position (and an
@@ -672,8 +687,8 @@ async fn discover(
             .await
             {
                 Ok(Ok(read)) => Some(Ok((read, now_ms()))),
-                Ok(Err(error)) => Some(Err(error.to_string())),
-                Err(_) => Some(Err("timed out".into())),
+                Ok(Err(_)) => Some(Err(RateLimitsReadError::Failed)),
+                Err(_) => Some(Err(RateLimitsReadError::TimedOut)),
             }
         } else {
             None

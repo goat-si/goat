@@ -260,6 +260,7 @@ pub fn snapshot_from_read(
         checked_at: crate::items::rfc3339_ms(now_ms),
         windows,
         status: None,
+        status_detail: None,
     }
 }
 
@@ -267,6 +268,7 @@ pub fn snapshot_from_read(
 pub(crate) fn unavailable_snapshot(
     instance: &ProviderInstanceId,
     checked_at: String,
+    status_detail: Option<String>,
 ) -> ProviderUsageSnapshot {
     ProviderUsageSnapshot {
         provider_instance_id: instance.clone(),
@@ -274,6 +276,7 @@ pub(crate) fn unavailable_snapshot(
         checked_at,
         windows: Vec::new(),
         status: Some(ProviderUsageStatus::Unavailable),
+        status_detail,
     }
 }
 
@@ -346,6 +349,7 @@ impl AccountUsage {
             checked_at,
             windows,
             status: None,
+            status_detail: None,
         })
     }
 }

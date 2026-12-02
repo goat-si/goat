@@ -9280,6 +9280,135 @@ async fn provider_usage_is_kept_per_instance_with_or_without_a_run() {
     .await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn provider_usage_status_detail_propagates_redacts_truncates_and_clears_on_stale() {
+    use goat2_contracts::{MAX_USAGE_STATUS_DETAIL_CHARS, ProviderUsageStatus};
+    use goat2_host::api::WsHost;
+
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "usage-detail", Some("hello")).await;
+    eventually("running", || running(&t, &id)).await;
+    let instance = t
+        .host
+        .store()
+        .card(&id)
+        .unwrap()
+        .engine
+        .provider_instance_id;
+    let _rx = t.host.watch_providers();
+    eventually("initial providers list", || {
+        t.host.current_providers().is_some()
+    })
+    .await;
+
+    let make_usage = |at: &str, status: Option<ProviderUsageStatus>, detail: Option<String>| {
+        let mut usage: goat2_contracts::ProviderUsageSnapshot =
+            serde_json::from_value(serde_json::json!({
+                "providerInstanceId": instance.as_str(),
+                "accountId": "acct-secret",
+                "checkedAt": at,
+                "windows": [],
+            }))
+            .unwrap();
+        usage.status = status;
+        usage.status_detail = detail;
+        goat2_host::engine::EngineEvent::ProviderUsage { usage }
+    };
+
+    // 1. Driver-sent Stale strips both status and status_detail.
+    assert!(t.fake.emit(
+        &id,
+        make_usage(
+            "2026-11-30T00:00:01Z",
+            Some(ProviderUsageStatus::Stale),
+            Some("stale detail should not stick".into()),
+        ),
+    ));
+    eventually("driver stale stripped", || {
+        t.host
+            .provider_usage(instance.as_str())
+            .is_some_and(|u| u.checked_at == "2026-11-30T00:00:01Z")
+    })
+    .await;
+    let u1 = t.host.provider_usage(instance.as_str()).unwrap();
+    assert_eq!(u1.status, None);
+    assert_eq!(u1.status_detail, None);
+
+    // 2. Unavailable status_detail propagates to ServerProviderEntry.usage, redacting secrets
+    //    and truncating >256-char multi-line strings.
+    let leaky = format!(
+        "auth error\nwith Bearer sk-secret-token-12345678901234567890 and {}",
+        "z".repeat(300)
+    );
+    assert!(t.fake.emit(
+        &id,
+        make_usage(
+            "2026-11-30T00:00:02Z",
+            Some(ProviderUsageStatus::Unavailable),
+            Some(leaky),
+        ),
+    ));
+    eventually("unavailable detail on providers frame", || {
+        t.host
+            .current_providers()
+            .and_then(|entries| {
+                entries
+                    .into_iter()
+                    .find(|e| e.instance_id == instance)
+                    .and_then(|e| e.usage)
+            })
+            .is_some_and(|u| {
+                u.checked_at == "2026-11-30T00:00:02Z"
+                    && u.status == Some(ProviderUsageStatus::Unavailable)
+                    && u.status_detail.is_some()
+            })
+    })
+    .await;
+    let wire_usage = t
+        .host
+        .current_providers()
+        .unwrap()
+        .into_iter()
+        .find(|e| e.instance_id == instance)
+        .unwrap()
+        .usage
+        .unwrap();
+    let detail = wire_usage.status_detail.as_deref().unwrap();
+    assert!(
+        !detail.contains("sk-secret-token-12345678901234567890"),
+        "secret must be redacted: {detail}"
+    );
+    assert!(detail.chars().count() <= MAX_USAGE_STATUS_DETAIL_CHARS);
+    assert!(detail.ends_with('…'));
+    assert!(!detail.contains('\n'));
+
+    // 3. Session ending transitions to Stale and clears status_detail.
+    assert!(t.fake.crash(&id, "gone"));
+    eventually("stale clears detail", || {
+        t.host
+            .current_providers()
+            .and_then(|entries| {
+                entries
+                    .into_iter()
+                    .find(|e| e.instance_id == instance)
+                    .and_then(|e| e.usage)
+            })
+            .is_some_and(|u| u.status == Some(ProviderUsageStatus::Stale))
+    })
+    .await;
+    let stale_wire = t
+        .host
+        .current_providers()
+        .unwrap()
+        .into_iter()
+        .find(|e| e.instance_id == instance)
+        .unwrap()
+        .usage
+        .unwrap();
+    assert_eq!(stale_wire.status, Some(ProviderUsageStatus::Stale));
+    assert_eq!(stale_wire.status_detail, None);
+}
+
 fn run_finishes(t: &T, id: &ThreadId) -> Vec<goat2_contracts::RunFinished> {
     events(t, id)
         .into_iter()

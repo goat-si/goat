@@ -209,6 +209,46 @@ crate::open_enum! {
     }
 }
 
+/// Maximum character length of [`ProviderUsageSnapshot::status_detail`] and
+/// [`ProviderWireUsage::status_detail`].
+pub const MAX_USAGE_STATUS_DETAIL_CHARS: usize = 256;
+
+/// Normalize and bound a usage status detail string for safe single-line display.
+///
+/// Replaces control characters with spaces, collapses whitespace runs into single ASCII spaces,
+/// trims, drops empty strings, and truncates strings longer than
+/// [`MAX_USAGE_STATUS_DETAIL_CHARS`] to `MAX_USAGE_STATUS_DETAIL_CHARS - 1` characters plus `'…'`.
+pub fn sanitize_usage_status_detail(raw: Option<String>) -> Option<String> {
+    let raw = raw?;
+    let mut out = String::with_capacity(raw.len().min(MAX_USAGE_STATUS_DETAIL_CHARS));
+    let mut pending_space = false;
+    for c in raw.chars() {
+        if c.is_control() || c.is_whitespace() {
+            if !out.is_empty() {
+                pending_space = true;
+            }
+        } else {
+            if pending_space {
+                out.push(' ');
+                pending_space = false;
+            }
+            out.push(c);
+        }
+    }
+    if out.is_empty() {
+        return None;
+    }
+    if out.chars().count() > MAX_USAGE_STATUS_DETAIL_CHARS {
+        let mut truncated: String = out
+            .chars()
+            .take(MAX_USAGE_STATUS_DETAIL_CHARS - 1)
+            .collect();
+        truncated.push('…');
+        return Some(truncated);
+    }
+    Some(out)
+}
+
 /// The latest rate limits the host saw for one provider instance (and account), from engine
 /// events only (v1 `account.rate-limits.updated`, `ServerProviderUsageLimits` subset). Feeds the
 /// composer usage ring; nothing is fetched when a menu opens. `checkedAt` is when the driver
@@ -236,6 +276,16 @@ pub struct ProviderUsageSnapshot {
     #[ts(optional)]
     #[schemars(with = "ProviderUsageStatus")]
     pub status: Option<ProviderUsageStatus>,
+    /// Concise, secret-free diagnostic detail (for example why `status` is `unavailable`);
+    /// absent-only (null invalid); older snapshots read as absent.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub status_detail: Option<String>,
 }
 
 /// Provider usage safe for a providers frame. Account identifiers never cross the wire.
@@ -254,6 +304,16 @@ pub struct ProviderWireUsage {
     #[ts(optional)]
     #[schemars(with = "ProviderUsageStatus")]
     pub status: Option<ProviderUsageStatus>,
+    /// Concise, secret-free diagnostic detail (for example why `status` is `unavailable`);
+    /// absent-only (null invalid); older snapshots read as absent.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub status_detail: Option<String>,
 }
 
 impl From<ProviderUsageSnapshot> for ProviderWireUsage {
@@ -263,6 +323,7 @@ impl From<ProviderUsageSnapshot> for ProviderWireUsage {
             checked_at: value.checked_at,
             windows: value.windows,
             status: value.status,
+            status_detail: sanitize_usage_status_detail(value.status_detail),
         }
     }
 }

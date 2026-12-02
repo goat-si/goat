@@ -86,6 +86,7 @@ export interface QuietProvider {
   readonly accountLabel: string | null;
   readonly accountEmail: string | null;
   readonly reason: QuietProviderReason;
+  readonly detail: string | null;
   readonly message: string | null;
   readonly installed: boolean;
 }
@@ -109,6 +110,25 @@ export function splitWindowLabel(label: string): SplitWindowLabelResult {
     return { group: null, label: trimmed };
   }
   return { group, label: rest };
+}
+
+const SIGN_IN_FAILURE_RE =
+  /\b(keychain|rejected|expired|revoked|denied|invalid|failed|unauthorized|forbidden|permission|locked|corrupt|error|timed out|timeout)\b/i;
+
+export function conciseDetail(raw: string | undefined, maxLength = 96): string | null {
+  if (typeof raw !== "string") return null;
+  const normalized = raw.replace(/\s+/g, " ").trim();
+  if (normalized.length === 0) return null;
+  if (normalized.length <= maxLength) return normalized;
+  if (maxLength <= 1) return "…";
+  return `${normalized.slice(0, maxLength - 1).trimEnd()}…`;
+}
+
+export function signInDetail(probeMessage: string | undefined): string | null {
+  if (typeof probeMessage !== "string") return null;
+  const normalized = probeMessage.replace(/\s+/g, " ").trim();
+  if (normalized.length === 0) return null;
+  return SIGN_IN_FAILURE_RE.test(normalized) ? conciseDetail(normalized) : null;
 }
 
 function validIso(value: string | undefined): string | undefined {
@@ -284,18 +304,35 @@ export function buildQuotaView(
     if (!isEligibleQuiet) continue;
 
     let reason: QuietProviderReason;
+    let detail: string | null;
     let message: string | null;
     if (usage?.status === "unavailable") {
       reason = "unavailable";
-      message = "Usage limits unavailable from this provider.";
+      const raw = usage.statusDetail?.trim() || entry.probe.message?.trim() || "";
+      detail = conciseDetail(raw);
+      message = raw || "Usage limits unavailable from this provider.";
     } else if (entry.probe.auth.status === "unauthenticated") {
       reason = "sign_in";
-      message = entry.probe.message?.trim() || "Sign in to view live rate limits.";
+      const probeMsg = entry.probe.message?.trim() || "";
+      detail = signInDetail(probeMsg);
+      message = probeMsg || "Sign in to view live rate limits.";
     } else {
       reason = "no_reading";
-      message = entry.probe.installed
-        ? "No rate-limit reading reported yet."
-        : (entry.probe.message?.trim() || "Provider CLI is not installed.");
+      if (!entry.probe.installed) {
+        detail = "CLI not installed";
+        message = entry.probe.message?.trim() || "Provider CLI is not installed.";
+      } else if (entry.probe.auth.endpoint?.trim()) {
+        const endpoint = entry.probe.auth.endpoint.trim();
+        detail = conciseDetail(`custom endpoint ${endpoint}`);
+        message = `Native quota skipped for custom endpoint (${endpoint}).`;
+      } else if (entry.probe.auth.status === "unknown") {
+        const probeMsg = entry.probe.message?.trim() || "";
+        detail = probeMsg ? conciseDetail(probeMsg) : "not signed in";
+        message = probeMsg || "Sign in or check provider status to see limits.";
+      } else {
+        detail = null;
+        message = "No rate-limit reading reported yet.";
+      }
     }
 
     quiet.push({
@@ -308,6 +345,7 @@ export function buildQuotaView(
       accountLabel,
       accountEmail,
       reason,
+      detail,
       message,
       installed: entry.probe.installed,
     });

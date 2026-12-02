@@ -885,13 +885,21 @@ pub(crate) async fn probe_with_usage_budget(
                     }
                 }
             }
-            _ => (
-                ProbeUsageUpdate::Snapshot(unavailable_usage_snapshot(
-                    instance_id.clone(),
-                    util::now_rfc3339(),
-                )),
-                None,
-            ),
+            other => {
+                let detail = if matches!(&other, Some(Err(err)) if err.contains("timed out")) {
+                    Some("Claude rate-limits check timed out".to_owned())
+                } else {
+                    Some("Claude rate-limits check failed or timed out".to_owned())
+                };
+                (
+                    ProbeUsageUpdate::Snapshot(unavailable_usage_snapshot(
+                        instance_id.clone(),
+                        util::now_rfc3339(),
+                        detail,
+                    )),
+                    None,
+                )
+            }
         }
     };
     ClaudeFullProbe {
@@ -1104,6 +1112,10 @@ for line in sys.stdin:
                     snap.status,
                     Some(goat2_contracts::ProviderUsageStatus::Unavailable)
                 );
+                assert_eq!(
+                    snap.status_detail.as_deref(),
+                    Some("Claude rate-limits check failed or timed out")
+                );
                 assert!(snap.windows.is_empty());
             }
             other => panic!("expected unavailable snapshot, got {other:?}"),
@@ -1218,6 +1230,10 @@ for line in sys.stdin:
                 assert_eq!(
                     snap.status,
                     Some(goat2_contracts::ProviderUsageStatus::Unavailable)
+                );
+                assert_eq!(
+                    snap.status_detail.as_deref(),
+                    Some("Claude rate-limits check timed out")
                 );
             }
             other => panic!("expected unavailable snapshot on timeout, got {other:?}"),

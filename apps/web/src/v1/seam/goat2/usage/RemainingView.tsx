@@ -1,7 +1,7 @@
 import { Fragment } from "react";
 import type { ServerProviderEntry } from "@goat2/contracts-rs";
 import type { TimestampFormat } from "@goat/contracts";
-import type { QuotaSection, QuotaView } from "@goat2/usage-model";
+import type { QuotaSection, QuotaView, QuietProvider } from "@goat2/usage-model";
 import { ProviderInstanceIcon } from "../../../components/chat/ProviderInstanceIcon";
 import { RedactedSensitiveText } from "../../../components/settings/RedactedSensitiveText";
 import { Badge } from "../../../components/ui/badge";
@@ -114,6 +114,38 @@ function QuotaProviderSection({
   );
 }
 
+function QuietProviderItem({
+  item,
+  onOpenProviderSettings,
+}: {
+  readonly item: QuietProvider;
+  readonly onOpenProviderSettings?: ((instanceId?: string) => void) | undefined;
+}) {
+  return (
+    <span
+      data-usage-quiet-item={item.instanceId}
+      title={item.message ?? undefined}
+      className="inline-flex min-w-0 max-w-full flex-wrap items-baseline gap-x-1"
+    >
+      {onOpenProviderSettings ? (
+        <InlineButton tone="default" onClick={() => onOpenProviderSettings(item.instanceId)}>
+          {item.title}
+        </InlineButton>
+      ) : (
+        <span className="text-foreground/80">{item.title}</span>
+      )}
+      {item.detail ? (
+        <>
+          {" "}
+          <span className="min-w-0 max-w-full break-words text-muted-foreground/80">
+            ({item.detail})
+          </span>
+        </>
+      ) : null}
+    </span>
+  );
+}
+
 export function RemainingView({
   entries,
   providersRefused,
@@ -196,9 +228,12 @@ export function RemainingView({
           {noReading.length > 0 ? (
             <p className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
               <span>No reading yet:</span>
-              <span className="text-foreground/80">
-                {noReading.map((item) => item.title).join(" · ")}
-              </span>
+              {noReading.map((item, index) => (
+                <Fragment key={item.instanceId}>
+                  {index > 0 ? <span aria-hidden>·</span> : null}
+                  <QuietProviderItem item={item} />
+                </Fragment>
+              ))}
               <span aria-hidden>—</span>
               <InlineButton tone="muted" disabled={refreshing} onClick={onRefresh}>
                 Refresh
@@ -212,16 +247,10 @@ export function RemainingView({
               {signIn.map((item, index) => (
                 <Fragment key={item.instanceId}>
                   {index > 0 ? <span aria-hidden>·</span> : null}
-                  {onOpenProviderSettings ? (
-                    <InlineButton
-                      tone="default"
-                      onClick={() => onOpenProviderSettings(item.instanceId)}
-                    >
-                      {item.title}
-                    </InlineButton>
-                  ) : (
-                    <span className="text-foreground/80">{item.title}</span>
-                  )}
+                  <QuietProviderItem
+                    item={item}
+                    onOpenProviderSettings={onOpenProviderSettings}
+                  />
                 </Fragment>
               ))}
             </p>
@@ -232,7 +261,12 @@ export function RemainingView({
               <Badge variant="outline" size="sm">
                 Unavailable
               </Badge>
-              <span>{unavailable.map((item) => item.title).join(" · ")}</span>
+              {unavailable.map((item, index) => (
+                <Fragment key={item.instanceId}>
+                  {index > 0 ? <span aria-hidden>·</span> : null}
+                  <QuietProviderItem item={item} />
+                </Fragment>
+              ))}
             </p>
           ) : null}
         </footer>

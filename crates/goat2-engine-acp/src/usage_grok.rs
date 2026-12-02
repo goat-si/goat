@@ -221,6 +221,7 @@ pub fn grok_usage_response_to_snapshot(
             checked_at,
             windows: Vec::new(),
             status: None,
+            status_detail: None,
         };
     };
 
@@ -246,16 +247,22 @@ pub fn grok_usage_response_to_snapshot(
         checked_at,
         windows: vec![window],
         status: None,
+        status_detail: None,
     }
 }
 
-fn unavailable(instance_id: &ProviderInstanceId, checked_at: String) -> ProbeUsageUpdate {
+fn unavailable(
+    instance_id: &ProviderInstanceId,
+    checked_at: String,
+    detail: &str,
+) -> ProbeUsageUpdate {
     ProbeUsageUpdate::Snapshot(ProviderUsageSnapshot {
         provider_instance_id: instance_id.clone(),
         account_id: None,
         checked_at,
         windows: Vec::new(),
         status: Some(ProviderUsageStatus::Unavailable),
+        status_detail: Some(detail.to_owned()),
     })
 }
 
@@ -307,7 +314,13 @@ pub async fn probe_grok_usage_with_budget(
         let credential = match read_grok_credential(env, system_config_paths).await {
             CredentialLookup::Found(cred) => cred,
             CredentialLookup::Unsupported => return ProbeUsageUpdate::Clear,
-            CredentialLookup::Failed => return unavailable(instance_id, rfc3339_ms(now_ms())),
+            CredentialLookup::Failed => {
+                return unavailable(
+                    instance_id,
+                    rfc3339_ms(now_ms()),
+                    "Could not read Grok account credentials",
+                );
+            }
         };
 
         let Ok(client) = reqwest::Client::builder()
@@ -315,29 +328,45 @@ pub async fn probe_grok_usage_with_budget(
             .timeout(budget)
             .build()
         else {
-            return unavailable(instance_id, rfc3339_ms(now_ms()));
+            return unavailable(
+                instance_id,
+                rfc3339_ms(now_ms()),
+                "Grok billing quota check failed",
+            );
         };
 
-        let Ok(response) = client
+        let response = match client
             .get(usage_url)
             .header("Authorization", format!("Bearer {}", credential.token))
             .send()
             .await
-        else {
-            return unavailable(instance_id, rfc3339_ms(now_ms()));
+        {
+            Ok(response) => response,
+            Err(err) => {
+                let detail = if err.is_timeout() {
+                    "Grok billing quota check timed out"
+                } else {
+                    "Grok billing quota check failed"
+                };
+                return unavailable(instance_id, rfc3339_ms(now_ms()), detail);
+            }
         };
 
         let status = response.status();
         let Some(bytes) = read_bounded_bytes(response).await else {
-            return unavailable(instance_id, rfc3339_ms(now_ms()));
+            return unavailable(
+                instance_id,
+                rfc3339_ms(now_ms()),
+                "Grok billing quota check failed",
+            );
         };
         let checked_at = rfc3339_ms(now_ms());
         // Both xAI's `403 WKE=privacy-mode:` refusal and other non-2xx responses report Unavailable.
         if !status.is_success() {
-            return unavailable(instance_id, checked_at);
+            return unavailable(instance_id, checked_at, "Grok billing quota check failed");
         }
         let Ok(body) = serde_json::from_slice::<Value>(&bytes) else {
-            return unavailable(instance_id, checked_at);
+            return unavailable(instance_id, checked_at, "Grok billing quota check failed");
         };
         ProbeUsageUpdate::Snapshot(grok_usage_response_to_snapshot(
             instance_id.clone(),
@@ -348,7 +377,11 @@ pub async fn probe_grok_usage_with_budget(
 
     match tokio::time::timeout(budget, run).await {
         Ok(update) => update,
-        Err(_) => unavailable(instance_id, rfc3339_ms(now_ms())),
+        Err(_) => unavailable(
+            instance_id,
+            rfc3339_ms(now_ms()),
+            "Grok billing quota check timed out",
+        ),
     }
 }
 
@@ -585,6 +618,13 @@ mod tests {
         match probe_grok_usage_with(&id, &base_env(), &url, &[]).await {
             ProbeUsageUpdate::Snapshot(snap) => {
                 assert_eq!(snap.status, Some(ProviderUsageStatus::Unavailable));
+                assert_eq!(
+                    snap.status_detail.as_deref(),
+                    Some("Grok billing quota check failed")
+                );
+                let detail = snap.status_detail.as_deref().unwrap();
+                assert!(!detail.contains("grok-bearer-test-token"));
+                assert!(!detail.contains("WKE=privacy-mode"));
                 assert!(snap.windows.is_empty());
             }
             other => panic!("expected unavailable snapshot, got {other:?}"),
@@ -708,6 +748,15 @@ mod tests {
         match update {
             ProbeUsageUpdate::Snapshot(snap) => {
                 assert_eq!(snap.status, Some(ProviderUsageStatus::Unavailable));
+                assert_eq!(
+                    snap.status_detail.as_deref(),
+                    Some("Grok billing quota check timed out")
+                );
+                assert!(!snap
+                    .status_detail
+                    .as_deref()
+                    .unwrap()
+                    .contains("grok-slow-token"));
                 assert!(snap.windows.is_empty());
             }
             other => panic!("expected unavailable snapshot on timeout, got {other:?}"),

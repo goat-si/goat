@@ -1,6 +1,6 @@
 import type { ProviderCapabilities, ServerProviderEntry } from "@goat2/contracts-rs";
 import { describe, expect, it } from "vitest";
-import { buildQuotaView, splitWindowLabel } from "./limits.ts";
+import { buildQuotaView, conciseDetail, signInDetail, splitWindowLabel } from "./limits.ts";
 
 const NOW = Date.parse("2026-12-01T12:00:00.000Z");
 const CHECKED_AT = "2026-12-01T11:55:00.000Z";
@@ -403,5 +403,285 @@ describe("buildQuotaView", () => {
     const cursor = byId.get("cursor");
     expect(cursor?.status).toBe("live");
     expect(cursor?.windows[0]?.exhausted).toBe(false);
+  });
+
+  it("populates QuietProvider detail and message for unavailable, sign_in, and no_reading reasons", () => {
+    const longDetail = `agy quota endpoint failed: ${"x".repeat(120)}`;
+    const entries: ServerProviderEntry[] = [
+      // unavailable: explicit statusDetail takes precedence over probe.message
+      makeProvider("antigravity", "antigravity", {
+        probe: {
+          installed: true,
+          version: "1.5.11",
+          status: "ready",
+          auth: { status: "authenticated" },
+          models: [],
+          checkedAt: CHECKED_AT,
+          message: "Probe fallback should not win",
+        },
+        usage: {
+          providerInstanceId: "antigravity",
+          checkedAt: CHECKED_AT,
+          status: "unavailable",
+          statusDetail: "agy 1.5.11 < 1.5.20 — run agy update",
+          windows: [],
+        },
+      }),
+      // unavailable: falls back to probe.message when statusDetail is absent
+      makeProvider("acp-probe-msg", "acpRegistry", {
+        displayName: "Registry Fallback",
+        probe: {
+          installed: true,
+          version: "1.0.0",
+          status: "warning",
+          auth: { status: "authenticated" },
+          models: [],
+          checkedAt: CHECKED_AT,
+          message: "Agent bridge returned HTTP 503",
+        },
+        usage: {
+          providerInstanceId: "acp-probe-msg",
+          checkedAt: CHECKED_AT,
+          status: "unavailable",
+          windows: [],
+        },
+      }),
+      // unavailable: neither statusDetail nor probe.message -> null detail + default message
+      makeProvider("acp-default", "acpRegistry", {
+        displayName: "Registry Silent",
+        usage: {
+          providerInstanceId: "acp-default",
+          checkedAt: CHECKED_AT,
+          status: "unavailable",
+          windows: [],
+        },
+      }),
+      // unavailable: truncates long statusDetail cleanly with ellipsis while keeping full message
+      makeProvider("acp-long", "acpRegistry", {
+        displayName: "Registry Long",
+        usage: {
+          providerInstanceId: "acp-long",
+          checkedAt: CHECKED_AT,
+          status: "unavailable",
+          statusDetail: longDetail,
+          windows: [],
+        },
+      }),
+      // sign_in: generic prompt -> detail null, full message preserved
+      makeProvider("claude-generic", "claudeAgent", {
+        displayName: "Generic",
+        probe: {
+          installed: true,
+          version: "1.0.0",
+          status: "warning",
+          auth: { status: "unauthenticated" },
+          models: [],
+          checkedAt: CHECKED_AT,
+          message: "Not signed in. Run `claude login` to authenticate.",
+        },
+      }),
+      // sign_in: specific failures -> detail populated + full message
+      makeProvider("cursor-keychain", "cursor", {
+        displayName: "Keychain",
+        probe: {
+          installed: true,
+          version: "1.0.0",
+          status: "warning",
+          auth: { status: "unauthenticated" },
+          models: [],
+          checkedAt: CHECKED_AT,
+          message: "Keychain access denied",
+        },
+      }),
+      makeProvider("codex-rejected", "codex", {
+        displayName: "Rejected",
+        probe: {
+          installed: true,
+          version: "1.0.0",
+          status: "warning",
+          auth: { status: "unauthenticated" },
+          models: [],
+          checkedAt: CHECKED_AT,
+          message: "Codex rejected this API key",
+        },
+      }),
+      makeProvider("grok-expired", "grok", {
+        displayName: "Expired",
+        probe: {
+          installed: true,
+          version: "1.0.0",
+          status: "warning",
+          auth: { status: "unauthenticated" },
+          models: [],
+          checkedAt: CHECKED_AT,
+          message: "Token expired",
+        },
+      }),
+      // sign_in: blank probe.message -> null detail + default message
+      makeProvider("opencode-blank-signin", "opencode", {
+        displayName: "Blank Signin",
+        probe: {
+          installed: true,
+          version: "1.0.0",
+          status: "warning",
+          auth: { status: "unauthenticated" },
+          models: [],
+          checkedAt: CHECKED_AT,
+          message: "   ",
+        },
+      }),
+      // no_reading: CLI not installed
+      makeProvider("opencode-missing", "opencode", {
+        displayName: "Missing CLI",
+        probe: {
+          installed: false,
+          version: null,
+          status: "error",
+          auth: { status: "unknown" },
+          models: [],
+          checkedAt: CHECKED_AT,
+        },
+      }),
+      // no_reading: custom proxy endpoint
+      makeProvider("codex-proxy", "codex", {
+        displayName: "Proxy",
+        probe: {
+          installed: true,
+          version: "1.0.0",
+          status: "ready",
+          auth: { status: "authenticated", endpoint: "http://127.0.0.1:10100" },
+          models: [],
+          checkedAt: CHECKED_AT,
+        },
+      }),
+      // no_reading: auth.status === "unknown" with probe.message
+      makeProvider("claude-unknown-msg", "claudeAgent", {
+        displayName: "Unknown With Msg",
+        probe: {
+          installed: true,
+          version: "1.0.0",
+          status: "warning",
+          auth: { status: "unknown" },
+          models: [],
+          checkedAt: CHECKED_AT,
+          message: "Status probe timed out",
+        },
+      }),
+      // no_reading: auth.status === "unknown" without probe.message
+      makeProvider("claude-unknown-empty", "claudeAgent", {
+        displayName: "Unknown Empty",
+        probe: {
+          installed: true,
+          version: "1.0.0",
+          status: "warning",
+          auth: { status: "unknown" },
+          models: [],
+          checkedAt: CHECKED_AT,
+        },
+      }),
+      // no_reading: normal authenticated provider -> null detail + default message
+      makeProvider("grok-normal", "grok", {
+        displayName: "Normal",
+      }),
+    ];
+
+    const view = buildQuotaView(entries, NOW);
+    const byId = new Map(view.quiet.map((q) => [q.instanceId, q]));
+
+    expect(byId.get("antigravity")).toMatchObject({
+      reason: "unavailable",
+      detail: "agy 1.5.11 < 1.5.20 — run agy update",
+      message: "agy 1.5.11 < 1.5.20 — run agy update",
+    });
+    expect(byId.get("acp-probe-msg")).toMatchObject({
+      reason: "unavailable",
+      detail: "Agent bridge returned HTTP 503",
+      message: "Agent bridge returned HTTP 503",
+    });
+    expect(byId.get("acp-default")).toMatchObject({
+      reason: "unavailable",
+      detail: null,
+      message: "Usage limits unavailable from this provider.",
+    });
+
+    const longQuiet = byId.get("acp-long");
+    expect(longQuiet?.reason).toBe("unavailable");
+    expect(longQuiet?.detail).toHaveLength(96);
+    expect(longQuiet?.detail?.endsWith("…")).toBe(true);
+    expect(longQuiet?.message).toBe(longDetail);
+
+    expect(byId.get("claude-generic")).toMatchObject({
+      reason: "sign_in",
+      detail: null,
+      message: "Not signed in. Run `claude login` to authenticate.",
+    });
+    expect(byId.get("cursor-keychain")).toMatchObject({
+      reason: "sign_in",
+      detail: "Keychain access denied",
+      message: "Keychain access denied",
+    });
+    expect(byId.get("codex-rejected")).toMatchObject({
+      reason: "sign_in",
+      detail: "Codex rejected this API key",
+      message: "Codex rejected this API key",
+    });
+    expect(byId.get("grok-expired")).toMatchObject({
+      reason: "sign_in",
+      detail: "Token expired",
+      message: "Token expired",
+    });
+    expect(byId.get("opencode-blank-signin")).toMatchObject({
+      reason: "sign_in",
+      detail: null,
+      message: "Sign in to view live rate limits.",
+    });
+
+    expect(byId.get("opencode-missing")).toMatchObject({
+      reason: "no_reading",
+      detail: "CLI not installed",
+      message: "Provider CLI is not installed.",
+    });
+    expect(byId.get("codex-proxy")).toMatchObject({
+      reason: "no_reading",
+      detail: "custom endpoint http://127.0.0.1:10100",
+      message: "Native quota skipped for custom endpoint (http://127.0.0.1:10100).",
+    });
+    expect(byId.get("claude-unknown-msg")).toMatchObject({
+      reason: "no_reading",
+      detail: "Status probe timed out",
+      message: "Status probe timed out",
+    });
+    expect(byId.get("claude-unknown-empty")).toMatchObject({
+      reason: "no_reading",
+      detail: "not signed in",
+      message: "Sign in or check provider status to see limits.",
+    });
+    expect(byId.get("grok-normal")).toMatchObject({
+      reason: "no_reading",
+      detail: null,
+      message: "No rate-limit reading reported yet.",
+    });
+  });
+});
+
+describe("conciseDetail and signInDetail", () => {
+  it("normalizes whitespace and truncates cleanly with ellipsis", () => {
+    expect(conciseDetail(undefined)).toBeNull();
+    expect(conciseDetail("   \n\t  ")).toBeNull();
+    expect(conciseDetail("  line one\n\t line two  ")).toBe("line one line two");
+    expect(conciseDetail("abcdefghij", 10)).toBe("abcdefghij");
+    expect(conciseDetail("abcdefghijk", 10)).toBe("abcdefghi…");
+    expect(conciseDetail("hello world extra", 12)).toBe("hello world…");
+  });
+
+  it("distinguishes specific sign-in failure diagnostics from generic login prompts", () => {
+    expect(signInDetail(undefined)).toBeNull();
+    expect(signInDetail("   ")).toBeNull();
+    expect(signInDetail("Run `codex login` to sign in")).toBeNull();
+    expect(signInDetail("Keychain access denied")).toBe("Keychain access denied");
+    expect(signInDetail("Auth check timed out after 5s")).toBe("Auth check timed out after 5s");
+    expect(signInDetail("OAuth refresh failed: revoked token")).toBe(
+      "OAuth refresh failed: revoked token",
+    );
   });
 });

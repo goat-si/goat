@@ -1369,6 +1369,10 @@ async fn chatgpt_probe_full_marks_usage_unavailable_on_rate_limits_error() {
     assert_eq!(snap.account_id, None);
     assert!(snap.windows.is_empty());
     assert_eq!(snap.status, Some(ProviderUsageStatus::Unavailable));
+    assert_eq!(
+        snap.status_detail.as_deref(),
+        Some("Codex rate-limits request failed")
+    );
     assert_eq!(snap.checked_at, outcome.probe.checked_at);
 }
 
@@ -1402,6 +1406,10 @@ async fn chatgpt_probe_full_marks_usage_unavailable_on_rate_limits_timeout() {
     assert_eq!(snap.account_id, None);
     assert!(snap.windows.is_empty());
     assert_eq!(snap.status, Some(ProviderUsageStatus::Unavailable));
+    assert_eq!(
+        snap.status_detail.as_deref(),
+        Some("Codex rate-limits request timed out")
+    );
 }
 
 #[tokio::test]
