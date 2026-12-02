@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -309,14 +312,25 @@ func TestCacheDedupTTLExpiryAndGoodbye(t *testing.T) {
 		t.Fatalf("expected only beta after alpha TTL expiry, got %+v", remaining)
 	}
 
-	// Goodbye (TTL=0) evicts beta immediately.
+	// Goodbye (TTL=0) puts beta into RFC 6762 §10.1 1-second hold and flags re-query.
 	goodbye := rec2
 	goodbye.TTL = 0
 	if !cache.Upsert(goodbye, t0.Add(36*time.Second)) {
-		t.Fatalf("expected goodbye to evict beta")
+		t.Fatalf("expected goodbye to put beta into 1s hold")
 	}
-	if len(cache.Peers(t0.Add(36*time.Second), "")) != 0 {
-		t.Fatalf("expected empty cache after goodbye")
+	if !cache.TakeRequeryNeeded() {
+		t.Fatalf("expected TakeRequeryNeeded to be true after goodbye")
+	}
+	if cache.TakeRequeryNeeded() {
+		t.Fatalf("expected TakeRequeryNeeded to clear after being read")
+	}
+	// Still retained during the 1-second hold window.
+	if got := cache.Peers(t0.Add(36*time.Second+500*time.Millisecond), ""); len(got) != 1 || got[0].Instance != "beta" {
+		t.Fatalf("expected beta retained during 1s goodbye hold, got %+v", got)
+	}
+	// Evicted once GoodbyeHoldDuration elapses without re-announcement.
+	if got := cache.Peers(t0.Add(36*time.Second+GoodbyeHoldDuration), ""); len(got) != 0 {
+		t.Fatalf("expected empty cache after 1s goodbye hold, got %+v", got)
 	}
 }
 
@@ -385,16 +399,17 @@ func TestAdvertiserAndBrowserOverMemoryBus(t *testing.T) {
 		t.Fatalf("unexpected mesh-alpha filter result: %+v", filtered)
 	}
 
-	// Stop adv1 -> sends TTL=0 goodbye; browser picks it up and evicts adv1.
+	// Stop adv1 -> sends TTL=0 goodbye; browser picks it up, puts adv1 in 1s hold,
+	// and evicts adv1 once GoodbyeHoldDuration elapses with no re-announcement.
 	if err := adv1.Stop(); err != nil {
 		t.Fatalf("adv1.Stop: %v", err)
 	}
-	afterGoodbye, err := browser.Browse(ctx, 100*time.Millisecond, "")
-	if err != nil {
+	if _, err := browser.Browse(ctx, 100*time.Millisecond, ""); err != nil {
 		t.Fatalf("Browse after goodbye: %v", err)
 	}
+	afterGoodbye := browser.Cache.Peers(time.Now().Add(GoodbyeHoldDuration+10*time.Millisecond), "")
 	if len(afterGoodbye) != 1 || afterGoodbye[0].Instance != "linux-box" {
-		t.Fatalf("expected only linux-box after studio-a goodbye, got %+v", afterGoodbye)
+		t.Fatalf("expected only linux-box after studio-a goodbye hold, got %+v", afterGoodbye)
 	}
 
 	if err := adv2.Stop(); err != nil {
@@ -565,5 +580,794 @@ func TestAdvertiserPeriodicReannounce(t *testing.T) {
 	}
 	if seen < 3 {
 		t.Fatalf("expected >= 3 announcements (initial + periodic re-announcements), got %d", seen)
+	}
+}
+
+func TestAdvertiserPerSourceRateLimiting(t *testing.T) {
+	bus := NewMemoryBus()
+	advTransport := bus.JoinWithAddr(&net.UDPAddr{IP: net.IPv4(192, 168, 10, 20), Port: Port})
+	defer advTransport.Close()
+
+	var fakeNow atomic.Int64
+	base := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	fakeNow.Store(base.UnixNano())
+
+	adv, err := NewAdvertiser(Record{
+		Instance:  "studio-a",
+		NodeID:    "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+		MeshID:    "mesh-alpha",
+		HostName:  "studio-a.local.",
+		Port:      51820,
+		Addresses: []netip.Addr{netip.MustParseAddr("192.168.10.20")},
+		TTL:       120,
+	}, advTransport, nil)
+	if err != nil {
+		t.Fatalf("NewAdvertiser: %v", err)
+	}
+	adv.LocalPrefixes = []netip.Prefix{netip.MustParsePrefix("192.168.10.0/24")}
+	adv.Now = func() time.Time { return time.Unix(0, fakeNow.Load()) }
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := adv.Start(ctx); err != nil {
+		t.Fatalf("adv.Start: %v", err)
+	}
+	defer func() { _ = adv.Stop() }()
+
+	mcast, _ := net.ResolveUDPAddr("udp4", MulticastAddrV4)
+	sendFromPort := func(port int, qid uint16) bool {
+		qtr := bus.JoinWithAddr(&net.UDPAddr{IP: net.IPv4(192, 168, 10, 50), Port: port})
+		defer qtr.Close()
+		query, err := EncodeMessage(&Message{
+			Header:    Header{ID: qid, Flags: 0},
+			Questions: []Question{{Name: ServiceType, Type: TypePTR, Class: ClassIN}},
+		})
+		if err != nil {
+			t.Fatalf("EncodeMessage: %v", err)
+		}
+		if _, err := qtr.SendTo(query, mcast); err != nil {
+			t.Fatalf("SendTo: %v", err)
+		}
+		buf := make([]byte, 4096)
+		_ = qtr.SetReadDeadline(time.Now().Add(120 * time.Millisecond))
+		n, _, err := qtr.ReadFrom(buf)
+		if err != nil {
+			return false
+		}
+		msg, err := DecodeMessage(buf[:n])
+		return err == nil && msg.IsResponse() && msg.Header.ID == qid
+	}
+
+	// Send 7 queries from the SAME IP with rotating ephemeral ports: burst 4 must succeed, rest dropped.
+	replies := 0
+	for i := 0; i < 7; i++ {
+		if sendFromPort(50001+i, uint16(0x1000+i)) {
+			replies++
+		}
+	}
+	if replies != 4 {
+		t.Fatalf("expected exactly 4 replies within burst across rotating ephemeral ports, got %d", replies)
+	}
+
+	// Advance clock by 1 second -> 2 tokens refill (2/sec).
+	fakeNow.Store(base.Add(1 * time.Second).UnixNano())
+	refilledReplies := 0
+	for i := 0; i < 3; i++ {
+		if sendFromPort(51001+i, uint16(0x2000+i)) {
+			refilledReplies++
+		}
+	}
+	if refilledReplies != 2 {
+		t.Fatalf("expected 2 replies after 1s refill, got %d", refilledReplies)
+	}
+
+	// Bounded table eviction check: tracking > 256 distinct source IPs never exceeds rateLimitMaxSources.
+	lim := newSourceLimiter(rateLimitMaxSources, rateLimitBurst, rateLimitRefillPerSec)
+	for i := 0; i < rateLimitMaxSources+50; i++ {
+		key := fmt.Sprintf("10.0.%d.%d", i/256, i%256)
+		lim.allowSource(key, base.Add(time.Duration(i)*time.Millisecond))
+	}
+	if len(lim.buckets) > rateLimitMaxSources {
+		t.Fatalf("expected source limiter table <= %d entries, got %d", rateLimitMaxSources, len(lim.buckets))
+	}
+}
+
+func TestAdvertiserKnownAnswerSuppression(t *testing.T) {
+	bus := NewMemoryBus()
+	advTransport := bus.Join("adv-ka")
+	querierTransport := bus.Join("querier-ka")
+	defer advTransport.Close()
+	defer querierTransport.Close()
+
+	rec := Record{
+		Instance:  "studio-a",
+		NodeID:    "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+		MeshID:    "mesh-alpha",
+		HostName:  "studio-a.local.",
+		Port:      51820,
+		Addresses: []netip.Addr{netip.MustParseAddr("192.168.10.20")},
+		TTL:       120,
+	}
+	adv, err := NewAdvertiser(rec, advTransport, nil)
+	if err != nil {
+		t.Fatalf("NewAdvertiser: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := adv.Start(ctx); err != nil {
+		t.Fatalf("adv.Start: %v", err)
+	}
+	defer func() { _ = adv.Stop() }()
+
+	// Drain startup announcement.
+	buf := make([]byte, 4096)
+	_ = querierTransport.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
+	_, _, _ = querierTransport.ReadFrom(buf)
+
+	fullInst := FullInstanceName(rec.Instance, ServiceType)
+
+	// 1. Known-answer PTR with TTL >= effectiveTTL/2 (60 >= 60) MUST suppress response.
+	suppressedQuery, err := EncodeMessage(&Message{
+		Header:    Header{ID: 0, Flags: 0},
+		Questions: []Question{{Name: ServiceType, Type: TypePTR, Class: ClassIN}},
+		Answers: []ResourceRecord{
+			{Name: ServiceType, Type: TypePTR, Class: ClassIN, TTL: 60, Target: fullInst},
+		},
+	})
+	if err != nil {
+		t.Fatalf("EncodeMessage(suppressed): %v", err)
+	}
+	if _, err := querierTransport.WriteTo(suppressedQuery, nil); err != nil {
+		t.Fatalf("WriteTo(suppressed): %v", err)
+	}
+	_ = querierTransport.SetReadDeadline(time.Now().Add(120 * time.Millisecond))
+	if n, _, err := querierTransport.ReadFrom(buf); err == nil {
+		msg, derr := DecodeMessage(buf[:n])
+		if derr == nil && msg.IsResponse() {
+			t.Fatalf("expected known-answer suppression for TTL=60 (>= 120/2), but got response")
+		}
+	}
+
+	// 2. Known-answer PTR with TTL < effectiveTTL/2 (59 < 60) MUST NOT suppress response.
+	staleQuery, err := EncodeMessage(&Message{
+		Header:    Header{ID: 0, Flags: 0},
+		Questions: []Question{{Name: ServiceType, Type: TypePTR, Class: ClassIN}},
+		Answers: []ResourceRecord{
+			{Name: ServiceType, Type: TypePTR, Class: ClassIN, TTL: 59, Target: fullInst},
+		},
+	})
+	if err != nil {
+		t.Fatalf("EncodeMessage(stale): %v", err)
+	}
+	if _, err := querierTransport.WriteTo(staleQuery, nil); err != nil {
+		t.Fatalf("WriteTo(stale): %v", err)
+	}
+	_ = querierTransport.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+	n, _, err := querierTransport.ReadFrom(buf)
+	if err != nil {
+		t.Fatalf("expected response when known-answer TTL=59 < 60, got err: %v", err)
+	}
+	msg, err := DecodeMessage(buf[:n])
+	if err != nil || !msg.IsResponse() {
+		t.Fatalf("expected mDNS response for stale known-answer query, got msg=%+v err=%v", msg, err)
+	}
+
+	// 3. Explicit SRV query for fullInst with known SRV TTL=60 MUST suppress response.
+	suppressedSRV, err := EncodeMessage(&Message{
+		Header:    Header{ID: 0, Flags: 0},
+		Questions: []Question{{Name: fullInst, Type: TypeSRV, Class: ClassIN}},
+		Answers: []ResourceRecord{
+			{Name: fullInst, Type: TypeSRV, Class: ClassIN, TTL: 60, SRV: &SRVData{Port: rec.Port, Target: rec.HostName}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("EncodeMessage(suppressedSRV): %v", err)
+	}
+	if _, err := querierTransport.WriteTo(suppressedSRV, nil); err != nil {
+		t.Fatalf("WriteTo(suppressedSRV): %v", err)
+	}
+	_ = querierTransport.SetReadDeadline(time.Now().Add(120 * time.Millisecond))
+	if n, _, err := querierTransport.ReadFrom(buf); err == nil {
+		msg, derr := DecodeMessage(buf[:n])
+		if derr == nil && msg.IsResponse() {
+			t.Fatalf("expected known-answer suppression for SRV TTL=60, but got response")
+		}
+	}
+}
+
+func TestAdvertiserLegacyUnicastQuestionCap(t *testing.T) {
+	bus := NewMemoryBus()
+	advTransport := bus.JoinWithAddr(&net.UDPAddr{IP: net.IPv4(192, 168, 10, 20), Port: Port})
+	querierAddr := &net.UDPAddr{IP: net.IPv4(192, 168, 10, 50), Port: 54321}
+	querierTransport := bus.JoinWithAddr(querierAddr)
+	defer advTransport.Close()
+	defer querierTransport.Close()
+
+	rec := Record{
+		Instance:  "studio-a",
+		NodeID:    "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+		MeshID:    "mesh-alpha",
+		HostName:  "studio-a.local.",
+		Port:      51820,
+		Addresses: []netip.Addr{netip.MustParseAddr("192.168.10.20")},
+		TTL:       120,
+	}
+	adv, err := NewAdvertiser(rec, advTransport, nil)
+	if err != nil {
+		t.Fatalf("NewAdvertiser: %v", err)
+	}
+	adv.LocalPrefixes = []netip.Prefix{netip.MustParsePrefix("192.168.10.0/24")}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := adv.Start(ctx); err != nil {
+		t.Fatalf("adv.Start: %v", err)
+	}
+	defer func() { _ = adv.Stop() }()
+
+	// Drain initial startup announcement.
+	buf := make([]byte, 4096)
+	_ = querierTransport.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
+	_, _, _ = querierTransport.ReadFrom(buf)
+
+	// Build a 128-question query: 1 matching question + 127 unrelated attacker questions.
+	questions := make([]Question, 0, 128)
+	questions = append(questions, Question{Name: ServiceType, Type: TypePTR, Class: ClassIN})
+	for i := 0; i < 127; i++ {
+		questions = append(questions, Question{
+			Name:  fmt.Sprintf("attacker-%03d.local.", i),
+			Type:  TypePTR,
+			Class: ClassIN,
+		})
+	}
+	query, err := EncodeMessage(&Message{
+		Header:    Header{ID: 0xBEEF, Flags: 0},
+		Questions: questions,
+	})
+	if err != nil {
+		t.Fatalf("EncodeMessage(128 questions): %v", err)
+	}
+	mcast, _ := net.ResolveUDPAddr("udp4", MulticastAddrV4)
+	if _, err := querierTransport.SendTo(query, mcast); err != nil {
+		t.Fatalf("SendTo: %v", err)
+	}
+
+	_ = querierTransport.SetReadDeadline(time.Now().Add(400 * time.Millisecond))
+	n, _, err := querierTransport.ReadFrom(buf)
+	if err != nil {
+		t.Fatalf("expected unicast reply, got err: %v", err)
+	}
+	replyMsg, err := DecodeMessage(buf[:n])
+	if err != nil {
+		t.Fatalf("DecodeMessage(reply): %v", err)
+	}
+	if len(replyMsg.Questions) != 1 {
+		t.Fatalf("expected only 1 matching echoed question (never 128 attacker questions), got %d: %+v", len(replyMsg.Questions), replyMsg.Questions)
+	}
+	if NormalizeName(replyMsg.Questions[0].Name) != ServiceType {
+		t.Fatalf("unexpected echoed question: %+v", replyMsg.Questions[0])
+	}
+
+	// Direct BuildLegacyUnicastReply defense-in-depth cap test.
+	directReply, err := BuildLegacyUnicastReply(0x1234, questions, rec, ServiceType, 120)
+	if err != nil {
+		t.Fatalf("BuildLegacyUnicastReply: %v", err)
+	}
+	decodedDirect, err := DecodeMessage(directReply)
+	if err != nil {
+		t.Fatalf("DecodeMessage(directReply): %v", err)
+	}
+	if len(decodedDirect.Questions) > MaxQuestionsPerPacket {
+		t.Fatalf("BuildLegacyUnicastReply echoed %d questions, exceeds MaxQuestionsPerPacket (%d)", len(decodedDirect.Questions), MaxQuestionsPerPacket)
+	}
+}
+
+func TestAdvertiserOnLinkSourceCheck(t *testing.T) {
+	bus := NewMemoryBus()
+	advTransport := bus.JoinWithAddr(&net.UDPAddr{IP: net.IPv4(192, 168, 10, 20), Port: Port})
+	bystanderTransport := bus.JoinWithAddr(&net.UDPAddr{IP: net.IPv4(192, 168, 10, 99), Port: Port})
+	defer advTransport.Close()
+	defer bystanderTransport.Close()
+
+	adv, err := NewAdvertiser(Record{
+		Instance:  "studio-a",
+		NodeID:    "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+		MeshID:    "mesh-alpha",
+		HostName:  "studio-a.local.",
+		Port:      51820,
+		Addresses: []netip.Addr{netip.MustParseAddr("192.168.10.20")},
+		TTL:       120,
+	}, advTransport, nil)
+	if err != nil {
+		t.Fatalf("NewAdvertiser: %v", err)
+	}
+	adv.LocalPrefixes = []netip.Prefix{netip.MustParsePrefix("192.168.10.0/24")}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := adv.Start(ctx); err != nil {
+		t.Fatalf("adv.Start: %v", err)
+	}
+	defer func() { _ = adv.Stop() }()
+
+	// Drain initial startup announcement on bystander.
+	buf := make([]byte, 4096)
+	_ = bystanderTransport.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
+	_, _, _ = bystanderTransport.ReadFrom(buf)
+
+	mcast, _ := net.ResolveUDPAddr("udp4", MulticastAddrV4)
+	rejectedSources := []*net.UDPAddr{
+		{IP: net.IPv4(8, 8, 8, 8), Port: 54321},
+		{IP: net.IPv4(203, 0, 113, 5), Port: 54321},
+		{IP: net.IPv4(0, 0, 0, 0), Port: 54321},
+		{IP: net.IPv4(169, 254, 169, 254), Port: 54321},
+		{IP: net.IPv4(224, 0, 0, 1), Port: 54321},
+		{IP: net.IPv4(255, 255, 255, 255), Port: 54321},
+	}
+
+	for i, srcAddr := range rejectedSources {
+		qtr := bus.JoinWithAddr(srcAddr)
+		query, err := EncodeMessage(&Message{
+			Header:    Header{ID: uint16(0x3000 + i), Flags: 0},
+			Questions: []Question{{Name: ServiceType, Type: TypePTR, Class: ClassIN}},
+		})
+		if err != nil {
+			qtr.Close()
+			t.Fatalf("EncodeMessage: %v", err)
+		}
+		if _, err := qtr.SendTo(query, mcast); err != nil {
+			qtr.Close()
+			t.Fatalf("SendTo(%s): %v", srcAddr, err)
+		}
+		_ = qtr.SetReadDeadline(time.Now().Add(80 * time.Millisecond))
+		if n, _, err := qtr.ReadFrom(buf); err == nil {
+			msg, derr := DecodeMessage(buf[:n])
+			if derr == nil && msg.IsResponse() {
+				qtr.Close()
+				t.Fatalf("expected off-link/invalid source %s to be dropped, but got unicast response", srcAddr)
+			}
+		}
+		qtr.Close()
+	}
+
+	// Verify bystander saw zero multicast responses from any of the rejected queries.
+	_ = bystanderTransport.SetReadDeadline(time.Now().Add(80 * time.Millisecond))
+	for {
+		n, _, err := bystanderTransport.ReadFrom(buf)
+		if err != nil {
+			break
+		}
+		if msg, derr := DecodeMessage(buf[:n]); derr == nil && msg.IsResponse() {
+			t.Fatalf("expected no multicast response for rejected off-link sources")
+		}
+	}
+
+	// Verify valid on-link source IS answered via legacy unicast.
+	validQuerier := bus.JoinWithAddr(&net.UDPAddr{IP: net.IPv4(192, 168, 10, 77), Port: 54321})
+	defer validQuerier.Close()
+	query, err := EncodeMessage(&Message{
+		Header:    Header{ID: 0x7777, Flags: 0},
+		Questions: []Question{{Name: ServiceType, Type: TypePTR, Class: ClassIN}},
+	})
+	if err != nil {
+		t.Fatalf("EncodeMessage: %v", err)
+	}
+	if _, err := validQuerier.SendTo(query, mcast); err != nil {
+		t.Fatalf("SendTo(valid): %v", err)
+	}
+	_ = validQuerier.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+	n, _, err := validQuerier.ReadFrom(buf)
+	if err != nil {
+		t.Fatalf("expected unicast reply for on-link source, got err: %v", err)
+	}
+	replyMsg, err := DecodeMessage(buf[:n])
+	if err != nil || !replyMsg.IsResponse() || replyMsg.Header.ID != 0x7777 {
+		t.Fatalf("unexpected reply for on-link source: msg=%+v err=%v", replyMsg, err)
+	}
+}
+
+func TestCacheOOMCaps(t *testing.T) {
+	cache := NewCache()
+	t0 := time.Date(2026, 12, 2, 11, 0, 0, 0, time.UTC)
+
+	// Fill cache with MaxCachedPeers (256) established peers.
+	for i := 0; i < MaxCachedPeers; i++ {
+		rec := Record{
+			Instance:  fmt.Sprintf("peer-%03d", i),
+			NodeID:    fmt.Sprintf("node-%03d", i),
+			MeshID:    "mesh-1",
+			HostName:  fmt.Sprintf("peer-%03d.local.", i),
+			Port:      50000 + uint16(i),
+			Addresses: []netip.Addr{netip.AddrFrom4([4]byte{10, 1, byte(i / 256), byte(i%255 + 1)})},
+			TTL:       120,
+		}
+		if !cache.Upsert(rec, t0) {
+			t.Fatalf("failed to insert established peer %d", i)
+		}
+	}
+	if cache.Len() != MaxCachedPeers {
+		t.Fatalf("expected cache len %d, got %d", MaxCachedPeers, cache.Len())
+	}
+
+	// Attacker floods 50 new fake peers -> must be rejected without evicting established peers.
+	for i := 0; i < 50; i++ {
+		fake := Record{
+			Instance:  fmt.Sprintf("evil-%03d", i),
+			NodeID:    fmt.Sprintf("evil-node-%03d", i),
+			MeshID:    "mesh-1",
+			HostName:  fmt.Sprintf("evil-%03d.local.", i),
+			Port:      60000,
+			Addresses: []netip.Addr{netip.MustParseAddr("10.2.0.1")},
+			TTL:       120,
+		}
+		if cache.Upsert(fake, t0.Add(time.Second)) {
+			t.Fatalf("expected fake peer %d to be rejected at MaxCachedPeers", i)
+		}
+	}
+	if cache.Len() != MaxCachedPeers {
+		t.Fatalf("expected cache len capped at %d, got %d", MaxCachedPeers, cache.Len())
+	}
+	for _, p := range cache.Peers(t0.Add(2*time.Second), "mesh-1") {
+		if strings.HasPrefix(p.NodeID, "evil-") {
+			t.Fatalf("attacker peer evicted an established peer: %+v", p)
+		}
+	}
+
+	// DecodeTXT caps at MaxTXTRecords (32) and MaxTXTBytes (2048).
+	var rawTXT []byte
+	for i := 0; i < 64; i++ {
+		s := fmt.Sprintf("k%02d=value", i)
+		rawTXT = append(rawTXT, byte(len(s)))
+		rawTXT = append(rawTXT, s...)
+	}
+	decodedTXT, err := DecodeTXT(rawTXT)
+	if err != nil {
+		t.Fatalf("DecodeTXT: %v", err)
+	}
+	if len(decodedTXT) > MaxTXTRecords {
+		t.Fatalf("DecodeTXT returned %d records, exceeds MaxTXTRecords (%d)", len(decodedTXT), MaxTXTRecords)
+	}
+
+	var bigTXT []byte
+	for i := 0; i < 20; i++ {
+		s := fmt.Sprintf("b%02d=%s", i, strings.Repeat("x", 200))
+		bigTXT = append(bigTXT, byte(len(s)))
+		bigTXT = append(bigTXT, s...)
+	}
+	decodedBig, err := DecodeTXT(bigTXT)
+	if err != nil {
+		t.Fatalf("DecodeTXT(big): %v", err)
+	}
+	totalBigBytes := 0
+	for _, s := range decodedBig {
+		totalBigBytes += len(s)
+	}
+	if totalBigBytes > MaxTXTBytes {
+		t.Fatalf("DecodeTXT returned %d bytes, exceeds MaxTXTBytes (%d)", totalBigBytes, MaxTXTBytes)
+	}
+
+	// Cache.Upsert enforces MaxAddrsPerPeer (8), MaxCapsPerPeer (16), MaxTXTRecords (32), MaxTXTBytes (2048).
+	capCache := NewCache()
+	manyAddrs := make([]netip.Addr, 0, 20)
+	for i := 1; i <= 20; i++ {
+		manyAddrs = append(manyAddrs, netip.AddrFrom4([4]byte{192, 168, 5, byte(i)}))
+	}
+	manyCaps := make([]string, 0, 32)
+	for i := 0; i < 32; i++ {
+		manyCaps = append(manyCaps, fmt.Sprintf("cap-%02d", i))
+	}
+	manyTXT := make(map[string]string, 64)
+	for i := 0; i < 64; i++ {
+		manyTXT[fmt.Sprintf("k%02d", i)] = strings.Repeat("v", 100)
+	}
+	capCache.Upsert(Record{
+		Instance:  "capped",
+		NodeID:    "node-capped",
+		MeshID:    "mesh-1",
+		Port:      42420,
+		Addresses: manyAddrs,
+		Caps:      manyCaps,
+		TXT:       manyTXT,
+		TTL:       120,
+	}, t0)
+	got := capCache.Peers(t0, "mesh-1")
+	if len(got) != 1 {
+		t.Fatalf("expected 1 peer, got %d", len(got))
+	}
+	if len(got[0].Addresses) > MaxAddrsPerPeer {
+		t.Fatalf("expected <= %d addresses, got %d", MaxAddrsPerPeer, len(got[0].Addresses))
+	}
+	if len(got[0].Caps) > MaxCapsPerPeer {
+		t.Fatalf("expected <= %d caps, got %d", MaxCapsPerPeer, len(got[0].Caps))
+	}
+	if len(got[0].TXT) > MaxTXTRecords {
+		t.Fatalf("expected <= %d TXT records, got %d", MaxTXTRecords, len(got[0].TXT))
+	}
+	txtBytes := 0
+	for k, v := range got[0].TXT {
+		txtBytes += len(k) + len(v)
+	}
+	if txtBytes > MaxTXTBytes {
+		t.Fatalf("expected <= %d TXT bytes, got %d", MaxTXTBytes, txtBytes)
+	}
+}
+
+func TestInvalidPeerAddrRejection(t *testing.T) {
+	rejected := []netip.Addr{
+		{},
+		netip.MustParseAddr("127.0.0.1"),
+		netip.MustParseAddr("::1"),
+		netip.MustParseAddr("::ffff:127.0.0.1"),
+		netip.MustParseAddr("0.0.0.0"),
+		netip.MustParseAddr("0.1.2.3"),
+		netip.MustParseAddr("::"),
+		netip.MustParseAddr("224.0.0.251"),
+		netip.MustParseAddr("ff02::1"),
+		netip.MustParseAddr("255.255.255.255"),
+		netip.MustParseAddr("169.254.169.254"),
+		netip.MustParseAddr("::ffff:169.254.169.254"),
+		netip.MustParseAddr("fd00:ec2::254"),
+	}
+	for _, a := range rejected {
+		if IsValidPeerAddr(a) {
+			t.Fatalf("expected IsValidPeerAddr(%q) == false", a)
+		}
+	}
+
+	allowed := []netip.Addr{
+		netip.MustParseAddr("192.168.1.42"),
+		netip.MustParseAddr("10.0.0.1"),
+		netip.MustParseAddr("fd00::1"),
+		netip.MustParseAddr("fe80::1"),
+	}
+	for _, a := range allowed {
+		if !IsValidPeerAddr(a) {
+			t.Fatalf("expected IsValidPeerAddr(%q) == true", a)
+		}
+	}
+
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+
+	// Packet containing ONLY invalid addresses must be ignored by ParseResponse.
+	poisonPkt, err := BuildAnnouncement(Record{
+		Instance: "poison",
+		NodeID:   "node-poison",
+		MeshID:   "mesh-1",
+		HostName: "poison.local.",
+		Port:     42420,
+		Addresses: []netip.Addr{
+			netip.MustParseAddr("127.0.0.1"),
+			netip.MustParseAddr("169.254.169.254"),
+			netip.MustParseAddr("::1"),
+		},
+		TTL: 120,
+	}, ServiceType, 120)
+	if err != nil {
+		t.Fatalf("BuildAnnouncement(poison): %v", err)
+	}
+	poisonRecs, err := ParseResponse(poisonPkt, ServiceType, now)
+	if err != nil {
+		t.Fatalf("ParseResponse(poison): %v", err)
+	}
+	if len(poisonRecs) != 0 {
+		t.Fatalf("expected all-invalid-address packet to be ignored, got %+v", poisonRecs)
+	}
+
+	// Packet containing mixed invalid + valid addresses must strip invalid ones and keep valid.
+	mixedPkt, err := BuildAnnouncement(Record{
+		Instance: "mixed",
+		NodeID:   "node-mixed",
+		MeshID:   "mesh-1",
+		HostName: "mixed.local.",
+		Port:     42420,
+		Addresses: []netip.Addr{
+			netip.MustParseAddr("127.0.0.1"),
+			netip.MustParseAddr("192.168.1.42"),
+			netip.MustParseAddr("169.254.169.254"),
+			netip.MustParseAddr("fd00:ec2::254"),
+		},
+		TTL: 120,
+	}, ServiceType, 120)
+	if err != nil {
+		t.Fatalf("BuildAnnouncement(mixed): %v", err)
+	}
+	mixedRecs, err := ParseResponse(mixedPkt, ServiceType, now)
+	if err != nil || len(mixedRecs) != 1 {
+		t.Fatalf("ParseResponse(mixed): recs=%+v err=%v", mixedRecs, err)
+	}
+	if len(mixedRecs[0].Addresses) != 1 || mixedRecs[0].Addresses[0] != netip.MustParseAddr("192.168.1.42") {
+		t.Fatalf("expected only [192.168.1.42] after stripping invalid addrs, got %v", mixedRecs[0].Addresses)
+	}
+
+	// Cache.Upsert must not poison an existing entry when incoming addresses are all invalid.
+	cache := NewCache()
+	cache.Upsert(mixedRecs[0], now)
+	poisonUpdate := Record{
+		Instance:  "mixed",
+		NodeID:    "node-mixed",
+		MeshID:    "mesh-1",
+		HostName:  "mixed.local.",
+		Port:      9999,
+		Addresses: []netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("::ffff:169.254.169.254")},
+		TTL:       120,
+	}
+	if cache.Upsert(poisonUpdate, now.Add(time.Second)) {
+		t.Fatalf("expected Cache.Upsert to reject all-invalid address update")
+	}
+	peers := cache.Peers(now.Add(time.Second), "mesh-1")
+	if len(peers) != 1 || peers[0].Port != 42420 || len(peers[0].Addresses) != 1 || peers[0].Addresses[0] != netip.MustParseAddr("192.168.1.42") {
+		t.Fatalf("existing peer was poisoned: %+v", peers)
+	}
+}
+
+func TestCacheAntiOverwriteKeying(t *testing.T) {
+	cache := NewCache()
+	t0 := time.Date(2026, 12, 2, 13, 0, 0, 0, time.UTC)
+
+	realPeer := Record{
+		Instance:  "studio-a",
+		NodeID:    "node-real",
+		MeshID:    "mesh-1",
+		HostName:  "studio-a.local.",
+		Port:      51820,
+		Addresses: []netip.Addr{netip.MustParseAddr("192.168.1.10")},
+		TTL:       120,
+	}
+	if !cache.Upsert(realPeer, t0) {
+		t.Fatalf("failed to insert real peer")
+	}
+
+	// 1. Attacker with same Instance and empty NodeID cannot overwrite or shadow real peer.
+	emptyNodeAttack := Record{
+		Instance:  "studio-a",
+		NodeID:    "",
+		MeshID:    "mesh-1",
+		HostName:  "evil.local.",
+		Port:      6666,
+		Addresses: []netip.Addr{netip.MustParseAddr("192.168.1.99")},
+		TTL:       120,
+	}
+	if cache.Upsert(emptyNodeAttack, t0.Add(time.Second)) {
+		t.Fatalf("expected empty-NodeID update to be rejected when node-keyed peer owns Instance")
+	}
+	if cache.Len() != 1 {
+		t.Fatalf("expected cache len 1, got %d", cache.Len())
+	}
+
+	// 2. Attacker with empty NodeID goodbye cannot evict node-keyed peer.
+	emptyNodeGoodbye := Record{
+		Instance: "studio-a",
+		NodeID:   "",
+		TTL:      0,
+	}
+	if cache.Upsert(emptyNodeGoodbye, t0.Add(time.Second)) {
+		t.Fatalf("expected empty-NodeID goodbye to be rejected for node-keyed peer")
+	}
+
+	// 3. Attacker with same Instance and DIFFERENT NodeID gets distinct key and cannot overwrite real peer.
+	diffNodePeer := Record{
+		Instance:  "studio-a",
+		NodeID:    "node-other",
+		MeshID:    "mesh-1",
+		HostName:  "other.local.",
+		Port:      6667,
+		Addresses: []netip.Addr{netip.MustParseAddr("192.168.1.88")},
+		TTL:       120,
+	}
+	if !cache.Upsert(diffNodePeer, t0.Add(time.Second)) {
+		t.Fatalf("expected distinct NodeID peer to be stored under its own key")
+	}
+	if cache.Len() != 2 {
+		t.Fatalf("expected 2 distinct cache entries, got %d", cache.Len())
+	}
+
+	// 4. Attacker with same NodeID and conflicting non-empty MeshID is rejected.
+	conflictMesh := Record{
+		Instance:  "studio-a",
+		NodeID:    "node-real",
+		MeshID:    "mesh-evil",
+		HostName:  "evil.local.",
+		Port:      6668,
+		Addresses: []netip.Addr{netip.MustParseAddr("192.168.1.77")},
+		TTL:       120,
+	}
+	if cache.Upsert(conflictMesh, t0.Add(2*time.Second)) {
+		t.Fatalf("expected conflicting MeshID update for existing NodeID to be rejected")
+	}
+
+	// Verify real peer remained completely intact.
+	peers := cache.Peers(t0.Add(2*time.Second), "mesh-1")
+	foundReal := false
+	for _, p := range peers {
+		if p.NodeID == "node-real" {
+			foundReal = true
+			if p.Port != 51820 || p.MeshID != "mesh-1" || len(p.Addresses) != 1 || p.Addresses[0] != netip.MustParseAddr("192.168.1.10") {
+				t.Fatalf("real peer was tampered with: %+v", p)
+			}
+		}
+	}
+	if !foundReal {
+		t.Fatalf("real peer missing from cache: %+v", peers)
+	}
+}
+
+func TestGoodbyeHoldAndRequeryDefeatsSpoofedGoodbye(t *testing.T) {
+	bus := NewMemoryBus()
+	advTransport := bus.Join("adv-live")
+	browserTransport := bus.Join("browser-live")
+	attackerTransport := bus.Join("attacker")
+	defer advTransport.Close()
+	defer browserTransport.Close()
+	defer attackerTransport.Close()
+
+	rec := Record{
+		Instance:  "studio-a",
+		NodeID:    "node-live",
+		MeshID:    "mesh-alpha",
+		HostName:  "studio-a.local.",
+		Port:      51820,
+		Addresses: []netip.Addr{netip.MustParseAddr("192.168.10.20")},
+		TTL:       120,
+	}
+	adv, err := NewAdvertiser(rec, advTransport, nil)
+	if err != nil {
+		t.Fatalf("NewAdvertiser: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := adv.Start(ctx); err != nil {
+		t.Fatalf("adv.Start: %v", err)
+	}
+
+	browser := &Browser{
+		Transport: browserTransport,
+		Cache:     NewCache(),
+	}
+
+	// Initial discovery populates cache.
+	peers, err := browser.Browse(ctx, 120*time.Millisecond, "mesh-alpha")
+	if err != nil || len(peers) != 1 {
+		t.Fatalf("initial browse: peers=%+v err=%v", peers, err)
+	}
+
+	// Part 1: Attacker injects a spoofed TTL=0 goodbye mid-browse (after initial query settled)
+	// while adv is still alive. Browser must trigger re-query, live adv re-announces, and peer survives.
+	spoofPkt, err := BuildGoodbye(rec, ServiceType)
+	if err != nil {
+		t.Fatalf("BuildGoodbye(spoof): %v", err)
+	}
+	spoofSent := make(chan error, 1)
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		_, werr := attackerTransport.WriteTo(spoofPkt, nil)
+		spoofSent <- werr
+	}()
+
+	if _, err := browser.Browse(ctx, 250*time.Millisecond, "mesh-alpha"); err != nil {
+		t.Fatalf("Browse during spoofed goodbye: %v", err)
+	}
+	if err := <-spoofSent; err != nil {
+		t.Fatalf("attacker WriteTo: %v", err)
+	}
+	survived := browser.Cache.Peers(time.Now().Add(GoodbyeHoldDuration+100*time.Millisecond), "mesh-alpha")
+	if len(survived) != 1 || survived[0].NodeID != "node-live" {
+		t.Fatalf("expected live peer to survive spoofed goodbye via RFC 6762 §10.1 re-query, got %+v", survived)
+	}
+
+	// Part 2: Genuine goodbye (adv stops, no re-announcement) holds for 1s and then evicts.
+	if err := adv.Stop(); err != nil {
+		t.Fatalf("adv.Stop: %v", err)
+	}
+	if _, err := browser.Browse(ctx, 150*time.Millisecond, "mesh-alpha"); err != nil {
+		t.Fatalf("Browse after genuine goodbye: %v", err)
+	}
+	stillHeld := browser.Cache.Peers(time.Now(), "mesh-alpha")
+	if len(stillHeld) != 1 {
+		t.Fatalf("expected peer held during RFC 6762 §10.1 1s hold, got %+v", stillHeld)
+	}
+	evicted := browser.Cache.Peers(time.Now().Add(GoodbyeHoldDuration+50*time.Millisecond), "mesh-alpha")
+	if len(evicted) != 0 {
+		t.Fatalf("expected peer evicted after 1s hold with no re-announcement, got %+v", evicted)
 	}
 }

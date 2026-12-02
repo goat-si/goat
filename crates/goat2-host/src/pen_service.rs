@@ -12,9 +12,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use goat2_mesh::pen::discovery::{
+    DiscoveryCache, MdnsTransport, UdpMdnsTransport, discover_peers_into_cache, is_valid_peer_addr,
+};
 use goat2_mesh::pen::{
-    DeliveryListener, PenChannel, PenNode, Registration, RegistrationEvent, ServiceKey, WatchStale,
-    listen_deliveries, register, watch_snapshots,
+    DeliveryListener, DiscoveredPeer, MdnsError, PenChannel, PenNode, Registration,
+    RegistrationEvent, ServiceKey, WatchStale, listen_deliveries, register, watch_snapshots,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -42,6 +45,10 @@ const RETRY: Duration = Duration::from_secs(30);
 const RESTART_FIRST: Duration = Duration::from_secs(1);
 /// A run that lasted this long resets the restart wait.
 const STABLE_RUN: Duration = Duration::from_secs(60);
+/// Interval between periodic LAN mDNS peer discovery sweeps inside a Pen session.
+const MDNS_DISCOVERY_INTERVAL: Duration = Duration::from_secs(30);
+/// Receive window for each LAN mDNS browse sweep.
+const MDNS_BROWSE_WINDOW: Duration = Duration::from_secs(2);
 
 /// Watch reopens within one run: the first after [REOPEN_FIRST], doubling to [REOPEN_MAX] while they keep coming within
 /// [REOPEN_QUIET]; [REOPEN_BURST] in [REOPEN_WINDOW] end the run (then the run's restart backoff applies).
@@ -128,26 +135,298 @@ pub fn supervisor_config(data_dir: &Path) -> Option<crate::pen_supervisor::Super
     ))
 }
 
-/// Starts a host-managed `goat2-pen` supervisor for `data_dir` when the binary is installed.
+/// Starts a host-managed `goat2-pen` supervisor for `data_dir` when the Pen node directory is
+/// initialized for this host's channel, has not left its mesh, and the binary is installed.
 pub fn spawn_supervisor(data_dir: &Path) -> Option<crate::pen_supervisor::PenSupervisor> {
+    let node = pen_node(data_dir);
+    if node.check_channel().is_err() || node.left_mesh() {
+        return None;
+    }
     let config = supervisor_config(data_dir)?;
     Some(crate::pen_supervisor::PenSupervisor::start(config))
 }
 
-/// Spawns both the Pen service loop and, when a `goat2-pen` binary is present, a managed
-/// [`crate::pen_supervisor::PenSupervisor`] for `data_dir`.
+/// Spawns both the Pen service loop and a managed [`crate::pen_supervisor::PenSupervisor`]
+/// lifecycle loop for `data_dir`.
+///
+/// The supervisor starts only when `<data_dir>/pen` is initialized for this host's channel and
+/// has not left its mesh, checks periodically so a node initialized later is picked up and a node
+/// that leaves stops cleanly, and tears down both the supervisor and the service task when the
+/// returned [`tokio::task::JoinHandle`] is aborted on host shutdown.
 pub fn spawn_managed(
     host: Arc<dyn WsHost>,
     data_dir: PathBuf,
     options: WsOptions,
     mesh: MeshParts,
-) -> (
-    Option<crate::pen_supervisor::PenSupervisor>,
-    tokio::task::JoinHandle<()>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let _service = AbortOnDrop(spawn(host, data_dir.clone(), options, mesh));
+        let node = pen_node(&data_dir);
+        let mut supervisor: Option<crate::pen_supervisor::PenSupervisor> = None;
+        loop {
+            let should_supervise = node.check_channel().is_ok() && !node.left_mesh();
+            if !should_supervise {
+                if let Some(sup) = supervisor.take() {
+                    tracing::info!(
+                        dir = %node.dir.display(),
+                        channel = ?node.channel,
+                        "stopping managed goat2-pen supervisor"
+                    );
+                    sup.stop().await;
+                }
+            } else if supervisor.is_none()
+                && let Some(config) = supervisor_config(&data_dir)
+            {
+                tracing::info!(
+                    dir = %node.dir.display(),
+                    channel = ?node.channel,
+                    "starting managed goat2-pen supervisor"
+                );
+                supervisor = Some(crate::pen_supervisor::PenSupervisor::start(config));
+            }
+            tokio::time::sleep(RETRY).await;
+        }
+    })
+}
+
+/// Target mesh and verified membership set used to filter LAN mDNS peers.
+#[derive(Debug, Clone, Copy)]
+pub struct LanDiscoveryTarget<'a> {
+    pub mesh_id: &'a str,
+    pub self_id: &'a str,
+    pub verified_members: &'a BTreeSet<String>,
+}
+
+/// Handle to a session-scoped LAN mDNS peer discovery loop.
+///
+/// Dropping this handle aborts the background discovery task immediately.
+pub struct LanPeerDiscovery {
+    peers_rx: watch::Receiver<Vec<DiscoveredPeer>>,
+    _task: AbortOnDrop,
+}
+
+impl LanPeerDiscovery {
+    /// Returns the most recently verified LAN peers discovered via mDNS.
+    pub fn peers(&self) -> Vec<DiscoveredPeer> {
+        self.peers_rx.borrow().clone()
+    }
+
+    /// Subscribes to verified LAN peer updates.
+    pub fn subscribe(&self) -> watch::Receiver<Vec<DiscoveredPeer>> {
+        self.peers_rx.clone()
+    }
+}
+
+type LanPeerFingerprint = Vec<(String, String, u16, Vec<std::net::IpAddr>, String)>;
+
+fn lan_peer_fingerprint(peers: &[DiscoveredPeer]) -> LanPeerFingerprint {
+    peers
+        .iter()
+        .map(|p| {
+            (
+                p.node_id.clone(),
+                p.host.clone(),
+                p.port,
+                p.addrs.clone(),
+                p.version.clone(),
+            )
+        })
+        .collect()
+}
+
+/// Filters raw mDNS-discovered peers down to verified members of the active Pen mesh:
+/// excludes `self_id`, requires `peer.mesh_id == mesh_id`, requires `peer.node_id` in
+/// `verified_members`, and keeps only canonical valid addresses via [`is_valid_peer_addr`].
+pub fn filter_verified_lan_peers(
+    peers: Vec<DiscoveredPeer>,
+    mesh_id: &str,
+    self_id: &str,
+    verified_members: &BTreeSet<String>,
+) -> Vec<DiscoveredPeer> {
+    let mut verified = Vec::new();
+    for mut peer in peers {
+        if peer.node_id.is_empty()
+            || peer.node_id == self_id
+            || peer.mesh_id != mesh_id
+            || !verified_members.contains(&peer.node_id)
+        {
+            continue;
+        }
+        let mut valid_addrs = Vec::new();
+        for addr in peer.addrs {
+            let canonical = addr.to_canonical();
+            if is_valid_peer_addr(canonical) && !valid_addrs.contains(&canonical) {
+                valid_addrs.push(canonical);
+            }
+        }
+        if valid_addrs.is_empty() {
+            continue;
+        }
+        peer.addrs = valid_addrs;
+        verified.push(peer);
+    }
+    verified.sort_by(|a, b| a.node_id.cmp(&b.node_id));
+    verified
+}
+
+/// Runs one LAN mDNS discovery sweep over `transport`, updates `cache`, filters results against
+/// verified Pen mesh members, publishes changes into `peers_tx`, and triggers `on_change` when
+/// the verified peer set changes.
+pub async fn run_lan_discovery_once(
+    transport: &dyn MdnsTransport,
+    cache: &mut DiscoveryCache,
+    browse_window: Duration,
+    target: &LanDiscoveryTarget<'_>,
+    peers_tx: &watch::Sender<Vec<DiscoveredPeer>>,
+    on_change: Option<&crate::pen_links::ChangeHook>,
+) -> Result<Vec<DiscoveredPeer>, MdnsError> {
+    let raw =
+        discover_peers_into_cache(transport, cache, browse_window, Some(target.mesh_id)).await?;
+    let verified =
+        filter_verified_lan_peers(raw, target.mesh_id, target.self_id, target.verified_members);
+    let changed = lan_peer_fingerprint(&verified) != lan_peer_fingerprint(&peers_tx.borrow());
+    if changed {
+        tracing::debug!(
+            mesh = %target.mesh_id,
+            count = verified.len(),
+            "verified LAN mDNS peer set updated"
+        );
+        let _ = peers_tx.send(verified.clone());
+        if let Some(hook) = on_change {
+            hook();
+        }
+    }
+    Ok(verified)
+}
+
+/// Spawns a background LAN mDNS peer discovery loop tied to the returned [`LanPeerDiscovery`]
+/// handle's lifetime.
+pub fn spawn_lan_discovery(
+    mesh_id: String,
+    self_id: String,
+    members_rx: watch::Receiver<BTreeSet<String>>,
+    on_change: Option<crate::pen_links::ChangeHook>,
+    transport: Option<Arc<dyn MdnsTransport>>,
+) -> LanPeerDiscovery {
+    spawn_lan_discovery_with_timing(
+        mesh_id,
+        self_id,
+        members_rx,
+        on_change,
+        transport,
+        MDNS_BROWSE_WINDOW,
+        MDNS_DISCOVERY_INTERVAL,
+    )
+}
+
+fn spawn_lan_discovery_with_timing(
+    mesh_id: String,
+    self_id: String,
+    members_rx: watch::Receiver<BTreeSet<String>>,
+    on_change: Option<crate::pen_links::ChangeHook>,
+    transport: Option<Arc<dyn MdnsTransport>>,
+    browse_window: Duration,
+    interval: Duration,
+) -> LanPeerDiscovery {
+    let (peers_tx, peers_rx) = watch::channel(Vec::new());
+    let task = tokio::spawn(run_lan_discovery_loop(
+        mesh_id,
+        self_id,
+        members_rx,
+        peers_tx,
+        on_change,
+        transport,
+        browse_window,
+        interval,
+    ));
+    LanPeerDiscovery {
+        peers_rx,
+        _task: AbortOnDrop(task),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_lan_discovery_loop(
+    mesh_id: String,
+    self_id: String,
+    mut members_rx: watch::Receiver<BTreeSet<String>>,
+    peers_tx: watch::Sender<Vec<DiscoveredPeer>>,
+    on_change: Option<crate::pen_links::ChangeHook>,
+    injected_transport: Option<Arc<dyn MdnsTransport>>,
+    browse_window: Duration,
+    interval: Duration,
 ) {
-    let supervisor = spawn_supervisor(&data_dir);
-    let task = spawn(host, data_dir, options, mesh);
-    (supervisor, task)
+    let mut transport = injected_transport;
+    let mut cache = DiscoveryCache::new();
+
+    loop {
+        if transport.is_none() {
+            match UdpMdnsTransport::bind_v4().await {
+                Ok(udp) => {
+                    tracing::debug!(
+                        mesh = %mesh_id,
+                        "bound LAN mDNS UDP transport on 0.0.0.0:5353"
+                    );
+                    transport = Some(Arc::new(udp));
+                }
+                Err(err) => {
+                    tracing::debug!(
+                        %err,
+                        mesh = %mesh_id,
+                        "LAN mDNS transport unavailable; degrading gracefully"
+                    );
+                }
+            }
+        }
+
+        if let Some(active) = transport.as_ref() {
+            let members = members_rx.borrow().clone();
+            let target = LanDiscoveryTarget {
+                mesh_id: &mesh_id,
+                self_id: &self_id,
+                verified_members: &members,
+            };
+            if let Err(err) = run_lan_discovery_once(
+                active.as_ref(),
+                &mut cache,
+                browse_window,
+                &target,
+                &peers_tx,
+                on_change.as_ref(),
+            )
+            .await
+            {
+                tracing::debug!(
+                    %err,
+                    mesh = %mesh_id,
+                    "LAN mDNS browse sweep failed; will retry"
+                );
+            }
+        }
+
+        tokio::select! {
+            () = tokio::time::sleep(interval) => {}
+            changed = members_rx.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+                let members = members_rx.borrow().clone();
+                let cached = cache.peers(std::time::Instant::now(), Some(&mesh_id));
+                let verified = filter_verified_lan_peers(cached, &mesh_id, &self_id, &members);
+                if lan_peer_fingerprint(&verified) != lan_peer_fingerprint(&peers_tx.borrow()) {
+                    tracing::debug!(
+                        mesh = %mesh_id,
+                        count = verified.len(),
+                        "verified LAN mDNS peer set updated after membership change"
+                    );
+                    let _ = peers_tx.send(verified);
+                    if let Some(hook) = on_change.as_ref() {
+                        hook();
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// What a run needs to link the other members' cards (R-D S16).
@@ -224,7 +503,16 @@ async fn session(
         self_id: first.self_id.clone(),
     });
     let access = PeerAccess::new(first.self_id.clone());
-    access.set_members(member_ids(&first));
+    let first_members = member_ids(&first);
+    access.set_members(first_members.clone());
+    let (members_tx, members_rx) = watch::channel(first_members);
+    let _lan_discovery = spawn_lan_discovery(
+        first.mesh.clone(),
+        first.self_id.clone(),
+        members_rx,
+        mesh.on_change.clone(),
+        None,
+    );
     let phone_gate = PhoneGate::new();
     // axum runs each accepted stream in its own task, so aborting the server does not end them: when this run ends
     // (returned or aborted on shutdown), every stream it admitted closes through its access / gate (review of
@@ -407,7 +695,9 @@ async fn session(
                     // another mesh or node identity: every stream of this run ends and the service starts over
                     return Ok("the node's mesh or identity changed".into());
                 }
-                access.set_members(member_ids(&snapshot));
+                let next_members = member_ids(&snapshot);
+                access.set_members(next_members.clone());
+                let _ = members_tx.send(next_members);
                 mesh.phones.set_node(node_info(node, &snapshot));
                 if let Some(links) = &pen_links {
                     links.sync(&snapshot.members);
@@ -1353,5 +1643,320 @@ mod tests {
         run.abort();
         fake_node.abort();
         cp.shutdown().await;
+    }
+
+    #[test]
+    fn spawn_supervisor_returns_none_for_uninitialized_and_left_mesh_dirs() {
+        // 1. Scratch data directory without `<data_dir>/pen/channel` never spawns a supervisor.
+        let scratch = tempfile::tempdir().unwrap();
+        assert!(spawn_supervisor(scratch.path()).is_none());
+
+        // 2. Initialized node that has left its mesh (`pen/left` present) never spawns a supervisor.
+        let left = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(left.path().join("pen")).unwrap();
+        std::fs::write(left.path().join("pen/channel"), "release\n").unwrap();
+        std::fs::write(left.path().join("pen/left"), "").unwrap();
+        assert!(spawn_supervisor(left.path()).is_none());
+
+        // 3. Mismatched channel record (`dev` in a release data dir) never spawns a supervisor.
+        let wrong_channel = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(wrong_channel.path().join("pen")).unwrap();
+        std::fs::write(wrong_channel.path().join("pen/channel"), "dev\n").unwrap();
+        assert!(spawn_supervisor(wrong_channel.path()).is_none());
+    }
+
+    #[tokio::test]
+    async fn spawn_managed_runs_and_aborts_cleanly_in_scratch_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().to_path_buf();
+        let (store, _) = crate::store::LaneAStore::open_unsynced(&data).unwrap();
+        let host = crate::core::Host::open(
+            crate::core::HostOptions::new(data.clone(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+            crate::stall::StallRecorder::open(&data).unwrap(),
+        )
+        .unwrap();
+        let mesh = MeshParts {
+            links: crate::remote_links::RemoteLinks::new(),
+            bindings: Arc::new(crate::pen_links::Bindings::load(&data)),
+            alerts: Arc::new(Default::default()),
+            current: Arc::new(std::sync::Mutex::new(None)),
+            phones: Arc::new(crate::phones::Phones::in_memory()),
+            on_change: None,
+            control_plane: None,
+        };
+
+        let handle: tokio::task::JoinHandle<()> =
+            spawn_managed(Arc::new(host), data, WsOptions::default(), mesh);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(!handle.is_finished());
+        handle.abort();
+        let _ = handle.await;
+    }
+
+    struct MockMdnsTransport {
+        incoming: std::sync::Mutex<std::collections::VecDeque<Vec<u8>>>,
+    }
+
+    impl MockMdnsTransport {
+        fn new(packets: Vec<Vec<u8>>) -> Self {
+            Self {
+                incoming: std::sync::Mutex::new(packets.into()),
+            }
+        }
+    }
+
+    impl MdnsTransport for MockMdnsTransport {
+        fn send<'a>(
+            &'a self,
+            _packet: &'a [u8],
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), MdnsError>> + Send + 'a>>
+        {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn recv<'a>(
+            &'a self,
+            buf: &'a mut [u8],
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<usize, MdnsError>> + Send + 'a>,
+        > {
+            let next = self.incoming.lock().unwrap().pop_front();
+            Box::pin(async move {
+                match next {
+                    Some(pkt) => {
+                        let n = pkt.len().min(buf.len());
+                        buf[..n].copy_from_slice(&pkt[..n]);
+                        Ok(n)
+                    }
+                    None => {
+                        tokio::time::sleep(Duration::from_secs(60)).await;
+                        Ok(0)
+                    }
+                }
+            })
+        }
+    }
+
+    fn make_mdns_peer(
+        instance: &str,
+        node_id: &str,
+        mesh_id: &str,
+        port: u16,
+        addrs: Vec<std::net::IpAddr>,
+    ) -> DiscoveredPeer {
+        DiscoveredPeer {
+            node_id: node_id.to_owned(),
+            mesh_id: mesh_id.to_owned(),
+            instance_name: instance.to_owned(),
+            host: format!("{instance}.local."),
+            port,
+            addrs,
+            version: "2.0.0".to_owned(),
+            txt: std::collections::BTreeMap::new(),
+            observed_at: std::time::Instant::now(),
+            ttl: Duration::from_secs(120),
+        }
+    }
+
+    #[tokio::test]
+    async fn lan_discovery_filters_verified_members_and_notifies_on_change() {
+        use std::net::{IpAddr, Ipv4Addr};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let mesh_id = "mesh-alpha";
+        let self_id = "node-self";
+        let member_a = "node-member-a";
+        let member_b = "node-member-b";
+        let member_c = "node-member-c";
+        let outsider = "node-outsider";
+
+        let verified_members: BTreeSet<String> = [
+            self_id.to_owned(),
+            member_a.to_owned(),
+            member_b.to_owned(),
+            member_c.to_owned(),
+        ]
+        .into_iter()
+        .collect();
+
+        let self_peer = make_mdns_peer(
+            "self-box",
+            self_id,
+            mesh_id,
+            42420,
+            vec![IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10))],
+        );
+        let valid_member = make_mdns_peer(
+            "studio-a",
+            member_a,
+            mesh_id,
+            42421,
+            vec![
+                "127.0.0.1".parse().unwrap(),
+                "169.254.169.254".parse().unwrap(),
+                IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20)),
+            ],
+        );
+        let outsider_peer = make_mdns_peer(
+            "outsider",
+            outsider,
+            mesh_id,
+            42422,
+            vec![IpAddr::V4(Ipv4Addr::new(192, 168, 1, 30))],
+        );
+        let other_mesh_peer = make_mdns_peer(
+            "other-mesh",
+            member_b,
+            "mesh-beta",
+            42423,
+            vec![IpAddr::V4(Ipv4Addr::new(192, 168, 1, 40))],
+        );
+        let ssrf_member = make_mdns_peer(
+            "ssrf-member",
+            member_c,
+            mesh_id,
+            42424,
+            vec![
+                "127.0.0.1".parse().unwrap(),
+                "169.254.169.254".parse().unwrap(),
+                "fd00:ec2::254".parse().unwrap(),
+            ],
+        );
+
+        // 1. Direct filter_verified_lan_peers test (including IPv4-mapped IPv6 canonicalization).
+        let direct = filter_verified_lan_peers(
+            vec![
+                self_peer.clone(),
+                make_mdns_peer(
+                    "studio-a",
+                    member_a,
+                    mesh_id,
+                    42421,
+                    vec![
+                        "127.0.0.1".parse().unwrap(),
+                        "::ffff:169.254.169.254".parse().unwrap(),
+                        "::ffff:192.168.1.20".parse().unwrap(),
+                    ],
+                ),
+                outsider_peer.clone(),
+                other_mesh_peer.clone(),
+                ssrf_member.clone(),
+            ],
+            mesh_id,
+            self_id,
+            &verified_members,
+        );
+        assert_eq!(direct.len(), 1);
+        assert_eq!(direct[0].node_id, member_a);
+        assert_eq!(
+            direct[0].addrs,
+            vec![IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20))]
+        );
+
+        // 2. End-to-end mDNS sweep via run_lan_discovery_once + MockMdnsTransport.
+        let svc = goat2_mesh::pen::MDNS_SERVICE_TYPE;
+        let packets = vec![
+            goat2_mesh::pen::encode_announcement(&self_peer, svc, 120).unwrap(),
+            goat2_mesh::pen::encode_announcement(&valid_member, svc, 120).unwrap(),
+            goat2_mesh::pen::encode_announcement(&outsider_peer, svc, 120).unwrap(),
+            goat2_mesh::pen::encode_announcement(&other_mesh_peer, svc, 120).unwrap(),
+            goat2_mesh::pen::encode_announcement(&ssrf_member, svc, 120).unwrap(),
+        ];
+        let transport = MockMdnsTransport::new(packets);
+        let mut cache = DiscoveryCache::new();
+        let (peers_tx, peers_rx) = watch::channel(Vec::new());
+        let change_count = Arc::new(AtomicUsize::new(0));
+        let hook: crate::pen_links::ChangeHook = {
+            let change_count = Arc::clone(&change_count);
+            Arc::new(move || {
+                change_count.fetch_add(1, Ordering::SeqCst);
+            })
+        };
+        let target = LanDiscoveryTarget {
+            mesh_id,
+            self_id,
+            verified_members: &verified_members,
+        };
+
+        let found = run_lan_discovery_once(
+            &transport,
+            &mut cache,
+            Duration::from_millis(40),
+            &target,
+            &peers_tx,
+            Some(&hook),
+        )
+        .await
+        .unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].node_id, member_a);
+        assert_eq!(
+            found[0].addrs,
+            vec![IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20))]
+        );
+        assert_eq!(peers_rx.borrow().len(), 1);
+        assert_eq!(change_count.load(Ordering::SeqCst), 1);
+
+        // Unchanged refresh does not spuriously re-trigger on_change.
+        let refresh_transport = MockMdnsTransport::new(vec![
+            goat2_mesh::pen::encode_announcement(&valid_member, svc, 120).unwrap(),
+        ]);
+        let found_again = run_lan_discovery_once(
+            &refresh_transport,
+            &mut cache,
+            Duration::from_millis(40),
+            &target,
+            &peers_tx,
+            Some(&hook),
+        )
+        .await
+        .unwrap();
+        assert_eq!(found_again.len(), 1);
+        assert_eq!(change_count.load(Ordering::SeqCst), 1);
+
+        // 3. Background loop via spawn_lan_discovery_with_timing publishes peers and reacts
+        //    immediately when a member leaves the Pen snapshot.
+        let (members_tx, members_rx) = watch::channel(verified_members);
+        let bg_transport: Arc<dyn MdnsTransport> = Arc::new(MockMdnsTransport::new(vec![
+            goat2_mesh::pen::encode_announcement(&valid_member, svc, 120).unwrap(),
+        ]));
+        let bg_changes = Arc::new(AtomicUsize::new(0));
+        let bg_hook: crate::pen_links::ChangeHook = {
+            let bg_changes = Arc::clone(&bg_changes);
+            Arc::new(move || {
+                bg_changes.fetch_add(1, Ordering::SeqCst);
+            })
+        };
+        let discovery = spawn_lan_discovery_with_timing(
+            mesh_id.to_owned(),
+            self_id.to_owned(),
+            members_rx,
+            Some(bg_hook),
+            Some(bg_transport),
+            Duration::from_millis(40),
+            Duration::from_secs(30),
+        );
+        let mut sub = discovery.subscribe();
+        tokio::time::timeout(Duration::from_secs(2), sub.changed())
+            .await
+            .expect("timed out waiting for background LAN peer discovery")
+            .unwrap();
+        assert_eq!(discovery.peers().len(), 1);
+        assert_eq!(discovery.peers()[0].node_id, member_a);
+        assert_eq!(bg_changes.load(Ordering::SeqCst), 1);
+
+        // Removing member_a from Pen membership immediately drops it from verified LAN peers.
+        members_tx
+            .send([self_id.to_owned()].into_iter().collect())
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), sub.changed())
+            .await
+            .expect("timed out waiting for membership revocation update")
+            .unwrap();
+        assert!(discovery.peers().is_empty());
+        assert_eq!(bg_changes.load(Ordering::SeqCst), 2);
+        drop(discovery);
     }
 }

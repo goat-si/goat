@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/goat-si/goat/apps/pen/internal/ident"
+	"github.com/goat-si/goat/apps/pen/internal/mdns"
 	"github.com/goat-si/goat/apps/pen/internal/mesh"
 	"github.com/goat-si/goat/apps/pen/internal/relay"
 	"github.com/goat-si/goat/apps/pen/internal/session"
@@ -122,6 +123,14 @@ type Options struct {
 	// ZeroRelayAnonymous disconnects relay uplinks when an account is deleted so anonymous mode
 	// holds zero relay uplinks.
 	ZeroRelayAnonymous bool
+	// MDNSDisabled turns off LAN mDNS advertising and browsing (tests).
+	MDNSDisabled bool
+	// MDNSTransport, when set, replaces the default IPv4 multicast UDP socket for mDNS (tests).
+	MDNSTransport func() (mdns.Transport, net.Addr, error)
+	// MDNSBrowseEvery sets the periodic mDNS browse interval (30 s when <= 0).
+	MDNSBrowseEvery time.Duration
+	// MDNSBrowseWindow bounds each active mDNS browse window (2 s when <= 0).
+	MDNSBrowseWindow time.Duration
 }
 
 // Daemon is one running node.
@@ -142,6 +151,9 @@ type Daemon struct {
 	cfg                   state.Config
 
 	direct directState
+
+	mdnsMu sync.Mutex
+	mdns   *mdnsState
 
 	// addrsMu orders addrs checks; addrsSigned is the list last signed and its mesh (addrs.go).
 	addrsMu     sync.Mutex
@@ -430,6 +442,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	d.spawn(func() { d.serveControl(ctx, ln) })
 	d.spawn(func() { d.acceptLoop(ctx) })
 	d.startDirect(ctx)
+	d.startMDNS(ctx)
 	d.spawn(func() { d.addrsLoop(ctx) })
 	if d.opt.SyncEvery > 0 {
 		d.spawn(func() { d.everyJittered(ctx, d.opt.SyncEvery, func() { d.pushPeriodic(ctx) }) })
@@ -453,6 +466,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	case <-d.stopCh:
 	}
 	d.stopDashboard(true)
+	d.stopMDNS()
 	d.stopUplinks("stopped")
 	cancel()
 	ln.Close()

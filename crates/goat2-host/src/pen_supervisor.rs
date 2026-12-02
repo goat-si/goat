@@ -85,7 +85,8 @@ pub struct SupervisorConfig {
     pub health_probe_interval: Duration,
     /// Maximum duration allowed for a single [`HealthProbe::check`] call.
     pub health_probe_timeout: Duration,
-    /// Number of consecutive failed health probes before transitioning to [`PenHealthState::Degraded`].
+    /// Number of consecutive failed health probes before transitioning to [`PenHealthState::Degraded`]
+    /// and restarting the child.
     pub unhealthy_threshold: u32,
     /// Maximum time to wait for graceful termination before force-killing the child.
     pub graceful_stop_timeout: Duration,
@@ -216,6 +217,9 @@ pub trait PenProcess: Send {
     fn wait(&mut self) -> Pin<Box<dyn Future<Output = PenExitInfo> + Send + '_>>;
     fn probe_health(&mut self) -> Pin<Box<dyn Future<Output = bool> + Send + '_>>;
     fn terminate(&mut self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
+    fn stderr_tail(&mut self) -> Option<String> {
+        None
+    }
 }
 
 /// Factory for spawning supervised Pen child processes (real OS child or deterministic mock).
@@ -266,27 +270,33 @@ impl ProcessSpawner for RealProcessSpawner {
         let mut child = cmd
             .spawn()
             .map_err(|err| format!("failed to spawn {}: {err}", config.binary.display()))?;
-        let stderr_task = spawn_stderr_drain(child.stderr.take());
+        let stderr_buf = Arc::new(std::sync::Mutex::new(VecDeque::with_capacity(
+            MAX_STDERR_TAIL_BYTES,
+        )));
+        let stderr_task = spawn_stderr_drain(child.stderr.take(), Arc::clone(&stderr_buf));
         Ok(Box::new(RealPenProcess {
             child,
             graceful_stop_timeout: config.graceful_stop_timeout,
+            stderr_buf,
             stderr_task,
+            last_stderr_tail: None,
         }))
     }
 }
 
 fn spawn_stderr_drain(
     stderr: Option<tokio::process::ChildStderr>,
-) -> Option<tokio::task::JoinHandle<String>> {
+    buf: Arc<std::sync::Mutex<VecDeque<u8>>>,
+) -> Option<tokio::task::JoinHandle<()>> {
     let mut stderr = stderr?;
     Some(tokio::spawn(async move {
         use tokio::io::AsyncReadExt as _;
-        let mut tail = VecDeque::with_capacity(MAX_STDERR_TAIL_BYTES);
         let mut chunk = [0u8; 1024];
         loop {
             match stderr.read(&mut chunk).await {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
+                    let mut tail = buf.lock().unwrap_or_else(|e| e.into_inner());
                     for &b in &chunk[..n] {
                         if tail.len() == MAX_STDERR_TAIL_BYTES {
                             tail.pop_front();
@@ -296,28 +306,30 @@ fn spawn_stderr_drain(
                 }
             }
         }
-        let bytes: Vec<u8> = tail.into_iter().collect();
-        String::from_utf8_lossy(&bytes).trim().to_owned()
     }))
 }
 
 struct RealPenProcess {
     child: tokio::process::Child,
     graceful_stop_timeout: Duration,
-    stderr_task: Option<tokio::task::JoinHandle<String>>,
+    stderr_buf: Arc<std::sync::Mutex<VecDeque<u8>>>,
+    stderr_task: Option<tokio::task::JoinHandle<()>>,
+    last_stderr_tail: Option<String>,
 }
 
 impl RealPenProcess {
-    async fn take_stderr_tail(&mut self) -> Option<String> {
-        let mut handle = self.stderr_task.take()?;
-        match tokio::time::timeout(Duration::from_millis(500), &mut handle).await {
-            Ok(Ok(s)) if !s.is_empty() => Some(s),
-            Ok(_) => None,
-            Err(_) => {
-                handle.abort();
-                None
-            }
+    async fn drain_stderr_bounded(&mut self, timeout: Duration) -> Option<String> {
+        if let Some(mut handle) = self.stderr_task.take()
+            && tokio::time::timeout(timeout, &mut handle).await.is_err()
+        {
+            handle.abort();
         }
+        let tail = {
+            let buf = self.stderr_buf.lock().unwrap_or_else(|e| e.into_inner());
+            let bytes: Vec<u8> = buf.iter().copied().collect();
+            String::from_utf8_lossy(&bytes).trim().to_owned()
+        };
+        if tail.is_empty() { None } else { Some(tail) }
     }
 }
 
@@ -330,7 +342,7 @@ impl PenProcess for RealPenProcess {
         Box::pin(async move {
             match self.child.wait().await {
                 Ok(status) => {
-                    let stderr_tail = self.take_stderr_tail().await;
+                    let stderr_tail = self.drain_stderr_bounded(Duration::from_millis(500)).await;
                     let code = status.code();
                     let reason = if status.success() {
                         "exited cleanly".to_owned()
@@ -346,7 +358,7 @@ impl PenProcess for RealPenProcess {
                     }
                 }
                 Err(err) => {
-                    let stderr_tail = self.take_stderr_tail().await;
+                    let stderr_tail = self.drain_stderr_bounded(Duration::from_millis(500)).await;
                     PenExitInfo {
                         code: None,
                         reason: format!("wait error: {err}"),
@@ -376,18 +388,19 @@ impl PenProcess for RealPenProcess {
                     .await
                     .is_ok()
                 {
-                    if let Some(handle) = self.stderr_task.take() {
-                        handle.abort();
-                    }
+                    self.last_stderr_tail =
+                        self.drain_stderr_bounded(Duration::from_millis(50)).await;
                     return;
                 }
             }
             let _ = self.child.start_kill();
             let _ = self.child.wait().await;
-            if let Some(handle) = self.stderr_task.take() {
-                handle.abort();
-            }
+            self.last_stderr_tail = self.drain_stderr_bounded(Duration::from_millis(50)).await;
         })
+    }
+
+    fn stderr_tail(&mut self) -> Option<String> {
+        self.last_stderr_tail.take()
     }
 }
 
@@ -671,11 +684,26 @@ async fn run_supervisor_loop(
         let pid = child.pid();
         let initial_child_alive = child.probe_health().await;
         let initial_probe_ok = match probe {
-            Some(ref p) if initial_child_alive => {
-                run_probe(p.as_ref(), config.health_probe_timeout)
-                    .await
-                    .is_ok()
-            }
+            Some(ref p) if initial_child_alive => tokio::select! {
+                _ = shutdown_rx.changed() => {
+                    if *shutdown_rx.borrow() {
+                        child.terminate().await;
+                        publish(PenHealthSnapshot {
+                            state: PenHealthState::Stopped,
+                            pid: None,
+                            external: false,
+                            restart_count,
+                            consecutive_failures,
+                            last_exit,
+                            next_retry_ms: None,
+                            uptime_ms: None,
+                        });
+                        return;
+                    }
+                    false
+                }
+                res = run_probe(p.as_ref(), config.health_probe_timeout) => res.is_ok(),
+            },
             _ => initial_child_alive,
         };
         let mut current_state = if initial_child_alive && initial_probe_ok {
@@ -683,6 +711,12 @@ async fn run_supervisor_loop(
         } else {
             PenHealthState::Starting
         };
+        let mut healthy_since: Option<Instant> = if initial_child_alive && initial_probe_ok {
+            Some(started_at)
+        } else {
+            None
+        };
+        let mut stable_achieved = false;
         let mut consecutive_probe_failures: u32 = 0;
 
         publish(PenHealthSnapshot {
@@ -754,41 +788,107 @@ async fn run_supervisor_loop(
                     let ran = started_at.elapsed();
                     if child_alive && probe_ok {
                         consecutive_probe_failures = 0;
-                        if ran >= config.stable_run_threshold {
+                        let since = *healthy_since.get_or_insert_with(Instant::now);
+                        if since.elapsed() >= config.stable_run_threshold {
+                            stable_achieved = true;
                             consecutive_failures = 0;
                             backoff.reset();
                         }
                         current_state = PenHealthState::Healthy;
+                        publish(PenHealthSnapshot {
+                            state: current_state,
+                            pid,
+                            external: false,
+                            restart_count,
+                            consecutive_failures,
+                            last_exit: last_exit.clone(),
+                            next_retry_ms: None,
+                            uptime_ms: Some(ran.as_millis() as u64),
+                        });
                     } else {
+                        healthy_since = None;
                         consecutive_probe_failures = consecutive_probe_failures.saturating_add(1);
                         if consecutive_probe_failures >= unhealthy_threshold {
                             current_state = PenHealthState::Degraded;
+                            publish(PenHealthSnapshot {
+                                state: current_state,
+                                pid,
+                                external: false,
+                                restart_count,
+                                consecutive_failures,
+                                last_exit: last_exit.clone(),
+                                next_retry_ms: None,
+                                uptime_ms: Some(ran.as_millis() as u64),
+                            });
+                            // Yield once so watch subscribers can observe the Degraded transition
+                            // before termination and Backoff overwrite the watch slot.
+                            tokio::task::yield_now().await;
+                            if *shutdown_rx.borrow() {
+                                child.terminate().await;
+                                publish(PenHealthSnapshot {
+                                    state: PenHealthState::Stopped,
+                                    pid: None,
+                                    external: false,
+                                    restart_count,
+                                    consecutive_failures,
+                                    last_exit,
+                                    next_retry_ms: None,
+                                    uptime_ms: None,
+                                });
+                                return;
+                            }
+                            child.terminate().await;
+                            if *shutdown_rx.borrow() {
+                                publish(PenHealthSnapshot {
+                                    state: PenHealthState::Stopped,
+                                    pid: None,
+                                    external: false,
+                                    restart_count,
+                                    consecutive_failures,
+                                    last_exit,
+                                    next_retry_ms: None,
+                                    uptime_ms: None,
+                                });
+                                return;
+                            }
+                            let stderr_tail = child.stderr_tail();
+                            break PenExitInfo {
+                                code: None,
+                                reason: format!(
+                                    "terminated wedged child after {consecutive_probe_failures} consecutive failed health probes"
+                                ),
+                                stderr_tail,
+                            };
                         }
-                    }
 
-                    publish(PenHealthSnapshot {
-                        state: current_state,
-                        pid,
-                        external: false,
-                        restart_count,
-                        consecutive_failures,
-                        last_exit: last_exit.clone(),
-                        next_retry_ms: None,
-                        uptime_ms: Some(ran.as_millis() as u64),
-                    });
+                        publish(PenHealthSnapshot {
+                            state: current_state,
+                            pid,
+                            external: false,
+                            restart_count,
+                            consecutive_failures,
+                            last_exit: last_exit.clone(),
+                            next_retry_ms: None,
+                            uptime_ms: Some(ran.as_millis() as u64),
+                        });
+                    }
                 }
             }
         };
 
-        let ran = started_at.elapsed();
-        if ran >= config.stable_run_threshold {
+        let effective_run_for_backoff = if stable_achieved {
+            config.stable_run_threshold
+        } else {
+            Duration::ZERO
+        };
+        if stable_achieved {
             consecutive_failures = 0;
         } else {
             consecutive_failures = consecutive_failures.saturating_add(1);
         }
         restart_count = restart_count.saturating_add(1);
         last_exit = Some(exit_info);
-        let delay = backoff.next_delay(ran);
+        let delay = backoff.next_delay(effective_run_for_backoff);
         let state = if consecutive_failures >= config.max_consecutive_rapid_crashes {
             PenHealthState::Degraded
         } else {
@@ -1039,7 +1139,8 @@ mod tests {
         assert_eq!(snap.pid, Some(4242));
         assert_eq!(spawner.spawns.load(Ordering::SeqCst), 3);
 
-        // Flip health probe false -> transitions to Degraded.
+        // Flip health probe false -> transitions to Degraded, terminates the wedged child,
+        // increments restart_count, and recovers on the next child (pid 9999).
         healthy.store(false, Ordering::SeqCst);
         let degraded = wait_for_snapshot(&mut rx, Duration::from_secs(5), |s| {
             s.state == PenHealthState::Degraded && s.pid == Some(4242)
@@ -1047,9 +1148,26 @@ mod tests {
         .await;
         assert_eq!(degraded.state, PenHealthState::Degraded);
 
-        // Graceful stop terminates and reaps the mock process.
-        sup.stop().await;
+        let recovered = wait_for_snapshot(&mut rx, Duration::from_secs(5), |s| {
+            s.state == PenHealthState::Healthy && s.pid == Some(9999)
+        })
+        .await;
         assert!(terminated.load(Ordering::SeqCst));
+        assert_eq!(recovered.restart_count, 3);
+        assert_eq!(spawner.spawns.load(Ordering::SeqCst), 4);
+        let last_exit = recovered
+            .last_exit
+            .as_ref()
+            .expect("recorded wedged termination exit info");
+        assert_eq!(last_exit.code, None);
+        assert!(
+            last_exit.reason.contains("wedged"),
+            "unexpected exit reason: {}",
+            last_exit.reason
+        );
+
+        // Graceful stop terminates and reaps the replacement mock process.
+        sup.stop().await;
         assert_eq!(rx.borrow().state, PenHealthState::Stopped);
         assert_eq!(rx.borrow().pid, None);
     }
@@ -1147,21 +1265,59 @@ mod tests {
         }
     }
 
+    struct FailNextProbe {
+        remaining_failures: AtomicUsize,
+        total_failures: AtomicUsize,
+        total_successes: AtomicUsize,
+    }
+
+    impl FailNextProbe {
+        fn new(initial_failures: usize) -> Self {
+            Self {
+                remaining_failures: AtomicUsize::new(initial_failures),
+                total_failures: AtomicUsize::new(0),
+                total_successes: AtomicUsize::new(0),
+            }
+        }
+
+        fn fail_next(&self, count: usize) {
+            self.remaining_failures.store(count, Ordering::SeqCst);
+        }
+    }
+
+    impl HealthProbe for FailNextProbe {
+        fn check(&self) -> BoxFuture<'_, Result<(), String>> {
+            let should_fail = self
+                .remaining_failures
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok();
+            Box::pin(async move {
+                if should_fail {
+                    self.total_failures.fetch_add(1, Ordering::SeqCst);
+                    Err("transient probe failure".into())
+                } else {
+                    self.total_successes.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                }
+            })
+        }
+    }
+
     #[tokio::test]
-    async fn hung_or_failing_probe_degrades_running_child_and_recovers_to_healthy() {
+    async fn transient_probe_failure_below_threshold_recovers_without_restart() {
         let healthy_proc = Arc::new(AtomicBool::new(true));
         let terminated = Arc::new(AtomicBool::new(false));
         let spawner = Arc::new(MockSpawner::new(vec![MockBehavior::RunUntilTerminated {
             pid: 7777,
-            healthy: healthy_proc.clone(),
+            healthy: healthy_proc,
             terminated: terminated.clone(),
         }]));
-        // Start with Failing so supervisor does not attach to a pre-existing external daemon.
-        let probe = Arc::new(ToggleProbe::new(ProbeMode::Failing));
+        // One initial failure prevents attaching to a pre-existing external daemon, then probes pass.
+        let probe = Arc::new(FailNextProbe::new(1));
 
         let mut cfg = SupervisorConfig::new(
             PathBuf::from("/nonexistent/goat2-pen"),
-            PathBuf::from("/tmp/pen-probe-test"),
+            PathBuf::from("/tmp/pen-transient-probe-test"),
             PenChannel::Release,
         );
         cfg.health_probe_interval = Duration::from_millis(15);
@@ -1171,19 +1327,82 @@ mod tests {
         let sup = PenSupervisor::start_with_spawner_and_probe(cfg, spawner.clone(), probe.clone());
         let mut rx = sup.subscribe();
 
-        // Wait until child is spawned and starts running.
-        wait_for_snapshot(&mut rx, Duration::from_secs(5), |s| s.pid == Some(7777)).await;
+        let healthy = wait_for_snapshot(&mut rx, Duration::from_secs(5), |s| {
+            s.state == PenHealthState::Healthy && s.pid == Some(7777)
+        })
+        .await;
+        assert!(!healthy.external);
+        assert_eq!(healthy.restart_count, 0);
         assert_eq!(spawner.spawns.load(Ordering::SeqCst), 1);
 
-        // Probe succeeds -> Healthy.
+        // Inject a single transient probe failure (< unhealthy_threshold == 2).
+        let failures_before = probe.total_failures.load(Ordering::SeqCst);
+        let successes_before = probe.total_successes.load(Ordering::SeqCst);
+        probe.fail_next(1);
+
+        // Wait until the single failure occurs and a subsequent probe succeeds again.
+        let recovered = wait_for_snapshot(&mut rx, Duration::from_secs(5), |s| {
+            s.state == PenHealthState::Healthy
+                && s.pid == Some(7777)
+                && probe.total_failures.load(Ordering::SeqCst) > failures_before
+                && probe.total_successes.load(Ordering::SeqCst) > successes_before
+        })
+        .await;
+        assert!(!terminated.load(Ordering::SeqCst));
+        assert_eq!(recovered.restart_count, 0);
+        assert_eq!(spawner.spawns.load(Ordering::SeqCst), 1);
+
+        sup.stop().await;
+        assert!(terminated.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn sustained_hung_probe_degrades_restarts_and_recovers_on_replacement_child() {
+        let terminated_first = Arc::new(AtomicBool::new(false));
+        let terminated_second = Arc::new(AtomicBool::new(false));
+        let spawner = Arc::new(MockSpawner::new(vec![
+            MockBehavior::RunUntilTerminated {
+                pid: 7777,
+                healthy: Arc::new(AtomicBool::new(true)),
+                terminated: terminated_first.clone(),
+            },
+            MockBehavior::RunUntilTerminated {
+                pid: 7778,
+                healthy: Arc::new(AtomicBool::new(true)),
+                terminated: terminated_second.clone(),
+            },
+        ]));
+        // Start with Failing so supervisor does not attach to a pre-existing external daemon.
+        let probe = Arc::new(ToggleProbe::new(ProbeMode::Failing));
+
+        let mut cfg = SupervisorConfig::new(
+            PathBuf::from("/nonexistent/goat2-pen"),
+            PathBuf::from("/tmp/pen-probe-test"),
+            PenChannel::Release,
+        );
+        cfg.initial_backoff = Duration::from_millis(25);
+        cfg.max_backoff = Duration::from_millis(100);
+        cfg.stable_run_threshold = Duration::from_secs(10);
+        cfg.health_probe_interval = Duration::from_millis(20);
+        cfg.health_probe_timeout = Duration::from_millis(30);
+        cfg.unhealthy_threshold = 2;
+
+        let sup = PenSupervisor::start_with_spawner_and_probe(cfg, spawner.clone(), probe.clone());
+        let mut rx = sup.subscribe();
+
+        // Wait until first child is spawned, then allow health probes to pass.
+        wait_for_snapshot(&mut rx, Duration::from_secs(5), |s| s.pid == Some(7777)).await;
+        assert_eq!(spawner.spawns.load(Ordering::SeqCst), 1);
         probe.set(ProbeMode::Healthy);
+
         let healthy = wait_for_snapshot(&mut rx, Duration::from_secs(5), |s| {
             s.state == PenHealthState::Healthy && s.pid == Some(7777)
         })
         .await;
         assert!(!healthy.external);
 
-        // Probe hangs past health_probe_timeout -> transitions to Degraded without restarting child.
+        // Sustained hung probe (>= unhealthy_threshold) -> Degraded, terminate wedged child,
+        // apply bounded backoff, and spawn a fresh replacement child.
         probe.set(ProbeMode::Hung);
         let degraded = wait_for_snapshot(&mut rx, Duration::from_secs(5), |s| {
             s.state == PenHealthState::Degraded && s.pid == Some(7777)
@@ -1191,17 +1410,234 @@ mod tests {
         .await;
         assert_eq!(degraded.restart_count, 0);
 
-        // Probe recovers -> transitions back to Healthy with the same PID.
-        probe.set(ProbeMode::Healthy);
-        let recovered = wait_for_snapshot(&mut rx, Duration::from_secs(5), |s| {
-            s.state == PenHealthState::Healthy && s.pid == Some(7777)
+        let backoff = wait_for_snapshot(&mut rx, Duration::from_secs(5), |s| {
+            s.state == PenHealthState::Backoff && s.restart_count == 1
         })
         .await;
-        assert_eq!(recovered.restart_count, 0);
-        assert_eq!(spawner.spawns.load(Ordering::SeqCst), 1);
+        assert!(terminated_first.load(Ordering::SeqCst));
+        assert_eq!(backoff.pid, None);
+        assert_eq!(backoff.consecutive_failures, 1);
+        assert_eq!(backoff.next_retry_ms, Some(25));
+        let exit = backoff.last_exit.as_ref().expect("wedged exit info");
+        assert_eq!(exit.code, None);
+        assert!(
+            exit.reason.contains("2 consecutive failed health probes"),
+            "unexpected exit reason: {}",
+            exit.reason
+        );
+
+        // Wait for the replacement child to spawn, then let its probes succeed.
+        wait_for_snapshot(&mut rx, Duration::from_secs(5), |s| s.pid == Some(7778)).await;
+        probe.set(ProbeMode::Healthy);
+
+        let recovered = wait_for_snapshot(&mut rx, Duration::from_secs(5), |s| {
+            s.state == PenHealthState::Healthy && s.pid == Some(7778)
+        })
+        .await;
+        assert_eq!(recovered.restart_count, 1);
+        assert_eq!(spawner.spawns.load(Ordering::SeqCst), 2);
+        assert!(!terminated_second.load(Ordering::SeqCst));
 
         sup.stop().await;
-        assert!(terminated.load(Ordering::SeqCst));
+        assert!(terminated_second.load(Ordering::SeqCst));
+        assert_eq!(rx.borrow().state, PenHealthState::Stopped);
+    }
+
+    #[tokio::test]
+    async fn repeated_wedged_children_escalate_failures_and_cap_exponential_backoff() {
+        let mut terminated_flags = Vec::new();
+        let mut behaviors = Vec::new();
+        for idx in 0..4u32 {
+            let terminated = Arc::new(AtomicBool::new(false));
+            terminated_flags.push(terminated.clone());
+            behaviors.push(MockBehavior::RunUntilTerminated {
+                pid: 6000 + idx,
+                healthy: Arc::new(AtomicBool::new(false)),
+                terminated,
+            });
+        }
+        let spawner = Arc::new(MockSpawner::new(behaviors));
+
+        let mut cfg = SupervisorConfig::new(
+            PathBuf::from("/nonexistent/goat2-pen"),
+            PathBuf::from("/tmp/pen-wedged-backoff-test"),
+            PenChannel::Release,
+        );
+        cfg.initial_backoff = Duration::from_millis(20);
+        cfg.max_backoff = Duration::from_millis(60);
+        // Deliberately shorter than unhealthy_threshold * health_probe_interval (2 * 15ms = 30ms)
+        // to prove an unhealthy wedged child never falsely resets backoff or consecutive_failures.
+        cfg.stable_run_threshold = Duration::from_millis(25);
+        cfg.max_consecutive_rapid_crashes = 3;
+        cfg.health_probe_interval = Duration::from_millis(15);
+        cfg.unhealthy_threshold = 2;
+
+        let sup = PenSupervisor::start_with_spawner(cfg, spawner);
+        let mut rx = sup.subscribe();
+
+        let expected = [
+            (1u64, 1u32, PenHealthState::Backoff, 20u64),
+            (2u64, 2u32, PenHealthState::Backoff, 40u64),
+            (3u64, 3u32, PenHealthState::Degraded, 60u64),
+            (4u64, 4u32, PenHealthState::Degraded, 60u64),
+        ];
+
+        for (i, (restarts, failures, expected_state, expected_delay_ms)) in
+            expected.into_iter().enumerate()
+        {
+            let snap = wait_for_snapshot(&mut rx, Duration::from_secs(5), |s| {
+                s.restart_count == restarts && s.next_retry_ms.is_some()
+            })
+            .await;
+            assert!(
+                terminated_flags[i].load(Ordering::SeqCst),
+                "wedged child {i} was not terminated"
+            );
+            assert_eq!(snap.pid, None);
+            assert_eq!(snap.state, expected_state);
+            assert_eq!(snap.consecutive_failures, failures);
+            assert_eq!(snap.next_retry_ms, Some(expected_delay_ms));
+        }
+
+        sup.stop().await;
+        assert_eq!(rx.borrow().state, PenHealthState::Stopped);
+        assert_eq!(rx.borrow().pid, None);
+    }
+
+    /// Real child wedged-restart test following the fake-child readiness rule:
+    /// waits up to 10s for the child's ready file before triggering a hung health probe,
+    /// then verifies the wedged OS child is terminated & reaped and replaced by a new healthy child.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn supervisor_terminates_reaps_and_restarts_wedged_real_child_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let ready_file = dir.path().join("child.ready");
+        let ready_tmp = dir.path().join("child.ready.tmp");
+        let script = format!(
+            "trap 'exit 0' TERM INT; echo 'pen fake child started' >&2; printf '%s\\n' \"$$\" > '{}' && mv '{}' '{}'; while true; do sleep 1; done",
+            ready_tmp.display(),
+            ready_tmp.display(),
+            ready_file.display()
+        );
+
+        let mut cfg = SupervisorConfig::new(
+            PathBuf::from("/bin/sh"),
+            dir.path().join("pen"),
+            PenChannel::Release,
+        );
+        cfg.extra_args = vec!["-c".into(), script];
+        cfg.initial_backoff = Duration::from_millis(50);
+        cfg.max_backoff = Duration::from_millis(200);
+        cfg.stable_run_threshold = Duration::from_secs(10);
+        cfg.health_probe_interval = Duration::from_millis(40);
+        cfg.health_probe_timeout = Duration::from_millis(40);
+        cfg.unhealthy_threshold = 2;
+        cfg.graceful_stop_timeout = Duration::from_secs(2);
+
+        // Start Failing so the supervisor does not attach to a pre-existing external daemon.
+        let probe = Arc::new(ToggleProbe::new(ProbeMode::Failing));
+        let sup = PenSupervisor::start_with_spawner_and_probe(
+            cfg,
+            Arc::new(RealProcessSpawner::raw()),
+            probe.clone(),
+        );
+        let mut rx = sup.subscribe();
+
+        // Wait for the first child to spawn, then let health probes pass while waiting for readiness.
+        let spawned =
+            wait_for_snapshot(&mut rx, Duration::from_secs(10), |s| s.pid.is_some()).await;
+        let old_pid = spawned.pid.expect("initial child pid");
+        probe.set(ProbeMode::Healthy);
+
+        // Wait (bounded up to 10s) for child readiness proof before triggering ProbeMode::Hung.
+        let ready_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !ready_file.is_file() {
+            assert!(
+                tokio::time::Instant::now() < ready_deadline,
+                "fake child did not write ready file within 10s"
+            );
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        let recorded_pid: u32 = std::fs::read_to_string(&ready_file)
+            .expect("read ready file")
+            .trim()
+            .parse()
+            .expect("parse child pid");
+        assert_eq!(recorded_pid, old_pid);
+
+        let healthy = wait_for_snapshot(&mut rx, Duration::from_secs(5), |s| {
+            s.state == PenHealthState::Healthy && s.pid == Some(old_pid)
+        })
+        .await;
+        assert_eq!(healthy.restart_count, 0);
+
+        // Clear readiness marker so we also prove the replacement child boots cleanly.
+        std::fs::remove_file(&ready_file).expect("remove first ready file");
+
+        // Wedge the probe -> supervisor must transition to Degraded, terminate & reap old_pid,
+        // and spawn a replacement child with a new PID.
+        probe.set(ProbeMode::Hung);
+        let degraded = wait_for_snapshot(&mut rx, Duration::from_secs(5), |s| {
+            s.state == PenHealthState::Degraded && s.pid == Some(old_pid)
+        })
+        .await;
+        assert_eq!(degraded.pid, Some(old_pid));
+
+        let replacement = wait_for_snapshot(&mut rx, Duration::from_secs(10), |s| {
+            s.pid.is_some() && s.pid != Some(old_pid)
+        })
+        .await;
+        let new_pid = replacement.pid.expect("replacement child pid");
+        assert_ne!(new_pid, old_pid);
+        assert!(replacement.restart_count >= 1);
+
+        // Allow the replacement child's health probes to succeed.
+        probe.set(ProbeMode::Healthy);
+
+        // Verify the wedged OS child was actually terminated and reaped (not left alive or zombie).
+        assert_eq!(crate::server::process_gone(old_pid), Some(true));
+        let exit = replacement
+            .last_exit
+            .as_ref()
+            .expect("wedged termination exit info");
+        assert_eq!(exit.code, None);
+        assert!(
+            exit.reason.contains("wedged"),
+            "unexpected exit reason: {}",
+            exit.reason
+        );
+        assert!(
+            exit.stderr_tail
+                .as_deref()
+                .is_some_and(|tail| tail.contains("pen fake child started")),
+            "expected stderr tail from terminated wedged child, got {:?}",
+            exit.stderr_tail
+        );
+
+        // Wait (bounded up to 10s) for replacement child readiness before stopping.
+        let ready_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !ready_file.is_file() {
+            assert!(
+                tokio::time::Instant::now() < ready_deadline,
+                "replacement fake child did not write ready file within 10s"
+            );
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+
+        let recovered = wait_for_snapshot(&mut rx, Duration::from_secs(5), |s| {
+            s.state == PenHealthState::Healthy && s.pid == Some(new_pid)
+        })
+        .await;
+        assert_eq!(recovered.pid, Some(new_pid));
+        assert!(recovered.restart_count >= 1);
+
+        // Graceful stop must terminate and reap the replacement child too.
+        tokio::time::timeout(Duration::from_secs(5), sup.stop())
+            .await
+            .expect("supervisor stop completes within deadline");
+        assert_eq!(rx.borrow().state, PenHealthState::Stopped);
+        assert_eq!(rx.borrow().pid, None);
+        assert_eq!(crate::server::process_gone(new_pid), Some(true));
     }
 
     #[tokio::test]

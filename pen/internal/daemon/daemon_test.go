@@ -78,7 +78,7 @@ func start(t *testing.T, ctx context.Context, rs *relaytest.Server, st *state.St
 func startWith(t *testing.T, ctx context.Context, rs *relaytest.Server, st *state.Store, set func(*Options)) *node {
 	t.Helper()
 	ready := make(chan struct{})
-	opt := Options{Store: st, HostKeyGlob: "none", KnownHosts: "none", Ready: func() { close(ready) }, Logf: t.Logf}
+	opt := Options{Store: st, HostKeyGlob: "none", KnownHosts: "none", MDNSDisabled: true, Ready: func() { close(ready) }, Logf: t.Logf}
 	set(&opt)
 	d, err := New(opt)
 	if err != nil {

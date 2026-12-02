@@ -1135,20 +1135,23 @@ async fn start_inner(
     let _ = host.inner.control_plane.set(control_plane.clone());
     // This host's Pen service goat2 (R-D S14): other machines of its mesh read its cards over Pen.
     let sched_touch = host.inner.sched.clone();
-    let _ = host.inner.pen_service.set(crate::pen_service::spawn(
-        Arc::new(host.clone()),
-        data_dir.clone(),
-        crate::ws::WsOptions::default(),
-        crate::pen_service::MeshParts {
-            links,
-            bindings: Arc::new(crate::pen_links::Bindings::load(&data_dir)),
-            alerts: host.inner.identity_alerts.clone(),
-            current: host.inner.pen_links.clone(),
-            phones,
-            on_change: Some(Arc::new(move || sched_touch.touch())),
-            control_plane: Some(control_plane.clone()),
-        },
-    ));
+    let _ = host
+        .inner
+        .pen_service
+        .set(crate::pen_service::spawn_managed(
+            Arc::new(host.clone()),
+            data_dir.clone(),
+            crate::ws::WsOptions::default(),
+            crate::pen_service::MeshParts {
+                links,
+                bindings: Arc::new(crate::pen_links::Bindings::load(&data_dir)),
+                alerts: host.inner.identity_alerts.clone(),
+                current: host.inner.pen_links.clone(),
+                phones,
+                on_change: Some(Arc::new(move || sched_touch.touch())),
+                control_plane: Some(control_plane.clone()),
+            },
+        ));
 
     let lifecycle = crate::lifecycle::Lifecycle::new(snapshots.clone(), cfg.owner);
     let speech = crate::speech::SpeechService::new(data_dir.clone(), ui_token.clone());

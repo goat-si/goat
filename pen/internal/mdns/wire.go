@@ -24,6 +24,11 @@ const (
 	// DefaultTTL is the default mDNS record TTL in seconds.
 	DefaultTTL uint32 = 120
 
+	// RFC 6762 / DoS protection limits.
+	MaxQuestionsPerPacket = 8
+	MaxTXTRecords         = 32
+	MaxTXTBytes           = 2048
+
 	// DNS record types used for DNS-SD.
 	TypeA    uint16 = 1
 	TypePTR  uint16 = 12
@@ -271,13 +276,14 @@ func EncodeTXT(entries []string) ([]byte, error) {
 	return out, nil
 }
 
-// DecodeTXT decodes TXT RDATA into character-strings.
+// DecodeTXT decodes TXT RDATA into character-strings, enforcing MaxTXTRecords and MaxTXTBytes.
 func DecodeTXT(rdata []byte) ([]string, error) {
 	if len(rdata) == 0 {
 		return nil, nil
 	}
 	var out []string
 	pos := 0
+	totalBytes := 0
 	for pos < len(rdata) {
 		n := int(rdata[pos])
 		pos++
@@ -285,9 +291,16 @@ func DecodeTXT(rdata []byte) ([]string, error) {
 			return nil, fmt.Errorf("%w: truncated TXT entry", ErrMalformedRecord)
 		}
 		if n > 0 {
+			if len(out) >= MaxTXTRecords || totalBytes+n > MaxTXTBytes {
+				break
+			}
 			out = append(out, string(rdata[pos:pos+n]))
+			totalBytes += n
 		}
 		pos += n
+		if pos > MaxTXTBytes+MaxTXTRecords {
+			break
+		}
 	}
 	return out, nil
 }
@@ -572,10 +585,14 @@ func BuildAnnouncement(rec Record, service string, ttl uint32) ([]byte, error) {
 }
 
 // BuildLegacyUnicastReply encodes an RFC 6762 §6.7 legacy unicast response that echoes
-// the query ID and question section, clears cache-flush bits, and caps TTL at 10s.
+// the query ID and question section (capped at MaxQuestionsPerPacket), clears cache-flush
+// bits, and caps TTL at 10s.
 func BuildLegacyUnicastReply(queryID uint16, questions []Question, rec Record, service string, ttl uint32) ([]byte, error) {
 	if ttl == 0 || ttl > LegacyUnicastMaxTTL {
 		ttl = LegacyUnicastMaxTTL
+	}
+	if len(questions) > MaxQuestionsPerPacket {
+		questions = questions[:MaxQuestionsPerPacket]
 	}
 	return buildResponse(queryID, questions, rec, service, ttl, false)
 }
@@ -663,6 +680,9 @@ func buildResponse(queryID uint16, questions []Question, rec Record, service str
 
 	var echoedQuestions []Question
 	if len(questions) > 0 {
+		if len(questions) > MaxQuestionsPerPacket {
+			questions = questions[:MaxQuestionsPerPacket]
+		}
 		echoedQuestions = make([]Question, len(questions))
 		for i, q := range questions {
 			echoedQuestions[i] = Question{
