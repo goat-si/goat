@@ -4,10 +4,13 @@
 //! into a private staging directory, reject escaping paths and links, then publish by rename.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{Read, Write};
+use std::io::Read;
+#[cfg(test)]
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
+use tokio::io::AsyncWriteExt;
 
 use sha2::{Digest, Sha256};
 
@@ -220,8 +223,35 @@ pub async fn executable(data_dir: &Path) -> Result<PathBuf, String> {
 struct Staging(PathBuf);
 impl Drop for Staging {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        let path = self.0.clone();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn_blocking(move || {
+                let _ = std::fs::remove_dir_all(path);
+            });
+        }
     }
+}
+
+/// Remove only old directories; never follow symlinks or remove recent work.
+pub(crate) async fn remove_stale_dirs(root: &Path, prefix: &str) -> std::io::Result<()> {
+    let mut entries = match tokio::fs::read_dir(root).await {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    while let Some(entry) = entries.next_entry().await? {
+        if !entry.file_name().to_string_lossy().starts_with(prefix) {
+            continue;
+        }
+        let metadata = entry.metadata().await?;
+        if !entry.file_type().await?.is_dir() {
+            continue;
+        }
+        if metadata.modified()?.elapsed().unwrap_or_default() > Duration::from_secs(3600) {
+            tokio::fs::remove_dir_all(entry.path()).await?;
+        }
+    }
+    Ok(())
 }
 
 async fn install(data_dir: &Path, release: Release) -> Result<PathBuf, String> {
@@ -231,7 +261,12 @@ async fn install(data_dir: &Path, release: Release) -> Result<PathBuf, String> {
         .ok_or("Invalid browser install path")?
         .to_path_buf();
     let root = destination.parent().ok_or("Invalid browser install root")?;
-    std::fs::create_dir_all(root).map_err(|e| format!("Cannot create install directory: {e}"))?;
+    tokio::fs::create_dir_all(root)
+        .await
+        .map_err(|e| format!("Cannot create install directory: {e}"))?;
+    remove_stale_dirs(root, ".install-")
+        .await
+        .map_err(|e| format!("Cannot clean browser staging directories: {e}"))?;
     let staging_path = root.join(format!(".install-{:032x}", rand::random::<u128>()));
     let mut staging_dir = std::fs::DirBuilder::new();
     #[cfg(unix)]
@@ -244,10 +279,11 @@ async fn install(data_dir: &Path, release: Release) -> Result<PathBuf, String> {
         .map_err(|e| format!("Cannot create staging directory: {e}"))?;
     let staging = Staging(staging_path);
     let archive_path = staging.0.join("download.zip");
-    let mut file = std::fs::OpenOptions::new()
+    let mut file = tokio::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&archive_path)
+        .await
         .map_err(|e| e.to_string())?;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(15 * 60))
@@ -281,6 +317,7 @@ async fn install(data_dir: &Path, release: Release) -> Result<PathBuf, String> {
         }
         hash.update(&chunk);
         file.write_all(&chunk)
+            .await
             .map_err(|e| format!("Cannot save browser download: {e}"))?;
     }
     let digest = hash.finalize();
@@ -288,6 +325,9 @@ async fn install(data_dir: &Path, release: Release) -> Result<PathBuf, String> {
     if total != release.bytes || digest_hex != release.sha256 {
         return Err("Browser download failed its size or SHA-256 check.".into());
     }
+    file.flush()
+        .await
+        .map_err(|e| format!("Cannot save browser download: {e}"))?;
     drop(file);
     let unpacked = staging.0.join("browser");
     let expected = executable
@@ -486,6 +526,30 @@ fn extract(archive: &Path, destination: &Path, root: &str, expected: &str) -> Re
 mod tests {
     use super::*;
     use zip::write::SimpleFileOptions;
+
+    #[tokio::test]
+    async fn stale_cleanup_only_removes_old_matching_directories() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        std::fs::create_dir_all(&root).unwrap();
+        let dir = tempfile::tempdir_in(root).unwrap();
+        for name in [".install-old", ".install-new", "other-old"] {
+            std::fs::create_dir(dir.path().join(name)).unwrap();
+        }
+        let old = std::time::SystemTime::now() - Duration::from_secs(7200);
+        for name in [".install-old", "other-old"] {
+            std::fs::File::open(dir.path().join(name))
+                .unwrap()
+                .set_times(std::fs::FileTimes::new().set_modified(old))
+                .unwrap();
+        }
+        remove_stale_dirs(dir.path(), ".install-").await.unwrap();
+        assert!(!dir.path().join(".install-old").exists());
+        assert!(dir.path().join(".install-new").exists());
+        assert!(dir.path().join("other-old").exists());
+        remove_stale_dirs(dir.path(), "").await.unwrap();
+        assert!(!dir.path().join("other-old").exists());
+        assert!(dir.path().join(".install-new").exists());
+    }
 
     fn archive(entries: &[(&str, &[u8])]) -> tempfile::TempDir {
         let dir = tempfile::tempdir_in(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"))

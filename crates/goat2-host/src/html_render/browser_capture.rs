@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 #[cfg(unix)]
 use tokio::process::Command;
 use tokio::{
-    io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     time::timeout,
 };
 
@@ -27,6 +27,28 @@ const MAX_CAPTURE_HEIGHT: u32 = 4000;
 #[error("Headless Chrome could not render the page: {0}.")]
 pub struct BrowserCaptureError(pub String);
 
+const ROOT_ERROR: &str = "GOAT server is running as root; Chrome's sandbox cannot start. Run GOAT as a nonroot user. Otherwise set `GOAT_SERVER_BROWSER_SANDBOX=0` in the GOAT server's environment and restart the server; this disables Chrome's sandbox. `goat browser setup` cannot fix root sandboxing";
+const SANDBOX_ERROR: &str = "This host blocks the sandbox GOAT's browser runs in (AppArmor on Ubuntu 23.10+). Install an AppArmor profile at /etc/apparmor.d/goat-chrome-headless-shell containing:\nabi <abi/4.0>,\ninclude <tunables/global>\nprofile goat-chrome-headless-shell /**/tools/chrome-headless-shell/*/*/chrome-headless-shell flags=(unconfined) {\n  userns,\n  include if exists <local/goat-chrome-headless-shell>\n  include if exists <local/t3-chrome-headless-shell>\n}\nThen run `sudo apparmor_parser -r /etc/apparmor.d/goat-chrome-headless-shell` and try again. If using a system browser, its executable needs a matching AppArmor profile";
+
+impl BrowserCaptureError {
+    pub fn is_setup_error(&self) -> bool {
+        self.0 == ROOT_ERROR || self.0 == SANDBOX_ERROR
+    }
+}
+
+fn diagnose_stderr(stderr: &[u8], root: bool) -> Option<BrowserCaptureError> {
+    let text = String::from_utf8_lossy(stderr);
+    if text.contains("Running as root without --no-sandbox")
+        || (root && text.contains("No usable sandbox"))
+    {
+        Some(BrowserCaptureError(ROOT_ERROR.into()))
+    } else if text.contains("No usable sandbox") {
+        Some(BrowserCaptureError(SANDBOX_ERROR.into()))
+    } else {
+        None
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ConsoleMessage {
     pub level: String,
@@ -39,6 +61,7 @@ pub struct BrowserCapture {
     pub content_height: u32,
     pub captured_height: u32,
     pub console_messages: Vec<ConsoleMessage>,
+    pub console_message_count: usize,
 }
 
 /// Capture a page. `profile_directory` must be an empty, private directory dedicated to this
@@ -128,29 +151,44 @@ pub async fn capture_html_screenshot(
         .arg("about:blank")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
         .map_err(|_| BrowserCaptureError("the browser could not be started".into()))?;
 
     // The pre_exec closure owns the child ends; release the parent's copies now.
     drop(command);
-    let result = timeout(
-        Duration::from_secs(20),
-        Cdp::new(output, input, html).capture(width, appearance),
-    )
-    .await
-    .unwrap_or_else(|_| {
-        Err(BrowserCaptureError(
-            "the page did not finish loading within 20 seconds".into(),
-        ))
+    let mut stderr = child.stderr.take().expect("stderr was piped");
+    let stderr_task = tokio::spawn(async move {
+        let mut tail = Vec::new();
+        let mut chunk = [0u8; 4096];
+        while let Ok(n) = stderr.read(&mut chunk).await {
+            if n == 0 {
+                break;
+            }
+            tail.extend_from_slice(&chunk[..n]);
+            if tail.len() > 16 * 1024 {
+                tail.drain(..tail.len() - 16 * 1024);
+            }
+        }
+        tail
     });
-    // Give Browser.close a chance to reap Chrome's own children; force termination on failure.
-    if result.is_err() || timeout(Duration::from_secs(2), child.wait()).await.is_err() {
+    let mut cdp = Cdp::new(output, input, html);
+    let result = capture_with_deadline(&mut cdp, width, appearance, Duration::from_secs(20)).await;
+    if timeout(Duration::from_secs(2), child.wait()).await.is_err() {
         let _ = child.kill().await;
         let _ = child.wait().await;
     }
+    let mut stderr_task = stderr_task;
+    let stderr = match timeout(Duration::from_millis(200), &mut stderr_task).await {
+        Ok(Ok(bytes)) => bytes,
+        _ => {
+            stderr_task.abort();
+            Vec::new()
+        }
+    };
     result
+        .map_err(|error| diagnose_stderr(&stderr, unsafe { libc::geteuid() == 0 }).unwrap_or(error))
 }
 
 #[cfg(not(unix))]
@@ -183,6 +221,28 @@ struct Cdp<'a> {
     console: Vec<ConsoleMessage>,
     omitted: usize,
     background: HashMap<u64, String>,
+}
+
+async fn capture_with_deadline(
+    cdp: &mut Cdp<'_>,
+    width: u32,
+    appearance: Appearance,
+    deadline: Duration,
+) -> Result<BrowserCapture, BrowserCaptureError> {
+    let result = timeout(deadline, cdp.capture(width, appearance))
+        .await
+        .unwrap_or_else(|_| {
+            Err(BrowserCaptureError(
+                "the page did not finish loading within 20 seconds".into(),
+            ))
+        });
+    // v1 headlessChrome.ts:383-394: close on every exit, even timeout or CDP failure.
+    let _ = timeout(
+        Duration::from_secs(2),
+        cdp.post("Browser.close", json!({}), false),
+    )
+    .await;
+    result
 }
 
 impl<'a> Cdp<'a> {
@@ -341,7 +401,7 @@ impl<'a> Cdp<'a> {
     }
 
     async fn capture(
-        mut self,
+        &mut self,
         width: u32,
         appearance: Appearance,
     ) -> Result<BrowserCapture, BrowserCaptureError> {
@@ -437,19 +497,13 @@ impl<'a> Cdp<'a> {
                 }
             }
         }
-        // Ask Chrome to close its own child processes before the caller reaps it.
-        self.post("Browser.close", json!({}), false).await?;
-        if self.omitted > 0 {
-            self.console.push(ConsoleMessage {
-                level: "warning".into(),
-                text: format!("{} more console messages were omitted.", self.omitted),
-            });
-        }
+        let console_message_count = self.console.len() + self.omitted;
         Ok(BrowserCapture {
             png,
             content_height,
             captured_height,
-            console_messages: self.console,
+            console_messages: std::mem::take(&mut self.console),
+            console_message_count,
         })
     }
 }
@@ -573,6 +627,61 @@ fn console_message(method: &str, params: &Value) -> Option<ConsoleMessage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recorded_chrome_sandbox_failures_are_actionable() {
+        let root = b"[1123/040735.447156:ERROR:zygote_host_impl_linux.cc:103] Running as root without --no-sandbox is not supported. See https://crbug.com/638180.\n";
+        let sandbox = b"[ERROR:zygote_host_impl_linux.cc:128] No usable sandbox! Update your kernel or see https://chromium.googlesource.com/chromium/src/+/main/docs/linux/suid_sandbox_development.md";
+        assert!(diagnose_stderr(root, false).unwrap().0.contains("nonroot"));
+        assert!(
+            diagnose_stderr(sandbox, true)
+                .unwrap()
+                .0
+                .contains("nonroot")
+        );
+        let error = diagnose_stderr(sandbox, false).unwrap();
+        assert!(error.is_setup_error());
+        assert!(error.0.contains("apparmor_parser"));
+        assert!(diagnose_stderr(b"unrelated launch failure", false).is_none());
+    }
+
+    #[tokio::test]
+    async fn timeout_sends_browser_close_to_started_fake_browser() {
+        let (client, server) = tokio::io::duplex(1024);
+        let (reader, writer) = tokio::io::split(client);
+        let (ready, started) = tokio::sync::oneshot::channel();
+        let fake = tokio::spawn(async move {
+            let (reader, _writer) = tokio::io::split(server);
+            let mut reader = BufReader::new(reader);
+            ready.send(()).unwrap();
+            let mut request = Vec::new();
+            reader.read_until(0, &mut request).await.unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&request[..request.len() - 1]).unwrap()["method"],
+                "Target.createBrowserContext"
+            );
+            request.clear();
+            reader.read_until(0, &mut request).await.unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&request[..request.len() - 1]).unwrap()["method"],
+                "Browser.close"
+            );
+        });
+        timeout(Duration::from_secs(10), started)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut cdp = Cdp::new(reader, writer, "");
+        assert!(
+            capture_with_deadline(&mut cdp, 320, Appearance::Light, Duration::from_millis(50))
+                .await
+                .is_err()
+        );
+        timeout(Duration::from_secs(10), fake)
+            .await
+            .unwrap()
+            .unwrap();
+    }
 
     #[test]
     fn pins_main_frame_and_blocks_files() {
@@ -749,9 +858,10 @@ mod tests {
                 send(&mut writer, json!({"id":id,"result":result})).await;
             }
         });
+        let mut cdp = Cdp::new(client_reader, client_writer, "<p>hello</p>");
         let result = timeout(
             Duration::from_secs(5),
-            Cdp::new(client_reader, client_writer, "<p>hello</p>").capture(320, Appearance::Light),
+            capture_with_deadline(&mut cdp, 320, Appearance::Light, Duration::from_secs(5)),
         )
         .await
         .unwrap()

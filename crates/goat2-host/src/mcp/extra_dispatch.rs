@@ -3134,8 +3134,99 @@ async fn prepare_html_preview(
 struct PreviewProfile(PathBuf);
 impl Drop for PreviewProfile {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        let path = self.0.clone();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn_blocking(move || {
+                let _ = std::fs::remove_dir_all(path);
+            });
+        }
     }
+}
+
+fn preview_value(
+    width: u32,
+    result: &crate::html_render::browser_capture::BrowserCapture,
+    missing: &[String],
+) -> Value {
+    // Leave room for the MCP envelope under Antigravity's 8 KiB limit, including JSON escaping.
+    const BUDGET: usize = 5500;
+    let mut value = json!({"width": width, "contentHeight": result.content_height, "capturedHeight": result.captured_height, "consoleMessageCount": result.console_message_count, "consoleMessages": [], "missingImages": [], "missingImagesOmitted": missing.len(), "consoleMessagesOmitted": result.console_message_count, "screenshot": {"imageRef":"html-preview", "mimeType":"image/png", "width":width, "height":result.captured_height}});
+    for path in missing {
+        value["missingImages"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(path));
+        if value.to_string().len() > BUDGET {
+            value["missingImages"].as_array_mut().unwrap().pop();
+            break;
+        }
+    }
+    value["missingImagesOmitted"] =
+        json!(missing.len() - value["missingImages"].as_array().unwrap().len());
+    for message in &result.console_messages {
+        value["consoleMessages"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(message));
+        if value.to_string().len() > BUDGET {
+            value["consoleMessages"].as_array_mut().unwrap().pop();
+            break;
+        }
+    }
+    value["consoleMessagesOmitted"] = json!(
+        result
+            .console_message_count
+            .saturating_sub(value["consoleMessages"].as_array().unwrap().len())
+    );
+    value
+}
+
+#[cfg(test)]
+#[test]
+fn html_preview_budget_keeps_metadata_with_large_diagnostics() {
+    use crate::html_render::browser_capture::{BrowserCapture, ConsoleMessage};
+    let capture = BrowserCapture {
+        png: String::new(),
+        content_height: 5000,
+        captured_height: 4000,
+        console_message_count: 20,
+        console_messages: (0..20)
+            .map(|_| ConsoleMessage {
+                level: "error".into(),
+                text: "\\\"😀".repeat(500),
+            })
+            .collect(),
+    };
+    let missing: Vec<_> = (0..50)
+        .map(|i| format!("/missing/{i}/{}", "x".repeat(300)))
+        .collect();
+    let value = preview_value(320, &capture, &missing);
+    assert!(value.to_string().len() <= 5500);
+    assert_eq!(value["contentHeight"], 5000);
+    assert_eq!(value["width"], 320);
+    assert_eq!(value["consoleMessageCount"], 20);
+    assert!(!value["missingImages"].as_array().unwrap().is_empty());
+    assert!(value["missingImagesOmitted"].as_u64().unwrap() > 0);
+    let out = super::outbound::tool_result_with_cap(
+        SurfaceResult::Ok {
+            value,
+            meta: None,
+            images: vec![crate::screen::app_port::AppImage {
+                image_ref: "html-preview".into(),
+                mime_type: "image/png",
+                bytes: vec![137, 80, 78, 71],
+            }],
+        },
+        8192,
+    )
+    .unwrap();
+    let content = serde_json::to_value(&out.content).unwrap();
+    let parsed: Value = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(parsed["value"]["width"], 320);
+    assert_eq!(parsed["value"]["contentHeight"], 5000);
+    assert_eq!(parsed["value"]["consoleMessageCount"], 20);
+    assert!(parsed["value"]["missingImages"].is_array());
+    assert_eq!(content[1]["type"], "image");
 }
 
 async fn handle_html_preview(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {
@@ -3192,6 +3283,25 @@ async fn handle_html_preview(host: &Host, caller: &Caller, args: Value) -> Surfa
         }
     };
     let root = data_dir.join("html-preview-profiles");
+    static CLEANED: OnceLock<tokio::sync::Mutex<std::collections::HashSet<PathBuf>>> =
+        OnceLock::new();
+    {
+        let mut cleaned = CLEANED
+            .get_or_init(|| tokio::sync::Mutex::new(std::collections::HashSet::new()))
+            .lock()
+            .await;
+        if !cleaned.contains(&root) {
+            if browser_install::remove_stale_dirs(&root, "").await.is_err() {
+                return SurfaceResult::err(
+                    ErrorCode::Internal,
+                    "orchestration_error",
+                    "Could not clean stale browser profiles.",
+                    false,
+                );
+            }
+            cleaned.insert(root.clone());
+        }
+    }
     let profile = root.join(format!("{:032x}", rand::random::<u128>()));
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
@@ -3244,11 +3354,12 @@ async fn handle_html_preview(host: &Host, caller: &Caller, args: Value) -> Surfa
                 ErrorCode::Internal,
                 "orchestration_error",
                 error.to_string(),
-                true,
+                !error.is_setup_error(),
             );
         }
     };
     for (host, address) in fake_hosts {
+        result.console_message_count += 1;
         result.console_messages.push(browser_capture::ConsoleMessage {
             level: "warning".into(),
             text: format!("DNS returned blocked 198.18.0.0/15 addresses, which may come from Clash or Mihomo fake-IP DNS. Inline the resource, add its host to fake-ip-filter, or switch DNS to redir-host. Affected host: {host} ({address})"),
@@ -3265,10 +3376,7 @@ async fn handle_html_preview(host: &Host, caller: &Caller, args: Value) -> Surfa
             );
         }
     };
-    let mut value = json!({"width": width, "contentHeight": result.content_height, "capturedHeight": result.captured_height, "consoleMessages": result.console_messages, "screenshot": {"imageRef":"html-preview", "mimeType":"image/png", "width":width, "height":result.captured_height}});
-    if !missing.is_empty() {
-        value["missingImages"] = json!(missing);
-    }
+    let value = preview_value(width, &result, &missing);
     SurfaceResult::Ok {
         value,
         meta: None,
