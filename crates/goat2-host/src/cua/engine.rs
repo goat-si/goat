@@ -4260,6 +4260,16 @@ impl AppEngine for CuaAppEngine {
         method: AppMethod,
         args: Value,
     ) -> Result<AppReply, AppError> {
+        // A grouped input's cell marker (batch: {index, size}) is for the cell's group admission
+        // only; v1 strips it before any desktop call (DesktopInputPlan.ts:56 desktopCallArgs) and
+        // the pinned driver refuses unknown arguments.
+        let args = match args {
+            Value::Object(mut map) => {
+                map.remove("batch");
+                Value::Object(map)
+            }
+            other => other,
+        };
         if self.desk.plan_mode(&ctx.thread).await {
             return Err(not_sent(
                 "plan_mode_read_only",
@@ -6381,6 +6391,53 @@ for raw in sys.stdin:
                     && s.reason.as_deref() == Some(EMERGENCY_STOP_ESC_REASON)),
             "control state observer must receive live emergency stop: {seen:?}"
         );
+    }
+
+    /// A grouped input's cell marker (batch: {index, size}) never reaches the driver: v1
+    /// DesktopInputPlan.ts:56 strips it and the pinned driver refuses unknown arguments, so every
+    /// Promise.all group of app inputs failed "The call's arguments are not valid" (owner
+    /// 2026-12-03, Calculator 2+3).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_grouped_inputs_batch_marker_never_reaches_the_driver() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("calls.jsonl");
+        let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, "");
+        let exe = write_fake_mcp_executable(dir.path(), "fake-driver-batch", &script);
+        let launch = DriverLaunch {
+            executable: exe,
+            state_dir: dir.path().join("cua"),
+            helper: None,
+        };
+        let desk = Arc::new(Desk::default());
+        *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
+        let engine = CuaAppEngine::new(Some(launch), None, desk);
+        engine
+            .call(
+                ctx(None, None),
+                AppMethod::BindApp,
+                json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+            )
+            .await
+            .expect("bind_app");
+        engine
+            .call(
+                bound_ctx(),
+                AppMethod::PressKey,
+                json!({"key": "a", "batch": {"index": 0, "size": 2}}),
+            )
+            .await
+            .expect("press_key in a group");
+        let logged: Vec<Value> = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let press = logged
+            .iter()
+            .find(|e| e["tool"] == "press_key")
+            .expect("press_key reached the driver");
+        assert!(press["args"].get("batch").is_none(), "{press}");
     }
 
     #[cfg(unix)]
