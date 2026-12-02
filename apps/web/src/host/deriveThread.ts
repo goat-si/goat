@@ -110,6 +110,8 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
   // Each open request with the time it was opened (a request.opened line's at). A checkpoint's fold carries no time, so a
   // request first seen there keeps the earlier time if known, else the checkpoint's (inbox and dock order, docs/structure/71 §4).
   const requests = new Map<string, RequestOpened & { readonly at?: string }>();
+  // Engine request IDs are provider-local; RequestOpened links the item by run and item ID.
+  const requestItemsByRun = new Map<string, Map<string, TurnItem>>();
   const asks = new Map<string, TranscriptAsk>();
   const ask = (r: RequestOpened, at: string) => {
     if (asks.has(r.requestId)) return;
@@ -415,7 +417,9 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
         if (line.runId === out.activeRunId) activeRunReachedEngine = true;
         const item = line.item;
         if (isKnownTurnItem(item) && (item.type === "approval_request" || item.type === "user_input_request")) {
-          out.requestItems[item.requestId] = item;
+          let items = requestItemsByRun.get(line.runId);
+          if (!items) { items = new Map(); requestItemsByRun.set(line.runId, items); }
+          items.set(item.id, item);
           break;
         }
         if (isKnownTurnItem(item) && item.type === "assistant_message") {
@@ -520,6 +524,23 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
     out.entries.push({ kind: "bot", key: "stream-" + itemId, text, at: "", streaming: true });
   }
   out.openRequests = [...requests.values()];
+  for (const request of out.openRequests) {
+    if (request.runId && request.itemId) {
+      const item = requestItemsByRun.get(request.runId)?.get(request.itemId);
+      if (item) out.requestItems[request.requestId] = item;
+    } else if (request.runId === null && request.itemId && !request.item) {
+      // Agent asks outlive their caller's run: both identities must match, uniquely across runs.
+      let match: TurnItem | undefined;
+      let ambiguous = false;
+      for (const items of requestItemsByRun.values()) {
+        const item = items.get(request.itemId);
+        if (!item || !isKnownTurnItem(item) || (item.type !== "approval_request" && item.type !== "user_input_request") || item.requestId !== request.requestId) continue;
+        if (match) { ambiguous = true; break; }
+        match = item;
+      }
+      if (match && !ambiguous) out.requestItems[request.requestId] = match;
+    }
+  }
   for (const q of queue) {
     if (delivered.has(q.inputId)) continue;
     if (starting.has(q.inputId)) {

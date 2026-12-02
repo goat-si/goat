@@ -586,11 +586,11 @@ async fn git_works_in_the_pinned_folder_even_after_a_rename_between_pin_and_spaw
     std::fs::create_dir_all(a.join("new")).unwrap();
     std::fs::create_dir_all(&b).unwrap();
     let stub = tmp.path().join("git-stub");
-    // $4 is the URL (clone --progress -- <url> .).
+    // $8 is the URL after the two protocol restrictions and clone options.
     std::fs::write(
         &stub,
         format!(
-            "#!/bin/sh\ncase \"$4\" in\n  git@*) mv '{new}' '{old}' && ln -s '{b}' '{new}'; echo 'Permission denied (publickey).' >&2; exit 128;;\n  *) touch marker; exit 0;;\nesac\n",
+            "#!/bin/sh\ncase \"$8\" in\n  git@*) mv '{new}' '{old}' && ln -s '{b}' '{new}'; echo 'Permission denied (publickey).' >&2; exit 128;;\n  *) touch marker; exit 0;;\nesac\n",
             new = a.join("new").display(),
             old = a.join("old").display(),
             b = b.display()
@@ -644,4 +644,154 @@ async fn a_successful_clone_returns_its_url_without_fragment_or_query() {
         redact_remote_url("https://host/r.git?x=1#token=secret"),
         "https://host/r.git"
     );
+}
+
+#[test]
+fn ws_clone_url_validation_accepts_only_supported_transports() {
+    use goat2_contracts::{ProjectCloneFailureReason as Reason, SourceControlCloneProtocol};
+    for url in [
+        "https://example.com/o/r.git",
+        "http://example.com/o/r",
+        "ssh://git@example.com/o/r",
+        "git@example.com:o/r.git",
+        "owner/repo",
+        "file:///tmp/repo",
+    ] {
+        assert!(
+            validate_and_normalize_ws_clone_url(url, None).is_ok(),
+            "{url}"
+        );
+    }
+    assert_eq!(
+        validate_and_normalize_ws_clone_url("owner/repo", Some(SourceControlCloneProtocol::Ssh))
+            .unwrap()
+            .clone_url,
+        "git@github.com:owner/repo.git"
+    );
+    for url in [
+        "",
+        "-bad",
+        "ext::cmd",
+        "fd::1",
+        "ftp://example.com/o/r",
+        "git://example.com/o/r",
+        "file://host/path",
+        "/tmp/repo",
+        "https://example.com/o/../r",
+        "https://example.com/o/%2e%2e/r",
+        "https://example.com/o/%5cr",
+        "git@host:../repo",
+        "git@host:/repo",
+        "git@-host:repo",
+        "owner/repo/extra",
+        "owner/ repo",
+    ] {
+        assert_eq!(
+            validate_and_normalize_ws_clone_url(url, None)
+                .unwrap_err()
+                .reason,
+            Reason::InvalidUrl,
+            "{url}"
+        );
+    }
+}
+
+#[test]
+fn ws_destinations_and_discard_enforce_boundaries() {
+    use goat2_contracts::ProjectCloneFailureReason as Reason;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let data = root.join("data");
+    let named = data.join("projects");
+    std::fs::create_dir_all(&named).unwrap();
+    let roots = vec![root.to_path_buf()];
+    let check = |path: &Path| {
+        validate_ws_clone_destination(path.to_str().unwrap(), None, &roots, &data, &named)
+    };
+    assert!(check(&root.join("new/repo")).is_ok());
+    assert!(check(&named.join("repo")).is_ok());
+    assert_eq!(
+        check(root).unwrap_err().reason,
+        Reason::DestinationOutsideAllowedRoots
+    );
+    assert_eq!(
+        check(&data.join("state")).unwrap_err().reason,
+        Reason::DestinationOutsideAllowedRoots
+    );
+    assert_eq!(
+        check(&root.join("../escape")).unwrap_err().reason,
+        Reason::DestinationOutsideAllowedRoots
+    );
+    let occupied = root.join("occupied");
+    std::fs::create_dir(&occupied).unwrap();
+    std::fs::write(occupied.join("user"), "keep").unwrap();
+    assert_eq!(
+        check(&occupied).unwrap_err().reason,
+        Reason::DestinationNotEmpty
+    );
+    assert!(discard_partial_clone(&occupied, true, &roots, &data, &named).is_err());
+    assert!(occupied.join("user").exists());
+    let file = root.join("file");
+    std::fs::write(&file, "x").unwrap();
+    assert_eq!(
+        check(&file).unwrap_err().reason,
+        Reason::DestinationNotDirectory
+    );
+    #[cfg(unix)]
+    {
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&occupied, &link).unwrap();
+        assert_eq!(
+            check(&link).unwrap_err().reason,
+            Reason::DestinationOutsideAllowedRoots
+        );
+    }
+    let partial = root.join("partial");
+    std::fs::create_dir_all(partial.join(".git")).unwrap();
+    discard_partial_clone(&partial, false, &roots, &data, &named).unwrap();
+    assert!(partial.is_dir());
+    assert_eq!(std::fs::read_dir(partial).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn local_clone_streams_progress() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = source_repo(tmp.path());
+    let bare = tmp.path().join("bare.git");
+    git(
+        tmp.path(),
+        &["clone", "--bare", "-q", &source, bare.to_str().unwrap()],
+    );
+    let dest = tmp.path().join("dest");
+    let progress = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = progress.clone();
+    let options = CloneOptions {
+        on_progress: Some(std::sync::Arc::new(move |line| {
+            sink.lock().unwrap().push(line)
+        })),
+        ..Default::default()
+    };
+    clone_repository(&input(json!({"remoteUrl": format!("file://{}", bare.display()), "destinationPath": dest.display().to_string()})), None, options).await.unwrap();
+    assert!(!progress.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_pre_cancelled_clone_reports_ownership_of_its_new_folder() {
+    use goat2_contracts::ProjectCloneFailureReason as Reason;
+    let tmp = tempfile::tempdir().unwrap();
+    let source = source_repo(tmp.path());
+    let dest = tmp.path().join("dest");
+    let permit = admit_clone(
+        &input(json!({"remoteUrl": source, "destinationPath": dest.display().to_string()})),
+        None,
+    )
+    .unwrap();
+    let (_tx, rx) = tokio::sync::watch::channel(true);
+    let (error, created) =
+        execute_admitted_clone_with_cancel(permit, CloneOptions::default(), Some(rx))
+            .await
+            .unwrap_err();
+    assert_eq!(error.reason, Reason::Cancelled);
+    assert!(created);
+    assert!(dest.is_dir());
 }

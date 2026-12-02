@@ -16,7 +16,7 @@ import {
 } from "./composerStatusSheet.ts";
 import { ComposerTriggerMenu } from "./ComposerTriggerMenu.tsx";
 import { V1ThreadComposer } from "./V1ThreadComposer.tsx";
-import { useComposerTriggers } from "./useComposerTriggers.ts";
+import { isPathSuggestionCurrent, useComposerTriggers } from "./useComposerTriggers.ts";
 import {
   __resetComposerTriggerCachesForTests,
   buildBrowserTabMentionItems,
@@ -32,6 +32,75 @@ import {
 import { foldSearchText, scoreProviderSkillMultiToken } from "./composerTriggerSearch.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+it("only accepts file suggestions produced for the current query and cwd", () => {
+  const trigger = { kind: "path" as const, query: "file:  alpha  ", rangeStart: 0, rangeEnd: 12, pmFrom: 0, pmTo: 12, hasTrailingSpace: false };
+  const target = { cwd: "/repo", query: "alpha" };
+  expect(isPathSuggestionCurrent(target, trigger, "/repo")).toBe(true);
+  expect(isPathSuggestionCurrent(target, { ...trigger, query: "beta" }, "/repo")).toBe(false);
+  expect(isPathSuggestionCurrent(target, trigger, "/other")).toBe(false);
+  expect(isPathSuggestionCurrent(null, trigger, "/repo")).toBe(false);
+  expect(isPathSuggestionCurrent(target, { ...trigger, query: "thread:alpha" }, "/repo")).toBe(false);
+  expect(isPathSuggestionCurrent(target, { ...trigger, kind: "skill" }, "/repo")).toBe(false);
+});
+
+it("rejects stale path picks by keyboard and click until the matching search settles", async () => {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const replace = vi.fn();
+  const editorRef = { current: { replaceTriggerWithChip: replace } as unknown as ComposerEditorHandle };
+  let current!: ReturnType<typeof useComposerTriggers>;
+  let resolveNext!: (result: { entries: { path: string; kind: "file" }[]; truncated: boolean }) => void;
+  const pathSearchPort = {
+    search: vi.fn(({ query }: { query: string }) => query === "a"
+      ? Promise.resolve({ entries: [{ path: "abacus.ts", kind: "file" as const }], truncated: false })
+      : new Promise<{ entries: { path: string; kind: "file" }[]; truncated: boolean }>((resolve) => { resolveNext = resolve; })),
+  };
+  let cwd = "/repo";
+  function Harness() {
+    current = useComposerTriggers({ cwd, threadId: null, sideChatAvailable: false, canFork: false, editorRef, pathSearchPort });
+    return null;
+  }
+  const trigger = (query: string) => ({ kind: "path" as const, query, rangeStart: 0, rangeEnd: query.length + 1, pmFrom: 1, pmTo: query.length + 2, hasTrailingSpace: false });
+  try {
+    act(() => root.render(createElement(Harness)));
+    act(() => current.onTriggerEvent({ type: "edit", trigger: trigger("a") }));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 110)); });
+    const old = current.items.find((item) => item.kind === "path");
+    expect(old).toBeDefined();
+    act(() => current.onTriggerEvent({ type: "edit", trigger: trigger("ab") }));
+    const stale = current.items.find((item) => item.kind === "path");
+    expect(stale).toBeDefined();
+    act(() => current.setHighlightedIndex(current.items.indexOf(stale!)));
+    for (const key of ["Enter", "Tab"]) {
+      const event = new KeyboardEvent("keydown", { key, cancelable: true });
+      act(() => { expect(current.onEditorKeyDown(event)).toBe(true); });
+      expect(event.defaultPrevented).toBe(true);
+    }
+    act(() => current.selectItem(stale!));
+    expect(replace).not.toHaveBeenCalled();
+    expect(current.open).toBe(true);
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 110)); });
+    await act(async () => resolveNext({ entries: [{ path: "abacus.ts", kind: "file" }], truncated: false }));
+    const fresh = current.items.find((item) => item.kind === "path");
+    expect(fresh).toBeDefined();
+    cwd = "/other";
+    act(() => root.render(createElement(Harness)));
+    act(() => current.selectItem(fresh!));
+    expect(replace).not.toHaveBeenCalled();
+    cwd = "/repo";
+    act(() => root.render(createElement(Harness)));
+    act(() => current.setHighlightedIndex(current.items.findIndex((item) => item.kind === "path")));
+    const enter = new KeyboardEvent("keydown", { key: "Enter", cancelable: true });
+    act(() => { expect(current.onEditorKeyDown(enter)).toBe(true); });
+    expect(enter.defaultPrevented).toBe(true);
+    expect(replace).toHaveBeenCalledOnce();
+  } finally {
+    act(() => root.unmount());
+    container.remove();
+  }
+});
 
 function makeProviderSkill(
   input: Partial<ServerProviderSkill> & Pick<ServerProviderSkill, "name">,

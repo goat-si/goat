@@ -1,0 +1,144 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { ThreadId } from "@goat/contracts";
+import type { ThreadCard } from "@goat2/contracts-rs";
+import { HostClient } from "../../../host/client.ts";
+import { demoWorld } from "../../../host/demoWorld.ts";
+import { FakeHost } from "../../../host/fakeHost.ts";
+import { HostProvider } from "../../../host/HostProvider.tsx";
+import { memoryStorage } from "../../../host/outbox.ts";
+import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment.ts";
+import { TimelineProjectedItemsContext, TimelineThreadContext } from "../goat2/timeline/threadContext.ts";
+import {
+  makeProviderSession,
+  resetProviderSessionCacheForTests,
+  resolveProviderDriver,
+  useV2ItemSupport,
+} from "./v2ItemSupport.ts";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+function makeCard(providerInstanceId: string, overrides: Partial<ThreadCard> = {}): ThreadCard {
+  const base = Object.values(demoWorld().threads)[0]!.card;
+  return {
+    ...base,
+    id: `thr-${providerInstanceId || "empty"}`,
+    kind: "user",
+    sideChatOf: undefined,
+    engine: {
+      ...base.engine,
+      providerInstanceId,
+      cwd: "/repo/app",
+      modelSelection: { instanceId: providerInstanceId || "codex", model: "test-model" },
+    },
+    ...overrides,
+  };
+}
+
+describe("v2ItemSupport provider driver classification & memoization", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    resetProviderSessionCacheForTests();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+    resetProviderSessionCacheForTests();
+  });
+
+  it("classifies Antigravity, Grok, Cursor, Pi, OpenCode, Muse, ClaudeAgent, Codex, and custom slugs accurately", () => {
+    const cases: ReadonlyArray<readonly [string, string]> = [
+      ["antigravity", "antigravity"],
+      ["antigravity-pro", "antigravity"],
+      ["grok", "grok"],
+      ["grok_fast", "grok"],
+      ["cursor", "cursor"],
+      ["cursor-agent", "cursor"],
+      ["pi", "pi"],
+      ["pi-local", "pi"],
+      ["opencode", "opencode"],
+      ["opencode-main", "opencode"],
+      ["muse", "muse"],
+      ["omo", "omo"],
+      ["claudeAgent", "claudeAgent"],
+      ["claude-work", "claudeAgent"],
+      ["codex", "codex"],
+      ["codex-1", "codex"],
+      ["customEngine_v2", "customEngine_v2"],
+    ];
+
+    for (const [instanceId, expectedDriver] of cases) {
+      const card = makeCard(instanceId);
+      expect(resolveProviderDriver(card), instanceId).toBe(expectedDriver);
+      const session = makeProviderSession(card, true);
+      expect(session.driver, instanceId).toBe(expectedDriver);
+      expect(session.providerInstanceId, instanceId).toBe(instanceId);
+    }
+
+    // Only missing or invalid slug values fall back to "codex".
+    expect(resolveProviderDriver(null)).toBe("codex");
+    expect(resolveProviderDriver(makeCard(""))).toBe("codex");
+    expect(resolveProviderDriver(makeCard("123 invalid!"))).toBe("codex");
+  });
+
+  it("memoizes makeProviderSession so streaming ticks never allocate fresh providerSession objects", async () => {
+    const world = demoWorld();
+    const card = makeCard("antigravity-main");
+    world.threads[card.id] = { card, lines: [] };
+    const fake = new FakeHost(world, { connect: "open" });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
+
+    const seenSessions: Array<unknown> = [];
+    const projectedItems = new Map();
+
+    function Harness({ tick }: { readonly tick: number }) {
+      const support = useV2ItemSupport({
+        environmentId: GOAT2_ENVIRONMENT_ID,
+        sourceThreadId: ThreadId.make(card.id),
+        sourceItemId: "item-1",
+      });
+      seenSessions.push(support.providerSession);
+      return createElement("div", { "data-tick": String(tick) });
+    }
+
+    const renderTick = (tick: number) =>
+      createElement(HostProvider, {
+        value: { client, now: () => new Date(), desktop: false, build: null },
+        children: createElement(TimelineThreadContext.Provider, {
+          value: card.id,
+          children: createElement(TimelineProjectedItemsContext.Provider, {
+            value: projectedItems,
+            children: createElement(Harness, { tick }),
+          }),
+        }),
+      });
+
+    await act(async () => {
+      root.render(renderTick(1));
+      await new Promise((r) => setTimeout(r, 25));
+    });
+    const sessionAfterConnect = seenSessions.at(-1) as { driver: string } | null;
+    expect(sessionAfterConnect).not.toBeNull();
+    expect(sessionAfterConnect?.driver).toBe("antigravity");
+
+    // Re-render across streaming ticks -> identical object reference.
+    await act(async () => {
+      root.render(renderTick(2));
+    });
+    await act(async () => {
+      root.render(renderTick(3));
+    });
+    const latestSession = seenSessions.at(-1);
+    expect(latestSession).toBe(sessionAfterConnect);
+  });
+});

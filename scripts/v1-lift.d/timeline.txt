@@ -3,7 +3,7 @@ apps/web/src/components/chat/WorkLog.tsx
 apps/web/src/components/chat/TurnFoldLabel.tsx
 apps/web/src/components/chat/TimelineWorkGroupRows.tsx
 apps/web/src/components/chat/TimelineWorkGroupRows.logic.ts
-adapted:apps/web/src/components/chat/TimelineWorkEntryRow.tsx d9de88d85cda0d066be5de3b760347cd531909633cac3c0db6fc8bce63787621
+adapted:apps/web/src/components/chat/TimelineWorkEntryRow.tsx bc35d8c55f819364d6f4b0b9b5a82b6ae5e4756a93a237cc7b2dafbe6bef98de
 apps/web/src/components/chat/TimelineWorkEntryRow.logic.ts
 apps/web/src/components/chat/TimelineRowParts.tsx
 apps/web/src/components/chat/TimelineToolActivityIcon.tsx
@@ -98,7 +98,7 @@ apps/web/src/components/chat/TimelineV2EventRow.logic.ts
 # Needs-you dock at the composer (owner rule 2026-11-29, docs/structure/70_needs_you_dock.md)
 apps/web/src/components/chat/ComposerPendingApprovalPanel.tsx
 apps/web/src/components/chat/ComposerPendingApprovalActions.tsx
-adapted:apps/web/src/components/chat/ComposerPendingUserInputPanel.tsx 1a3cb556ad536d64f96845e80a2a332c7f7a969cbc5d6f5bf83603cc0d3071b1  # GOAT 2: restart-resumed message-mode question shows a continued-after-restart note (orch O1, D-2026-12-03-A)
+adapted:apps/web/src/components/chat/ComposerPendingUserInputPanel.tsx 8808e1b7b5551cfafd07c85244a78d19273af0f90ccfc29ad3c544b437247dd0  # GOAT 2: restart-resumed note uses webT with English/Korean copy and no em dash (orch O1, D-2026-12-03-A)
 # SecretRequestCard: next step (sign-in dock over provider_auth_respond)
 apps/web/src/components/chat/ComposerPrimaryActions.tsx
 apps/web/src/composerPlaceholder.ts

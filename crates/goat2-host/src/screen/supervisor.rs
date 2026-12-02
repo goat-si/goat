@@ -1090,6 +1090,7 @@ pub struct CellActions {
     pub action_count: u32,
     pub steps: Vec<String>,
     pub targets: Vec<goat2_contracts::ScreenTargetLabel>,
+    pub calls: Vec<goat2_contracts::ScreenCallMeta>,
 }
 
 const MAX_CELL_STEPS: usize = 16;
@@ -1121,12 +1122,13 @@ impl CellActions {
         match method {
             Open | Navigate | Reload => self.open = true,
             Back | Forward | Click | RightClick | Hover | TypeText | PressKey | Scroll
-            | SetValue | Drag | SelectText | Select | Dialog | Upload | Evaluate => {
+            | SetValue | Drag | SelectText | Select | Dialog | Upload | Evaluate | FillSecret
+            | FillLogin | FillCard | FillOneTimeCode => {
                 self.input = true;
             }
             // Closing, reading, and managing tabs are not input of their own.
             Close | Observe | Logs | Screenshot | VerifyState | WaitFor | ListTabs | SelectTab
-            | Claim | Keep | Status | ReadPage => {}
+            | Claim | Keep | Status | ReadPage | Fetch => {}
         }
         let verb = match method {
             Open => "openTab",
@@ -1159,6 +1161,11 @@ impl CellActions {
             SelectText => "selectText",
             VerifyState => "verify",
             WaitFor => "waitFor",
+            Fetch => "fetch",
+            FillSecret => "fillSecret",
+            FillLogin => "fillLogin",
+            FillCard => "fillCard",
+            FillOneTimeCode => "fillOneTimeCode",
         };
         self.push_step(verb);
     }
@@ -1255,17 +1262,15 @@ impl CellActions {
                     if parts.len() < 2 {
                         "web page".to_owned()
                     } else {
-                        const TWO_PART_SUFFIXES: &[&str] = &[
-                            "co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "net.au", "org.au",
-                            "co.jp", "ne.jp", "or.jp", "co.kr", "or.kr", "com.br", "com.cn",
-                            "com.tw", "com.hk", "co.nz", "co.in",
+                        const TLDS: &[&str] = &[
+                            "com", "org", "net", "io", "dev", "app", "ai", "co", "me", "xyz",
+                            "info", "edu", "gov", "de", "fr", "nl", "ch", "se", "no", "fi", "dk",
+                            "it", "es", "pl", "cz", "ca", "us", "eu",
                         ];
-                        let tail2 =
-                            format!("{}.{}", parts[parts.len() - 2], parts[parts.len() - 1]);
-                        if parts.len() >= 3 && TWO_PART_SUFFIXES.contains(&tail2.as_str()) {
-                            format!("{}.{tail2}", parts[parts.len() - 3])
+                        if TLDS.contains(&parts[parts.len() - 1]) {
+                            format!("{}.{}", parts[parts.len() - 2], parts[parts.len() - 1])
                         } else {
-                            tail2
+                            "web page".to_owned()
                         }
                     }
                 }
@@ -1332,6 +1337,7 @@ pub struct Supervisor {
     app_engine: Option<Arc<dyn super::app_port::AppEngine>>,
     tab_port: Option<Arc<dyn super::relay::TabPort>>,
     cursor_phases: Option<crate::cursor::ScreenCursorPhases>,
+    secret_requests: Mutex<Option<Arc<crate::secrets::SecretRequests>>>,
     threads: Mutex<HashMap<String, Arc<Thread>>>,
     slots: Arc<Semaphore>,
     live_slots: Arc<Semaphore>,
@@ -1365,6 +1371,18 @@ impl Supervisor {
         self.cursor_phases = cursor_phases;
         self
     }
+    /// The host-owned secret request service for tab credential fills (`tab.fillSecret`, etc.).
+    pub fn with_secret_requests(
+        self,
+        secret_requests: Option<Arc<crate::secrets::SecretRequests>>,
+    ) -> Self {
+        *self.secret_requests.lock().unwrap() = secret_requests;
+        self
+    }
+    /// Attaches the host-owned secret request service after construction (once initialized).
+    pub fn set_secret_requests(&self, secret_requests: Arc<crate::secrets::SecretRequests>) {
+        *self.secret_requests.lock().unwrap() = Some(secret_requests);
+    }
     /// Returns the cursor phase tracker used by screen cells in this supervisor, when attached.
     pub fn cursor_phases(&self) -> Option<&crate::cursor::ScreenCursorPhases> {
         self.cursor_phases.as_ref()
@@ -1374,6 +1392,7 @@ impl Supervisor {
             app_engine: None,
             tab_port: None,
             cursor_phases: None,
+            secret_requests: Mutex::new(None),
             threads: Mutex::new(HashMap::new()),
             slots: Arc::new(Semaphore::new(CAPACITY)),
             live_slots: Arc::new(Semaphore::new(CAPACITY)),
@@ -1560,9 +1579,10 @@ impl Supervisor {
         let mut child = child.expect("child was spawned");
         let reset = request.reset;
         let cell_id = request.cell_id.to_owned();
+        let secret_requests = self.secret_requests.lock().unwrap().clone();
         let result = tokio::select! { biased;
             _ = ticket.cancel.changed() => { child.kill().await; return Err(SupervisorError::Stopped); },
-            result = child.child().run_with_engine(request, &ticket.thread_id, self.app_engine.clone(), self.tab_port.clone(), self.cursor_phases.clone(), ticket.thread.bindings.clone(), ticket.landed.clone(), ticket.images.clone(), ticket.actions.clone()) => result,
+            result = child.child().run_with_engine_and_secrets(request, &ticket.thread_id, self.app_engine.clone(), self.tab_port.clone(), self.cursor_phases.clone(), secret_requests, ticket.thread.bindings.clone(), ticket.landed.clone(), ticket.images.clone(), ticket.actions.clone()) => result,
         };
         let (frame, needs_human, unknown_outcome, poisoned) = match result {
             Ok(outcome) => {

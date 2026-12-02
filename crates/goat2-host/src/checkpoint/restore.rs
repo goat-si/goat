@@ -3,12 +3,21 @@
 //! `apps/server/src/vcs/checkpointSkipWorktreeRestore.ts` @ 916b5ccc1b2).
 
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use goat2_contracts::CheckpointRestoreSafety;
 
 use super::capture::{self, CaptureError};
 use super::git::{Git, GitError, Overflow};
 
-/// v1 `gitStdoutPaths.ts:3`.
+/// Max output bytes for workspace file listings.
 const WORKSPACE_FILES_MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+/// Prefix for 30-day rescue refs preserving pre-revert trees across undo invalidation and GC.
+pub(crate) const RESCUE_REF_PREFIX: &str = "refs/goat/revert-rescue/";
+/// Retention window for revert rescue refs (30 days in milliseconds).
+pub(crate) const RESCUE_RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+/// Maximum external-edit paths included inline in `CheckpointRestoreSafety`.
+pub(crate) const RESTORE_SAFETY_MAX_PATHS: usize = 50;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RestoredCheckpoint {
@@ -82,6 +91,175 @@ pub(crate) async fn delete_undo_ref(cwd: &Path, undo_ref_name: &str) {
         .allow_nonzero()
         .run()
         .await;
+}
+
+/// Current wall-clock time as Unix milliseconds.
+pub(crate) fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Parse the leading Unix timestamp from a rescue ref suffix (`<ts>` or `<ts>-<seq>`),
+/// accepting both Unix seconds and Unix milliseconds. Returns `None` for unparseable suffixes.
+fn parse_rescue_ref_ts_ms(suffix: &str) -> Option<u64> {
+    let ts_part = match suffix.split_once('-') {
+        Some((ts, seq)) if !seq.is_empty() && seq.bytes().all(|b| b.is_ascii_digit()) => ts,
+        Some(_) => return None,
+        None => suffix,
+    };
+    if ts_part.is_empty() || !ts_part.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let raw: u64 = ts_part.parse().ok()?;
+    // Values below 1e11 represent Unix seconds (through year 5138); convert to milliseconds.
+    Some(if raw < 100_000_000_000 {
+        raw.saturating_mul(1_000)
+    } else {
+        raw
+    })
+}
+
+/// Persist a create-only rescue ref `refs/goat/revert-rescue/<unix_ms>` (or `<unix_ms>-<seq>` on
+/// millisecond collision) pointing to `commit`, using durable writes and a reflog.
+pub(crate) async fn write_rescue_ref(
+    cwd: &Path,
+    commit: &str,
+    now_ms: u64,
+) -> Result<String, GitError> {
+    let durable = capture::durable_write();
+    for seq in 0u32..=1_000 {
+        let ref_name = if seq == 0 {
+            format!("{RESCUE_REF_PREFIX}{now_ms}")
+        } else {
+            format!("{RESCUE_REF_PREFIX}{now_ms}-{seq}")
+        };
+        let mut args = durable.clone();
+        args.extend([
+            "update-ref".to_owned(),
+            "--create-reflog".to_owned(),
+            "--no-deref".to_owned(),
+            ref_name.clone(),
+            commit.to_owned(),
+            String::new(),
+        ]);
+        let out = Git::new(cwd, args).allow_nonzero().run().await?;
+        if out.code == 0 {
+            return Ok(ref_name);
+        }
+        // Only retry with a sequence suffix when the ref already exists (same-ms collision).
+        if matches!(capture::resolve_commit(cwd, &ref_name).await, Ok(Some(_))) {
+            continue;
+        }
+        return Err(GitError::Exit {
+            command: "update-ref".into(),
+            code: out.code,
+            detail: out.stderr.trim().to_owned(),
+        });
+    }
+    Err(GitError::Exit {
+        command: "update-ref".into(),
+        code: 1,
+        detail: "exhausted rescue ref collision retries".into(),
+    })
+}
+
+/// True if any existing `refs/goat/revert-rescue/*` ref already points to `commit`.
+pub(crate) async fn has_rescue_ref_for_commit(cwd: &Path, commit: &str) -> bool {
+    let Ok(out) = Git::new(
+        cwd,
+        ["for-each-ref", "--format=%(objectname)", RESCUE_REF_PREFIX],
+    )
+    .allow_nonzero()
+    .run()
+    .await
+    else {
+        return false;
+    };
+    if out.code != 0 {
+        return false;
+    }
+    out.text().lines().any(|line| line.trim() == commit)
+}
+
+/// Preserve `undo_ref_name`'s target commit under `refs/goat/revert-rescue/<ts>` if it is not
+/// already rescued, then delete `undo_ref_name` so active Undo expires on the new turn while the
+/// pre-revert tree stays reachable for 30 days.
+pub(crate) async fn archive_and_delete_undo_ref(cwd: &Path, undo_ref_name: &str) {
+    if let Ok(Some(commit)) = capture::resolve_commit(cwd, undo_ref_name).await
+        && !has_rescue_ref_for_commit(cwd, &commit).await
+        && let Err(err) = write_rescue_ref(cwd, &commit, now_unix_ms()).await
+    {
+        tracing::warn!(
+            cwd = %cwd.display(),
+            undo_ref = undo_ref_name,
+            error = %err,
+            "failed to preserve undo snapshot into revert-rescue ref before deleting undo ref"
+        );
+    }
+    delete_undo_ref(cwd, undo_ref_name).await;
+}
+
+/// Best-effort pruning of `refs/goat/revert-rescue/*` refs strictly older than 30 days.
+/// Never deletes unexpired or unparseable refs. Returns the number of pruned refs.
+pub(crate) async fn prune_expired_rescue_refs(cwd: &Path, now_ms: u64) -> usize {
+    let Ok(out) = Git::new(
+        cwd,
+        ["for-each-ref", "--format=%(refname)", RESCUE_REF_PREFIX],
+    )
+    .allow_nonzero()
+    .run()
+    .await
+    else {
+        return 0;
+    };
+    if out.code != 0 {
+        return 0;
+    }
+    let mut pruned = 0usize;
+    for raw in out.text().lines() {
+        let ref_name = raw.trim();
+        let Some(suffix) = ref_name.strip_prefix(RESCUE_REF_PREFIX) else {
+            continue;
+        };
+        let Some(ts_ms) = parse_rescue_ref_ts_ms(suffix) else {
+            continue;
+        };
+        if now_ms.saturating_sub(ts_ms) <= RESCUE_RETENTION_MS {
+            continue;
+        }
+        let deleted = Git::new(cwd, ["update-ref", "-d", "--no-deref", ref_name])
+            .allow_nonzero()
+            .run()
+            .await;
+        if matches!(deleted, Ok(res) if res.code == 0) {
+            pruned += 1;
+        }
+    }
+    pruned
+}
+
+/// Compare the working folder against `baseline_commit` using a private temporary index and build
+/// the bounded `CheckpointRestoreSafety` summary.
+pub(crate) async fn compute_restore_safety(
+    cwd: &Path,
+    baseline_commit: &str,
+) -> Result<CheckpointRestoreSafety, RestoreCheckpointError> {
+    let (mut paths, output_truncated) =
+        capture::diff_working_tree_paths(cwd, baseline_commit).await?;
+    paths.sort();
+    paths.dedup();
+    let external_edit_count = u32::try_from(paths.len()).unwrap_or(u32::MAX);
+    let truncated = output_truncated || paths.len() > RESTORE_SAFETY_MAX_PATHS;
+    if paths.len() > RESTORE_SAFETY_MAX_PATHS {
+        paths.truncate(RESTORE_SAFETY_MAX_PATHS);
+    }
+    Ok(CheckpointRestoreSafety {
+        external_edit_count,
+        external_edit_paths: paths,
+        truncated,
+    })
 }
 
 /// Resolve the tree OID of `commit` (used to reuse unchanged live mid-turn snapshot commits).

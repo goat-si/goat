@@ -88,6 +88,9 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "project" => roundtrip::<Project>(value),
         "project_clone_input" => roundtrip::<ProjectCloneInput>(value),
         "project_clone_result" => roundtrip::<ProjectCloneResult>(value),
+        "project_clone_snapshot" => roundtrip::<ProjectCloneSnapshot>(value),
+        "project_clone_started" => roundtrip::<ProjectCloneStarted>(value),
+        "project_clone_action_result" => roundtrip::<ProjectCloneActionResult>(value),
         "project_create_input" => roundtrip::<ProjectCreateInput>(value),
         "project_create_result" => roundtrip::<ProjectCreateResult>(value),
         "project_delete_input" => roundtrip::<ProjectDeleteInput>(value),
@@ -300,6 +303,9 @@ fn schema(root: &str) -> Value {
         "project" => s!(Project),
         "project_clone_input" => s!(ProjectCloneInput),
         "project_clone_result" => s!(ProjectCloneResult),
+        "project_clone_snapshot" => s!(ProjectCloneSnapshot),
+        "project_clone_started" => s!(ProjectCloneStarted),
+        "project_clone_action_result" => s!(ProjectCloneActionResult),
         "project_create_input" => s!(ProjectCreateInput),
         "project_create_result" => s!(ProjectCreateResult),
         "project_opened" => s!(ProjectOpened),
@@ -1372,4 +1378,58 @@ fn subscribe_thread_window_and_thread_event_batch_follow_the_wire_contract() {
     batch["machine"] = Value::Null;
     assert!(decode("host_frame", batch.clone()).is_err());
     assert!(!validator("host_frame").is_valid(&batch));
+}
+
+#[test]
+fn project_clone_frames_are_closed_and_roundtrip() {
+    let frames = [
+        serde_json::json!({"type":"subscribe_project_clones","subId":"s"}),
+        serde_json::json!({"type":"clone_project","reqId":"r","clientRequestId":"c","remoteUrl":"owner/repo","destinationPath":"/tmp/repo","title":"Repo","protocol":"ssh"}),
+        serde_json::json!({"type":"cancel_project_clone","reqId":"r","clientRequestId":"c","cloneId":"id"}),
+    ];
+    for frame in frames {
+        assert_eq!(decode("client_frame", frame.clone()).unwrap(), frame);
+        assert!(validator("client_frame").is_valid(&frame));
+        let mut bad = frame.clone();
+        bad["unexpected"] = true.into();
+        assert!(decode("client_frame", bad.clone()).is_err());
+        assert!(!validator("client_frame").is_valid(&bad));
+    }
+    for field in ["title", "protocol"] {
+        let mut bad = serde_json::json!({"type":"clone_project","reqId":"r","clientRequestId":"c","remoteUrl":"owner/repo","destinationPath":"/tmp/repo"});
+        bad[field] = Value::Null;
+        assert!(decode("client_frame", bad.clone()).is_err());
+        assert!(!validator("client_frame").is_valid(&bad));
+    }
+    let snapshot = serde_json::json!({"cloneId":"id","projectId":null,"remoteUrl":"https://example.com/o/r","destinationPath":"/tmp/r","phase":"running","stage":"receiving","percent":12,"detail":null,"stalled":false,"error":null,"errorReason":null,"startedAt":"now","endedAt":null,"sequence":1});
+    let host = serde_json::json!({"type":"project_clones","subId":"s","clones":[snapshot.clone()]});
+    assert_eq!(decode("host_frame", host.clone()).unwrap(), host);
+    assert!(validator("host_frame").is_valid(&host));
+    let started: goat2_contracts::ProjectCloneStarted =
+        serde_json::from_value(serde_json::json!({"cloneId":"id","snapshot":snapshot})).unwrap();
+    assert_eq!(started.snapshot.percent, Some(12));
+    let action: goat2_contracts::ProjectCloneActionResult =
+        serde_json::from_value(serde_json::json!({"applied":true})).unwrap();
+    assert!(action.applied);
+}
+
+#[test]
+fn remote_thread_reads_require_a_valid_machine_when_present() {
+    for mut frame in [
+        serde_json::json!({"type":"subscribe_thread","subId":"s","threadId":"t","after":null}),
+        serde_json::json!({"type":"read_page","reqId":"r","threadId":"t","before":10,"limit":5}),
+    ] {
+        assert_eq!(decode("client_frame", frame.clone()).unwrap(), frame);
+        frame["machine"] = serde_json::json!({"nodeId":"remote","name":"Remote"});
+        assert_eq!(decode("client_frame", frame.clone()).unwrap(), frame);
+        assert!(validator("client_frame").is_valid(&frame));
+        for invalid in [
+            Value::Null,
+            serde_json::json!({"nodeId":"remote","name":"Remote","extra":true}),
+        ] {
+            frame["machine"] = invalid;
+            assert!(decode("client_frame", frame.clone()).is_err());
+            assert!(!validator("client_frame").is_valid(&frame));
+        }
+    }
 }

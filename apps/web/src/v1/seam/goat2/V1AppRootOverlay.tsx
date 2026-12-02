@@ -6,6 +6,7 @@ import { createContext, useContext, useEffect, useSyncExternalStore, type ReactN
 import { AnchoredToastProvider, ToastProvider } from "../../components/ui/toast";
 import { V1Boundary } from "../V1Boundary";
 import { ConfirmDialogHost } from "./ConfirmDialogHost";
+import { RenameThreadDialogHost } from "./RenameThreadDialog";
 
 const AppRootToastContext = createContext(false);
 
@@ -54,6 +55,7 @@ export function V1AppRootOverlay({ children }: { readonly children?: ReactNode }
         <ToastProvider>
           <AnchoredToastProvider>
             <ConfirmDialogHost />
+            <RenameThreadDialogHost />
           </AnchoredToastProvider>
         </ToastProvider>
       </V1Boundary>

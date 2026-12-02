@@ -1527,6 +1527,9 @@ impl Host {
             .unwrap_or(goat2_contracts::SCREEN_CELL_WALL_MS);
         let limits =
             serde_json::to_value(args.limits.unwrap_or_default()).expect("screen limits serialize");
+        if let Some(secrets) = self.secret_requests() {
+            self.inner.screen.set_secret_requests(secrets.clone());
+        }
         let outcome = self
             .inner
             .screen
@@ -1601,7 +1604,7 @@ impl Host {
         let thumbnails =
             keep_screen_thumbnails(&self.inner.assets, &caller.thread_id, &cell_id, &images);
         let completed_at = crate::util::now_rfc3339();
-        let (action_kind, action_count, steps, raw_targets) = {
+        let (action_kind, action_count, steps, raw_targets, calls) = {
             let actions = cell_actions.lock().unwrap();
             let kind = match actions.kind() {
                 goat2_contracts::ScreenCellActionKind::Observe if !possibly_landed.is_empty() => {
@@ -1614,6 +1617,7 @@ impl Host {
                 actions.action_count,
                 actions.steps.clone(),
                 actions.targets.clone(),
+                actions.calls.clone(),
             )
         };
         let duration_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
@@ -1655,6 +1659,24 @@ impl Host {
                         .is_none_or(|b| McpHost::redact_text(self, b) == b)
             })
             .collect();
+        let calls: Vec<_> = calls
+            .into_iter()
+            .map(|mut call| {
+                if call.subject.as_ref().is_some_and(|subject| {
+                    McpHost::redact_text(self, &subject.label) != subject.label
+                }) {
+                    call.subject = None;
+                }
+                if call
+                    .error_code
+                    .as_ref()
+                    .is_some_and(|code| McpHost::redact_text(self, code) != *code)
+                {
+                    call.error_code = None;
+                }
+                call
+            })
+            .collect();
         let screen_run_meta =
             goat2_contracts::sanitize_screen_run_meta(&goat2_contracts::ScreenRunMeta {
                 cell_id: Some(cell_id.clone()),
@@ -1664,6 +1686,7 @@ impl Host {
                 action_count: (action_count > 0).then(|| serde_json::Number::from(action_count)),
                 duration_ms: Some(serde_json::Number::from(duration_ms)),
                 steps: (!steps.is_empty()).then_some(steps),
+                calls: (!calls.is_empty()).then_some(calls),
                 targets: (!scrubbed_targets.is_empty()).then_some(scrubbed_targets),
                 error_code: error_code.clone(),
                 extra: std::collections::BTreeMap::new(),
@@ -1762,10 +1785,130 @@ impl Host {
         if !truncated.is_empty() {
             value["truncated"] = json!(truncated);
         }
+        if let Some(partial) = frame
+            .get("partial")
+            .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
+        {
+            value["partial"] = partial.clone();
+        }
+        if let Some(journal) = frame
+            .get("journal")
+            .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
+        {
+            value["journal"] = journal.clone();
+        }
+        if frame.get("journalTruncated") == Some(&serde_json::Value::Bool(true)) {
+            value["journalTruncated"] = json!(true);
+        }
+        let host_errors_may_have_landed =
+            frame.get("hostErrorsMayHaveLanded") == Some(&serde_json::Value::Bool(true));
+        let error_possible_commit = frame
+            .get("error")
+            .and_then(|e| e.get("safety"))
+            .and_then(|s| s.get("possibleCommit"))
+            == Some(&serde_json::Value::Bool(true));
+        let possible_commit =
+            !possibly_landed.is_empty() || host_errors_may_have_landed || error_possible_commit;
+        if let Some(safety) = frame.get("safety").filter(|s| s.is_object()) {
+            let mut safety_obj = safety.clone();
+            if possible_commit {
+                safety_obj["possibleCommit"] = json!(true);
+            }
+            value["safety"] = safety_obj;
+        } else if possible_commit {
+            value["safety"] = json!({"possibleCommit": true});
+        }
+        if let Some(opened) = frame.get("windowsOpened").filter(|v| v.is_array()) {
+            value["windowsOpened"] = opened.clone();
+        }
+        if frame.get("windowsOpenedTruncated") == Some(&serde_json::Value::Bool(true)) {
+            value["windowsOpenedTruncated"] = json!(true);
+        }
+        if frame.get("windowsOpenedUnverified") == Some(&serde_json::Value::Bool(true)) {
+            value["windowsOpenedUnverified"] = json!(true);
+        }
+        if !images.is_empty() {
+            let meta: Vec<serde_json::Value> = images
+                .iter()
+                .map(|img| {
+                    let mut entry = json!({
+                        "imageRef": img.image_ref,
+                        "mimeType": img.mime_type,
+                        "byteLen": img.bytes.len(),
+                    });
+                    if let Some((w, h)) = image_size(img.mime_type, &img.bytes) {
+                        entry["width"] = json!(w.get());
+                        entry["height"] = json!(h.get());
+                    }
+                    entry
+                })
+                .collect();
+            value["imageMetadata"] = json!(meta);
+        }
+        if let Some(host_errors) = frame
+            .get("hostErrors")
+            .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
+        {
+            value["hostErrors"] = host_errors.clone();
+        }
+        if frame.get("hostErrorsTruncated") == Some(&serde_json::Value::Bool(true)) {
+            value["hostErrorsTruncated"] = json!(true);
+        }
+        if host_errors_may_have_landed {
+            value["hostErrorsMayHaveLanded"] = json!(true);
+        }
+        if let Some(unawaited) = frame
+            .get("unawaitedCallIds")
+            .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
+        {
+            value["unawaitedCallIds"] = unawaited.clone();
+        }
+        if frame.get("poisoned") == Some(&serde_json::Value::Bool(true)) {
+            value["poisoned"] = json!(true);
+        }
         if let Some(ref code) = error_code {
-            value["error"] = json!({"code":code, "message":frame["error"]["message"],
-                "effectStarted":frame["error"]["effectStarted"].as_bool().unwrap_or(false) || !possibly_landed.is_empty(),
-                "nextStep":frame["error"]["nextStep"].as_str().unwrap_or("Inspect the cell and retry if appropriate."), "cellId":cell_id});
+            let mut err_obj = frame
+                .get("error")
+                .and_then(serde_json::Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            let effect_started = err_obj
+                .get("effectStarted")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false)
+                || !possibly_landed.is_empty()
+                || host_errors_may_have_landed;
+            const GENERIC_NEXT_STEP: &str = "Inspect the cell and retry if appropriate.";
+            let existing_next = err_obj
+                .get("nextStep")
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned);
+            let next_step = if (!possibly_landed.is_empty() || host_errors_may_have_landed)
+                && (existing_next.is_none() || existing_next.as_deref() == Some(GENERIC_NEXT_STEP))
+            {
+                "An earlier call may have landed; observe the target before retrying.".to_owned()
+            } else {
+                existing_next.unwrap_or_else(|| GENERIC_NEXT_STEP.to_owned())
+            };
+            err_obj.insert("code".into(), json!(code));
+            if !err_obj.contains_key("message") && !frame["error"]["message"].is_null() {
+                err_obj.insert("message".into(), frame["error"]["message"].clone());
+            }
+            err_obj.insert("effectStarted".into(), json!(effect_started));
+            err_obj.insert("nextStep".into(), json!(next_step));
+            err_obj.insert("cellId".into(), json!(cell_id));
+            if !possibly_landed.is_empty() || host_errors_may_have_landed {
+                err_obj.insert("nothingSent".into(), json!(false));
+                let mut safety = err_obj
+                    .get("safety")
+                    .and_then(serde_json::Value::as_object)
+                    .cloned()
+                    .unwrap_or_default();
+                safety.insert("possibleCommit".into(), json!(true));
+                err_obj.insert("safety".into(), serde_json::Value::Object(safety));
+            }
+            value["error"] = serde_json::Value::Object(err_obj);
         }
         if let Some(ref meta) = screen_run_meta {
             value["screenRun"] = json!(meta);
@@ -2625,7 +2768,7 @@ impl McpHost for Host {
                                 preview.kept.push(candidate);
                             }
                             Err(error) => {
-                                candidate.reason = format!("{error:?}");
+                                candidate.reason = error.message().to_owned();
                                 preview.kept.push(candidate);
                             }
                         }
@@ -6534,6 +6677,7 @@ impl McpHost for Host {
                 &args.client_request_id,
             ),
             thread_id: thread.clone(),
+            machine: None,
             text: args.message.unwrap_or_default(),
             // v1 steer_when_ready (handlers.ts:215): into the running turn, or the next one.
             mode: goat2_contracts::InputMode::Steer,
@@ -9481,6 +9625,157 @@ mod handoff_tests {
         assert!(!host.host_status().unwrap().screen_relay_ready);
     }
 
+    /// W2-C S2-20 + S2-26: `screen_run` preserves rich cell receipts (`partial`, `journal`,
+    /// `safety`, `windowsOpened`, `imageMetadata`, `hostErrors`, `hostErrorsMayHaveLanded`,
+    /// error receipt fields) on both success and failure/partial outcomes, and documents
+    /// `screen.cursor` in `SCREEN_TARGET_API`.
+    #[tokio::test]
+    async fn screen_run_preserves_rich_receipts_partial_journal_safety_windows_and_image_metadata()
+    {
+        use crate::screen::app_port::{AppImage, AppMethod, Effect, fake::FakeApp};
+        crate::screen::test_support::ensure_helper();
+        assert!(
+            crate::mcp::SCREEN_TARGET_API
+                .contains("cursor: { state(): Promise<object>; setEnabled(enabled: boolean): Promise<object> };"),
+            "SCREEN_TARGET_API must document screen.cursor"
+        );
+
+        let png: Vec<u8> = vec![
+            0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H',
+            b'D', b'R', 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x03, 0x08, 0x02, 0x00, 0x00,
+            0x00, 0x90, 0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, b'I', b'D', b'A', b'T', 0x08,
+            0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D,
+            0xB4, 0x00, 0x00, 0x00, 0x00, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82,
+        ];
+        let app = Arc::new(FakeApp::new());
+        app.reply(
+            AppMethod::BindApp,
+            serde_json::json!({"pid": 42, "windowId": 7}),
+            Effect::NotSent,
+        );
+        app.reply_with_image(
+            AppMethod::Screenshot,
+            serde_json::json!({
+                "imageRef": "img-shot-1",
+                "observationId": "obs-1",
+                "regionId": "reg-1",
+                "_observed": ["observed:window_opened:9001"]
+            }),
+            AppImage {
+                image_ref: "img-shot-1".into(),
+                mime_type: "image/png",
+                bytes: png.clone(),
+            },
+            Effect::NotSent,
+        );
+        let (_dir, host, _thread, caller) = test_host_with_app(Some(app.clone()));
+
+        // 1. Success path: preserves journal, windowsOpened, and imageMetadata.
+        let SurfaceResult::Ok { value, images, .. } = host
+            .screen_run(
+                &caller,
+                serde_json::from_value(serde_json::json!({
+                    "code": "const a = await screen.app({window_id: 7}); return await a.screenshot();"
+                }))
+                .unwrap(),
+                true,
+            )
+            .await
+        else {
+            panic!("expected Ok result");
+        };
+        assert_eq!(value["status"], "completed", "{value}");
+        assert_eq!(images.len(), 1);
+        assert_eq!(
+            value["windowsOpened"],
+            serde_json::json!([{"window_id": 9001}]),
+            "{value}"
+        );
+        assert_eq!(
+            value["imageMetadata"],
+            serde_json::json!([{
+                "imageRef": "img-shot-1",
+                "mimeType": "image/png",
+                "width": 2,
+                "height": 3,
+                "byteLen": png.len(),
+            }]),
+            "{value}"
+        );
+        assert_eq!(
+            value["journal"].as_array().map(Vec::len),
+            Some(2),
+            "{value}"
+        );
+
+        // 2. Failure after an effecting call that may have landed: preserves partial, journal,
+        //    safety.possibleCommit, hostErrors, and rich error fields.
+        app.reply(
+            AppMethod::BindApp,
+            serde_json::json!({"pid": 42, "windowId": 7}),
+            Effect::NotSent,
+        );
+        app.reply(
+            AppMethod::GetAccessibilityTree,
+            serde_json::json!({
+                "observationId": "obs-2",
+                "mode": "full",
+                "indexedText": "[1] AXButton \"Send\"",
+                "elements": [{"index": 1, "role": "AXButton", "name": "Send", "ref": {"targetId": "t", "observationId": "obs-2", "index": 1}}]
+            }),
+            Effect::NotSent,
+        );
+        app.reply(
+            AppMethod::Click,
+            serde_json::json!({"sent": true, "_observed": ["observed:window_opened:9002"]}),
+            Effect::Started,
+        );
+        app.fail(AppMethod::TypeText, "downstream_boom", Effect::Unknown);
+
+        let SurfaceResult::Ok { value, .. } = host
+            .screen_run(
+                &caller,
+                serde_json::from_value(serde_json::json!({
+                    "code": "const a = await screen.app({window_id: 7}); await a.observe(); await a.click(1); await a.type('hi');"
+                }))
+                .unwrap(),
+                true,
+            )
+            .await
+        else {
+            panic!("expected Ok envelope for failed cell");
+        };
+        assert_eq!(value["status"], "failed", "{value}");
+        assert_eq!(value["safety"]["possibleCommit"], true, "{value}");
+        assert_eq!(value["error"]["effectStarted"], true, "{value}");
+        assert_eq!(value["error"]["nothingSent"], false, "{value}");
+        assert_eq!(value["error"]["safety"]["possibleCommit"], true, "{value}");
+        assert!(
+            value["partial"]
+                .as_array()
+                .is_some_and(|arr| arr.len() >= 2),
+            "expected partial call receipts: {value}"
+        );
+        assert!(
+            value["journal"]
+                .as_array()
+                .is_some_and(|arr| arr.len() == 4),
+            "expected 4 journal entries: {value}"
+        );
+        assert_eq!(value["hostErrorsMayHaveLanded"], true, "{value}");
+        assert!(
+            value["hostErrors"]
+                .as_array()
+                .is_some_and(|arr| !arr.is_empty()),
+            "{value}"
+        );
+        assert_eq!(
+            value["windowsOpened"],
+            serde_json::json!([{"window_id": 9002}]),
+            "{value}"
+        );
+    }
+
     #[tokio::test]
     async fn host_initializes_screen_relay_with_local_environment_id_immediately() {
         use crate::screen::relay::TabPort;
@@ -11844,6 +12139,7 @@ mod mcp3b_contract_tests {
         let child_b = make_child(&host, &dir, &parent.id, "Queued Before Slot", None);
 
         host.command(goat2_contracts::ClientFrame::SendInput {
+            machine: None,
             req_id: "r-a".into(),
             client_request_id: "in-slot-a".into(),
             thread_id: child_a.clone(),
@@ -11865,6 +12161,7 @@ mod mcp3b_contract_tests {
 
         // Start child B while the single run slot is busy -> child B waits in WaitingPermit.
         host.command(goat2_contracts::ClientFrame::SendInput {
+            machine: None,
             req_id: "r-b".into(),
             client_request_id: "in-slot-b".into(),
             thread_id: child_b.clone(),

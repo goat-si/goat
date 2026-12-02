@@ -82,7 +82,7 @@ import { MemoryProjectSettings } from "./MemoryProjectSettings";
 import { MemoryProjectPicker } from "./MemoryProjectPicker";
 import { MemoryAdministration } from "./MemorySharingSettings";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
-import { watchGoat2MemorySnapshots, withGoat2MemoryHistory } from "./Goat2Memory";
+import { removeGoat2MemoryWithUndo, undoGoat2MemoryRemove, watchGoat2MemorySnapshots, withGoat2MemoryHistory } from "./Goat2Memory";
 import type { MemoryV2Actions, MemoryV2Snapshot } from "./MemoryV2Screen";
 import { useGT } from "../../i18n/I18nProvider";
 import { SettingsRow } from "./components/SettingsRow";
@@ -231,16 +231,20 @@ function MemoryEnvironment({
   const writeAllowed = useAtomValue(memory.upsert.permissionAtom(environmentId));
   const isGoat2Host =
     Option.isSome(session) && session.value.target?._tag === "Goat2PenConnectionTarget";
+  const [wasGoat2Host, setWasGoat2Host] = useState(isGoat2Host);
+  if (isGoat2Host && !wasGoat2Host) setWasGoat2Host(true);
   const supported = config !== null && supportsMemoryProtocol(config.environment.capabilities);
-  // Remount all projections on connection replacement or loss of access. No late reply survives.
-  if (Option.isNone(session))
+  // Retain the GOAT 2 undo across disconnects; the snapshot's device id fences a different host.
+  if (Option.isNone(session)) {
+    if (wasGoat2Host) return <Goat2MemoryEnvironment environmentId={environmentId} connected={false} />;
     return (
       <MemoryConnectionHelp
         environmentId={environmentId}
         message={gt("Reconnect this environment to manage its memory.")}
       />
     );
-  if (isGoat2Host) return <Goat2MemoryEnvironment environmentId={environmentId} />;
+  }
+  if (isGoat2Host) return <Goat2MemoryEnvironment environmentId={environmentId} connected />;
   if (!supported)
     return (
       <MemoryConnectionHelp
@@ -268,7 +272,7 @@ function memoryErrorMessage(error: unknown): string {
   return String(error);
 }
 
-function Goat2MemoryEnvironment({ environmentId }: { readonly environmentId: EnvironmentId }) {
+function Goat2MemoryEnvironment({ environmentId, connected }: { readonly environmentId: EnvironmentId; readonly connected: boolean }) {
   const gt = useGT();
   const rpcSession = useAtomValue(environmentSession.transportSessionValueAtom(environmentId));
   const { savedConnectionsById } = useSavedRemoteConnections();
@@ -276,22 +280,24 @@ function Goat2MemoryEnvironment({ environmentId }: { readonly environmentId: Env
   const deviceLabel =
     savedConnectionsById[environmentId]?.environmentLabel ??
     config?.environment.label ??
-    environmentId;
+    gt("your computer");
   const rpc = Option.getOrNull(rpcSession);
-  const client = rpc ? (rpc.client as unknown as Goat2MemoryClient) : null;
+  const client = connected && rpc ? (rpc.client as unknown as Goat2MemoryClient) : null;
   const [retryVersion, setRetryVersion] = useState(0);
   const [state, setState] = useState<{
     readonly snapshot: MemoryV2Snapshot | null;
+    readonly client: Goat2MemoryClient | null;
+    readonly generation: number;
     readonly loading: boolean;
     readonly error: string | null;
-  }>({ snapshot: null, loading: true, error: null });
+  }>({ snapshot: null, client: null, generation: 0, loading: true, error: null });
   const snapshotRef = useRef<MemoryV2Snapshot | null>(null);
   snapshotRef.current = state.snapshot;
 
   // oxlint-disable-next-line goat/react-effect-budget -- Own the live memory subscription and abort it on retry, reconnect, or unmount.
   useEffect(() => {
     if (!client) {
-      setState({ snapshot: null, loading: true, error: null });
+      setState((current) => ({ ...current, loading: true, error: null }));
       return;
     }
     let active = true;
@@ -299,12 +305,12 @@ function Goat2MemoryEnvironment({ environmentId }: { readonly environmentId: Env
     setState((current) => ({ ...current, loading: true, error: null }));
     const subscription = watchGoat2MemorySnapshots(client, deviceLabel).pipe(
       Stream.runForEach((snapshot) => Effect.sync(() => {
-        if (active) setState({ snapshot, loading: false, error: null });
+        if (active) setState((current) => ({ snapshot, client, generation: current.generation + (current.client === client ? 0 : 1), loading: false, error: null }));
       })),
     );
     void Effect.runPromise(subscription, { signal: abort.signal }).catch((error: unknown) => {
       if (!active || abort.signal.aborted) return;
-      setState({ snapshot: null, loading: false, error: memoryErrorMessage(error) });
+      setState((current) => ({ ...current, loading: false, error: memoryErrorMessage(error) }));
     });
     return () => {
       active = false;
@@ -313,10 +319,14 @@ function Goat2MemoryEnvironment({ environmentId }: { readonly environmentId: Env
   }, [client, deviceLabel, retryVersion]);
 
   const actions = useMemo<MemoryV2Actions>(() => ({
+    onSearch: client
+      ? (query) => Effect.runPromise(client[GOAT2_MEMORY_METHODS.search]({ query }))
+      : undefined,
     onRemoveFile: client
-      ? async (path) => {
-          await Effect.runPromise(client[GOAT2_MEMORY_METHODS.removeFile]({ path }));
-        }
+      ? (path) => removeGoat2MemoryWithUndo(client, path)
+      : undefined,
+    onUndoRemove: client
+      ? (path, content) => undoGoat2MemoryRemove(client, path, content)
       : undefined,
     onPermanentForgetFile: client
       ? async (path) => {
@@ -333,7 +343,7 @@ function Goat2MemoryEnvironment({ environmentId }: { readonly environmentId: Env
       : undefined,
   }), [client]);
 
-  if (state.error) {
+  if (state.error && !state.snapshot) {
     return (
       <ScreenScrollView contentInsetAdjustmentBehavior="automatic">
         <View className="gap-3 px-4 py-4">
@@ -353,7 +363,7 @@ function Goat2MemoryEnvironment({ environmentId }: { readonly environmentId: Env
       </ScreenScrollView>
     );
   }
-  if (state.loading || !state.snapshot) {
+  if (!state.snapshot) {
     return (
       <ScreenScrollView contentInsetAdjustmentBehavior="automatic">
         <View className="px-4 py-4">
@@ -367,11 +377,21 @@ function Goat2MemoryEnvironment({ environmentId }: { readonly environmentId: Env
     );
   }
   return (
+    <>
+    {!connected || !client || state.loading || state.error ? (
+      <View className="gap-2 px-4 py-3">
+        <Text textRole="footnote" className="text-foreground-muted">{state.error ?? (!connected ? gt("Reconnect this environment to manage its memory.") : gt("Connecting to {device}…", { device: deviceLabel }))}</Text>
+        {state.error ? <Pressable accessibilityRole="button" onPress={() => setRetryVersion((version) => version + 1)}><Text>{gt("Try again")}</Text></Pressable> : null}
+      </View>
+    ) : null}
     <MemoryV2Screen
+      key={state.snapshot.deviceId || `connection-${state.generation}`}
       environmentId={environmentId}
       snapshot={state.snapshot}
       actions={actions}
+      online={Boolean(client) && state.client === client && !state.loading && !state.error}
     />
+    </>
   );
 }
 

@@ -52,8 +52,9 @@ class VcsHost implements Transport {
         } as HostFrame);
       } else if (frame.type === "vcs_diff") {
         const branch = frame.scope === "branch";
+        const to = frame.scope === "staged" ? "4".repeat(40) : frame.scope === "unstaged" ? "5".repeat(40) : this.range.to;
         const diff: DiffList = {
-          scope: frame.scope, state: "ready", runId: "run-1", turn: 1, from: this.range.from, to: this.range.to, files: FILES,
+          scope: frame.scope, state: "ready", runId: "run-1", turn: 1, from: this.range.from, to, files: FILES,
           ...(branch ? { baseRef: frame.baseRef ?? "origin/main", headRef: "feature" } : {}),
           totals: { count: 3, additions: 3, deletions: 2 },
           turns: [{ turn: 0, runId: null, status: "ready", capturedAt: "2026-11-29T00:00:00Z" },
@@ -240,12 +241,30 @@ it("offers This turn, Thread and Uncommitted, and Thread reads the thread scope"
     .then(() => row.querySelector<HTMLElement>('[aria-label^="Diff scope:"]')!);
   await userEvent.click(trigger);
   const items = await expect.poll(() => [...document.querySelectorAll('[role="menuitemradio"]')].map((n) => n.textContent?.trim()))
-    .toEqual(expect.arrayContaining(["This turn", "Thread", "Uncommitted"]))
+    .toEqual(expect.arrayContaining(["This turn", "Thread", "Uncommitted", "Staged", "Unstaged", "Branch vs base"]))
     .then(() => [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')]);
-  expect(items.map((n) => n.textContent?.trim()).slice(0, 3)).toEqual(["This turn", "Thread", "Uncommitted"]);
+  expect(items.map((n) => n.textContent?.trim()).slice(0, 6)).toEqual(["This turn", "Thread", "Uncommitted", "Staged", "Unstaged", "Branch vs base"]);
   await userEvent.click(items.find((n) => n.textContent?.trim() === "Thread")!);
   await expect.poll(() => diffs(host).some((f) => f.scope === "thread")).toBe(true);
   await expect.poll(() => row.querySelector('[aria-label^="Diff scope:"]')?.textContent).toBe("Thread");
+  for (const [label, scope] of [["Staged", "staged"], ["Unstaged", "unstaged"]] as const) {
+    await userEvent.click(trigger);
+    const item = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find((n) => n.textContent?.trim() === label);
+    expect(item).toBeDefined();
+    await userEvent.click(item!);
+    await expect.poll(() => diffs(host).some((f) => f.scope === scope)).toBe(true);
+    await expect.poll(() => trigger.textContent).toBe(label);
+    await expect.poll(() => patches(host).some((f) => f.to === (scope === "staged" ? "4".repeat(40) : "5".repeat(40)))).toBe(true);
+  }
+  expect(localStorage.getItem("goat:diff-panel-state:v1")).toContain("unstaged");
+  const other = mount("t-changes-other");
+  const otherTrigger = await expect.poll(() => other.row.querySelector<HTMLElement>('[aria-label^="Diff scope:"]')).not.toBeNull()
+    .then(() => other.row.querySelector<HTMLElement>('[aria-label^="Diff scope:"]')!);
+  await userEvent.click(otherTrigger);
+  await userEvent.click([...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find((n) => n.textContent?.trim() === "Staged")!);
+  await expect.poll(() => otherTrigger.textContent).toBe("Staged");
+  const remount = mount();
+  await expect.poll(() => remount.row.querySelector('[aria-label^="Diff scope:"]')?.textContent).toBe("Unstaged");
 });
 
 it("reads loaded patches again when a refreshed list names another commit range", async () => {

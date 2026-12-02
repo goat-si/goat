@@ -1,3 +1,5 @@
+import { ToolRowDecorationsContext } from "../../goat2/timeline/toolRowDecorations";
+import { screenRunPresentation } from "../../goat2/timeline/screenCellRow";
 import { WorkLogDetails, WorkLogRow } from "./WorkLog";
 import { ScreenCellThumbnails } from "./ScreenCellThumbnails";
 import {
@@ -233,6 +235,8 @@ export function ViewedImagesTimelineRow({
 function WorkEntryLogRow(props: WorkEntryRowProps) {
   const { workEntry, workspaceRoot, displayLabel } = props;
   const ctx = use(TimelineRowCtx);
+  const screenMeta = use(ToolRowDecorationsContext).get(workEntry.projectedItem?.item.id ?? "")?.screenRun;
+  const screenPresentation = screenMeta ? screenRunPresentation(screenMeta) : undefined;
   const { threadRef, onImageExpand, timestampFormat } = ctx;
   const { retryableWorkspacePreparationRunIds, onRetryWorkspacePreparation } = ctx;
   const threadTarget = useThreadReadTarget(workEntry, ctx.activeThreadEnvironmentId);
@@ -377,7 +381,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
         ? "Thinking"
         : "Thought"
       : questionHeading ||
-        (computerUse?.summary ??
+        (screenPresentation?.title ?? computerUse?.summary ??
           displayLabel ??
           // Like Codex: verb and file name; the tooltip keeps every full path.
           (workEntry.projectedItem?.item.type === "file_change"
@@ -387,7 +391,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
     workEntry.questionAnswer && hasQuestionAnswer(workEntry.questionAnswer)
       ? getQuestionAnswerPreview(workEntry.questionAnswer)
       : null;
-  const toolSummary = workEntryToolSummary(workEntry.structuredPayload) ?? null;
+  const toolSummary = screenPresentation?.summary || workEntryToolSummary(workEntry.structuredPayload) || null;
   const lineCounts = fileChangeLineCounts(workEntry.structuredPayload);
   const projectedFileChange =
     workEntry.projectedItem?.item.type === "file_change" ? workEntry.projectedItem.item : null;
@@ -468,7 +472,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
   const hasHistory = hasComputerUseHistory(workEntry.projectedItem?.item);
 
   const canExpandProjectedItem =
-    hasHistory ||
+    Boolean(screenMeta?.calls?.length) || hasHistory ||
     ((noticeMessage === null || noticeCutOff) &&
       (plainOutput !== undefined
         ? Boolean(plainOutput || viewedImage || workEntry.questionAnswer || plainOutputFetches)
@@ -595,6 +599,11 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
               </span>
             )}
 
+            {screenPresentation?.outcome ? (
+              <span className="shrink-0 rounded-sm bg-muted px-1.5 text-2xs text-muted-foreground" data-screen-outcome={screenPresentation.outcome}>
+                {screenPresentation.outcome}
+              </span>
+            ) : null}
             {answerPreview ? (
               <span
                 className={cn(
@@ -779,7 +788,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
           )}
         </WorkLogDetails>
       ) : null}
-      <ScreenCellThumbnails itemId={workEntry.projectedItem?.item.id} />
+      <ScreenCellThumbnails itemId={workEntry.projectedItem?.item.id} expanded={expanded} />
     </WorkLogRow>
   );
 }

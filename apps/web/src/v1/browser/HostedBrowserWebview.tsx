@@ -34,6 +34,7 @@ import { resolveHostedBrowserWebviewWrapperStyle } from "./hostedBrowserWebviewS
 import { usePreviewWebviewConfig } from "./previewWebviewConfigState";
 import { useBrowserLayoutZoomFactor } from "./useBrowserLayoutZoomFactor";
 import { useBrowserViewportResize } from "./useBrowserViewportResize";
+import { captureWebviewDocumentScroll, forgetWebviewDocumentScroll, preserveWebviewDocumentScroll, restoreWebviewDocumentScroll } from "./webviewScrollRestore";
 import {
   INITIAL_WEBVIEW_CRASH_RECOVERY_STATE,
   planWebviewCrashRecovery,
@@ -159,18 +160,35 @@ export function HostedBrowserWebview(props: {
     if (!props.hibernationRequested || registeredGuestId === null) { lease.requestWarmth(); return; }
     const version = props.warmthVersion ?? 0;
     let cancelled = false;
-    void lease.hibernate(registeredGuestId, () => latestHibernate.current.requested && latestHibernate.current.version === version && (props.canHibernate?.() ?? false), () => {
-      setRegisteredGuestId(null);
-      setRecoverySrc(initialUrl ?? initialSrc);
-      setWebviewGeneration((generation) => generation + 1);
-    }, (version) => props.canRemainHibernated?.(version) ?? false, props.preservedDefaults).then((success) => {
-      if (cancelled || !latestHibernate.current.requested || latestHibernate.current.version !== version) {
-        if (success && latestHibernate.current.version !== version) remountCrashedWebview();
-        else if (success) props.onHibernateResult?.(version, true);
+    void (async () => {
+      const webview = webviewRef.current;
+      const position = webview ? await captureWebviewDocumentScroll(webview) : null;
+      if (cancelled || !latestHibernate.current.requested || latestHibernate.current.version !== version) return;
+      if (!position) {
+        if (!cancelled) props.onHibernateResult?.(version, false);
         return;
       }
-      props.onHibernateResult?.(version, success);
-    }, () => { if (!cancelled) props.onHibernateResult?.(version, false); });
+      preserveWebviewDocumentScroll(runtimeTabId, position);
+      await lease.hibernate(
+        registeredGuestId,
+        () => latestHibernate.current.requested && latestHibernate.current.version === version && (props.canHibernate?.() ?? false),
+        () => {
+          setRegisteredGuestId(null);
+          setRecoverySrc(initialUrl ?? initialSrc);
+          setWebviewGeneration((generation) => generation + 1);
+        },
+        (version) => props.canRemainHibernated?.(version) ?? false,
+        props.preservedDefaults,
+      ).then((success) => {
+        if (!success && position) forgetWebviewDocumentScroll(runtimeTabId, position);
+        if (cancelled || !latestHibernate.current.requested || latestHibernate.current.version !== version) {
+          if (success && latestHibernate.current.version !== version) remountCrashedWebview();
+          else if (success) props.onHibernateResult?.(version, true);
+          return;
+        }
+        props.onHibernateResult?.(version, success);
+      }, () => { if (!cancelled) props.onHibernateResult?.(version, false); });
+    })();
     return () => { cancelled = true; if (!lease.isHibernated()) lease.requestWarmth(); };
   }, [props.hibernationRequested, props.warmthVersion, registeredGuestId, runtimeTabId]);
   const shown = active || pictureInPicture;
@@ -247,6 +265,9 @@ export function HostedBrowserWebview(props: {
         dismissHostPopups();
       }
     };
+    const restoreDocumentScroll = () => {
+      void restoreWebviewDocumentScroll(runtimeTabId, webview);
+    };
     // The desktop clears a destroyed guest's id; nothing reattaches this element, so remount it.
     const unsubscribeState = bridge.onStateChange((changedTabId, state) => {
       if (changedTabId !== runtimeTabId || registeredWebContentsId === null) return;
@@ -261,6 +282,7 @@ export function HostedBrowserWebview(props: {
     });
     webview.addEventListener("did-attach", register);
     webview.addEventListener("dom-ready", register);
+    webview.addEventListener("dom-ready", restoreDocumentScroll);
     webview.addEventListener("render-process-gone", recoverGuest);
     webview.addEventListener("focus", dismissHostPopups);
     webview.addEventListener("ipc-message", guestPointerDown);
@@ -271,6 +293,7 @@ export function HostedBrowserWebview(props: {
       unsubscribeState();
       webview.removeEventListener("did-attach", register);
       webview.removeEventListener("dom-ready", register);
+    webview.removeEventListener("dom-ready", restoreDocumentScroll);
       webview.removeEventListener("render-process-gone", recoverGuest);
       webview.removeEventListener("focus", dismissHostPopups);
       webview.removeEventListener("ipc-message", guestPointerDown);

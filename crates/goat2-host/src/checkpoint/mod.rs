@@ -31,15 +31,15 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use goat2_contracts::{
-    CheckpointFileTotals, DiffFileStat, DiffList, DiffListState, DiffPatch, DiffScope, RunId,
-    ThreadId, TurnCheckpoint,
+    CheckpointFileTotals, CheckpointRestoreSafety, DiffFileStat, DiffList, DiffListState,
+    DiffPatch, DiffScope, RunId, ThreadId, TurnCheckpoint,
 };
 use serde::{Deserialize, Serialize};
 
 use capture::{CaptureError, CaptureInput, RUN_TRAILER, START_TRAILER};
 use diff::{
     CHECKPOINT_DIFF_MAX_OUTPUT_BYTES, DiffFormat, TurnDiffFile, batch_file_paths, checkpoint_ref,
-    diff_checkpoints, is_git_import, parse_raw_numstat, thread_refs_prefix, undo_ref,
+    diff_checkpoints, is_git_import, parse_raw_numstat, restored_ref, thread_refs_prefix, undo_ref,
 };
 use git::{Git, GitError};
 
@@ -153,6 +153,10 @@ pub enum PatchError {
     Git(#[from] GitError),
 }
 
+type LiveInflightOutcome = Option<Result<String, ()>>;
+type LiveInflightRx = tokio::sync::watch::Receiver<LiveInflightOutcome>;
+type LiveInflightTx = tokio::sync::watch::Sender<LiveInflightOutcome>;
+
 /// The checkpoint service: one per host.
 pub struct CheckpointService {
     data_dir: PathBuf,
@@ -178,9 +182,16 @@ pub struct CheckpointService {
     /// Last live mid-turn snapshot per thread: (tree_oid, commit_oid) so unchanged polls keep `to`
     /// stable and avoid needless patch refetches.
     live_snapshots: Mutex<HashMap<ThreadId, (String, String)>>,
+    /// In-flight live mid-turn snapshot captures per thread so concurrent `vcs_diff` requests
+    /// coalesce onto one locked capture instead of racing git index writes.
+    live_inflight: Mutex<HashMap<ThreadId, LiveInflightRx>>,
+    /// Baseline commit last restored onto disk per thread (cleared when a new turn starts or seals)
+    /// so post-restore `restore_safety` checks compare against the restored commit rather than a
+    /// newer turn checkpoint.
+    last_restored: Mutex<HashMap<ThreadId, String>>,
     /// Canonical folders currently executing a `revert_checkpoint` restore; run starts wait on
     /// these with no timeout budget so an engine never edits files concurrently with git restore
-    /// or `git clean -fd` (R2 P1-1).
+    /// or `git clean -fd`.
     restoring: Mutex<HashMap<PathBuf, tokio::sync::watch::Receiver<bool>>>,
     /// Test-only barrier invoked inside `restore_ref` after `RestoringGuard` + `check_idle` and
     /// before `restore_worktree_to_commit`, to prove run starts block until restore completes.
@@ -191,6 +202,31 @@ pub struct CheckpointService {
             tokio::sync::oneshot::Receiver<()>,
         )>,
     >,
+    /// Test-only counters proving concurrent live `vcs_diff` calls coalesce onto one capture.
+    #[cfg(test)]
+    live_capture_count: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    live_waiter_count: std::sync::atomic::AtomicUsize,
+}
+
+struct LiveInflightGuard<'a> {
+    svc: &'a CheckpointService,
+    thread: ThreadId,
+    tx: LiveInflightTx,
+    published: bool,
+}
+
+impl Drop for LiveInflightGuard<'_> {
+    fn drop(&mut self) {
+        self.svc
+            .live_inflight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.thread);
+        if !self.published {
+            self.tx.send_replace(Some(Err(())));
+        }
+    }
 }
 
 fn canonical_folder_key(cwd: &Path) -> PathBuf {
@@ -279,9 +315,15 @@ impl CheckpointService {
             patch_permits: tokio::sync::Semaphore::new(4),
             baseline_budget: std::sync::Mutex::new(INITIAL_BASELINE_BUDGET),
             live_snapshots: Mutex::new(HashMap::new()),
+            live_inflight: Mutex::new(HashMap::new()),
+            last_restored: Mutex::new(HashMap::new()),
             restoring: Mutex::new(HashMap::new()),
             #[cfg(test)]
             test_restore_pause: Mutex::new(None),
+            #[cfg(test)]
+            live_capture_count: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            live_waiter_count: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
@@ -545,10 +587,17 @@ impl CheckpointService {
         // Never allow a turn to start concurrently with an in-flight checkpoint restore on the
         // same folder, even if the restore runs longer than the 5 s baseline budget (R2 P1-1).
         self.wait_while_restoring(cwd).await;
-        // Invalidate any prior rollback undo ref unconditionally before the budgeted baseline so
-        // even a timed-out seal or baseline cannot leave a stale Undo ref alive across a new turn.
+        // Preserve any prior rollback undo snapshot into a 30-day rescue ref before deleting the
+        // active undo ref so active Undo expires on new turns while the pre-revert tree is never
+        // orphaned for git GC.
+        self.last_restored
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(thread);
         if !cwd.trim().is_empty() {
-            restore::delete_undo_ref(Path::new(cwd), &undo_ref(thread.as_str())).await;
+            let path = Path::new(cwd);
+            restore::archive_and_delete_undo_ref(path, &undo_ref(thread.as_str())).await;
+            restore::delete_undo_ref(path, &restored_ref(thread.as_str())).await;
         }
         let start = self.settle_and_baseline(thread, cwd, &previous).await;
         // The run's turn is reserved as it starts (a file write, no git): a run that never reaches
@@ -686,9 +735,14 @@ impl CheckpointService {
         let lock = self.lock_for(cwd);
         let _guard = lock.lock().await;
         // Starting a new run invalidates any prior rollback undo snapshot so clicking Undo later
-        // cannot silently overwrite the new turn's edits (R1 P1-1).
-        restore::delete_undo_ref(cwd, &undo_ref(thread.as_str())).await;
+        // cannot silently overwrite the new turn's edits, while keeping the commit in a rescue ref.
+        restore::archive_and_delete_undo_ref(cwd, &undo_ref(thread.as_str())).await;
+        restore::delete_undo_ref(cwd, &restored_ref(thread.as_str())).await;
         self.live_snapshots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(thread);
+        self.last_restored
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(thread);
@@ -788,6 +842,10 @@ impl CheckpointService {
     /// actor, the run permit and a child's report never wait for git or a folder lock; review r1).
     /// The seal (private index, tree, commit, create-only ref) is followed by the file lists.
     pub fn after_run(self: &Arc<Self>, thread: &ThreadId, cwd: &str, run_id: &RunId) {
+        self.last_restored
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(thread);
         if self
             .not_repositories
             .lock()
@@ -1028,9 +1086,13 @@ impl CheckpointService {
                 ("error", None)
             }
         };
-        // A capture that worked ends the folder's timeout streak (v1 CheckpointService.ts:340-363).
         if sealed.is_some() {
             self.count_baseline_timeout(cwd, false);
+            self.last_restored
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(thread);
+            restore::delete_undo_ref(cwd, &restored_ref(thread.as_str())).await;
         }
         let commit = sealed.as_ref().map(|s| s.commit.clone());
         self.update_index(thread, |index| {
@@ -1213,12 +1275,18 @@ impl CheckpointService {
             head_ref: None,
             turns: Vec::new(),
             message: None,
+            has_undo: None,
+            restore_safety: None,
         };
         if !capture::is_work_tree(&cwd).await {
             list.state = DiffListState::NotRepository;
             list.message = Some("This thread's folder is not a git repository.".into());
             return list;
         }
+        list.has_undo = Some(matches!(
+            capture::resolve_commit(&cwd, &undo_ref(thread.as_str())).await,
+            Ok(Some(_))
+        ));
         let index = self.index(thread, &cwd).await;
         list.turns = index
             .turns
@@ -1248,6 +1316,15 @@ impl CheckpointService {
                 thread_list(thread, &cwd, &index, ignore_whitespace, &mut list).await
             }
             DiffScope::Uncommitted => uncommitted_list(&cwd, ignore_whitespace, &mut list).await,
+            DiffScope::Staged | DiffScope::Unstaged => {
+                index_scope_list(
+                    &cwd,
+                    matches!(scope, DiffScope::Unstaged),
+                    ignore_whitespace,
+                    &mut list,
+                )
+                .await
+            }
             DiffScope::Branch => branch_list(&cwd, base_ref, ignore_whitespace, &mut list).await,
             _ => {
                 list.state = DiffListState::Unavailable;
@@ -1264,6 +1341,21 @@ impl CheckpointService {
             list.files.clear();
             list.from = None;
             list.to = None;
+        }
+        if *scope == DiffScope::Turn
+            && runs.0.is_none()
+            && self.pending_run(thread).is_none()
+            && list.state != DiffListState::WaitingForCheckpoint
+        {
+            let budget = *self
+                .baseline_budget
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            list.restore_safety =
+                tokio::time::timeout(budget, self.restore_safety_in_work_tree(thread, &cwd))
+                    .await
+                    .ok()
+                    .and_then(Result::ok);
         }
         list.totals = totals(&list.files);
         self.issue(thread, &list);
@@ -1351,51 +1443,19 @@ impl CheckpointService {
                 && let Ok(Some(from)) =
                     capture::resolve_commit(cwd, &checkpoint_ref(thread.as_str(), start)).await
             {
-                let live_ref = format!("{}/live", thread_refs_prefix(thread.as_str()));
-                let prev = checkpoint_ref(thread.as_str(), start);
                 let budget = *self
                     .baseline_budget
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
-                let captured = tokio::time::timeout(
-                    budget,
-                    capture::capture(CaptureInput {
-                        cwd,
-                        publish_ref: None,
-                        message_ref: &live_ref,
-                        previous_checkpoint_ref: Some(&prev),
-                        run_id: None,
-                        start_turn: None,
-                    }),
-                )
-                .await;
-                if let Ok(Ok(snapshot)) = captured {
-                    let to =
-                        if let Some(tree) = restore::commit_tree_oid(cwd, &snapshot.commit).await {
-                            let mut cache = self
-                                .live_snapshots
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner());
-                            if let Some((prev_tree, prev_commit)) = cache.get(thread)
-                                && *prev_tree == tree
-                            {
-                                prev_commit.clone()
-                            } else {
-                                cache.insert(thread.clone(), (tree, snapshot.commit.clone()));
-                                snapshot.commit
-                            }
-                        } else {
-                            snapshot.commit
-                        };
-                    if let Ok(files) = turn_files(cwd, &from, &to, ignore_whitespace).await
-                        && !files.is_empty()
-                    {
-                        list.state = DiffListState::Ready;
-                        list.files = files;
-                        list.from = Some(from);
-                        list.to = Some(to);
-                        return Ok(());
-                    }
+                if let Some(to) = self.capture_live_snapshot(thread, cwd, start, budget).await
+                    && let Ok(files) = turn_files(cwd, &from, &to, ignore_whitespace).await
+                    && !files.is_empty()
+                {
+                    list.state = DiffListState::Ready;
+                    list.files = files;
+                    list.from = Some(from);
+                    list.to = Some(to);
+                    return Ok(());
                 }
             }
             let live = entry.run_id.is_some()
@@ -1501,6 +1561,99 @@ impl CheckpointService {
         .map_err(|e| e.to_string())
     }
 
+    /// Capture (or coalesce onto an in-flight capture of) a live mid-turn snapshot for `thread`,
+    /// serialized under `lock_for(cwd)` and deduplicated by tree OID.
+    async fn capture_live_snapshot(
+        &self,
+        thread: &ThreadId,
+        cwd: &Path,
+        start: u32,
+        budget: Duration,
+    ) -> Option<String> {
+        enum Role<'a> {
+            Leader(LiveInflightGuard<'a>),
+            Waiter(LiveInflightRx),
+        }
+
+        let role = {
+            let mut inflight = self.live_inflight.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(rx) = inflight.get(thread) {
+                Role::Waiter(rx.clone())
+            } else {
+                let (tx, rx) = tokio::sync::watch::channel(None);
+                inflight.insert(thread.clone(), rx);
+                Role::Leader(LiveInflightGuard {
+                    svc: self,
+                    thread: thread.clone(),
+                    tx,
+                    published: false,
+                })
+            }
+        };
+
+        match role {
+            Role::Waiter(mut rx) => {
+                #[cfg(test)]
+                self.live_waiter_count
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let result = tokio::time::timeout(budget, rx.wait_for(|v| v.is_some())).await;
+                match result {
+                    Ok(Ok(guard)) => guard.as_ref().and_then(|res| res.as_ref().ok().cloned()),
+                    _ => None,
+                }
+            }
+            Role::Leader(mut inflight_guard) => {
+                let live_ref = format!("{}/live", thread_refs_prefix(thread.as_str()));
+                let prev = checkpoint_ref(thread.as_str(), start);
+                let work = async {
+                    let lock = self.lock_for(cwd);
+                    let _guard = lock.lock().await;
+                    #[cfg(test)]
+                    self.live_capture_count
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let snapshot = capture::capture(CaptureInput {
+                        cwd,
+                        publish_ref: None,
+                        message_ref: &live_ref,
+                        previous_checkpoint_ref: Some(&prev),
+                        run_id: None,
+                        start_turn: None,
+                    })
+                    .await
+                    .ok()?;
+                    let tree = if !snapshot.tree.is_empty() {
+                        Some(snapshot.tree)
+                    } else {
+                        restore::commit_tree_oid(cwd, &snapshot.commit).await
+                    };
+                    let to = if let Some(tree) = tree {
+                        let mut cache = self
+                            .live_snapshots
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        if let Some((prev_tree, prev_commit)) = cache.get(thread)
+                            && *prev_tree == tree
+                        {
+                            prev_commit.clone()
+                        } else {
+                            cache.insert(thread.clone(), (tree, snapshot.commit.clone()));
+                            snapshot.commit
+                        }
+                    } else {
+                        snapshot.commit
+                    };
+                    Some(to)
+                };
+                let to = tokio::time::timeout(budget, work).await.ok().flatten();
+                let outcome = to.clone().ok_or(());
+                inflight_guard.tx.send_replace(Some(outcome));
+                inflight_guard.published = true;
+                drop(inflight_guard);
+                to
+            }
+        }
+    }
+
     /// The unified patch of `paths` between two commits a list named (v1 `getTurnDiff` patch loop).
     pub async fn patch(
         &self,
@@ -1591,6 +1744,80 @@ impl CheckpointService {
                 capture::resolve_commit(path, &undo_ref(thread.as_str())).await,
                 Ok(Some(_))
             )
+    }
+
+    /// Detect external or shared-folder working tree edits relative to the thread's latest
+    /// checkpoint or restored commit, using a private temporary git index under `lock_for(cwd)`.
+    pub async fn restore_safety(
+        &self,
+        thread: &ThreadId,
+        cwd: &str,
+    ) -> Result<CheckpointRestoreSafety, RestoreCheckpointError> {
+        if cwd.trim().is_empty() {
+            return Err(RestoreCheckpointError::NotRepository);
+        }
+        let cwd_path = PathBuf::from(cwd);
+        if !capture::is_work_tree(&cwd_path).await {
+            return Err(RestoreCheckpointError::NotRepository);
+        }
+        self.restore_safety_in_work_tree(thread, &cwd_path).await
+    }
+
+    async fn restore_safety_in_work_tree(
+        &self,
+        thread: &ThreadId,
+        cwd: &Path,
+    ) -> Result<CheckpointRestoreSafety, RestoreCheckpointError> {
+        if self.pending_run(thread).is_some() {
+            return Err(RestoreCheckpointError::Busy(
+                "Checkpoint capture is still in progress.".into(),
+            ));
+        }
+        let lock = self.lock_for(cwd);
+        let _guard = lock.lock().await;
+        let last_restored = self
+            .last_restored
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(thread)
+            .cloned();
+        let persisted_restored = match last_restored {
+            Some(commit) => Some(commit),
+            None => match capture::resolve_commit(cwd, &restored_ref(thread.as_str())).await? {
+                Some(commit) => {
+                    self.last_restored
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(thread.clone(), commit.clone());
+                    Some(commit)
+                }
+                None => None,
+            },
+        };
+        let baseline = match persisted_restored {
+            Some(commit) => Some(commit),
+            None => {
+                let index = self.index(thread, cwd).await;
+                match index
+                    .turns
+                    .iter()
+                    .filter(|t| t.status == "ready" && t.commit.is_some())
+                    .max_by_key(|t| t.turn)
+                    .and_then(|t| t.commit.clone())
+                {
+                    Some(commit) => Some(commit),
+                    None => capture::resolve_head(cwd).await?,
+                }
+            }
+        };
+        let Some(baseline_commit) = baseline else {
+            return Ok(CheckpointRestoreSafety {
+                external_edit_count: 0,
+                external_edit_paths: Vec::new(),
+                truncated: false,
+            });
+        };
+        restore::compute_restore_safety(cwd, &baseline_commit).await
     }
 
     /// Restore `cwd` to `turn`'s recorded checkpoint, capturing the current working tree into the
@@ -1720,10 +1947,19 @@ impl CheckpointService {
         })
         .await?;
         restore::update_undo_ref(&cwd, &undo_ref_name, &safety.commit).await?;
+        let now_ms = restore::now_unix_ms();
+        if let Err(err) = restore::write_rescue_ref(&cwd, &safety.commit, now_ms).await {
+            tracing::warn!(
+                thread = %thread.as_str(),
+                error = %err,
+                "checkpoint revert rescue ref write failed"
+            );
+        }
+        restore::prune_expired_rescue_refs(&cwd, now_ms).await;
 
         if let Err(err) = restore::restore_worktree_to_commit(&cwd, &target_commit).await {
             // Best-effort automatic recovery back to the safety snapshot so a halfway error does
-            // not leave a broken tree (R1 P2-1).
+            // not leave a broken tree.
             if let Err(recovery_err) =
                 restore::restore_worktree_to_commit(&cwd, &safety.commit).await
             {
@@ -1736,6 +1972,19 @@ impl CheckpointService {
             return Err(err);
         }
 
+        if let Err(err) =
+            restore::update_undo_ref(&cwd, &restored_ref(thread.as_str()), &target_commit).await
+        {
+            tracing::warn!(
+                thread = %thread.as_str(),
+                error = %err,
+                "checkpoint restored baseline ref write failed"
+            );
+        }
+        self.last_restored
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(thread.clone(), target_commit.clone());
         self.issued
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1908,6 +2157,31 @@ async fn thread_list(
     list.files = turn_files(cwd, &from, &snapshot.commit, ignore_whitespace).await?;
     list.from = Some(from);
     list.to = Some(snapshot.commit);
+    Ok(())
+}
+
+async fn index_scope_list(
+    cwd: &Path,
+    worktree: bool,
+    ignore_whitespace: bool,
+    list: &mut DiffList,
+) -> Result<(), GitError> {
+    let (root, from, to) = capture::review_snapshots(cwd, worktree)
+        .await
+        .map_err(capture_to_git)?;
+    let (out, _) = diff_checkpoints(
+        &root,
+        &from,
+        &to,
+        ignore_whitespace,
+        DiffFormat::RawNumstat,
+        CHECKPOINT_DIFF_MAX_OUTPUT_BYTES,
+        None,
+    )
+    .await?;
+    list.files = parse_raw_numstat(&out);
+    list.from = Some(from);
+    list.to = Some(to);
     Ok(())
 }
 

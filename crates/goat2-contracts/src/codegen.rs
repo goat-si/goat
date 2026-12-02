@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 194] = [
+pub const ROOTS: [&str; 197] = [
     "OwnerProfile",
     "AccountState",
     "EntitlementSnapshot",
@@ -107,6 +107,9 @@ pub const ROOTS: [&str; 194] = [
     "Project",
     "ProjectCloneInput",
     "ProjectCloneResult",
+    "ProjectCloneSnapshot",
+    "ProjectCloneStarted",
+    "ProjectCloneActionResult",
     "ProjectCreateInput",
     "ProjectCreateResult",
     "ProjectDeleteInput",
@@ -359,6 +362,9 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<Project>(&cfg)?;
         export::<ProjectCloneInput>(&cfg)?;
         export::<ProjectCloneResult>(&cfg)?;
+        export::<ProjectCloneSnapshot>(&cfg)?;
+        export::<ProjectCloneStarted>(&cfg)?;
+        export::<ProjectCloneActionResult>(&cfg)?;
         export::<ProjectCreateInput>(&cfg)?;
         export::<ProjectCreateResult>(&cfg)?;
         export::<ProjectDeleteInput>(&cfg)?;
@@ -382,6 +388,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<TurnItemBody>(&cfg)?;
         export::<AgentCursorSnapshot>(&cfg)?;
         export::<DiffScope>(&cfg)?;
+        export::<CheckpointRestoreSafety>(&cfg)?;
         export::<EngineDiagnosis>(&cfg)?;
         export::<ProviderUsageSnapshot>(&cfg)?;
         export::<UsageLedgerSnapshot>(&cfg)?;
@@ -741,6 +748,9 @@ pub fn render_json_schemas() -> Files {
     schema_file::<Project>(&mut files, "Project");
     schema_file::<ProjectCloneInput>(&mut files, "ProjectCloneInput");
     schema_file::<ProjectCloneResult>(&mut files, "ProjectCloneResult");
+    schema_file::<ProjectCloneSnapshot>(&mut files, "ProjectCloneSnapshot");
+    schema_file::<ProjectCloneStarted>(&mut files, "ProjectCloneStarted");
+    schema_file::<ProjectCloneActionResult>(&mut files, "ProjectCloneActionResult");
     schema_file::<ProjectCreateInput>(&mut files, "ProjectCreateInput");
     schema_file::<ProjectCreateResult>(&mut files, "ProjectCreateResult");
     schema_file::<ProjectDeleteInput>(&mut files, "ProjectDeleteInput");
@@ -1038,6 +1048,9 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "project",
         "project_clone_input",
         "project_clone_result",
+        "project_clone_snapshot",
+        "project_clone_started",
+        "project_clone_action_result",
         "project_create_input",
         "project_create_result",
         "project_opened",

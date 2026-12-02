@@ -99,6 +99,7 @@ export function projectDesktopState(state: DesktopPreviewTabState): DesktopPrevi
     colorScheme: state.colorScheme,
     audioMuted: state.audioMuted,
     audible: state.audible,
+    downloading: state.downloading === true,
     controller: state.controller,
     unresponsive: state.unresponsive === true,
     responsivenessKnown: typeof state.unresponsive === "boolean",

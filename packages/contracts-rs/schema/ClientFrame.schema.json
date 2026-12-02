@@ -2218,6 +2218,15 @@
         }
       ]
     },
+    "SourceControlCloneProtocol": {
+      "description": "v1 `SourceControlCloneProtocol` (sourceControl.ts:51), a tool input, so closed.",
+      "enum": [
+        "auto",
+        "ssh",
+        "https"
+      ],
+      "type": "string"
+    },
     "StartMode": {
       "description": "`start_thread.mode`: whether the starter waits for the thread's result.",
       "enum": [
@@ -3232,6 +3241,101 @@
       "required": [
         "type",
         "subId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "subId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "subscribe_project_clones",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "destinationPath": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "protocol": {
+          "$ref": "#/$defs/SourceControlCloneProtocol"
+        },
+        "remoteUrl": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "title": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "type": {
+          "const": "clone_project",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "remoteUrl",
+        "destinationPath"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cloneId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "cancel_project_clone",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cloneId"
       ],
       "type": "object"
     },
@@ -4814,6 +4918,10 @@
           "description": "`true`: request a compact mobile tail (default [crate::limits::COMPACT_REPLAY_MAX_TURNS]\nturns and [crate::limits::COMPACT_REPLAY_MAX_BYTES] raw bytes, including the latest\nturn; always admits at least one line so cursors never deadlock). Absent-only (null is\ninvalid).",
           "type": "boolean"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Destination machine; omitted for this host."
+        },
         "maxBytes": {
           "description": "Optional override for max raw bytes on fresh replay (host clamps to safe bounds,\n4096..=REPLAY_MAX_BYTES). Absent-only (null is invalid).",
           "format": "uint32",
@@ -4880,6 +4988,10 @@
           "maximum": 4294967295,
           "minimum": 0,
           "type": "integer"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Destination machine; omitted for this host."
         },
         "reqId": {
           "maxLength": 256,
@@ -5670,6 +5782,79 @@
     },
     {
       "additionalProperties": false,
+      "description": "Link a pull request to a thread without replacing sibling linked pull requests.\nAnswer: `command_result` with `threadPullRequest`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/PullRequestRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "link_thread_pull_request",
+          "type": "string"
+        },
+        "url": {
+          "maxLength": 2048,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "pullRequest"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Unlink one pull request from a thread, preserving any other linked pull requests.\nAnswer: `command_result` with `threadPullRequest`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/PullRequestRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "unlink_thread_pull_request",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "pullRequest"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "Open a visibility lease on a pull request surface (P3-G): emits `pull_request_changed` on\ninitial read, on push/PR-create invalidation, and on the v1 check/detail polling cadence\nwhile subscribed. Zero forge requests run once unsubscribed.",
       "properties": {
         "cwd": {
@@ -6254,6 +6439,9 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "mode": {
           "$ref": "#/$defs/InputModeKnown"
         },
@@ -6514,6 +6702,9 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -6617,6 +6808,9 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
         },
         "optionId": {
           "description": "Kind `decision`: the chosen option id (with outcome `decided`).",

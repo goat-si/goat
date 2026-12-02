@@ -45,6 +45,8 @@ import type { MemoryStatusSnapshot } from "./MemoryStatusSnapshot.ts";
 import type { OpenCodexSyncResult } from "./OpenCodexSyncResult.ts";
 import type { PhoneInvite } from "./PhoneInvite.ts";
 import type { Project } from "./Project.ts";
+import type { ProjectCloneActionResult } from "./ProjectCloneActionResult.ts";
+import type { ProjectCloneStarted } from "./ProjectCloneStarted.ts";
 import type { ProjectCreateResult } from "./ProjectCreateResult.ts";
 import type { ProjectOpened } from "./ProjectOpened.ts";
 import type { ProjectSearchContentsResult } from "./ProjectSearchContentsResult.ts";
@@ -82,7 +84,7 @@ import type { WorktreeRemoval } from "./WorktreeRemoval.ts";
 /**
  * `command_result.value`: ids the command created or touched.
  */
-export type CommandValue = { worktreeInventory?: WorktreeInventory, worktreeRemoval?: WorktreeRemoval, storageCleanupReport?: StorageCleanupReport, threadWorkspaceStatus?: ThreadWorkspaceStatus, threadWorkspaceRestore?: ThreadWorkspaceRestoreResult,
+export type CommandValue = { projectCloneStarted?: ProjectCloneStarted, projectCloneAction?: ProjectCloneActionResult, worktreeInventory?: WorktreeInventory, worktreeRemoval?: WorktreeRemoval, storageCleanupReport?: StorageCleanupReport, threadWorkspaceStatus?: ThreadWorkspaceStatus, threadWorkspaceRestore?: ThreadWorkspaceRestoreResult,
 /**
  * Result of revert_checkpoint.
  */

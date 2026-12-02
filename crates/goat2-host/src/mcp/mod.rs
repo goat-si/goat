@@ -164,6 +164,7 @@ declare const screen: {
   discover(): Promise<{ apps: unknown; windows: unknown; tabs: unknown; unavailable: object }>; // app and window rows another thread now uses carry inUse: true and holderThreadId (it may have just finished); holdersUnknown: true: some rows were not checked
   state: object; // state values survive later turns until reset; targets survive cells of one turn, but targets must be bound again each turn; rebinding the same unmoved window returns the same target within a turn. A refused stale target names why and the call to bind it again.
   debug: boolean; // initially false
+  cursor: { state(): Promise<object>; setEnabled(enabled: boolean): Promise<object> };
 };
 // Batch decided steps in one cell and observe once at the end. A failed cell still returns its
 // receipts; an uncaught host failure is reported as that call's receipt, and a cell that fails in its own

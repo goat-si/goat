@@ -57,6 +57,29 @@ function makeNativeAgent(overrides: Partial<AgentEntry> = {}): AgentEntry {
 }
 
 describe("AgentDetail native refresh without loading flicker", () => {
+  it("shows a retry when an already loaded remote detail loses its stream", async () => {
+    let update: ((data: AgentDetailData) => void) | undefined;
+    const loadDetail = vi.fn<LoadAgentDetail>(async (_agent, _signal, onUpdate) => {
+      update = onUpdate;
+      return { kind: "available", activity: "Live", finalResponse: null };
+    });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    cleanup = () => { act(() => root.unmount()); container.remove(); };
+    act(() => root.render(createElement(AgentDetail, {
+      agent: makeNativeAgent({ origin: "app_owned", childThreadId: "child" }),
+      visible: true, loadDetail, onBack: vi.fn(), onOpenThread: vi.fn(),
+    })));
+    await vi.waitFor(() => expect(container.querySelector('[data-testid="mock-transcript"]')).not.toBeNull());
+    act(() => update?.({ kind: "error", message: "Peer A is offline or unreachable" }));
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("Peer A is offline or unreachable");
+    const retry = [...container.querySelectorAll("button")].find(button => button.textContent?.includes("Retry"));
+    expect(retry).toBeDefined();
+    act(() => retry!.click());
+    await vi.waitFor(() => expect(loadDetail).toHaveBeenCalledTimes(2));
+  });
+
   it("keeps rendered subagentActivity visible across updatedAt/lifecycle refreshes instead of flickering back to Loading activity…", async () => {
     let resolveSecond!: (data: AgentDetailData) => void;
     let calls = 0;

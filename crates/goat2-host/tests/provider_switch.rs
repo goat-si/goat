@@ -76,6 +76,7 @@ fn change(id: &ThreadId, key: &str, instance: &str) -> ClientFrame {
 
 fn send(id: &ThreadId, key: &str) -> ClientFrame {
     ClientFrame::SendInput {
+        machine: None,
         req_id: "r".into(),
         client_request_id: key.into(),
         thread_id: id.clone(),
@@ -365,6 +366,7 @@ async fn setup_two_drivers(
 
 fn send_text(id: &ThreadId, key: &str, text: &str) -> ClientFrame {
     ClientFrame::SendInput {
+        machine: None,
         req_id: "r".into(),
         client_request_id: key.into(),
         thread_id: id.clone(),
@@ -690,6 +692,7 @@ async fn h2_declined_or_unknown_start_preserves_pending_handoff_and_retries_on_f
             .count();
 
         host.command(ClientFrame::ResolveRequest {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "resend-ok".into(),
             thread_id: id.clone(),
@@ -1189,6 +1192,7 @@ async fn target_engine_open_failure_preserves_pending_handoff_and_keeps_thread_r
         .unwrap()
         .request_id;
     host.command(ClientFrame::ResolveRequest {
+        machine: None,
         req_id: "r".into(),
         client_request_id: "drop-failed".into(),
         thread_id: id.clone(),

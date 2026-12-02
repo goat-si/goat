@@ -3,6 +3,7 @@
 // while providing instant local fuzzy search over HostState.cards and honest offline/error fallback.
 import { useEffect, useRef, useState } from "react";
 import type { Project, ThreadCard } from "@goat2/contracts-rs";
+import { threadKey } from "../../../../host/threadIdentity.ts";
 
 export const DEFAULT_REMOTE_SEARCH_DEBOUNCE_MS = 160;
 const LOCAL_RECENT_LIMIT = 8;
@@ -284,7 +285,7 @@ export function searchLocalThreads(
     }
 
     hits.push({
-      threadId: card.id,
+      threadId: threadKey(card.id, card.machine),
       title,
       projectName,
       status: card.status,

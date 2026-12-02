@@ -303,4 +303,55 @@ describe("useForkPaletteItems parity with GOAT 1 & host fork_thread command", ()
     expect(opened).toEqual(["t-forked-once"]);
     expect(items[0]?.disabled).toBeUndefined();
   });
+
+  it("never offers Fork thread in new worktree for remote threads or non-git folders", async () => {
+    const world = demoWorld();
+    const remoteCard = makeCard("t-remote-fork", {
+      machine: { nodeId: "node-remote", name: "Remote Mac" },
+      workspace: {
+        branch: "main",
+        worktreePath: "/remote/wt",
+        preparation: null,
+      } as ThreadCard["workspace"],
+    });
+    const nonGitCard = makeCard("t-nongit-fork", {
+      projectId: "proj-nongit",
+      workspace: null,
+    });
+    world.threads[remoteCard.id] = { card: remoteCard, lines: [] };
+    world.threads[nonGitCard.id] = { card: nonGitCard, lines: [] };
+    const fake = new FakeHost(world, { connect: "open" });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
+
+    let items: ReadonlyArray<CommandPaletteActionItem> = [];
+    function Harness({ threadId }: { threadId: string }) {
+      items = useForkPaletteItems({
+        environmentId: GOAT2_ENVIRONMENT_ID,
+        id: ThreadId.make(threadId),
+      });
+      return null;
+    }
+
+    await act(async () => {
+      root.render(
+        createElement(HostProvider, {
+          value: { client, now: () => new Date(), desktop: false, build: null },
+          children: createElement(Harness, { threadId: remoteCard.id }),
+        }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(items.map((item) => item.value)).toEqual(["action:fork-thread"]);
+
+    await act(async () => {
+      root.render(
+        createElement(HostProvider, {
+          value: { client, now: () => new Date(), desktop: false, build: null },
+          children: createElement(Harness, { threadId: nonGitCard.id }),
+        }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(items.map((item) => item.value)).toEqual(["action:fork-thread"]);
+  });
 });

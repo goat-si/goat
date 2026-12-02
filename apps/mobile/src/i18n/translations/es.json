@@ -1,4 +1,7 @@
 {
+  "fb905b3823736278": "{model}, {period}",
+  "11a5a798041da0a8": "{tokens} tokens",
+  "ed6bb7819c246893": "Daily usage by model isn't available yet. This shows the total for the period.",
   "0df2005b6be2aa79": "Mientras esté en pausa, los agentes no podrán leer ni guardar recuerdos de GOAT en este entorno. Los mensajes de ese período se excluirán de los resúmenes posteriores. Una solicitud que ya se estaba enviando cuando pausaste puede terminar igualmente.",
   "bff6d8d7d2ebfda1": "Se ha actualizado la configuración de memoria.",
   "fc747df3adbcb304": "Usar la memoria de GOAT en las conversaciones",
@@ -473,7 +476,6 @@
   "d67253fd6b45fde9": "Current facts",
   "2eaa4e117bd1dd0f": "No current facts recorded in this file.",
   "3201af621124b8f1": "History entries",
-  "bfef213298da05c0": "Remove this file from memory? You can restore it from History.",
   "a72ae7a67b6d728c": "Confirm remove",
   "ae8036476b022be4": "Permanent Forget...",
   "8799155e330b6a14": "Effective Prompt",
@@ -518,7 +520,6 @@
   "7934ba47ecd0e9c2": "Filing guide only; never injected on normal turns.",
   "7eef154a927d3544": "This action is not available for this connection.",
   "e92265b053c5bc99": "The host could not complete this request.",
-  "6b4a01eaaa72c4df": "Removed {path}. You can restore it from History.",
   "2efdf6e2ff8ba7c2": "Permanently forgot {path}.",
   "ba53faf7d22f2dd8": "Revert is not available for this connection.",
   "d22d3e17df0b3b48": "Reverted {count} file(s).",
@@ -580,5 +581,18 @@
   "fa8c94215417c702": "sin tarifas conocidas · {tokens} tokens",
   "fc76edd6a70035d8": "Actualizar memoria",
   "fcc03ac164ca00af": "{tokens} por hora activa",
-  "fce17caaa0d1a45b": "Sin tarifa"
+  "fce17caaa0d1a45b": "Sin tarifa",
+  "791d30fae1b05310": "Choose a machine",
+  "727c78648636b42c": "Library machine, {machine}. Double tap to change.",
+  "a4faed3c6b1bc556": "Searching memory...",
+  "410e8a2d2a865c55": "Could not search memory. Please try again.",
+  "ae5d0acc44abf889": "Search is incomplete. Some matches may be missing.",
+  "718a2426b87c5ec5": "Remove this file from memory?",
+  "ab09d53c8af500f7": "Could not remove this file. Please try again.",
+  "c7902d95bd57a25f": "Removing…",
+  "0f97b26d57402374": "Removed {name}",
+  "33b29a0f59128a96": "Undo",
+  "12271592bf300d10": "To restore it later, open GOAT on {Machine}.",
+  "335ddaadbbc03af1": "your computer",
+  "87b1d9acf4699374": "A file with that name exists again; nothing was overwritten."
 }

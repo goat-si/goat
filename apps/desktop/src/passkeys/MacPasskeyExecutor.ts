@@ -1,6 +1,7 @@
 import { spawn as nodeSpawn, type ChildProcess } from "node:child_process";
 import { accessSync, constants as fsConstants } from "node:fs";
 import { dirname, join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { stripInspectOptions } from "../inspectorGuard.ts";
 import { stripPasskeyBridgeEnv } from "./passkeyBridgeEnv.ts";
 import {
@@ -153,6 +154,48 @@ export class MacPasskeyExecutor implements MacNativePasskeyExecutor {
     });
   }
 
+  /** Check the bundled helper without starting a passkey ceremony. */
+  async probe(): Promise<boolean> {
+    const path = this.resolveHelperPath();
+    if (path === null) return false;
+    return await new Promise<boolean>((resolve) => {
+      let child: ChildProcess;
+      try {
+        child = this.#spawnHelper(path, ["--probe"], { env: buildHelperEnv(this.#env) });
+      } catch {
+        resolve(false);
+        return;
+      }
+      let output = "";
+      let finished = false;
+      const finish = (value: boolean) => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        resolve(value);
+      };
+      const stop = () => { try { child.kill("SIGKILL"); } catch { /* already exited */ } finish(false); };
+      const timer = setTimeout(stop, 5_000);
+      child.stderr?.resume();
+      child.stdin?.on("error", () => { /* early helper exit */ });
+      child.stdin?.end();
+      child.stdout?.on("data", (chunk: Buffer) => {
+        output += chunk.toString("utf8");
+        if (Buffer.byteLength(output) > MAX_PASSKEY_BRIDGE_MESSAGE_BYTES) {
+          stop();
+        }
+      });
+      child.once("error", () => finish(false));
+      child.once("close", (code) => {
+        try {
+          const value: unknown = JSON.parse(output);
+          const p = value as Record<string, unknown> | null;
+          finish(code === 0 && p !== null && typeof p === "object" && p.status === "ok" && p.version === 1 && p.helper === HELPER_BINARY_NAME && p.platform === "mac_os" && p.supportsAssertion === true && p.supportsRegistration === true && p.requiresUserPresence === true);
+        } catch { finish(false); }
+      });
+    });
+  }
+
   status(): PasskeyBackendStatus {
     const platform = mapNodePlatformToPasskeyPlatform(this.#platform);
     if (this.#platform !== "darwin") {
@@ -298,6 +341,7 @@ export class MacPasskeyExecutor implements MacNativePasskeyExecutor {
       };
 
       signal.addEventListener("abort", onAbort, { once: true });
+      if (signal.aborted) onAbort();
 
       child.stderr?.resume();
       child.stdin?.on("error", () => {
@@ -352,6 +396,7 @@ export class MacPasskeyExecutor implements MacNativePasskeyExecutor {
         const firstLine = rawStdout.split("\n", 1)[0] ?? "";
         try {
           const parsed = parseHelperOutput(firstLine, request.operation);
+          if (code !== 0) throw new PasskeyBridgeError("bridge_unavailable", "macOS passkey helper exited unsuccessfully");
           finish({ ok: true, value: parsed });
         } catch (error) {
           finish({
@@ -381,7 +426,7 @@ function mapAbortReason(reason: unknown): PasskeyBridgeError {
 function sanitizeHelperDetail(raw: unknown, fallback: string): string {
   if (typeof raw !== "string") return fallback;
   let cleaned = "";
-  for (const ch of raw) {
+  for (const ch of stripVTControlCharacters(raw).replace(/<[^>]*>/g, "")) {
     const code = ch.codePointAt(0) ?? 0;
     if ((code >= 0x00 && code <= 0x1f) || (code >= 0x7f && code <= 0x9f)) {
       continue;

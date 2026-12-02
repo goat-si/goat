@@ -11,6 +11,7 @@ import { toastManager } from "../../components/ui/toast";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { currentPalettePort, usePalettePort } from "../goat2/palette/palettePort";
 import { useNavigate } from "../npm/tanstack-react-router";
+import { useCheckpointRollbackStore } from "../state/checkpointRollback.ts";
 
 const EMPTY: ReadonlyArray<CommandPaletteActionItem> = [];
 const SEARCH_TERMS = ["fork", "copy", "duplicate", "branch off", "thread"];
@@ -40,6 +41,9 @@ export function useForkPaletteItems(
     client ? () => client.getSnapshot().connection === "open" : READ_FALSE,
     READ_FALSE,
   );
+  const checkpointsCache = useCheckpointRollbackStore((state) =>
+    activeThread ? state.checkpointsByThread[activeThread.id] : undefined,
+  );
 
   if (activeThread === null) return EMPTY;
   const card = hostCard ?? port?.cards()[activeThread.id] ?? null;
@@ -52,9 +56,12 @@ export function useForkPaletteItems(
       ? { disabled: true as const, description: "Not connected to GOAT host." }
       : {};
   const inWorktree = Boolean(card.workspace?.worktreePath);
-  const canForkIntoWorktree = Boolean(
-    card.workspace?.branch || card.workspace?.worktreePath || card.projectId !== null,
-  );
+  const isRemoteThread = card.machine != null;
+  const canForkIntoWorktree =
+    !isRemoteThread &&
+    (checkpointsCache?.loaded
+      ? checkpointsCache.isGitRepo
+      : Boolean(card.workspace?.branch || card.workspace?.worktreePath));
 
   const runFork = async (worktree?: ForkWorktreeOptions) => {
     if (inFlightRef.current) return;

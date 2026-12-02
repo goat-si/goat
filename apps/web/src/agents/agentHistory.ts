@@ -1,5 +1,6 @@
 import { isKnownTurnItem } from '@goat2/contracts-rs'
 import type { HostClient } from '../host/client.ts'
+import { threadKeyParts } from '../host/threadIdentity.ts'
 import type { LogLine } from '../host/wire.ts'
 import type { NativeAgentRecord } from './model.ts'
 import { getAgentProjectionStore, type RecoveryGeneration } from './projectionStore.ts'
@@ -80,7 +81,7 @@ export class AgentHistoryRecovery {
         if (line.type === 'run.finished') ends.set(line.runId, Math.max(ends.get(line.runId) ?? 0, line.seq))
         if (line.type !== 'item.completed' || !isKnownTurnItem(line.item)) continue
         const item = line.item
-        if (item.type !== 'subagent' || item.origin !== 'provider_native' || item.threadId !== this.threadId) continue
+        if (item.type !== 'subagent' || item.origin !== 'provider_native' || item.threadId !== (threadKeyParts(this.threadId)?.threadId ?? this.threadId)) continue
         const key = JSON.stringify([item.driver, item.subagentId])
         const old = entries.get(key)
         const record: NativeAgentRecord = { epoch: current.token.epoch, nativeKey: key, itemId: item.id,

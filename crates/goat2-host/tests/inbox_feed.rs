@@ -114,6 +114,7 @@ fn running(t: &T, id: &ThreadId) -> bool {
 async fn say(t: &T, id: &ThreadId, key: &str, text: &str) {
     t.host
         .command(ClientFrame::SendInput {
+            machine: None,
             req_id: format!("r-{key}"),
             client_request_id: key.into(),
             thread_id: id.clone(),

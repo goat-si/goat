@@ -46,16 +46,31 @@ export interface CaptureRedaction {
   readonly cleanup: () => Promise<void>;
 }
 
-/** Main's decision for one frame (step 4), from the shared ruleset only. */
-export const decideFrame = (collected: CollectedFrame): FrameDecision => ({
+const matchesFilledSecret = (text: string, filledSecrets: ReadonlyArray<string> | undefined): boolean => {
+  if (!filledSecrets || filledSecrets.length === 0 || text.length === 0) return false;
+  for (const secret of filledSecrets) {
+    if (secret.length === 0) continue;
+    if (text === secret || (secret.length >= 4 && text.includes(secret))) return true;
+  }
+  return false;
+};
+
+/** Main's decision for one frame (step 4), from the shared ruleset plus any thread-filled secrets. */
+export const decideFrame = (
+  collected: CollectedFrame,
+  options?: { readonly filledSecrets?: ReadonlyArray<string> },
+): FrameDecision => ({
   show: collected.fields
     .filter(
       (field) =>
         !isSensitiveField({ type: field.type, autocomplete: field.autocomplete, name: field.name, id: field.id }) &&
-        redactText(field.value) === field.value,
+        redactText(field.value) === field.value &&
+        !matchesFilledSecret(field.value, options?.filledSecrets),
     )
     .map((field) => field.index),
-  mask: collected.texts.filter((text) => redactText(text.text) !== text.text).map((text) => text.index),
+  mask: collected.texts
+    .filter((text) => redactText(text.text) !== text.text || matchesFilledSecret(text.text, options?.filledSecrets))
+    .map((text) => text.index),
   maskAllText: collected.overflow,
 });
 
@@ -129,6 +144,8 @@ export const prepareCaptureRedaction = async (input: {
   readonly log: (line: string) => void;
   /** Test seam: the per-capture random token. */
   readonly token?: string;
+  /** Secrets previously filled on this thread; fields/text echoing them stay masked. */
+  readonly filledSecrets?: ReadonlyArray<string>;
 }): Promise<CaptureRedaction> => {
   const { debuggee, tabId, webContentsId, log } = input;
   const token = input.token ?? randomToken();
@@ -376,7 +393,11 @@ export const prepareCaptureRedaction = async (input: {
       try {
         const collected = await callHelper<CollectedFrame>(frame, "collect", budget);
         budget = Math.max(0, budget - collected.used);
-        await callHelper(frame, "apply", decideFrame(collected));
+        await callHelper(
+          frame,
+          "apply",
+          decideFrame(collected, input.filledSecrets ? { filledSecrets: input.filledSecrets } : undefined),
+        );
       } catch (cause) {
         failFrame(frame, "collect", cause);
       }

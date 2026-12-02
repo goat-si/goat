@@ -298,6 +298,26 @@ pub struct ScreenTargetLabel {
     pub extra: BTreeMap<String, serde_json::Value>,
 }
 
+/// A privacy-limited receipt for one answered screen operation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenCallMeta {
+    pub method: String,
+    pub verb: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub subject: Option<ScreenTargetLabel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub shortcut: Option<String>,
+    pub outcome: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error_code: Option<String>,
+    #[ts(type = "number")]
+    pub duration_ms: u32,
+}
+
 /// Safe whitelisted metadata preserved on a `goat_screen_run` row (GOAT 1 parity: one-line cell
 /// title, bound app/tab target labels, fixed-vocabulary step verbs, action count, status and
 /// duration; never raw JS source, DOM text, typed values, or secrets).
@@ -376,6 +396,9 @@ pub struct ScreenRunMeta {
     #[ts(optional)]
     #[schemars(with = "String")]
     pub error_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub calls: Option<Vec<ScreenCallMeta>>,
     /// Keys from a newer build, kept as written (they count toward the 8 KiB bound).
     #[serde(flatten)]
     #[ts(skip)]
@@ -632,6 +655,21 @@ pub fn fit_compact_tool_output(meta: &mut CompactToolOutput) {
         meta.inner_calls = None;
         meta.inner_calls_total = None;
     }
+    while !compact_tool_output_is_writable(meta) {
+        let Some(calls) = meta
+            .screen_run
+            .as_mut()
+            .and_then(|screen| screen.calls.as_mut())
+        else {
+            break;
+        };
+        if calls.pop().is_none() {
+            break;
+        }
+        if calls.is_empty() {
+            meta.screen_run.as_mut().unwrap().calls = None;
+        }
+    }
     if !compact_tool_output_is_writable(meta) {
         meta.screen_run = None;
     }
@@ -698,6 +736,7 @@ mod keys {
         "steps",
         "targets",
         "errorCode",
+        "calls",
     ];
 }
 
@@ -917,6 +956,7 @@ mod tests {
             steps: Some(vec!["bindApp".into(), "click".into()]),
             targets: Some(vec![screen_target.clone()]),
             error_code: Some("none".into()),
+            calls: Some(vec![]),
             extra: BTreeMap::new(),
         };
         let top = CompactToolOutput {

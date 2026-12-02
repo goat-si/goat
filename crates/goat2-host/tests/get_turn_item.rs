@@ -242,6 +242,7 @@ async fn kept_output_is_read_from_its_blob_and_not_from_the_engine() {
     // With a live session whose engine would answer otherwise, the blob still wins.
     f.host
         .command(ClientFrame::SendInput {
+            machine: None,
             req_id: "go".into(),
             client_request_id: "go".into(),
             thread_id: f.thread.clone(),
@@ -332,6 +333,7 @@ async fn omitted_output_is_read_from_the_live_session() {
     // A message starts the thread's engine session.
     f.host
         .command(ClientFrame::SendInput {
+            machine: None,
             req_id: "go".into(),
             client_request_id: "go".into(),
             thread_id: f.thread.clone(),
@@ -389,6 +391,7 @@ async fn the_engines_full_input_replaces_the_logged_target() {
     let f = Fixture::new().await;
     f.host
         .command(ClientFrame::SendInput {
+            machine: None,
             req_id: "go".into(),
             client_request_id: "go".into(),
             thread_id: f.thread.clone(),
@@ -445,6 +448,7 @@ async fn goat_call_read(engine_body: serde_json::Value) -> TurnItemBody {
     let f = Fixture::new().await;
     f.host
         .command(ClientFrame::SendInput {
+            machine: None,
             req_id: "go".into(),
             client_request_id: "go".into(),
             thread_id: f.thread.clone(),
@@ -562,6 +566,7 @@ async fn a_run_addressed_read_asks_the_engine_with_that_runs_locator() {
     // A message starts the thread's engine session.
     f.host
         .command(ClientFrame::SendInput {
+            machine: None,
             req_id: "go".into(),
             client_request_id: "go".into(),
             thread_id: f.thread.clone(),
@@ -651,6 +656,7 @@ async fn a_subagent_item_carries_its_runs_activity_from_the_live_session() {
     assert!(before.subagent_activity.is_none());
     f.host
         .command(ClientFrame::SendInput {
+            machine: None,
             req_id: "go".into(),
             client_request_id: "go".into(),
             thread_id: f.thread.clone(),
@@ -723,6 +729,7 @@ impl Fixture {
     async fn start_manual_turn(&self, key: &str) -> (String, goat2_contracts::RunId) {
         self.host
             .command(ClientFrame::SendInput {
+                machine: None,
                 req_id: format!("send-{key}"),
                 client_request_id: key.into(),
                 thread_id: self.thread.clone(),

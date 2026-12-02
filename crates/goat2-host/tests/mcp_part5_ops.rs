@@ -272,6 +272,7 @@ async fn resolve_approval_request(
     outcome: RequestOutcome,
 ) {
     host.command(ClientFrame::ResolveRequest {
+        machine: None,
         req_id: format!("resolve-{request_id}"),
         client_request_id: format!("resolve-{request_id}"),
         thread_id: thread_id.clone(),
@@ -668,6 +669,7 @@ async fn worktree_handoff_detaches_and_restarts_engine_session_in_new_worktree()
     // Send turn 2 -> actor MUST restart in the new worktree cwd while preserving conversation resume!
     env.host
         .command(ClientFrame::SendInput {
+            machine: None,
             req_id: "turn2-parent".into(),
             client_request_id: "turn2-parent-key".into(),
             thread_id: parent_tid.clone(),
@@ -747,6 +749,7 @@ async fn worktree_handoff_detaches_and_restarts_engine_session_in_new_worktree()
     // Send a new turn to the child -> actor restarts in `child_wt` while preserving conversation resume.
     env.host
         .command(ClientFrame::SendInput {
+            machine: None,
             req_id: "turn2-child".into(),
             client_request_id: "turn2-child-key".into(),
             thread_id: child_tid.clone(),
@@ -1205,6 +1208,7 @@ async fn project_clone_auth_containment_and_project_delete_force_and_key_release
     // Stop the active thread and wait until idle.
     env.host
         .command(ClientFrame::StopThread {
+            machine: None,
             req_id: "stop-active".into(),
             client_request_id: "stop-active-key".into(),
             thread_id: active_tid.clone(),
@@ -1557,6 +1561,7 @@ async fn queue_promote_to_steer_promotes_pending_input_and_rejects_unknown_id() 
     let queued_reply = env
         .host
         .command(ClientFrame::SendInput {
+            machine: None,
             req_id: "q-1".into(),
             client_request_id: "queue-followup-1".into(),
             thread_id: tid.clone(),
@@ -1883,6 +1888,7 @@ async fn project_delete_requires_single_call_human_confirmation_refuses_bot_thre
     let env2 = TestEnv::start(&data, false).await;
     env2.host
         .command(ClientFrame::SendInput {
+            machine: None,
             req_id: "bot-after-restart".into(),
             client_request_id: "bot-after-restart-key".into(),
             thread_id: bot_tid.clone(),
@@ -1959,6 +1965,7 @@ async fn queue_promote_to_steer_gates_approval_required_and_preserves_key_and_al
     let queued_reply = env
         .host
         .command(ClientFrame::SendInput {
+            machine: None,
             req_id: "q-approval-1".into(),
             client_request_id: "queue-approval-followup-1".into(),
             thread_id: approval_tid.clone(),
@@ -2024,6 +2031,7 @@ async fn queue_promote_to_steer_gates_approval_required_and_preserves_key_and_al
     let auto_queued = env
         .host
         .command(ClientFrame::SendInput {
+            machine: None,
             req_id: "q-auto-1".into(),
             client_request_id: "queue-auto-followup-1".into(),
             thread_id: auto_tid.clone(),

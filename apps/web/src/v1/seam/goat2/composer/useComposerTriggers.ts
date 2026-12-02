@@ -43,10 +43,18 @@ import {
 } from "./composerTriggerEngine.ts";
 import {
   useComposerTriggerSources,
+  normalizePathSearchQuery,
   type ComposerPullRequestSuggestion,
   type ComposerTriggerItem,
   type WorkspacePathSearchPort,
 } from "./useComposerTriggerSources.ts";
+import type { ComposerPathSearchTarget } from "./composerUnifiedMentions.ts";
+
+export function isPathSuggestionCurrent(target: ComposerPathSearchTarget | null | undefined, trigger: EditorTriggerMatch | null, cwd: string | null): boolean {
+  if (!target || trigger?.kind !== "path") return false;
+  const parsed = parseMentionQuery(trigger.query);
+  return (parsed.prefix === null || parsed.prefix === "file") && target.cwd === cwd && target.query === normalizePathSearchQuery(parsed.query);
+}
 
 export interface UseComposerTriggersInput {
   readonly cwd: string | null;
@@ -308,6 +316,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
           });
           break;
         case "path":
+          if (item.searchTarget !== undefined && !isPathSuggestionCurrent(item.searchTarget, current, stateRef.current.cwd)) return;
           recordMentionPick(item.id, latchQuery);
           editor?.replaceTriggerWithChip(current, {
             type: "composer-mention",
@@ -430,7 +439,9 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
       const renderedIsLive = liveOpen && s.open && s.activeTrigger !== null &&
         liveTrigger.kind === s.activeTrigger.kind && liveTrigger.query === s.activeTrigger.query &&
         liveTrigger.pmFrom === s.activeTrigger.pmFrom && liveTrigger.pmTo === s.activeTrigger.pmTo;
-      const isOpen = event.key === "Enter" || event.key === "Tab" ? renderedIsLive : liveOpen;
+      const selected = s.items[s.highlightedIndex];
+      const stalePathSelection = liveTrigger?.kind === "path" && selected?.kind === "path";
+      const isOpen = event.key === "Enter" || event.key === "Tab" ? renderedIsLive || (liveOpen && stalePathSelection) : liveOpen;
       if (
         !isOpen &&
         event.key === "Escape" &&
@@ -473,6 +484,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
         return true;
       }
       if (action.type === "accept") {
+        if (!renderedIsLive) return true;
         const chosen = s.items[action.index];
         if (chosen) {
           selectItem(chosen);

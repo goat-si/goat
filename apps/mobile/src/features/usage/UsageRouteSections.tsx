@@ -1,5 +1,10 @@
 import type { EnvironmentId, UsageProviderKind } from "@goat/contracts";
-import { isModelCostUnknown, type DailyTotals, type MergedUsage } from "@goat/shared/usageMerge";
+import {
+  isModelCostUnknown,
+  type DailyTotals,
+  type MergedUsage,
+  type ModelTotals,
+} from "@goat/shared/usageMerge";
 import {
   formatCount,
   formatDayShort,
@@ -200,6 +205,8 @@ export function ChartCard(props: {
   readonly untilDay: string;
   readonly isPast24Hours: boolean;
   readonly timeZone: string;
+  readonly periodOnlyModel?: ModelTotals;
+  readonly periodLabel: string;
 }) {
   const gt = useSafeGT();
   const { merged, metric } = props;
@@ -224,7 +231,30 @@ export function ChartCard(props: {
         </Text>
       </View>
 
-      {hasActivity ? (
+      {props.periodOnlyModel ? (
+        <View className="gap-2">
+          <View className="gap-2 rounded-xl bg-subtle p-4">
+            <Text className="text-sm text-foreground">
+              {gt("{model}, {period}", {
+                model: props.periodOnlyModel.model,
+                period: props.periodLabel,
+              })}
+            </Text>
+            <Text
+              className="text-lg font-goat-medium tabular-nums"
+              style={{ color: colors[props.periodOnlyModel.provider] }}
+            >
+              {gt("{tokens} tokens", { tokens: formatTokens(merged.totalTokens) })} ·{" "}
+              {isModelCostUnknown(props.periodOnlyModel)
+                ? gt("Unpriced")
+                : formatUsd(merged.costUsd)}
+            </Text>
+          </View>
+          <Text className="text-xs text-foreground-muted">
+            {gt("Daily usage by model isn't available yet. This shows the total for the period.")}
+          </Text>
+        </View>
+      ) : hasActivity ? (
         <UsageDailyChart
           days={props.days}
           daily={props.daily}
@@ -239,33 +269,35 @@ export function ChartCard(props: {
         </View>
       )}
 
-      <View className="gap-2">
-        <View className="flex-row items-center justify-between">
-          <Text className="text-xs text-foreground-tertiary">
-            {props.isPast24Hours
-              ? formatHourShort(props.days[0] ?? "", props.timeZone)
-              : formatDayShort(props.sinceDay)}
-          </Text>
-          <Text className="text-xs text-foreground-tertiary">
-            {props.isPast24Hours
-              ? formatHourShort(props.days[props.days.length - 1] ?? "", props.timeZone)
-              : formatDayShort(props.untilDay)}
-          </Text>
+      {!props.periodOnlyModel ? (
+        <View className="gap-2">
+          <View className="flex-row items-center justify-between">
+            <Text className="text-xs text-foreground-tertiary">
+              {props.isPast24Hours
+                ? formatHourShort(props.days[0] ?? "", props.timeZone)
+                : formatDayShort(props.sinceDay)}
+            </Text>
+            <Text className="text-xs text-foreground-tertiary">
+              {props.isPast24Hours
+                ? formatHourShort(props.days[props.days.length - 1] ?? "", props.timeZone)
+                : formatDayShort(props.untilDay)}
+            </Text>
+          </View>
+          <View className="flex-row flex-wrap items-center gap-x-4 gap-y-1">
+            {merged.providers.map((provider) => (
+              <View key={provider.provider} className="flex-row items-center gap-1.5">
+                <View
+                  className="size-2 rounded-full"
+                  style={{ backgroundColor: colors[provider.provider] }}
+                />
+                <Text className="text-xs text-foreground-muted">
+                  {PROVIDER_LABEL[provider.provider]}
+                </Text>
+              </View>
+            ))}
+          </View>
         </View>
-        <View className="flex-row flex-wrap items-center gap-x-4 gap-y-1">
-          {merged.providers.map((provider) => (
-            <View key={provider.provider} className="flex-row items-center gap-1.5">
-              <View
-                className="size-2 rounded-full"
-                style={{ backgroundColor: colors[provider.provider] }}
-              />
-              <Text className="text-xs text-foreground-muted">
-                {PROVIDER_LABEL[provider.provider]}
-              </Text>
-            </View>
-          ))}
-        </View>
-      </View>
+      ) : null}
     </View>
   );
 }
@@ -370,6 +402,7 @@ export function TotalsSection(props: {
   readonly merged: MergedUsage;
   readonly isPast24Hours: boolean;
   readonly isSnapshot: boolean;
+  readonly periodOnly?: boolean;
 }) {
   const gt = useSafeGT();
   const { merged } = props;
@@ -387,13 +420,15 @@ export function TotalsSection(props: {
           label={gt("Processed tokens")}
           value={formatTokens(merged.totalTokens)}
           detail={
-            props.isSnapshot
-              ? merged.sessions === 1
-                ? gt("Across {count} thread", { count: formatCount(merged.sessions) })
-                : gt("Across {count} threads", { count: formatCount(merged.sessions) })
-              : props.isPast24Hours
-                ? gt("{tokens} per active hour", { tokens: formatTokens(periodAverage) })
-                : gt("{tokens} per active day", { tokens: formatTokens(periodAverage) })
+            props.periodOnly
+              ? undefined
+              : props.isSnapshot
+                ? merged.sessions === 1
+                  ? gt("Across {count} thread", { count: formatCount(merged.sessions) })
+                  : gt("Across {count} threads", { count: formatCount(merged.sessions) })
+                : props.isPast24Hours
+                  ? gt("{tokens} per active hour", { tokens: formatTokens(periodAverage) })
+                  : gt("{tokens} per active day", { tokens: formatTokens(periodAverage) })
           }
         />
         <MetricCell
@@ -511,13 +546,15 @@ function ShareBar(props: {
 function MetricCell(props: {
   readonly label: string;
   readonly value: string;
-  readonly detail: string;
+  readonly detail?: string;
 }) {
   return (
     <View className="w-1/2 gap-0.5 p-4">
       <Text className="text-sm text-foreground-muted">{props.label}</Text>
       <Text className="text-xl font-goat-medium tabular-nums text-foreground">{props.value}</Text>
-      <Text className="text-xs text-foreground-tertiary">{props.detail}</Text>
+      {props.detail !== undefined ? (
+        <Text className="text-xs text-foreground-tertiary">{props.detail}</Text>
+      ) : null}
     </View>
   );
 }

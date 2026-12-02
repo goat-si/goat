@@ -1,0 +1,447 @@
+//! UI-to-peer thread subscriptions across two in-process hosts.
+
+use std::collections::{BTreeSet, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use futures_util::{SinkExt, StreamExt};
+use goat2_contracts::{
+    ClientFrame, LogEvent, MachineRef, ModelSelection, ThreadId, ThreadKind, TurnItem,
+};
+use goat2_host::api::{
+    BotProfile, CardUpdate, Command, CommandReply, StreamingItem, ThreadLive, WsHost,
+};
+use goat2_host::core::{Host, HostOptions};
+use goat2_host::engine::fake::{FakeEngine, FakeScript};
+use goat2_host::mcp::remote_dispatch::{OpenedPeerStream, PeerDialer, RemoteDialError};
+use goat2_host::stall::StallRecorder;
+use goat2_host::store::{LaneAStore, ThreadStore};
+use goat2_host::ws::peer::{
+    PEER_THREAD_PATH, Peer, PeerAccess, PeerIo, peer_io, peer_router, serve_peers,
+};
+use goat2_host::ws::{WsOptions, router};
+use serde_json::{Value, json};
+use tokio::sync::{broadcast, mpsc};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message};
+
+type UiSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+
+// Only the Pen binding lookup is supplied by this wrapper. All storage and live state belong
+// to the real host; PeerAccess and the actual peer endpoint still perform authorization.
+struct BoundHost {
+    host: Host,
+    binding: Mutex<Option<String>>,
+}
+
+#[async_trait]
+impl WsHost for BoundHost {
+    fn ui_token(&self) -> String {
+        self.host.ui_token()
+    }
+    fn store(&self) -> Arc<dyn ThreadStore> {
+        self.host.store().clone()
+    }
+    fn bots(&self) -> Vec<BotProfile> {
+        self.host.bots()
+    }
+    fn watch_cards(&self) -> broadcast::Receiver<CardUpdate> {
+        self.host.watch_cards()
+    }
+    fn watch_thread(&self, id: &ThreadId) -> (broadcast::Receiver<ThreadLive>, Vec<StreamingItem>) {
+        self.host.watch_thread(id)
+    }
+    fn live_streams(&self, id: &ThreadId, streams: &[u64]) -> HashSet<u64> {
+        WsHost::live_streams(&self.host, id, streams)
+    }
+    fn running_items(&self, id: &ThreadId) -> Vec<Arc<TurnItem>> {
+        self.host.running_items(id)
+    }
+    fn item_is_running(&self, id: &ThreadId, item: &Arc<TurnItem>) -> bool {
+        self.host.item_is_running(id, item)
+    }
+    async fn command(&self, command: Command) -> CommandReply {
+        self.host.command(command).await
+    }
+    fn this_machine(&self) -> Option<MachineRef> {
+        self.host.this_machine()
+    }
+    fn peer_device_id(&self, node: &str) -> Option<String> {
+        if node == "node-a" {
+            self.binding.lock().unwrap().clone()
+        } else {
+            None
+        }
+    }
+}
+
+struct LoopbackDialer {
+    streams: mpsc::Sender<(PeerIo, Peer)>,
+    expected_device: Mutex<Option<String>>,
+    online: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait]
+impl PeerDialer for LoopbackDialer {
+    async fn open_rpc_stream(&self, host: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+        if host != "device-b" || !self.online.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(RemoteDialError::UnknownPeer(host.to_owned()));
+        }
+        let (client, server) = tokio::io::duplex(1 << 16);
+        self.streams
+            .send((
+                peer_io(Vec::new(), server),
+                Peer {
+                    node_id: "node-a".into(),
+                    name: "A".into(),
+                },
+            ))
+            .await
+            .map_err(|_| RemoteDialError::Unreachable("peer closed".into()))?;
+        Ok(OpenedPeerStream {
+            stream: peer_io(Vec::new(), client),
+            peer_node_id: "node-b".into(),
+            peer_name: "B".into(),
+            expect_device: self.expected_device.lock().unwrap().clone(),
+        })
+    }
+}
+
+struct TestHost {
+    host: Host,
+    _dir: tempfile::TempDir,
+}
+
+async fn host(device: &str) -> TestHost {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    let mut opts = HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into());
+    opts.memory_sample = Duration::from_secs(3600);
+    let store = LaneAStore::open(&path).unwrap().0;
+    let host = Host::open(
+        opts,
+        Arc::new(store),
+        Arc::new(FakeEngine::new(FakeScript::default())),
+        StallRecorder::open(&path).unwrap(),
+    )
+    .unwrap();
+    host.set_machine(serde_json::from_value(json!({"nodeId":device,"name":device})).unwrap());
+    host.start(&[]).await.unwrap();
+    TestHost { host, _dir: dir }
+}
+
+struct Mesh {
+    a: TestHost,
+    b: TestHost,
+    bound: Arc<BoundHost>,
+    access: Arc<PeerAccess>,
+    dialer: Arc<LoopbackDialer>,
+    peer_server: tokio::task::JoinHandle<()>,
+    ui_server: tokio::task::JoinHandle<()>,
+    url: String,
+}
+
+impl Mesh {
+    async fn new() -> Self {
+        let a = host("device-a").await;
+        let b = host("device-b").await;
+        let bound = Arc::new(BoundHost {
+            host: b.host.clone(),
+            binding: Mutex::new(Some("device-a".into())),
+        });
+        let access = PeerAccess::new("node-b");
+        access.set_members(
+            ["node-a".to_string(), "node-b".to_string()]
+                .into_iter()
+                .collect::<BTreeSet<_>>(),
+        );
+        let (streams, rx) = mpsc::channel(32);
+        let peer_server = tokio::spawn(serve_peers(
+            rx,
+            peer_router(bound.clone(), access.clone(), WsOptions::default()),
+        ));
+        let dialer = Arc::new(LoopbackDialer {
+            streams,
+            expected_device: Mutex::new(Some("device-b".into())),
+            online: std::sync::atomic::AtomicBool::new(true),
+        });
+        a.host.set_peer_dialer(dialer.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+        let app = router(Arc::new(a.host.clone()));
+        let ui_server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        Self {
+            a,
+            b,
+            bound,
+            access,
+            dialer,
+            peer_server,
+            ui_server,
+            url,
+        }
+    }
+
+    async fn connect(&self) -> UiSocket {
+        tokio_tungstenite::connect_async(format!("{}?token=ui-token", self.url))
+            .await
+            .unwrap()
+            .0
+    }
+
+    async fn close(self) {
+        self.a.host.shutdown().await;
+        self.b.host.shutdown().await;
+        self.peer_server.abort();
+        self.ui_server.abort();
+    }
+}
+
+async fn start_thread(host: &Host) -> ThreadId {
+    host.command(ClientFrame::StartThread {
+        attachments: None,
+        machine: None,
+        req_id: "start".into(),
+        client_request_id: "start".into(),
+        kind: ThreadKind::User,
+        title: Some("Remote".into()),
+        bot_id: None,
+        parent: None,
+        side_chat_of: None,
+        model_selection: Some(ModelSelection {
+            instance_id: "codex".into(),
+            model: "test-model".into(),
+            options: None,
+        }),
+        runtime_mode: None,
+        cwd: Some("/tmp".into()),
+        text: None,
+        mode: None,
+        workspace_strategy: None,
+        project_id: None,
+    })
+    .await
+    .unwrap()
+    .thread_id
+    .unwrap()
+}
+
+async fn rename(host: &Host, id: &ThreadId, title: &str, key: &str) {
+    host.command(ClientFrame::RenameThread {
+        req_id: key.into(),
+        client_request_id: key.into(),
+        thread_id: id.clone(),
+        title: title.into(),
+    })
+    .await
+    .unwrap();
+}
+
+async fn send(ws: &mut UiSocket, frame: Value) {
+    ws.send(Message::Text(frame.to_string().into()))
+        .await
+        .unwrap();
+}
+
+async fn receive(ws: &mut UiSocket) -> Value {
+    loop {
+        let message = tokio::time::timeout(Duration::from_secs(10), ws.next())
+            .await
+            .expect("frame deadline")
+            .expect("socket open")
+            .expect("valid websocket frame");
+        if let Message::Text(text) = message {
+            let value: Value = serde_json::from_str(&text).unwrap();
+            if value["type"] == "ping" {
+                send(ws, json!({"type":"pong", "at":value["at"]})).await;
+            } else if value["type"] == "computer_use_state" {
+                continue;
+            } else {
+                return value;
+            }
+        }
+    }
+}
+
+fn remote() -> Value {
+    json!({"nodeId":"device-b", "name":"stale display name"})
+}
+
+#[tokio::test]
+async fn remote_replay_live_page_and_unsubscribe() {
+    let mesh = Mesh::new().await;
+    let id = start_thread(&mesh.b.host).await;
+    assert!(mesh.a.host.store().card(&id).is_none());
+    let store = mesh.b.host.store();
+    let epoch = store.thread_epoch(&id).unwrap();
+    let base = store.read_after(&id, 0).unwrap().last().unwrap().seq;
+    store
+        .append(
+            &id,
+            vec![
+                LogEvent::ThreadChanged(Box::default()),
+                LogEvent::ThreadChanged(Box::default()),
+                LogEvent::ThreadChanged(Box::default()),
+            ],
+        )
+        .unwrap();
+    let mut ws = mesh.connect().await;
+    send(&mut ws, json!({"type":"subscribe_thread","subId":"s","threadId":id,"machine":remote(),"after":{"epoch":epoch,"seq":base}})).await;
+    for seq in base + 1..=base + 3 {
+        let frame = receive(&mut ws).await;
+        assert_eq!(frame["type"], "thread_event", "{frame}");
+        assert_eq!(frame["line"]["seq"], seq);
+        assert_eq!(
+            frame["machine"],
+            json!({"nodeId":"device-b","name":"device-b"})
+        );
+    }
+    let caught = receive(&mut ws).await;
+    assert_eq!(caught["type"], "thread_caught_up");
+    assert_eq!(caught["cursor"]["seq"], base + 3);
+    assert_eq!(caught["machine"]["nodeId"], "device-b");
+
+    rename(&mesh.b.host, &id, "Live rename", "rename-1").await;
+    let live = receive(&mut ws).await;
+    assert_eq!(live["type"], "thread_event");
+    assert_eq!(live["line"]["seq"], base + 4);
+    assert_eq!(live["machine"]["nodeId"], "device-b");
+
+    send(&mut ws, json!({"type":"read_page","reqId":"page","threadId":id,"machine":remote(),"before":base + 4,"limit":2})).await;
+    let page = receive(&mut ws).await;
+    assert_eq!(page["type"], "page");
+    assert_eq!(page["reqId"], "page");
+    assert_eq!(page["threadId"], id.as_str());
+    assert_eq!(page["machine"]["nodeId"], "device-b");
+    assert_eq!(page["hasMore"], true);
+    assert_eq!(
+        page["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["seq"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        vec![base + 2, base + 3]
+    );
+
+    send(&mut ws, json!({"type":"unsubscribe","subId":"s"})).await;
+    // Reusing the id for a missing thread gives a barrier proving the unsubscribe was processed.
+    send(
+        &mut ws,
+        json!({"type":"subscribe_thread","subId":"s","threadId":"missing","machine":remote()}),
+    )
+    .await;
+    let missing = receive(&mut ws).await;
+    assert_eq!(missing["reason"], "thread_missing", "{missing}");
+    assert_eq!(missing["machine"]["nodeId"], "device-b");
+    rename(&mesh.b.host, &id, "After unsubscribe", "rename-2").await;
+    send(&mut ws, json!({"type":"read_page","reqId":"barrier","threadId":id,"machine":remote(),"before":base + 6,"limit":1})).await;
+    let barrier = receive(&mut ws).await;
+    assert_eq!(
+        barrier["reqId"], "barrier",
+        "old subscription delivered after unsubscribe: {barrier}"
+    );
+    assert_eq!(barrier["lines"][0]["seq"], base + 5);
+    drop(ws);
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn remote_requires_binding_membership_and_matching_identity_and_reports_offline() {
+    let mesh = Mesh::new().await;
+    let id = start_thread(&mesh.b.host).await;
+    assert!(
+        tokio_tungstenite::connect_async(format!("{}?token=wrong", mesh.url))
+            .await
+            .is_err()
+    );
+    let mut ws = mesh.connect().await;
+    *mesh.bound.binding.lock().unwrap() = None;
+    send(
+        &mut ws,
+        json!({"type":"subscribe_thread","subId":"unbound","threadId":id,"machine":remote()}),
+    )
+    .await;
+    let unbound = receive(&mut ws).await;
+    assert_eq!(
+        (unbound["subId"].as_str(), unbound["code"].as_str()),
+        (Some("unbound"), Some("remote_unreachable"))
+    );
+
+    *mesh.bound.binding.lock().unwrap() = Some("device-a".into());
+    mesh.access.revoke_member("node-a");
+    send(&mut ws, json!({"type":"read_page","reqId":"nonmember","threadId":id,"machine":remote(),"before":2,"limit":1})).await;
+    let denied = receive(&mut ws).await;
+    assert_eq!(
+        (denied["reqId"].as_str(), denied["code"].as_str()),
+        (Some("nonmember"), Some("remote_unreachable"))
+    );
+    mesh.access.set_members(
+        ["node-a".to_string(), "node-b".to_string()]
+            .into_iter()
+            .collect(),
+    );
+
+    *mesh.dialer.expected_device.lock().unwrap() = Some("different-device".into());
+    send(&mut ws, json!({"type":"subscribe_thread","subId":"wrong-identity","threadId":id,"machine":remote()})).await;
+    let wrong = receive(&mut ws).await;
+    assert_eq!(
+        (wrong["subId"].as_str(), wrong["code"].as_str()),
+        (Some("wrong-identity"), Some("remote_unreachable"))
+    );
+
+    *mesh.dialer.expected_device.lock().unwrap() = Some("device-b".into());
+    mesh.dialer
+        .online
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    send(&mut ws, json!({"type":"read_page","reqId":"offline","threadId":id,"machine":remote(),"before":2,"limit":1})).await;
+    let offline = receive(&mut ws).await;
+    assert_eq!(
+        (offline["reqId"].as_str(), offline["code"].as_str()),
+        (Some("offline"), Some("remote_unreachable"))
+    );
+
+    // An older peer serves the cards path but does not advertise the thread capability.
+    let (old_streams, old_rx) = mpsc::channel(8);
+    let old_router = axum::Router::new().route(
+        goat2_host::ws::peer::PEER_CARDS_PATH,
+        axum::routing::get(|ws: axum::extract::WebSocketUpgrade| async move {
+            ws.on_upgrade(|mut socket| async move {
+                let hello = json!({"type":"mesh_hello","machine":{"nodeId":"device-b","name":"device-b"},
+                    "hello":{"protocolVersion":1,"minProtocolVersion":1,"capabilities":["cards"],"hostVersion":"old"}});
+                let _ = socket.send(axum::extract::ws::Message::Text(hello.to_string().into())).await;
+            })
+        }),
+    );
+    let old_server = tokio::spawn(serve_peers(old_rx, old_router));
+    mesh.a.host.set_peer_dialer(Arc::new(LoopbackDialer {
+        streams: old_streams,
+        expected_device: Mutex::new(Some("device-b".into())),
+        online: std::sync::atomic::AtomicBool::new(true),
+    }));
+    send(
+        &mut ws,
+        json!({"type":"subscribe_thread","subId":"old","threadId":id,"machine":remote()}),
+    )
+    .await;
+    let old = receive(&mut ws).await;
+    assert_eq!(
+        (old["subId"].as_str(), old["code"].as_str()),
+        (Some("old"), Some("remote_outdated"))
+    );
+    assert_eq!(
+        old["message"],
+        "stale display name runs an older GOAT 2; update it to open its threads"
+    );
+    old_server.abort();
+
+    // The peer-only route cannot be reached through the UI listener, even with its UI token.
+    let peer_url = mesh.url.replace("/ws", PEER_THREAD_PATH);
+    assert!(
+        tokio_tungstenite::connect_async(format!("{peer_url}?token=ui-token"))
+            .await
+            .is_err()
+    );
+    drop(ws);
+    mesh.close().await;
+}

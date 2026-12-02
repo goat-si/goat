@@ -6,6 +6,8 @@ export interface AgentEntry {
   origin: AgentOrigin
   parentThreadId: string
   childThreadId: string | null
+  /** Scoped identity for reading; childThreadId remains the command target. */
+  viewThreadId?: string
   itemId: string | null
   runId: string | null
   driver: string | null

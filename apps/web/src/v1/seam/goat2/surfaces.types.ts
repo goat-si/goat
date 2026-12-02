@@ -1017,6 +1017,9 @@ export interface V1ComposerEditorHandle {
   readonly clearTrigger: (trigger: V1ComposerTriggerMatch) => void;
 }
 
+export declare function addComposerFolders(input: { readonly folders: ReadonlyArray<File>; readonly editor: V1ComposerEditorHandle | null | undefined; readonly remote?: boolean | undefined }): void;
+export declare function notifyFileAttachmentsUnavailable(): void;
+
 /** TipTap rich composer editor component (W5-S1/W5-S2/W5-S3). */
 export declare const V1ComposerEditor: import("react").ForwardRefExoticComponent<
   {
@@ -1036,6 +1039,7 @@ export declare const V1ComposerEditor: import("react").ForwardRefExoticComponent
     readonly onRemoveLargePaste?: (id: string) => void;
     readonly onExpandLargePaste?: (id: string) => void;
     readonly onPasteFiles?: (files: ReadonlyArray<File>) => void;
+    readonly onPasteFolders?: ((folders: ReadonlyArray<File>) => void) | undefined;
     readonly onTriggerEvent?: (event: V1ComposerTriggerEditorEvent) => void;
     readonly onEditorKeyDown?: (event: KeyboardEvent) => boolean;
   } & import("react").RefAttributes<V1ComposerEditorHandle>

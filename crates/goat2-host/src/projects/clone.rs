@@ -14,7 +14,8 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use goat2_contracts::{
-    ProjectCloneInput, ProjectCloneResult, ProjectText, SourceControlCloneProtocol,
+    ProjectCloneFailureReason, ProjectCloneInput, ProjectCloneResult, ProjectCloneStage,
+    ProjectText, SourceControlCloneProtocol,
 };
 use regex::Regex;
 
@@ -27,6 +28,109 @@ const CLONE_ENV: [(&str, &str); 3] = [
 ];
 /// Non-progress stderr lines kept for the failure text (v1 :373-376).
 const STDERR_TAIL: usize = 4;
+
+/// A single redraw from Git's clone progress stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitCloneProgressLine {
+    pub stage: ProjectCloneStage,
+    pub percent: Option<u8>,
+    pub detail: Option<String>,
+}
+
+/// Port of v1 gitCloneProgress.ts: parse each CR or LF delimited redraw separately.
+pub fn parse_git_clone_progress_line(line: &str) -> Option<GitCloneProgressLine> {
+    let line = line.trim();
+    let stage = if [
+        "remote: Enumerating objects",
+        "remote: Counting objects",
+        "remote: Compressing objects",
+    ]
+    .iter()
+    .any(|p| line.starts_with(p))
+    {
+        ProjectCloneStage::Counting
+    } else if line.starts_with("Receiving objects") {
+        ProjectCloneStage::Receiving
+    } else if line.starts_with("Resolving deltas") {
+        ProjectCloneStage::Resolving
+    } else if ["Updating files", "Checking out files", "Filtering content"]
+        .iter()
+        .any(|p| line.starts_with(p))
+    {
+        ProjectCloneStage::Checkout
+    } else {
+        return None;
+    };
+    static PERCENT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r":\s+(\d+)%\s+\((\d+)/(\d+)\)(?s:(.*))$").expect("valid pattern")
+    });
+    let Some(c) = PERCENT.captures(line) else {
+        return Some(GitCloneProgressLine {
+            stage,
+            percent: None,
+            detail: None,
+        });
+    };
+    let tail = c.get(4).map_or("", |m| m.as_str()).trim_end();
+    let tail = tail.strip_suffix(", done.").unwrap_or(tail).trim_end();
+    if !tail.is_empty() && !tail.starts_with(',') {
+        return Some(GitCloneProgressLine {
+            stage,
+            percent: None,
+            detail: None,
+        });
+    }
+    let detail = tail.strip_prefix(',').unwrap_or("").trim();
+    Some(GitCloneProgressLine {
+        stage,
+        percent: Some(c[1].parse::<u128>().unwrap_or(u128::MAX).min(100) as u8),
+        detail: (!detail.is_empty() && detail != "done.").then(|| detail.to_owned()),
+    })
+}
+
+/// Git LFS reports filtering as checkout progress.
+pub fn is_git_filter_progress_line(line: &str) -> bool {
+    line.trim_start().starts_with("Filtering content")
+}
+
+/// Classify trusted Git diagnostics, excluding remote hook output (v1 gitFailureClassification.ts).
+pub fn classify_git_clone_failure(stderr: &str) -> ProjectCloneFailureReason {
+    static TRUSTED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^(?:(?:fatal|error):|!\s|\s+!\s)").expect("valid pattern"));
+    static SSH: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)permission denied \((?:publickey|password|keyboard-interactive)|permission denied, please try again|host key verification failed").expect("valid pattern")
+    });
+    static AUTH: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)authentication failed|could not read username|could not read password|permission denied \([a-z-]+(?:,[a-z-]+)*\)|permission denied, please try again").expect("valid pattern")
+    });
+    static HOST_KEY: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)host key verification failed").expect("valid pattern"));
+    static UNREACHABLE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)could not read from remote repository|does not appear to be a git repository|repository .+ not found").expect("valid pattern")
+    });
+    static EXISTS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)fatal: '[^']+' already exists|destination path .+ already exists")
+            .expect("valid pattern")
+    });
+    let trusted = stderr
+        .lines()
+        .filter(|line| {
+            TRUSTED.is_match(line) || (!line.starts_with("remote:") && SSH.is_match(line))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    if AUTH.is_match(&trusted) {
+        ProjectCloneFailureReason::AuthenticationFailed
+    } else if HOST_KEY.is_match(&trusted) {
+        ProjectCloneFailureReason::HostKeyUnverified
+    } else if UNREACHABLE.is_match(&trusted) {
+        ProjectCloneFailureReason::RemoteUnreachable
+    } else if EXISTS.is_match(&trusted) {
+        ProjectCloneFailureReason::PathAlreadyExists
+    } else {
+        ProjectCloneFailureReason::CloneFailed
+    }
+}
 
 /// Whether a failed clone may have left anything behind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +146,7 @@ pub enum CloneEffect {
 #[error("{detail}")]
 pub struct CloneError {
     pub detail: String,
+    pub reason: ProjectCloneFailureReason,
     /// Set when git refused over SSH (authentication or host key), so an HTTPS retry may help.
     pub ssh_rejection: bool,
     pub effect: CloneEffect,
@@ -52,6 +157,7 @@ impl CloneError {
     fn new(detail: impl Into<String>) -> Self {
         Self {
             detail: detail.into(),
+            reason: ProjectCloneFailureReason::CloneFailed,
             ssh_rejection: false,
             effect: CloneEffect::None,
         }
@@ -65,6 +171,11 @@ impl CloneError {
         }
     }
 
+    fn with_reason(mut self, reason: ProjectCloneFailureReason) -> Self {
+        self.reason = reason;
+        self
+    }
+
     fn with_effect(mut self, effect: CloneEffect) -> Self {
         self.effect = effect;
         self
@@ -73,11 +184,22 @@ impl CloneError {
 
 /// How long a clone may run; `None` = no deadline (v1's MCP handler passes `timeoutMs: null`,
 /// apps/server/src/mcp/toolkits/project/handlers.ts:237).
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct CloneOptions {
     pub timeout: Option<Duration>,
     /// The git program; `None` = `git` on PATH (tests use a stub).
     pub git: Option<PathBuf>,
+    pub on_progress: Option<std::sync::Arc<dyn Fn(GitCloneProgressLine) + Send + Sync>>,
+}
+
+impl std::fmt::Debug for CloneOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CloneOptions")
+            .field("timeout", &self.timeout)
+            .field("git", &self.git)
+            .field("on_progress", &self.on_progress.is_some())
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -327,9 +449,10 @@ fn check_destination(destination: &Path) -> Result<bool, CloneError> {
     match std::fs::read_dir(destination) {
         Ok(mut entries) => {
             if entries.next().is_some() {
-                return Err(CloneError::new(
-                    "Destination path already exists and is not empty.",
-                ));
+                return Err(
+                    CloneError::new("Destination path already exists and is not empty.")
+                        .with_reason(ProjectCloneFailureReason::DestinationNotEmpty),
+                );
             }
             Ok(true)
         }
@@ -339,9 +462,10 @@ fn check_destination(destination: &Path) -> Result<bool, CloneError> {
                 .ok_or_else(|| CloneError::new("Choose a destination path before cloning."))?;
             Ok(false)
         }
-        Err(_) => Err(CloneError::new(
-            "Destination path already exists and is not a directory.",
-        )),
+        Err(_) => Err(
+            CloneError::new("Destination path already exists and is not a directory.")
+                .with_reason(ProjectCloneFailureReason::DestinationNotDirectory),
+        ),
     }
 }
 
@@ -402,6 +526,7 @@ fn in_progress(destination: &Path) -> CloneError {
         "Another clone into {} is in progress.",
         destination.display()
     ))
+    .with_reason(ProjectCloneFailureReason::CloneInProgress)
 }
 
 /// A held claim; dropping it frees the destination.
@@ -668,34 +793,63 @@ fn settle_git(child: std::process::Child, abort: bool) -> Option<std::process::E
 }
 
 /// Read git's stderr to its end, blocking: the redacted tail and the raw text (bounded) for the SSH check.
-fn read_stderr(stderr: std::process::ChildStderr) -> (Vec<String>, String) {
-    use std::io::BufRead;
-    let mut tail: Vec<String> = Vec::new();
+fn read_stderr(
+    mut stderr: std::process::ChildStderr,
+    callback: Option<std::sync::Arc<dyn Fn(GitCloneProgressLine) + Send + Sync>>,
+) -> (Vec<String>, String) {
+    use std::io::Read;
+    let mut tail = Vec::new();
     let mut all = String::new();
-    // Progress lines end in \r; split on both so each update is its own line.
-    let mut reader = std::io::BufReader::new(stderr);
-    let mut buf = Vec::new();
-    loop {
-        buf.clear();
-        match reader.read_until(b'\n', &mut buf) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
+    let mut pending = Vec::new();
+    let mut bytes = [0u8; 4096];
+    let mut consume = |piece: &[u8]| {
+        let line = String::from_utf8_lossy(piece);
+        let line = line.trim();
+        if line.is_empty() {
+            return;
         }
-        for piece in String::from_utf8_lossy(&buf).split('\r') {
-            let line = piece.trim();
-            if line.is_empty() || line.starts_with("Cloning into") || is_progress(line) {
-                continue;
+        if let Some(mut progress) = parse_git_clone_progress_line(line) {
+            progress.detail = progress.detail.map(|s| redact_url_credentials(&s));
+            if let Some(callback) = &callback {
+                callback(progress);
             }
+            return;
+        }
+        if line.starts_with("Cloning into") || is_progress(line) {
+            return;
+        }
+        if all.len() < 64 * 1024 {
+            let available = (64 * 1024 - all.len()).min(line.len());
+            let mut end = available;
+            while !line.is_char_boundary(end) {
+                end -= 1;
+            }
+            all.push_str(&line[..end]);
             if all.len() < 64 * 1024 {
-                all.push_str(line);
                 all.push('\n');
             }
-            tail.push(redact_url_credentials(line));
-            if tail.len() > STDERR_TAIL {
-                tail.remove(0);
+        }
+        tail.push(redact_url_credentials(line));
+        if tail.len() > STDERR_TAIL {
+            tail.remove(0);
+        }
+    };
+    loop {
+        match stderr.read(&mut bytes) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                for &byte in &bytes[..n] {
+                    if byte == b'\r' || byte == b'\n' {
+                        consume(&pending);
+                        pending.clear();
+                    } else if pending.len() < 64 * 1024 {
+                        pending.push(byte);
+                    }
+                }
             }
         }
     }
+    consume(&pending);
     (tail, all)
 }
 
@@ -730,12 +884,17 @@ async fn run_clone(
     clone_url: &str,
     options: &CloneOptions,
     process: &mut GitProcess,
+    mut cancel: Option<&mut tokio::sync::watch::Receiver<bool>>,
 ) -> Result<(), CloneError> {
     static QUERY_AFTER_HOST: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)^([a-z][a-z0-9+.-]*://[^/?#]+)\?").expect("valid pattern")
     });
     // Git misreads @ in a pathless URL's query as userinfo (v1 :389).
     let normalized = QUERY_AFTER_HOST.replace(clone_url, "$1/?").into_owned();
+    if cancel.as_ref().is_some_and(|rx| *rx.borrow()) {
+        return Err(CloneError::unknown("The clone was cancelled.")
+            .with_reason(ProjectCloneFailureReason::Cancelled));
+    }
     // A previous attempt (the SSH try before the HTTPS retry) is fully stopped first.
     process.settle(true).await;
     let program = options.git.clone().unwrap_or_else(|| PathBuf::from("git"));
@@ -745,6 +904,12 @@ async fn run_clone(
     // git runs inside the pinned folder and clones into it as `.` (an existing empty folder, as v1 allows).
     folder.enter(&mut command);
     command
+        .args([
+            "-c",
+            "protocol.ext.allow=never",
+            "-c",
+            "protocol.fd.allow=never",
+        ])
         .arg("clone")
         .arg("--progress")
         .arg("--")
@@ -754,27 +919,52 @@ async fn run_clone(
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped());
-    let mut child = command
-        .spawn()
-        .map_err(|e| CloneError::new(format!("git could not start: {e}")))?;
+    let mut child = command.spawn().map_err(|e| {
+        let reason = if e.kind() == std::io::ErrorKind::NotFound {
+            ProjectCloneFailureReason::GitUnavailable
+        } else {
+            ProjectCloneFailureReason::CloneFailed
+        };
+        CloneError::new(format!("git could not start: {e}")).with_reason(reason)
+    })?;
     let stderr = child.stderr.take().expect("stderr is piped");
     process.child = Some(child);
-    let reader = tokio::task::spawn_blocking(move || read_stderr(stderr));
-    let timed_out = match options.timeout {
-        None => {
-            git_exited(process).await;
-            false
+    let callback = options.on_progress.clone();
+    let reader = tokio::task::spawn_blocking(move || read_stderr(stderr, callback));
+    let wait = async {
+        match options.timeout {
+            Some(limit) => tokio::time::timeout(limit, git_exited(process))
+                .await
+                .is_err(),
+            None => {
+                git_exited(process).await;
+                false
+            }
         }
-        Some(limit) => tokio::time::timeout(limit, git_exited(process))
-            .await
-            .is_err(),
     };
-    let status = process.settle(timed_out).await;
-    if timed_out {
-        return Err(CloneError::unknown(format!(
-            "The clone timed out after {}s.",
-            options.timeout.unwrap_or_default().as_secs()
-        )));
+    let outcome = tokio::select! {
+        timed_out = wait => if timed_out { Some(ProjectCloneFailureReason::Timeout) } else { None },
+        _ = async {
+            if let Some(rx) = cancel.as_mut() {
+                loop {
+                    if *rx.borrow() { return; }
+                    if rx.changed().await.is_err() { break; }
+                }
+            }
+            std::future::pending::<()>().await
+        } => Some(ProjectCloneFailureReason::Cancelled),
+    };
+    let status = process.settle(outcome.is_some()).await;
+    if let Some(reason) = outcome {
+        let detail = if reason == ProjectCloneFailureReason::Cancelled {
+            "The clone was cancelled.".to_owned()
+        } else {
+            format!(
+                "The clone timed out after {}s.",
+                options.timeout.unwrap_or_default().as_secs()
+            )
+        };
+        return Err(CloneError::unknown(detail).with_reason(reason));
     }
     // The group is gone, so stderr has closed unless a helper left the group; do not wait on such a helper forever.
     let (tail, all) = tokio::time::timeout(Duration::from_secs(5), reader)
@@ -792,6 +982,7 @@ async fn run_clone(
             tail.join(" ")
         },
         ssh_rejection: is_ssh_rejection(&all),
+        reason: classify_git_clone_failure(&all),
         effect: CloneEffect::Unknown,
     })
 }
@@ -826,9 +1017,10 @@ pub fn admit_clone(
             ));
         }
         None => {
-            return Err(CloneError::new(
-                "Enter a repository path or clone URL before cloning.",
-            ));
+            return Err(
+                CloneError::new("Enter a repository path or clone URL before cloning.")
+                    .with_reason(ProjectCloneFailureReason::InvalidUrl),
+            );
         }
     };
     let id = NEXT_PERMIT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -868,6 +1060,30 @@ pub async fn execute_admitted_clone(
     permit: ClonePermit,
     options: CloneOptions,
 ) -> Result<ProjectCloneResult, CloneError> {
+    execute_admitted_clone_with_cancel(permit, options, None)
+        .await
+        .map(|(result, _)| result)
+        .map_err(|(error, _)| error)
+}
+
+pub async fn execute_admitted_clone_with_cancel(
+    permit: ClonePermit,
+    options: CloneOptions,
+    mut cancel: Option<tokio::sync::watch::Receiver<bool>>,
+) -> Result<(ProjectCloneResult, bool), (CloneError, bool)> {
+    let mut created = false;
+    let result = execute_clone_inner(permit, options, &mut cancel, &mut created).await;
+    result
+        .map(|result| (result, created))
+        .map_err(|error| (error, created))
+}
+
+async fn execute_clone_inner(
+    permit: ClonePermit,
+    options: CloneOptions,
+    cancel: &mut Option<tokio::sync::watch::Receiver<bool>>,
+    created: &mut bool,
+) -> Result<ProjectCloneResult, CloneError> {
     let ClonePermit {
         destination,
         claim,
@@ -889,6 +1105,7 @@ pub async fn execute_admitted_clone(
                 .ok_or_else(|| CloneError::new("Choose a destination path before cloning."))?;
             std::fs::create_dir_all(parent).map_err(|e| CloneError::unknown(e.to_string()))?;
             std::fs::create_dir(&destination).map_err(|e| CloneError::unknown(e.to_string()))?;
+            *created = true;
         }
         let effect = if existed {
             CloneEffect::None
@@ -915,17 +1132,26 @@ pub async fn execute_admitted_clone(
         child: None,
         claim: std::sync::Arc::new(claim),
     };
-    let cloned_url = match run_clone(&folder, &remote_url, &options, &mut process).await {
+    let cloned_url = match run_clone(
+        &folder,
+        &remote_url,
+        &options,
+        &mut process,
+        cancel.as_mut(),
+    )
+    .await
+    {
         Ok(()) => remote_url.clone(),
         Err(ssh_error) if ssh_error.ssh_rejection && https_fallback.is_some() => {
             let https = https_fallback.clone().expect("checked above");
-            match run_clone(&folder, &https, &options, &mut process).await {
+            match run_clone(&folder, &https, &options, &mut process, cancel.as_mut()).await {
                 Ok(()) => https,
                 Err(https_error) => {
                     return Err(CloneError::unknown(format!(
                         "{} Cloning over HTTPS instead also failed: {}",
                         ssh_error.detail, https_error.detail
-                    )));
+                    ))
+                    .with_reason(https_error.reason));
                 }
             }
         }
@@ -951,9 +1177,335 @@ pub async fn clone_repository(
     execute_admitted_clone(admit_clone(input, home)?, options).await
 }
 
+/// A URL accepted from the clone UI, with credentials removed for display.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NormalizedWsCloneUrl {
+    pub clone_url: String,
+    pub redacted_url: String,
+    pub repo_name: String,
+}
+
+pub fn validate_and_normalize_ws_clone_url(
+    raw: &str,
+    protocol: Option<SourceControlCloneProtocol>,
+) -> Result<NormalizedWsCloneUrl, CloneError> {
+    let invalid = || {
+        CloneError::new("Invalid repository URL.")
+            .with_reason(ProjectCloneFailureReason::InvalidUrl)
+    };
+    if raw.is_empty()
+        || raw.chars().any(|c| c.is_control() || c.is_whitespace())
+        || raw.starts_with('-')
+        || raw.contains("::")
+        || raw.contains('\\')
+    {
+        return Err(invalid());
+    }
+    let allowed_segment = |s: &str| {
+        !s.is_empty()
+            && !s.starts_with('-')
+            && s != "."
+            && s != ".."
+            && s.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+    };
+    let (clone_url, path) = if raw.contains("://") {
+        let url = url::Url::parse(raw).map_err(|_| invalid())?;
+        let scheme = url.scheme();
+        if !matches!(scheme, "http" | "https" | "ssh" | "file") {
+            return Err(invalid());
+        }
+        // Examine the original path before URL normalization can erase dot segments.
+        let authority_and_path = raw.split_once("://").ok_or_else(invalid)?.1;
+        let raw_path = authority_and_path
+            .find('/')
+            .map(|i| &authority_and_path[i..])
+            .ok_or_else(invalid)?;
+        let raw_path = raw_path.split(['?', '#']).next().unwrap_or("");
+        let decoded = percent_decode(raw_path).ok_or_else(invalid)?;
+        if decoded.contains('\\')
+            || decoded.chars().any(char::is_control)
+            || decoded.split('/').any(|p| p == "." || p == "..")
+            || decoded.trim_matches('/').is_empty()
+        {
+            return Err(invalid());
+        }
+        if scheme == "file" {
+            if !authority_and_path.starts_with('/')
+                || url.host_str().is_some()
+                || !decoded.starts_with('/')
+                || decoded.starts_with("/-")
+            {
+                return Err(invalid());
+            }
+        } else {
+            let host = url
+                .host_str()
+                .filter(|h| !h.is_empty() && !h.starts_with('-'))
+                .ok_or_else(invalid)?;
+            let _ = host;
+            if scheme == "ssh"
+                && percent_decode(url.username())
+                    .ok_or_else(invalid)?
+                    .starts_with('-')
+            {
+                return Err(invalid());
+            }
+        }
+        (raw.to_owned(), decoded)
+    } else if let Some((authority, path)) = raw.split_once(':') {
+        let (user, host) = authority.split_once('@').ok_or_else(invalid)?;
+        if !allowed_segment(user)
+            || !allowed_segment(host)
+            || host.contains("..")
+            || path.starts_with('/')
+            || path.starts_with('-')
+            || path.contains("..")
+            || path.split('/').any(|s| !allowed_segment(s))
+        {
+            return Err(invalid());
+        }
+        (raw.to_owned(), path.to_owned())
+    } else {
+        let parts: Vec<_> = raw.split('/').collect();
+        if parts.len() != 2 || !parts.iter().all(|s| allowed_segment(s)) {
+            return Err(invalid());
+        }
+        let repo = parts[1].strip_suffix(".git").unwrap_or(parts[1]);
+        if repo.is_empty() {
+            return Err(invalid());
+        }
+        let url = if matches!(protocol, Some(SourceControlCloneProtocol::Ssh)) {
+            format!("git@github.com:{}/{repo}.git", parts[0])
+        } else {
+            format!("https://github.com/{}/{repo}.git", parts[0])
+        };
+        (url, parts[1].to_owned())
+    };
+    let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+    let name = name.strip_suffix(".git").unwrap_or(name);
+    if name.is_empty() {
+        return Err(invalid());
+    }
+    Ok(NormalizedWsCloneUrl {
+        redacted_url: redact_remote_url(&clone_url),
+        clone_url,
+        repo_name: name.to_owned(),
+    })
+}
+
+/// Canonicalize the closest existing ancestor without accepting missing symlinks or traversal.
+pub fn canonicalize_with_nonexistent_tail(path: &Path) -> Result<PathBuf, String> {
+    use std::path::Component;
+    if !path.is_absolute()
+        || path
+            .to_string_lossy()
+            .split('/')
+            .any(|part| part == "." || part == "..")
+        || path
+            .components()
+            .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+    {
+        return Err("Path must be absolute and contain no traversal.".into());
+    }
+    let mut ancestor = path;
+    let mut tail = Vec::new();
+    loop {
+        match std::fs::symlink_metadata(ancestor) {
+            Ok(_) => {
+                let mut result = std::fs::canonicalize(ancestor).map_err(|e| e.to_string())?;
+                for part in tail.iter().rev() {
+                    result.push(part);
+                }
+                return Ok(result);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                tail.push(
+                    ancestor
+                        .file_name()
+                        .ok_or_else(|| "No existing ancestor.".to_owned())?
+                        .to_os_string(),
+                );
+                ancestor = ancestor
+                    .parent()
+                    .ok_or_else(|| "No existing ancestor.".to_owned())?;
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+}
+
+pub fn default_clone_allowed_roots(
+    named_projects_root: &Path,
+    home: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut roots = vec![named_projects_root.to_path_buf()];
+    if let Some(home) = home
+        && !roots.iter().any(|r| r == home)
+    {
+        roots.push(home.to_path_buf());
+    }
+    roots
+}
+
+pub fn validate_ws_clone_destination(
+    raw: &str,
+    home: Option<&Path>,
+    allowed_roots: &[PathBuf],
+    data_dir: &Path,
+    named_projects_root: &Path,
+) -> Result<PathBuf, CloneError> {
+    let dest = validate_clone_path(raw, home, allowed_roots, data_dir, named_projects_root)?;
+    check_destination(&dest)?;
+    Ok(dest)
+}
+
+pub(crate) fn validate_clone_path(
+    raw: &str,
+    home: Option<&Path>,
+    allowed_roots: &[PathBuf],
+    data_dir: &Path,
+    named_projects_root: &Path,
+) -> Result<PathBuf, CloneError> {
+    let invalid = || {
+        CloneError::new("Destination is outside the allowed roots.")
+            .with_reason(ProjectCloneFailureReason::DestinationOutsideAllowedRoots)
+    };
+    if raw.trim().is_empty() || raw.chars().any(char::is_control) || raw.starts_with('-') {
+        return Err(invalid());
+    }
+    let path = if raw == "~" {
+        home.ok_or_else(invalid)?.to_path_buf()
+    } else if let Some(rest) = raw.strip_prefix("~/") {
+        home.ok_or_else(invalid)?.join(rest)
+    } else {
+        PathBuf::from(raw)
+    };
+    if !path.is_absolute()
+        || path.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir | std::path::Component::CurDir
+            )
+        })
+        || std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink())
+    {
+        return Err(invalid());
+    }
+    let dest = canonicalize_with_nonexistent_tail(&path).map_err(|_| invalid())?;
+    let mut permitted = false;
+    for root in allowed_roots {
+        let root = canonicalize_with_nonexistent_tail(root).map_err(|_| invalid())?;
+        permitted |= dest.starts_with(&root) && dest != root;
+    }
+    let data = canonicalize_with_nonexistent_tail(data_dir).map_err(|_| invalid())?;
+    let named = canonicalize_with_nonexistent_tail(named_projects_root).map_err(|_| invalid())?;
+    if !permitted || (dest.starts_with(&data) && !(dest.starts_with(&named) && dest != named)) {
+        return Err(invalid());
+    }
+    Ok(dest)
+}
+
+/// Explicitly discard only a clone-owned folder or contents, after validating its path again.
+pub fn discard_partial_clone(
+    destination: &Path,
+    created_by_clone: bool,
+    allowed_roots: &[PathBuf],
+    data_dir: &Path,
+    named_projects_root: &Path,
+) -> Result<(), CloneError> {
+    let raw = destination
+        .to_str()
+        .ok_or_else(|| CloneError::new("Invalid destination."))?;
+    let path = validate_clone_path(raw, None, allowed_roots, data_dir, named_projects_root)?;
+    let entries = match std::fs::read_dir(&path) {
+        Ok(entries) => entries
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| CloneError::new(e.to_string()))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => {
+            return Err(CloneError::new(e.to_string())
+                .with_reason(ProjectCloneFailureReason::DestinationNotDirectory));
+        }
+    };
+    if !entries.is_empty() && !entries.iter().any(|e| e.file_name() == ".git") {
+        return Err(CloneError::new("Refusing to remove unrelated files.")
+            .with_reason(ProjectCloneFailureReason::DestinationNotEmpty));
+    }
+    let remove = || -> std::io::Result<()> {
+        if created_by_clone {
+            std::fs::remove_dir_all(&path)
+        } else {
+            for entry in std::fs::read_dir(&path)? {
+                let entry = entry?;
+                if entry.file_type()?.is_dir() {
+                    std::fs::remove_dir_all(entry.path())?;
+                } else {
+                    std::fs::remove_file(entry.path())?;
+                }
+            }
+            Ok(())
+        }
+    };
+    for attempt in 0..5 {
+        match remove() {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) if attempt == 4 => return Err(CloneError::new(e.to_string())),
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+        }
+    }
+    unreachable!()
+}
+
 #[cfg(test)]
 mod redaction_tests {
-    use super::{redact_remote_url, redact_url_credentials};
+    use super::{
+        classify_git_clone_failure, is_git_filter_progress_line, parse_git_clone_progress_line,
+        redact_remote_url, redact_url_credentials,
+    };
+    use goat2_contracts::{ProjectCloneFailureReason as Reason, ProjectCloneStage as Stage};
+
+    #[test]
+    fn progress_lines_follow_git_stages_and_trim_done() {
+        for (line, stage) in [
+            ("remote: Enumerating objects: 2, done.", Stage::Counting),
+            (
+                "Receiving objects: 101% (2/2), 1 MiB | 1 MiB/s, done.",
+                Stage::Receiving,
+            ),
+            ("Resolving deltas: 50% (1/2)", Stage::Resolving),
+            ("Filtering content: 10% (1/10)", Stage::Checkout),
+        ] {
+            assert_eq!(parse_git_clone_progress_line(line).unwrap().stage, stage);
+        }
+        let progress =
+            parse_git_clone_progress_line("Receiving objects: 101% (2/2), 1 MiB | 1 MiB/s, done.")
+                .unwrap();
+        assert_eq!(progress.percent, Some(100));
+        assert_eq!(progress.detail.as_deref(), Some("1 MiB | 1 MiB/s"));
+        assert!(is_git_filter_progress_line(" Filtering content: 1%"));
+        assert!(parse_git_clone_progress_line("remote: unrelated").is_none());
+    }
+
+    #[test]
+    fn classification_ignores_remote_hook_diagnostics() {
+        for (text, reason) in [
+            ("fatal: Authentication failed", Reason::AuthenticationFailed),
+            ("Host key verification failed", Reason::HostKeyUnverified),
+            (
+                "fatal: Could not read from remote repository",
+                Reason::RemoteUnreachable,
+            ),
+            (
+                "fatal: destination path 'x' already exists",
+                Reason::PathAlreadyExists,
+            ),
+            ("remote: fatal: Authentication failed", Reason::CloneFailed),
+        ] {
+            assert_eq!(classify_git_clone_failure(text), reason);
+        }
+    }
 
     #[test]
     fn redact_url_credentials_applies_shared_ruleset_alongside_url_stripping() {

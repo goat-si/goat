@@ -688,6 +688,11 @@ cp "$HOST_BIN" "$RES/bin/goat2-host"
 cp "$CLI_BIN" "$RES/bin/goat2"
 cp "$BRIDGE_BIN" "$RES/bin/goat2-acp-mcp-bridge"
 cp "$SCREEN_CELL_BIN" "$RES/bin/goat2-screen-cell"
+xcrun swiftc -O -gnone -target "$(uname -m)-apple-macos13.0" \
+  -framework Foundation -framework AppKit -framework AuthenticationServices \
+  apps/desktop/native/passkey-helper/*.swift -o "$OUT/goat2-passkey-helper"
+install -m 755 "$OUT/goat2-passkey-helper" "$RES/bin/goat2-passkey-helper"
+rm -f "$OUT/goat2-passkey-helper"
 install -m 755 "$HC_STAGE/herdr-core" "$RES/bin/hc"
 mkdir -p "$RES/herdr-core"
 cp "$HC_STAGE/LICENSE" "$HC_STAGE/THIRD-PARTY-NOTICES" "$RES/herdr-core/"
@@ -715,8 +720,14 @@ fi
 node apps/desktop/scripts/sign-macos-ad-hoc.ts "${SIGN_APP_ARGS[@]}"
 codesign --verify --deep --strict "$APP"
 codesign --verify --strict "$RES/bin/goat2-host"
+codesign --verify --strict "$RES/bin/goat2-passkey-helper"
 [[ -x "$RES/bin/goat2" ]] && codesign --verify --strict "$RES/bin/goat2"
 APP_TEAM="$(codesign -dvvv "$APP" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+PASSKEY_TEAM="$(codesign -dvvv "$RES/bin/goat2-passkey-helper" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+if [[ -n "$APP_TEAM" && "$APP_TEAM" != "not set" && "$PASSKEY_TEAM" != "$APP_TEAM" ]]; then
+  echo "goat2-passkey-helper TeamIdentifier '$PASSKEY_TEAM' does not match $APP_NAME TeamIdentifier '$APP_TEAM': not installing" >&2
+  exit 1
+fi
 HOST_TEAM="$(codesign -dvvv "$RES/bin/goat2-host" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
 if [[ -n "$APP_TEAM" && "$APP_TEAM" != "not set" && "$HOST_TEAM" != "$APP_TEAM" ]]; then
   echo "goat2-host TeamIdentifier '$HOST_TEAM' does not match $APP_NAME TeamIdentifier '$APP_TEAM': not installing" >&2
@@ -760,6 +771,11 @@ FORGE_CHECK="$(printf '%s\n%s\n' \
 CLI_CHECK="$(env -i "$RES/bin/goat2" --help 2>&1 || true)"
 [[ "$CLI_CHECK" == *"Usage: goat2"* ]] \
   || { echo "the bundled goat2 CLI does not run: not installing $APP_NAME" >&2; exit 1; }
+# The bundled macOS passkey helper must run its read-only probe cleanly.
+PASSKEY_CHECK="$(env -i "$RES/bin/goat2-passkey-helper" --probe)" \
+  || { echo "the bundled passkey helper failed to run: not installing $APP_NAME" >&2; exit 1; }
+[[ "$PASSKEY_CHECK" == *'"status":"ok"'* && "$PASSKEY_CHECK" == *'"helper":"goat2-passkey-helper"'* ]] \
+  || { echo "the bundled passkey helper failed its probe: not installing $APP_NAME" >&2; exit 1; }
 # Without its endpoint the bridge refuses with this message and exit 2: proof the bundled binary runs.
 BRIDGE_CHECK="$(env -i "$RES/bin/goat2-acp-mcp-bridge" </dev/null 2>&1 || true)"
 [[ "$BRIDGE_CHECK" == *"requires GOAT_ACP_MCP_ENDPOINT"* ]] \

@@ -920,12 +920,66 @@ fn map_transport_io_error(err: &std::io::Error) -> PasskeyError {
 }
 
 #[cfg(unix)]
+fn strip_ansi_and_markup(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\u{1b}' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\u{07}' {
+                            break;
+                        }
+                        if next == '\u{1b}' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => {}
+            }
+            continue;
+        }
+        if ch == '<' {
+            let mut lookahead = chars.clone();
+            let mut closed = false;
+            for next in lookahead.by_ref() {
+                if next == '>' {
+                    closed = true;
+                    break;
+                }
+            }
+            if closed {
+                chars = lookahead;
+                continue;
+            }
+        }
+        out.push(ch);
+    }
+    out
+}
+
+#[cfg(unix)]
 fn sanitize_bridge_detail(raw: Option<&str>, fallback: &str) -> String {
     let Some(detail) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return fallback.to_owned();
     };
     let redacted = redact::redact_text(detail);
-    let cleaned: String = redacted
+    let stripped = strip_ansi_and_markup(&redacted);
+    let cleaned: String = stripped
         .chars()
         .filter(|c| !c.is_control())
         .take(MAX_BRIDGE_DETAIL_CHARS)
@@ -933,7 +987,7 @@ fn sanitize_bridge_detail(raw: Option<&str>, fallback: &str) -> String {
     if cleaned.trim().is_empty() {
         fallback.to_owned()
     } else {
-        cleaned
+        cleaned.trim().to_owned()
     }
 }
 
@@ -2415,6 +2469,56 @@ mod tests {
             let bridge = UnixSocketMacPasskeyBridge::from_env();
             assert_eq!(bridge.socket_path(), Some(Path::new(test_sock)));
             assert_eq!(bridge.auth_token.as_deref(), Some(test_token));
+        }
+
+        #[test]
+        fn sanitize_bridge_detail_strips_ansi_and_html_markup() {
+            let styled = "\u{1b}[31m<b>macOS</b>\u{1b}[0m rejected <i>entitlement</i>\r\n";
+            let cleaned = sanitize_bridge_detail(Some(styled), "fallback");
+            assert_eq!(cleaned, "macOS rejected entitlement");
+            let empty_after_strip =
+                sanitize_bridge_detail(Some("\u{1b}[31m<b></b>\u{1b}[0m"), "fallback");
+            assert_eq!(empty_after_strip, "fallback");
+        }
+
+        #[tokio::test]
+        async fn host_open_wires_default_passkey_backend_for_production_reachability() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let (lane_store, _) = crate::store::LaneAStore::open(dir.path()).expect("store");
+            let store: Arc<dyn crate::store::ThreadStore> = Arc::new(lane_store);
+            let engine: Arc<dyn goat2_engine_api::EngineFactory> = Arc::new(
+                crate::engine::fake::FakeEngine::new(crate::engine::fake::FakeScript::default()),
+            );
+            let stall = crate::stall::StallRecorder::open(dir.path()).expect("stall recorder");
+            let opts = crate::core::HostOptions::new(
+                dir.path().to_path_buf(),
+                1,
+                "test-ui-token".to_owned(),
+                dir.path().to_string_lossy().into_owned(),
+            );
+            let host = crate::core::Host::open(opts, store, engine, stall).expect("open host");
+            let status = host.passkey_backend().status();
+            assert_eq!(status.platform, PasskeyPlatform::current());
+            assert!(status.requires_user_presence);
+            let blocked_err = host
+                .passkey_backend()
+                .assert(PasskeyAssertionRequest {
+                    rp_id: "accounts.google.com".to_owned(),
+                    origin: "https://accounts.google.com".to_owned(),
+                    challenge_b64url: sample_challenge(),
+                    allow_credential_ids_b64url: Vec::new(),
+                    user_verification: UserVerificationRequirement::Preferred,
+                    timeout_ms: 15_000,
+                })
+                .await
+                .expect_err("blocked IdP origin must fail closed through Host::passkey_backend()");
+            #[cfg(target_os = "macos")]
+            assert!(matches!(blocked_err, PasskeyError::BlockedOrigin { .. }));
+            #[cfg(not(target_os = "macos"))]
+            assert!(matches!(
+                blocked_err,
+                PasskeyError::UnsupportedPlatform { .. }
+            ));
         }
     }
 }

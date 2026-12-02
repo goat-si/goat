@@ -37,6 +37,96 @@ pub enum RemoveRefusal {
     Unknown(String),
 }
 
+impl RemoveRefusal {
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Busy(m)
+            | Self::MainCheckout(m)
+            | Self::ProjectFolder(m)
+            | Self::UnsavedWork(m)
+            | Self::InUse(m)
+            | Self::NotAWorktree(m)
+            | Self::Unavailable(m)
+            | Self::Conflict(m)
+            | Self::DefaultBranch(m)
+            | Self::Unknown(m) => m,
+        }
+    }
+}
+
+/// Stop only eligible bound sessions, and only when every observed holder belongs to one of
+/// their process groups. The normal removal still acquires its lease and checks holders again.
+async fn stop_cleanup_sessions(host: &crate::core::Host, facts: &WorktreeFacts) {
+    let ctx = match host_context(host) {
+        Ok(ctx) => ctx,
+        Err(_) => return,
+    };
+    let threads = threads_within(&ctx.threads, &facts.entry.path);
+    if threads
+        .iter()
+        .any(|t| t.busy || (t.unfinished && !t.archived))
+    {
+        return;
+    }
+    let ids: Vec<_> = threads
+        .iter()
+        .map(|t| goat2_contracts::ThreadId::from(t.thread_id.as_str()))
+        .collect();
+    let sessions: Vec<_> = {
+        let sessions = host.inner.sessions.lock().expect("sessions");
+        ids.iter()
+            .filter_map(|id| {
+                sessions.get(id).map(|(generation, session)| {
+                    (id.clone(), *generation, session.process_group_id())
+                })
+            })
+            .collect()
+    };
+    if sessions.is_empty() {
+        return;
+    }
+    let groups: Vec<i32> = sessions
+        .iter()
+        .filter_map(|(_, _, group)| *group)
+        .filter(|g| *g > 0)
+        .collect();
+    let handles = super::handles::find_open_handles().await;
+    if !handles.complete {
+        return;
+    }
+    let root = real(&facts.entry.path);
+    for (pid, path) in &handles.holders {
+        if !path.starts_with(&root) {
+            continue;
+        }
+        #[cfg(unix)]
+        {
+            let Ok(pid) = i32::try_from(*pid) else {
+                return;
+            };
+            // SAFETY: getpgid only reads the process group for this PID.
+            let group = unsafe { libc::getpgid(pid) };
+            if !groups.contains(&group) {
+                return;
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (pid, &groups);
+            return;
+        }
+    }
+    for (id, generation, _) in sessions {
+        if host
+            .stop_idle_session_for_workspace_generation(&id, Some(generation))
+            .await
+            .is_err()
+        {
+            return;
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct RemoveRequest {
     pub path: Option<PathBuf>,
@@ -257,6 +347,9 @@ async fn host_remove_worktree_with_path_inner(
             }
         });
     }
+    if request.cleanup {
+        stop_cleanup_sessions(host, &facts).await;
+    }
     let repository = facts.entry.repository.clone();
     let mut recoverable = None;
     let mut retained = false;
@@ -392,7 +485,7 @@ async fn host_remove_worktree_with_path_inner(
             } => {
                 if request.cleanup {
                     return Err(RemoveRefusal::Unknown(format!(
-                        "The folder was retained at {}: {reason}. Snapshot {snapshot_ref}.",
+                        "The folder was moved to trash at {} instead of deleted: {reason}. Snapshot {snapshot_ref}.",
                         recoverable_path.display()
                     )));
                 }
@@ -413,7 +506,7 @@ async fn host_remove_worktree_with_path_inner(
                 return Err(RemoveRefusal::Unknown(format!(
                     "The removal of {shown} did not finish: {reason}. Snapshot {snapshot_ref}{}.",
                     recoverable_path
-                        .map(|p| format!("; the folder is at {}", p.display()))
+                        .map(|p| format!("; the folder was moved to trash at {}", p.display()))
                         .unwrap_or_default()
                 )));
             }

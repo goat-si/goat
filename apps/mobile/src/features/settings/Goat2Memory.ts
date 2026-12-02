@@ -17,6 +17,21 @@ import type {
   MemoryV2Snapshot,
 } from "./MemoryV2Screen";
 
+export async function removeGoat2MemoryWithUndo(client: Goat2MemoryClient, path: string) {
+  const document = await Effect.runPromise(client[GOAT2_MEMORY_METHODS.readFile]({ path }));
+  await Effect.runPromise(client[GOAT2_MEMORY_METHODS.removeFile]({ path, baseRevision: document.revision }));
+  return { content: document.content };
+}
+
+export function undoGoat2MemoryRemove(client: Goat2MemoryClient, path: string, content: string) {
+  return Effect.runPromise(client[GOAT2_MEMORY_METHODS.writeFile]({ path, content, baseRevision: "" }).pipe(
+    Effect.catch((error) => error._tag === "Goat2CommandError" && error.reason === "memory_conflict"
+      ? Effect.succeed("conflict" as const)
+      : Effect.fail(error)),
+    Effect.map((result) => result === "conflict" ? result : "restored" as const),
+  ));
+}
+
 function groupForFile(entry: MemoryFileEntry): MemoryV2FileGroup {
   if (entry.hasConflict || entry.kind === "conflict") return "conflicts";
   switch (entry.kind) {
@@ -123,6 +138,7 @@ export function loadGoat2MemorySnapshot(
     }));
     const connectedPeers = peers.filter((peer) => peer.connected).length;
     return {
+      deviceId: status.deviceId,
       deviceLabel,
       memoryEnabled: status.enabled,
       hasGitDir: status.hasGitDir ?? false,

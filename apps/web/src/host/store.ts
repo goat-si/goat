@@ -7,6 +7,7 @@ import type {
 import { trimLiveLines } from "./liveLineWindow.ts";
 import { COMMAND_OUTPUT_TAIL_UTF16, isKnownTurnItem } from "@goat2/contracts-rs";
 import { presentFenced } from "./deriveThread.ts";
+import { threadKey, threadKeyParts } from "./threadIdentity.ts";
 
 export {
   askAnswer,
@@ -49,6 +50,7 @@ export interface ThreadView {
   /** reqId of the read_page in flight, if any; other page answers are stale. */
   pageReqId: string | null;
   pageError?: string | null;
+  subscriptionError?: string | null;
   /** Live text for unfinished items, by itemId (UTF-16 lengths match the host offsets). */
   streaming: Record<string, string>;
   /** What each unfinished item streams (text_append streamKind; the first delta fixes it, absent = assistant_text). */
@@ -406,6 +408,9 @@ export function cardsSettled(state: Pick<HostState, "cardsCaughtUp" | "machinesR
 /** Apply one host frame. Frames for a subscription that is not current are ignored. */
 export function apply(state: HostState, frame: HostFrame): ApplyResult {
   const none = (s: HostState): ApplyResult => ({ state: s, outgoing: [] });
+  if (frame.type !== "card_removed" && "threadId" in frame && "machine" in frame && frame.machine && typeof frame.threadId === "string" && !threadKeyParts(frame.threadId)) {
+    frame = { ...frame, threadId: threadKey(frame.threadId, frame.machine) } as HostFrame;
+  }
   switch (frame.type) {
     case "cards_reset": {
       if (frame.subId !== state.cardsSubId) return none(state);
@@ -443,25 +448,27 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
     }
     case "card_changed": {
       if (frame.subId !== state.cardsSubId) return none(state);
-      const prev = state.cards[frame.card.id];
+      const key = threadKey(frame.card.id, frame.card.machine);
+      const prev = state.cards[key];
       if (prev && prev.cardSeq > frame.card.cardSeq) return none(state);
       const nextCard = presentFenced(frame.card);
       if (prev === nextCard) {
-        return none(isEndedCardStatus(nextCard.status) ? clearEndedThreadTransient(state, nextCard.id, nextCard) : state);
+        return none(isEndedCardStatus(nextCard.status) ? clearEndedThreadTransient(state, key, nextCard) : state);
       }
-      const cards = { ...state.cards, [nextCard.id]: nextCard };
+      const cards = { ...state.cards, [key]: nextCard };
       // The run ended: the host may have cleared its running/streaming state without a line (interrupt, session drop).
       // needs_you keeps them: an approval or question opens while the run (and the tool awaiting it) is still live,
       // and the host does not resend the start after the answer (review P1 on a273536).
       if (isEndedCardStatus(nextCard.status)) {
-        return none(clearEndedThreadTransient({ ...state, cards }, nextCard.id, nextCard));
+        return none(clearEndedThreadTransient({ ...state, cards }, key, nextCard));
       }
       return none({ ...state, cards });
     }
     case "card_removed": {
       if (frame.subId !== state.cardsSubId) return none(state);
-      if (state.cards[frame.threadId] === undefined) return none(state);
-      const { [frame.threadId]: _gone, ...rest } = state.cards;
+      const key = threadKey(frame.threadId, frame.machine);
+      if (state.cards[key] === undefined) return none(state);
+      const { [key]: _gone, ...rest } = state.cards;
       return none({ ...state, cards: rest });
     }
     case "cards_caught_up":
@@ -479,7 +486,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
     }
     case "thread_reset":
       if (state.threads[frame.threadId]?.subId !== frame.subId) return none(state);
-      return none(dropToolOutput(withThread(state, frame.threadId, (t) => ({ ...emptyThread(t.threadId, t.subId), resetCount: t.resetCount + 1 })), frame.threadId));
+      return none(dropToolOutput(withThread(state, frame.threadId, (t) => ({ ...emptyThread(t.threadId, t.subId), resetCount: t.resetCount + 1, ...(frame.reason === "thread_missing" ? { subscriptionError: "Thread not found." } : {}) })), frame.threadId));
     case "thread_event": {
       const t = state.threads[frame.threadId];
       if (!t || t.subId !== frame.subId) return none(state);
@@ -550,7 +557,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
     case "thread_caught_up": {
       const t = state.threads[frame.threadId];
       if (!t || t.subId !== frame.subId) return none(state);
-      return none(withThread(state, frame.threadId, (v) => ({ ...v, caughtUp: true, cursor: frame.cursor,
+      return none(withThread(state, frame.threadId, (v) => ({ ...v, caughtUp: true, subscriptionError: null, cursor: frame.cursor,
         nativeAgents: frame.nativeAgents ?? v.checkpointFold?.nativeAgents,
         nativeAgentsTruncated: frame.nativeAgentsTruncated ?? v.checkpointFold?.nativeAgentsTruncated,
         nativeAgentsFrom: frame.nativeAgentsFrom ?? v.checkpointFold?.nativeAgentsFrom,
@@ -639,11 +646,18 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
     case "ping":
       return { state, outgoing: [{ type: "pong", at: frame.at }] };
     case "error":
+      // C5-28: payload_too_large skips one oversized line and keeps the subscription open; it is not a view failure.
+      if (frame.subId && frame.code !== "payload_too_large") {
+        for (const id in state.threads) {
+          const thread = state.threads[id];
+          if (thread?.subId === frame.subId) return none(withThread(state, id, (v) => ({ ...v, subscriptionError: frame.message || frame.code, caughtUp: false })));
+        }
+      }
       if (frame.reqId) {
         for (const id in state.threads) {
           const thread = state.threads[id];
           if (thread && thread.pageReqId === frame.reqId) {
-            return none(withThread(state, thread.threadId, (v) => ({ ...v, pageReqId: null, pageError: frame.message || frame.code })));
+            return none(withThread(state, id, (v) => ({ ...v, pageReqId: null, pageError: frame.message || frame.code })));
           }
         }
       }

@@ -23,7 +23,7 @@ const makeContents = (id: number, loadURL: (url: string) => Promise<void>, extra
     isFocused: () => true,
     focusedFrame: {},
     ipc: new NodeEvents.EventEmitter(),
-    session: { fetch: mock.fn() },
+    session: Object.assign(new NodeEvents.EventEmitter(), { fetch: mock.fn() }),
     navigationHistory: { canGoBack: () => false, canGoForward: () => false },
     debugger: Object.assign(new NodeEvents.EventEmitter(), {
       isAttached: () => false,

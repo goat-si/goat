@@ -423,6 +423,29 @@ pub trait WsHost: Send + Sync + 'static {
     ) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> {
         Err("this feed is not available yet".to_owned())
     }
+    fn watch_project_clones(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>>> {
+        None
+    }
+    fn start_project_clone(
+        &self,
+        _req: crate::projects::StartProjectCloneRequest,
+    ) -> Result<goat2_contracts::ProjectCloneStarted, Box<goat2_contracts::CommandError>> {
+        Err(Box::new(goat2_contracts::CommandError {
+            code: goat2_contracts::AgentSurfaceErrorCode::Unavailable,
+            reason: "not_available".into(),
+            message: "Project cloning is unavailable.".into(),
+            retryable: false,
+            details: None,
+        }))
+    }
+    async fn cancel_project_clone(
+        &self,
+        _id: &str,
+    ) -> Option<goat2_contracts::ProjectCloneActionResult> {
+        None
+    }
     /// Host settings, current value and every change; None = this host serves no settings.
     fn watch_settings(
         &self,
@@ -534,6 +557,10 @@ pub trait WsHost: Send + Sync + 'static {
     }
     /// Resolves the bound device id for an authenticated Pen 2 `pen_node_id`, when known.
     fn peer_device_id(&self, _pen_node_id: &str) -> Option<String> {
+        None
+    }
+    /// Authenticated peer transport for remote read-only UI streams.
+    fn peer_dialer(&self) -> Option<Arc<dyn crate::mcp::remote_dispatch::PeerDialer>> {
         None
     }
     /// The live fleet snapshot (lane C's fleet frame; stage A: this device alone, lane R-E).

@@ -202,6 +202,31 @@ describe("toolRowDecorationsByItem", () => {
     ]);
   });
 
+  it("keeps receipts and targets when a later partial update omits them", () => {
+    const full = dynamicToolItem("r1", "screen-partial", {
+      toolName: "goat_screen_run",
+      outputMeta: { screenRun: {
+        status: "running",
+        targets: [{ kind: "app", label: "Calculator" }],
+        calls: [{ method: "click", verb: "click", outcome: "unverifiable", durationMs: 12 }],
+      } },
+    });
+    const partial = dynamicToolItem("r1", "screen-partial", {
+      toolName: "goat_screen_run",
+      outputMeta: { screenRun: { status: "completed", durationMs: 40 } },
+    }, 2);
+    const map = toolRowDecorationsByItem([
+      completedLine(1, "r1", full),
+      completedLine(2, "r1", partial, 2),
+    ]);
+    expect(map.get("screen-partial")?.screenRun).toEqual({
+      status: "completed",
+      durationMs: 40,
+      targets: [{ kind: "app", label: "Calculator" }],
+      calls: [{ method: "click", verb: "click", outcome: "unverifiable", durationMs: 12 }],
+    });
+  });
+
   it("caches results by reference identity in cachedToolRowDecorations", () => {
     const lines = [
       completedLine(

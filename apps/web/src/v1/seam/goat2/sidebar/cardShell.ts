@@ -27,6 +27,7 @@ import { EnvironmentId, OrchestrationV2ThreadShell, ThreadId, type Orchestration
 import { presentThreadShell, type EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import { readLocalThreadOpens } from "../../state/threadOpens.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
+import { threadKey } from "../../../../host/threadIdentity.ts";
 
 /** The card fields the shell is built from (GOAT 2 ThreadCard, structurally). */
 export interface Goat2SidebarCard {
@@ -107,7 +108,8 @@ function rootOf(card: Goat2SidebarCard, cards: Readonly<Record<string, Goat2Side
   let at = card;
   const seen = new Set<string>();
   while (at.parent && !seen.has(at.id)) {
-    const next = cards[at.parent.threadId];
+    const candidate = cards[threadKey(at.parent.threadId, at.machine)] ?? cards[at.parent.threadId];
+    const next = candidate && cardEnvironmentId(candidate) === cardEnvironmentId(at) ? candidate : undefined;
     if (!next) break;
     seen.add(at.id);
     at = next;
@@ -132,7 +134,9 @@ function resolveLauncher(
   if (!LAUNCHER_KINDS.has(launcher.kind) || nonEmptyTrimmed(launcher.threadId) === null) return null;
   const rawEnvId = nonEmptyTrimmed(launcher.environmentId);
   const cardEnvId = cardEnvironmentId(card);
-  const launcherCard = cards[launcher.threadId];
+  const launcherCard = rawEnvId === null
+    ? cards[threadKey(launcher.threadId, card.machine)] ?? cards[launcher.threadId]
+    : cards[threadKey(launcher.threadId, { nodeId: rawEnvId })] ?? cards[launcher.threadId];
   if (rawEnvId === null) {
     const sameEnvCard = launcherCard && cardEnvironmentId(launcherCard) === cardEnvId ? launcherCard : undefined;
     return { environmentId: null, threadTitle: sameEnvCard?.title };

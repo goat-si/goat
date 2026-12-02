@@ -34,14 +34,15 @@ import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { ScreenCellImagesContext, screenCellImagesByToolItem } from "./screenCellThumbnails.tsx";
 import { ToolRowDecorationsContext, cachedToolRowDecorations } from "./toolRowDecorations.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
-import { useMainComposer } from "../../../../threads/mainComposer.ts";
 import { useWebT } from "../../../../i18n/index.ts";
+import { useMainComposer } from "../../../../threads/mainComposer.ts";
 import { useProviderEntries } from "../../../../providers/context.tsx";
 import { upgradeLegacyContextMessage } from "../../../packages/shared/src/composerContextLegacy.ts";
 import {
   collapseCapabilityContextForDraft,
   extractCapabilityContextForDisplay,
 } from "../composer/composerCapabilityContext.ts";
+import { composerDraftKeyForThread, setComposerDraftText } from "../composer/composerDraftStore.ts";
 import { runProjectScriptInDrawer, setProjectScriptRunError } from "../terminal/projectScriptRun.ts";
 import { useChildCardsForThread } from "./childSubagentRows.ts";
 import { installTimelineHost } from "./hostItems.ts";
@@ -64,6 +65,7 @@ import { ScrollToEndButton } from "./TimelineOverlays.tsx";
 import { ThreadFind } from "./ThreadFind.tsx";
 import { useTimelineFollow } from "./useTimelineFollow.ts";
 import { TurnForkMenu, type TurnForkMenuState } from "./TurnForkMenu.tsx";
+import { EditFromHereMenu, type EditFromHereMenuState } from "./EditFromHereMenu.tsx";
 import {
   CheckpointRollbackDialog,
   type CheckpointRollbackDialogRequest,
@@ -141,95 +143,9 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput {
   readonly onResumeComputerUse?: (() => void | Promise<unknown>) | undefined;
 }
 
-const RUN_STATUS: Record<string, OrchestrationV2RunStatus> = {
-  completed: "completed",
-  failed: "failed",
-  interrupted: "interrupted",
-  // The host lost track of the run (e.g. across a restart): v1 shows that as an interruption.
-  unknown: "interrupted",
-};
-
-const latestRunCache = new WeakMap<ReadonlyArray<Goat2RunSummary>, TimelineLatestRun | null>();
-
-function latestRunOf(runs: ReadonlyArray<Goat2RunSummary>): TimelineLatestRun | null {
-  if (latestRunCache.has(runs)) return latestRunCache.get(runs) ?? null;
-  const run = runs.at(-1);
-  const result = run
-    ? {
-        runId: RunId.make(run.runId),
-        status: run.finishedAt === null ? "running" as const : (RUN_STATUS[run.outcome ?? "unknown"] ?? "interrupted" as const),
-        startedAt: run.startedAt,
-        completedAt: run.finishedAt,
-      }
-    : null;
-  latestRunCache.set(runs, result);
-  return result;
-}
-
-const screenCellImagesCache = new WeakMap<Goat2ThreadInput["lines"], ReturnType<typeof screenCellImagesByToolItem>>();
-
-function cachedScreenCellImagesByToolItem(lines: Goat2ThreadInput["lines"]): ReturnType<typeof screenCellImagesByToolItem> {
-  const cached = screenCellImagesCache.get(lines);
-  if (cached) return cached;
-  const computed = screenCellImagesByToolItem(lines);
-  screenCellImagesCache.set(lines, computed);
-  return computed;
-}
-
-const noop = () => {};
-const NO_SUBSCRIBE = () => () => {};
-const READ_NULL_CARD = (): ThreadCard | null => null;
-const READ_FALSE = (): boolean => false;
-const NO_OPTIMISTIC_MESSAGES: ReadonlyArray<ChatMessage> = [];
-const reportedUndecodable = new Set<string>();
-
-export function renderComputerUseHistoryEntry(
-  entry: ComputerUseHistoryEntry,
-  options: {
-    readonly botName?: string | null;
-    readonly locale?: CuaLocale;
-    readonly onResume?: () => void;
-    readonly resuming?: boolean;
-  },
-): ReactNode {
-  if (entry.kind === "approval_receipt") {
-    return (
-      <ComputerUseApprovalReceipt
-        decision={entry.decision}
-        botName={options.botName ?? "GOAT"}
-        target={entry.target}
-        timestampLabel={entry.timestampLabel}
-        {...(options.locale !== undefined ? { locale: options.locale } : {})}
-      />
-    );
-  }
-  return (
-    <ComputerUseEscStopHistoryLine
-      targetSummary={entry.targetSummary}
-      timestampLabel={entry.timestampLabel}
-      {...(options.onResume !== undefined ? { onResume: options.onResume } : {})}
-      {...(options.resuming !== undefined ? { resuming: options.resuming } : {})}
-      {...(options.locale !== undefined ? { locale: options.locale } : {})}
-    />
-  );
-}
-
-function DefaultHtmlRenderRow({
-  row,
-}: {
-  readonly row: Extract<MessagesTimelineRow, { kind: "html-render" }>;
-}) {
-  const ctx = use(TimelineRowCtx);
-  return (
-    <HtmlRenderFrame
-      key={row.htmlRender.attachmentId}
-      environmentId={ctx.activeThreadEnvironmentId}
-      htmlRender={row.htmlRender}
-      threadRef={ctx.threadRef ?? undefined}
-      onFullscreenChange={(fullscreen) => ctx.onAppFullscreenChange(row.id, fullscreen)}
-    />
-  );
-}
+import { DefaultHtmlRenderRow, NO_OPTIMISTIC_MESSAGES, NO_SUBSCRIBE, READ_FALSE, READ_NULL_CARD } from "./timelineHelpers.tsx";
+import { cachedScreenCellImagesByToolItem, latestRunOf, noop, renderComputerUseHistoryEntry, reportedUndecodable } from "./timelineHelpers.tsx";
+export { renderComputerUseHistoryEntry };
 
 export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   const {
@@ -308,7 +224,9 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
           },
     ),
   );
+  const tr = webT;
   const [forkMenu, setForkMenu] = useState<TurnForkMenuState | null>(null);
+  const [editFromHereMenu, setEditFromHereMenu] = useState<EditFromHereMenuState | null>(null);
   const [forking, setForking] = useState(false);
   const forkInFlightRef = useRef(false);
   const [rollbackDialog, setRollbackDialog] = useState<CheckpointRollbackDialogRequest | null>(null);
@@ -333,9 +251,10 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     [composerHandleRef],
   );
 
-  // Close the fork popover and rollback dialog when switching threads.
+  // Close the fork popover, edit-from-here popover, and rollback dialog when switching threads.
   useEffect(() => {
     setForkMenu(null);
+    setEditFromHereMenu(null);
     setRollbackDialog(null);
   }, [threadId]);
 
@@ -469,15 +388,19 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   const threadRef = useMemo(() => scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)), [threadId]);
   const threadKey = scopedThreadKey(threadRef);
 
-  const projectedItemsById = new Map<string, OrchestrationV2ProjectedTurnItem>();
-  for (const item of projected.visibleTurnItems) {
-    projectedItemsById.set(item.sourceItemId, item);
-  }
+  // ratchet-allow manual-memo-hooks -- prevents O(M) context re-render storm across timeline rows on every streaming token delta
+  const projectedItemsById = useMemo(() => {
+    const map = new Map<string, OrchestrationV2ProjectedTurnItem>();
+    for (const item of projectedLines.visibleTurnItems) {
+      map.set(item.sourceItemId, item);
+    }
+    return map;
+  }, [projectedLines.visibleTurnItems]);
 
   const isWorking = !stopped && (projected.activeRunId !== null || starting);
   const completedRunCount = projectedLines.runs.filter((run) => run.finishedAt !== null).length;
 
-  // Wave B-2: Checkpoint rollback store & host turn discovery.
+  // Checkpoint rollback store & host turn discovery (local git repos only).
   const rollbackEpoch = useCheckpointRollbackStore((state) => state.diffEpochByThread[threadId] ?? 0);
   const isRevertingCheckpoint = useCheckpointRollbackStore((state) => state.revertingByThread[threadId] === true);
   const undoState = useCheckpointRollbackStore((state) => state.undoByThread[threadId] ?? null);
@@ -487,10 +410,12 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
       ? undoState
       : null;
 
+  const isRemoteThread = card?.machine != null;
   const cardAllowsRollback = card === null || (card.kind !== "bot" && !card.sideChatOf && !card.fenced);
   const rollbackSurfaceEligible =
     (enableCheckpointRollback ?? (variant === "thread" && !stopped && Boolean(cwd))) &&
     cardAllowsRollback &&
+    !isRemoteThread &&
     client !== null;
 
   const hostCheckpoints = useThreadCheckpoints({
@@ -573,13 +498,20 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     pending,
   });
 
-  // Wave B-2: Turn Fork (`onForkFromRun`).
-  const canForkIntoWorktree = Boolean(
-    card?.workspace?.branch || card?.workspace?.worktreePath || (card !== null && card.projectId !== null),
-  );
+  // Turn Fork (`onForkFromRun`): worktree fork is local git repo only.
+  const canForkIntoWorktree =
+    !isRemoteThread &&
+    (hostCheckpoints.loaded
+      ? hostCheckpoints.isGitRepo
+      : Boolean(card?.workspace?.branch || card?.workspace?.worktreePath));
   const inWorktree = Boolean(card?.workspace?.worktreePath);
 
-  const executeFork = async (sourceThreadId: string, runId: string, worktree?: ForkWorktreeOptions) => {
+  const executeFork = async (
+    sourceThreadId: string,
+    runId: string,
+    worktree?: ForkWorktreeOptions,
+    initialDraft?: string,
+  ) => {
     if (forkInFlightRef.current) return;
     if (!client) {
       toastManager.add({
@@ -607,8 +539,12 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
         return;
       }
       setForkMenu(null);
+      setEditFromHereMenu(null);
       const forkedId = result.value?.threadId;
       if (forkedId) {
+        if (initialDraft !== undefined) {
+          setComposerDraftText(composerDraftKeyForThread(forkedId), initialDraft);
+        }
         onOpenThread(forkedId);
       }
     } finally {
@@ -677,18 +613,51 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
         ? turnDiffSummaries.find((s) => s.checkpointTurnCount === targetTurnCount)
         : undefined;
     const hostTurn = hostCheckpoints.turns.find((t) => t.turn === targetTurnCount);
+    const completedRuns = projectedLines.runs.filter((run) => run.finishedAt !== null);
+    const resolvedRunId =
+      targetTurnCount >= 1
+        ? (summary?.runId ?? hostTurn?.runId ?? completedRuns[targetTurnCount - 1]?.runId ?? null)
+        : null;
     const filesSummary =
       hostTurn?.files ??
       (summary?.filesTotal && summary.filesTotal.count > 0 && summary.filesTotal.additions !== undefined && summary.filesTotal.deletions !== undefined
         ? { count: summary.filesTotal.count, additions: summary.filesTotal.additions, deletions: summary.filesTotal.deletions } : null);
-    setRollbackDialog({
+    const request: CheckpointRollbackDialogRequest = {
       threadId,
       turn: targetTurnCount,
-      runId: summary?.runId ?? hostTurn?.runId ?? null,
+      runId: resolvedRunId,
       source: "user-message",
       messageText,
       filesSummary,
+      restoreSafety: hostCheckpoints.restoreSafety,
+    };
+    const activeRect =
+      typeof document !== "undefined" && document.activeElement instanceof HTMLElement
+        ? document.activeElement.getBoundingClientRect()
+        : null;
+    const anchor =
+      activeRect && (activeRect.width > 0 || activeRect.height > 0)
+        ? { x: activeRect.left, y: activeRect.bottom }
+        : { x: 180, y: 180 };
+    setEditFromHereMenu({
+      request,
+      anchor,
+      canFork: defaultForkEnabled && resolvedRunId !== null,
     });
+  };
+
+  const handleEditFromHereFork = () => {
+    const runId = editFromHereMenu?.request.runId;
+    if (!editFromHereMenu || !editFromHereMenu.canFork || !runId) return;
+    const req = editFromHereMenu.request;
+    void executeFork(req.threadId, runId, undefined, req.messageText);
+  };
+
+  const handleEditFromHereRestore = () => {
+    if (!editFromHereMenu) return;
+    const req = editFromHereMenu.request;
+    setEditFromHereMenu(null);
+    setRollbackDialog(req);
   };
 
   const handleRollbackCheckpoint = (input: { readonly checkpointId: string; readonly scopeId: string }) => {
@@ -714,6 +683,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
       runId: matchedRunId,
       source: "checkpoint-item",
       filesSummary,
+      restoreSafety: hostCheckpoints.restoreSafety,
     });
   };
 
@@ -919,7 +889,11 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
                       data-checkpoint-undo-banner=""
                       className="mx-auto mb-2 flex w-full max-w-3xl items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-1.5 text-xs text-foreground"
                     >
-                      <span>{`Workspace restored to ${visibleUndoState.label}.`}</span>
+                      <span>
+                        {visibleUndoState.label
+                          ? tr("rollback.strip.restored", { target: visibleUndoState.label })
+                          : tr("rollback.strip.restoredFallback")}
+                      </span>
                       <div className="flex shrink-0 items-center gap-2">
                         <button
                           type="button"
@@ -928,15 +902,21 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
                           onClick={handleUndoRollback}
                           className="cursor-pointer rounded-md border border-border bg-background px-2 py-0.5 font-medium text-foreground hover:bg-muted/70 disabled:cursor-not-allowed disabled:opacity-50"
                         >
-                          {isRevertingCheckpoint ? "Undoing…" : "Undo"}
+                          {isRevertingCheckpoint
+                            ? tr("rollback.strip.undoing")
+                            : tr("rollback.strip.undo")}
                         </button>
                         <button
                           type="button"
                           data-checkpoint-undo-dismiss=""
-                          onClick={() => useCheckpointRollbackStore.getState().clearUndoAvailable(threadId)}
+                          onClick={() =>
+                            useCheckpointRollbackStore
+                              .getState()
+                              .clearUndoAvailable(threadId, { dismissed: true })
+                          }
                           className="cursor-pointer text-muted-foreground hover:text-foreground"
                         >
-                          Dismiss
+                          {tr("rollback.strip.dismiss")}
                         </button>
                       </div>
                     </div>
@@ -968,6 +948,17 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
               }
               onClose={() => {
                 if (!forking) setForkMenu(null);
+              }}
+            />
+          ) : null}
+          {editFromHereMenu ? (
+            <EditFromHereMenu
+              state={editFromHereMenu}
+              busy={forking}
+              onForkAndEdit={handleEditFromHereFork}
+              onRestoreFiles={handleEditFromHereRestore}
+              onClose={() => {
+                if (!forking) setEditFromHereMenu(null);
               }}
             />
           ) : null}

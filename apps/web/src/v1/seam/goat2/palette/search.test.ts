@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project, ThreadCard } from "@goat2/contracts-rs";
+import { threadKey } from "../../../../host/threadIdentity.ts";
 import {
   fuzzyScore,
   mergeThreadSearchResults,
@@ -53,6 +54,13 @@ const PROJECTS: Project[] = [
 ];
 
 describe("palette host search seam (search.ts)", () => {
+  it("keeps equal thread IDs from different machines distinct in search results", () => {
+    const machine = { nodeId: "peer", name: "Peer" };
+    const remote = makeCard("same", "Remote thread", { machine });
+    const local = makeCard("same", "Local thread");
+    const hits = searchLocalThreads({ same: local, [threadKey(remote.id, machine)]: remote }, PROJECTS, "thread");
+    expect(hits.map((hit) => hit.threadId).sort()).toEqual([threadKey("same", machine), "same"].sort());
+  });
   beforeEach(() => {
     vi.useFakeTimers();
   });

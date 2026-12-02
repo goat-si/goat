@@ -254,6 +254,28 @@ async fn a_turn_is_checkpointed_and_its_changes_are_served() {
     // is the next turn's.
     assert_eq!(names, vec!["c.txt", "e.txt"]);
 
+    git(&repo, &["add", "a.txt"]);
+    std::fs::write(repo.join("a.txt"), "later edit\n").unwrap();
+    let index = std::fs::read(repo.join(".git/index")).unwrap();
+    for (scope, expected) in [("staged", "+a changed"), ("unstaged", "+later edit")] {
+        let diff = ask(&mut ws, json!({"type":"vcs_diff","reqId":format!("scope-{scope}"),"threadId":thread_id,"scope":scope})).await;
+        assert_eq!(diff["diff"]["state"], "ready", "{diff}");
+        assert!(
+            diff["diff"]["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["path"] == "a.txt"),
+            "{diff}"
+        );
+        let patch = ask(&mut ws, json!({"type":"vcs_patch","reqId":format!("patch-{scope}"),"threadId":thread_id,"from":diff["diff"]["from"],"to":diff["diff"]["to"],"paths":["a.txt"]})).await;
+        assert!(
+            patch["patch"]["patch"].as_str().unwrap().contains(expected),
+            "{patch}"
+        );
+    }
+    assert_eq!(index, std::fs::read(repo.join(".git/index")).unwrap());
+
     let bad = ask(&mut ws, json!({"type":"vcs_patch","reqId":"x2","threadId":thread_id,"from":"HEAD","to":"HEAD","paths":["a.txt"]})).await;
     assert_eq!(bad["type"], "error");
     assert_eq!(bad["code"], "bad_frame");

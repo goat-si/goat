@@ -23,7 +23,8 @@ export type DailyShortcutAction =
   | { readonly type: "toggle_settle_thread" }
   | { readonly type: "copy_thread_reference" }
   | { readonly type: "open_favorite_editor" }
-  | { readonly type: "open_settings" };
+  | { readonly type: "open_settings" }
+  | { readonly type: "open_usage" };
 
 export interface ShortcutKeyEventLike {
   readonly key: string;
@@ -154,6 +155,9 @@ export function resolveDailyShortcut(
         case "editor.openFavorite":
           if (ctx.hasOverlay) return null;
           return { type: "open_favorite_editor" };
+        case "usage.open":
+          if (ctx.hasOverlay || ctx.inTerminal) return null;
+          return { type: "open_usage" };
         default: {
           const jumpMatch = /^thread\.jump\.([1-9])$/.exec(command);
           if (jumpMatch) {
@@ -178,6 +182,11 @@ export function resolveDailyShortcut(
     if (mod && !event.shiftKey && !event.altKey && (key === "," || event.code === "Comma")) {
       if (ctx.hasOverlay || ctx.inTerminal) return null;
       return { type: "open_settings" };
+    }
+    // Cmd+U (macOS) / Ctrl+U (Windows/Linux) -> toggle Usage screen (matches GOAT 1 !terminalFocus).
+    if (mod && !event.shiftKey && !event.altKey && (key === "u" || event.code === "KeyU")) {
+      if (ctx.hasOverlay || ctx.inTerminal) return null;
+      return { type: "open_usage" };
     }
     return null;
   }
@@ -276,6 +285,12 @@ export function resolveDailyShortcut(
   if (key === "," || event.code === "Comma") {
     if (ctx.hasOverlay) return null;
     return { type: "open_settings" };
+  }
+
+  // Cmd+U (macOS) / Ctrl+U (Windows/Linux) -> toggle Usage screen (guarded while overlay or terminal is focused).
+  if (key === "u" || event.code === "KeyU") {
+    if (ctx.hasOverlay) return null;
+    return { type: "open_usage" };
   }
 
   return null;

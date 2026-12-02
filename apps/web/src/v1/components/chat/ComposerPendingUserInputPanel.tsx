@@ -15,6 +15,7 @@ import { cn } from "~/lib/utils";
 import { isEditableFocused } from "~/lib/editableFocus";
 import ChatMarkdown from "../ChatMarkdown";
 import { ComposerBanner } from "./ComposerBanner";
+import { useWebT } from "~/i18n/index";
 
 interface PendingUserInputPanelProps {
   pendingUserInputs: PendingUserInput[];
@@ -88,6 +89,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   // Message-mode requests remain answerable after their provider turn ends.
   const canRespond = prompt.responseCapability !== "not_resumable";
   const responseDisabled = disabled || isResponding || !canRespond;
+  const webT = useWebT();
   const autoAdvanceTimerRef = useRef<number | null>(null);
   const advance = useStableCallback(onAdvance);
   const [optimisticSingleSelect, setOptimisticSingleSelect] = useState<{
@@ -261,7 +263,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
         <ComposerBanner.Scroll>
           <ComposerBanner.Body className="ps-6 pe-4 pb-1 wrap-anywhere sm:ps-5.5">
             {prompt.resumedAfterRestart && prompt.responseMode === "message" ? (
-              <p className="text-xs text-secondary-label">Continued after restart — answering starts a new run.</p>
+              <p className="text-xs text-secondary-label">{webT("dock.question.restartNotice")}</p>
             ) : null}
             <ChatMarkdown
               text={activeQuestion.question}

@@ -5,12 +5,14 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { openThreadFindForId } from "@v1/surfaces";
+import { addComposerFolders, notifyFileAttachmentsUnavailable } from "@v1/surfaces";
 import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
 import { QueuedMessages } from "./QueuedMessages.tsx";
 import { RAIL_WIDTH, SharedTitlebarControls, TITLEBAR_CONTROLS_LEFT, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
 import { useClient, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
+import { threadKey } from "../host/threadIdentity.ts";
 import { collapseV1CapabilityContextForDraft, confirmDialog, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, getThreadConfirmations, hasActiveComputerUseStrip, isConfirmDialogActive, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, openCommandPalette, openThreadPullRequest, prepareThreadShells, previewAnnotations, ProviderUpdatesAction, resetNewThreadWorkspace, reviewComments as lineComments, SidebarResizeHandle, sideChat, ThreadComputerUseStrip, ThreadHeaderBreadcrumb, ThreadSidebarHeader, ThreadSidebarList, toggleThreadDiffPanel, useComposerAttachmentUploads, useFollowUpBehavior, useNewThreadTarget, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, useV1ComposerTriggers, useV1ThreadComposerState, V1AgentsDetailsSection, V1Boundary, V1ComposerEditor, type V1ComposerEditorHandle, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, type V1DroppedThreadContextRef, V1GitActionsControl, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1StartedThreadCanvas, V1StartedThreadDetailsProvider, V1ThreadComposer, V1ThreadDetailsPopover, V1ThreadPrChip, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline } from "@v1/surfaces";
 import type { AgentCursorPhase, ChatAttachmentInput, RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
@@ -81,16 +83,24 @@ function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevision, on
     if (agent.origin === "provider_native") {
       return loadNativeAgentDetail(client, threadId, agent, signal, onUpdate, "Native activity is unavailable for this agent");
     }
-    const child = agent.childThreadId;
+    const child = agent.viewThreadId ?? agent.childThreadId;
     if (!child) return { kind: "unavailable", reason: "Activity is unavailable for this agent" };
     return new Promise((resolve, reject) => {
       let unsubscribe = () => {};
       let settled = false;
+      const machine = client.getSnapshot().state.cards[child]?.machine;
+      const releaseMachine = machine ? client.holdMachineInterest(machine, "focus", { open: true }) : () => {};
       const unwatch = client.watchThread(child);
-      const abort = () => { signal.removeEventListener("abort", abort); unsubscribe(); unwatch(); if (!settled) reject(new DOMException("Aborted", "AbortError")); };
+      const abort = () => { signal.removeEventListener("abort", abort); unsubscribe(); unwatch(); releaseMachine(); if (!settled) reject(new DOMException("Aborted", "AbortError")); };
       signal.addEventListener("abort", abort, { once: true });
       const update = () => {
         const view = client.getSnapshot().state.threads[child];
+        if (view?.subscriptionError) {
+          signal.removeEventListener("abort", abort); unsubscribe(); unwatch(); releaseMachine();
+          if (settled) onUpdate?.({ kind: "error", message: view.subscriptionError });
+          else { settled = true; reject(new Error(view.subscriptionError)); }
+          return;
+        }
         if (!view?.caughtUp) return;
         const items = view.lines.slice(-256).flatMap((line) => line.type === "item.completed" && (!agent.runId || line.runId === agent.runId) && isKnownTurnItem(line.item) ? [line.item] : []);
         const response = items.filter((item) => item.type === "assistant_message" && item.phase === "final_answer").at(-1);
@@ -161,7 +171,7 @@ function listCardsOf(cards: Readonly<Record<string, ThreadCard>>, ui: ListReadSt
   const marks = marksOf(ui);
   for (const c of Object.values(cards)) {
     const shown = listCardOf(c, ui, marks, manualUnread);
-    if (shown !== null) out[c.id] = shown;
+    if (shown !== null) out[threadKey(c.id, c.machine)] = shown;
   }
   return out;
 }
@@ -303,7 +313,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   const parentScroll = useRef<{ threadId: string; offset: number; atEnd: boolean } | null>(null);
   const open = (id: string) => { setUi({ threadId: id, nativeAgent: null }); if (sidebarOverlay) onDismissOverlay?.(); };
   const openAgent = useCallback((agent: AgentEntry) => {
-    if (agent.origin === "app_owned" && agent.childThreadId) setUi({ threadId: agent.childThreadId, nativeAgent: null });
+    if (agent.origin === "app_owned" && agent.childThreadId) setUi({ threadId: agent.viewThreadId ?? agent.childThreadId, nativeAgent: null });
     else if (agent.origin === "provider_native") {
       const scroll = parentColumn.current?.querySelector<HTMLElement>(".messages-timeline-scroll");
       if (scroll) {
@@ -642,7 +652,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       panel={btn("Toggle right panel", rightPanel.toggle, { "aria-pressed": rightPanel.open, "data-right-panel-toggle": "", title: "Toggle right panel" })}
       sideChat={sideChatAvailable ? <V1SideChatToggle pressed={sideChatShown} onToggle={sideChats.toggleSideChat} shortcutLabel={sideChatShortcutLabel} /> : null}
       threadPanel={selected ? <V1ThreadDetailsPopover key={selected.id} threadId={selected.id} card={selected} cards={snap.cards} /> : !opening ? <NewThreadDetailsToggle /> : undefined}
-      header={selected ? <ThreadHeaderBreadcrumb project={threadProjectLabel(selected, hostProjects.projects)} title={nativePlace ? (nativeAgent ? agentName(nativeAgent) : "Agent") : selected.title} parent={nativePlace ? { threadId: selected.id, title: selected.title } : selected.parent ? { threadId: selected.parent.threadId, title: snap.cards[selected.parent.threadId]?.title ?? "Parent thread" } : null} onOpenThread={open} /> : null}
+      header={selected ? <ThreadHeaderBreadcrumb project={threadProjectLabel(selected, hostProjects.projects)} title={nativePlace ? (nativeAgent ? agentName(nativeAgent) : "Agent") : selected.title} parent={nativePlace ? { threadId: threadKey(selected.id, selected.machine), title: selected.title } : selected.parent ? { threadId: threadKey(selected.parent.threadId, selected.machine), title: snap.cards[threadKey(selected.parent.threadId, selected.machine)]?.title ?? "Parent thread" } : null} onOpenThread={open} /> : null}
       headerActions={selected ? (
         <>
           <V1ThreadPrChip
@@ -681,7 +691,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
             </div>
           : selected === null
           ? <NewThreadCanvas key="new"><ThreadColumn card={null} cards={snap.cards} onStarted={open} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} /></NewThreadCanvas>
-          : <V1StartedThreadCanvas key={selected.id} threadId={selected.id} card={selected} cards={snap.cards}
+          : <V1StartedThreadCanvas key={threadKey(selected.id, selected.machine)} threadId={selected.id} card={selected} cards={snap.cards}
               agents={<V1AgentsDetailsSection threadId={selected.id} card={selected} cards={snap.cards} onOpenThread={open} />}>
             <ThreadColumn card={selected} cards={snap.cards} onStarted={open} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} hidden={nativePlace !== null} composerAreaRef={setComposerArea}
             {...(sideChatAvailable ? { onSideCommand: (prompt: string) => {
@@ -855,12 +865,13 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
   const providerEntries = useProviderEntries();
   const providersRefused = useProvidersRefused();
   const client = useClient();
-  const thread = useThread(card?.id ?? null);
-  const view = useThreadView(card?.id ?? null);
-  const agents = useAgents(client, card?.id ?? null);
-  const agentPanel = useThreadRightPanel(card?.id ?? null);
-  const parentCard = useHostSelector((s) => card?.parent ? s.state.cards[card.parent.threadId] ?? null : null);
-  const forkedFromCard = useHostSelector((s) => !card?.parent && card?.forkedFrom ? s.state.cards[card.forkedFrom.threadId] ?? null : null);
+  const viewId = card ? threadKey(card.id, card.machine) : null;
+  const thread = useThread(viewId);
+  const view = useThreadView(viewId);
+  const agents = useAgents(client, viewId);
+  const agentPanel = useThreadRightPanel(viewId);
+  const parentCard = useHostSelector((s) => card?.parent ? s.state.cards[threadKey(card.parent.threadId, card.machine)] ?? null : null);
+  const forkedFromCard = useHostSelector((s) => !card?.parent && card?.forkedFrom ? s.state.cards[threadKey(card.forkedFrom.threadId, card.machine)] ?? null : null);
   const bot = useHostSelector((s) => card?.botId ? s.state.bots[card.botId] ?? null : null);
   // A side chat's draft outlives its tab (only the active tab is mounted): kept per side thread (sideChatDrafts.ts).
   // Main & new-thread drafts persist in localStorage alongside large-paste chips, prompt history, and Prompt Stash (W5-S1).
@@ -927,9 +938,14 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
     ...(fenced ? [] : thread.starting).map((s) => ({ id: s.clientRequestId, text: s.text, createdAt: s.at })),
     ...outbox.map((o) => ({ id: o.clientRequestId, text: o.text, createdAt: o.createdAt })),
   ], [outbox, thread.starting, fenced]);
+  const uncertainStop = useRef<{ body: string; key: string } | null>(null);
   const run = async (body: Parameters<typeof client.command>[0], clientRequestId?: string) => {
     setError(null);
-    const r = await client.command(body, clientRequestId);
+    const fingerprint = clientRequestId === undefined && body.type === "stop_thread" && card?.machine ? JSON.stringify(body) : null;
+    const key = clientRequestId ?? (fingerprint ? (uncertainStop.current?.body === fingerprint ? uncertainStop.current.key : newId()) : undefined);
+    if (fingerprint && key) uncertainStop.current = { body: fingerprint, key };
+    const r = await client.command(body, key);
+    if (fingerprint && key) uncertainStop.current = !r.ok && r.error?.code === "unknown_outcome" ? { body: fingerprint, key } : null;
     if (!r.ok) setError(r.error?.message ?? "The host did not take this.");
     return r;
   };
@@ -1003,6 +1019,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
   // Needs-you dock: the thread's asks are answered in the composer's top drawer; the timeline keeps the concise record.
   const dock = useComposerDock({
     threadId: card?.id ?? null,
+    ...(card?.machine ? { machine: card.machine } : {}),
     openRequests: card ? thread.openRequests : [],
     requestItems: thread.requestItems,
     hasOlder: thread.hasOlder,
@@ -1033,7 +1050,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
         openHandoffRequestId: openHandoff?.requestId ?? null,
         emergencyStopped: snap.computerUseState.emergencyStopped,
         resolveHandoff: (threadId, requestId) =>
-          run({ type: "resolve_request", threadId, requestId, outcome: "accept" }),
+          run({ type: "resolve_request", threadId, requestId, outcome: "accept", ...(card?.machine ? { machine: card.machine } : {}) }),
         resumeComputerUse: () => client.resumeComputerUse(),
         clearThreadAgentCursor: (threadId) => client.clearThreadAgentCursor(threadId),
         setError,
@@ -1058,7 +1075,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
     if (!(await dock.beforeSend(text))) return false;
     if (modelChangePending(target.id)) return false;
     client.sendMessage(
-      { threadId: target.id },
+      { threadId: target.id, ...(target.machine ? { machine: target.machine } : {}) },
       text,
       followUpModeOf(target, {
         followUpBehavior,
@@ -1320,18 +1337,18 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
   };
   // While a turn runs, Stop stays; a draft (or a queued edit) also gets its own send/save button.
   const sendButton = runningPrimary && card
-    ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{(composer.hasContent || editing || reviewComments.length > 0 || browserAnnotations.length > 0 || uploads.attachments.length > 0) && send}<P.ComposerStop button={btn("Stop", () => void run({ type: "stop_thread", threadId: card.id }))} /></div>
+    ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{(composer.hasContent || editing || reviewComments.length > 0 || browserAnnotations.length > 0 || uploads.attachments.length > 0) && send}<P.ComposerStop button={btn("Stop", () => void run({ type: "stop_thread", threadId: card.id, ...(card.machine ? { machine: card.machine } : {}) }))} /></div>
     : toMain ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{send}</div> : send;
   return (
     <div data-thread-main="" style={{ boxSizing: "border-box", containerType: "inline-size", display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, overflow: "clip", width: "100%" }}>
       {/* v1 ChatView's conversation area (ChatView.tsx:3458-3461) holds v1's MessagesTimeline, which scrolls, pins
           to the end and pages older history itself. */}
-      {card && view && empty !== undefined && agents.counts.total === 0 && agents.nativeAgentsDropped === 0 && outbox.length === 0 && !view.lines.some((line) => line.type === "input.accepted")
+      {card && view?.subscriptionError ? <div role="alert" style={{ padding: 16 }}>{view.subscriptionError} <button type="button" onClick={() => client.retryThreadView(viewId!)}>Retry</button></div> : card && view && empty !== undefined && agents.counts.total === 0 && agents.nativeAgentsDropped === 0 && outbox.length === 0 && !view.lines.some((line) => line.type === "input.accepted")
         && (view.caughtUp || card.latestAnswerExcerpt === "") ? empty : card && view ? (
         // v1 CSS is scoped to [data-v1] descendants, so the boundary itself is laid out inline.
         <V1Boundary data-timeline={card.id} style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0 }}>
           <div className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-          <V1ThreadTimeline parentThreadLink={card.parent ? { threadId: card.parent.threadId, title: parentCard?.title ?? "Parent thread" } : null} forkedFromLink={!card.parent && card.forkedFrom ? { threadId: card.forkedFrom.threadId, title: forkedFromCard?.title ?? "Parent thread" } : null} enableFind threadId={card.id} lines={view.lines} streaming={fenced ? NO_STREAMING : view.streaming} stopped={fenced} streamKinds={view.streamKinds} running={fenced ? NO_RUNNING : view.running} onOpenThread={onStarted}
+          <V1ThreadTimeline parentThreadLink={card.parent ? { threadId: threadKey(card.parent.threadId, card.machine), title: parentCard?.title ?? "Parent thread" } : null} forkedFromLink={!card.parent && card.forkedFrom ? { threadId: threadKey(card.forkedFrom.threadId, card.machine), title: forkedFromCard?.title ?? "Parent thread" } : null} enableFind threadId={card.id} lines={view.lines} streaming={fenced ? NO_STREAMING : view.streaming} stopped={fenced} streamKinds={view.streamKinds} running={fenced ? NO_RUNNING : view.running} onOpenThread={onStarted}
             enableTurnFork={!card.sideChatOf && card.kind !== "bot" && !fenced}
             enableCheckpointRollback={!card.sideChatOf && card.kind !== "bot" && !fenced && Boolean(card.engine.cwd)}
             onSetComposerDraft={(text) => {
@@ -1344,7 +1361,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
             conversationSubagents={agents.entries}
             {...(sideChatOf === undefined ? { onOpenAgentsPanel: (selectedAgentKey?: string) => agentPanel.openAgents(selectedAgentKey) } : {})}
             cwd={card.engine.cwd} awaitingUser={dock.active === "approval" ? "approval" : dock.active === "question" ? "input" : null}
-            history={{ hasOlder: thread.hasOlder, loading: view.pageReqId !== null, error: view.pageError ?? null, onLoadOlder: () => client.readOlder(card.id) }}
+            history={{ hasOlder: thread.hasOlder, loading: view.pageReqId !== null, error: view.pageError ?? null, onLoadOlder: () => client.readOlder(viewId!) }}
             pending={pending}
             starting={!fenced && !prepFailed && thread.starting.length > 0}
             // P5-W: a failed workspace preparation's Retry re-prepares the run without a new message (retry_thread).
@@ -1434,7 +1451,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
             onTriggerEvent={triggers.onTriggerEvent} onEditorKeyDown={triggers.onEditorKeyDown}
             onHistoryNavigate={(dir) => (editing !== null || dock.active === "question" ? false : composer.navigateHistory(dir))}
             onStash={() => (editing !== null || dock.active === "question" ? false : composer.stashCurrentDraft())}
-            {...(editing === null && dock.active !== "question" ? { onPasteFiles: (files) => uploads.add([...files]) } : {})}
+            {...(editing === null && dock.active !== "question" ? { onPasteFiles: (files) => { if (uploads.available) uploads.add([...files]); else notifyFileAttachmentsUnavailable(); }, onPasteFolders: (folders) => addComposerFolders({ folders, editor: inputRef.current, remote: card?.machine !== undefined }) } : {})}
             {...(editing === null ? { onLargePaste: composer.handleLargePaste, onRemoveLargePaste: composer.removeLargePaste, onExpandLargePaste: composer.expandLargePaste } : {})} /></>}
           picker={<>{card ? <ContextUsageRing usage={contextUsage} modelName={displayedSelection.model} /> : null}<ModelChip selection={displayedSelection} onChange={card ? modelChange.change : setNewSelection} label={card?.title ?? "New thread"} error={modelChange.error} applying={card ? modelChange.applying : false} handoffReady={Boolean(card?.handoffPending && !running)} switchingStopsTurn={running} locked={providerLock} openRequestNonce={modelPickerNonce} /></>}
           runtimeMode={runtimeMode} onRuntimeModeChange={changeRuntimeMode}

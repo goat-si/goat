@@ -338,6 +338,7 @@ return {{ providers: p.providers.length, updated: u }};"
     running
         .host
         .command(ClientFrame::ResolveRequest {
+            machine: None,
             req_id: "resolve-1".into(),
             client_request_id: "resolve-cm-1".into(),
             thread_id: thread_id.clone(),
@@ -569,6 +570,7 @@ return { a, b };
     running
         .host
         .command(ClientFrame::ResolveRequest {
+            machine: None,
             req_id: "res-1".into(),
             client_request_id: "resolve-p1-1-step0".into(),
             thread_id: thread_id.clone(),
@@ -851,6 +853,7 @@ return { p, t };
     running
         .host
         .command(ClientFrame::ResolveRequest {
+            machine: None,
             req_id: "res-term".into(),
             client_request_id: "resolve-p1-2-term".into(),
             thread_id: thread_id.clone(),
@@ -1263,6 +1266,7 @@ async fn s3_02_code_cell_appearance_theme_approval_never_unlocks_provider_drain_
     running
         .host
         .command(ClientFrame::ResolveRequest {
+            machine: None,
             req_id: "res-outer-session".into(),
             client_request_id: "res-outer-session-1".into(),
             thread_id: thread_id.clone(),
@@ -1338,6 +1342,7 @@ return { a, p, m };
     let bad_resolve = running
         .host
         .command(ClientFrame::ResolveRequest {
+            machine: None,
             req_id: "res-step0-bad".into(),
             client_request_id: "res-step0-bad-1".into(),
             thread_id: thread_id.clone(),
@@ -1359,6 +1364,7 @@ return { a, p, m };
     running
         .host
         .command(ClientFrame::ResolveRequest {
+            machine: None,
             req_id: "res-step0-ok".into(),
             client_request_id: "res-step0-ok-1".into(),
             thread_id: thread_id.clone(),
@@ -1406,6 +1412,7 @@ return { a, p, m };
     running
         .host
         .command(ClientFrame::ResolveRequest {
+            machine: None,
             req_id: "res-step1-ok".into(),
             client_request_id: "res-step1-ok-1".into(),
             thread_id: thread_id.clone(),
@@ -1512,6 +1519,7 @@ return { a, p, m };
     running
         .host
         .command(ClientFrame::ResolveRequest {
+            machine: None,
             req_id: "res-t2-ok".into(),
             client_request_id: "res-t2-ok-1".into(),
             thread_id: thread2_id.clone(),
@@ -1643,6 +1651,7 @@ async fn s3_02_code_cell_schedule_write_is_strictly_single_call_scoped_and_ignor
     running
         .host
         .command(ClientFrame::ResolveRequest {
+            machine: None,
             req_id: "res-outer-sched".into(),
             client_request_id: "res-outer-sched-1".into(),
             thread_id: thread_id.clone(),
@@ -1714,6 +1723,7 @@ return { first: first.scheduledTaskId, second: second.scheduledTaskId };
     let bad_sched_res = running
         .host
         .command(ClientFrame::ResolveRequest {
+            machine: None,
             req_id: "res-sched-bad".into(),
             client_request_id: "res-sched-bad-1".into(),
             thread_id: thread_id.clone(),
@@ -1732,6 +1742,7 @@ return { first: first.scheduledTaskId, second: second.scheduledTaskId };
     running
         .host
         .command(ClientFrame::ResolveRequest {
+            machine: None,
             req_id: "res-sched-step0".into(),
             client_request_id: "res-sched-step0-1".into(),
             thread_id: thread_id.clone(),
@@ -1774,6 +1785,7 @@ return { first: first.scheduledTaskId, second: second.scheduledTaskId };
     running
         .host
         .command(ClientFrame::ResolveRequest {
+            machine: None,
             req_id: "res-sched-step1".into(),
             client_request_id: "res-sched-step1-1".into(),
             thread_id: thread_id.clone(),

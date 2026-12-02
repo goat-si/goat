@@ -179,6 +179,7 @@ export type SidebarVirtualItem =
 export interface BuildSidebarVirtualItemsInput {
   readonly priorityRows: ReadonlyArray<EnvironmentThreadShell>;
   readonly pinnedRows: ReadonlyArray<EnvironmentThreadShell>;
+  readonly activeRows: ReadonlyArray<EnvironmentThreadShell>;
   readonly snoozedRows: ReadonlyArray<EnvironmentThreadShell>;
   readonly visibleSnoozed: ReadonlyArray<EnvironmentThreadShell>;
   readonly snoozedOpen: boolean;
@@ -213,6 +214,7 @@ export function buildSidebarVirtualItems(input: BuildSidebarVirtualItemsInput): 
     items.push({ kind: "pinned-header", key: "pinned-header" });
     for (const thread of input.pinnedRows) pushThread(thread, "pinned");
   }
+  for (const thread of input.activeRows) pushThread(thread, "active");
   items.push({
     kind: "settled-header",
     key: "settled-shelf-header",

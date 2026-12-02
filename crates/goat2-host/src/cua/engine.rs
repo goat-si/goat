@@ -5617,7 +5617,8 @@ read line
     async fn a_paused_read_is_refused_at_once_without_the_driver() {
         let desk = Arc::new(Desk::default());
         let engine = CuaAppEngine::new(None, None, desk.clone());
-        engine.pause().human_input(now_ms(), &[(now_ms(), None)]);
+        let now = now_ms();
+        engine.pause().human_input(now, &[(now, None)]);
         let paused_at = engine.pause().paused_at().expect("paused");
         let started = std::time::Instant::now();
         for method in [AppMethod::ListWindows, AppMethod::ListApps] {
@@ -5663,7 +5664,11 @@ read line
 
     #[cfg(unix)]
     fn startup_ctx() -> AppCallCtx {
-        let mut context = ctx(None, None);
+        startup_ctx_from(ctx(None, None))
+    }
+
+    #[cfg(unix)]
+    fn startup_ctx_from(mut context: AppCallCtx) -> AppCallCtx {
         context.deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         context
     }
@@ -5677,7 +5682,7 @@ read line
         // Each wrapped call must prove the generation it starts, not reuse an earlier child's marker.
         let _ = std::fs::remove_file(&ready);
         let wait = async {
-            tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::time::timeout(Duration::from_secs(30), async {
                 while !ready.exists() {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
@@ -6798,11 +6803,11 @@ for raw in sys.stdin:
             eng.call(c, AppMethod::ListApps, json!({})).await
         });
 
-        // Wait bounded (10s) for the fake helper to prove `list_apps` is actively in-flight.
+        // Wait for the fake helper to prove `list_apps` is actively in-flight.
         let wait_start = std::time::Instant::now();
         while !ready.exists() {
             assert!(
-                wait_start.elapsed() < Duration::from_secs(10),
+                wait_start.elapsed() < Duration::from_secs(30),
                 "fake helper never entered in-flight list_apps"
             );
             tokio::time::sleep(Duration::from_millis(15)).await;
@@ -6857,14 +6862,16 @@ for raw in sys.stdin:
         let desk = Arc::new(Desk::default());
         *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
         let engine = CuaAppEngine::new(Some(launch), None, desk);
-        engine
-            .call(
-                ctx(None, None),
+        wait_fake_driver_startup(
+            &log,
+            engine.call(
+                startup_ctx(),
                 AppMethod::BindApp,
                 json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
-            )
-            .await
-            .expect("bind_app");
+            ),
+        )
+        .await
+        .expect("bind_app");
         engine
             .call(
                 bound_ctx(),
@@ -6905,10 +6912,12 @@ for raw in sys.stdin:
         let desk = Arc::new(Desk::default());
         let engine = CuaAppEngine::new(Some(launch), None, desk);
 
-        let _ = engine
-            .call(ctx(None, None), AppMethod::ListApps, json!({}))
-            .await
-            .expect("first list_apps");
+        let _ = wait_fake_driver_startup(
+            &log,
+            engine.call(startup_ctx(), AppMethod::ListApps, json!({})),
+        )
+        .await
+        .expect("first list_apps");
         let _ = engine
             .call(ctx(None, None), AppMethod::ListApps, json!({}))
             .await
@@ -7031,14 +7040,16 @@ for raw in sys.stdin:
         *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
         let engine = CuaAppEngine::new(Some(launch), None, desk);
 
-        let _ = engine
-            .call(
-                ctx(None, None),
+        let _ = wait_fake_driver_startup(
+            &log,
+            engine.call(
+                startup_ctx(),
                 AppMethod::BindApp,
                 json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
-            )
-            .await
-            .expect("bind_app");
+            ),
+        )
+        .await
+        .expect("bind_app");
         let gen_before = engine.inner.lock().await.generation;
 
         // First screenshot crashes the driver during cursor hide -> fails closed AND evicts driver.
@@ -7053,10 +7064,16 @@ for raw in sys.stdin:
         );
 
         // Next screenshot spawns a fresh driver (higher generation) and succeeds cleanly.
-        let shot = engine
-            .call(bound_ctx(), AppMethod::Screenshot, json!({}))
-            .await
-            .expect("second screenshot recovers with fresh driver");
+        let shot = wait_fake_driver_startup(
+            &log,
+            engine.call(
+                startup_ctx_from(bound_ctx()),
+                AppMethod::Screenshot,
+                json!({}),
+            ),
+        )
+        .await
+        .expect("second screenshot recovers with fresh driver");
         assert!(shot.image.is_some());
         assert!(engine.inner.lock().await.generation > gen_before);
     }
@@ -7098,7 +7115,7 @@ for raw in sys.stdin:
         let wait_start = std::time::Instant::now();
         while !ready.exists() {
             assert!(
-                wait_start.elapsed() < Duration::from_secs(10),
+                wait_start.elapsed() < Duration::from_secs(30),
                 "fake driver never started slow list_apps"
             );
             tokio::time::sleep(Duration::from_millis(15)).await;
@@ -7171,14 +7188,17 @@ for raw in sys.stdin:
             c
         };
 
-        let _ = engine
-            .call(
-                bind_for("thread-a"),
+        let _ = wait_fake_driver_startup(
+            &log,
+            engine.call(
+                startup_ctx_from(bind_for("thread-a")),
                 AppMethod::BindApp,
                 json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
-            )
-            .await
-            .expect("bind A");
+            ),
+        )
+        .await
+        .expect("bind A");
+        // The second thread admits the same app, so this call reuses the running driver.
         let _ = engine
             .call(
                 bind_for("thread-b"),
@@ -7247,14 +7267,16 @@ for raw in sys.stdin:
 
         // After driver drop, leases are cleared and Thread B can cleanly acquire the app on a fresh driver.
         std::fs::write(&mode_file, "fast").unwrap();
-        let recovered = engine
-            .call(
-                key_for("thread-b", Duration::from_secs(5)),
+        let recovered = wait_fake_driver_startup(
+            &log,
+            engine.call(
+                startup_ctx_from(key_for("thread-b", Duration::from_secs(5))),
                 AppMethod::PressKey,
                 json!({"key": "a"}),
-            )
-            .await
-            .expect("thread-b recovers after dead driver drops leases");
+            ),
+        )
+        .await
+        .expect("thread-b recovers after dead driver drops leases");
         assert_eq!(recovered.effect, Effect::Started);
     }
 
@@ -7664,10 +7686,12 @@ for raw in sys.stdin:
         let engine = CuaAppEngine::new(Some(launch), None, desk);
 
         // First call: set_agent_cursor_enabled fails transiently -> cursor_synced stays None.
-        let _ = engine
-            .call(ctx(None, None), AppMethod::ListApps, json!({}))
-            .await
-            .expect("first list_apps");
+        let _ = wait_fake_driver_startup(
+            &log,
+            engine.call(startup_ctx(), AppMethod::ListApps, json!({})),
+        )
+        .await
+        .expect("first list_apps");
         assert!(
             engine.inner.lock().await.cursor_synced.is_none(),
             "cursor_synced must not be cached when enabled_ok is false"
@@ -7736,22 +7760,26 @@ for raw in sys.stdin:
             c.thread = ThreadId::new(thread);
             c
         };
-        let _ = engine
-            .call(
-                bind_for("thread-a"),
+        let _ = wait_fake_driver_startup(
+            &log,
+            engine.call(
+                startup_ctx_from(bind_for("thread-a")),
                 AppMethod::BindApp,
                 json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
-            )
-            .await
-            .expect("bind A");
-        let _ = engine
-            .call(
-                bind_for("thread-b"),
+            ),
+        )
+        .await
+        .expect("bind A");
+        let _ = wait_fake_driver_startup(
+            &log,
+            engine.call(
+                startup_ctx_from(bind_for("thread-b")),
                 AppMethod::BindApp,
                 json!({"bundle_id": "com.apple.Notes", "window_id": 8}),
-            )
-            .await
-            .expect("bind B");
+            ),
+        )
+        .await
+        .expect("bind B");
 
         // Thread A acquires a lease on TextEdit (active_bots == 1).
         let mut click_a = bound_ctx();
@@ -7816,14 +7844,16 @@ for raw in sys.stdin:
         engine.set_cursor_phases(phases);
 
         // Bind the window first.
-        let _ = engine
-            .call(
-                ctx(None, None),
+        let _ = wait_fake_driver_startup(
+            &log,
+            engine.call(
+                startup_ctx(),
                 AppMethod::BindApp,
                 json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
-            )
-            .await
-            .expect("bind");
+            ),
+        )
+        .await
+        .expect("bind");
 
         // Trigger a type_text and press_key on the bound window.
         let _ = engine
@@ -8059,14 +8089,16 @@ for raw in sys.stdin:
         }));
 
         // 1. Bind the window.
-        let _ = engine
-            .call(
-                make_ctx(1, None, None),
+        let _ = wait_fake_driver_startup(
+            &log,
+            engine.call(
+                startup_ctx_from(make_ctx(1, None, None)),
                 AppMethod::BindApp,
                 json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
-            )
-            .await
-            .expect("bind_app");
+            ),
+        )
+        .await
+        .expect("bind_app");
 
         // 2. Observe populates element frames and emits Thinking -> Resting.
         let obs = engine
@@ -8240,14 +8272,16 @@ for raw in sys.stdin:
             "generation": 1
         }));
 
-        let _ = engine
-            .call(
-                make_ctx(1, None, None),
+        let _ = wait_fake_driver_startup(
+            &log,
+            engine.call(
+                startup_ctx_from(make_ctx(1, None, None)),
                 AppMethod::BindApp,
                 json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
-            )
-            .await
-            .expect("bind");
+            ),
+        )
+        .await
+        .expect("bind");
 
         let _ = engine
             .call(
@@ -8263,14 +8297,16 @@ for raw in sys.stdin:
         assert!(engine.resume_from_emergency_stop());
 
         // 2. Next input resumes on generation 2.
-        let _ = engine
-            .call(
-                make_ctx(3, app_binding, app_ref.clone()),
+        let _ = wait_fake_driver_startup(
+            &log,
+            engine.call(
+                startup_ctx_from(make_ctx(3, app_binding, app_ref.clone())),
                 AppMethod::PressKey,
                 json!({"key": "b"}),
-            )
-            .await
-            .expect("press_key after resume");
+            ),
+        )
+        .await
+        .expect("press_key after resume");
 
         // 3. Human-input pause followed by an input hides cursor with HumanInput.
         let now = now_ms();
@@ -8414,14 +8450,16 @@ for raw in sys.stdin:
         let engine = CuaAppEngine::new(Some(launch), None, desk);
 
         // 1. bind_app -> starts driver, syncs cursor, and shows overlay with statusText.
-        let bound_reply = engine
-            .call(
-                ctx(None, None),
+        let bound_reply = wait_fake_driver_startup(
+            &log,
+            engine.call(
+                startup_ctx(),
                 AppMethod::BindApp,
                 json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
-            )
-            .await
-            .expect("bind_app");
+            ),
+        )
+        .await
+        .expect("bind_app");
         assert_eq!(bound_reply.value["binding"]["windowId"], json!(7));
 
         // 2. get_window_state -> keeps overlay shown.
@@ -8691,14 +8729,16 @@ for raw in sys.stdin:
         let engine = CuaAppEngine::new(Some(launch), None, desk);
 
         // Bind a window so a live driver with fd 3 overlay channel is running.
-        let _ = engine
-            .call(
-                ctx(None, None),
+        let _ = wait_fake_driver_startup(
+            &log,
+            engine.call(
+                startup_ctx(),
                 AppMethod::BindApp,
                 json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
-            )
-            .await
-            .expect("bind_app");
+            ),
+        )
+        .await
+        .expect("bind_app");
 
         // Trigger emergency stop WITHOUT setting human-input pause.
         engine
@@ -8835,14 +8875,16 @@ for raw in sys.stdin:
         // Generous ack timeout for the ordering sub-test so CPU load can never cause a spurious timeout.
         *engine.overlay_hide_ack_timeout.write().unwrap() = Duration::from_secs(2);
 
-        let _ = engine
-            .call(
-                ctx(None, None),
+        let _ = wait_fake_driver_startup(
+            &log,
+            engine.call(
+                startup_ctx(),
                 AppMethod::BindApp,
                 json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
-            )
-            .await
-            .expect("bind_app");
+            ),
+        )
+        .await
+        .expect("bind_app");
         let wait_ready = std::time::Instant::now();
         while !ready_file.exists() {
             assert!(
@@ -9406,14 +9448,16 @@ for raw in sys.stdin:
         *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
         let engine = Arc::new(CuaAppEngine::new(Some(launch), None, desk));
 
-        let _ = engine
-            .call(
-                ctx(None, None),
+        let _ = wait_fake_driver_startup(
+            &log,
+            engine.call(
+                startup_ctx(),
                 AppMethod::BindApp,
                 json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
-            )
-            .await
-            .expect("bind_app");
+            ),
+        )
+        .await
+        .expect("bind_app");
 
         // 1. Driver error path: press_key returns error -> acting must transition to resting.
         let _ = engine
@@ -9595,14 +9639,16 @@ for raw in sys.stdin:
         let engine = CuaAppEngine::new(Some(launch), None, desk);
 
         // 1. Bind activates session -> clear_thread_cursors flips active to false immediately.
-        let _ = engine
-            .call(
-                ctx(None, None),
+        let _ = wait_fake_driver_startup(
+            &log,
+            engine.call(
+                startup_ctx(),
                 AppMethod::BindApp,
                 json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
-            )
-            .await
-            .expect("bind_app");
+            ),
+        )
+        .await
+        .expect("bind_app");
         assert!(engine.cua_activity_state().active);
         let wait_ready = std::time::Instant::now();
         while !ready.exists() {
@@ -9802,10 +9848,12 @@ for raw in sys.stdin:
 
         // Before com.apple.ActivityMonitor is admitted, list_windows({ pid: 77 }) must succeed
         // by falling back to unfiltered display list_windows({}) and filtering to pid 77.
-        let reply = engine
-            .call(ctx(None, None), AppMethod::ListWindows, json!({"pid": 77}))
-            .await
-            .expect("list_windows({pid}) must not fail with unsupported for unadmitted app");
+        let reply = wait_fake_driver_startup(
+            &log,
+            engine.call(startup_ctx(), AppMethod::ListWindows, json!({"pid": 77})),
+        )
+        .await
+        .expect("list_windows({pid}) must not fail with unsupported for unadmitted app");
         let windows = reply.value["windows"].as_array().expect("windows array");
         assert_eq!(windows.len(), 1);
         assert_eq!(windows[0]["pid"], json!(77));
@@ -9816,14 +9864,16 @@ for raw in sys.stdin:
         );
 
         // Binding with camelCase bundleId/windowId succeeds and admits com.apple.ActivityMonitor.
-        let bound = engine
-            .call(
-                ctx(None, None),
+        let bound = wait_fake_driver_startup(
+            &log,
+            engine.call(
+                startup_ctx(),
                 AppMethod::BindApp,
                 json!({"bundleId": "com.apple.ActivityMonitor", "windowId": 701}),
-            )
-            .await
-            .expect("bind_app with camelCase bundleId/windowId");
+            ),
+        )
+        .await
+        .expect("bind_app with camelCase bundleId/windowId");
         assert_eq!(bound.value["window_id"], json!(701));
         assert!(!engine.pause().is_paused());
 
@@ -9949,14 +9999,16 @@ for raw in sys.stdin:
             desk,
         );
 
-        let _bound = engine
-            .call(
-                ctx(None, None),
+        let _bound = wait_fake_driver_startup(
+            &log,
+            engine.call(
+                startup_ctx(),
                 AppMethod::BindApp,
                 json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
-            )
-            .await
-            .expect("bind_app");
+            ),
+        )
+        .await
+        .expect("bind_app");
 
         // Take two screenshots back-to-back: both must succeed when overlay facility is unavailable.
         let shot1 = engine

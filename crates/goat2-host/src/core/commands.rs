@@ -1231,6 +1231,54 @@ fn reserve_remote_start(host: &Host, key: &str, args: &serde_json::Value) {
     );
 }
 
+/// A person's send, stop or answer naming another mesh machine (kept out of
+/// [handle_merge_back_inner]'s frame: its tests run close to the debug stack limit).
+#[inline(never)]
+fn is_remote_control(host: &Host, frame: &Command) -> bool {
+    match frame {
+        Command::SendInput {
+            machine: Some(machine),
+            ..
+        }
+        | Command::StopThread {
+            machine: Some(machine),
+            ..
+        }
+        | Command::ResolveRequest {
+            machine: Some(machine),
+            ..
+        } => crate::mcp::remote_dispatch::resolve_target_machine(host, machine).is_some(),
+        _ => false,
+    }
+}
+
+/// Forwards a person's command to the machine it names (see [is_remote_control]).
+async fn remote_control_command(
+    host: &Host,
+    frame: Command,
+) -> Result<crate::api::CommandValue, Refused> {
+    let machine = match &frame {
+        Command::SendInput {
+            machine: Some(machine),
+            ..
+        }
+        | Command::StopThread {
+            machine: Some(machine),
+            ..
+        }
+        | Command::ResolveRequest {
+            machine: Some(machine),
+            ..
+        } => machine.clone(),
+        _ => {
+            return Err(command_error(Reason::InvalidRequest, "not a remote command").into());
+        }
+    };
+    crate::mcp::remote_dispatch::ui_thread_control(host, &machine, frame)
+        .await
+        .map_err(Refused::passing_error)
+}
+
 async fn handle_merge_back_inner(
     host: &Host,
     mut frame: Command,
@@ -1583,9 +1631,11 @@ async fn handle_merge_back_inner(
         return reply;
     }
     // External work runs outside the lock so other commands can proceed.
-    let unlocked = matches!(
-        frame,
-        Command::SearchAcpRegistry { .. }
+    let remote_control = is_remote_control(host, &frame);
+    let unlocked = remote_control
+        || matches!(
+            frame,
+            Command::SearchAcpRegistry { .. }
             | Command::PrepareAcpRegistryAgent { .. }
             | Command::RescanGlobalSkills { .. }
             | Command::TerminalOpenTui { .. }
@@ -1603,13 +1653,15 @@ async fn handle_merge_back_inner(
             | Command::GitCreateBranch { .. }
             | Command::GitCheckoutBranch { .. }
             | Command::GitDeleteBranch { .. }
+            | Command::LinkThreadPullRequest { .. }
+            | Command::UnlinkThreadPullRequest { .. }
             | Command::RunStorageCleanup { .. }
             | Command::RespondWorktreeCleanupPreview { .. }
             // Pen 2 remote machine open/interest may dial a remote peer: never under the command lock.
             | Command::OpenMachine { .. }
             | Command::SetMachineInterest { .. }
             | Command::StartThread { machine: Some(_), .. }
-    );
+        );
     let (guard, answered) = if alongside {
         // Not registered: the first call's entry stays the one repeats see.
         drop(guard);
@@ -1642,17 +1694,18 @@ async fn handle_merge_back_inner(
         host,
         key: &key,
         answered,
-        unknown_on_drop: matches!(
-            frame,
-            Command::GitRunAction { .. }
-                | Command::GitCreateBranch { .. }
-                | Command::GitCheckoutBranch { .. }
-                | Command::GitDeleteBranch { .. }
-                | Command::StartThread {
-                    machine: Some(_),
-                    ..
-                }
-        ),
+        unknown_on_drop: remote_control
+            || matches!(
+                frame,
+                Command::GitRunAction { .. }
+                    | Command::GitCreateBranch { .. }
+                    | Command::GitCheckoutBranch { .. }
+                    | Command::GitDeleteBranch { .. }
+                    | Command::StartThread {
+                        machine: Some(_),
+                        ..
+                    }
+            ),
     };
     // A file save's cached reply keeps no path; a replay rebuilds it from the retry's own arguments
     // (lane C review on be147f7).
@@ -1674,11 +1727,15 @@ async fn handle_merge_back_inner(
     );
     // MCP thread.send_attachments: the person's send_input arm, with the calling run checked by the
     // thread's actor when it admits the input (see [send_with_attachments]).
-    let executed = match caller_run {
-        Some(caller) if matches!(frame, Command::SendInput { .. }) => {
-            Box::pin(execute_send_for(host, frame, caller)).await
+    let executed = if remote_control && caller_run.is_none() {
+        Box::pin(remote_control_command(host, frame)).await
+    } else {
+        match caller_run {
+            Some(caller) if matches!(frame, Command::SendInput { .. }) => {
+                Box::pin(execute_send_for(host, frame, caller)).await
+            }
+            _ => execute(host, frame, arrived, conn_id, conn_alive.as_ref()).await,
         }
-        _ => execute(host, frame, arrived, conn_id, conn_alive.as_ref()).await,
     };
     let _guard = match guard {
         Some(guard) => guard,
@@ -2701,6 +2758,8 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::CreateAssetUrl { .. }
         | Command::NativeAppIconUrl { .. }
         | Command::CreateProject { .. }
+        | Command::CloneProject { .. }
+        | Command::CancelProjectClone { .. }
         | Command::DeleteProject { .. }
         | Command::GetTurnItem { .. }
         | Command::HandoffWorktree { .. }
@@ -2723,6 +2782,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::SubscribeSettings { .. }
         | Command::SubscribeUsage { .. }
         | Command::QueryUsage { .. }
+        | Command::SubscribeProjectClones { .. }
         | Command::SubscribeProjects { .. }
         | Command::SubscribeHostStatus { .. }
         | Command::SubscribeMemory { .. }
@@ -2753,6 +2813,8 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::ForgeProviders { .. }
         | Command::PullRequestGet { .. }
         | Command::ThreadPullRequest { .. }
+        | Command::LinkThreadPullRequest { .. }
+        | Command::UnlinkThreadPullRequest { .. }
         | Command::SubscribePullRequest { .. }
         | Command::SearchThreads { .. }
         | Command::SubscribeTerminal { .. }
@@ -5130,6 +5192,35 @@ async fn execute_8(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             ask(host, &thread_id, Msg::RetryPreparation).await?;
             Ok(thread_value(&thread_id))
         }
+        Command::CloneProject {
+            client_request_id,
+            remote_url,
+            destination_path,
+            title,
+            protocol,
+            ..
+        } => {
+            let started = host
+                .start_project_clone(crate::projects::StartProjectCloneRequest {
+                    client_request_id,
+                    remote_url,
+                    destination_path,
+                    title,
+                    protocol,
+                })
+                .map_err(Refused::from)?;
+            Ok(CommandValue {
+                project_clone_started: Some(started),
+                ..Default::default()
+            })
+        }
+        Command::CancelProjectClone { clone_id, .. } => {
+            let action = host.cancel_project_clone(&clone_id).await;
+            Ok(CommandValue {
+                project_clone_action: Some(action),
+                ..Default::default()
+            })
+        }
         Command::ChangeThreadWorkspace { .. } | Command::HandoffWorktree { .. } => {
             Err(Refused::passing(
                 Reason::NotAvailable,
@@ -5584,6 +5675,120 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                     }
                 }
             }
+        }
+        Command::LinkThreadPullRequest {
+            thread_id,
+            pull_request,
+            url,
+            ..
+        } => {
+            if let Some(ref raw_url) = url
+                && !goat2_contracts::valid_pr_url(raw_url, &pull_request)
+            {
+                return Err(Refused::passing(
+                    Reason::InvalidRequest,
+                    "invalid pull request url",
+                ));
+            }
+            let Some(card) = host.inner.store.card(&thread_id) else {
+                return Err(Refused::passing(Reason::ThreadNotFound, "no such thread"));
+            };
+            if card.archived_at.is_some() {
+                return Err(Refused::passing(Reason::NotAllowed, "thread is archived"));
+            }
+            let Some(forge) = crate::api::WsHost::forge(host) else {
+                return Err(Refused::passing(
+                    Reason::NotAvailable,
+                    "forge is not available on this host",
+                ));
+            };
+            let thread_cwd = crate::forge::ws::thread_cwd_for_card(&card);
+            let enriched = if forge.serves_forge()
+                && let Some(cwd) = thread_cwd.clone()
+            {
+                forge
+                    .pull_request_get(cwd, pull_request.clone(), false, false)
+                    .await
+                    .ok()
+                    .map(|(summary, _)| summary)
+            } else {
+                None
+            };
+            let summary = enriched.unwrap_or_else(|| {
+                let fallback_url = url
+                    .filter(|u| goat2_contracts::valid_pr_url(u, &pull_request))
+                    .unwrap_or_else(|| {
+                        format!(
+                            "https://{}/{}/pull/{}",
+                            pull_request.host,
+                            pull_request.repository,
+                            pull_request.number.get()
+                        )
+                    });
+                goat2_contracts::PullRequestSummary {
+                    host: pull_request.host,
+                    repository: pull_request.repository,
+                    number: pull_request.number,
+                    url: fallback_url,
+                    state: goat2_contracts::PullRequestState::Open,
+                    title: format!("#{}", pull_request.number.get()),
+                    head_branch: String::new(),
+                    base_branch: String::new(),
+                    is_draft: false,
+                    updated_at: None,
+                    synced_at: chrono::Utc::now()
+                        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                    author: None,
+                    additions: None,
+                    deletions: None,
+                    changed_files: None,
+                    review_decision: None,
+                    checks_state: None,
+                    mergeability: None,
+                    rebase_required: None,
+                }
+            });
+            forge.link_thread_pr(
+                thread_id.clone(),
+                thread_cwd.clone().unwrap_or_default(),
+                summary,
+            );
+            let status = forge
+                .thread_pull_request(&thread_id, thread_cwd, false)
+                .await
+                .map_err(crate::forge::ws::map_forge_error)?;
+            Ok(CommandValue {
+                thread_pull_request: Some(Box::new(status)),
+                ..Default::default()
+            })
+        }
+        Command::UnlinkThreadPullRequest {
+            thread_id,
+            pull_request,
+            ..
+        } => {
+            let Some(card) = host.inner.store.card(&thread_id) else {
+                return Err(Refused::passing(Reason::ThreadNotFound, "no such thread"));
+            };
+            if card.archived_at.is_some() {
+                return Err(Refused::passing(Reason::NotAllowed, "thread is archived"));
+            }
+            let Some(forge) = crate::api::WsHost::forge(host) else {
+                return Err(Refused::passing(
+                    Reason::NotAvailable,
+                    "forge is not available on this host",
+                ));
+            };
+            let thread_cwd = crate::forge::ws::thread_cwd_for_card(&card);
+            forge.unlink_thread_pr(&thread_id, &pull_request);
+            let status = forge
+                .thread_pull_request(&thread_id, thread_cwd, false)
+                .await
+                .map_err(crate::forge::ws::map_forge_error)?;
+            Ok(CommandValue {
+                thread_pull_request: Some(Box::new(status)),
+                ..Default::default()
+            })
         }
         _ => Err(command_error(Reason::InvalidRequest, "not a command frame").into()),
     }
@@ -6625,6 +6830,9 @@ impl WsHost for Host {
             .find(|(nid, _, _)| nid == pen_node_id)
             .map(|(_, dev, _)| dev)
     }
+    fn peer_dialer(&self) -> Option<Arc<dyn crate::mcp::remote_dispatch::PeerDialer>> {
+        self.inner.remote_dispatch.current_dialer()
+    }
     fn files_internal_dir(&self) -> Option<std::path::PathBuf> {
         Some(self.inner.opts.data_dir.clone())
     }
@@ -6774,6 +6982,24 @@ impl WsHost for Host {
             Ok(projects) => Ok(projects.subscribe()),
             Err(reason) => Err(reason.clone()),
         }
+    }
+
+    fn watch_project_clones(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>>> {
+        Some(Host::watch_project_clones(self))
+    }
+    fn start_project_clone(
+        &self,
+        req: crate::projects::StartProjectCloneRequest,
+    ) -> Result<goat2_contracts::ProjectCloneStarted, Box<goat2_contracts::CommandError>> {
+        Host::start_project_clone(self, req)
+    }
+    async fn cancel_project_clone(
+        &self,
+        id: &str,
+    ) -> Option<goat2_contracts::ProjectCloneActionResult> {
+        Some(Host::cancel_project_clone(self, id).await)
     }
 
     fn watch_settings(
@@ -8405,6 +8631,7 @@ mod dedupe_tests {
             rerun: false,
         };
         let same_send = Command::SendInput {
+            machine: None,
             req_id: "r1".into(),
             client_request_id: "c1".into(),
             thread_id: thread_id.clone(),
@@ -8414,6 +8641,7 @@ mod dedupe_tests {
             workspace_strategy: None,
         };
         let diff_text = Command::SendInput {
+            machine: None,
             req_id: "r2".into(),
             client_request_id: "c1".into(),
             thread_id: thread_id.clone(),
@@ -8423,6 +8651,7 @@ mod dedupe_tests {
             workspace_strategy: None,
         };
         let diff_cmd = Command::StopThread {
+            machine: None,
             req_id: "r3".into(),
             client_request_id: "c1".into(),
             thread_id: thread_id.clone(),

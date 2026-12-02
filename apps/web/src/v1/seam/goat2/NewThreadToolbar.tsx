@@ -10,18 +10,23 @@ import { BranchToolbar } from "../../components/BranchToolbar";
 import type { EnvironmentOption } from "../../components/BranchToolbar.logic";
 import type { DraftId } from "../composerDraftStore";
 import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "./environment";
-import { GOAT2_NEW_THREAD_DRAFT_ID, GOAT2_SCRATCH_PROJECT_ID, chooseNewThreadEnvMode, newThreadProject, setNewThreadWorkspace, useNewThreadDraft } from "./newThreadDraft";
+import { GOAT2_NEW_THREAD_DRAFT_ID, GOAT2_SCRATCH_PROJECT_ID, chooseNewThreadEnvMode, listedProjects, newThreadProject, setNewThreadWorkspace, useNewThreadDraft } from "./newThreadDraft";
 import type { ThreadId } from "@goat/contracts";
 
 export function NewThreadToolbar() {
   const draft = useNewThreadDraft();
   const project = newThreadProject(draft);
+  const missingProject = draft.projectId !== GOAT2_SCRATCH_PROJECT_ID && draft.hostProjects.some((p) =>
+    !p.archivedAt && !p.deletedAt && (draft.projectId === p.id || (draft.projectId === null && project.id === GOAT2_SCRATCH_PROJECT_ID)),
+  ) && (draft.projectId === null || !listedProjects().some((p) => p.id === draft.projectId));
   const environments: ReadonlyArray<EnvironmentOption> = [
     { environmentId: GOAT2_ENVIRONMENT_ID, projectId: ProjectId.make(project.id), label: GOAT2_ENVIRONMENT_LABEL, isPrimary: true, machine: "laptop" },
   ];
   return (
     <div data-new-thread-toolbar="" className="pointer-events-auto">
-      <BranchToolbar
+      {missingProject ? (
+        <span role="status" className="text-sm text-muted-foreground">Project details unavailable</span>
+      ) : <BranchToolbar
         environmentId={GOAT2_ENVIRONMENT_ID}
         threadId={GOAT2_NEW_THREAD_DRAFT_ID as ThreadId}
         projectId={project.id}
@@ -35,7 +40,7 @@ export function NewThreadToolbar() {
         onStartFromOriginChange={(startFromOrigin) => setNewThreadWorkspace({ startFromOrigin })}
         envLocked={false}
         availableEnvironments={environments}
-      />
+      />}
     </div>
   );
 }

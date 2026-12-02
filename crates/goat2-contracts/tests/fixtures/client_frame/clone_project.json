@@ -1,0 +1,7 @@
+{
+  "type": "clone_project",
+  "reqId": "req",
+  "clientRequestId": "key",
+  "remoteUrl": "owner/repo",
+  "destinationPath": "/home/me/repo"
+}

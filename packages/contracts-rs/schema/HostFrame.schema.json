@@ -994,6 +994,33 @@
       "description": "A turn checkpoint (v1 `CheckpointId`).",
       "type": "string"
     },
+    "CheckpointRestoreSafety": {
+      "description": "Shared-folder external edit conflict summary for checkpoint rollback.",
+      "properties": {
+        "externalEditCount": {
+          "description": "Total number of files edited outside GOAT since the thread's latest checkpoint or restore\nthat would be overwritten by restoring a checkpoint.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "externalEditPaths": {
+          "description": "Sorted relative paths of externally edited files (capped at 50 for wire safety).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "description": "True when `external_edit_paths` is a prefix of `external_edit_count`.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "externalEditCount"
+      ],
+      "type": "object"
+    },
     "CheckpointRevertResult": {
       "description": "Answer to `revert_checkpoint` in `CommandValue.checkpointRevert`.",
       "properties": {
@@ -1858,6 +1885,26 @@
         "project": {
           "$ref": "#/$defs/Project",
           "description": "`update_project`: the updated project; `delete_project`: the deleted one."
+        },
+        "projectCloneAction": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectCloneActionResult"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "projectCloneStarted": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectCloneStarted"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "projectCreated": {
           "$ref": "#/$defs/ProjectCreateResult",
@@ -3178,6 +3225,13 @@
             "null"
           ]
         },
+        "hasUndo": {
+          "description": "Durable indicator that an undo snapshot ref exists for this thread (survives UI reload).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "headRef": {
           "description": "\\`branch\\` scope: the folder's branch (v1 \\`headRef\\`); absent on a detached HEAD.",
           "type": [
@@ -3190,6 +3244,17 @@
             "string",
             "null"
           ]
+        },
+        "restoreSafety": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CheckpointRestoreSafety"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "External-edit safety summary for checkpoint restore on this thread's folder."
         },
         "runId": {
           "anyOf": [
@@ -9074,6 +9139,159 @@
       ],
       "type": "object"
     },
+    "ProjectCloneActionResult": {
+      "properties": {
+        "applied": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "applied"
+      ],
+      "type": "object"
+    },
+    "ProjectCloneFailureReason": {
+      "enum": [
+        "authentication_failed",
+        "host_key_unverified",
+        "remote_unreachable",
+        "path_already_exists",
+        "invalid_url",
+        "destination_outside_allowed_roots",
+        "destination_not_empty",
+        "destination_not_directory",
+        "clone_in_progress",
+        "project_conflict",
+        "git_unavailable",
+        "timeout",
+        "cancelled",
+        "clone_failed"
+      ],
+      "type": "string"
+    },
+    "ProjectClonePhase": {
+      "enum": [
+        "running",
+        "done",
+        "failed",
+        "cancelled"
+      ],
+      "type": "string"
+    },
+    "ProjectCloneSnapshot": {
+      "properties": {
+        "cloneId": {
+          "type": "string"
+        },
+        "destinationPath": {
+          "type": "string"
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "endedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "errorReason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectCloneFailureReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "percent": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "phase": {
+          "$ref": "#/$defs/ProjectClonePhase"
+        },
+        "projectId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "remoteUrl": {
+          "type": "string"
+        },
+        "sequence": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stage": {
+          "$ref": "#/$defs/ProjectCloneStage"
+        },
+        "stalled": {
+          "type": "boolean"
+        },
+        "startedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "cloneId",
+        "remoteUrl",
+        "destinationPath",
+        "phase",
+        "stage",
+        "stalled",
+        "startedAt",
+        "sequence"
+      ],
+      "type": "object"
+    },
+    "ProjectCloneStage": {
+      "enum": [
+        "connecting",
+        "counting",
+        "receiving",
+        "resolving",
+        "checkout"
+      ],
+      "type": "string"
+    },
+    "ProjectCloneStarted": {
+      "properties": {
+        "cloneId": {
+          "type": "string"
+        },
+        "snapshot": {
+          "$ref": "#/$defs/ProjectCloneSnapshot"
+        }
+      },
+      "required": [
+        "cloneId",
+        "snapshot"
+      ],
+      "type": "object"
+    },
     "ProjectContentMatch": {
       "properties": {
         "lineContent": {
@@ -12154,6 +12372,55 @@
       ],
       "type": "object"
     },
+    "ScreenCallMeta": {
+      "description": "A privacy-limited receipt for one answered screen operation.",
+      "properties": {
+        "durationMs": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "errorCode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "type": "string"
+        },
+        "outcome": {
+          "type": "string"
+        },
+        "shortcut": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "subject": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScreenTargetLabel"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "verb": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "method",
+        "verb",
+        "outcome",
+        "durationMs"
+      ],
+      "type": "object"
+    },
     "ScreenCellActionKind": {
       "anyOf": [
         {
@@ -12244,6 +12511,12 @@
       "pattern": "^[0-9a-f]{32}\\.host[0-9a-f]{16}-[0-9]{1,20}:[0-9]{1,15}$",
       "type": "string"
     },
+    "ScreenRelaySecretValue": {
+      "description": "Secret value for host-mediated tab credential fills (1..=8192 chars, no control chars\nother than \\n, \\r, \\t). Custom Debug is always redacted so values never reach logs.",
+      "maxLength": 8192,
+      "minLength": 1,
+      "type": "string"
+    },
     "ScreenRelaySelector": {
       "description": "A CSS or role selector for tab interactions (1..=2048 chars, no control chars).",
       "maxLength": 2048,
@@ -12290,6 +12563,15 @@
         "actionCount": {
           "format": "double",
           "type": "number"
+        },
+        "calls": {
+          "items": {
+            "$ref": "#/$defs/ScreenCallMeta"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "cellId": {
           "type": "string"
@@ -12350,7 +12632,7 @@
           "type": "boolean"
         },
         "loadState": {
-          "$ref": "#/$defs/ScreenTabNavPhase"
+          "$ref": "#/$defs/ScreenTabLoadState"
         },
         "selected": {
           "type": "boolean"
@@ -12369,6 +12651,9 @@
         },
         "urlIncludes": {
           "$ref": "#/$defs/ScreenRelayUrl"
+        },
+        "value": {
+          "$ref": "#/$defs/ScreenRelayText"
         }
       },
       "type": "object"
@@ -12400,6 +12685,33 @@
       ],
       "type": "string"
     },
+    "ScreenTabImageFormat": {
+      "description": "Encoded image format for tab screenshots.",
+      "enum": [
+        "png",
+        "jpeg"
+      ],
+      "type": "string"
+    },
+    "ScreenTabLoadState": {
+      "anyOf": [
+        {
+          "enum": [
+            "idle",
+            "loading",
+            "loaded",
+            "failed",
+            "load",
+            "domContentLoaded",
+            "networkIdle"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "ScreenTabModifier": {
       "description": "Keyboard modifier for click and press_key operations.",
       "enum": [
@@ -12417,22 +12729,6 @@
         "right"
       ],
       "type": "string"
-    },
-    "ScreenTabNavPhase": {
-      "anyOf": [
-        {
-          "enum": [
-            "idle",
-            "loading",
-            "loaded",
-            "failed"
-          ],
-          "type": "string"
-        },
-        {
-          "type": "string"
-        }
-      ]
     },
     "ScreenTabObserveLimits": {
       "additionalProperties": false,
@@ -12471,6 +12767,14 @@
         "y"
       ],
       "type": "object"
+    },
+    "ScreenTabReadFormat": {
+      "description": "Output format for read_page and fetch operations.",
+      "enum": [
+        "markdown",
+        "text"
+      ],
+      "type": "string"
     },
     "ScreenTabRef": {
       "additionalProperties": false,
@@ -12582,12 +12886,21 @@
           "additionalProperties": false,
           "description": "Read the page (observe).",
           "properties": {
+            "fullPage": {
+              "type": "boolean"
+            },
+            "interactiveOnly": {
+              "type": "boolean"
+            },
             "limits": {
               "$ref": "#/$defs/ScreenTabObserveLimits"
             },
             "op": {
               "const": "observe",
               "type": "string"
+            },
+            "scope": {
+              "$ref": "#/$defs/ScreenRelaySelector"
             },
             "tabRef": {
               "$ref": "#/$defs/ScreenTabRef"
@@ -12601,13 +12914,19 @@
         },
         {
           "additionalProperties": false,
-          "description": "Read console and network logs after a sequence number (logs).",
+          "description": "Read console and network logs after a sequence number or timestamp (logs).",
           "properties": {
             "op": {
               "const": "logs",
               "type": "string"
             },
             "since": {
+              "format": "uint64",
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "sinceTimestampMs": {
               "format": "uint64",
               "maximum": 9007199254740991,
               "minimum": 0,
@@ -12648,6 +12967,9 @@
             "button": {
               "$ref": "#/$defs/ScreenTabMouseButton"
             },
+            "checked": {
+              "type": "boolean"
+            },
             "count": {
               "format": "uint8",
               "maximum": 255,
@@ -12669,6 +12991,12 @@
             },
             "target": {
               "$ref": "#/$defs/ScreenTabTarget"
+            },
+            "timeoutMs": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
             }
           },
           "required": [
@@ -12691,6 +13019,12 @@
             },
             "target": {
               "$ref": "#/$defs/ScreenTabTarget"
+            },
+            "timeoutMs": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
             }
           },
           "required": [
@@ -12899,11 +13233,23 @@
         },
         {
           "additionalProperties": false,
-          "description": "Capture a PNG screenshot of the tab.",
+          "description": "Capture a PNG or JPEG screenshot of the tab.",
           "properties": {
+            "format": {
+              "$ref": "#/$defs/ScreenTabImageFormat"
+            },
             "op": {
               "const": "screenshot",
               "type": "string"
+            },
+            "quality": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "region": {
+              "$ref": "#/$defs/ScreenTabScreenshotRegion"
             },
             "tabRef": {
               "$ref": "#/$defs/ScreenTabRef"
@@ -12931,8 +13277,14 @@
         },
         {
           "additionalProperties": false,
-          "description": "Select an existing tab by id or url.",
+          "description": "Select an existing tab by id, url, mentionId, or identity.",
           "properties": {
+            "identity": {
+              "$ref": "#/$defs/ScreenRelayTabId"
+            },
+            "mentionId": {
+              "$ref": "#/$defs/ScreenRelayTabId"
+            },
             "op": {
               "const": "select_tab",
               "type": "string"
@@ -13031,7 +13383,22 @@
           "additionalProperties": false,
           "description": "Extract readable page text.",
           "properties": {
+            "format": {
+              "$ref": "#/$defs/ScreenTabReadFormat"
+            },
+            "maxBytes": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
             "maxChars": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offset": {
               "format": "uint32",
               "maximum": 4294967295,
               "minimum": 0,
@@ -13041,8 +13408,26 @@
               "const": "read_page",
               "type": "string"
             },
+            "revision": {
+              "$ref": "#/$defs/ScreenRelayShortText"
+            },
+            "scope": {
+              "$ref": "#/$defs/ScreenRelaySelector"
+            },
+            "settleMs": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
             "tabRef": {
               "$ref": "#/$defs/ScreenTabRef"
+            },
+            "timeoutMs": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
             }
           },
           "required": [
@@ -13070,6 +13455,12 @@
             },
             "value": {
               "$ref": "#/$defs/ScreenRelayText"
+            },
+            "values": {
+              "items": {
+                "$ref": "#/$defs/ScreenRelayText"
+              },
+              "type": "array"
             }
           },
           "required": [
@@ -13184,6 +13575,148 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
+          "description": "Fetch a URL inside the tab's page context.",
+          "properties": {
+            "format": {
+              "$ref": "#/$defs/ScreenTabReadFormat"
+            },
+            "maxChars": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "op": {
+              "const": "fetch",
+              "type": "string"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            },
+            "url": {
+              "$ref": "#/$defs/ScreenRelayUrl"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef",
+            "url"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Fill a single secret or one-time code directly into the page without exposing it to JS.",
+          "properties": {
+            "kind": {
+              "$ref": "#/$defs/ScreenTabSecretFillKind"
+            },
+            "op": {
+              "const": "fill_secret",
+              "type": "string"
+            },
+            "origin": {
+              "$ref": "#/$defs/ScreenRelayUrl"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            },
+            "target": {
+              "$ref": "#/$defs/ScreenTabTarget"
+            },
+            "value": {
+              "$ref": "#/$defs/ScreenRelaySecretValue"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef",
+            "origin",
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Fill a saved login credential directly into the page without exposing it to JS.",
+          "properties": {
+            "op": {
+              "const": "fill_login",
+              "type": "string"
+            },
+            "origin": {
+              "$ref": "#/$defs/ScreenRelayUrl"
+            },
+            "password": {
+              "$ref": "#/$defs/ScreenRelaySecretValue"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            },
+            "target": {
+              "$ref": "#/$defs/ScreenTabTarget"
+            },
+            "username": {
+              "$ref": "#/$defs/ScreenRelaySecretValue"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef",
+            "origin",
+            "username",
+            "password"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Fill a saved payment card directly into the page without exposing it to JS.",
+          "properties": {
+            "cvc": {
+              "$ref": "#/$defs/ScreenRelaySecretValue"
+            },
+            "expiryMonth": {
+              "$ref": "#/$defs/ScreenRelaySecretValue"
+            },
+            "expiryYear": {
+              "$ref": "#/$defs/ScreenRelaySecretValue"
+            },
+            "name": {
+              "$ref": "#/$defs/ScreenRelaySecretValue"
+            },
+            "number": {
+              "$ref": "#/$defs/ScreenRelaySecretValue"
+            },
+            "op": {
+              "const": "fill_card",
+              "type": "string"
+            },
+            "origin": {
+              "$ref": "#/$defs/ScreenRelayUrl"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            },
+            "target": {
+              "$ref": "#/$defs/ScreenTabTarget"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef",
+            "origin",
+            "number",
+            "expiryMonth",
+            "expiryYear",
+            "cvc",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
           "$ref": "#/$defs/ScreenTabRequestUnknown",
           "description": "An op from a newer host, preserved unchanged. The desktop answers refused\nunsupported_op without doing anything."
         }
@@ -13227,7 +13760,11 @@
               "wait_for",
               "evaluate",
               "dialog",
-              "upload"
+              "upload",
+              "fetch",
+              "fill_secret",
+              "fill_login",
+              "fill_card"
             ]
           },
           "type": "string"
@@ -13237,6 +13774,51 @@
         "op"
       ],
       "type": "object"
+    },
+    "ScreenTabScreenshotRegion": {
+      "additionalProperties": false,
+      "description": "Cropped viewport region for a tab screenshot.",
+      "properties": {
+        "height": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "width": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "x": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "y": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
+      "type": "object"
+    },
+    "ScreenTabSecretFillKind": {
+      "description": "Kind of single-value secret fill dispatched over the live relay.",
+      "enum": [
+        "secret",
+        "one_time_code"
+      ],
+      "type": "string"
     },
     "ScreenTabTarget": {
       "description": "How an action identifies an element or location inside a tab.",
@@ -18912,6 +19494,29 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "Frames the host sends.\n\nNo frame is larger than [crate::limits::HOST_FRAME_MAX_BYTES] serialized (C5-28): a frame that\nwould be is replaced by an `error` frame with code `payload_too_large` (a subscription) or a\n`command_result` error (a command), never sent cut.",
   "oneOf": [
+    {
+      "properties": {
+        "clones": {
+          "items": {
+            "$ref": "#/$defs/ProjectCloneSnapshot"
+          },
+          "type": "array"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "project_clones",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "clones"
+      ],
+      "type": "object"
+    },
     {
       "additionalProperties": false,
       "description": "Latest cleanup report; omitted when no report has been made.",

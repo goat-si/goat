@@ -28,7 +28,6 @@ import {
   useThreadContextDrop,
 } from "../../../components/chat/threadContextDrag";
 import { makeWorkspaceFileDropHandlers } from "../../../components/chat/workspaceFileDrop";
-import { toastManager } from "../../../components/ui/toast";
 import { cn } from "../../../lib/utils";
 import { V1Boundary } from "../../V1Boundary.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
@@ -42,7 +41,7 @@ import {
 } from "./ComposerSnapShotAction.tsx";
 import { ComposerStatusSheet } from "./composerStatusSheet.ts";
 import type { ComposerEditorHandle } from "./ComposerPromptEditor.tsx";
-import { droppedFolderChip } from "./folderDrop.ts";
+import { addComposerFolders, notifyFileAttachmentsUnavailable } from "./folderDrop.ts";
 import {
   includeActiveRuntimeMode,
   resolveProviderSupportedRuntimeModes,
@@ -301,31 +300,12 @@ export function V1ThreadComposer(props: {
           if (canAttach) {
             uploads.add(files);
             focusEditor();
+          } else if (uploads !== null) {
+            notifyFileAttachmentsUnavailable();
           }
         },
         addFolders: (folders) => {
-          // GOAT 1 useComposerFolderDrop.ts:55-61: only a server on this computer can open this computer's paths.
-          if (props.folderDropRemote) {
-            toastManager.add({ type: "error", title: "Folders can only be referenced on a server running on this computer" });
-            return;
-          }
-          const editor = props.editorRef?.current;
-          for (const folder of folders) {
-            const chip = droppedFolderChip(folder);
-            if (!chip) {
-              toastManager.add({
-                type: "error",
-                title: `Couldn't get the path of "${folder.name}"`,
-                description: "Type the folder path with @ instead.",
-              });
-            } else if (!editor) {
-              toastManager.add({ type: "error", title: "Unable to add folder", description: "The composer is busy; try again once it is ready." });
-              return;
-            } else {
-              editor.focusAtEnd();
-              editor.insertChips([chip]);
-            }
-          }
+          addComposerFolders({ folders, editor: props.editorRef?.current, remote: props.folderDropRemote });
         },
       })
     : null;
