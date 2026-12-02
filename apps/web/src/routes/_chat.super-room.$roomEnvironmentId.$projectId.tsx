@@ -31,9 +31,10 @@ function SuperRoomPage() {
       <WorkspacePageHeader electron={isElectron}>
         <SidebarTrigger />
         <h1 className="truncate text-sm font-medium">
-          {gt("Super room")}
-          {room?.ordinal ? " #" + room.ordinal : ""}
-          {project && !project.isScratch ? " · " + project.title : ""}
+          {room?.title ??
+            gt("Super room") +
+              (room?.ordinal ? " #" + room.ordinal : "") +
+              (project && !project.isScratch ? " · " + project.title : "")}
         </h1>
       </WorkspacePageHeader>
       <RoomContent

@@ -1,12 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef, scopeThreadRef } from "@goat/client-runtime/environment";
-import {
-  createEnvironmentRpcCommand,
-  squashAtomCommandFailure,
-} from "@goat/client-runtime/state/runtime";
+import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
 import {
   ROOM_MESSAGE_LIMIT,
-  WS_METHODS,
   roomMentions,
   roomMentionTokens,
   resolveRoomMention,
@@ -20,7 +16,7 @@ import { useGT, useLocale } from "gt-react";
 import * as Schema from "effect/Schema";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { connectionAtomRuntime } from "../../connection/runtime";
+import { readRoom, changeRoom } from "./roomCommands";
 import { randomUUID } from "../../lib/utils";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -44,14 +40,6 @@ import { RoomMessageRow } from "./RoomMessageRow";
 import { RoomProviderInput } from "./RoomProviderInput";
 import { roomAddresses } from "./roomAddresses";
 
-const readRoom = createEnvironmentRpcCommand(connectionAtomRuntime, {
-  label: "Read Super room",
-  tag: WS_METHODS.superRoomRead,
-});
-const changeRoom = createEnvironmentRpcCommand(connectionAtomRuntime, {
-  label: "Change Super room",
-  tag: WS_METHODS.superRoomChange,
-});
 const replyModeSchema = Schema.Literals(["auto", "all", "note"]);
 
 type Target = { environmentId: EnvironmentId; projectId: ProjectId; roomId?: string | undefined };

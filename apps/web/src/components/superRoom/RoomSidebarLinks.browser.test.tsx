@@ -1,16 +1,42 @@
+import "~/index.css";
+import { GTProvider } from "gt-react";
+import chinese from "../../i18n/translations/zh.json";
+import { page, userEvent } from "vite-plus/test/browser";
 import { expect, it, vi } from "vite-plus/test";
 import { render } from "../../../test/render";
 import { RoomSidebarLinks } from "./RoomSidebarLinks";
 
-const showMenu = vi.hoisted(() => vi.fn());
-vi.mock("../../localApi", () => ({
-  readLocalApi: () => ({ contextMenu: { show: showMenu } }),
+const { read, change, download } = vi.hoisted(() => ({
+  read: vi.fn(),
+  change: vi.fn(),
+  download: vi.fn(),
 }));
-
+const clipboard = vi.hoisted(() => vi.fn());
+vi.mock("../../hooks/useCopyToClipboard", async (load) => ({
+  ...(await load<typeof import("../../hooks/useCopyToClipboard")>()),
+  writeTextToClipboard: clipboard,
+}));
+vi.mock("../../proposedPlan", () => ({ downloadPlanAsTextFile: download }));
+vi.mock("./roomCommands", () => ({ readRoom: "read", changeRoom: "change" }));
+vi.mock("../../state/use-atom-command", () => ({
+  useAtomCommand: (cmd: string) => (cmd === "read" ? read : change),
+}));
+vi.mock("../../state/session", async (load) => ({
+  ...(await load<typeof import("../../state/session")>()),
+  readEnvironmentScope: () => true,
+}));
+const fixture = vi.hoisted(() => ({ archived: false }));
 vi.mock("./roomDirectory", () => ({
   useSuperRooms: () => [
     { environmentId: "local", projectId: "scratch", memberThreadIds: ["c", "o", "d", "m"] },
-    { environmentId: "remote", projectId: "docs", memberThreadIds: [] },
+    {
+      environmentId: "remote",
+      projectId: "docs",
+      roomId: "room-b",
+      title: null,
+      archived: fixture.archived,
+      memberThreadIds: [],
+    },
   ],
 }));
 vi.mock("../../state/entities", () => ({
@@ -33,17 +59,145 @@ it("opens a single room for four member threads and respects the selected projec
 it("offers a room action on right click and suppresses the text editing menu", async () => {
   await using screen = await render(<RoomSidebarLinks query="Docs" />);
   const link = screen.getByRole("link").element();
-  const open = vi.fn((event: Event) => event.preventDefault());
-  link.addEventListener("click", open);
-  const rightClick = () =>
+  expect(
     link.dispatchEvent(
       new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 40, clientY: 60 }),
+    ),
+  ).toBe(false);
+  const menu = page.getByRole("menu", { name: "Super room · Docs" });
+  await expect.element(menu).toBeVisible();
+  expect(
+    menu
+      .getByRole("menuitem")
+      .elements()
+      .map((el) => el.textContent),
+  ).toEqual([
+    "Open",
+    "Pin",
+    "Rename Super room",
+    "New chat with same members",
+    "Copy conversation",
+    "Export file (.md)",
+    "Archive",
+  ]);
+  await userEvent.keyboard("{Escape}");
+  await expect.element(menu).not.toBeInTheDocument();
+  (link as HTMLElement).focus();
+  await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+  await expect.element(menu).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+});
+
+it("renames and exports the selected room including older pages", async () => {
+  await using screen = await render(<RoomSidebarLinks query="Docs" />);
+  const menu = async (label: string) => {
+    await screen.getByRole("link").click({ button: "right" });
+    await page.getByRole("menuitem", { name: label }).click();
+  };
+  change.mockResolvedValue({ _tag: "Success" });
+  await menu("Rename Super room");
+  await screen.getByRole("textbox").fill("Architecture");
+  await screen.getByRole("button", { name: "Save" }).click();
+  const target = { projectId: "docs", roomId: "room-b" };
+  expect(change).toHaveBeenCalledWith({
+    environmentId: "remote",
+    input: { ...target, change: { kind: "rename", title: "Architecture" } },
+  });
+  const historyPage = (messages: unknown[]) => ({
+    _tag: "Success",
+    value: { providers: [], members: [], messages },
+  });
+  const message = (seq: number) => ({ seq, author: null, text: "**Message " + seq + "**" });
+  read
+    .mockResolvedValueOnce(historyPage(Array.from({ length: 50 }, (_, i) => message(i + 2))))
+    .mockResolvedValueOnce(historyPage([message(1)]));
+  await menu("Export file (.md)");
+  await vi.waitFor(() => expect(download).toHaveBeenCalledOnce());
+  expect(read.mock.calls.map(([args]) => args)).toEqual([
+    { environmentId: "remote", input: target },
+    { environmentId: "remote", input: { ...target, before: 2 } },
+  ]);
+  read
+    .mockResolvedValueOnce(historyPage(Array.from({ length: 50 }, (_, i) => message(i + 2))))
+    .mockResolvedValueOnce(historyPage([message(1)]));
+  await menu("Copy conversation");
+  await vi.waitFor(() => expect(clipboard).toHaveBeenCalledWith(download.mock.calls[0]![1]));
+  const [filename, text] = download.mock.calls[0]!;
+  expect(filename).toMatch(/\.md$/);
+  expect(text.match(/\*\*Message (\d+)\*\*/g)).toEqual(
+    Array.from({ length: 51 }, (_, i) => message(i + 1).text),
+  );
+});
+
+it("keeps the pinned room first after reopening the sidebar", async () => {
+  await using screen = await render(<RoomSidebarLinks />);
+  const docs = screen.getByRole("link", { name: "Super room · Docs" });
+  const toggle = async (label: string) => {
+    await docs.click({ button: "right" });
+    await page.getByRole("menuitem", { name: label }).click();
+  };
+  await toggle("Pin");
+  await vi.waitFor(() => expect(screen.getByRole("link").elements()[0]).toBe(docs.element()));
+  await screen.rerender(<RoomSidebarLinks key="reopened" />);
+  expect(screen.getByRole("link").elements()[0]).toBe(docs.element());
+  await toggle("Unpin");
+  await vi.waitFor(() => expect(screen.getByRole("link").elements()[1]).toBe(docs.element()));
+});
+
+it("can restore a room from the archive section", async () => {
+  fixture.archived = true;
+  try {
+    await using screen = await render(<RoomSidebarLinks />);
+    await screen.getByText("Archived group chats (1)").click();
+    const room = screen.getByRole("link", { name: "Super room · Docs" });
+    change.mockResolvedValueOnce({ _tag: "Success" });
+    await room.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Unarchive" }).click();
+    await vi.waitFor(() =>
+      expect(change).toHaveBeenCalledWith({
+        environmentId: "remote",
+        input: {
+          projectId: "docs",
+          roomId: "room-b",
+          change: { kind: "archive", archived: false },
+        },
+      }),
     );
-  showMenu.mockResolvedValueOnce(null);
-  expect(rightClick()).toBe(false);
-  expect(showMenu).toHaveBeenCalledWith([{ id: "open", label: "Open" }], { x: 40, y: 60 });
-  expect(open).not.toHaveBeenCalled();
-  showMenu.mockResolvedValueOnce("open");
-  rightClick();
-  await vi.waitFor(() => expect(open).toHaveBeenCalledOnce());
+    fixture.archived = false;
+    await screen.rerender(<RoomSidebarLinks />);
+    await expect.element(room).toBeVisible();
+    expect(screen.getByText("Archived group chats (1)").elements()).toHaveLength(0);
+  } finally {
+    fixture.archived = false;
+  }
+});
+
+it("renders localized menu items in the active theme", async () => {
+  const root = document.documentElement;
+  const classes = root.className;
+  const view = (locale: string) => (
+    <GTProvider locale={locale} translations={{ en: {}, zh: chinese }}>
+      <RoomSidebarLinks query="Docs" />
+    </GTProvider>
+  );
+  await using screen = await render(view("en"));
+  const backgrounds = [];
+  try {
+    for (const [locale, theme, label] of [
+      ["en", "light", "Copy conversation"],
+      ["zh", "dark", "复制对话内容"],
+    ] as const) {
+      root.classList.remove("light", "dark");
+      root.classList.add(theme);
+      await screen.rerender(view(locale));
+      await screen.getByRole("link").click({ button: "right" });
+      const menu = page.getByRole("menu");
+      await expect.element(menu.getByRole("menuitem", { name: label })).toBeVisible();
+      backgrounds.push(getComputedStyle(menu.element()).backgroundColor);
+      await userEvent.keyboard("{Escape}");
+    }
+    expect(backgrounds[1]).not.toEqual(backgrounds[0]);
+  } finally {
+    root.className = classes;
+  }
 });
