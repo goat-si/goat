@@ -6508,6 +6508,10 @@ impl WsHost for Host {
         Some(self.inner.assets.clone())
     }
 
+    fn uploads(&self) -> Option<Arc<crate::assets::uploads::AttachmentUploads>> {
+        Some(self.inner.uploads.clone())
+    }
+
     fn cards_caught_up(&self) {
         // The search backfill of an incomplete index waits for the first cards frame (owner
         // 2026-11-29); started once.

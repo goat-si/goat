@@ -6,8 +6,13 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
+const alertSpy = vi.hoisted(() => vi.fn());
+const commandCalls = vi.hoisted(
+  () => [] as Array<{ readonly command: unknown; readonly args: unknown }>,
+);
+
 vi.mock("react-native", () => ({
-  Alert: { alert: vi.fn() },
+  Alert: { alert: alertSpy },
   Platform: { OS: "ios" },
   Modal: ({ children }: { children?: ReactNode }) => <div role="dialog">{children}</div>,
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
@@ -85,6 +90,7 @@ vi.mock("./components/SettingsSwitchRow", () => ({
 // A row reads as its label and value, as a screen reader says it.
 vi.mock("./components/SettingsRow", () => ({
   SettingsRow: (props: {
+    icon?: string;
     label: string;
     value?: string;
     disabled?: boolean;
@@ -92,11 +98,19 @@ vi.mock("./components/SettingsRow", () => ({
   }) => (
     <button
       data-settings-row
+      data-icon={props.icon}
       aria-label={[props.label, props.value].filter(Boolean).join(", ")}
       disabled={props.disabled}
       onClick={props.onPress}
     />
   ),
+}));
+vi.mock("@goat/client-runtime/state/runtime", async (original) => ({
+  ...(await original<typeof import("@goat/client-runtime/state/runtime")>()),
+  runAtomCommand: async (_registry: unknown, command: unknown, args: unknown) => {
+    commandCalls.push({ command, args });
+    return { _tag: "Success", value: undefined };
+  },
 }));
 // One registry for the app and the screen, so a Save reads the same connection the screen shows.
 vi.mock("../../state/atom-registry", async () => {
@@ -155,6 +169,8 @@ vi.mock("../../state/channels", async () => {
       updateBot: { permissionAtom: () => mayEdit },
       createBot: allowed,
       setBotHidden: allowed,
+      deleteBot: { kind: "deleteBot" },
+      restoreBot: { kind: "restoreBot" },
     },
   };
 });
@@ -279,6 +295,8 @@ async function settings(loaded: object | null = null) {
   registry.set(mayEditAtom, true);
   registry.set(configAtom, loaded);
   model.save.mockClear();
+  alertSpy.mockClear();
+  commandCalls.length = 0;
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -303,6 +321,23 @@ async function settings(loaded: object | null = null) {
       const found = modelRow();
       return found ? { label: found.getAttribute("aria-label"), disabled: found.disabled } : null;
     },
+    get modelRowIcon() {
+      return modelRow()?.getAttribute("data-icon") ?? null;
+    },
+    rowByLabel: (label: string) => {
+      const found = container.querySelector<HTMLButtonElement>(
+        `[data-settings-row][aria-label="${label}"]`,
+      );
+      return found
+        ? { label: found.getAttribute("aria-label"), disabled: found.disabled, icon: found.getAttribute("data-icon") }
+        : null;
+    },
+    pressRowByLabel: (label: string) =>
+      act(async () => {
+        container
+          .querySelector<HTMLButtonElement>(`[data-settings-row][aria-label="${label}"]`)
+          ?.click();
+      }),
     /** The open model picker's choices, empty when it is closed. */
     get choices() {
       return [...container.querySelectorAll("[data-choice-row]")].map((choice) =>
@@ -506,7 +541,8 @@ it("offline, Messages, Workers and Model keep their last values with every contr
   const offline = "Last read from Studio, so these may be out of date. Changes need it connected.";
   await using screen = await settings(config);
   await screen.openModel();
-  expect(screen.choices).toEqual(["Automatic", "Fast"]);
+  expect(screen.choices).toEqual(["Fast"]);
+  expect(screen.modelRowIcon).toBe("cube");
   await screen.drop();
   expect(screen.toggle("Answer with the bot session")).toEqual({ checked: true, disabled: true });
   expect(screen.toggle("Automatically choose a worker computer")).toEqual({
@@ -550,7 +586,8 @@ it("connected, a bot-list refusal hides Messages, Workers and Model and closes a
   await using screen = await settings(config);
   await screen.answer(AsyncResult.success(botList));
   await screen.openModel();
-  expect(screen.choices).toEqual(["Automatic", "Fast"]);
+  expect(screen.choices).toEqual(["Fast"]);
+  expect(screen.modelRowIcon).toBe("cube");
   const refusal = AsyncResult.failure(Cause.fail(refused), {
     previousSuccess: Option.some(AsyncResult.success(botList)),
   });
@@ -595,4 +632,77 @@ it("a switch or model choice pressed after a bot-list refusal or a drop reaches 
   screen.dropNow();
   await screen.choose("Fast");
   expect(screen.saves).toBe(0);
+});
+
+it("offers Archive and Restore for member bots (never main), wired to deleteBot and restoreBot", async () => {
+  const activeMember = {
+    botId: "bot-ci",
+    role: "member",
+    name: "CI Watcher",
+    avatar: null,
+    purpose: "Checks pipelines",
+    color: null,
+    hidden: false,
+    state: "active",
+    defaultModelSelection: null,
+  };
+  const archivedMember = {
+    botId: "bot-docs",
+    role: "member",
+    name: "Docs Helper",
+    avatar: null,
+    purpose: "Maintains docs",
+    color: null,
+    hidden: false,
+    state: "deleted",
+    defaultModelSelection: null,
+  };
+
+  await using screen = await settings(config);
+  await screen.answer(AsyncResult.success({ bots: [main, activeMember, archivedMember] }));
+
+  // Main bot is never offered Archive; member bots expose Archive / Restore rows.
+  expect(screen.rowByLabel("🐐 Scout, Archive")).toBe(null);
+  expect(screen.rowByLabel("CI Watcher, Archive")).toEqual({
+    label: "CI Watcher, Archive",
+    disabled: false,
+    icon: "archivebox",
+  });
+  expect(screen.rowByLabel("Docs Helper, Restore")).toEqual({
+    label: "Docs Helper, Restore",
+    disabled: false,
+    icon: "arrow.uturn.backward",
+  });
+
+  // Archiving an active member asks for confirmation before dispatching deleteBot.
+  await screen.pressRowByLabel("CI Watcher, Archive");
+  expect(alertSpy).toHaveBeenCalledTimes(1);
+  expect(commandCalls).toEqual([]);
+  const buttons = alertSpy.mock.calls[0]?.[2] as Array<{ text: string; onPress?: () => void }>;
+  const confirmArchive = buttons.find((button) => button.text === "Archive");
+  expect(confirmArchive).toBeDefined();
+  await act(async () => {
+    confirmArchive?.onPress?.();
+  });
+  expect(commandCalls).toEqual([
+    {
+      command: channelEnvironment.deleteBot,
+      args: { environmentId: "env", input: { botId: "bot-ci" } },
+    },
+  ]);
+
+  // Restoring an archived member dispatches restoreBot directly.
+  commandCalls.length = 0;
+  await screen.pressRowByLabel("Docs Helper, Restore");
+  expect(commandCalls).toEqual([
+    {
+      command: channelEnvironment.restoreBot,
+      args: { environmentId: "env", input: { botId: "bot-docs" } },
+    },
+  ]);
+
+  // Offline disables member lifecycle rows.
+  await screen.drop();
+  expect(screen.rowByLabel("CI Watcher, Offline")).toMatchObject({ disabled: true });
+  expect(screen.rowByLabel("Docs Helper, Offline")).toMatchObject({ disabled: true });
 });

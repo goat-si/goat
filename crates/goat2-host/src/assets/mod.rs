@@ -1221,11 +1221,18 @@ pub fn router(assets: Arc<AssetService>) -> axum::Router {
         response
     }
 
+    fn valid_asset_name(name: &str) -> bool {
+        !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0'])
+    }
+
     async fn head(
         State(assets): State<Arc<AssetService>>,
-        UrlPath((token, _name)): UrlPath<(String, String)>,
+        UrlPath((token, name)): UrlPath<(String, String)>,
         headers: axum::http::HeaderMap,
     ) -> Response {
+        if !valid_asset_name(&name) {
+            return refusal(StatusCode::BAD_REQUEST);
+        }
         let range = headers
             .get(axum::http::header::RANGE)
             .and_then(|v| v.to_str().ok())
@@ -1249,9 +1256,12 @@ pub fn router(assets: Arc<AssetService>) -> axum::Router {
 
     async fn get(
         State(assets): State<Arc<AssetService>>,
-        UrlPath((token, _name)): UrlPath<(String, String)>,
+        UrlPath((token, name)): UrlPath<(String, String)>,
         headers: axum::http::HeaderMap,
     ) -> Response {
+        if !valid_asset_name(&name) {
+            return refusal(StatusCode::BAD_REQUEST);
+        }
         let range = headers
             .get(axum::http::header::RANGE)
             .and_then(|v| v.to_str().ok())

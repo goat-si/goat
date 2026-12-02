@@ -29,8 +29,7 @@ function PillAction(props: {
       accessibilityLabel={props.label}
       accessibilityState={{ disabled: Boolean(props.disabled) }}
       disabled={props.disabled}
-      hitSlop={6}
-      className="active:opacity-60"
+      className="min-h-[44px] min-w-[44px] items-center justify-center px-2 active:opacity-60"
       onPress={props.onPress}
     >
       <Text
@@ -61,7 +60,7 @@ export function PendingMessageWaitReason(props: { readonly messageId: MessageId 
       <View className="mt-1.5 items-end">
         <View
           accessibilityRole="summary"
-          className="flex-row flex-wrap items-center gap-1.5 rounded-full border border-border-subtle bg-subtle px-3 py-1"
+          className="flex-row flex-wrap items-center gap-1 rounded-full border border-border-subtle bg-subtle px-3"
         >
           <SymbolView
             name="questionmark.circle"

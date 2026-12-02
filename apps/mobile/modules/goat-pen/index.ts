@@ -151,6 +151,8 @@ const MAX_HTTP_FETCH_BYTES = 256 * 1024 * 1024;
 const HTTP_HEADER_TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const FORBIDDEN_HTTP_HEADERS = new Set([
   "host",
+  "origin",
+  "cookie",
   "transfer-encoding",
   "content-length",
   "connection",

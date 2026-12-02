@@ -23,6 +23,7 @@ const (
 	maxHTTPTimeoutMs        = 120_000
 	defaultMaxResponseBytes = 128 * 1024 * 1024
 	hardMaxResponseBytes    = 256 * 1024 * 1024
+	maxErrorResponseBytes   = 64 * 1024
 	maxUploadRequestBytes   = 128 * 1024 * 1024
 	maxUploadResponseBytes  = 8 * 1024 * 1024
 )
@@ -55,6 +56,8 @@ func (r *HTTPUploadResult) Body() string        { return r.body }
 
 var forbiddenRequestHeaders = map[string]struct{}{
 	"host":              {},
+	"origin":            {},
+	"cookie":            {},
 	"transfer-encoding": {},
 	"content-length":    {},
 	"connection":        {},
@@ -437,14 +440,71 @@ func fetchToSinkOverStream(
 	}
 	contentType := resp.Header.Get("Content-Type")
 
-	// Do not write or overwrite sinkPath for non-2xx responses or HEAD requests.
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 || method == http.MethodHead {
-		_, _ = io.CopyN(io.Discard, resp.Body, 64*1024)
+	// HEAD requests never carry a response body.
+	if method == http.MethodHead {
+		_, _ = io.CopyN(io.Discard, resp.Body, maxErrorResponseBytes)
 		return &HTTPFetchResult{
 			status:       resp.StatusCode,
 			headersJSON:  respHeadersJSON,
 			contentType:  contentType,
 			bytesWritten: 0,
+		}, nil
+	}
+
+	// Preserve bounded 4xx/5xx GET error bodies (up to 64 KiB) atomically in sinkPath so
+	// callers (like penAwareFetch) can surface structured error responses. Callers caching
+	// media assets must check status and clean up sinkPath on non-2xx.
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		errLimit := int64(maxErrorResponseBytes)
+		if limit < errLimit {
+			errLimit = limit
+		}
+		errBody, readErr := io.ReadAll(io.LimitReader(resp.Body, errLimit))
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, fmt.Errorf("penbridge: http fetch cancelled: %w", ctxErr)
+			}
+			return nil, fmt.Errorf("penbridge: http fetch error body: %w", readErr)
+		}
+		if len(errBody) == 0 {
+			return &HTTPFetchResult{
+				status:       resp.StatusCode,
+				headersJSON:  respHeadersJSON,
+				contentType:  contentType,
+				bytesWritten: 0,
+			}, nil
+		}
+		dir := filepath.Dir(sinkPath)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, fmt.Errorf("penbridge: create sink directory: %w", err)
+		}
+		tmp, err := os.CreateTemp(dir, ".pen-fetch-*")
+		if err != nil {
+			return nil, fmt.Errorf("penbridge: create sink temp file: %w", err)
+		}
+		tmpPath := tmp.Name()
+		cleanupTmp := true
+		defer func() {
+			if cleanupTmp {
+				_ = tmp.Close()
+				_ = os.Remove(tmpPath)
+			}
+		}()
+		if _, err := tmp.Write(errBody); err != nil {
+			return nil, fmt.Errorf("penbridge: write error sink temp file: %w", err)
+		}
+		if err := tmp.Close(); err != nil {
+			return nil, fmt.Errorf("penbridge: close sink temp file: %w", err)
+		}
+		if err := os.Rename(tmpPath, sinkPath); err != nil {
+			return nil, fmt.Errorf("penbridge: commit sink file: %w", err)
+		}
+		cleanupTmp = false
+		return &HTTPFetchResult{
+			status:       resp.StatusCode,
+			headersJSON:  respHeadersJSON,
+			contentType:  contentType,
+			bytesWritten: int64(len(errBody)),
 		}, nil
 	}
 

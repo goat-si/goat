@@ -141,7 +141,7 @@ describe("mobileSpeechRequest over Pen", () => {
     expect(mocks.uploadPenBody).toHaveBeenCalledWith(
       expect.objectContaining({
         target: penTarget,
-        path: "/api/voice/environment/transcribe",
+        path: "/api/voice/transcribe",
         method: "POST",
         headers: { "Content-Type": "application/json" },
       }),

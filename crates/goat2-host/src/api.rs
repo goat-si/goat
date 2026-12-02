@@ -617,6 +617,11 @@ pub trait WsHost: Send + Sync + 'static {
         None
     }
 
+    /// Attachment upload service (C5-36); none in hosts built without it (test doubles).
+    fn uploads(&self) -> Option<Arc<crate::assets::uploads::AttachmentUploads>> {
+        None
+    }
+
     /// The host's files service (lane P3-F): folder listings and open-folder watches. Every host
     /// shares the process's one service; it watches nothing until a Files tab asks.
     fn files(&self) -> Arc<crate::files::FilesService> {

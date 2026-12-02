@@ -28,7 +28,9 @@ use crate::ws::WsOptions;
 use crate::ws::peer::{
     Peer, PeerAccess, PeerCapability, PeerIo, PeerRole, accept_delivery, peer_router, serve_peers,
 };
-use crate::ws::phone::{PhoneGate, accept_phone_delivery, phone_router, serve_phones};
+use crate::ws::phone::{
+    PhoneGate, PhoneServices, accept_phone_delivery, phone_router_with_services, serve_phones,
+};
 
 /// The service name other hosts dial.
 pub const SERVICE: &str = "goat2";
@@ -519,6 +521,8 @@ pub struct MeshParts {
     pub local_device_id: Option<String>,
     /// Reconnect backoff policy for `goat2-raft` registration recovery.
     pub raft_reconnect_policy: RaftReconnectPolicy,
+    /// Optional host-managed speech service mounted on the paired-phone Pen router.
+    pub speech: Option<Arc<crate::speech::SpeechService>>,
 }
 
 /// Runs the service until the returned task is aborted (host shutdown).
@@ -622,9 +626,20 @@ async fn session(
     let _server = AbortOnDrop(server);
     // a paired phone's streams (ServiceFrom::Client): the dedicated phone router, never the peer router
     let (phone_streams, phone_rx) = mpsc::channel(128);
+    let phone_services = PhoneServices {
+        assets: host.assets(),
+        uploads: host.uploads(),
+        speech: mesh.speech.clone(),
+    };
     let phone_server = tokio::spawn(serve_phones(
         phone_rx,
-        phone_router(host.clone(), mesh.phones.clone(), phone_gate, options),
+        phone_router_with_services(
+            host.clone(),
+            mesh.phones.clone(),
+            phone_gate,
+            options,
+            phone_services,
+        ),
     ));
     let _phone_server = AbortOnDrop(phone_server);
     // a phone's pairing streams (service-pair on this machine's invite): the pairing handler, never the peer router
@@ -1427,6 +1442,7 @@ mod tests {
             drain_registry: None,
             local_device_id: None,
             raft_reconnect_policy: RaftReconnectPolicy::default(),
+            speech: None,
         };
         let run = spawn(Arc::new(host), data.clone(), WsOptions::default(), mesh);
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -1961,6 +1977,7 @@ mod tests {
             drain_registry: None,
             local_device_id: None,
             raft_reconnect_policy: RaftReconnectPolicy::default(),
+            speech: None,
         };
 
         let run = spawn(Arc::new(host), data.clone(), WsOptions::default(), mesh);
@@ -2036,6 +2053,7 @@ mod tests {
             drain_registry: None,
             local_device_id: None,
             raft_reconnect_policy: RaftReconnectPolicy::default(),
+            speech: None,
         };
 
         let handle: tokio::task::JoinHandle<()> =
@@ -2489,6 +2507,7 @@ mod tests {
                 max_delay: Duration::from_millis(100),
                 stable_after: Duration::from_secs(60),
             },
+            speech: None,
         };
 
         let run = spawn(Arc::new(host), data.clone(), WsOptions::default(), mesh);
@@ -2817,6 +2836,7 @@ mod tests {
                 max_delay: Duration::from_millis(100),
                 stable_after: Duration::from_secs(60),
             },
+            speech: None,
         };
 
         let run = spawn(Arc::new(host), data.clone(), WsOptions::default(), mesh);

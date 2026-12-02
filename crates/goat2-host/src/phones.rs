@@ -560,6 +560,24 @@ impl Phones {
         });
     }
 
+    /// Tests: insert a paired phone directly in memory without a Pen pairing handshake.
+    #[cfg(test)]
+    pub(crate) fn add_phone_for_test(&self, id: &str, noise_pub: &str) {
+        let mut list = self.list.lock().unwrap_or_else(|p| p.into_inner());
+        list.retain(|p| p.id != id);
+        list.push(StoredPhone {
+            id: id.to_owned(),
+            noise_pub: noise_pub.to_owned(),
+            name: "Test Phone".to_owned(),
+            platform: "ios".to_owned(),
+            paired_at: rfc3339_ms(now_ms()),
+            last_seen_at: None,
+        });
+        drop(list);
+        self.list_rev.send_modify(|n| *n = n.wrapping_add(1));
+        self.feed.send_replace(self.rows());
+    }
+
     /// remove_phones: the listed phones leave memory and the node's list at once (its sessions close), then the list
     /// is saved; ids not listed are ignored. Fails toward revoking: a node that did not take the list is reported
     /// (and the list is sent again until it does), then a save failure.

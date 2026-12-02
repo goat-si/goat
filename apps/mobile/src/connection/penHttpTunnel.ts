@@ -7,20 +7,25 @@ import { allowedPenRelays, loadPenRelays } from "./penRelays";
 
 export const PEN_HTTP_HOST = "pen.invalid";
 export const PEN_HTTP_SERVICE = "goat2";
+/** Caps concurrent Pen HTTP tunnel streams to match `@goat/mobile-pen-native` `MAX_ACTIVE_SOCKETS`. */
+export const MAX_PEN_HTTP_CONCURRENCY = 2;
 const DEFAULT_PEN_HTTP_TIMEOUT_MS = 60_000;
 const PEN_MEDIA_CACHE_DIRECTORY = "goat-pen-media-cache";
-const PEN_HTTP_TUNNEL_DISABLED_ERROR = "Pen HTTP tunnel is not enabled for this host yet.";
+const DEFAULT_MEDIA_CACHE_MAX_ENTRIES = 100;
+const DEFAULT_MEDIA_CACHE_MAX_BYTES = 64 * 1024 * 1024;
+const PEN_HTTP_TUNNEL_DISABLED_ERROR =
+  "Direct file and voice transfers aren't available on this computer yet.";
 
 let penHttpTunnelEnabledOverride: boolean | null = null;
 
 /**
- * Split-lane switch (AGENTS.md): stays off by default until the host phone router serves
- * HTTP attachment/asset/voice routes alongside `/ws`, or `EXPO_PUBLIC_GOAT_MOBILE_PEN_HTTP_TUNNEL=1`
- * is explicitly enabled.
+ * Enabled by default now that the host phone router serves HTTP attachment, asset, and voice
+ * routes alongside `/ws`. Can still be disabled via `EXPO_PUBLIC_GOAT_MOBILE_PEN_HTTP_TUNNEL=0`
+ * or `setPenHttpTunnelEnabled(false)`.
  */
 export function isPenHttpTunnelEnabled(): boolean {
   if (penHttpTunnelEnabledOverride !== null) return penHttpTunnelEnabledOverride;
-  return process.env.EXPO_PUBLIC_GOAT_MOBILE_PEN_HTTP_TUNNEL === "1";
+  return process.env.EXPO_PUBLIC_GOAT_MOBILE_PEN_HTTP_TUNNEL !== "0";
 }
 
 export function setPenHttpTunnelEnabled(enabled: boolean | null): void {
@@ -35,6 +40,8 @@ function assertPenHttpTunnelEnabled(): void {
 
 const FORBIDDEN_TUNNEL_HEADERS = new Set([
   "host",
+  "origin",
+  "cookie",
   "transfer-encoding",
   "content-length",
   "connection",
@@ -42,6 +49,70 @@ const FORBIDDEN_TUNNEL_HEADERS = new Set([
   "proxy-connection",
   "te",
 ]);
+
+interface PenHttpSlotWaiter {
+  readonly grant: () => void;
+}
+
+let activePenHttpStreams = 0;
+const penHttpSlotQueue: Array<PenHttpSlotWaiter> = [];
+
+function releasePenHttpSlot(): void {
+  const next = penHttpSlotQueue.shift();
+  if (next !== undefined) {
+    next.grant();
+    return;
+  }
+  activePenHttpStreams = Math.max(0, activePenHttpStreams - 1);
+}
+
+async function acquirePenHttpSlot(signal?: AbortSignal): Promise<void> {
+  throwIfAborted(signal);
+  if (activePenHttpStreams < MAX_PEN_HTTP_CONCURRENCY) {
+    activePenHttpStreams += 1;
+    return;
+  }
+  await new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const waiter: PenHttpSlotWaiter = {
+      grant: () => {
+        if (settled) {
+          releasePenHttpSlot();
+          return;
+        }
+        settled = true;
+        signal?.removeEventListener("abort", onAbort);
+        if (signal?.aborted) {
+          releasePenHttpSlot();
+          reject(createAbortError());
+          return;
+        }
+        resolve();
+      },
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      const idx = penHttpSlotQueue.indexOf(waiter);
+      if (idx >= 0) penHttpSlotQueue.splice(idx, 1);
+      reject(createAbortError());
+    };
+    penHttpSlotQueue.push(waiter);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+async function withPenHttpConcurrencySlot<T>(
+  signal: AbortSignal | undefined,
+  run: () => Promise<T>,
+): Promise<T> {
+  await acquirePenHttpSlot(signal);
+  try {
+    return await run();
+  } finally {
+    releasePenHttpSlot();
+  }
+}
 
 let requestSequence = 0;
 const requestPrefix = `pen-http-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -71,7 +142,7 @@ export function isPenHttpUrl(url: string): boolean {
 export function extractPenRequestPath(urlOrPath: string): string {
   if (urlOrPath.startsWith("/")) {
     if (urlOrPath.startsWith("//") || /[\r\n\0]/.test(urlOrPath)) {
-      throw new TypeError("Invalid Pen HTTP request path.");
+      throw new TypeError("Invalid request path.");
     }
     return urlOrPath;
   }
@@ -81,7 +152,7 @@ export function extractPenRequestPath(urlOrPath: string): string {
   }
   const path = `${parsed.pathname || "/"}${parsed.search}`;
   if (!path.startsWith("/") || path.startsWith("//") || /[\r\n\0]/.test(path)) {
-    throw new TypeError("Invalid Pen HTTP request path.");
+    throw new TypeError("Invalid request path.");
   }
   return path;
 }
@@ -172,6 +243,25 @@ export async function resolvePenTarget(
   return null;
 }
 
+let penNativeModulesPromise: Promise<{
+  readonly secureStore: typeof import("expo-secure-store");
+  readonly Pen: typeof PenModule;
+}> | null = null;
+
+function loadPenNativeModules() {
+  penNativeModulesPromise ??= Promise.all([
+    import("expo-secure-store"),
+    import("@goat/mobile-pen-native"),
+  ]).then(
+    ([secureStore, Pen]) => ({ secureStore, Pen }),
+    (error) => {
+      penNativeModulesPromise = null;
+      throw error;
+    },
+  );
+  return penNativeModulesPromise;
+}
+
 async function loadPenNodeOptions(
   target: Goat2PenConnectionTarget,
   timeoutMs: number,
@@ -179,16 +269,15 @@ async function loadPenNodeOptions(
 ): Promise<{ readonly Pen: typeof PenModule; readonly node: PenModule.NodeOptions }> {
   assertPenHttpTunnelEnabled();
   throwIfAborted(signal);
-  const [secureStore, Pen, allowed] = await Promise.all([
-    import("expo-secure-store"),
-    import("@goat/mobile-pen-native"),
+  const [{ secureStore, Pen }, allowed] = await Promise.all([
+    loadPenNativeModules(),
     loadPenRelays(),
   ]);
   throwIfAborted(signal);
   const noiseKey = await secureStore.getItemAsync(target.phoneKeyRef);
   throwIfAborted(signal);
   if (noiseKey === null) {
-    throw new Error("Phone Pen identity is unavailable.");
+    throw new Error("This device's connection key is unavailable.");
   }
   const relays = allowedPenRelays(allowed, target.relays);
   return {
@@ -235,23 +324,26 @@ export async function fetchPenToSink(input: {
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
 }): Promise<PenModule.FetchToSinkResult> {
+  assertPenHttpTunnelEnabled();
   const path = extractPenRequestPath(input.path);
-  const { Pen, node } = await loadPenNodeOptions(
-    input.target,
-    input.timeoutMs ?? DEFAULT_PEN_HTTP_TIMEOUT_MS,
-    input.signal,
-  );
   const headers = extractForwardableHeaders(input.headers);
-  return runWithPenCancellation(Pen, node.requestId, input.signal, () =>
-    Pen.fetchToSink({
-      ...node,
-      method: input.method ?? "GET",
-      path,
-      sinkPath: input.sinkPath,
-      ...(headers !== undefined ? { headers } : {}),
-      ...(input.maxBytes !== undefined ? { maxBytes: input.maxBytes } : {}),
-    }),
-  );
+  return withPenHttpConcurrencySlot(input.signal, async () => {
+    const { Pen, node } = await loadPenNodeOptions(
+      input.target,
+      input.timeoutMs ?? DEFAULT_PEN_HTTP_TIMEOUT_MS,
+      input.signal,
+    );
+    return runWithPenCancellation(Pen, node.requestId, input.signal, () =>
+      Pen.fetchToSink({
+        ...node,
+        method: input.method ?? "GET",
+        path,
+        sinkPath: input.sinkPath,
+        ...(headers !== undefined ? { headers } : {}),
+        ...(input.maxBytes !== undefined ? { maxBytes: input.maxBytes } : {}),
+      }),
+    );
+  });
 }
 
 export async function uploadPenFile(input: {
@@ -263,22 +355,25 @@ export async function uploadPenFile(input: {
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
 }): Promise<PenModule.UploadResult> {
+  assertPenHttpTunnelEnabled();
   const path = extractPenRequestPath(input.path);
-  const { Pen, node } = await loadPenNodeOptions(
-    input.target,
-    input.timeoutMs ?? DEFAULT_PEN_HTTP_TIMEOUT_MS,
-    input.signal,
-  );
   const headers = extractForwardableHeaders(input.headers);
-  return runWithPenCancellation(Pen, node.requestId, input.signal, () =>
-    Pen.upload({
-      ...node,
-      method: input.method ?? "POST",
-      path,
-      sourcePath: input.sourcePath,
-      ...(headers !== undefined ? { headers } : {}),
-    }),
-  );
+  return withPenHttpConcurrencySlot(input.signal, async () => {
+    const { Pen, node } = await loadPenNodeOptions(
+      input.target,
+      input.timeoutMs ?? DEFAULT_PEN_HTTP_TIMEOUT_MS,
+      input.signal,
+    );
+    return runWithPenCancellation(Pen, node.requestId, input.signal, () =>
+      Pen.upload({
+        ...node,
+        method: input.method ?? "POST",
+        path,
+        sourcePath: input.sourcePath,
+        ...(headers !== undefined ? { headers } : {}),
+      }),
+    );
+  });
 }
 
 export async function uploadPenBody(input: {
@@ -291,23 +386,26 @@ export async function uploadPenBody(input: {
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
 }): Promise<PenModule.UploadResult> {
+  assertPenHttpTunnelEnabled();
   const path = extractPenRequestPath(input.path);
-  const { Pen, node } = await loadPenNodeOptions(
-    input.target,
-    input.timeoutMs ?? DEFAULT_PEN_HTTP_TIMEOUT_MS,
-    input.signal,
-  );
   const headers = extractForwardableHeaders(input.headers);
-  return runWithPenCancellation(Pen, node.requestId, input.signal, () =>
-    Pen.upload({
-      ...node,
-      method: input.method ?? "POST",
-      path,
-      ...(input.bodyText !== undefined ? { bodyText: input.bodyText } : {}),
-      ...(input.bodyBase64 !== undefined ? { bodyBase64: input.bodyBase64 } : {}),
-      ...(headers !== undefined ? { headers } : {}),
-    }),
-  );
+  return withPenHttpConcurrencySlot(input.signal, async () => {
+    const { Pen, node } = await loadPenNodeOptions(
+      input.target,
+      input.timeoutMs ?? DEFAULT_PEN_HTTP_TIMEOUT_MS,
+      input.signal,
+    );
+    return runWithPenCancellation(Pen, node.requestId, input.signal, () =>
+      Pen.upload({
+        ...node,
+        method: input.method ?? "POST",
+        path,
+        ...(input.bodyText !== undefined ? { bodyText: input.bodyText } : {}),
+        ...(input.bodyBase64 !== undefined ? { bodyBase64: input.bodyBase64 } : {}),
+        ...(headers !== undefined ? { headers } : {}),
+      }),
+    );
+  });
 }
 
 function stableHashHex(value: string): string {
@@ -359,6 +457,75 @@ function awaitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<
 
 const inFlightAssetFetches = new Map<string, Promise<string>>();
 
+interface MediaCacheEntry {
+  readonly uri: string;
+  readonly bytes: number;
+}
+
+const mediaCacheEntries = new Map<string, MediaCacheEntry>();
+let mediaCacheTotalBytes = 0;
+let mediaCacheMaxEntries = DEFAULT_MEDIA_CACHE_MAX_ENTRIES;
+let mediaCacheMaxBytes = DEFAULT_MEDIA_CACHE_MAX_BYTES;
+
+/** Configures mobile media cache bounds for deterministic unit tests. */
+export function setPenMediaCacheLimitsForTests(limits?: {
+  readonly maxEntries?: number;
+  readonly maxBytes?: number;
+}): void {
+  mediaCacheMaxEntries = limits?.maxEntries ?? DEFAULT_MEDIA_CACHE_MAX_ENTRIES;
+  mediaCacheMaxBytes = limits?.maxBytes ?? DEFAULT_MEDIA_CACHE_MAX_BYTES;
+}
+
+/** Clears in-memory media cache LRU tracking between unit tests. */
+export function resetPenMediaCacheForTests(): void {
+  mediaCacheEntries.clear();
+  mediaCacheTotalBytes = 0;
+  mediaCacheMaxEntries = DEFAULT_MEDIA_CACHE_MAX_ENTRIES;
+  mediaCacheMaxBytes = DEFAULT_MEDIA_CACHE_MAX_BYTES;
+}
+
+function touchMediaCacheEntry(cacheKey: string, uri: string, bytes: number): void {
+  const previous = mediaCacheEntries.get(cacheKey);
+  if (previous !== undefined) {
+    mediaCacheTotalBytes = Math.max(0, mediaCacheTotalBytes - previous.bytes);
+    mediaCacheEntries.delete(cacheKey);
+  }
+  const normalizedBytes = Math.max(0, Number.isFinite(bytes) ? Math.trunc(bytes) : 0);
+  mediaCacheEntries.set(cacheKey, { uri, bytes: normalizedBytes });
+  mediaCacheTotalBytes += normalizedBytes;
+}
+
+function evictMediaCacheIfNeeded(
+  protectedKey: string,
+  FileCtor: typeof import("expo-file-system").File,
+): void {
+  for (const [key, entry] of mediaCacheEntries) {
+    if (
+      mediaCacheEntries.size <= mediaCacheMaxEntries &&
+      mediaCacheTotalBytes <= mediaCacheMaxBytes
+    ) {
+      break;
+    }
+    if (key === protectedKey) continue;
+    mediaCacheEntries.delete(key);
+    mediaCacheTotalBytes = Math.max(0, mediaCacheTotalBytes - entry.bytes);
+    try {
+      const staleFile = new FileCtor(entry.uri);
+      if (staleFile.exists) staleFile.delete();
+    } catch {
+      // Best-effort LRU cache eviction.
+    }
+  }
+}
+
+function deleteFileBestEffort(file: { readonly exists: boolean; delete(): void }): void {
+  try {
+    if (file.exists) file.delete();
+  } catch {
+    // Best-effort cleanup of failed or partial downloads.
+  }
+}
+
 /**
  * Fetches a Pen-served asset (such as a markdown image or workspace media file) into the local
  * cache via `Pen.fetchToSink` and returns its local `file://` URI so native media views never
@@ -384,19 +551,36 @@ export async function fetchPenAssetToCache(input: {
     const fileName = `${stableHashHex(cacheKey)}${safeExtensionFromPath(path)}`;
     const sinkFile = new File(cacheDir, fileName);
     if (sinkFile.exists) {
+      const tracked = mediaCacheEntries.get(cacheKey);
+      const sizeBytes = tracked?.bytes ?? (typeof sinkFile.size === "number" ? sinkFile.size : 0);
+      touchMediaCacheEntry(cacheKey, sinkFile.uri, sizeBytes);
       return sinkFile.uri;
     }
-    // Never bind the shared cache task to a single caller's AbortSignal.
-    const result = await fetchPenToSink({
-      target: input.target,
-      path,
-      sinkPath: sinkFile.uri,
-      timeoutMs: input.timeoutMs,
-    });
-    if (result.status < 200 || result.status >= 300) {
-      throw new Error(`Pen asset request failed (${result.status}).`);
+    try {
+      // Never bind the shared cache task to a single caller's AbortSignal.
+      const result = await fetchPenToSink({
+        target: input.target,
+        path,
+        sinkPath: sinkFile.uri,
+        timeoutMs: input.timeoutMs,
+      });
+      if (result.status < 200 || result.status >= 300) {
+        deleteFileBestEffort(sinkFile);
+        throw new Error(`Couldn't load media (${result.status}).`);
+      }
+      const writtenBytes =
+        result.bytesWritten > 0
+          ? result.bytesWritten
+          : typeof sinkFile.size === "number"
+            ? sinkFile.size
+            : 0;
+      touchMediaCacheEntry(cacheKey, sinkFile.uri, writtenBytes);
+      evictMediaCacheIfNeeded(cacheKey, File);
+      return sinkFile.uri;
+    } catch (error) {
+      deleteFileBestEffort(sinkFile);
+      throw error;
     }
-    return sinkFile.uri;
   })();
 
   inFlightAssetFetches.set(cacheKey, task);
@@ -432,7 +616,7 @@ export async function penAwareFetch(
 
   const target = options?.target ?? (await resolvePenTarget(options?.environmentId));
   if (target === null) {
-    throw new Error("The Pen environment is not connected.");
+    throw new Error("This computer isn't connected.");
   }
 
   const path = extractPenRequestPath(url);
@@ -455,7 +639,7 @@ export async function penAwareFetch(
         new Uint8Array(rawBody.buffer, rawBody.byteOffset, rawBody.byteLength),
       );
     } else if (rawBody !== undefined && rawBody !== null) {
-      throw new TypeError("Unsupported Pen HTTP request body type.");
+      throw new TypeError("Unsupported request body type.");
     }
     const result = await uploadPenBody({
       target,
@@ -474,7 +658,7 @@ export async function penAwareFetch(
   }
 
   if (method !== "GET" && method !== "HEAD") {
-    throw new Error(`Unsupported Pen HTTP method: ${method}`);
+    throw new Error(`Unsupported HTTP method: ${method}`);
   }
 
   const { File, Paths } = await import("expo-file-system");
@@ -489,22 +673,19 @@ export async function penAwareFetch(
       timeoutMs: options?.timeoutMs,
       signal,
     });
-    if (method === "HEAD" || result.status < 200 || result.status >= 300) {
+    if (method === "HEAD" || result.status === 204 || result.status === 304) {
       return new Response(null, {
         status: result.status,
         headers: result.headers,
       });
     }
-    const bytes = await tempFile.bytes();
-    return new Response(bytes, {
+    const hasBody = result.bytesWritten > 0 || tempFile.exists;
+    const bytes = hasBody ? await tempFile.bytes() : null;
+    return new Response(bytes && bytes.byteLength > 0 ? bytes : null, {
       status: result.status,
       headers: result.headers,
     });
   } finally {
-    try {
-      if (tempFile.exists) tempFile.delete();
-    } catch {
-      // Best-effort temp cleanup.
-    }
+    deleteFileBestEffort(tempFile);
   }
 }

@@ -32,7 +32,6 @@ import {
 
 const VOICE_PEN_PREWARM_TIMEOUT_MS = 10_000;
 const VOICE_PEN_TRANSCRIBE_TIMEOUT_MS = 120_000;
-const VOICE_ENVIRONMENT_TRANSCRIBE_PATH = "/api/voice/environment/transcribe";
 
 const http = layerRemoteHttpClient((url, init) =>
   penAwareFetch(
@@ -73,7 +72,7 @@ export async function transcribeMobileLocalModel(
     }
     const response = await uploadPenBody({
       target: context.prepared.target,
-      path: VOICE_ENVIRONMENT_TRANSCRIBE_PATH,
+      path: VOICE_TRANSCRIBE_PATH,
       method: "POST",
       headers: { "Content-Type": "application/json" },
       bodyText: JSON.stringify(audio),

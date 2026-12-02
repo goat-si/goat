@@ -112,7 +112,11 @@ export const GOAT2_COMPUTER_USE_STATES_METHOD = "goat2.computerUseStates" as con
 export const GOAT2_STOP_COMPUTER_USE_METHOD = "goat2.stopComputerUse" as const;
 export const GOAT2_RESUME_COMPUTER_USE_METHOD = "goat2.resumeComputerUse" as const;
 
-export type Goat2MachineInterestLevel = "visible" | "focus" | "summary" | MachineInterest;
+export type Goat2MachineInterestLevel = "visible" | "focus" | "summary" | "none" | MachineInterest;
+
+function normalizeGoat2MachineInterestLevel(level: Goat2MachineInterestLevel): MachineInterest {
+  return level === "none" ? "summary" : level;
+}
 
 export interface OpenGoat2MachineInput {
   readonly machine: MachineRef;
@@ -134,7 +138,11 @@ export function openGoat2Machine(wire: Wire, input: OpenGoat2MachineInput) {
 
 export function setGoat2MachineInterest(wire: Wire, input: SetGoat2MachineInterestInput) {
   return wire.command(
-    { type: "set_machine_interest", machine: input.machine, level: input.level },
+    {
+      type: "set_machine_interest",
+      machine: input.machine,
+      level: normalizeGoat2MachineInterestLevel(input.level),
+    },
     input.clientRequestId !== undefined ? { clientRequestId: input.clientRequestId } : undefined,
   );
 }

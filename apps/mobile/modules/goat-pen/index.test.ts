@@ -230,6 +230,8 @@ describe("Pen native wrapper", () => {
     expect(() => fetchToSink({ ...options, requestId: "f-bad-3", path: "/ok", sinkPath: "" })).toThrow(TypeError);
     expect(() => fetchToSink({ ...options, requestId: "f-bad-4", path: "/ok", sinkPath: "/tmp/a", maxBytes: 0 })).toThrow(RangeError);
     expect(() => fetchToSink({ ...options, requestId: "f-bad-5", path: "/ok", sinkPath: "/tmp/a", headers: { Host: "spoof" } })).toThrow(TypeError);
+    expect(() => fetchToSink({ ...options, requestId: "f-bad-5b", path: "/ok", sinkPath: "/tmp/a", headers: { Origin: "https://evil.example" } })).toThrow(TypeError);
+    expect(() => fetchToSink({ ...options, requestId: "f-bad-5c", path: "/ok", sinkPath: "/tmp/a", headers: { Cookie: "sid=1" } })).toThrow(TypeError);
     expect(() => fetchToSink({ ...options, requestId: "f-bad-6", path: "/ok", sinkPath: "/tmp/a", headers: { "X-Ok": "a\nb" } })).toThrow(TypeError);
   });
   it("validates upload options, rejects conflicting payload sources, and tracks in-flight requestId", async () => {

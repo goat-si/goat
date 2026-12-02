@@ -322,7 +322,10 @@ async fn paired_phone_end_to_end_hello_cards_start_thread_subscribe_and_presence
     assert_eq!(first["phoneId"], PHONE_ID);
     assert_eq!(first["hello"]["protocolVersion"], PHONE_PROTOCOL);
     assert_eq!(first["hello"]["minProtocolVersion"], PHONE_MIN_PROTOCOL);
-    assert_eq!(first["hello"]["capabilities"], json!([]));
+    assert_eq!(
+        first["hello"]["capabilities"],
+        json!(["http_tunnel", "attachments"])
+    );
     assert_eq!(first["hello"]["hostVersion"], goat2_host::server::version());
 
     // Round-trip through HostFrame serde and verify canonical JSON wire rules.
@@ -532,8 +535,28 @@ async fn denied_local_only_frames_return_not_authorized_without_executing() {
     assert_eq!(res["error"]["code"], "permission_denied");
     assert_eq!(res["error"]["reason"], "not_authorized");
 
-    // 2. WorkspaceWriteFile (command handled by files::ws) -> command_result error "not_authorized",
-    //    and file MUST NOT be created on disk.
+    // 2. DeleteBot (destructive local-UI-only command) -> command_result error "not_authorized".
+    ws.send(Message::text(
+        json!({
+            "type": "delete_bot",
+            "reqId": "req-delete-bot",
+            "clientRequestId": "cid-delete-bot",
+            "botId": "bot-1"
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    let res = next_json(&mut ws).await.unwrap();
+    assert_eq!(res["type"], "command_result", "{res}");
+    assert_eq!(res["reqId"], "req-delete-bot");
+    assert_eq!(res["ok"], false);
+    assert_eq!(res["error"]["code"], "permission_denied");
+    assert_eq!(res["error"]["reason"], "not_authorized");
+
+    // 2b. WorkspaceWriteFile is allowed for known thread workspaces (CORE-P9), but writes to an
+    //     unknown folder MUST still be refused with workspace_path_outside_root without creating
+    //     the file on disk.
     let workspace_root = h.data_dir.join("ws-deny-test");
     std::fs::create_dir_all(&workspace_root).unwrap();
     let target_file = workspace_root.join("should-not-exist.txt");
@@ -555,10 +578,10 @@ async fn denied_local_only_frames_return_not_authorized_without_executing() {
     assert_eq!(res["reqId"], "req-write");
     assert_eq!(res["ok"], false);
     assert_eq!(res["error"]["code"], "permission_denied");
-    assert_eq!(res["error"]["reason"], "not_authorized");
+    assert_eq!(res["error"]["reason"], "workspace_path_outside_root");
     assert!(
         !target_file.exists(),
-        "WorkspaceWriteFile must not execute on a phone connection"
+        "WorkspaceWriteFile outside known workspaces must not create files"
     );
 
     // 3. desktop_screen_attach (raw pre-decode frame) -> HostFrame::Error with code "not_authorized".

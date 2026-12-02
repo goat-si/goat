@@ -144,7 +144,7 @@ export function FileChangeInlineDiff(props: {
             </Text>
             <CopyTextButton accessibilityLabel="Copy diff" text={ownPatch} iconSize={13} />
           </View>
-          <Text selectable className="p-3 font-mono text-2xs leading-normal text-foreground-muted">
+          <Text selectable className="p-3 font-mono text-xs leading-5 text-foreground-muted">
             {boundedPatch}
           </Text>
         </View>
@@ -288,7 +288,7 @@ function InlineFileDiff(props: {
           />
         </View>
       ) : (
-        <Text selectable className="p-3 font-mono text-2xs leading-normal text-foreground-muted">
+        <Text selectable className="p-3 font-mono text-xs leading-5 text-foreground-muted">
           {patch}
         </Text>
       )}

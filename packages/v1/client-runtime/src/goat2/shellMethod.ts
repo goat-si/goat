@@ -17,7 +17,10 @@ import { Cause, DateTime, Effect, Exit, Queue, Stream } from "effect";
 import {
   applyGoat2BotChanged,
   applyGoat2BotRemoved,
+  beginGoat2BotsSync,
   clearGoat2Bots,
+  endGoat2BotsSync,
+  markGoat2BotsSnapshotReady,
   notifyGoat2BotTaskChange,
 } from "./botMethods.ts";
 import { dispatchGoat2Command, forkGoat2Thread, getGoat2TurnItem, launchGoat2Thread } from "./commandMethod.ts";
@@ -605,11 +608,16 @@ export function subscribeGoat2Shell(
           rebuild();
         }
 
-        yield* Effect.acquireRelease(Effect.void, () =>
+        yield* Effect.acquireRelease(
           Effect.sync(() => {
-            closed = true;
-            cancelCardFlush();
+            beginGoat2BotsSync(wire);
           }),
+          () =>
+            Effect.sync(() => {
+              closed = true;
+              cancelCardFlush();
+              endGoat2BotsSync(wire);
+            }),
         );
 
         const optional = (source: "projects" | "inbox") =>
@@ -745,6 +753,7 @@ export function subscribeGoat2Shell(
                 applyGoat2BotRemoved(wire, f.botId);
                 return;
               } else if (f.type === "cards_caught_up") {
+                markGoat2BotsSnapshotReady(wire);
                 if (live) {
                   flushPendingCards();
                   lastCursor = f.cursor;

@@ -21,13 +21,20 @@ vi.mock("react-native", () => ({
     onPress,
     disabled,
     accessibilityLabel,
+    className,
   }: {
     children?: ReactNode;
     onPress?: () => void;
     disabled?: boolean;
     accessibilityLabel?: string;
+    className?: string;
   }) => (
-    <button aria-label={accessibilityLabel} disabled={disabled} onClick={onPress}>
+    <button
+      aria-label={accessibilityLabel}
+      disabled={disabled}
+      className={className}
+      onClick={onPress}
+    >
       {children}
     </button>
   ),
@@ -81,6 +88,13 @@ describe("PendingMessageWaitReason", () => {
       expect(container.textContent).toContain("Resend");
       expect(container.textContent).toContain("Discard");
       expect(container.querySelector('svg[data-symbol="questionmark.circle"]')).not.toBeNull();
+
+      for (const label of ["Check", "Resend", "Discard"]) {
+        const button = container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+        expect(button).not.toBeNull();
+        expect(button?.className).toContain("min-h-[44px]");
+        expect(button?.className).toContain("min-w-[44px]");
+      }
 
       await act(async () =>
         container.querySelector<HTMLButtonElement>('button[aria-label="Check"]')?.click(),

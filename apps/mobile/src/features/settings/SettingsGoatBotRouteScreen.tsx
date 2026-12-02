@@ -2,7 +2,7 @@ import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { goatBotAlertChoices } from "@goat/client-runtime/goatBot";
 import type { BotProfile, EnvironmentId } from "@goat/contracts";
 import { useContext, useState } from "react";
-import { Text } from "react-native";
+import { Alert, Text } from "react-native";
 
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { channelEnvironment } from "../../state/channels";
@@ -192,58 +192,128 @@ function GoatBotProfileSection({
   const startingOver = useComputerStartingOver(environmentId);
   const mayEdit = useAtomValue(channelEnvironment.updateBot.permissionAtom(environmentId));
   const main = listed?.bots.find((bot) => bot.role === "main");
+  const members =
+    capabilities?.goatBotMembers === true && readable
+      ? (listed?.bots.filter((bot) => bot.role !== "main") ?? [])
+      : [];
   const manage = useMobileBotManage(environmentId, main?.name);
   // The sheet holds the bot's profile, so a list read again on reconnect keeps it open; it closes
   // for good once this computer may not be read.
   const [editing, setEditing] = useState<BotProfile | null>(null);
+  const [busyBotId, setBusyBotId] = useState<string | null>(null);
   if (editing !== null && !readable) setEditing(null);
   if (!supported) return null;
   // Starting over, a refusal being asked again is still loading; one that stands is not.
   const loadFailed = startingOver
     ? profiles.error !== null && !profiles.isPending
     : !readable || profiles.error !== null;
+  const runMemberLifecycle = async (bot: BotProfile, action: "archive" | "restore") => {
+    if (!isComputerReadable(registry, environmentId)) return;
+    setBusyBotId(bot.botId);
+    try {
+      if (action === "restore") {
+        await manage.restore(bot);
+      } else {
+        await manage.remove(bot);
+      }
+    } finally {
+      setBusyBotId((current) => (current === bot.botId ? null : current));
+    }
+  };
+  const onPressMemberLifecycle = (bot: BotProfile) => {
+    if (bot.state === "deleted") {
+      void runMemberLifecycle(bot, "restore");
+      return;
+    }
+    Alert.alert(
+      `Archive ${bot.name}?`,
+      "Its conversation is kept and you can restore it later.",
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Archive",
+          style: "destructive",
+          onPress: () => {
+            void runMemberLifecycle(bot, "archive");
+          },
+        },
+      ],
+    );
+  };
   return (
-    <SettingsSection title="Profile">
-      <SettingsRow
-        icon="person.crop.circle"
-        label={main === undefined ? "GOAT Bot" : [main.avatar, main.name].filter(Boolean).join(" ")}
-        value={
-          loadFailed
-            ? "Couldn't load"
-            : !connected
-              ? "Offline"
-              : main === undefined
-                ? listed == null
-                  ? "Loading…"
-                  : "Not started yet"
-                : mayEdit
-                  ? "Edit"
-                  : "Permission required"
-        }
-        disabled={main === undefined || !manage.canEdit}
-        onPress={() => setEditing(main ?? null)}
-      />
-      {main?.purpose ? (
-        <Text className="px-4 py-2 text-foreground-muted">{main.purpose}</Text>
-      ) : null}
-      {editing !== null ? (
-        <MobileBotProfileSheet
-          mode="edit"
-          initial={editing}
-          tools={capabilities?.goatBotTools === true ? (editing.tools ?? null) : undefined}
-          instructionsEditable={capabilities?.goatBotInstructions === true}
-          canSubmit={manage.canEdit}
-          unavailableReason={manage.connected ? undefined : manage.offlineReason}
-          onClose={() => setEditing(null)}
-          // Save reads the store when pressed: a refusal not yet rendered sends nothing.
-          onSubmit={(changes) =>
-            isComputerReadable(registry, environmentId)
-              ? manage.update(editing, changes)
-              : Promise.resolve(null)
+    <>
+      <SettingsSection title="Profile">
+        <SettingsRow
+          icon="person.crop.circle"
+          label={main === undefined ? "GOAT Bot" : [main.avatar, main.name].filter(Boolean).join(" ")}
+          value={
+            loadFailed
+              ? "Couldn't load"
+              : !connected
+                ? "Offline"
+                : main === undefined
+                  ? listed == null
+                    ? "Loading…"
+                    : "Not started yet"
+                  : mayEdit
+                    ? "Edit"
+                    : "Permission required"
           }
+          disabled={main === undefined || !manage.canEdit}
+          onPress={() => setEditing(main ?? null)}
         />
+        {main?.purpose ? (
+          <Text className="px-4 py-2 text-foreground-muted">{main.purpose}</Text>
+        ) : null}
+        {editing !== null ? (
+          <MobileBotProfileSheet
+            mode="edit"
+            initial={editing}
+            tools={capabilities?.goatBotTools === true ? (editing.tools ?? null) : undefined}
+            instructionsEditable={capabilities?.goatBotInstructions === true}
+            canSubmit={manage.canEdit}
+            unavailableReason={manage.connected ? undefined : manage.offlineReason}
+            onClose={() => setEditing(null)}
+            // Save reads the store when pressed: a refusal not yet rendered sends nothing.
+            onSubmit={(changes) =>
+              isComputerReadable(registry, environmentId)
+                ? manage.update(editing, changes)
+                : Promise.resolve(null)
+            }
+          />
+        ) : null}
+      </SettingsSection>
+      {members.length > 0 ? (
+        <SettingsSection title="Member bots">
+          {members.map((bot) => {
+            const archived = bot.state === "deleted";
+            const busy = busyBotId === bot.botId;
+            return (
+              <SettingsRow
+                key={bot.botId}
+                icon={archived ? "arrow.uturn.backward" : "archivebox"}
+                label={[bot.avatar, bot.name].filter(Boolean).join(" ")}
+                value={
+                  busy
+                    ? archived
+                      ? "Restoring…"
+                      : "Archiving…"
+                    : !connected
+                      ? "Offline"
+                      : !manage.mayManage
+                        ? "Permission required"
+                        : archived
+                          ? "Restore"
+                          : "Archive"
+                }
+                disabled={busyBotId !== null || !manage.canManage}
+                onPress={() => onPressMemberLifecycle(bot)}
+              />
+            );
+          })}
+        </SettingsSection>
       ) : null}
-    </SettingsSection>
+    </>
   );
 }
 
@@ -344,7 +414,7 @@ function GoatBotModelSection({
       </SettingsSection>
       <SettingsSection title="Model">
         <SettingsRow
-          icon="sparkles"
+          icon="cube"
           label="GOAT Bot model"
           value={saving ? "Saving…" : modelState.summaryLabel}
           disabled={!modelAllowed}
@@ -352,17 +422,6 @@ function GoatBotModelSection({
         />
         {pickerOpen ? (
           <>
-            <SettingsChoiceRow
-              label="Automatic"
-              description={modelState.automaticDescription}
-              selected={!modelState.separate}
-              separated
-              disabled={!modelAllowed}
-              onPress={() => {
-                setPickerOpen(false);
-                if (modelState.separate) save({ goatBotModelSelection: null });
-              }}
-            />
             {modelState.choices.map((choice) => (
               <SettingsChoiceRow
                 key={choice.key}
@@ -391,8 +450,7 @@ function GoatBotModelSection({
         ) : null}
       </SettingsSection>
       <Text className="text-foreground-muted">
-        The model GOAT Bot uses when it looks into something itself. Automatic follows the default
-        model for new threads.
+        The model GOAT Bot uses when it looks into something itself.
       </Text>
       {error ? (
         <Text accessibilityRole="alert" className="text-danger-foreground">

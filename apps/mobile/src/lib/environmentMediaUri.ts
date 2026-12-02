@@ -115,7 +115,7 @@ export function useEnvironmentMediaUri(
   if (environmentId === null) return { uri: url };
   if (isPenUrl) {
     if (penTarget === null) {
-      return { uri: null, reason: "The Pen environment is not connected." };
+      return { uri: null, reason: "This computer isn't connected." };
     }
     if (penState?.sourceUrl === url && penState.nodeId === penTarget.nodeId) {
       return penState.reason !== undefined

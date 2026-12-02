@@ -49,6 +49,9 @@ vi.mock("expo-file-system", () => {
     get exists(): boolean {
       return mocks.files.has(this.uri);
     }
+    get size(): number {
+      return mocks.files.get(this.uri)?.byteLength ?? 0;
+    }
     async bytes(): Promise<Uint8Array> {
       return mocks.files.get(this.uri) ?? new Uint8Array();
     }
@@ -91,8 +94,11 @@ import {
   isPenHttpTunnelEnabled,
   isPenHttpUrl,
   isPenTarget,
+  MAX_PEN_HTTP_CONCURRENCY,
   penAwareFetch,
+  resetPenMediaCacheForTests,
   setPenHttpTunnelEnabled,
+  setPenMediaCacheLimitsForTests,
   uploadPenBody,
   uploadPenFile,
 } from "./penHttpTunnel";
@@ -110,7 +116,8 @@ const penTarget = {
 } as unknown as Goat2PenConnectionTarget;
 
 beforeEach(() => {
-  setPenHttpTunnelEnabled(true);
+  setPenHttpTunnelEnabled(null);
+  resetPenMediaCacheForTests();
   mocks.getItemAsync.mockReset().mockResolvedValue("A".repeat(43));
   mocks.allowedRelays.mockReset().mockResolvedValue(["wss://relay.example"]);
   mocks.fetchToSink.mockReset();
@@ -128,8 +135,10 @@ beforeEach(() => {
 });
 
 describe("penHttpTunnel", () => {
-  it("stays gated off by default until host HTTP tunnel routes are enabled", async () => {
-    setPenHttpTunnelEnabled(null);
+  it("is enabled by default and supports kill-switch disable with plain user-facing copy", async () => {
+    expect(isPenHttpTunnelEnabled()).toBe(true);
+
+    setPenHttpTunnelEnabled(false);
     expect(isPenHttpTunnelEnabled()).toBe(false);
     await expect(
       fetchPenToSink({
@@ -137,8 +146,19 @@ describe("penHttpTunnel", () => {
         path: "/api/assets/tok/a.png",
         sinkPath: "file:///cache/a.png",
       }),
-    ).rejects.toThrow("Pen HTTP tunnel is not enabled for this host yet.");
+    ).rejects.toThrow("Direct file and voice transfers aren't available on this computer yet.");
     expect(mocks.fetchToSink).not.toHaveBeenCalled();
+
+    // Env kill-switch (`0`) also disables when override is unset.
+    setPenHttpTunnelEnabled(null);
+    const previousEnv = process.env.EXPO_PUBLIC_GOAT_MOBILE_PEN_HTTP_TUNNEL;
+    process.env.EXPO_PUBLIC_GOAT_MOBILE_PEN_HTTP_TUNNEL = "0";
+    try {
+      expect(isPenHttpTunnelEnabled()).toBe(false);
+    } finally {
+      if (previousEnv === undefined) delete process.env.EXPO_PUBLIC_GOAT_MOBILE_PEN_HTTP_TUNNEL;
+      else process.env.EXPO_PUBLIC_GOAT_MOBILE_PEN_HTTP_TUNNEL = previousEnv;
+    }
   });
 
   it("identifies Pen targets, Pen HTTP URLs, and extracts validated request paths", () => {
@@ -293,7 +313,7 @@ describe("penHttpTunnel", () => {
     const fallbackFetch = vi.fn();
     await expect(
       penAwareFetch("http://pen.invalid/api/voice/transcribe", { method: "POST" }, fallbackFetch),
-    ).rejects.toThrow("The Pen environment is not connected.");
+    ).rejects.toThrow("This computer isn't connected.");
     expect(fallbackFetch).not.toHaveBeenCalled();
 
     // Direct uploadPenBody helper also routes through Pen.upload.
@@ -304,5 +324,177 @@ describe("penHttpTunnel", () => {
       bodyText: "{}",
     });
     expect(res.body).toBe("ok");
+  });
+
+  it("strips Origin and Cookie headers on proxied tunnel requests", async () => {
+    mocks.fetchToSink.mockResolvedValueOnce({
+      status: 200,
+      headers: {},
+      contentType: "text/plain",
+      bytesWritten: 0,
+    });
+    await fetchPenToSink({
+      target: penTarget,
+      path: "/api/assets/tok/a.txt",
+      sinkPath: "file:///cache/a.txt",
+      headers: {
+        Accept: "text/plain",
+        Origin: "https://evil.example",
+        Cookie: "session=secret",
+      },
+    });
+    expect(mocks.fetchToSink).toHaveBeenCalledWith(
+      expect.objectContaining({
+        headers: { Accept: "text/plain" },
+      }),
+    );
+
+    mocks.upload.mockResolvedValueOnce({
+      status: 200,
+      headers: {},
+      contentType: "application/json",
+      body: "{}",
+    });
+    await uploadPenBody({
+      target: penTarget,
+      path: "/api/voice/transcribe",
+      headers: {
+        "Content-Type": "application/json",
+        origin: "https://evil.example",
+        cookie: "a=b",
+      },
+      bodyText: "{}",
+    });
+    expect(mocks.upload).toHaveBeenCalledWith(
+      expect.objectContaining({
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+  });
+
+  it("caps concurrent Pen HTTP tunnel operations to 2 in FIFO order and aborts queued callers without holding a slot", async () => {
+    expect(MAX_PEN_HTTP_CONCURRENCY).toBe(2);
+    let active = 0;
+    let maxActive = 0;
+    const startedPaths: string[] = [];
+    const resolvers: Array<() => void> = [];
+
+    mocks.fetchToSink.mockImplementation(async (opts: { path: string }) => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      startedPaths.push(opts.path);
+      await new Promise<void>((resolve) => {
+        resolvers.push(resolve);
+      });
+      active -= 1;
+      return { status: 200, headers: {}, contentType: "application/octet-stream", bytesWritten: 1 };
+    });
+
+    const p1 = fetchPenToSink({ target: penTarget, path: "/api/1", sinkPath: "file:///cache/1" });
+    const p2 = fetchPenToSink({ target: penTarget, path: "/api/2", sinkPath: "file:///cache/2" });
+    const abortQueued = new AbortController();
+    const p3 = fetchPenToSink({
+      target: penTarget,
+      path: "/api/3-aborted",
+      sinkPath: "file:///cache/3",
+      signal: abortQueued.signal,
+    });
+    const p4 = fetchPenToSink({ target: penTarget, path: "/api/4", sinkPath: "file:///cache/4" });
+
+    try {
+      await vi.waitFor(() => expect(startedPaths).toEqual(["/api/1", "/api/2"]));
+      expect(maxActive).toBe(2);
+
+      // Abort p3 while it is waiting in the FIFO queue; it rejects immediately without consuming a slot.
+      abortQueued.abort();
+      await expect(p3).rejects.toThrow("Request aborted.");
+      expect(startedPaths).toEqual(["/api/1", "/api/2"]);
+
+      // Release slot 1 -> p4 enters immediately (p3 never started).
+      resolvers.shift()?.();
+      await vi.waitFor(() => expect(startedPaths).toEqual(["/api/1", "/api/2", "/api/4"]));
+      expect(maxActive).toBe(2);
+
+      // Release remaining active streams.
+      resolvers.shift()?.();
+      await vi.waitFor(() => expect(resolvers.length).toBeGreaterThanOrEqual(1));
+      resolvers.shift()?.();
+      await Promise.all([p1, p2, p4]);
+      expect(active).toBe(0);
+      expect(maxActive).toBe(2);
+    } finally {
+      while (resolvers.length > 0) resolvers.shift()?.();
+      await Promise.allSettled([p1, p2, p3, p4]);
+    }
+  });
+
+  it("preserves 4xx/5xx GET error bodies in penAwareFetch and never caches non-2xx files in fetchPenAssetToCache", async () => {
+    const fallbackFetch = vi.fn();
+    const errorJson = '{"error":"unauthorized","message":"Token expired"}';
+    mocks.fetchToSink.mockImplementationOnce(async (opts: { sinkPath: string }) => {
+      mocks.files.set(opts.sinkPath, new TextEncoder().encode(errorJson));
+      return {
+        status: 401,
+        headers: { "content-type": "application/json" },
+        contentType: "application/json",
+        bytesWritten: errorJson.length,
+      };
+    });
+
+    const errResp = await penAwareFetch(
+      "http://pen.invalid/api/assets/expired/doc.txt",
+      { method: "GET" },
+      fallbackFetch,
+    );
+    expect(errResp.status).toBe(401);
+    expect(await errResp.text()).toBe(errorJson);
+    expect(mocks.deletedFiles).toHaveLength(1);
+    expect(fallbackFetch).not.toHaveBeenCalled();
+
+    // Asset cache must delete the sink file when a 404 body was written so it is never cached as media.
+    let sinkUri = "";
+    mocks.fetchToSink.mockImplementationOnce(async (opts: { sinkPath: string }) => {
+      sinkUri = opts.sinkPath;
+      mocks.files.set(opts.sinkPath, new TextEncoder().encode('{"error":"not found"}'));
+      return {
+        status: 404,
+        headers: { "content-type": "application/json" },
+        contentType: "application/json",
+        bytesWritten: 21,
+      };
+    });
+    await expect(
+      fetchPenAssetToCache({ target: penTarget, relativeUrl: "/api/assets/missing/img.png" }),
+    ).rejects.toThrow("Couldn't load media (404).");
+    expect(mocks.files.has(sinkUri)).toBe(false);
+    expect(mocks.deletedFiles).toContain(sinkUri);
+  });
+
+  it("enforces bounded LRU eviction on the mobile media cache by entry count and total bytes", async () => {
+    setPenMediaCacheLimitsForTests({ maxEntries: 2, maxBytes: 10 });
+    const mockImage = (bytes: number) => async (opts: { sinkPath: string }) => {
+      mocks.files.set(opts.sinkPath, new Uint8Array(bytes));
+      return { status: 200, headers: {}, contentType: "image/png", bytesWritten: bytes };
+    };
+
+    mocks.fetchToSink
+      .mockImplementationOnce(mockImage(4))
+      .mockImplementationOnce(mockImage(4))
+      .mockImplementationOnce(mockImage(4));
+
+    const uriA = await fetchPenAssetToCache({ target: penTarget, relativeUrl: "/api/assets/a.png" });
+    const uriB = await fetchPenAssetToCache({ target: penTarget, relativeUrl: "/api/assets/b.png" });
+    // Touch A so B becomes least-recently-used.
+    expect(await fetchPenAssetToCache({ target: penTarget, relativeUrl: "/api/assets/a.png" })).toBe(
+      uriA,
+    );
+    expect(mocks.fetchToSink).toHaveBeenCalledTimes(2);
+
+    // Adding C (4 bytes) exceeds maxEntries=2 and maxBytes=10 -> evicts B, keeps A and C.
+    const uriC = await fetchPenAssetToCache({ target: penTarget, relativeUrl: "/api/assets/c.png" });
+    expect(mocks.files.has(uriA)).toBe(true);
+    expect(mocks.files.has(uriB)).toBe(false);
+    expect(mocks.files.has(uriC)).toBe(true);
+    expect(mocks.deletedFiles).toContain(uriB);
   });
 });

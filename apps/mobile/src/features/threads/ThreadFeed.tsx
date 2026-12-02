@@ -1841,20 +1841,57 @@ function DisclosureRow(props: {
 }
 
 /**
- * Isolates each timeline row during streaming deltas: unchanged historical rows skip re-render
- * while only the active streaming row (whose `entry` reference updates) re-renders.
+ * Derives the per-row primitive flags `IsolatedFeedEntry` compares so streaming deltas
+ * (which produce fresh `props.feed` arrays and lookup Sets/Maps) never break `React.memo`
+ * on unchanged historical rows.
  */
-const IsolatedFeedEntry = memo(
-  function IsolatedFeedEntry(props: {
-    readonly entry: ThreadFeedRow;
-    readonly index: number;
-    readonly appearanceKey: object;
-    readonly failedRunIds: ReadonlySet<string>;
+export function deriveIsolatedFeedRowProps(
+  entry: ThreadFeedRow,
+  lookups: {
+    readonly failedRunIds: ReadonlySet<RunId>;
     readonly terminalAssistantMessageIds: ReadonlySet<string>;
     readonly compactionLabelsByEntryId: ReadonlyMap<
       string,
       { readonly title: string; readonly compacting: string }
     >;
+  },
+): {
+  readonly isFailedRun: boolean;
+  readonly isTerminalAssistantMessage: boolean;
+  readonly compactionLabelTitle: string | undefined;
+  readonly compactionLabelCompacting: string | undefined;
+} {
+  const isFailedRun =
+    entry.type === "message" &&
+    entry.message.runId !== null &&
+    lookups.failedRunIds.has(entry.message.runId);
+  const isTerminalAssistantMessage =
+    entry.type === "message" &&
+    entry.message.role === "assistant" &&
+    lookups.terminalAssistantMessageIds.has(entry.message.id);
+  const compactionLabels =
+    entry.type === "activity-group" ? lookups.compactionLabelsByEntryId.get(entry.id) : undefined;
+  return {
+    isFailedRun,
+    isTerminalAssistantMessage,
+    compactionLabelTitle: compactionLabels?.title,
+    compactionLabelCompacting: compactionLabels?.compacting,
+  };
+}
+
+/**
+ * Isolates each timeline row during streaming deltas: unchanged historical rows skip re-render
+ * while only the active streaming row (whose `entry` reference updates) re-renders.
+ */
+export const IsolatedFeedEntry = memo(
+  function IsolatedFeedEntry(props: {
+    readonly entry: ThreadFeedRow;
+    readonly index: number;
+    readonly appearanceKey: object;
+    readonly isFailedRun: boolean;
+    readonly isTerminalAssistantMessage: boolean;
+    readonly compactionLabelTitle: string | undefined;
+    readonly compactionLabelCompacting: string | undefined;
     readonly render: () => ReactNode;
   }) {
     return props.render();
@@ -1863,9 +1900,10 @@ const IsolatedFeedEntry = memo(
     prev.entry === next.entry &&
     prev.index === next.index &&
     prev.appearanceKey === next.appearanceKey &&
-    prev.failedRunIds === next.failedRunIds &&
-    prev.terminalAssistantMessageIds === next.terminalAssistantMessageIds &&
-    prev.compactionLabelsByEntryId === next.compactionLabelsByEntryId,
+    prev.isFailedRun === next.isFailedRun &&
+    prev.isTerminalAssistantMessage === next.isTerminalAssistantMessage &&
+    prev.compactionLabelTitle === next.compactionLabelTitle &&
+    prev.compactionLabelCompacting === next.compactionLabelCompacting,
 );
 
 export const ThreadFeed = memo(function ThreadFeed({
@@ -1904,10 +1942,14 @@ export const ThreadFeed = memo(function ThreadFeed({
   const headerMaterialVisibleRef = useRef(false);
   const { width: windowWidth, fontScale } = useWindowDimensions();
   const { appearance } = useAppearancePreferences();
-  const workRowSizing = deriveThreadWorkLogSizing({
-    baseFontSize: appearance.baseFontSize,
-    fontScale,
-  });
+  const workRowSizing = useMemo(
+    () =>
+      deriveThreadWorkLogSizing({
+        baseFontSize: appearance.baseFontSize,
+        fontScale,
+      }),
+    [appearance.baseFontSize, fontScale],
+  );
   const settledPaneWidth = useWorkspaceSettledContentWidth();
   const [measuredViewportWidth, setViewportWidth] = useState(() =>
     initialFeedViewportWidth(props.layoutVariant === "split", settledPaneWidth, windowWidth),
@@ -2408,7 +2450,10 @@ export const ThreadFeed = memo(function ThreadFeed({
     />
   );
   const reviewCommentColors = useReviewCommentColors();
-  const compactionLabelsByEntryId = threadFeedCompactionLabels(props.feed);
+  const compactionLabelsByEntryId = useMemo(
+    () => threadFeedCompactionLabels(props.feed),
+    [props.feed],
+  );
   const setupDetails = useSetupDetails(scopedThreadKey(props.environmentId, props.threadId));
   const reportHeaderMaterialVisibility = (visible: boolean) => {
     if (headerMaterialVisibleRef.current === visible) {
@@ -2457,34 +2502,62 @@ export const ThreadFeed = memo(function ThreadFeed({
   const worktreeSetupDetailsSnapshot = props.worktreeSetupDetails?.snapshot ?? null;
   // LegendList does not invalidate visible rows when only the renderItem closure changes.
   // Keep reference stability across streaming deltas (using snapshot fields instead of ephemeral
-  // wrapper objects) so React Compiler memoizes this object and only the active streaming row re-renders.
-  const listAppearanceData = {
-    setupDetailsOpen: setupDetails.isOpen,
-    formatMessageTime,
-    disclosureLayout,
-    // Handoff cards read it through renderItem; a visible card must follow a reconnect.
-    offline: props.offline,
-    reduceMotion,
-    worktreeSetupSnapshot,
-    worktreeSetupTurnStarted,
-    worktreeSetupDetailsSnapshot,
-    preparingWorktree: props.preparingWorktree,
-    dispatchingMessageId: props.dispatchingMessageId,
-    unsettledTurnId,
-    copiedRowId,
-    expandedWorkGroups,
-    expandedWorkRows,
-    workRowSizing,
-    iconSubtleColor,
-    markdownStyles,
-    reviewCommentColors,
-    themeAppearance,
-    userBubbleColor,
-    viewportWidth,
-    contentWidth,
-    skills: props.skills,
-    workflowOpening,
-  };
+  // wrapper objects) so only the active streaming row re-renders.
+  const listAppearanceData = useMemo(
+    () => ({
+      setupDetailsOpen: setupDetails.isOpen,
+      formatMessageTime,
+      disclosureLayout,
+      // Handoff cards read it through renderItem; a visible card must follow a reconnect.
+      offline: props.offline,
+      reduceMotion,
+      worktreeSetupSnapshot,
+      worktreeSetupTurnStarted,
+      worktreeSetupDetailsSnapshot,
+      preparingWorktree: props.preparingWorktree,
+      dispatchingMessageId: props.dispatchingMessageId,
+      unsettledTurnId,
+      copiedRowId,
+      expandedWorkGroups,
+      expandedWorkRows,
+      workRowSizing,
+      iconSubtleColor,
+      markdownStyles,
+      reviewCommentColors,
+      themeAppearance,
+      userBubbleColor,
+      viewportWidth,
+      contentWidth,
+      skills: props.skills,
+      workflowOpening,
+    }),
+    [
+      setupDetails.isOpen,
+      formatMessageTime,
+      disclosureLayout,
+      props.offline,
+      reduceMotion,
+      worktreeSetupSnapshot,
+      worktreeSetupTurnStarted,
+      worktreeSetupDetailsSnapshot,
+      props.preparingWorktree,
+      props.dispatchingMessageId,
+      unsettledTurnId,
+      copiedRowId,
+      expandedWorkGroups,
+      expandedWorkRows,
+      workRowSizing,
+      iconSubtleColor,
+      markdownStyles,
+      reviewCommentColors,
+      themeAppearance,
+      userBubbleColor,
+      viewportWidth,
+      contentWidth,
+      props.skills,
+      workflowOpening,
+    ],
+  );
   const jumpRunId =
     jumpReady &&
     !presentedFeed.some((entry) => entry.type === "message" && entry.id === jumpToMessageId)
@@ -2723,8 +2796,11 @@ export const ThreadFeed = memo(function ThreadFeed({
     (entry) => (entry.type === "message" ? entry.id : null),
     { anchorOffset: anchorTopInset + CHAT_LIST_ANCHOR_OFFSET },
   );
-  const failedRunIds = failedFeedRunIds(props.feed, props.latestRun);
-  const terminalAssistantMessageIds = (() => {
+  const failedRunIds = useMemo(
+    () => failedFeedRunIds(props.feed, props.latestRun),
+    [props.feed, props.latestRun],
+  );
+  const terminalAssistantMessageIds = useMemo(() => {
     const terminalIdsByTurn = new Map<RunId, string>();
     for (const entry of props.feed) {
       if (entry.type === "message" && entry.message.role === "assistant" && entry.message.runId) {
@@ -2732,7 +2808,7 @@ export const ThreadFeed = memo(function ThreadFeed({
       }
     }
     return new Set(terminalIdsByTurn.values());
-  })();
+  }, [props.feed]);
   // An interrupted run unfolds; a run that is no longer latest folds back.
   const [previousLatestRun, setPreviousLatestRun] = useState(props.latestRun);
   // A settling run folds its work above its reply; anchor the reply, not the user message above.
@@ -3027,36 +3103,43 @@ export const ThreadFeed = memo(function ThreadFeed({
     }
   }, [textSizeKey, contentWidth, hasHtmlRenders, beginReflow, listRef]);
 
-  const renderItem = (info: { item: ThreadFeedRow; index: number }) => (
-    <DisclosureRow
-      key={info.item.id}
-      itemKey={info.item.id}
-      index={info.index}
-      layout={disclosureLayout}
-    >
-      <MessageImageGalleryScope
-        entry={info.item}
-        environmentId={props.environmentId}
-        threadId={props.threadId}
-        workspaceRoot={props.workspaceRoot}
+  const renderItem = (info: { item: ThreadFeedRow; index: number }) => {
+    const rowIsolation = deriveIsolatedFeedRowProps(info.item, {
+      failedRunIds,
+      terminalAssistantMessageIds,
+      compactionLabelsByEntryId,
+    });
+    return (
+      <DisclosureRow
+        key={info.item.id}
+        itemKey={info.item.id}
+        index={info.index}
+        layout={disclosureLayout}
       >
-        <ThreadMediaVisibility>
-          <ThreadFeedMessageFrame
-            entry={info.item}
-            environmentId={props.environmentId}
-            threadId={props.threadId}
-            iconColor={iconSubtleColor}
-          >
-            <FeedEntryShimmerContext value={info.index}>
-              <IsolatedFeedEntry
-                entry={info.item}
-                index={info.index}
-                appearanceKey={listAppearanceData}
-                failedRunIds={failedRunIds}
-                terminalAssistantMessageIds={terminalAssistantMessageIds}
-                compactionLabelsByEntryId={compactionLabelsByEntryId}
-                render={() =>
-                  renderFeedEntry(info, {
+        <MessageImageGalleryScope
+          entry={info.item}
+          environmentId={props.environmentId}
+          threadId={props.threadId}
+          workspaceRoot={props.workspaceRoot}
+        >
+          <ThreadMediaVisibility>
+            <ThreadFeedMessageFrame
+              entry={info.item}
+              environmentId={props.environmentId}
+              threadId={props.threadId}
+              iconColor={iconSubtleColor}
+            >
+              <FeedEntryShimmerContext value={info.index}>
+                <IsolatedFeedEntry
+                  entry={info.item}
+                  index={info.index}
+                  appearanceKey={listAppearanceData}
+                  isFailedRun={rowIsolation.isFailedRun}
+                  isTerminalAssistantMessage={rowIsolation.isTerminalAssistantMessage}
+                  compactionLabelTitle={rowIsolation.compactionLabelTitle}
+                  compactionLabelCompacting={rowIsolation.compactionLabelCompacting}
+                  render={() =>
+                    renderFeedEntry(info, {
                     setupFoldRowId,
                     worktreeSetup: props.worktreeSetup ?? null,
                     setupDetailsOpen: setupDetails.isOpen,
@@ -3124,7 +3207,8 @@ export const ThreadFeed = memo(function ThreadFeed({
         </ThreadMediaVisibility>
       </MessageImageGalleryScope>
     </DisclosureRow>
-  );
+    );
+  };
 
   if (props.contentPresentation.kind === "unavailable" && props.queuedMessages.length === 0) {
     const canRetry =

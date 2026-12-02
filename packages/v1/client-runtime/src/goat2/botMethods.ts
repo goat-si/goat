@@ -11,12 +11,14 @@ import {
   type BotProfile as V1BotProfile,
   type ChannelBotRef,
   type ChannelCreateBotInput,
+  type ChannelDeleteBotInput,
   type ChannelEnsureBotInput,
   type ChannelGetBotStatusInput,
   type ChannelGetBotStatusResult,
   type ChannelListBotNotesInput,
   type ChannelListBotsInput,
   type ChannelListBotsResult,
+  type ChannelRestoreBotInput,
   type ChannelTaskChangesEvent,
   type ChannelUpdateBotInput,
   type ChannelUpdateBotResult,
@@ -32,10 +34,16 @@ import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { getGoat2ThreadOpenAsks, type Goat2Wire } from "./threadRegistry.ts";
+import {
+  getGoat2ThreadOpenAsks,
+  getGoat2ThreadProjectId,
+  recordGoat2ThreadCardMeta,
+  type Goat2Wire,
+} from "./threadRegistry.ts";
 import {
   Goat2CommandError,
   Goat2ResultUnknownError,
+  Goat2SubscriptionError,
   Goat2WireClosedError,
   Goat2WireError,
 } from "./wire.ts";
@@ -43,11 +51,16 @@ import {
 const DEFAULT_FACE_COLOR = "#64748B";
 const HEX_COLOR_RE = /^#[0-9A-Fa-f]{6}$/;
 const EPOCH_ISO = "1970-01-01T00:00:00.000Z";
+const DEFAULT_BOTS_SNAPSHOT_WAIT_MS = 3_000;
 
 interface BotStoreState {
   readonly bots: Map<string, Goat2BotProfile>;
   revision: number;
   readonly listeners: Set<(revision: number) => void>;
+  snapshotReady: boolean;
+  shellSubscribers: number;
+  bootstrapActive: boolean;
+  readonly snapshotWaiters: Set<() => void>;
 }
 
 const wireBotStores = new WeakMap<Goat2Wire, BotStoreState>();
@@ -55,10 +68,26 @@ const wireBotStores = new WeakMap<Goat2Wire, BotStoreState>();
 function botStoreFor(wire: Goat2Wire): BotStoreState {
   let store = wireBotStores.get(wire);
   if (store === undefined) {
-    store = { bots: new Map(), revision: 0, listeners: new Set() };
+    store = {
+      bots: new Map(),
+      revision: 0,
+      listeners: new Set(),
+      snapshotReady: false,
+      shellSubscribers: 0,
+      bootstrapActive: false,
+      snapshotWaiters: new Set(),
+    };
     wireBotStores.set(wire, store);
   }
   return store;
+}
+
+function wakeSnapshotWaiters(store: BotStoreState): void {
+  if (store.snapshotWaiters.size === 0) return;
+  for (const wake of [...store.snapshotWaiters]) {
+    wake();
+  }
+  store.snapshotWaiters.clear();
 }
 
 function notifyBotListeners(store: BotStoreState): void {
@@ -67,6 +96,40 @@ function notifyBotListeners(store: BotStoreState): void {
   for (const listener of [...store.listeners]) {
     listener(rev);
   }
+}
+
+export function beginGoat2BotsSync(wire: Goat2Wire): void {
+  const store = botStoreFor(wire);
+  store.shellSubscribers += 1;
+}
+
+export function endGoat2BotsSync(wire: Goat2Wire): void {
+  const store = wireBotStores.get(wire);
+  if (store === undefined) return;
+  store.shellSubscribers = Math.max(0, store.shellSubscribers - 1);
+  if (store.shellSubscribers === 0) {
+    wakeSnapshotWaiters(store);
+  }
+}
+
+export function markGoat2BotsSnapshotReady(wire: Goat2Wire): void {
+  const store = botStoreFor(wire);
+  store.snapshotReady = true;
+  wakeSnapshotWaiters(store);
+}
+
+export function applyGoat2BotsSnapshot(
+  wire: Goat2Wire,
+  bots: ReadonlyArray<Goat2BotProfile>,
+): void {
+  const store = botStoreFor(wire);
+  store.bots.clear();
+  for (const bot of bots) {
+    store.bots.set(bot.botId, bot);
+  }
+  store.snapshotReady = true;
+  notifyBotListeners(store);
+  wakeSnapshotWaiters(store);
 }
 
 export function applyGoat2BotChanged(wire: Goat2Wire, bot: Goat2BotProfile): void {
@@ -83,6 +146,7 @@ export function applyGoat2BotRemoved(wire: Goat2Wire, botId: string): void {
 
 export function clearGoat2Bots(wire: Goat2Wire): void {
   const store = botStoreFor(wire);
+  store.snapshotReady = false;
   if (store.bots.size === 0) return;
   store.bots.clear();
   notifyBotListeners(store);
@@ -102,12 +166,12 @@ export function getGoat2CachedBots(wire: Goat2Wire): ReadonlyArray<Goat2BotProfi
 function mapBotError(error: unknown): ChannelGatewayError {
   if (error instanceof ChannelGatewayError) return error;
   if (error instanceof Goat2CommandError) {
+    if (error.reason === "bot_limit") return new ChannelGatewayError({ reason: "bot_limit" });
+    if (error.reason === "bot_busy") return new ChannelGatewayError({ reason: "bot_busy" });
     if (error.code === "not_found") return new ChannelGatewayError({ reason: "not_found" });
     if (error.code === "invalid_request") return new ChannelGatewayError({ reason: "invalid_input" });
     if (error.code === "permission_denied") return new ChannelGatewayError({ reason: "forbidden" });
     if (error.code === "conflict") return new ChannelGatewayError({ reason: "idempotency_conflict" });
-    if (error.reason === "bot_limit") return new ChannelGatewayError({ reason: "bot_limit" });
-    if (error.reason === "bot_busy") return new ChannelGatewayError({ reason: "bot_busy" });
     return new ChannelGatewayError({ reason: "delivery_failed" });
   }
   if (error instanceof Goat2ResultUnknownError) {
@@ -153,6 +217,7 @@ export function toV1BotProfile(bot: Goat2BotProfile, environmentId: string): V1B
   const now = new Date().toISOString();
   const avatar = bot.face.shape.trim().length > 0 && !bot.face.goat ? bot.face.shape.slice(0, 16) : null;
   const color = bot.role === "member" && HEX_COLOR_RE.test(bot.face.color) ? bot.face.color : undefined;
+  const archived = typeof bot.archivedAt === "string" && bot.archivedAt.trim().length > 0;
   return Schema.decodeUnknownSync(BotProfile)({
     botId: bot.botId,
     role: bot.role === "main" ? "main" : "member",
@@ -172,6 +237,7 @@ export function toV1BotProfile(bot: Goat2BotProfile, environmentId: string): V1B
     sessionThreadId: bot.sessionThreadId,
     createdAt: EPOCH_ISO,
     updatedAt: now,
+    state: archived ? "deleted" : "active",
     ...(color !== undefined ? { color } : {}),
   });
 }
@@ -184,25 +250,116 @@ function sortBotsMainFirst(bots: ReadonlyArray<V1BotProfile>): Array<V1BotProfil
   });
 }
 
+function waitForStoreSnapshotWake(
+  wire: Goat2Wire,
+  store: BotStoreState,
+  timeoutMs: number,
+): Effect.Effect<void, Goat2WireClosedError> {
+  const waiter = Effect.callback<void>((resume) => {
+    if (store.snapshotReady || (store.shellSubscribers === 0 && !store.bootstrapActive)) {
+      resume(Effect.void);
+      return;
+    }
+    const wake = () => {
+      store.snapshotWaiters.delete(wake);
+      resume(Effect.void);
+    };
+    store.snapshotWaiters.add(wake);
+    return Effect.sync(() => {
+      store.snapshotWaiters.delete(wake);
+    });
+  });
+  return Effect.raceFirst(
+    Effect.raceFirst(waiter, Effect.sleep(`${timeoutMs} millis`)),
+    wire.closed,
+  );
+}
+
+function bootstrapGoat2BotsSnapshot(
+  wire: Goat2Wire,
+  store: BotStoreState,
+  timeoutMs: number,
+): Effect.Effect<void, Goat2WireClosedError | Goat2WireError> {
+  return Effect.acquireUseRelease(
+    Effect.sync(() => {
+      store.bootstrapActive = true;
+    }),
+    () =>
+      Effect.raceFirst(
+        wire
+          .subscribe({ type: "subscribe_cards", after: null, includeRemote: false })
+          .pipe(
+            Stream.takeUntil((frame) => frame.type === "cards_caught_up"),
+            Stream.runForEach((frame) =>
+              Effect.sync(() => {
+                if (frame.type === "bot_changed") {
+                  applyGoat2BotChanged(wire, frame.bot);
+                } else if (frame.type === "bot_removed") {
+                  applyGoat2BotRemoved(wire, frame.botId);
+                } else if (frame.type === "cards_reset" && !frame.machine) {
+                  clearGoat2Bots(wire);
+                } else if (frame.type === "card_changed" && !frame.card.machine) {
+                  recordGoat2ThreadCardMeta(wire, {
+                    threadId: frame.card.id,
+                    appliedSeq: frame.card.appliedSeq,
+                    cwd: frame.card.engine.cwd,
+                    projectId: frame.card.projectId,
+                    ...(frame.card.openAsks !== undefined ? { openAsks: frame.card.openAsks } : {}),
+                  });
+                } else if (frame.type === "cards_caught_up") {
+                  markGoat2BotsSnapshotReady(wire);
+                }
+              }),
+            ),
+            Effect.catch((error) =>
+              error instanceof Goat2SubscriptionError ? Effect.void : Effect.fail(error),
+            ),
+          ),
+        Effect.sleep(`${timeoutMs} millis`),
+      ),
+    () =>
+      Effect.sync(() => {
+        store.bootstrapActive = false;
+        wakeSnapshotWaiters(store);
+      }),
+  );
+}
+
+function ensureGoat2BotsSnapshot(
+  wire: Goat2Wire,
+  timeoutMs: number = DEFAULT_BOTS_SNAPSHOT_WAIT_MS,
+): Effect.Effect<void, Goat2WireClosedError | Goat2WireError> {
+  return Effect.gen(function* () {
+    const store = botStoreFor(wire);
+    if (store.snapshotReady) return;
+    if (store.shellSubscribers > 0 || store.bootstrapActive) {
+      yield* waitForStoreSnapshotWake(wire, store, timeoutMs);
+      return;
+    }
+    if (store.bots.size > 0) return;
+    yield* bootstrapGoat2BotsSnapshot(wire, store, timeoutMs);
+  });
+}
+
 export function listGoat2Bots(
   wire: Goat2Wire,
   _input: ChannelListBotsInput,
+  options?: { readonly snapshotWaitMs?: number },
 ): Effect.Effect<ChannelListBotsResult, ChannelGatewayError> {
-  return wire.hello.pipe(
-    Effect.map((hello): ChannelListBotsResult => {
-      const store = botStoreFor(wire);
-      const projected: Array<V1BotProfile> = [];
-      for (const bot of store.bots.values()) {
-        try {
-          projected.push(toV1BotProfile(bot, hello.environmentId));
-        } catch {
-          // Ignore malformed bot profile rather than failing the roster read.
-        }
+  return Effect.gen(function* () {
+    const hello = yield* wire.hello;
+    yield* ensureGoat2BotsSnapshot(wire, options?.snapshotWaitMs);
+    const store = botStoreFor(wire);
+    const projected: Array<V1BotProfile> = [];
+    for (const bot of store.bots.values()) {
+      try {
+        projected.push(toV1BotProfile(bot, hello.environmentId));
+      } catch {
+        // Ignore malformed bot profile rather than failing the roster read.
       }
-      return { bots: sortBotsMainFirst(projected) };
-    }),
-    Effect.mapError(mapBotError),
-  );
+    }
+    return { bots: sortBotsMainFirst(projected) };
+  }).pipe(Effect.mapError(mapBotError));
 }
 
 export function createGoat2Bot(
@@ -269,6 +426,48 @@ export function updateGoat2Bot(
     }
     applyGoat2BotChanged(wire, bot);
     return { bot: toV1BotProfile(bot, hello.environmentId) };
+  }).pipe(Effect.mapError(mapBotError));
+}
+
+export function archiveGoat2Bot(
+  wire: Goat2Wire,
+  input: ChannelDeleteBotInput,
+): Effect.Effect<ChannelBotResult, ChannelGatewayError> {
+  return Effect.gen(function* () {
+    const hello = yield* wire.hello;
+    const value = yield* wire.command({
+      type: "archive_bot",
+      botId: input.botId,
+    });
+    const bot = value?.bot;
+    if (!bot) {
+      return yield* Effect.fail(new ChannelGatewayError({ reason: "not_found" }));
+    }
+    applyGoat2BotChanged(wire, bot);
+    return Schema.decodeUnknownSync(ChannelBotResult)({
+      bot: toV1BotProfile(bot, hello.environmentId),
+    });
+  }).pipe(Effect.mapError(mapBotError));
+}
+
+export function restoreGoat2Bot(
+  wire: Goat2Wire,
+  input: ChannelRestoreBotInput,
+): Effect.Effect<ChannelBotResult, ChannelGatewayError> {
+  return Effect.gen(function* () {
+    const hello = yield* wire.hello;
+    const value = yield* wire.command({
+      type: "restore_bot",
+      botId: input.botId,
+    });
+    const bot = value?.bot;
+    if (!bot) {
+      return yield* Effect.fail(new ChannelGatewayError({ reason: "not_found" }));
+    }
+    applyGoat2BotChanged(wire, bot);
+    return Schema.decodeUnknownSync(ChannelBotResult)({
+      bot: toV1BotProfile(bot, hello.environmentId),
+    });
   }).pipe(Effect.mapError(mapBotError));
 }
 
@@ -346,10 +545,11 @@ function findTargetBot(wire: Goat2Wire, botId?: string): Goat2BotProfile | undef
   return store.bots.values().next().value;
 }
 
-function botRefFor(bot: Goat2BotProfile, environmentId: string): ChannelBotRef {
+function botRefFor(wire: Goat2Wire, bot: Goat2BotProfile, environmentId: string): ChannelBotRef {
+  const projectId = getGoat2ThreadProjectId(wire, bot.sessionThreadId) ?? "goat2-folder:/";
   return {
     environmentId: EnvironmentId.make(environmentId),
-    projectId: ProjectId.make("goat2-folder:"),
+    projectId: ProjectId.make(projectId),
     threadId: ThreadId.make(bot.sessionThreadId),
   };
 }
@@ -357,32 +557,32 @@ function botRefFor(bot: Goat2BotProfile, environmentId: string): ChannelBotRef {
 export function ensureGoat2Bot(
   wire: Goat2Wire,
   _input: ChannelEnsureBotInput,
+  options?: { readonly snapshotWaitMs?: number },
 ): Effect.Effect<ChannelBotRef, ChannelGatewayError> {
-  return wire.hello.pipe(
-    Effect.flatMap((hello) => {
-      const bot = findTargetBot(wire);
-      if (!bot) return Effect.fail(new ChannelGatewayError({ reason: "not_found" }));
-      return Effect.succeed(botRefFor(bot, hello.environmentId));
-    }),
-    Effect.mapError(mapBotError),
-  );
+  return Effect.gen(function* () {
+    const hello = yield* wire.hello;
+    yield* ensureGoat2BotsSnapshot(wire, options?.snapshotWaitMs);
+    const bot = findTargetBot(wire);
+    if (!bot) return yield* Effect.fail(new ChannelGatewayError({ reason: "not_found" }));
+    return botRefFor(wire, bot, hello.environmentId);
+  }).pipe(Effect.mapError(mapBotError));
 }
 
 export function getGoat2BotStatus(
   wire: Goat2Wire,
   input: ChannelGetBotStatusInput,
+  options?: { readonly snapshotWaitMs?: number },
 ): Effect.Effect<ChannelGetBotStatusResult, ChannelGatewayError> {
-  return wire.hello.pipe(
-    Effect.map((hello): ChannelGetBotStatusResult => {
-      const bot = findTargetBot(wire, input.botId);
-      if (!bot) return { bot: null, waitingCount: 0 };
-      return {
-        bot: botRefFor(bot, hello.environmentId),
-        waitingCount: getGoat2ThreadOpenAsks(wire, bot.sessionThreadId),
-      };
-    }),
-    Effect.mapError(mapBotError),
-  );
+  return Effect.gen(function* () {
+    const hello = yield* wire.hello;
+    yield* ensureGoat2BotsSnapshot(wire, options?.snapshotWaitMs);
+    const bot = findTargetBot(wire, input.botId);
+    if (!bot) return { bot: null, waitingCount: 0 };
+    return {
+      bot: botRefFor(wire, bot, hello.environmentId),
+      waitingCount: getGoat2ThreadOpenAsks(wire, bot.sessionThreadId),
+    };
+  }).pipe(Effect.mapError(mapBotError));
 }
 
 export function subscribeGoat2BotTaskChanges(
@@ -428,6 +628,10 @@ export const registerGoat2BotMethods = () => ({
     createGoat2Bot(wire, input as ChannelCreateBotInput),
   [CHANNEL_GATEWAY_WS_METHODS.updateBot]: (wire: Goat2Wire, input: unknown) =>
     updateGoat2Bot(wire, input as ChannelUpdateBotInput),
+  [CHANNEL_GATEWAY_WS_METHODS.deleteBot]: (wire: Goat2Wire, input: unknown) =>
+    archiveGoat2Bot(wire, input as ChannelDeleteBotInput),
+  [CHANNEL_GATEWAY_WS_METHODS.restoreBot]: (wire: Goat2Wire, input: unknown) =>
+    restoreGoat2Bot(wire, input as ChannelRestoreBotInput),
   [CHANNEL_GATEWAY_WS_METHODS.listBotNotes]: (wire: Goat2Wire, input: unknown) =>
     listGoat2BotNotes(wire, (input ?? {}) as ChannelListBotNotesInput),
   [CHANNEL_GATEWAY_WS_METHODS.ensureBot]: (wire: Goat2Wire, input: unknown) =>
