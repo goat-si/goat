@@ -234,7 +234,9 @@ pub async fn build_frozen_session_l1(
         return None;
     }
     let root = service.memory_root().to_path_buf();
-    let bot_scoped_thread = matches!(opts.thread_kind, ThreadKind::Bot | ThreadKind::Worker);
+    let bot_scoped_thread = matches!(opts.thread_kind, ThreadKind::Bot | ThreadKind::Worker)
+        || opts.bot_id.is_some()
+        || opts.exclude_shared_memory;
     let bot_id = if bot_scoped_thread {
         opts.bot_id.clone()
     } else {

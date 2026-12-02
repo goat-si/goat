@@ -48,6 +48,11 @@ pub fn v2_notes_path(data_dir: &Path, bot_id: &str) -> PathBuf {
     data_dir.join("memory").join(v2_notes_rel_path(bot_id))
 }
 
+/// Canonical filesystem path for a bot's unified notes (`<dataDir>/memory/bots/<botId>/MEMORY.md`).
+pub fn canonical_notes_path(data_dir: &Path, bot_id: &str) -> PathBuf {
+    v2_notes_path(data_dir, bot_id)
+}
+
 /// Safely reads `<memory_root>/bots/<botId>/MEMORY.md` (refusing symlinks and invalid bot IDs).
 /// Returns `Ok(None)` when the file does not exist or `bot_id` is invalid.
 pub fn read_v2_bot_memory(memory_root: &Path, bot_id: &str) -> Option<String> {

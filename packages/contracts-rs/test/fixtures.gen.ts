@@ -1273,6 +1273,13 @@ export const client_frame__mcp_app_request_update_model_context = {
   "type": "mcp_app_request"
 } satisfies ClientFrame;
 
+export const client_frame__memory_approve_pending_l1 = {
+  "clientRequestId": "creq-mem-16",
+  "reqId": "req-mem-16",
+  "runId": "dream-abc123",
+  "type": "memory_approve_pending_l1"
+} satisfies ClientFrame;
+
 export const client_frame__memory_cancel_dream = {
   "clientRequestId": "creq-mem-10",
   "reqId": "req-mem-10",
@@ -1337,6 +1344,13 @@ export const client_frame__memory_rebuild_index = {
   "clientRequestId": "creq-mem-8",
   "reqId": "req-mem-8",
   "type": "memory_rebuild_index"
+} satisfies ClientFrame;
+
+export const client_frame__memory_reject_pending_l1 = {
+  "clientRequestId": "creq-mem-17",
+  "reqId": "req-mem-17",
+  "runId": "dream-abc123",
+  "type": "memory_reject_pending_l1"
 } satisfies ClientFrame;
 
 export const client_frame__memory_remove_file = {
@@ -4989,9 +5003,22 @@ export const host_frame__memory_status = {
     },
     "conflictCount": 0,
     "deviceId": "dev-mac-studio",
+    "dreamEnabled": false,
+    "dreamPendingSessions": 0,
+    "dreamRequireL1Approval": false,
     "enabled": true,
+    "episodicRetention": "90d",
     "fileCount": 12,
+    "hasGitDir": false,
     "indexState": "ready",
+    "semantic": {
+      "enabled": false,
+      "indexedChunks": 0,
+      "modelId": "hotchpotch/bekko-embedding-v1-a8m",
+      "ramBytes": 0,
+      "staleFiles": 0,
+      "state": "not_downloaded"
+    },
     "sync": {
       "enabled": true,
       "inboxOps": 0,
@@ -9882,9 +9909,22 @@ export const memory_status_snapshot__example = {
   },
   "conflictCount": 0,
   "deviceId": "dev-mac-studio",
+  "dreamEnabled": false,
+  "dreamPendingSessions": 0,
+  "dreamRequireL1Approval": false,
   "enabled": true,
+  "episodicRetention": "90d",
   "fileCount": 12,
+  "hasGitDir": false,
   "indexState": "ready",
+  "semantic": {
+    "enabled": false,
+    "indexedChunks": 0,
+    "modelId": "hotchpotch/bekko-embedding-v1-a8m",
+    "ramBytes": 0,
+    "staleFiles": 0,
+    "state": "not_downloaded"
+  },
   "sync": {
     "enabled": true,
     "inboxOps": 0,

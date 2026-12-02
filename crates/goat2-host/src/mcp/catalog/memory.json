@@ -15,9 +15,9 @@
       "memory_recall",
       "memory_search"
     ],
-    "summary": "Search GOAT memory files with exact matching and FTS5 ranking.",
-    "description": "Search GOAT's markdown memory files using exact scan first and SQLite FTS5 BM25 ranking with Hangul particle-aware query rules. Results include path, line range, excerpt, match kind, and an incomplete flag whenever the index is building or a scan budget is hit.",
-    "guide": "Call memory.search (or alias memory.recall) with {query} before asking the user to repeat context. Check incomplete:true — partial coverage never proves absence. Filter by scope (user|project|thread), projectKey, or threadId as needed.",
+    "summary": "Search GOAT Memory v2 files with hybrid exact, FTS5, and local Bekko semantic ranking.",
+    "description": "Search GOAT's markdown memory via Memory v2 3-lane RRF hybrid retrieval (exact/2-char Korean, SQLite FTS5 trigram BM25, and local Bekko semantic embeddings when ready). Enforces strict thread/bot isolation (including excludeSharedMemory) and flags incomplete:true if budgets or indexing apply.",
+    "guide": "Call memory.search (or alias memory.recall) with {query} before asking the user to repeat context. Check incomplete:true — partial coverage never proves absence. Filter by scope (user|project|thread), projectKey, or threadId as needed. Isolated bots search only their own bots/<botId>/* and thread-local memory.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -81,7 +81,7 @@
     "name": "goat_memory_read",
     "aliases": ["memory_read"],
     "summary": "Read one GOAT memory markdown file and its current revision.",
-    "description": "Read a GOAT memory file by relative path (for example MEMORY.md, USER.md, projects/<repoKey>.md, or episodic/YYYY-MM-DD.md). Returns content, sha256 revision for optimistic concurrency edits, conflict paths, and optional change history.",
+    "description": "Read a GOAT Memory v2 file by relative path (e.g. MEMORY.md, USER.md, projects/<key>.md, concepts/<slug>.md, bots/<botId>/MEMORY.md, episodic/YYYY-MM-DD/<device>.md). Enforces thread/bot isolation (isolated bots: own bots/<id>/* and thread file only; forgotten.jsonl refused). Returns content, sha256 revision, conflicts, and optional history.",
     "guide": "Read a memory file before editing it with memory.edit so you have its current revision. Pass includeHistory:true to inspect previous revisions.",
     "inputSchema": {
       "type": "object",
@@ -109,6 +109,7 @@
         "updatedAt": { "type": "string" },
         "synced": { "type": "boolean" },
         "virtualMerged": { "type": "boolean" },
+        "history": { "type": "array" },
         "conflicts": { "type": "array" }
       },
       "required": ["path", "kind", "content", "revision", "bytes", "updatedAt", "synced", "virtualMerged", "conflicts"]
@@ -134,7 +135,7 @@
     "name": "goat_memory_edit",
     "aliases": ["memory_edit"],
     "summary": "Edit or create a GOAT memory file with optimistic concurrency checks.",
-    "description": "Write UTF-8 markdown to a GOAT memory path. Enforces sha256 baseRevision optimistic concurrency (returning memory_conflict with the current revision and content on mismatch), per-file size caps, secret refusal, shrink protection (>50% drop on >4 KiB files unless allowShrink is true), and storage budgets.",
+    "description": "Write UTF-8 markdown to a GOAT Memory v2 path. Enforces sha256 baseRevision optimistic concurrency, size caps, secret refusal, shrink protection (>50% drop on >4 KiB files unless allowShrink:true), storage budgets, and thread/bot isolation (isolated bots: own bots/<id>/* or threads/<id>.md only).",
     "guide": "Read the file first with memory.read and pass its revision as baseRevision. On memory_conflict, merge with the returned currentContent and retry.",
     "capability": "none",
     "capabilityReason": "Memory writes are authorized server-side by LaunchMemoryCeiling and HostSettings::memory_enabled.",
@@ -175,6 +176,7 @@
       "properties": {
         "path": { "type": "string" },
         "revision": { "type": "string" },
+        "previousRevision": { "type": "string" },
         "bytes": { "type": "integer" },
         "created": { "type": "boolean" }
       },
@@ -203,7 +205,7 @@
     "name": "goat_memory_remember",
     "aliases": ["memory_remember"],
     "summary": "Save a lasting fact, preference, or decision to GOAT memory.",
-    "description": "Append or replace (when memoryId is supplied) a structured memory entry in user, project, or thread scope. Refuses secrets, respects tombstones in forgotten.jsonl, and appends synced user/project entries to today's per-device episodic shard.",
+    "description": "Append or replace (via memoryId) a structured memory entry in user, project, or thread scope. Refuses secrets, respects forgotten.jsonl tombstones, appends synced user/project entries to today's episodic shard, and refuses shared user/project writes for isolated bots (use scope:thread or memory.edit on bots/<ownBotId>/*).",
     "guide": "Use scope:user for lasting cross-project preferences, scope:project (with projectKey) for repository facts, or scope:thread for thread-local notes that never sync across devices. Pass memoryId to update an existing memory in place.",
     "capability": "none",
     "capabilityReason": "Memory writes are authorized server-side by LaunchMemoryCeiling and HostSettings::memory_enabled.",
@@ -282,7 +284,7 @@
     "name": "goat_memory_forget",
     "aliases": ["memory_forget"],
     "summary": "Permanently forget matching memory entries across files, history, index, and sync state.",
-    "description": "Purges matching memory content across L1 files, scoped pages, episodic shards, conflict files, revert history (.history), FTS5 search index, and unACKed sync journal/inbox ops, and appends a permanent synced tombstone to forgotten.jsonl. Always permitted even when storage exceeds the hard budget.",
+    "description": "Purges matching memory across L1, topic/bot pages, episodic shards (.md/.jsonl), conflicts, .history, FTS5/vector indexes, turn receipts, and sync queues, and appends a synced tombstone to forgotten.jsonl. Isolated bots must pass a path inside bots/<ownBotId>/* or threads/<ownThreadId>.md. Permitted even over budget.",
     "guide": "Supply at least one of memoryId, sentence, sourceId, or path. Forgotten entries are permanently tombstoned so peers remove them on sync and they do not resurrect.",
     "capability": "none",
     "capabilityReason": "Memory forgets are authorized server-side by LaunchMemoryCeiling and HostSettings::memory_enabled.",
@@ -355,7 +357,7 @@
     "name": "goat_memory_source",
     "aliases": ["memory_source"],
     "summary": "Inspect recorded source references and provenance for a GOAT memory file.",
-    "description": "Returns source citations (sourceId, threadId, messageId, line, excerpt) extracted from a memory file's frontmatter and structured memory markers.",
+    "description": "Returns source citations (sourceId, threadId, messageId, line, excerpt) extracted from a memory file's frontmatter and structured memory markers. Enforces thread and bot isolation and refuses forgotten.jsonl.",
     "guide": "Pass the relative memory file path returned by memory.search or memory.read to inspect its provenance and source links.",
     "inputSchema": {
       "type": "object",
@@ -403,9 +405,9 @@
       "memory_status",
       "memory_sync_status"
     ],
-    "summary": "Read GOAT memory storage budgets, FTS5 index health, and Pen 2 sync peer status.",
-    "description": "Returns enabled/syncEnabled flags, file/conflict/tombstone counts, FTS5 index state, storage budgets (files, history, index, sync journal, inbox), and per-peer Pen 2 memory sync status.",
-    "guide": "Call with {} to check whether memory and multi-device sync are enabled, healthy, and within budget.",
+    "summary": "Read GOAT Memory v2 storage budgets, FTS5/Bekko semantic index health, dreaming status, and Pen 2 sync peer status.",
+    "description": "Returns enabled/syncEnabled flags, file/conflict/tombstone counts, FTS5 index state, storage budgets, local Bekko semantic model status, episodic retention, dreaming state/pending L1 approval, and per-peer Pen 2 sync status.",
+    "guide": "Call with {} to check whether memory, local Bekko semantic search, dreaming, and multi-device sync are enabled, healthy, and within budget.",
     "inputSchema": {
       "type": "object",
       "properties": {},
@@ -422,9 +424,21 @@
         "conflictCount": { "type": "integer" },
         "tombstoneCount": { "type": "integer" },
         "indexState": { "type": "string" },
+        "indexError": { "type": "string" },
         "budget": { "type": "object" },
         "sync": { "type": "object" },
-        "updatedAt": { "type": "string" }
+        "updatedAt": { "type": "string" },
+        "memoryRootPath": { "type": "string" },
+        "semantic": { "type": "object" },
+        "episodicRetention": { "type": "string" },
+        "dreamEnabled": { "type": "boolean" },
+        "dreamRequireL1Approval": { "type": "boolean" },
+        "dreamLeaderDevice": { "type": "string" },
+        "dreamPendingSessions": { "type": "integer" },
+        "dreamLastRunAt": { "type": "string" },
+        "dreamStage": { "type": "string" },
+        "hasGitDir": { "type": "boolean" },
+        "pendingL1Approval": { "type": "object" }
       },
       "required": ["enabled", "syncEnabled", "deviceId", "fileCount", "conflictCount", "tombstoneCount", "indexState", "budget", "sync", "updatedAt"]
     },

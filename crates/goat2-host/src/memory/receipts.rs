@@ -5,10 +5,10 @@
 //! in a bounded, thread-safe, per-thread isolated store with optional atomic
 //! disk persistence and UI envelope serialization.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use goat2_contracts::{
     MemoryFileDocument, MemoryFileKind, MemoryForgetResult, MemorySearchHit, ThreadId,
@@ -87,6 +87,7 @@ impl ThreadReceiptState {
 #[derive(Debug, Default)]
 struct ReceiptState {
     threads: HashMap<ThreadId, ThreadReceiptState>,
+    loaded_threads: HashSet<ThreadId>,
     next_seq: u64,
 }
 
@@ -104,6 +105,7 @@ impl ReceiptState {
                     .map(|(tid, _)| tid.clone());
                 if let Some(evict_tid) = oldest {
                     self.threads.remove(&evict_tid);
+                    self.loaded_threads.remove(&evict_tid);
                 } else {
                     break;
                 }
@@ -137,16 +139,110 @@ pub struct RecalledReceiptItem {
     pub revision_id: Option<String>,
 }
 
-/// Bounded, thread-safe in-memory store of structured per-turn memory receipts.
+/// Bounded, thread-safe in-memory store of structured per-turn memory receipts with optional
+/// atomic disk persistence and lazy reload under `<memory_root>/.receipts/`.
 #[derive(Debug, Default)]
 pub struct TurnMemoryReceiptStore {
     state: Mutex<ReceiptState>,
+    persistence_root: OnceLock<PathBuf>,
 }
 
 impl TurnMemoryReceiptStore {
     /// Creates an empty receipt store.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Creates a receipt store bound to `memory_root` for lazy-loading and atomic persistence.
+    pub fn with_memory_root(memory_root: PathBuf) -> Self {
+        let store = Self::default();
+        let _ = store.persistence_root.set(memory_root);
+        store
+    }
+
+    /// Idempotently configures the backing `memory_root` used for lazy-loading and persistence.
+    pub fn configure_persistence_root(&self, memory_root: impl Into<PathBuf>) {
+        let _ = self.persistence_root.set(memory_root.into());
+    }
+
+    /// Returns the configured persistence root, if any.
+    pub fn persistence_root(&self) -> Option<&Path> {
+        self.persistence_root.get().map(PathBuf::as_path)
+    }
+
+    /// Returns `true` when `thread_id` currently has at least one recorded turn receipt in RAM.
+    pub fn has_receipts(&self, thread_id: &ThreadId) -> bool {
+        let state = self.lock_state();
+        state
+            .threads
+            .get(thread_id)
+            .is_some_and(|t| !t.turns.is_empty())
+    }
+
+    /// Spawns non-blocking atomic disk persistence of `thread_id`'s receipts under `memory_root`.
+    pub fn persist_thread_receipts_async(
+        self: &Arc<Self>,
+        memory_root: PathBuf,
+        thread_id: ThreadId,
+    ) {
+        self.configure_persistence_root(memory_root.clone());
+        let store = Arc::clone(self);
+        tokio::task::spawn_blocking(move || {
+            if let Err(err) = store.save_thread_receipts(&memory_root, &thread_id) {
+                tracing::debug!(thread = %thread_id, %err, "failed to persist turn memory receipts");
+            }
+        });
+    }
+
+    /// Lazy-loads persisted receipts for `thread_id` once when a persistence root is configured
+    /// and the thread has not yet been loaded into RAM (e.g. after a host restart).
+    fn ensure_thread_loaded(&self, thread_id: &ThreadId) {
+        let Some(root) = self.persistence_root.get() else {
+            return;
+        };
+        {
+            let mut state = self.lock_state();
+            if state.loaded_threads.contains(thread_id) {
+                return;
+            }
+            if state.threads.contains_key(thread_id) {
+                state.loaded_threads.insert(thread_id.clone());
+                return;
+            }
+        }
+
+        let loaded = match read_persisted_receipts(root, thread_id) {
+            Ok(list) => list,
+            Err(err) => {
+                tracing::debug!(thread = %thread_id, %err, "failed to lazy-load persisted turn receipts");
+                return;
+            }
+        };
+
+        let mut state = self.lock_state();
+        state.loaded_threads.insert(thread_id.clone());
+        if loaded.is_empty() {
+            return;
+        }
+        let thread = state.touch_thread(thread_id);
+        // Merge any persisted turns that are not already present in RAM while keeping chronological
+        // order (older persisted turns first, newer in-RAM turns after).
+        let mut merged_order = VecDeque::new();
+        for receipt in loaded {
+            if !thread.turns.contains_key(&receipt.turn_id) {
+                merged_order.push_back(receipt.turn_id.clone());
+                thread.turns.insert(receipt.turn_id.clone(), receipt);
+            }
+        }
+        for existing_turn in thread.turn_order.drain(..) {
+            merged_order.push_back(existing_turn);
+        }
+        while merged_order.len() > MAX_RECEIPT_TURNS_PER_THREAD {
+            if let Some(evicted) = merged_order.pop_front() {
+                thread.turns.remove(&evicted);
+            }
+        }
+        thread.turn_order = merged_order;
     }
 
     fn lock_state(&self) -> MutexGuard<'_, ReceiptState> {
@@ -157,6 +253,7 @@ impl TurnMemoryReceiptStore {
 
     /// Binds `turn_id` as the active turn for `thread_id`.
     pub fn begin_turn(&self, thread_id: &ThreadId, turn_id: impl Into<String>) {
+        self.ensure_thread_loaded(thread_id);
         let normalized = normalize_turn_id(&turn_id.into());
         let mut state = self.lock_state();
         let thread = state.touch_thread(thread_id);
@@ -182,6 +279,7 @@ impl TurnMemoryReceiptStore {
 
     /// Records a single entry against an explicit `turn_id` for `thread_id`.
     pub fn record_entry(&self, thread_id: &ThreadId, turn_id: &str, entry: TurnMemoryReceiptEntry) {
+        self.ensure_thread_loaded(thread_id);
         let normalized_turn = normalize_turn_id(turn_id);
         let now = crate::util::now_rfc3339();
         let mut state = self.lock_state();
@@ -196,6 +294,7 @@ impl TurnMemoryReceiptStore {
         thread_id: &ThreadId,
         entry: TurnMemoryReceiptEntry,
     ) {
+        self.ensure_thread_loaded(thread_id);
         let now = crate::util::now_rfc3339();
         let mut state = self.lock_state();
         let thread = state.touch_thread(thread_id);
@@ -206,6 +305,7 @@ impl TurnMemoryReceiptStore {
 
     /// Marks the specified (or active/default) turn receipt as incomplete.
     pub fn mark_incomplete(&self, thread_id: &ThreadId, turn_id: Option<&str>) {
+        self.ensure_thread_loaded(thread_id);
         let now = crate::util::now_rfc3339();
         let mut state = self.lock_state();
         let thread = state.touch_thread(thread_id);
@@ -237,6 +337,7 @@ impl TurnMemoryReceiptStore {
             return;
         }
 
+        self.ensure_thread_loaded(thread_id);
         let now = crate::util::now_rfc3339();
         let mut state = self.lock_state();
         let thread = state.touch_thread(thread_id);
@@ -297,6 +398,7 @@ impl TurnMemoryReceiptStore {
             return;
         }
 
+        self.ensure_thread_loaded(thread_id);
         let now = crate::util::now_rfc3339();
         let clean_query = clean_opt_str(Some(query));
         let clean_scope = clean_opt_str(scope);
@@ -347,6 +449,7 @@ impl TurnMemoryReceiptStore {
             return;
         }
 
+        self.ensure_thread_loaded(thread_id);
         let now = crate::util::now_rfc3339();
         let clean_query = clean_opt_str(Some(query));
         let mut state = self.lock_state();
@@ -386,6 +489,7 @@ impl TurnMemoryReceiptStore {
         turn_id: Option<&str>,
         doc: &MemoryFileDocument,
     ) {
+        self.ensure_thread_loaded(thread_id);
         let now = crate::util::now_rfc3339();
         let snippet = first_excerpt_line(&doc.content);
         let mut state = self.lock_state();
@@ -423,6 +527,7 @@ impl TurnMemoryReceiptStore {
         revision: &str,
         excerpt: Option<&str>,
     ) {
+        self.ensure_thread_loaded(thread_id);
         let now = crate::util::now_rfc3339();
         let clean_path = clean_opt_str(Some(path));
         let mut state = self.lock_state();
@@ -481,6 +586,7 @@ impl TurnMemoryReceiptStore {
             )
         };
 
+        self.ensure_thread_loaded(thread_id);
         let mut state = self.lock_state();
         let thread = state.touch_thread(thread_id);
         let resolved_turn = resolve_turn_id_from_thread(thread, turn_id);
@@ -504,12 +610,14 @@ impl TurnMemoryReceiptStore {
         );
     }
 
-    /// Returns the receipt for a specific `(thread_id, turn_id)` pair.
+    /// Returns the receipt for a specific `(thread_id, turn_id)` pair (lazy-loading from disk
+    /// when a persistence root is configured).
     pub fn receipt_for_turn(
         &self,
         thread_id: &ThreadId,
         turn_id: &str,
     ) -> Option<TurnMemoryReceipt> {
+        self.ensure_thread_loaded(thread_id);
         let normalized = normalize_turn_id(turn_id);
         let state = self.lock_state();
         state
@@ -519,16 +627,20 @@ impl TurnMemoryReceiptStore {
             .cloned()
     }
 
-    /// Returns the most recently recorded turn receipt for `thread_id`.
+    /// Returns the most recently recorded turn receipt for `thread_id` (lazy-loading from disk
+    /// when a persistence root is configured).
     pub fn latest_receipt(&self, thread_id: &ThreadId) -> Option<TurnMemoryReceipt> {
+        self.ensure_thread_loaded(thread_id);
         let state = self.lock_state();
         let thread = state.threads.get(thread_id)?;
         let latest_turn = thread.turn_order.back()?;
         thread.turns.get(latest_turn).cloned()
     }
 
-    /// Returns all retained turn receipts for `thread_id` in chronological order.
+    /// Returns all retained turn receipts for `thread_id` in chronological order (lazy-loading
+    /// from disk when a persistence root is configured).
     pub fn receipts_for_thread(&self, thread_id: &ThreadId) -> Vec<TurnMemoryReceipt> {
+        self.ensure_thread_loaded(thread_id);
         let state = self.lock_state();
         let Some(thread) = state.threads.get(thread_id) else {
             return Vec::new();
@@ -540,14 +652,41 @@ impl TurnMemoryReceiptStore {
             .collect()
     }
 
-    /// Removes all receipts and active-turn state for `thread_id`.
+    /// Returns the most recent turn receipt for `thread_id` wrapped in the timeline
+    /// `{ "turnMemory": ... }` UI envelope.
+    pub fn latest_turn_memory_envelope(&self, thread_id: &ThreadId) -> Option<Value> {
+        self.latest_receipt(thread_id)
+            .as_ref()
+            .map(to_turn_memory_envelope)
+    }
+
+    /// Returns all retained turn receipts for `thread_id` wrapped in timeline
+    /// `{ "turnMemory": ... }` UI envelopes in chronological order.
+    pub fn turn_memory_envelopes_for_thread(&self, thread_id: &ThreadId) -> Vec<Value> {
+        self.receipts_for_thread(thread_id)
+            .iter()
+            .map(to_turn_memory_envelope)
+            .collect()
+    }
+
+    /// Removes all receipts and active-turn state for `thread_id` (and deletes any persisted
+    /// receipt file under the configured persistence root).
     pub fn clear_thread(&self, thread_id: &ThreadId) {
-        let mut state = self.lock_state();
-        state.threads.remove(thread_id);
+        {
+            let mut state = self.lock_state();
+            state.threads.remove(thread_id);
+            state.loaded_threads.insert(thread_id.clone());
+        }
+        if let Some(root) = self.persistence_root.get() {
+            let rel = receipt_rel_path(thread_id);
+            if let Ok(abs) = resolve_no_symlinks(root, &rel) {
+                let _ = fs::remove_file(abs);
+            }
+        }
     }
 
     /// Scrubs excerpts and matching IDs from retained receipts for `thread_id` after a forget
-    /// operation so forgotten content does not linger in in-memory turn receipts.
+    /// operation so forgotten content does not linger in in-memory or persisted turn receipts.
     pub fn scrub_forgotten(
         &self,
         thread_id: &ThreadId,
@@ -559,32 +698,48 @@ impl TurnMemoryReceiptStore {
         if target_mem_id.is_none() && removed_files.is_empty() && updated_files.is_empty() {
             return;
         }
-        let mut state = self.lock_state();
-        let Some(thread) = state.threads.get_mut(thread_id) else {
-            return;
-        };
-        for receipt in thread.turns.values_mut() {
-            for entry in &mut receipt.entries {
-                if entry.kind == TurnMemoryEntryKind::Forgotten {
-                    continue;
+        self.ensure_thread_loaded(thread_id);
+        let mut scrubbed_any = false;
+        {
+            let mut state = self.lock_state();
+            let Some(thread) = state.threads.get_mut(thread_id) else {
+                return;
+            };
+            for receipt in thread.turns.values_mut() {
+                for entry in &mut receipt.entries {
+                    if entry.kind == TurnMemoryEntryKind::Forgotten {
+                        continue;
+                    }
+                    let matches_mem =
+                        target_mem_id.is_some() && entry.memory_id.as_deref() == target_mem_id;
+                    let matches_path = entry.path.as_deref().is_some_and(|p| {
+                        removed_files.iter().any(|r| r == p) || updated_files.iter().any(|u| u == p)
+                    });
+                    if matches_mem || matches_path {
+                        entry.excerpt = None;
+                        scrubbed_any = true;
+                    }
                 }
-                let matches_mem =
-                    target_mem_id.is_some() && entry.memory_id.as_deref() == target_mem_id;
-                let matches_path = entry.path.as_deref().is_some_and(|p| {
-                    removed_files.iter().any(|r| r == p) || updated_files.iter().any(|u| u == p)
-                });
-                if matches_mem || matches_path {
-                    entry.excerpt = None;
+                if let Some(mid) = target_mem_id {
+                    let before = receipt.recalled_ids.len();
+                    receipt.recalled_ids.retain(|id| id != mid);
+                    if receipt.recalled_ids.len() != before {
+                        scrubbed_any = true;
+                    }
+                }
+                if !removed_files.is_empty() {
+                    let before = receipt.recalled_ids.len();
+                    receipt
+                        .recalled_ids
+                        .retain(|id| !removed_files.iter().any(|r| r == id));
+                    if receipt.recalled_ids.len() != before {
+                        scrubbed_any = true;
+                    }
                 }
             }
-            if let Some(mid) = target_mem_id {
-                receipt.recalled_ids.retain(|id| id != mid);
-            }
-            if !removed_files.is_empty() {
-                receipt
-                    .recalled_ids
-                    .retain(|id| !removed_files.iter().any(|r| r == id));
-            }
+        }
+        if scrubbed_any && let Some(root) = self.persistence_root.get() {
+            let _ = self.save_thread_receipts(root, thread_id);
         }
     }
 
@@ -609,27 +764,10 @@ impl TurnMemoryReceiptStore {
         memory_root: &Path,
         thread_id: &ThreadId,
     ) -> Result<Vec<TurnMemoryReceipt>, MemoryError> {
-        let rel = receipt_rel_path(thread_id);
-        let abs = resolve_no_symlinks(memory_root, &rel)?;
-        let raw = match fs::read_to_string(&abs) {
-            Ok(content) => content,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(err) => return Err(MemoryError::Io(err)),
-        };
-
-        let parsed: Vec<TurnMemoryReceipt> = serde_json::from_str(&raw)?;
-        let mut normalized: Vec<TurnMemoryReceipt> = parsed
-            .into_iter()
-            .filter(|r| r.thread_id == thread_id.as_str())
-            .map(|r| normalize_loaded_receipt(r, thread_id))
-            .collect();
-
-        if normalized.len() > MAX_RECEIPT_TURNS_PER_THREAD {
-            let drain_count = normalized.len() - MAX_RECEIPT_TURNS_PER_THREAD;
-            normalized.drain(..drain_count);
-        }
+        let normalized = read_persisted_receipts(memory_root, thread_id)?;
 
         let mut state = self.lock_state();
+        state.loaded_threads.insert(thread_id.clone());
         let thread = state.touch_thread(thread_id);
         thread.turn_order.clear();
         thread.turns.clear();
@@ -644,6 +782,32 @@ impl TurnMemoryReceiptStore {
 
         Ok(normalized)
     }
+}
+
+fn read_persisted_receipts(
+    memory_root: &Path,
+    thread_id: &ThreadId,
+) -> Result<Vec<TurnMemoryReceipt>, MemoryError> {
+    let rel = receipt_rel_path(thread_id);
+    let abs = resolve_no_symlinks(memory_root, &rel)?;
+    let raw = match fs::read_to_string(&abs) {
+        Ok(content) => content,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(MemoryError::Io(err)),
+    };
+
+    let parsed: Vec<TurnMemoryReceipt> = serde_json::from_str(&raw)?;
+    let mut normalized: Vec<TurnMemoryReceipt> = parsed
+        .into_iter()
+        .filter(|r| r.thread_id == thread_id.as_str())
+        .map(|r| normalize_loaded_receipt(r, thread_id))
+        .collect();
+
+    if normalized.len() > MAX_RECEIPT_TURNS_PER_THREAD {
+        let drain_count = normalized.len() - MAX_RECEIPT_TURNS_PER_THREAD;
+        normalized.drain(..drain_count);
+    }
+    Ok(normalized)
 }
 
 /// Wraps a [`TurnMemoryReceipt`] in the `{ "turnMemory": ... }` envelope consumed by the UI.
@@ -1245,5 +1409,62 @@ mod tests {
                 "bots/ops/MEMORY.md:1122334455667788".to_owned()
             ]
         );
+    }
+
+    #[test]
+    fn lazy_loads_persisted_receipts_preserves_history_across_restarts_and_exposes_envelopes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let tid = ThreadId::new("thread-restart-lazy");
+
+        let first = TurnMemoryReceiptStore::with_memory_root(dir.path().to_path_buf());
+        first.begin_turn(&tid, "turn-1");
+        first.record_write(
+            &tid,
+            None,
+            Some("mem-r1"),
+            "projects/demo.md",
+            Some("project"),
+            "rev-1",
+            Some("First persisted turn fact"),
+        );
+        first.end_turn(&tid);
+        first
+            .save_thread_receipts(dir.path(), &tid)
+            .expect("persist turn-1");
+
+        // Simulate a cold host restart with a brand-new receipt store pointed at the same root.
+        let restarted = TurnMemoryReceiptStore::with_memory_root(dir.path().to_path_buf());
+        let env = restarted
+            .latest_turn_memory_envelope(&tid)
+            .expect("lazy-loaded latest envelope");
+        assert_eq!(env["turnMemory"]["turnId"], "turn-1");
+        assert_eq!(env["turnMemory"]["writtenIds"], json!(["mem-r1"]));
+
+        // Recording a second turn after restart preserves turn-1 rather than clobbering it.
+        restarted.begin_turn(&tid, "turn-2");
+        restarted.record_provided(&tid, None, &["USER.md".to_owned()], Some("L1 context"));
+        restarted.end_turn(&tid);
+        restarted
+            .save_thread_receipts(dir.path(), &tid)
+            .expect("persist turn-2");
+
+        let envelopes = restarted.turn_memory_envelopes_for_thread(&tid);
+        assert_eq!(envelopes.len(), 2);
+        assert_eq!(envelopes[0]["turnMemory"]["turnId"], "turn-1");
+        assert_eq!(envelopes[1]["turnMemory"]["turnId"], "turn-2");
+
+        // Scrubbing forgotten memory persists the scrubbed state across restarts too.
+        let third = TurnMemoryReceiptStore::with_memory_root(dir.path().to_path_buf());
+        third.scrub_forgotten(&tid, Some("mem-r1"), &[], &[]);
+        let fourth = TurnMemoryReceiptStore::with_memory_root(dir.path().to_path_buf());
+        let t1 = fourth
+            .receipt_for_turn(&tid, "turn-1")
+            .expect("turn-1 still present after scrub");
+        assert!(t1.entries.iter().all(|e| e.excerpt.is_none()));
+
+        // Clearing removes both RAM and persisted receipt file.
+        fourth.clear_thread(&tid);
+        let fifth = TurnMemoryReceiptStore::with_memory_root(dir.path().to_path_buf());
+        assert!(fifth.receipts_for_thread(&tid).is_empty());
     }
 }

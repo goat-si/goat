@@ -25,6 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use chrono::{DateTime, Days, NaiveDate, SecondsFormat, Utc};
 use goat2_contracts::limits::{
     MEMORY_EPISODIC_SHARD_MAX_BYTES, MEMORY_FILES_HARD_BYTES, MEMORY_FILES_TARGET_BYTES,
     MEMORY_HISTORY_AUTOSAVE_COALESCE_SECS, MEMORY_HISTORY_GLOBAL_MAX_BYTES,
@@ -48,8 +49,8 @@ use crate::budget::{BudgetLimits, build_budget_snapshot, check_file_write_budget
 use crate::chunker::chunk_markdown_doc;
 use crate::context::{L1ContextV2Options, L1ContextV2Result};
 use crate::episodic::{
-    EpisodicRecord, append_record, list_dates, merge_shard_lines, parse_shard_records,
-    render_markdown_shard, render_merged_date,
+    EpisodicRecord, append_record, is_pruned_stub, list_dates, merge_shard_lines,
+    parse_shard_records, render_markdown_shard, render_merged_date,
 };
 use crate::forget::{
     ForgetTombstone, ThreadPurgeScope, append_tombstone, check_anti_resurrection,
@@ -72,8 +73,8 @@ use crate::io::{
 use crate::lww::{LwwDecision, LwwRecord, resolve_lww};
 use crate::paths::{
     FORGOTTEN_PATH, L1_FILES, MemoryPathInfo, check_path_collision, classify_path,
-    episodic_date_from_path, normalize_logical_path, path_to_slug, resolve_logical_path,
-    resolve_no_symlinks, sanitize_slug,
+    episodic_date_from_path, is_shared_episodic_path, normalize_logical_path, path_to_slug,
+    resolve_logical_path, resolve_no_symlinks, sanitize_slug,
 };
 use crate::search::{
     HybridSearchV2Request, HybridSearchV2Result, SearchableDoc, run_hybrid_search,
@@ -290,6 +291,31 @@ pub struct ApplyBatchOutcome {
     pub dropped_ops: u32,
     pub conflicts_created: u32,
     pub snapshot_needed: bool,
+    /// Sorted, deduplicated relative paths created or updated on disk by this batch.
+    pub written_paths: Vec<String>,
+    /// Sorted, deduplicated relative paths removed from disk by this batch.
+    pub removed_paths: Vec<String>,
+}
+
+/// Outcome of applying one snapshot chunk (or complete snapshot).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ApplySnapshotOutcome {
+    pub conflicts_created: u32,
+    /// Sorted, deduplicated relative paths created or updated on disk by this chunk.
+    pub written_paths: Vec<String>,
+    /// Sorted, deduplicated relative paths removed from disk by this chunk.
+    pub removed_paths: Vec<String>,
+}
+
+/// Outcome of pruning expired episodic shards under a retention policy (`30d` or `90d`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PruneExpiredEpisodicResult {
+    /// Total number of expired shards overwritten with provenance stubs.
+    pub pruned_shards: u32,
+    /// Sorted relative paths of shards modified on disk (for watcher suppression).
+    pub modified_paths: Vec<String>,
+    /// Tombstone IDs recorded for the pruned shards (for per-device purge ACK tracking).
+    pub tombstone_ids: Vec<String>,
 }
 
 /// One chunk of a full memory snapshot built for a lagging peer.
@@ -459,6 +485,48 @@ impl MemoryStore {
                         let rel = format!("bots/{bot_id}/routines/{name}");
                         if let Some(entry) = self.build_regular_entry(&rel, &conflicts_by_slug)? {
                             entries.push(entry);
+                        }
+                    }
+                }
+                let bot_ep_rel = Path::new("bots").join(&bot_id).join("episodic");
+                let bot_ep_dir = resolve_no_symlinks(&self.root, &bot_ep_rel)?;
+                if bot_ep_dir.exists() {
+                    let mut dates = Vec::new();
+                    for date_item in fs::read_dir(&bot_ep_dir)? {
+                        let date_item = date_item?;
+                        if date_item.file_type()?.is_dir()
+                            && let Some(date) = date_item.file_name().to_str()
+                            && !date.starts_with('.')
+                        {
+                            dates.push(date.to_owned());
+                        }
+                    }
+                    dates.sort();
+                    for date in dates {
+                        let date_rel = bot_ep_rel.join(&date);
+                        let date_dir = resolve_no_symlinks(&self.root, &date_rel)?;
+                        let mut shards = Vec::new();
+                        for shard_item in fs::read_dir(&date_dir)? {
+                            let shard_item = shard_item?;
+                            let ft = shard_item.file_type()?;
+                            if ft.is_symlink() || !ft.is_file() {
+                                continue;
+                            }
+                            if let Some(name) = shard_item.file_name().to_str()
+                                && (name.ends_with(".md") || name.ends_with(".jsonl"))
+                                && !name.starts_with('.')
+                            {
+                                shards.push(name.to_owned());
+                            }
+                        }
+                        shards.sort();
+                        for name in shards {
+                            let rel = format!("bots/{bot_id}/episodic/{date}/{name}");
+                            if let Some(entry) =
+                                self.build_regular_entry(&rel, &conflicts_by_slug)?
+                            {
+                                entries.push(entry);
+                            }
                         }
                     }
                 }
@@ -996,42 +1064,133 @@ impl MemoryStore {
 
     /// Records a change an external editor (Obsidian, VS Code, Finder) already made on disk.
     ///
-    /// `content: Some(..)` is a save: the new content is appended to `.history/<pageId>.jsonl`
-    /// as a coalesced autosave snapshot (at most one per 5-minute window per page) and a
-    /// non-revertible `Edit` run carrying the diff against the latest recorded revision is
-    /// appended to `.history/runs.jsonl`. `content: None` is a deletion and records a
-    /// non-revertible `Remove` run against the latest recorded revision. Returns `None` when
-    /// the path is not a writable memory page or the content equals the latest recorded revision.
+    /// `content: Some(..)` is a save: the new content is indexed in `.index/fts.sqlite`, synced
+    /// via a Pen 2 `Put`/`Conflict` op (when `info.synced` and secret/tombstone/cap guards pass),
+    /// appended to `.history/<pageId>.jsonl` as a coalesced autosave snapshot (at most one per
+    /// 5-minute window per page), and recorded as a non-revertible `Edit` run in
+    /// `.history/runs.jsonl`. `content: None` is a deletion: removes the path from FTS/vector
+    /// indexes, appends a Pen 2 `Delete` op (when `info.synced`), and records a non-revertible
+    /// `Remove` run against the latest recorded revision. Returns `None` when the path is not a
+    /// writable memory page, is blocked by secret/tombstone/size guards, or no history run was
+    /// emitted.
     pub fn record_external_change(
         &mut self,
         path: &str,
         content: Option<&str>,
         actor: &str,
     ) -> Result<Option<MemoryHistoryRun>, MemoryError> {
+        self.record_external_change_with_history(path, content, actor, true)
+    }
+
+    /// Variant of [`Self::record_external_change`] allowing the caller (e.g. `MemoryService`
+    /// watcher callback) to control whether `.history/` snapshots & run records are written while
+    /// ALWAYS updating `.index/fts.sqlite`, invalidating stale vectors, and appending Pen 2
+    /// `sync_db` `Put`/`Delete` ops for synced paths.
+    pub fn record_external_change_with_history(
+        &mut self,
+        path: &str,
+        content: Option<&str>,
+        actor: &str,
+        record_history: bool,
+    ) -> Result<Option<MemoryHistoryRun>, MemoryError> {
         let info = classify_path(path)?;
         if !info.writable_by_edit {
             return Ok(None);
         }
-        let slug_page_id = path_to_slug(&info.path);
-        let page_id =
-            content.map_or_else(|| slug_page_id.clone(), |c| page_id_for_doc(&info.path, c));
-        let previous = crate::history::read_history_for_page(&self.root, &page_id, &info.path)?
-            .pop()
-            .or(if page_id == slug_page_id {
-                None
-            } else {
-                crate::history::read_history_for_page(&self.root, &slug_page_id, &info.path)?.pop()
-            });
-        let previous_revision = previous.as_ref().map(|e| e.revision.clone());
-        let previous_content = previous.as_ref().map_or("", |e| e.content.as_str());
         let now_str = now_rfc3339();
+        let ts_ms = now_ms();
 
-        let (kind, after_revision, after_content, summary) = match content {
-            Some(c) => {
-                let revision = revision_for(c.as_bytes());
+        match content {
+            Some(raw_c) => {
+                let normalized = normalize_lf(raw_c);
+                // Guard: never sync, index, or archive externally-written secrets, tombstoned
+                // text, or files exceeding per-file caps.
+                if scan_for_secrets(&normalized).is_err() {
+                    return Ok(None);
+                }
+                if normalized.len() > self.file_cap_for(&info) {
+                    return Ok(None);
+                }
+                let tombstones = read_tombstones(&self.root)?;
+                if check_anti_resurrection(&tombstones, Some(&info.path), None, None, &normalized)
+                    .is_some()
+                {
+                    return Ok(None);
+                }
+
+                let revision = revision_for(normalized.as_bytes());
+                let sha = sha256_hex(normalized.as_bytes());
+
+                // 1. Keep derived FTS5 index fresh and invalidate stale semantic vectors.
+                self.index.upsert_doc(&IndexDoc {
+                    path: info.path.clone(),
+                    kind: kind_to_str(info.kind).to_owned(),
+                    revision: revision.clone(),
+                    updated_at: now_str.clone(),
+                    bytes: normalized.len() as u64,
+                    content: normalized.clone(),
+                })?;
+                if self.vector_index.is_available() {
+                    let _ = self.vector_index.remove_path(&info.path);
+                }
+
+                // 2. Append Pen 2 sync op + update LWW state when synced and content changed.
+                if info.synced {
+                    let existing_lww = self.sync_db.get_lww(&info.path)?;
+                    let lww_unchanged = existing_lww
+                        .as_ref()
+                        .is_some_and(|r| !r.deleted && r.content_sha256 == sha);
+                    if !lww_unchanged {
+                        let op_kind = if info.kind == MemoryFileKind::Conflict {
+                            MemoryOpKind::Conflict
+                        } else {
+                            MemoryOpKind::Put
+                        };
+                        let prior_base = existing_lww.map(|r| (r.hlc, r.origin));
+                        let op = self.sync_db.append_local_op(
+                            &info.path,
+                            op_kind,
+                            Some(sha.clone()),
+                            Some(normalized.clone()),
+                            None,
+                            prior_base,
+                            ts_ms,
+                        )?;
+                        self.sync_db.set_lww(&LwwRecord {
+                            path: info.path.clone(),
+                            hlc: op.hlc,
+                            origin: self.device_id.clone(),
+                            content_sha256: sha,
+                            deleted: false,
+                        })?;
+                    }
+                }
+
+                if !record_history {
+                    return Ok(None);
+                }
+
+                let slug_page_id = path_to_slug(&info.path);
+                let page_id = page_id_for_doc(&info.path, &normalized);
+                let previous =
+                    crate::history::read_history_for_page(&self.root, &page_id, &info.path)?
+                        .pop()
+                        .or(if page_id == slug_page_id {
+                            None
+                        } else {
+                            crate::history::read_history_for_page(
+                                &self.root,
+                                &slug_page_id,
+                                &info.path,
+                            )?
+                            .pop()
+                        });
+                let previous_revision = previous.as_ref().map(|e| e.revision.clone());
+                let previous_content = previous.as_ref().map_or("", |e| e.content.as_str());
                 if previous_revision.as_deref() == Some(revision.as_str()) {
                     return Ok(None);
                 }
+
                 append_history_for_page(
                     &self.root,
                     &page_id,
@@ -1042,7 +1201,7 @@ impl MemoryStore {
                         at: now_str.clone(),
                         actor: actor.to_owned(),
                         source: Some("external_edit".to_owned()),
-                        content: c.to_owned(),
+                        content: normalized.clone(),
                     },
                     self.config.history_max_versions,
                     self.config.history_max_bytes_per_file,
@@ -1053,43 +1212,95 @@ impl MemoryStore {
                         global_max_bytes: self.config.history_global_max_bytes,
                     },
                 )?;
-                (
-                    MemoryHistoryRunKind::Edit,
-                    Some(revision),
-                    c,
-                    format!("Edited {} outside GOAT", info.path),
-                )
-            }
-            None => (
-                MemoryHistoryRunKind::Remove,
-                None,
-                "",
-                format!("Removed {} outside GOAT", info.path),
-            ),
-        };
 
-        let computed = compute_unified_diff(&info.path, previous_content, after_content);
-        let run = MemoryHistoryRun {
-            run_id: format!("run-{}", generate_ulid()),
-            kind,
-            at: now_str,
-            actor: actor.to_owned(),
-            device_id: self.device_id.clone(),
-            summary,
-            revertible: false,
-            reverted_by: None,
-            files: vec![MemoryHistoryRunFileDiff {
-                page_id,
-                path: info.path,
-                before_revision: previous_revision,
-                after_revision,
-                unified_diff: computed.unified_diff,
-                facts_added: computed.facts_added,
-                facts_moved_to_history: computed.facts_moved_to_history,
-                facts_removed: computed.facts_removed,
-            }],
-        };
-        append_history_run(&self.root, run, self.config.history_global_max_bytes).map(Some)
+                let computed = compute_unified_diff(&info.path, previous_content, &normalized);
+                let run = MemoryHistoryRun {
+                    run_id: format!("run-{}", generate_ulid()),
+                    kind: MemoryHistoryRunKind::Edit,
+                    at: now_str,
+                    actor: actor.to_owned(),
+                    device_id: self.device_id.clone(),
+                    summary: format!("Edited {} outside GOAT", info.path),
+                    revertible: false,
+                    reverted_by: None,
+                    files: vec![MemoryHistoryRunFileDiff {
+                        page_id,
+                        path: info.path,
+                        before_revision: previous_revision,
+                        after_revision: Some(revision),
+                        unified_diff: computed.unified_diff,
+                        facts_added: computed.facts_added,
+                        facts_moved_to_history: computed.facts_moved_to_history,
+                        facts_removed: computed.facts_removed,
+                    }],
+                };
+                append_history_run(&self.root, run, self.config.history_global_max_bytes).map(Some)
+            }
+            None => {
+                // 1. Remove from FTS5 & semantic vector index.
+                self.index.remove_doc(&info.path)?;
+                if self.vector_index.is_available() {
+                    let _ = self.vector_index.remove_path(&info.path);
+                }
+
+                // 2. Append Pen 2 Delete op + update LWW tombstone state when synced.
+                if info.synced {
+                    let existing_lww = self.sync_db.get_lww(&info.path)?;
+                    let already_deleted = existing_lww.as_ref().is_some_and(|r| r.deleted);
+                    if !already_deleted {
+                        let prior_base = existing_lww.map(|r| (r.hlc, r.origin));
+                        let op = self.sync_db.append_local_op(
+                            &info.path,
+                            MemoryOpKind::Delete,
+                            None,
+                            None,
+                            None,
+                            prior_base,
+                            ts_ms,
+                        )?;
+                        self.sync_db.set_lww(&LwwRecord {
+                            path: info.path.clone(),
+                            hlc: op.hlc,
+                            origin: self.device_id.clone(),
+                            content_sha256: String::new(),
+                            deleted: true,
+                        })?;
+                    }
+                }
+
+                if !record_history {
+                    return Ok(None);
+                }
+
+                let page_id = path_to_slug(&info.path);
+                let previous =
+                    crate::history::read_history_for_page(&self.root, &page_id, &info.path)?.pop();
+                let previous_revision = previous.as_ref().map(|e| e.revision.clone());
+                let previous_content = previous.as_ref().map_or("", |e| e.content.as_str());
+                let computed = compute_unified_diff(&info.path, previous_content, "");
+                let run = MemoryHistoryRun {
+                    run_id: format!("run-{}", generate_ulid()),
+                    kind: MemoryHistoryRunKind::Remove,
+                    at: now_str,
+                    actor: actor.to_owned(),
+                    device_id: self.device_id.clone(),
+                    summary: format!("Removed {} outside GOAT", info.path),
+                    revertible: false,
+                    reverted_by: None,
+                    files: vec![MemoryHistoryRunFileDiff {
+                        page_id,
+                        path: info.path,
+                        before_revision: previous_revision,
+                        after_revision: None,
+                        unified_diff: computed.unified_diff,
+                        facts_added: computed.facts_added,
+                        facts_moved_to_history: computed.facts_moved_to_history,
+                        facts_removed: computed.facts_removed,
+                    }],
+                };
+                append_history_run(&self.root, run, self.config.history_global_max_bytes).map(Some)
+            }
+        }
     }
 
     /// Lists recorded history runs from `.history/runs.jsonl` (newest first).
@@ -1729,13 +1940,7 @@ impl MemoryStore {
                 reason: "episodic append must target a Markdown episodic shard".to_owned(),
             });
         }
-        if info.path.starts_with("episodic/") {
-            if let Some(date) = episodic_date_from_path(&info.path).map(str::to_owned) {
-                self.reindex_episodic_date(&date)?;
-            }
-        } else {
-            self.reindex_regular_file(&info.path)?;
-        }
+        self.reindex_episodic_shard_path(&info.path)?;
         if info.synced && !appended_markdown.trim().is_empty() {
             let sha = sha256_hex(appended_markdown.as_bytes());
             self.sync_db.append_local_op(
@@ -1749,6 +1954,161 @@ impl MemoryStore {
             )?;
         }
         Ok(())
+    }
+
+    /// Prunes expired `episodic/YYYY-MM-DD/` and `bots/<botId>/episodic/YYYY-MM-DD/` shards
+    /// strictly older than `retention` (`30d` or `90d`), replacing each expired shard with a
+    /// compact provenance stub, appending a whole-path deletion tombstone to `forgotten.jsonl`,
+    /// emitting Pen 2 `Forget` + stub `Put` sync ops so peers converge without resurrecting raw
+    /// entries, and reindexing affected dates/bot shards.
+    pub fn prune_expired_episodic(
+        &mut self,
+        retention: MemoryEpisodicRetention,
+        now: DateTime<Utc>,
+    ) -> Result<PruneExpiredEpisodicResult, MemoryError> {
+        let (retain_days, retention_label): (u64, &str) = match retention {
+            MemoryEpisodicRetention::Never => return Ok(PruneExpiredEpisodicResult::default()),
+            MemoryEpisodicRetention::Days30 => (30, "30d"),
+            MemoryEpisodicRetention::Days90 => (90, "90d"),
+        };
+        let Some(cutoff) = now.date_naive().checked_sub_days(Days::new(retain_days)) else {
+            return Ok(PruneExpiredEpisodicResult::default());
+        };
+
+        let candidates = collect_expired_episodic_shards(&self.root, cutoff)?;
+        if candidates.is_empty() {
+            return Ok(PruneExpiredEpisodicResult::default());
+        }
+
+        let today = now.format("%Y-%m-%d").to_string();
+        let now_ts = now.to_rfc3339_opts(SecondsFormat::Millis, true);
+        let ts_ms = now.timestamp_millis().max(0) as u64;
+
+        let mut result = PruneExpiredEpisodicResult::default();
+        let mut touched_shared_dates: BTreeSet<String> = BTreeSet::new();
+
+        for (rel_path, date_str, fname, is_bot_shard) in candidates {
+            let Some(raw) = safe_read_to_string(&self.root, Path::new(&rel_path))? else {
+                continue;
+            };
+            if is_pruned_stub(&raw) {
+                continue;
+            }
+            let original_entries = if fname.ends_with(".jsonl") {
+                raw.lines().filter(|l| !l.trim().is_empty()).count()
+            } else {
+                raw.lines()
+                    .filter(|l| l.trim().starts_with("<!-- e:"))
+                    .count()
+                    .max(
+                        raw.lines()
+                            .filter(|l| {
+                                let t = l.trim_start();
+                                t.starts_with("- ") || t.starts_with("* ")
+                            })
+                            .count(),
+                    )
+            };
+
+            let content_hash = sha256_hex(raw.as_bytes());
+            let id_seed = format!("{rel_path}\n{content_hash}");
+            let id_hash = sha256_hex(id_seed.as_bytes());
+            let tombstone_id = format!("ret-{date_str}-{}", &id_hash[..12]);
+
+            let stub = format!(
+                "# Episodic Log — {date_str} (pruned {today})\n<!-- pruned:{today} retention:{retention_label} original_entries:{original_entries} -->\n- [pruned] Daily notes retired under {retention_label} retention policy; provenance stub preserved.\n"
+            );
+
+            let mut purged_devices = BTreeSet::new();
+            purged_devices.insert(self.device_id.clone());
+
+            let tombstone = ForgetTombstone {
+                tombstone_id: tombstone_id.clone(),
+                memory_id: None,
+                sentence: None,
+                source_id: None,
+                path: Some(rel_path.clone()),
+                page_id: None,
+                salt: None,
+                shingle_hashes: Vec::new(),
+                redacted_label: Some(format!("[retention-pruned episodic shard {date_str}]")),
+                content_sha256: Some(content_hash.clone()),
+                hlc: None,
+                origin: None,
+                purged_devices,
+                at: now_ts.clone(),
+                actor: "memory-retention".to_owned(),
+            };
+
+            // 1. Purge any unACKed AppendEpisodic ops targeting this expired shard.
+            let _ = self.sync_db.purge_for_tombstone(&tombstone)?;
+
+            // 2. Emit Pen 2 whole-path Forget op so peers drop expired raw content and record
+            //    anti-resurrection tombstone.
+            let forget_op = self.sync_db.append_local_op(
+                &rel_path,
+                MemoryOpKind::Forget,
+                Some(content_hash),
+                None,
+                Some(tombstone.to_target()),
+                None,
+                ts_ms,
+            )?;
+
+            // 3. Persist causally-stamped tombstone to `forgotten.jsonl`.
+            let mut stamped = tombstone.redacted_for_disk();
+            stamped.hlc = Some(forget_op.hlc);
+            stamped.origin = Some(forget_op.origin.clone());
+            let _ = append_tombstone(&self.root, &stamped)?;
+
+            // 4. Write provenance stub atomically on disk.
+            atomic_write(&self.root, Path::new(&rel_path), stub.as_bytes())?;
+
+            // 5. Emit Pen 2 Put op carrying the provenance stub (chained onto `forget_op` so
+            //    peers apply it conflict-free right after purging the expired shard).
+            let stub_sha = sha256_hex(stub.as_bytes());
+            let put_op = self.sync_db.append_local_op(
+                &rel_path,
+                MemoryOpKind::Put,
+                Some(stub_sha.clone()),
+                Some(stub),
+                None,
+                Some((forget_op.hlc, forget_op.origin)),
+                ts_ms,
+            )?;
+            self.sync_db.set_lww(&LwwRecord {
+                path: rel_path.clone(),
+                hlc: put_op.hlc,
+                origin: self.device_id.clone(),
+                content_sha256: stub_sha,
+                deleted: false,
+            })?;
+
+            if is_bot_shard {
+                self.reindex_regular_file(&rel_path)?;
+                if self.vector_index.is_available() {
+                    let _ = self.vector_index.remove_path(&rel_path);
+                }
+            } else {
+                touched_shared_dates.insert(date_str);
+            }
+
+            result.pruned_shards = result.pruned_shards.saturating_add(1);
+            result.modified_paths.push(rel_path);
+            result.tombstone_ids.push(tombstone_id);
+        }
+
+        for date in touched_shared_dates {
+            self.reindex_episodic_date(&date)?;
+            if self.vector_index.is_available()
+                && let Ok(vpath) = episodic::virtual_logical_path(&date)
+            {
+                let _ = self.vector_index.remove_path(&vpath);
+            }
+        }
+
+        result.modified_paths.sort();
+        Ok(result)
     }
 
     /// Forgets and purges matching content across L1, scoped pages, episodic shards, conflicts,
@@ -1917,7 +2277,7 @@ impl MemoryStore {
             }
         }
         for updated in &file_outcome.updated_files {
-            if !updated.starts_with("episodic/") && !updated.contains("/episodic/") {
+            if !updated.starts_with("episodic/") {
                 self.reindex_regular_file(updated)?;
             }
             if self.vector_index.is_available() {
@@ -1972,15 +2332,22 @@ impl MemoryStore {
         // 6. Keep a causal `deleted = true` LWW tombstone record on removed synced paths so
         // pre-forget stale Puts arriving later are rejected while post-forget fresh Puts sync.
         if let Some((del_hlc, del_origin)) = stamp {
+            let is_lww_tracked = |p: &str| {
+                classify_path(p).is_ok_and(|info| {
+                    info.synced
+                        && (info.writable_by_edit
+                            || (info.kind == MemoryFileKind::Episodic && !info.virtual_merged))
+                })
+            };
             let mut deleted_paths: BTreeSet<String> = file_outcome
                 .removed_files
                 .iter()
-                .filter(|p| classify_path(p).is_ok_and(|info| info.synced && info.writable_by_edit))
+                .filter(|p| is_lww_tracked(p))
                 .cloned()
                 .collect();
             if tombstone.is_whole_path_tombstone()
                 && let Some(tp) = tombstone.path.as_deref()
-                && classify_path(tp).is_ok_and(|info| info.synced && info.writable_by_edit)
+                && is_lww_tracked(tp)
             {
                 deleted_paths.insert(tp.to_owned());
             }
@@ -2264,6 +2631,7 @@ impl MemoryStore {
         ts_ms: u64,
     ) -> Result<ApplyBatchOutcome, MemoryError> {
         let mut outcome = ApplyBatchOutcome::default();
+        let mut mutations = DiskMutationTracker::default();
         let _ = self.sync_db.prune_expired_inbox(ts_ms)?;
 
         // Sort incoming batch deterministically by (hlc.ms, hlc.c, origin, seq).
@@ -2305,13 +2673,13 @@ impl MemoryStore {
             }
 
             // Contiguous op: apply now, then drain any newly contiguous inbox ops for `op.origin`.
-            let conflicts = self.apply_single_contiguous_op(op, ts_ms)?;
+            let conflicts = self.apply_single_contiguous_op(op, ts_ms, &mut mutations)?;
             outcome.applied_ops = outcome.applied_ops.saturating_add(1);
             outcome.conflicts_created = outcome.conflicts_created.saturating_add(conflicts);
 
             let mut next_seq = op.seq.saturating_add(1);
             while let Some(buffered) = self.sync_db.pop_ready_inbox_op(&op.origin, next_seq)? {
-                let c = self.apply_single_contiguous_op(&buffered, ts_ms)?;
+                let c = self.apply_single_contiguous_op(&buffered, ts_ms, &mut mutations)?;
                 outcome.applied_ops = outcome.applied_ops.saturating_add(1);
                 outcome.conflicts_created = outcome.conflicts_created.saturating_add(c);
                 next_seq = next_seq.saturating_add(1);
@@ -2319,6 +2687,9 @@ impl MemoryStore {
         }
 
         outcome.snapshot_needed = self.sync_db.snapshot_needed()?;
+        let (written_paths, removed_paths) = mutations.into_sorted_vecs();
+        outcome.written_paths = written_paths;
+        outcome.removed_paths = removed_paths;
         Ok(outcome)
     }
 
@@ -2326,6 +2697,7 @@ impl MemoryStore {
         &mut self,
         op: &MemorySyncOp,
         ts_ms: u64,
+        mutations: &mut DiskMutationTracker,
     ) -> Result<u32, MemoryError> {
         let mut conflicts_created: u32 = 0;
 
@@ -2339,7 +2711,7 @@ impl MemoryStore {
                     );
                     tombstone.content_sha256 = op.content_sha256.clone();
                     if tombstone.has_selector() {
-                        let _ = self.execute_forget(
+                        let forget_res = self.execute_forget(
                             &tombstone,
                             true,
                             false,
@@ -2347,6 +2719,12 @@ impl MemoryStore {
                             Some((op.hlc, op.origin.clone())),
                             ts_ms,
                         )?;
+                        for path in forget_res.updated_files {
+                            mutations.record_write(path);
+                        }
+                        for path in forget_res.removed_files {
+                            mutations.record_remove(path);
+                        }
                     }
                 }
             }
@@ -2357,19 +2735,30 @@ impl MemoryStore {
                     && !info.virtual_merged
                     && let Some(body) = &op.body
                 {
-                    // Filter out any lines matching existing forget tombstones.
                     let tombstones = read_tombstones(&self.root)?;
-                    let filtered =
-                        filter_episodic_lines_against_tombstones(body, &info.path, &tombstones);
-                    if !filtered.is_empty() {
-                        let _ = merge_shard_lines(
-                            &self.root,
-                            &info.path,
-                            &filtered,
-                            self.config.episodic_shard_max_bytes,
-                        )?;
-                        if let Some(date) = episodic_date_from_path(&info.path) {
-                            self.reindex_episodic_date(date)?;
+                    let superseded = is_superseded_by_whole_path_tombstone(
+                        &tombstones,
+                        &info.path,
+                        &op.hlc,
+                        &op.origin,
+                    );
+                    let already_pruned = safe_read_to_string(&self.root, Path::new(&info.path))?
+                        .is_some_and(|existing| is_pruned_stub(&existing));
+                    if !superseded && !already_pruned {
+                        // Filter out any lines matching existing forget tombstones.
+                        let filtered =
+                            filter_episodic_lines_against_tombstones(body, &info.path, &tombstones);
+                        if !filtered.is_empty() {
+                            let changed = merge_shard_lines(
+                                &self.root,
+                                &info.path,
+                                &filtered,
+                                self.config.episodic_shard_max_bytes,
+                            )?;
+                            if changed {
+                                mutations.record_write(info.path.clone());
+                            }
+                            self.reindex_episodic_shard_path(&info.path)?;
                         }
                     }
                 }
@@ -2387,105 +2776,125 @@ impl MemoryStore {
                     {
                         atomic_write(&self.root, Path::new(&info.path), clean.as_bytes())?;
                         self.reindex_regular_file(&info.path)?;
+                        if self.vector_index.is_available() {
+                            let _ = self.vector_index.remove_path(&info.path);
+                        }
+                        mutations.record_write(info.path);
                     }
                 }
             }
             MemoryOpKind::Put | MemoryOpKind::Delete => {
-                if let Ok(info) = classify_path(&op.path)
-                    && info.synced
-                    && info.writable_by_edit
-                {
-                    let tombstones = read_tombstones(&self.root)?;
-                    let is_delete = op.kind == MemoryOpKind::Delete;
-                    let pre_forget_stale = !is_delete
-                        && is_superseded_by_whole_path_tombstone(
-                            &tombstones,
-                            &info.path,
-                            &op.hlc,
-                            &op.origin,
-                        );
-                    let incoming_clean = if is_delete || pre_forget_stale {
-                        None
-                    } else {
-                        let raw_body = op.body.as_deref().unwrap_or("");
-                        scrub_content_against_tombstones(&tombstones, &info.path, raw_body)
-                    };
-
-                    // If tombstoned completely or causally older than a whole-path forget,
-                    // Forget wins over Put (commutation).
-                    if !is_delete && incoming_clean.is_none() {
-                        // Still advance vector below; do not resurrect content or create conflicts.
-                    } else {
-                        let incoming_deleted = is_delete || incoming_clean.is_none();
-                        let incoming_body = incoming_clean.unwrap_or_default();
-                        let incoming_sha = if incoming_deleted {
-                            String::new()
+                if let Ok(info) = classify_path(&op.path) {
+                    let is_pruned_episodic_stub_put = op.kind == MemoryOpKind::Put
+                        && info.kind == MemoryFileKind::Episodic
+                        && !info.virtual_merged
+                        && op.body.as_deref().is_some_and(is_pruned_stub);
+                    if info.synced && (info.writable_by_edit || is_pruned_episodic_stub_put) {
+                        let tombstones = read_tombstones(&self.root)?;
+                        let is_delete = op.kind == MemoryOpKind::Delete;
+                        let pre_forget_stale = !is_delete
+                            && is_superseded_by_whole_path_tombstone(
+                                &tombstones,
+                                &info.path,
+                                &op.hlc,
+                                &op.origin,
+                            );
+                        let incoming_clean = if is_delete || pre_forget_stale {
+                            None
                         } else {
-                            sha256_hex(incoming_body.as_bytes())
+                            let raw_body = op.body.as_deref().unwrap_or("");
+                            scrub_content_against_tombstones(&tombstones, &info.path, raw_body)
                         };
-                        let existing_lww = self.sync_db.get_lww(&info.path)?;
-                        let incoming_base = op.base_hlc.as_ref().zip(op.base_origin.as_deref());
-                        let decision = resolve_lww(
-                            &info.path,
-                            existing_lww.as_ref(),
-                            &op.hlc,
-                            &op.origin,
-                            &incoming_sha,
-                            incoming_deleted,
-                            incoming_base,
-                        );
 
-                        match decision {
-                            LwwDecision::IgnoreStale => {}
-                            LwwDecision::AcceptNoConflict => {
-                                self.install_canonical_state(
-                                    &info,
-                                    incoming_deleted,
-                                    &incoming_body,
-                                    op.hlc,
-                                    &op.origin,
-                                    &incoming_sha,
-                                )?;
-                            }
-                            LwwDecision::IncomingWinsWithConflict {
-                                loser_conflict_path,
-                            } => {
-                                if let Some(prev_content) =
-                                    safe_read_to_string(&self.root, Path::new(&info.path))?
-                                    && let Some(clean_loser) = scrub_content_against_tombstones(
-                                        &tombstones,
-                                        &loser_conflict_path,
-                                        &prev_content,
-                                    )
-                                {
-                                    atomic_write(
-                                        &self.root,
-                                        Path::new(&loser_conflict_path),
-                                        clean_loser.as_bytes(),
+                        // If tombstoned completely or causally older than a whole-path forget,
+                        // Forget wins over Put (commutation).
+                        if !is_delete && incoming_clean.is_none() {
+                            // Still advance vector below; do not resurrect content or create conflicts.
+                        } else {
+                            let incoming_deleted = is_delete || incoming_clean.is_none();
+                            let incoming_body = incoming_clean.unwrap_or_default();
+                            let incoming_sha = if incoming_deleted {
+                                String::new()
+                            } else {
+                                sha256_hex(incoming_body.as_bytes())
+                            };
+                            let existing_lww = self.sync_db.get_lww(&info.path)?;
+                            let incoming_base = op.base_hlc.as_ref().zip(op.base_origin.as_deref());
+                            let decision = resolve_lww(
+                                &info.path,
+                                existing_lww.as_ref(),
+                                &op.hlc,
+                                &op.origin,
+                                &incoming_sha,
+                                incoming_deleted,
+                                incoming_base,
+                            );
+
+                            match decision {
+                                LwwDecision::IgnoreStale => {}
+                                LwwDecision::AcceptNoConflict => {
+                                    self.install_canonical_state(
+                                        &info,
+                                        incoming_deleted,
+                                        &incoming_body,
+                                        op.hlc,
+                                        &op.origin,
+                                        &incoming_sha,
+                                        mutations,
                                     )?;
-                                    self.reindex_regular_file(&loser_conflict_path)?;
-                                    conflicts_created = conflicts_created.saturating_add(1);
                                 }
-                                self.install_canonical_state(
-                                    &info,
-                                    incoming_deleted,
-                                    &incoming_body,
-                                    op.hlc,
-                                    &op.origin,
-                                    &incoming_sha,
-                                )?;
-                            }
-                            LwwDecision::ExistingWinsWithConflict {
-                                loser_conflict_path,
-                            } => {
-                                if !incoming_deleted {
-                                    atomic_write(
-                                        &self.root,
-                                        Path::new(&loser_conflict_path),
-                                        incoming_body.as_bytes(),
+                                LwwDecision::IncomingWinsWithConflict {
+                                    loser_conflict_path,
+                                } => {
+                                    if !is_pruned_episodic_stub_put
+                                        && let Some(prev_content) =
+                                            safe_read_to_string(&self.root, Path::new(&info.path))?
+                                        && let Some(clean_loser) = scrub_content_against_tombstones(
+                                            &tombstones,
+                                            &loser_conflict_path,
+                                            &prev_content,
+                                        )
+                                    {
+                                        atomic_write(
+                                            &self.root,
+                                            Path::new(&loser_conflict_path),
+                                            clean_loser.as_bytes(),
+                                        )?;
+                                        self.reindex_regular_file(&loser_conflict_path)?;
+                                        if self.vector_index.is_available() {
+                                            let _ =
+                                                self.vector_index.remove_path(&loser_conflict_path);
+                                        }
+                                        mutations.record_write(loser_conflict_path);
+                                        conflicts_created = conflicts_created.saturating_add(1);
+                                    }
+                                    self.install_canonical_state(
+                                        &info,
+                                        incoming_deleted,
+                                        &incoming_body,
+                                        op.hlc,
+                                        &op.origin,
+                                        &incoming_sha,
+                                        mutations,
                                     )?;
-                                    self.reindex_regular_file(&loser_conflict_path)?;
-                                    conflicts_created = conflicts_created.saturating_add(1);
+                                }
+                                LwwDecision::ExistingWinsWithConflict {
+                                    loser_conflict_path,
+                                } => {
+                                    if !is_pruned_episodic_stub_put && !incoming_deleted {
+                                        atomic_write(
+                                            &self.root,
+                                            Path::new(&loser_conflict_path),
+                                            incoming_body.as_bytes(),
+                                        )?;
+                                        self.reindex_regular_file(&loser_conflict_path)?;
+                                        if self.vector_index.is_available() {
+                                            let _ =
+                                                self.vector_index.remove_path(&loser_conflict_path);
+                                        }
+                                        mutations.record_write(loser_conflict_path);
+                                        conflicts_created = conflicts_created.saturating_add(1);
+                                    }
                                 }
                             }
                         }
@@ -2505,6 +2914,7 @@ impl MemoryStore {
         Ok(conflicts_created)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn install_canonical_state(
         &mut self,
         info: &MemoryPathInfo,
@@ -2513,13 +2923,30 @@ impl MemoryStore {
         hlc: MemoryHlc,
         origin: &str,
         sha: &str,
+        mutations: &mut DiskMutationTracker,
     ) -> Result<(), MemoryError> {
         if deleted {
             let _ = atomic_remove(&self.root, Path::new(&info.path))?;
-            self.index.remove_doc(&info.path)?;
+            if info.kind == MemoryFileKind::Episodic && !info.virtual_merged {
+                self.reindex_episodic_shard_path(&info.path)?;
+            } else {
+                self.index.remove_doc(&info.path)?;
+                if self.vector_index.is_available() {
+                    let _ = self.vector_index.remove_path(&info.path);
+                }
+            }
+            mutations.record_remove(info.path.clone());
         } else {
             atomic_write(&self.root, Path::new(&info.path), body.as_bytes())?;
-            self.reindex_regular_file(&info.path)?;
+            if info.kind == MemoryFileKind::Episodic && !info.virtual_merged {
+                self.reindex_episodic_shard_path(&info.path)?;
+            } else {
+                self.reindex_regular_file(&info.path)?;
+                if self.vector_index.is_available() {
+                    let _ = self.vector_index.remove_path(&info.path);
+                }
+            }
+            mutations.record_write(info.path.clone());
         }
         self.sync_db.set_lww(&LwwRecord {
             path: info.path.clone(),
@@ -2627,13 +3054,16 @@ impl MemoryStore {
         forgotten_lines: &[String],
         vector: &MemoryVersionVector,
         ts_ms: u64,
-    ) -> Result<(), MemoryError> {
+    ) -> Result<ApplySnapshotOutcome, MemoryError> {
         self.apply_snapshot_chunk(files, forgotten_lines, vector, true, ts_ms)
     }
 
     /// Applies one snapshot chunk. Only when `is_final` is `true` (after the last chunk arrives)
     /// are the version/floor vectors committed, `snapshot_needed` cleared, and the FTS5 index
     /// rebuilt — preventing data loss on mid-transfer drops and avoiding quadratic rebuilds.
+    ///
+    /// Returns [`ApplySnapshotOutcome`] containing every relative path written or removed on disk
+    /// so the host watcher can suppress self-echo cleanly.
     pub fn apply_snapshot_chunk(
         &mut self,
         files: &[MemorySnapshotFile],
@@ -2641,12 +3071,22 @@ impl MemoryStore {
         vector: &MemoryVersionVector,
         is_final: bool,
         ts_ms: u64,
-    ) -> Result<(), MemoryError> {
+    ) -> Result<ApplySnapshotOutcome, MemoryError> {
+        let mut mutations = DiskMutationTracker::default();
+        let mut conflicts_created: u32 = 0;
+
         // 1. Merge and enforce any new forget tombstones first.
         let newly_added = merge_forgotten_lines(&self.root, forgotten_lines)?;
         for ts in &newly_added {
             let stamp = ts.hlc.zip(ts.origin.clone());
-            let _ = self.execute_forget(ts, false, false, ThreadPurgeScope::None, stamp, ts_ms)?;
+            let forget_res =
+                self.execute_forget(ts, false, false, ThreadPurgeScope::None, stamp, ts_ms)?;
+            for path in forget_res.updated_files {
+                mutations.record_write(path);
+            }
+            for path in forget_res.removed_files {
+                mutations.record_remove(path);
+            }
         }
         let all_tombstones = read_tombstones(&self.root)?;
 
@@ -2659,19 +3099,35 @@ impl MemoryStore {
             if !info.synced {
                 continue;
             }
-            if info.kind == MemoryFileKind::Episodic && !info.virtual_merged {
-                let filtered = filter_episodic_lines_against_tombstones(
-                    &file.content,
-                    &info.path,
+            let is_episodic_shard = info.kind == MemoryFileKind::Episodic && !info.virtual_merged;
+            let is_pruned_episodic_stub = is_episodic_shard && is_pruned_stub(&file.content);
+
+            if is_episodic_shard && !is_pruned_episodic_stub {
+                let superseded = is_superseded_by_whole_path_tombstone(
                     &all_tombstones,
+                    &info.path,
+                    &file.hlc,
+                    &file.origin,
                 );
-                if !filtered.is_empty() {
-                    let _ = merge_shard_lines(
-                        &self.root,
+                let already_pruned = safe_read_to_string(&self.root, Path::new(&info.path))?
+                    .is_some_and(|existing| is_pruned_stub(&existing));
+                if !superseded && !already_pruned {
+                    let filtered = filter_episodic_lines_against_tombstones(
+                        &file.content,
                         &info.path,
-                        &filtered,
-                        self.config.episodic_shard_max_bytes,
-                    )?;
+                        &all_tombstones,
+                    );
+                    if !filtered.is_empty() {
+                        let changed = merge_shard_lines(
+                            &self.root,
+                            &info.path,
+                            &filtered,
+                            self.config.episodic_shard_max_bytes,
+                        )?;
+                        if changed {
+                            mutations.record_write(info.path);
+                        }
+                    }
                 }
                 continue;
             }
@@ -2693,6 +3149,7 @@ impl MemoryStore {
 
             if info.kind == MemoryFileKind::Conflict {
                 atomic_write(&self.root, Path::new(&info.path), clean.as_bytes())?;
+                mutations.record_write(info.path);
                 continue;
             }
 
@@ -2717,11 +3174,13 @@ impl MemoryStore {
                         content_sha256: sha,
                         deleted: false,
                     })?;
+                    mutations.record_write(info.path);
                 }
                 LwwDecision::IncomingWinsWithConflict {
                     loser_conflict_path,
                 } => {
-                    if let Some(prev) = safe_read_to_string(&self.root, Path::new(&info.path))?
+                    if !is_pruned_episodic_stub
+                        && let Some(prev) = safe_read_to_string(&self.root, Path::new(&info.path))?
                         && let Some(clean_loser) = scrub_content_against_tombstones(
                             &all_tombstones,
                             &loser_conflict_path,
@@ -2733,6 +3192,8 @@ impl MemoryStore {
                             Path::new(&loser_conflict_path),
                             clean_loser.as_bytes(),
                         )?;
+                        mutations.record_write(loser_conflict_path);
+                        conflicts_created = conflicts_created.saturating_add(1);
                     }
                     atomic_write(&self.root, Path::new(&info.path), clean.as_bytes())?;
                     self.sync_db.set_lww(&LwwRecord {
@@ -2742,15 +3203,20 @@ impl MemoryStore {
                         content_sha256: sha,
                         deleted: false,
                     })?;
+                    mutations.record_write(info.path);
                 }
                 LwwDecision::ExistingWinsWithConflict {
                     loser_conflict_path,
                 } => {
-                    atomic_write(
-                        &self.root,
-                        Path::new(&loser_conflict_path),
-                        clean.as_bytes(),
-                    )?;
+                    if !is_pruned_episodic_stub {
+                        atomic_write(
+                            &self.root,
+                            Path::new(&loser_conflict_path),
+                            clean.as_bytes(),
+                        )?;
+                        mutations.record_write(loser_conflict_path);
+                        conflicts_created = conflicts_created.saturating_add(1);
+                    }
                 }
             }
         }
@@ -2760,7 +3226,12 @@ impl MemoryStore {
             self.sync_db.apply_snapshot_vector(vector)?;
             let _ = self.rebuild_index()?;
         }
-        Ok(())
+        let (written_paths, removed_paths) = mutations.into_sorted_vecs();
+        Ok(ApplySnapshotOutcome {
+            conflicts_created,
+            written_paths,
+            removed_paths,
+        })
     }
 
     /// Runs journal GC, inbox expiry pruning, history trimming, and SQLite incremental vacuum.
@@ -2859,6 +3330,8 @@ impl MemoryStore {
             dream_pending_sessions: 0,
             dream_last_run_at: None,
             dream_stage: None,
+            pending_l1_approval: None,
+            tombstone_purge_progress: Vec::new(),
             has_git_dir: has_git_dir(&self.root),
         })
     }
@@ -3095,6 +3568,25 @@ impl MemoryStore {
         Ok(())
     }
 
+    fn reindex_episodic_shard_path(&mut self, logical_path: &str) -> Result<(), MemoryError> {
+        if is_shared_episodic_path(logical_path) {
+            if let Some(date) = episodic_date_from_path(logical_path).map(str::to_owned) {
+                self.reindex_episodic_date(&date)?;
+                if self.vector_index.is_available()
+                    && let Ok(vpath) = episodic::virtual_logical_path(&date)
+                {
+                    let _ = self.vector_index.remove_path(&vpath);
+                }
+            }
+        } else {
+            self.reindex_regular_file(logical_path)?;
+            if self.vector_index.is_available() {
+                let _ = self.vector_index.remove_path(logical_path);
+            }
+        }
+        Ok(())
+    }
+
     fn reindex_episodic_date(&mut self, date: &str) -> Result<(), MemoryError> {
         let vpath = episodic::virtual_logical_path(date)?;
         if let Some(merged) = render_merged_date(&self.root, date)? {
@@ -3291,5 +3783,582 @@ fn scope_to_str(scope: MemoryScope) -> &'static str {
         MemoryScope::User => "user",
         MemoryScope::Project => "project",
         MemoryScope::Thread => "thread",
+    }
+}
+
+/// Tracks the net set of relative disk paths written vs removed within one sync batch or snapshot chunk.
+#[derive(Debug, Default)]
+struct DiskMutationTracker {
+    written: BTreeSet<String>,
+    removed: BTreeSet<String>,
+}
+
+impl DiskMutationTracker {
+    fn record_write(&mut self, path: String) {
+        self.removed.remove(&path);
+        self.written.insert(path);
+    }
+
+    fn record_remove(&mut self, path: String) {
+        self.written.remove(&path);
+        self.removed.insert(path);
+    }
+
+    fn into_sorted_vecs(self) -> (Vec<String>, Vec<String>) {
+        (
+            self.written.into_iter().collect(),
+            self.removed.into_iter().collect(),
+        )
+    }
+}
+
+fn parse_iso_naive_date(raw: &str) -> Option<NaiveDate> {
+    NaiveDate::parse_from_str(raw, "%Y-%m-%d").ok()
+}
+
+/// Collects all expired episodic shards strictly older than `cutoff` under both shared
+/// `episodic/YYYY-MM-DD/` and bot-scoped `bots/<botId>/episodic/YYYY-MM-DD/`.
+///
+/// Returns `(rel_path, date_str, filename, is_bot_shard)` sorted deterministically by `rel_path`.
+fn collect_expired_episodic_shards(
+    root: &Path,
+    cutoff: NaiveDate,
+) -> Result<Vec<(String, String, String, bool)>, MemoryError> {
+    let mut out = Vec::new();
+    let shared_dir = resolve_no_symlinks(root, Path::new("episodic"))?;
+    if shared_dir.exists() {
+        collect_expired_shards_under(&shared_dir, "episodic", cutoff, false, &mut out)?;
+    }
+
+    let bots_dir = resolve_no_symlinks(root, Path::new("bots"))?;
+    if bots_dir.exists() {
+        for bot_entry in fs::read_dir(&bots_dir)? {
+            let bot_entry = bot_entry?;
+            let ft = bot_entry.file_type()?;
+            if ft.is_symlink() || !ft.is_dir() {
+                continue;
+            }
+            let Some(bot_id) = bot_entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if bot_id.starts_with('.') {
+                continue;
+            }
+            let bot_ep_rel = Path::new("bots").join(&bot_id).join("episodic");
+            let bot_ep_dir = resolve_no_symlinks(root, &bot_ep_rel)?;
+            if bot_ep_dir.exists() {
+                collect_expired_shards_under(
+                    &bot_ep_dir,
+                    &format!("bots/{bot_id}/episodic"),
+                    cutoff,
+                    true,
+                    &mut out,
+                )?;
+            }
+        }
+    }
+
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
+fn collect_expired_shards_under(
+    episodic_dir: &Path,
+    prefix: &str,
+    cutoff: NaiveDate,
+    is_bot_shard: bool,
+    out: &mut Vec<(String, String, String, bool)>,
+) -> Result<(), MemoryError> {
+    for entry in fs::read_dir(episodic_dir)? {
+        let entry = entry?;
+        let ft = entry.file_type()?;
+        if ft.is_symlink() || !ft.is_dir() {
+            continue;
+        }
+        let Some(date_str) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let Some(date) = parse_iso_naive_date(&date_str) else {
+            continue;
+        };
+        if date >= cutoff {
+            continue;
+        }
+        for shard_entry in fs::read_dir(entry.path())? {
+            let shard_entry = shard_entry?;
+            let sft = shard_entry.file_type()?;
+            if sft.is_symlink() || !sft.is_file() {
+                continue;
+            }
+            let Some(fname) = shard_entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if !fname.starts_with('.') && (fname.ends_with(".md") || fname.ends_with(".jsonl")) {
+                let rel_path = format!("{prefix}/{date_str}/{fname}");
+                out.push((rel_path, date_str.clone(), fname, is_bot_shard));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod watcher_sync_tests {
+    use super::*;
+    use chrono::TimeZone;
+    use tempfile::TempDir;
+
+    fn make_edit(path: &str, content: &str) -> EditRequest {
+        EditRequest {
+            path: path.to_owned(),
+            content: content.to_owned(),
+            base_revision: None,
+            require_base_if_exists: false,
+            allow_shrink: true,
+            actor: "test".to_owned(),
+            source: None,
+        }
+    }
+
+    #[test]
+    fn apply_remote_ops_and_snapshot_track_exact_written_and_removed_disk_paths() {
+        let dir_a = TempDir::new().unwrap();
+        let dir_b = TempDir::new().unwrap();
+        let dir_c = TempDir::new().unwrap();
+        let mut a = MemoryStore::open(dir_a.path(), "dev-a").unwrap();
+        let mut b = MemoryStore::open(dir_b.path(), "dev-b").unwrap();
+        let mut c = MemoryStore::open(dir_c.path(), "dev-c").unwrap();
+
+        // A writes two pages, appends an episodic shard, and deletes one page.
+        a.write_file(make_edit("projects/alpha.md", "# Alpha\n- Keep me.\n"))
+            .unwrap();
+        a.write_file(make_edit("projects/temp.md", "# Temp\n- Remove me.\n"))
+            .unwrap();
+        let ep_path = a
+            .append_episodic_record(
+                "2026-12-02",
+                EpisodicRecord {
+                    id: "ep-track-1".to_owned(),
+                    at: "2026-12-02T10:00:00Z".to_owned(),
+                    device_id: "dev-a".to_owned(),
+                    actor: "user".to_owned(),
+                    scope: "shared".to_owned(),
+                    path: Some("projects/alpha.md".to_owned()),
+                    source_id: None,
+                    text: "Tracked remote episodic entry.".to_owned(),
+                },
+            )
+            .unwrap();
+        let (ops1, _) = a
+            .ops_since(&MemoryVersionVector::default(), 100, 1024 * 1024)
+            .unwrap();
+        let out1 = b.apply_remote_ops(&ops1, 1000).unwrap();
+        assert_eq!(
+            out1.written_paths,
+            vec![
+                ep_path.clone(),
+                "projects/alpha.md".to_owned(),
+                "projects/temp.md".to_owned()
+            ]
+        );
+        assert!(out1.removed_paths.is_empty());
+
+        // A removes projects/temp.md and forgets a sentence in projects/alpha.md.
+        a.remove_file("projects/temp.md", "ui").unwrap();
+        let (ops2, _) = a
+            .ops_since(&b.version_vector().unwrap(), 100, 1024 * 1024)
+            .unwrap();
+        let out2 = b.apply_remote_ops(&ops2, 2000).unwrap();
+        assert!(out2.written_paths.is_empty());
+        assert_eq!(out2.removed_paths, vec!["projects/temp.md".to_owned()]);
+
+        // Concurrent edit creates a conflict file tracked in written_paths.
+        a.write_file(make_edit("projects/alpha.md", "# Alpha\n- From A.\n"))
+            .unwrap();
+        b.write_file(make_edit("projects/alpha.md", "# Alpha\n- From B.\n"))
+            .unwrap();
+        let (ops_conflict, _) = a
+            .ops_since(&b.version_vector().unwrap(), 100, 1024 * 1024)
+            .unwrap();
+        let out_conflict = b.apply_remote_ops(&ops_conflict, 3000).unwrap();
+        assert_eq!(out_conflict.conflicts_created, 1);
+        assert!(
+            out_conflict
+                .written_paths
+                .iter()
+                .any(|p| p.starts_with("conflicts/")),
+            "expected conflict file in written_paths: {:?}",
+            out_conflict.written_paths
+        );
+
+        // Snapshot into C reports written paths cleanly.
+        let chunks = a.build_snapshot(256 * 1024).unwrap();
+        let mut snap_written = BTreeSet::new();
+        for (idx, ch) in chunks.iter().enumerate() {
+            let snap_out = c
+                .apply_snapshot_chunk(
+                    &ch.files,
+                    &ch.forgotten_lines,
+                    &ch.vector,
+                    idx + 1 == chunks.len(),
+                    4000,
+                )
+                .unwrap();
+            snap_written.extend(snap_out.written_paths);
+        }
+        assert!(snap_written.contains("projects/alpha.md"));
+        assert!(snap_written.contains(&ep_path));
+    }
+
+    #[test]
+    fn record_external_change_syncs_edits_and_deletes_and_blocks_secrets() {
+        let dir_a = TempDir::new().unwrap();
+        let dir_b = TempDir::new().unwrap();
+        let mut a = MemoryStore::open(dir_a.path(), "dev-a").unwrap();
+        let mut b = MemoryStore::open(dir_b.path(), "dev-b").unwrap();
+
+        // 1. External editor creates projects/obsidian.md on A.
+        let v1 = "# Obsidian Note\n- External edit v1.\n";
+        fs::create_dir_all(dir_a.path().join("projects")).unwrap();
+        fs::write(dir_a.path().join("projects/obsidian.md"), v1).unwrap();
+        let run1 = a
+            .record_external_change("projects/obsidian.md", Some(v1), "external-editor")
+            .unwrap();
+        assert!(run1.is_some());
+
+        // Sync A -> B: B receives the externally edited file cleanly.
+        let (ops1, _) = a
+            .ops_since(&b.version_vector().unwrap(), 100, 1024 * 1024)
+            .unwrap();
+        assert_eq!(ops1.len(), 1);
+        assert_eq!(ops1[0].kind, MemoryOpKind::Put);
+        let out1 = b.apply_remote_ops(&ops1, 1000).unwrap();
+        assert_eq!(out1.written_paths, vec!["projects/obsidian.md".to_owned()]);
+        assert_eq!(
+            b.read_file("projects/obsidian.md", false).unwrap().content,
+            v1
+        );
+
+        // 2. Rapid follow-up edit with `record_history = false` STILL emits a Pen 2 sync op!
+        let v2 = "# Obsidian Note\n- External edit v2 within coalesce window.\n";
+        fs::write(dir_a.path().join("projects/obsidian.md"), v2).unwrap();
+        let run2 = a
+            .record_external_change_with_history(
+                "projects/obsidian.md",
+                Some(v2),
+                "external-editor",
+                false,
+            )
+            .unwrap();
+        assert!(run2.is_none());
+        let (ops2, _) = a
+            .ops_since(&b.version_vector().unwrap(), 100, 1024 * 1024)
+            .unwrap();
+        assert_eq!(ops2.len(), 1);
+        assert_eq!(ops2[0].kind, MemoryOpKind::Put);
+        b.apply_remote_ops(&ops2, 2000).unwrap();
+        assert_eq!(
+            b.read_file("projects/obsidian.md", false).unwrap().content,
+            v2
+        );
+
+        // 3. External edit containing a secret MUST NOT emit a Pen 2 sync op.
+        let secret_body = "Token: ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\n";
+        fs::write(dir_a.path().join("projects/secret.md"), secret_body).unwrap();
+        let secret_run = a
+            .record_external_change("projects/secret.md", Some(secret_body), "external-editor")
+            .unwrap();
+        assert!(secret_run.is_none());
+        let (secret_ops, _) = a
+            .ops_since(&b.version_vector().unwrap(), 100, 1024 * 1024)
+            .unwrap();
+        assert!(
+            secret_ops.is_empty(),
+            "secrets must never be queued for sync"
+        );
+
+        // 4. External deletion of projects/obsidian.md on A emits Delete op and converges on B!
+        fs::remove_file(dir_a.path().join("projects/obsidian.md")).unwrap();
+        let del_run = a
+            .record_external_change("projects/obsidian.md", None, "external-editor")
+            .unwrap();
+        assert!(del_run.is_some());
+        let (ops3, _) = a
+            .ops_since(&b.version_vector().unwrap(), 100, 1024 * 1024)
+            .unwrap();
+        assert_eq!(ops3.len(), 1);
+        assert_eq!(ops3[0].kind, MemoryOpKind::Delete);
+        let out3 = b.apply_remote_ops(&ops3, 3000).unwrap();
+        assert_eq!(out3.removed_paths, vec!["projects/obsidian.md".to_owned()]);
+        assert_eq!(out3.conflicts_created, 0);
+        assert!(b.read_file("projects/obsidian.md", false).is_err());
+    }
+
+    #[test]
+    fn prune_expired_episodic_syncs_and_converges_without_resurrection_or_conflicts() {
+        let dir_a = TempDir::new().unwrap();
+        let dir_b = TempDir::new().unwrap();
+        let dir_c = TempDir::new().unwrap();
+        let mut a = MemoryStore::open(dir_a.path(), "dev-a").unwrap();
+        let mut b = MemoryStore::open(dir_b.path(), "dev-b").unwrap();
+        let mut c = MemoryStore::open(dir_c.path(), "dev-c").unwrap();
+
+        // Seed an old shared episodic shard, an old bot episodic shard, and a fresh shard on A.
+        let old_shared = a
+            .append_episodic_record(
+                "2026-10-01",
+                EpisodicRecord {
+                    id: "ep-old-shared".to_owned(),
+                    at: "2026-10-01T10:00:00Z".to_owned(),
+                    device_id: "dev-a".to_owned(),
+                    actor: "user".to_owned(),
+                    scope: "shared".to_owned(),
+                    path: Some("projects/alpha.md".to_owned()),
+                    source_id: None,
+                    text: "Expired shared secret note xylophone.".to_owned(),
+                },
+            )
+            .unwrap();
+        let fresh_shared = a
+            .append_episodic_record(
+                "2026-12-01",
+                EpisodicRecord {
+                    id: "ep-fresh-shared".to_owned(),
+                    at: "2026-12-01T10:00:00Z".to_owned(),
+                    device_id: "dev-a".to_owned(),
+                    actor: "user".to_owned(),
+                    scope: "shared".to_owned(),
+                    path: Some("projects/alpha.md".to_owned()),
+                    source_id: None,
+                    text: "Fresh recent note stays intact.".to_owned(),
+                },
+            )
+            .unwrap();
+
+        let bot_old_path = "bots/ops-bot/episodic/2026-10-01/dev-a.md";
+        let bot_old_md = "# Episodic Log — 2026-10-01 (device: dev-a)\n\n## 09:00 UTC · scope:bot:ops-bot\n<!-- e:01JE9BOTOLD000000000000001 at:2026-10-01T09:00:00Z device:dev-a actor:user observed:2026-10-01 scope:bot:ops-bot -->\n- Expired bot canary note quicksilver.\n";
+        atomic_write(dir_a.path(), Path::new(bot_old_path), bot_old_md.as_bytes()).unwrap();
+        a.record_local_episodic_append(bot_old_path, bot_old_md)
+            .unwrap();
+
+        // Sync initial shards A -> B.
+        let (init_ops, _) = a
+            .ops_since(&b.version_vector().unwrap(), 100, 1024 * 1024)
+            .unwrap();
+        b.apply_remote_ops(&init_ops, 1000).unwrap();
+        assert!(
+            b.read_file("episodic/2026-10-01.md", false)
+                .unwrap()
+                .content
+                .contains("xylophone")
+        );
+        assert!(
+            b.read_file(bot_old_path, false)
+                .unwrap()
+                .content
+                .contains("quicksilver")
+        );
+
+        // Capture a stale pre-prune AppendEpisodic op to test anti-resurrection later.
+        let stale_append = MemorySyncOp {
+            op_id: "dev-offline:1".to_owned(),
+            origin: "dev-offline".to_owned(),
+            seq: 1,
+            hlc: MemoryHlc { ms: 100, c: 0 },
+            path: old_shared.clone(),
+            kind: MemoryOpKind::AppendEpisodic,
+            content_sha256: None,
+            body: Some(
+                serde_json::to_string(&EpisodicRecord {
+                    id: "ep-stale-resurrect".to_owned(),
+                    at: "2026-10-01T11:00:00Z".to_owned(),
+                    device_id: "dev-offline".to_owned(),
+                    actor: "user".to_owned(),
+                    scope: "shared".to_owned(),
+                    path: None,
+                    source_id: None,
+                    text: "Stale zombie note must not resurrect.".to_owned(),
+                })
+                .unwrap(),
+            ),
+            forget_target: None,
+            base_hlc: None,
+            base_origin: None,
+        };
+
+        // Prune expired shards (> 30d) on A.
+        let now = Utc.with_ymd_and_hms(2026, 12, 2, 12, 0, 0).unwrap();
+        let prune_res = a
+            .prune_expired_episodic(MemoryEpisodicRetention::Days30, now)
+            .unwrap();
+        assert_eq!(prune_res.pruned_shards, 2);
+        assert_eq!(
+            prune_res.modified_paths,
+            vec![bot_old_path.to_owned(), old_shared.clone()]
+        );
+        assert_eq!(prune_res.tombstone_ids.len(), 2);
+
+        // Sync prune ops A -> B.
+        let (prune_ops, _) = a
+            .ops_since(&b.version_vector().unwrap(), 100, 1024 * 1024)
+            .unwrap();
+        assert!(
+            prune_ops.iter().any(|op| op.kind == MemoryOpKind::Forget),
+            "prune must emit Forget ops"
+        );
+        assert!(
+            prune_ops.iter().any(|op| op.kind == MemoryOpKind::Put),
+            "prune must emit stub Put ops"
+        );
+        let apply_out = b.apply_remote_ops(&prune_ops, 5000).unwrap();
+        assert_eq!(apply_out.conflicts_created, 0);
+        assert_eq!(
+            apply_out.written_paths,
+            vec![bot_old_path.to_owned(), old_shared.clone()]
+        );
+
+        // Both A and B have identical provenance stubs and zero expired plaintext!
+        for (label, store) in [("A", &a), ("B", &b)] {
+            let shared_raw = fs::read_to_string(store.root().join(&old_shared)).unwrap();
+            assert!(is_pruned_stub(&shared_raw), "{label} shared stub missing");
+            assert!(
+                !shared_raw.contains("xylophone"),
+                "{label} leaked expired shared text"
+            );
+
+            let bot_raw = fs::read_to_string(store.root().join(bot_old_path)).unwrap();
+            assert!(is_pruned_stub(&bot_raw), "{label} bot stub missing");
+            assert!(
+                !bot_raw.contains("quicksilver"),
+                "{label} leaked expired bot text"
+            );
+
+            let fresh_raw = fs::read_to_string(store.root().join(&fresh_shared)).unwrap();
+            assert!(
+                fresh_raw.contains("Fresh recent note stays intact."),
+                "{label}"
+            );
+        }
+
+        // Stale AppendEpisodic arriving on B after pruning MUST NOT resurrect raw entries!
+        b.apply_remote_ops(&[stale_append], 6000).unwrap();
+        let b_shared_after = fs::read_to_string(b.root().join(&old_shared)).unwrap();
+        assert!(is_pruned_stub(&b_shared_after));
+        assert!(!b_shared_after.contains("zombie"));
+
+        // Snapshot from A to brand-new Peer C also delivers the pruned stubs cleanly!
+        let chunks = a.build_snapshot(256 * 1024).unwrap();
+        for (idx, ch) in chunks.iter().enumerate() {
+            let snap_out = c
+                .apply_snapshot_chunk(
+                    &ch.files,
+                    &ch.forgotten_lines,
+                    &ch.vector,
+                    idx + 1 == chunks.len(),
+                    7000,
+                )
+                .unwrap();
+            assert_eq!(snap_out.conflicts_created, 0);
+        }
+        let c_shared = fs::read_to_string(c.root().join(&old_shared)).unwrap();
+        assert!(is_pruned_stub(&c_shared));
+        assert!(!c_shared.contains("xylophone"));
+        let c_bot = fs::read_to_string(c.root().join(bot_old_path)).unwrap();
+        assert!(is_pruned_stub(&c_bot));
+        assert!(!c_bot.contains("quicksilver"));
+    }
+
+    #[test]
+    fn remote_sync_bot_episodic_shard_indexes_in_bot_scope_only_and_not_shared_scope() {
+        let dir_a = TempDir::new().unwrap();
+        let dir_b = TempDir::new().unwrap();
+        let mut a = MemoryStore::open(dir_a.path(), "dev-a").unwrap();
+        let mut b = MemoryStore::open(dir_b.path(), "dev-b").unwrap();
+
+        let bot_shard = episodic::bot_shard_logical_path("ops-bot", "2026-12-02", "dev-a").unwrap();
+        assert_eq!(bot_shard, "bots/ops-bot/episodic/2026-12-02/dev-a.md");
+
+        let entry_md = "\
+# Episodic Log — 2026-12-02 (device: dev-a)
+
+## 14:30 UTC · scope:bot:ops-bot
+<!-- e:01JE9BOTSYNC00000000000001 at:2026-12-02T14:30:00Z device:dev-a actor:user observed:2026-12-02 scope:bot:ops-bot -->
+- Verify cobalt_nebula canary metrics before promoting Seoul cluster.
+";
+        atomic_write(dir_a.path(), Path::new(&bot_shard), entry_md.as_bytes()).unwrap();
+        a.record_local_episodic_append(&bot_shard, entry_md)
+            .unwrap();
+
+        // Sync A -> B.
+        let (ops, _) = a
+            .ops_since(&b.version_vector().unwrap(), 100, 1024 * 1024)
+            .unwrap();
+        assert_eq!(ops.len(), 1);
+        assert_eq!(ops[0].kind, MemoryOpKind::AppendEpisodic);
+        assert_eq!(ops[0].path, bot_shard);
+
+        let out = b.apply_remote_ops(&ops, 2000).unwrap();
+        assert_eq!(out.written_paths, vec![bot_shard.clone()]);
+
+        // Verify shared episodic directory was NOT created or polluted on B!
+        assert!(!b.root().join("episodic").exists());
+        assert!(b.read_file("episodic/2026-12-02.md", false).is_err());
+
+        // Verify FTS5 indexed the exact bot shard path on B immediately (without needing rebuild_index).
+        let fts_hits = b.index.query_fts("\"cobalt_nebula\"", 10).unwrap();
+        assert_eq!(fts_hits.len(), 1);
+        assert_eq!(fts_hits[0].path, bot_shard);
+
+        // Search in `ops-bot` scope finds the synced bot episodic shard!
+        let bot_hits = b
+            .search_v2(
+                HybridSearchV2Request {
+                    query: "cobalt_nebula canary".to_owned(),
+                    bot_id: Some("ops-bot".to_owned()),
+                    exclude_shared_memory: true,
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap();
+        assert_eq!(bot_hits.hits.len(), 1);
+        assert_eq!(bot_hits.hits[0].path, bot_shard);
+
+        // Search in shared scope (`bot_id: None, include_bots: false`) MUST NOT see it!
+        let shared_hits = b
+            .search_v2(
+                HybridSearchV2Request {
+                    query: "cobalt_nebula canary".to_owned(),
+                    bot_id: None,
+                    include_bots: false,
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap();
+        assert!(
+            shared_hits.hits.is_empty(),
+            "bot episodic shard must never leak into shared scope: {:?}",
+            shared_hits.hits
+        );
+
+        // Search in a different bot's scope MUST NOT see it!
+        let other_bot_hits = b
+            .search_v2(
+                HybridSearchV2Request {
+                    query: "cobalt_nebula canary".to_owned(),
+                    bot_id: Some("finance-bot".to_owned()),
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap();
+        assert!(other_bot_hits.hits.is_empty());
+
+        // Rebuild index preserves the bot episodic shard in FTS5!
+        b.rebuild_index().unwrap();
+        let fts_after_rebuild = b.index.query_fts("\"cobalt_nebula\"", 10).unwrap();
+        assert_eq!(fts_after_rebuild.len(), 1);
+        assert_eq!(fts_after_rebuild[0].path, bot_shard);
     }
 }

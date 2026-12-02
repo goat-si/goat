@@ -780,18 +780,22 @@ impl SyncDb {
         }
 
         for (origin, ack_seq) in min_acked {
-            let (cnt, bytes): (i64, i64) = self.conn.query_row(
-                "SELECT COUNT(*), COALESCE(SUM(byte_size), 0)
+            let (cnt, bytes, max_deleted_seq): (i64, i64, Option<i64>) = self.conn.query_row(
+                "SELECT COUNT(*), COALESCE(SUM(byte_size), 0), MAX(seq)
                  FROM sync_ops WHERE origin = ?1 AND seq <= ?2",
                 params![origin, ack_seq as i64],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )?;
             if cnt > 0 {
                 self.conn.execute(
                     "DELETE FROM sync_ops WHERE origin = ?1 AND seq <= ?2",
                     params![origin, ack_seq as i64],
                 )?;
-                self.advance_floor_vector(&origin, ack_seq)?;
+                if let Some(max_seq) = max_deleted_seq
+                    && max_seq > 0
+                {
+                    self.advance_floor_vector(&origin, max_seq as u64)?;
+                }
                 outcome.ack_deleted_ops = outcome.ack_deleted_ops.saturating_add(cnt as u32);
                 outcome.reclaimed_bytes =
                     outcome.reclaimed_bytes.saturating_add(bytes.max(0) as u64);
@@ -959,12 +963,23 @@ impl SyncDb {
                 .collect()
         };
 
+        let mut purged_sync_ops = false;
         for (origin, seq) in to_delete_ops {
             let n = self.conn.execute(
                 "DELETE FROM sync_ops WHERE origin = ?1 AND seq = ?2",
                 params![origin, seq],
             )?;
-            purged = purged.saturating_add(n as u32);
+            if n > 0 {
+                // Advance the compaction floor past the purged op so a lagging peer that never
+                // saw `seq` recovers via a clean post-forget snapshot instead of wedging forever
+                // waiting for the permanently purged sequence gap.
+                self.advance_floor_vector(&origin, seq.max(0) as u64)?;
+                purged_sync_ops = true;
+                purged = purged.saturating_add(n as u32);
+            }
+        }
+        if purged_sync_ops {
+            self.mark_lagging_peers_snapshot_required()?;
         }
 
         // 2. Purge matching `sync_inbox` rows.
@@ -1373,5 +1388,39 @@ mod tests {
                 "expected sync WAL to be truncated to 0 bytes after checkpoint"
             );
         }
+    }
+
+    #[test]
+    fn gc_acked_ops_never_advances_floor_past_actually_deleted_seq() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = SyncDb::open(dir.path(), "dev-b", SyncLimits::default()).unwrap();
+
+        // Store relay op (dev-a, seq=1) on dev-b.
+        let relay_op = MemorySyncOp {
+            op_id: "dev-a:1".to_owned(),
+            origin: "dev-a".to_owned(),
+            seq: 1,
+            hlc: MemoryHlc { ms: 1000, c: 0 },
+            path: "projects/alpha.md".to_owned(),
+            kind: MemoryOpKind::Put,
+            content_sha256: None,
+            body: Some("# Alpha\n".to_owned()),
+            forget_target: None,
+            base_hlc: None,
+            base_origin: None,
+        };
+        db.store_relay_op(&relay_op, 1000).unwrap();
+        db.advance_version_vector("dev-a", 1).unwrap();
+
+        // Peer dev-a reconnects advertising {dev-a: 5} (ops 2..=5 not yet received by dev-b!).
+        let mut peer_vec = MemoryVersionVector::default();
+        peer_vec.entries.insert("dev-a".to_owned(), 5);
+        let gc = db
+            .record_peer_ack("dev-a", None, None, &peer_vec, 2000)
+            .unwrap();
+        assert_eq!(gc.ack_deleted_ops, 1);
+
+        // Floor MUST be 1 (the max seq actually deleted), NEVER 5!
+        assert_eq!(db.floor_vector().unwrap().get("dev-a"), 1);
     }
 }

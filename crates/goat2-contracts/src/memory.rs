@@ -447,20 +447,41 @@ pub struct MemoryEffectivePromptPreview {
     pub rendered: String,
 }
 
-fn is_false(value: &bool) -> bool {
-    !*value
+/// Staged `MEMORY.md` update awaiting explicit user approval before committing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryPendingL1Approval {
+    pub run_id: String,
+    pub at: String,
+    pub base_sha256: String,
+    pub proposed_content: String,
+    pub unified_diff: String,
 }
 
-fn is_zero_u32(value: &u32) -> bool {
-    *value == 0
+/// Outcome of approving or rejecting a staged `MEMORY.md` dreaming proposal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryPendingL1ActionResult {
+    pub approved: bool,
+    pub applied: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub revision: Option<String>,
 }
 
-fn is_default_semantic(value: &MemorySemanticStatus) -> bool {
-    *value == MemorySemanticStatus::default()
-}
-
-fn is_default_retention(value: &MemoryEpisodicRetention) -> bool {
-    *value == MemoryEpisodicRetention::default()
+/// Per-device purge progress for one permanent forget tombstone (`N/M devices`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryTombstonePurgeProgress {
+    pub tombstone_id: String,
+    #[serde(default)]
+    pub acked_devices: Vec<String>,
+    pub total_devices: u32,
+    #[serde(default)]
+    pub pending_devices: Vec<String>,
 }
 
 /// Live status snapshot for the memory subsystem and its multi-device sync engine.
@@ -482,18 +503,23 @@ pub struct MemoryStatusSnapshot {
     pub updated_at: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub memory_root_path: String,
-    #[serde(default, skip_serializing_if = "is_default_semantic")]
+    #[serde(default)]
+    #[ts(optional, as = "Option<MemorySemanticStatus>")]
     pub semantic: MemorySemanticStatus,
-    #[serde(default, skip_serializing_if = "is_default_retention")]
+    #[serde(default)]
+    #[ts(optional, as = "Option<MemoryEpisodicRetention>")]
     pub episodic_retention: MemoryEpisodicRetention,
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default)]
+    #[ts(optional, as = "Option<bool>")]
     pub dream_enabled: bool,
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default)]
+    #[ts(optional, as = "Option<bool>")]
     pub dream_require_l1_approval: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub dream_leader_device: Option<String>,
-    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    #[serde(default)]
+    #[ts(optional, as = "Option<u32>")]
     pub dream_pending_sessions: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -501,8 +527,15 @@ pub struct MemoryStatusSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub dream_stage: Option<String>,
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default)]
+    #[ts(optional, as = "Option<bool>")]
     pub has_git_dir: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pending_l1_approval: Option<MemoryPendingL1Approval>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<MemoryTombstonePurgeProgress>>")]
+    pub tombstone_purge_progress: Vec<MemoryTombstonePurgeProgress>,
 }
 
 /// Result of running memory and sync journal compaction.

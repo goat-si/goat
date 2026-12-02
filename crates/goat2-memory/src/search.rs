@@ -728,6 +728,23 @@ fn best_excerpt_for_fts(content: &str, terms: &QueryTerms) -> (u32, u32, String)
             return (ln, ln, clip_excerpt(line));
         }
     }
+    // For pure semantic hits (zero lexical term overlap), skip metadata comments, headings,
+    // and blank lines so the excerpt surfaces the actual fact text rather than an HTML comment.
+    for (idx, line) in content.lines().enumerate() {
+        let trimmed = line.trim();
+        let is_html_comment = trimmed.starts_with("<!--") && trimmed.ends_with("-->");
+        if !trimmed.is_empty() && trimmed != "---" && !trimmed.starts_with('#') && !is_html_comment
+        {
+            let ln = (idx + 1) as u32;
+            return (ln, ln, clip_excerpt(line));
+        }
+    }
+    for (idx, line) in content.lines().enumerate() {
+        if !line.trim().is_empty() {
+            let ln = (idx + 1) as u32;
+            return (ln, ln, clip_excerpt(line));
+        }
+    }
     let first = content.lines().next().unwrap_or("");
     (1, 1, clip_excerpt(first))
 }
@@ -1162,7 +1179,9 @@ fn doc_matches_filter_v2(doc: &SearchableDoc, req: &HybridSearchV2Request) -> bo
         .filter(|s| !s.is_empty())
     {
         let own_bot_prefix = format!("bots/{bid}/");
-        let is_own_bot = doc.path.starts_with(&own_bot_prefix);
+        let sanitized_bot_prefix = format!("bots/{}/", crate::paths::sanitize_slug(bid));
+        let is_own_bot =
+            doc.path.starts_with(&own_bot_prefix) || doc.path.starts_with(&sanitized_bot_prefix);
         let is_any_bot = doc.path.starts_with("bots/");
         if is_any_bot && !is_own_bot {
             return false;

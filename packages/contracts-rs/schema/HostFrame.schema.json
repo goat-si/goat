@@ -1679,6 +1679,17 @@
             "null"
           ]
         },
+        "memoryPendingL1": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MemoryPendingL1ActionResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of `memory_approve_pending_l1` or `memory_reject_pending_l1`."
+        },
         "memoryRebuildIndex": {
           "anyOf": [
             {
@@ -7300,6 +7311,62 @@
       ],
       "type": "string"
     },
+    "MemoryPendingL1ActionResult": {
+      "description": "Outcome of approving or rejecting a staged `MEMORY.md` dreaming proposal.",
+      "properties": {
+        "applied": {
+          "type": "boolean"
+        },
+        "approved": {
+          "type": "boolean"
+        },
+        "revision": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "runId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "approved",
+        "applied"
+      ],
+      "type": "object"
+    },
+    "MemoryPendingL1Approval": {
+      "description": "Staged `MEMORY.md` update awaiting explicit user approval before committing.",
+      "properties": {
+        "at": {
+          "type": "string"
+        },
+        "baseSha256": {
+          "type": "string"
+        },
+        "proposedContent": {
+          "type": "string"
+        },
+        "runId": {
+          "type": "string"
+        },
+        "unifiedDiff": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "runId",
+        "at",
+        "baseSha256",
+        "proposedContent",
+        "unifiedDiff"
+      ],
+      "type": "object"
+    },
     "MemoryRebuildIndexResult": {
       "description": "Result of rebuilding the derived memory FTS index.",
       "properties": {
@@ -7559,6 +7626,7 @@
           "type": "string"
         },
         "dreamEnabled": {
+          "default": false,
           "type": "boolean"
         },
         "dreamLastRunAt": {
@@ -7574,12 +7642,14 @@
           ]
         },
         "dreamPendingSessions": {
+          "default": 0,
           "format": "uint32",
           "maximum": 4294967295,
           "minimum": 0,
           "type": "integer"
         },
         "dreamRequireL1Approval": {
+          "default": false,
           "type": "boolean"
         },
         "dreamStage": {
@@ -7592,7 +7662,8 @@
           "type": "boolean"
         },
         "episodicRetention": {
-          "$ref": "#/$defs/MemoryEpisodicRetention"
+          "$ref": "#/$defs/MemoryEpisodicRetention",
+          "default": "90d"
         },
         "fileCount": {
           "format": "uint32",
@@ -7601,6 +7672,7 @@
           "type": "integer"
         },
         "hasGitDir": {
+          "default": false,
           "type": "boolean"
         },
         "indexError": {
@@ -7615,8 +7687,26 @@
         "memoryRootPath": {
           "type": "string"
         },
+        "pendingL1Approval": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MemoryPendingL1Approval"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "semantic": {
-          "$ref": "#/$defs/MemorySemanticStatus"
+          "$ref": "#/$defs/MemorySemanticStatus",
+          "default": {
+            "enabled": false,
+            "indexedChunks": 0,
+            "modelId": "hotchpotch/bekko-embedding-v1-a8m",
+            "ramBytes": 0,
+            "staleFiles": 0,
+            "state": "not_downloaded"
+          }
         },
         "sync": {
           "$ref": "#/$defs/MemorySyncStatusSnapshot"
@@ -7629,6 +7719,12 @@
           "maximum": 4294967295,
           "minimum": 0,
           "type": "integer"
+        },
+        "tombstonePurgeProgress": {
+          "items": {
+            "$ref": "#/$defs/MemoryTombstonePurgeProgress"
+          },
+          "type": "array"
         },
         "updatedAt": {
           "type": "string"
@@ -7773,6 +7869,39 @@
         "journalBytes",
         "inboxOps",
         "snapshotNeeded"
+      ],
+      "type": "object"
+    },
+    "MemoryTombstonePurgeProgress": {
+      "description": "Per-device purge progress for one permanent forget tombstone (`N/M devices`).",
+      "properties": {
+        "ackedDevices": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "pendingDevices": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tombstoneId": {
+          "type": "string"
+        },
+        "totalDevices": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "tombstoneId",
+        "totalDevices"
       ],
       "type": "object"
     },

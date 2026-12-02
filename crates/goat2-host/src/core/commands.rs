@@ -2492,6 +2492,8 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::MemoryRebuildIndex { .. }
         | Command::MemoryDreamNow { .. }
         | Command::MemoryCancelDream { .. }
+        | Command::MemoryApprovePendingL1 { .. }
+        | Command::MemoryRejectPendingL1 { .. }
         | Command::MemoryListHistoryRuns { .. }
         | Command::MemoryRevertRun { .. }
         | Command::MemoryRemoveFile { .. }
@@ -2929,6 +2931,12 @@ async fn execute_11(host: &Host, frame: Command) -> Executed {
             crate::memory::commands::dream_now(mem, dry_run).await
         }
         Command::MemoryCancelDream { .. } => crate::memory::commands::cancel_dream(mem).await,
+        Command::MemoryApprovePendingL1 { run_id, .. } => {
+            crate::memory::commands::approve_pending_l1(mem, run_id).await
+        }
+        Command::MemoryRejectPendingL1 { run_id, .. } => {
+            crate::memory::commands::reject_pending_l1(mem, run_id).await
+        }
         Command::MemoryListHistoryRuns { limit, kind, .. } => {
             crate::memory::commands::list_history_runs(mem, limit, kind).await
         }

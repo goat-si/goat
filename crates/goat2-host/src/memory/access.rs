@@ -4,7 +4,7 @@
 //! `HostSettings::memory_enabled`, and any host-captured thread ceiling) — never from MCP tool
 //! arguments.
 
-use goat2_contracts::{MemoryAccessCeiling, ThreadId, ThreadKind};
+use goat2_contracts::{MemoryAccessCeiling, MemoryScope, ThreadId, ThreadKind};
 
 use crate::api::{Caller, ErrorCode, SurfaceError};
 
@@ -123,12 +123,67 @@ pub fn authorize_caller(
     Ok(effective)
 }
 
+/// Authoritative bot isolation context resolved server-side from the caller's thread lineage
+/// (`core::actor::resolve_owning_bot`), never from MCP tool arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BotMemoryScope {
+    /// Owning bot ID when the caller is a bot thread or descended from a bot thread
+    /// (via `parent`, `launched_by`, or `side_chat_of`).
+    pub bot_id: Option<String>,
+    /// True when the owning bot enforces strict bidirectional shared-memory isolation.
+    pub exclude_shared_memory: bool,
+}
+
+impl BotMemoryScope {
+    pub fn for_bot(bot_id: impl Into<String>, exclude_shared_memory: bool) -> Self {
+        Self {
+            bot_id: Some(bot_id.into()),
+            exclude_shared_memory,
+        }
+    }
+
+    pub fn owns_bot_dir(&self, target_bot: &str) -> bool {
+        let Some(own) = self
+            .bot_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return false;
+        };
+        !target_bot.is_empty()
+            && (target_bot == own || target_bot == goat2_memory::paths::sanitize_slug(own))
+    }
+}
+
+fn normalize_memory_rel_path(path: &str) -> Result<String, MemoryAccessError> {
+    let replaced = path.trim().replace('\\', "/");
+    let mut s = replaced.as_str();
+    loop {
+        if let Some(rest) = s.strip_prefix("./") {
+            s = rest;
+        } else if let Some(rest) = s.strip_prefix('/') {
+            s = rest;
+        } else {
+            break;
+        }
+    }
+    if s.split('/').any(|seg| seg == "..") {
+        return Err(MemoryAccessError {
+            code: ErrorCode::InvalidRequest,
+            reason: "memory_path_invalid",
+            message: format!("Invalid memory path {path}: path traversal is not allowed."),
+        });
+    }
+    Ok(s.to_owned())
+}
+
 /// Enforces that `threads/<id>.md` is only accessible from that exact caller thread.
 pub fn authorize_thread_path(
     caller_thread_id: &ThreadId,
     path: &str,
 ) -> Result<(), MemoryAccessError> {
-    let normalized = path.trim().replace('\\', "/");
+    let normalized = normalize_memory_rel_path(path)?;
     let Some(rest) = normalized.strip_prefix("threads/") else {
         return Ok(());
     };
@@ -141,6 +196,120 @@ pub fn authorize_thread_path(
                 .to_owned(),
         });
     }
+    Ok(())
+}
+
+/// Enforces strict per-bot and bidirectional `exclude_shared_memory` path isolation:
+/// - `threads/<other>.md` is always refused.
+/// - `bots/<botId>/*` is refused unless `scope` owns `<botId>` (blocks both cross-bot access and
+///   non-bot threads reading/writing private bot memory via MCP).
+/// - When `scope.exclude_shared_memory == true`, every path outside `bots/<ownBotId>/*` and
+///   `threads/<callerThreadId>.md` is refused.
+pub fn authorize_bot_path(
+    caller_thread_id: &ThreadId,
+    scope: &BotMemoryScope,
+    path: &str,
+) -> Result<(), MemoryAccessError> {
+    authorize_thread_path(caller_thread_id, path)?;
+    let normalized = normalize_memory_rel_path(path)?;
+
+    let is_own_thread = normalized == format!("threads/{}.md", caller_thread_id.as_str());
+    let bot_owner = if normalized == "bots" {
+        Some("")
+    } else {
+        normalized
+            .strip_prefix("bots/")
+            .map(|rest| rest.split('/').next().unwrap_or(""))
+    };
+
+    if let Some(owner) = bot_owner
+        && !scope.owns_bot_dir(owner)
+    {
+        return Err(MemoryAccessError {
+            code: ErrorCode::PermissionDenied,
+            reason: "capability_denied",
+            message:
+                "Bot memory files under bots/<botId>/ may only be accessed by their owning bot."
+                    .to_owned(),
+        });
+    }
+
+    if scope.exclude_shared_memory {
+        let is_own_bot = bot_owner.is_some_and(|owner| scope.owns_bot_dir(owner));
+        if !is_own_bot && !is_own_thread {
+            return Err(MemoryAccessError {
+                code: ErrorCode::PermissionDenied,
+                reason: "capability_denied",
+                message: "Isolated bot (excludeSharedMemory=true) cannot access shared memory outside its own bots/<botId>/ or threads/<threadId>.md scope."
+                    .to_owned(),
+            });
+        }
+    }
+
+    Ok(())
+}
+
+/// Enforces bidirectional isolation on `memory.remember`: isolated bots cannot write to shared
+/// `user` or `project` scopes (only `thread` scope is allowed via `memory.remember`).
+pub fn authorize_bot_remember_scope(
+    scope: &BotMemoryScope,
+    mem_scope: MemoryScope,
+) -> Result<(), MemoryAccessError> {
+    if scope.exclude_shared_memory && mem_scope != MemoryScope::Thread {
+        return Err(MemoryAccessError {
+            code: ErrorCode::PermissionDenied,
+            reason: "capability_denied",
+            message: "Isolated bot (excludeSharedMemory=true) cannot write to shared user or project memory; use scope:\"thread\" or edit bots/<ownBotId>/."
+                .to_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// Enforces strict thread and bot isolation on `memory.forget`:
+/// - Any explicit `path` must satisfy [`authorize_bot_path`].
+/// - Isolated bots (`exclude_shared_memory == true`) MUST supply an allowed `path` inside
+///   `bots/<ownBotId>/` or `threads/<callerThreadId>.md` and cannot run unscoped shared forgets.
+/// - `sourceId` targeting another thread (`thread:<other>`) or another bot (`bot:<other>`) is refused.
+pub fn authorize_bot_forget(
+    caller_thread_id: &ThreadId,
+    scope: &BotMemoryScope,
+    path: Option<&str>,
+    source_id: Option<&str>,
+) -> Result<(), MemoryAccessError> {
+    if let Some(p) = path {
+        authorize_bot_path(caller_thread_id, scope, p)?;
+    } else if scope.exclude_shared_memory {
+        return Err(MemoryAccessError {
+            code: ErrorCode::PermissionDenied,
+            reason: "capability_denied",
+            message: "Isolated bot (excludeSharedMemory=true) cannot run unscoped memory.forget across shared memory; specify a path inside bots/<ownBotId>/ or threads/<ownThreadId>.md."
+                .to_owned(),
+        });
+    }
+
+    if let Some(src) = source_id {
+        let trimmed = src.trim();
+        if let Some(target_tid) = trimmed.strip_prefix("thread:")
+            && target_tid != caller_thread_id.as_str()
+        {
+            return Err(MemoryAccessError {
+                code: ErrorCode::PermissionDenied,
+                reason: "capability_denied",
+                message: "Cannot forget memories scoped to another thread's sourceId.".to_owned(),
+            });
+        }
+        if let Some(target_bot) = trimmed.strip_prefix("bot:")
+            && !scope.owns_bot_dir(target_bot)
+        {
+            return Err(MemoryAccessError {
+                code: ErrorCode::PermissionDenied,
+                reason: "capability_denied",
+                message: "Cannot forget memories scoped to another bot's sourceId.".to_owned(),
+            });
+        }
+    }
+
     Ok(())
 }
 
@@ -159,4 +328,79 @@ pub fn authorize_thread_filter(
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bot_path_isolation_blocks_cross_bot_and_shared_when_excluded() {
+        let tid = ThreadId::new("thr-1");
+        let user_scope = BotMemoryScope::default();
+        assert!(authorize_bot_path(&tid, &user_scope, "MEMORY.md").is_ok());
+        assert!(authorize_bot_path(&tid, &user_scope, "projects/goat2.md").is_ok());
+        assert!(authorize_bot_path(&tid, &user_scope, "threads/thr-1.md").is_ok());
+        assert!(authorize_bot_path(&tid, &user_scope, "threads/thr-2.md").is_err());
+        assert!(authorize_bot_path(&tid, &user_scope, "bots/alpha/MEMORY.md").is_err());
+
+        let shared_bot = BotMemoryScope::for_bot("bot-alpha", false);
+        assert!(authorize_bot_path(&tid, &shared_bot, "bots/bot-alpha/MEMORY.md").is_ok());
+        assert!(authorize_bot_path(&tid, &shared_bot, "MEMORY.md").is_ok());
+        assert!(authorize_bot_path(&tid, &shared_bot, "bots/bot-beta/MEMORY.md").is_err());
+        assert!(
+            authorize_bot_path(&tid, &shared_bot, "bots/bot-alpha/../bot-beta/MEMORY.md").is_err()
+        );
+
+        let isolated_bot = BotMemoryScope::for_bot("bot-alpha", true);
+        assert!(authorize_bot_path(&tid, &isolated_bot, "bots/bot-alpha/MEMORY.md").is_ok());
+        assert!(
+            authorize_bot_path(&tid, &isolated_bot, "bots/bot-alpha/routines/nightly.md").is_ok()
+        );
+        assert!(authorize_bot_path(&tid, &isolated_bot, "threads/thr-1.md").is_ok());
+        for forbidden in [
+            "USER.md",
+            "MEMORY.md",
+            "projects/goat2.md",
+            "concepts/arch.md",
+            "episodic/2026-12-01/dev.md",
+            "bots/bot-beta/MEMORY.md",
+            "threads/thr-2.md",
+        ] {
+            let err = authorize_bot_path(&tid, &isolated_bot, forbidden)
+                .expect_err(&format!("expected isolated bot denied for {forbidden}"));
+            assert_eq!(err.code, ErrorCode::PermissionDenied);
+            assert_eq!(err.reason, "capability_denied");
+        }
+    }
+
+    #[test]
+    fn bot_remember_and_forget_enforce_bidirectional_isolation() {
+        let tid = ThreadId::new("thr-iso");
+        let isolated = BotMemoryScope::for_bot("bot-alpha", true);
+
+        assert!(authorize_bot_remember_scope(&isolated, MemoryScope::User).is_err());
+        assert!(authorize_bot_remember_scope(&isolated, MemoryScope::Project).is_err());
+        assert!(authorize_bot_remember_scope(&isolated, MemoryScope::Thread).is_ok());
+
+        // Unscoped forget is refused for isolated bots.
+        assert!(authorize_bot_forget(&tid, &isolated, None, None).is_err());
+        assert!(authorize_bot_forget(&tid, &isolated, Some("MEMORY.md"), None).is_err());
+        assert!(
+            authorize_bot_forget(&tid, &isolated, Some("bots/bot-beta/MEMORY.md"), None).is_err()
+        );
+        assert!(
+            authorize_bot_forget(&tid, &isolated, Some("bots/bot-alpha/MEMORY.md"), None).is_ok()
+        );
+        assert!(authorize_bot_forget(&tid, &isolated, Some("threads/thr-iso.md"), None).is_ok());
+        assert!(
+            authorize_bot_forget(
+                &tid,
+                &isolated,
+                Some("bots/bot-alpha/MEMORY.md"),
+                Some("bot:bot-beta")
+            )
+            .is_err()
+        );
+    }
 }

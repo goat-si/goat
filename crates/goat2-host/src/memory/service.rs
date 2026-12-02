@@ -13,12 +13,14 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use goat2_contracts::limits::MEMORY_STATUS_DEBOUNCE_MS;
 use goat2_contracts::{
     BotNoteSearchResult, ChannelListBotNotesResult, MemoryAccessCeiling, MemoryCompactResult,
-    MemoryDreamReport, MemoryEditResult, MemoryEffectivePromptPreview, MemoryEpisodicRetention,
-    MemoryFileDocument, MemoryFileEntry, MemoryForgetResult, MemoryHistoryRun,
-    MemoryHistoryRunFileDiff, MemoryHistoryRunKind, MemoryOpKind, MemoryRebuildIndexResult,
+    MemoryDreamReport, MemoryDreamStatus, MemoryEditResult, MemoryEffectivePromptPreview,
+    MemoryEpisodicRetention, MemoryFileDocument, MemoryFileEntry, MemoryForgetResult,
+    MemoryHistoryRun, MemoryHistoryRunFileDiff, MemoryHistoryRunKind, MemoryOpKind,
+    MemoryPendingL1ActionResult, MemoryPendingL1Approval, MemoryRebuildIndexResult,
     MemoryRememberResult, MemoryRevertResult, MemorySearchResult, MemorySemanticStatus,
     MemorySnapshotFile, MemorySourceResult, MemoryStatusSnapshot, MemorySyncOp,
-    MemorySyncPeerState, MemoryVersionVector, ThreadId, TurnMemoryReceipt,
+    MemorySyncPeerState, MemoryTombstonePurgeProgress, MemoryVersionVector, ThreadId,
+    TurnMemoryReceipt,
 };
 use goat2_memory::io::resolve_page_id;
 use goat2_memory::paths::{resolve_no_symlinks, sanitize_slug};
@@ -53,14 +55,7 @@ const TOMBSTONE_ACKS_REL_PATH: &str = ".sync/tombstone_acks.json";
 const BEKKO_IDLE_REAPER_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Per-device purge progress for one permanent forget tombstone (`N/M devices`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TombstonePurgeProgress {
-    pub tombstone_id: String,
-    pub acked_devices: Vec<String>,
-    pub total_devices: u32,
-    pub pending_devices: Vec<String>,
-}
+pub type TombstonePurgeProgress = MemoryTombstonePurgeProgress;
 
 /// Returns current Unix timestamp in milliseconds.
 pub fn now_unix_ms() -> u64 {
@@ -128,15 +123,35 @@ impl MemoryService {
             sanitized_device.clone(),
         )));
         let model_manager = BekkoModelManager::new(data_dir.clone(), true);
-        let initial_status = store.status_snapshot(memory_enabled, memory_sync_enabled)?;
+        let mut initial_status = store.status_snapshot(memory_enabled, memory_sync_enabled)?;
+        let initial_cursor = dream.cursor_store().load().unwrap_or_default();
+        let initial_pending_l1 = dream.pending_l1_approval().ok().flatten();
+        let mut initial_semantic = model_manager.status();
+        initial_semantic.indexed_chunks = initial_semantic
+            .indexed_chunks
+            .max(initial_status.semantic.indexed_chunks);
+        initial_status.memory_root_path = root.display().to_string();
+        initial_status.semantic = initial_semantic;
+        initial_status.episodic_retention = MemoryEpisodicRetention::Days90;
+        initial_status.dream_enabled = true;
+        initial_status.dream_require_l1_approval = true;
+        initial_status.dream_leader_device = Some(sanitized_device.clone());
+        initial_status.dream_pending_sessions = initial_cursor.completed_sessions_since_dream;
+        initial_status.dream_last_run_at = initial_cursor.last_dream_at;
+        initial_status.dream_stage = dream.current_stage().map(|s| s.as_str().to_owned());
+        initial_status.has_git_dir = root.join(".git").exists();
+        initial_status.pending_l1_approval = initial_pending_l1;
+        initial_status.tombstone_purge_progress =
+            compute_tombstone_purge_progress(&root, &sanitized_device);
         let (status_tx, _) = watch::channel(initial_status);
         let (sync_triggers, _) = broadcast::channel(64);
+        let receipts = Arc::new(TurnMemoryReceiptStore::with_memory_root(root.clone()));
         Ok(Arc::new(Self {
             data_dir,
             memory_root: root,
             device_id: sanitized_device,
             store: Arc::new(Mutex::new(store)),
-            receipts: Arc::new(TurnMemoryReceiptStore::new()),
+            receipts,
             bot_notes: Arc::new(bot_notes),
             dream,
             model_manager,
@@ -221,6 +236,70 @@ impl MemoryService {
         self.dream.cancel_current_dream()
     }
 
+    /// Loads any staged `MEMORY.md` dreaming proposal awaiting explicit user approval.
+    pub fn pending_l1_approval(&self) -> Result<Option<MemoryPendingL1Approval>, MemoryError> {
+        self.dream.pending_l1_approval()
+    }
+
+    /// Approves and commits a staged `MEMORY.md` dreaming proposal, then refreshes status.
+    pub async fn approve_pending_l1_approval(
+        &self,
+        expected_run_id: Option<String>,
+    ) -> Result<MemoryPendingL1ActionResult, MemoryError> {
+        let applied = self
+            .dream
+            .approve_pending_l1_matching(self, expected_run_id.as_deref())
+            .await?;
+        let _ = self.refresh_status_now().await;
+        match applied {
+            Some((run_id, revision)) => Ok(MemoryPendingL1ActionResult {
+                approved: true,
+                applied: true,
+                run_id: Some(run_id),
+                revision: Some(revision),
+            }),
+            None => Ok(MemoryPendingL1ActionResult {
+                approved: true,
+                applied: false,
+                run_id: expected_run_id,
+                revision: None,
+            }),
+        }
+    }
+
+    /// Rejects and discards a staged `MEMORY.md` dreaming proposal without modifying `MEMORY.md`,
+    /// then refreshes status.
+    pub async fn reject_pending_l1_approval(
+        &self,
+        expected_run_id: Option<String>,
+    ) -> Result<MemoryPendingL1ActionResult, MemoryError> {
+        let dream = Arc::clone(&self.dream);
+        let exp = expected_run_id.clone();
+        let dismissed =
+            tokio::task::spawn_blocking(move || dream.dismiss_pending_l1_matching(exp.as_deref()))
+                .await
+                .map_err(|e| {
+                    MemoryError::Io(std::io::Error::other(format!(
+                        "pending L1 dismiss worker failed: {e}"
+                    )))
+                })??;
+        let _ = self.refresh_status_now().await;
+        match dismissed {
+            Some(run_id) => Ok(MemoryPendingL1ActionResult {
+                approved: false,
+                applied: true,
+                run_id: Some(run_id),
+                revision: None,
+            }),
+            None => Ok(MemoryPendingL1ActionResult {
+                approved: false,
+                applied: false,
+                run_id: expected_run_id,
+                revision: None,
+            }),
+        }
+    }
+
     /// Recovers any orphaned `.dream/<runId>/` staging folders on boot.
     pub async fn recover_incomplete_dreams(&self) -> Result<DreamRecoverySummary, MemoryError> {
         self.dream.recover_incomplete_dreams(self).await
@@ -276,6 +355,8 @@ impl MemoryService {
                     tracing::warn!(%err, "failed to record dreaming run in .history/runs.jsonl");
                 }
             }
+        }
+        if !opts.dry_run && !outcome.cancelled {
             self.mark_status_dirty();
         }
         Ok(outcome)
@@ -368,6 +449,7 @@ impl MemoryService {
     pub fn on_session_run_completed(self: &Arc<Self>, digest: TurnDigest) -> bool {
         if !digest.is_incognito {
             let _ = self.dream.cursor_store().record_completed_session();
+            self.mark_status_dirty();
         }
         self.ensure_extractor_started();
         let guard = self.extractor.lock().unwrap_or_else(|p| p.into_inner());
@@ -403,7 +485,7 @@ impl MemoryService {
             return;
         }
         let mut stale_count: u32 = 0;
-        let mut recorded: Vec<(String, Option<String>)> = Vec::new();
+        let mut recorded: Vec<(String, Option<String>, bool)> = Vec::new();
         for change in changes {
             stale_count = stale_count.saturating_add(1);
             match change {
@@ -413,23 +495,25 @@ impl MemoryService {
                     record_history_snapshot,
                     ..
                 } => {
-                    if record_history_snapshot {
-                        recorded.push((path, Some(content)));
-                    }
+                    recorded.push((path, Some(content), record_history_snapshot));
                 }
-                ExternalMemoryChange::Removed { path } => recorded.push((path, None)),
+                ExternalMemoryChange::Removed { path } => recorded.push((path, None, true)),
             }
         }
         if !recorded.is_empty() {
-            let res = self.with_store(move |s| {
-                for (path, content) in &recorded {
-                    s.record_external_change(path, content.as_deref(), "external-editor")?;
+            let _ = self.with_store(move |s| {
+                for (path, content, record_history) in &recorded {
+                    if let Err(err) = s.record_external_change_with_history(
+                        path,
+                        content.as_deref(),
+                        "external-editor",
+                        *record_history,
+                    ) {
+                        tracing::debug!(%path, %err, "skipped external memory change");
+                    }
                 }
                 Ok(())
             });
-            if let Err(err) = res {
-                tracing::warn!(%err, "failed to record external memory edits in .history/");
-            }
         }
 
         let current_sem = self.model_manager.status();
@@ -526,7 +610,7 @@ impl MemoryService {
         for path in &res.restored_files {
             match self.read_file(path.clone(), false).await {
                 Ok(doc) => self.notify_watcher_internal_write(path, &doc.content),
-                Err(MemoryError::NotFound { .. }) => self.notify_watcher_internal_write(path, ""),
+                Err(MemoryError::NotFound { .. }) => self.notify_watcher_internal_remove(path),
                 Err(_) => {}
             }
         }
@@ -559,7 +643,7 @@ impl MemoryService {
                 s.remove_file(&path, &actor)
             })
             .await?;
-        self.notify_watcher_internal_write(&removed_path, "");
+        self.notify_watcher_internal_remove(&removed_path);
         self.mark_status_dirty();
         let _ = self.sync_triggers.send(SyncTrigger::LocalWrite);
         Ok(run)
@@ -659,6 +743,7 @@ impl MemoryService {
         let mut tracker = load_tombstone_acks(&self.memory_root, &self.device_id);
         if tracker.trusted_peers.insert(peer.to_owned()) {
             let _ = save_tombstone_acks(&self.memory_root, &tracker);
+            self.mark_status_dirty();
         }
     }
 
@@ -668,29 +753,7 @@ impl MemoryService {
             .tombstone_ack_lock
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        let tracker = load_tombstone_acks(&self.memory_root, &self.device_id);
-        let mut all_devices: BTreeSet<String> = tracker.trusted_peers.clone();
-        all_devices.insert(self.device_id.clone());
-        let total = u32::try_from(all_devices.len()).unwrap_or(u32::MAX);
-
-        tracker
-            .tombstones
-            .values()
-            .map(|entry| {
-                let acked: Vec<String> = entry.acked_devices.iter().cloned().collect();
-                let pending: Vec<String> = all_devices
-                    .iter()
-                    .filter(|d| !entry.acked_devices.contains(*d))
-                    .cloned()
-                    .collect();
-                TombstonePurgeProgress {
-                    tombstone_id: entry.tombstone_id.clone(),
-                    acked_devices: acked,
-                    total_devices: total,
-                    pending_devices: pending,
-                }
-            })
-            .collect()
+        compute_tombstone_purge_progress(&self.memory_root, &self.device_id)
     }
 
     /// Shared bounded store of structured per-turn memory receipts.
@@ -842,9 +905,7 @@ impl MemoryService {
                 let Some(svc) = weak.upgrade() else {
                     return;
                 };
-                if let Ok(snap) = svc.refresh_status_now().await {
-                    let _ = svc.status_tx.send(snap);
-                }
+                let _ = svc.refresh_status_now().await;
             }
         });
 
@@ -861,6 +922,43 @@ impl MemoryService {
                     return;
                 };
                 let _ = svc.compact().await;
+            }
+        });
+
+        // Live dream stage subscriber: pushes stage transitions immediately into `status_tx`
+        // (without waiting for the 500ms debounce) and triggers a full refresh when a run ends.
+        let weak_stage = Arc::downgrade(self);
+        let mut stage_rx = self.dream.watch_stage();
+        tokio::spawn(async move {
+            while stage_rx.changed().await.is_ok() {
+                let stage = *stage_rx.borrow_and_update();
+                let Some(svc) = weak_stage.upgrade() else {
+                    return;
+                };
+                svc.status_tx.send_modify(|snap| {
+                    snap.dream_stage = stage.map(|s| s.as_str().to_owned());
+                });
+                if stage.is_none() {
+                    svc.mark_status_dirty();
+                }
+            }
+        });
+
+        // Live Bekko semantic status subscriber: reflects download progress & warm/unloaded transitions.
+        let weak_sem = Arc::downgrade(self);
+        let mut sem_rx = self.model_manager.watch_status();
+        tokio::spawn(async move {
+            while sem_rx.changed().await.is_ok() {
+                let sem = sem_rx.borrow_and_update().clone();
+                let Some(svc) = weak_sem.upgrade() else {
+                    return;
+                };
+                svc.status_tx.send_modify(|snap| {
+                    let prev_chunks = snap.semantic.indexed_chunks;
+                    let mut next = sem;
+                    next.indexed_chunks = next.indexed_chunks.max(prev_chunks);
+                    snap.semantic = next;
+                });
             }
         });
 
@@ -1003,10 +1101,55 @@ impl MemoryService {
     pub async fn refresh_status_now(&self) -> Result<MemoryStatusSnapshot, MemoryError> {
         let en = self.is_enabled();
         let sync_en = self.is_sync_enabled();
-        let snap = self
+        let mut snap = self
             .run_blocking(move |s| s.status_snapshot(en, sync_en))
             .await?;
-        let _ = self.status_tx.send(snap.clone());
+
+        let leader = self.dream.leader_status().await;
+        let dream = Arc::clone(&self.dream);
+        let root_for_git = self.memory_root.clone();
+        let (cursor, pending_l1_approval, has_git_dir) = tokio::task::spawn_blocking(move || {
+            let cursor = dream.cursor_store().load().unwrap_or_default();
+            let pending = dream.pending_l1_approval().ok().flatten();
+            let has_git = root_for_git.join(".git").exists();
+            (cursor, pending, has_git)
+        })
+        .await
+        .map_err(|e| {
+            MemoryError::Io(std::io::Error::other(format!(
+                "memory status metadata worker failed: {e}"
+            )))
+        })?;
+
+        let mut semantic = self.model_manager.status();
+        semantic.indexed_chunks = semantic.indexed_chunks.max(snap.semantic.indexed_chunks);
+
+        let last_completed_report_at = self
+            .dream
+            .last_report()
+            .filter(|r| r.status == MemoryDreamStatus::Completed)
+            .map(|r| r.finished_at);
+        let dream_last_run_at = match (cursor.last_dream_at, last_completed_report_at) {
+            (Some(a), Some(b)) => Some(if a >= b { a } else { b }),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+
+        snap.memory_root_path = self.memory_root.display().to_string();
+        snap.semantic = semantic;
+        snap.episodic_retention = self.episodic_retention();
+        snap.dream_enabled = self.is_dream_enabled();
+        snap.dream_require_l1_approval = self.dream_require_l1_approval();
+        snap.dream_leader_device = leader.leader_device;
+        snap.dream_pending_sessions = cursor.completed_sessions_since_dream;
+        snap.dream_last_run_at = dream_last_run_at;
+        snap.dream_stage = self.dream.current_stage().map(|s| s.as_str().to_owned());
+        snap.has_git_dir = has_git_dir;
+        snap.pending_l1_approval = pending_l1_approval;
+        snap.tombstone_purge_progress = self.tombstone_purge_progress();
+
+        self.status_tx.send_replace(snap.clone());
         Ok(snap)
     }
 
@@ -1063,6 +1206,31 @@ impl MemoryService {
         }
     }
 
+    fn notify_watcher_internal_remove(&self, path: &str) {
+        if let Some(w) = self
+            .watcher
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+        {
+            w.notify_internal_remove(path);
+        }
+    }
+
+    fn notify_watcher_internal_batch(&self, written: &[String], removed: &[String]) {
+        if written.is_empty() && removed.is_empty() {
+            return;
+        }
+        if let Some(w) = self
+            .watcher
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+        {
+            w.notify_internal_batch(written, removed);
+        }
+    }
+
     /// Runs `f` against the store synchronously (for callbacks already off the async runtime).
     fn with_store<R>(
         &self,
@@ -1099,12 +1267,38 @@ impl MemoryService {
                 Ok((res, seq))
             })
             .await?;
+        self.notify_watcher_internal_batch(&res.updated_files, &res.removed_files);
         // Track per-device tombstone purge ACK starting with local device ACKed.
         if !res.tombstone_id.is_empty() {
             self.register_tombstone_for_ack(&res.tombstone_id, &self.device_id, local_seq);
         }
         self.mark_status_dirty();
         let _ = self.sync_triggers.send(SyncTrigger::LocalWrite);
+        Ok(res)
+    }
+
+    /// Prunes expired episodic shards (both shared and per-bot) into provenance stubs, appends
+    /// Pen 2 `sync_db` tombstones + stub puts, suppresses watcher self-echo, and triggers sync.
+    pub async fn prune_expired_episodic(
+        &self,
+        retention: MemoryEpisodicRetention,
+        now: DateTime<Utc>,
+    ) -> Result<goat2_memory::PruneExpiredEpisodicResult, MemoryError> {
+        let (res, local_seq) = self
+            .run_blocking(move |s| {
+                let res = s.prune_expired_episodic(retention, now)?;
+                let seq = s.version_vector()?.get(s.device_id());
+                Ok((res, seq))
+            })
+            .await?;
+        if res.pruned_shards > 0 {
+            self.notify_watcher_internal_batch(&res.modified_paths, &[]);
+            for tid in &res.tombstone_ids {
+                self.register_tombstone_for_ack(tid, &self.device_id, local_seq);
+            }
+            self.mark_status_dirty();
+            let _ = self.sync_triggers.send(SyncTrigger::LocalWrite);
+        }
         Ok(res)
     }
 
@@ -1187,6 +1381,7 @@ impl MemoryService {
                 Ok((outcome, vec))
             })
             .await?;
+        self.notify_watcher_internal_batch(&res.0.written_paths, &res.0.removed_paths);
         for ft in forget_targets {
             self.register_tombstone_for_ack(&ft.tombstone_id, &ft.origin, ft.seq);
             self.record_peer_tombstone_ack_for_id(&ft.tombstone_id, &ft.origin);
@@ -1261,12 +1456,40 @@ impl MemoryService {
         is_final: bool,
     ) -> Result<MemoryVersionVector, MemoryError> {
         let now = now_unix_ms();
-        let vec = self
+        let snapshot_tombstones: Vec<(String, String, u64)> = forgotten_lines
+            .iter()
+            .filter_map(|line| {
+                let val: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+                let tid = val.get("tombstoneId")?.as_str()?.trim().to_owned();
+                if tid.is_empty() {
+                    return None;
+                }
+                let origin = val
+                    .get("origin")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&self.device_id)
+                    .to_owned();
+                let seq = vector.get(&origin);
+                Some((tid, origin, seq))
+            })
+            .collect();
+        let (outcome, vec) = self
             .run_blocking(move |s| {
-                s.apply_snapshot_chunk(&files, &forgotten_lines, &vector, is_final, now)?;
-                s.version_vector()
+                let outcome =
+                    s.apply_snapshot_chunk(&files, &forgotten_lines, &vector, is_final, now)?;
+                let vec = s.version_vector()?;
+                Ok((outcome, vec))
             })
             .await?;
+        self.notify_watcher_internal_batch(&outcome.written_paths, &outcome.removed_paths);
+        for (tid, origin, seq) in snapshot_tombstones {
+            self.register_tombstone_for_ack(&tid, &origin, seq);
+            if origin != self.device_id {
+                self.record_peer_tombstone_ack_for_id(&tid, &origin);
+            }
+        }
         if is_final {
             self.mark_status_dirty();
         }
@@ -1363,6 +1586,35 @@ struct TombstoneAckFile {
     trusted_peers: BTreeSet<String>,
     #[serde(default)]
     tombstones: BTreeMap<String, TombstoneAckEntry>,
+}
+
+fn compute_tombstone_purge_progress(
+    memory_root: &Path,
+    local_device: &str,
+) -> Vec<TombstonePurgeProgress> {
+    let tracker = load_tombstone_acks(memory_root, local_device);
+    let mut all_devices: BTreeSet<String> = tracker.trusted_peers.clone();
+    all_devices.insert(local_device.to_owned());
+    let total = u32::try_from(all_devices.len()).unwrap_or(u32::MAX);
+
+    tracker
+        .tombstones
+        .values()
+        .map(|entry| {
+            let acked: Vec<String> = entry.acked_devices.iter().cloned().collect();
+            let pending: Vec<String> = all_devices
+                .iter()
+                .filter(|d| !entry.acked_devices.contains(*d))
+                .cloned()
+                .collect();
+            TombstonePurgeProgress {
+                tombstone_id: entry.tombstone_id.clone(),
+                acked_devices: acked,
+                total_devices: total,
+                pending_devices: pending,
+            }
+        })
+        .collect()
 }
 
 fn load_tombstone_acks(memory_root: &Path, local_device: &str) -> TombstoneAckFile {
@@ -2016,5 +2268,404 @@ mod tests {
             .await
             .expect("effective_prompt");
         assert!(prompt_val.memory_effective_prompt.is_some());
+    }
+
+    #[tokio::test]
+    async fn refresh_status_now_populates_all_v2_runtime_fields_and_stage_subscriber_broadcasts_live_transitions()
+     {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, false)
+            .expect("open service");
+
+        // Initial snapshot from open() already has live v2 fields populated.
+        let initial = svc.watch_status().borrow().clone();
+        assert_eq!(
+            initial.memory_root_path,
+            svc.memory_root().display().to_string()
+        );
+        assert!(initial.semantic.enabled);
+        assert_eq!(initial.episodic_retention, MemoryEpisodicRetention::Days90);
+        assert!(initial.dream_enabled);
+        assert!(initial.dream_require_l1_approval);
+        assert_eq!(initial.dream_leader_device.as_deref(), Some("home-mac"));
+        assert_eq!(initial.dream_pending_sessions, 0);
+        assert!(initial.dream_stage.is_none());
+        assert!(!initial.has_git_dir);
+        assert!(initial.pending_l1_approval.is_none());
+
+        // Mutate live v2 settings, create .git dir, record 2 pending sessions, update model counts.
+        svc.update_settings_v2(
+            true,
+            false,
+            MemoryEpisodicRetention::Days30,
+            false,
+            false,
+            false,
+        );
+        fs::create_dir_all(svc.memory_root().join(".git")).expect("mkdir .git");
+        svc.dream_engine()
+            .cursor_store()
+            .record_completed_session()
+            .unwrap();
+        svc.dream_engine()
+            .cursor_store()
+            .record_completed_session()
+            .unwrap();
+        svc.model_manager().update_index_counts(17, 2);
+
+        let refreshed = svc.refresh_status_now().await.expect("refresh_status_now");
+        assert_eq!(
+            refreshed.memory_root_path,
+            svc.memory_root().display().to_string()
+        );
+        assert!(!refreshed.semantic.enabled);
+        assert_eq!(refreshed.semantic.indexed_chunks, 17);
+        assert_eq!(refreshed.semantic.stale_files, 2);
+        assert_eq!(
+            refreshed.episodic_retention,
+            MemoryEpisodicRetention::Days30
+        );
+        assert!(!refreshed.dream_enabled);
+        assert!(!refreshed.dream_require_l1_approval);
+        assert_eq!(refreshed.dream_leader_device.as_deref(), Some("home-mac"));
+        assert_eq!(refreshed.dream_pending_sessions, 2);
+        assert!(refreshed.has_git_dir);
+
+        // Verify JSON serialization preserves explicit `false` booleans on the wire.
+        let wire = serde_json::to_value(&refreshed).expect("serialize status");
+        assert_eq!(wire["dreamEnabled"], serde_json::json!(false));
+        assert_eq!(wire["dreamRequireL1Approval"], serde_json::json!(false));
+        assert_eq!(wire["semantic"]["enabled"], serde_json::json!(false));
+        assert_eq!(wire["hasGitDir"], serde_json::json!(true));
+
+        // Start background tasks and verify stage_tx has an active subscriber that broadcasts live
+        // dream_stage transitions on watch_status().
+        svc.start_background();
+        let mut status_rx = svc.watch_status();
+        let _ = status_rx.borrow_and_update();
+
+        let (seen_stage_tx, seen_stage_rx) = tokio::sync::oneshot::channel::<Option<String>>();
+        let collector = tokio::spawn(async move {
+            let mut seen = None;
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+            while tokio::time::Instant::now() < deadline {
+                if tokio::time::timeout(Duration::from_millis(500), status_rx.changed())
+                    .await
+                    .is_ok_and(|r| r.is_ok())
+                {
+                    let st = status_rx.borrow_and_update().dream_stage.clone();
+                    if st.is_some() {
+                        seen = st;
+                        break;
+                    }
+                }
+            }
+            let _ = seen_stage_tx.send(seen);
+        });
+
+        // Use a custom leader oracle that briefly yields in Stage 4 so the stage transition task
+        // reliably observes a non-None stage.
+        struct YieldingLeaderOracle;
+        #[async_trait::async_trait]
+        impl crate::memory::dream::DreamLeaderOracle for YieldingLeaderOracle {
+            async fn leader_status(&self) -> crate::memory::dream::DreamLeaderStatus {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+                crate::memory::dream::DreamLeaderStatus {
+                    is_leader: true,
+                    leader_device: Some("home-mac".to_owned()),
+                    raft_term: None,
+                    reason: "test_leader".to_owned(),
+                }
+            }
+        }
+        svc.dream_engine()
+            .set_leader_oracle(Arc::new(YieldingLeaderOracle));
+
+        let dream_res = svc
+            .run_transactional_dream_now(TransactionalDreamOptions {
+                force: true,
+                dry_run: false,
+                require_l1_approval: true,
+                episodic_retention: MemoryEpisodicRetention::Never,
+                ..TransactionalDreamOptions::default()
+            })
+            .await
+            .expect("run dream");
+        assert_eq!(dream_res.report.status, MemoryDreamStatus::Completed);
+
+        let seen_stage = seen_stage_rx.await.expect("collector result");
+        collector.await.expect("collector join");
+        assert!(
+            seen_stage.is_some(),
+            "expected watch_status() to observe a live dream_stage transition"
+        );
+
+        let after_dream = svc.refresh_status_now().await.expect("refresh after dream");
+        assert!(after_dream.dream_stage.is_none());
+        assert!(after_dream.dream_last_run_at.is_some());
+        assert_eq!(after_dream.dream_pending_sessions, 0);
+    }
+
+    #[tokio::test]
+    async fn pending_l1_approval_lifecycle_surfaces_in_status_survives_restart_and_supports_approve_and_reject()
+     {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, false)
+            .expect("open service");
+        assert!(svc.dream_require_l1_approval());
+
+        // Seed an episodic shard with a src:user operating rule so default-ON require_l1_approval
+        // stages a PendingL1Approval proposal rather than overwriting MEMORY.md directly.
+        let shard_dir = svc.memory_root().join("episodic").join("2026-12-02");
+        fs::create_dir_all(&shard_dir).unwrap();
+        fs::write(
+            shard_dir.join("home-mac.md"),
+            "# Episodic Log — 2026-12-02 (device: home-mac)\n\n## 10:00 UTC · thread:t1 · project:goat2\n<!-- e:01JE9Z2A2B3C4D5E6F7G8H9J0K src:user observed:2026-12-02 scope:shared -->\n- Always run cargo clippy with -D warnings before pushing.\n",
+        )
+        .unwrap();
+
+        let dream_cmd = crate::memory::commands::dream_now(&svc, Some(false))
+            .await
+            .expect("dream_now");
+        assert_eq!(
+            dream_cmd.memory_dream.as_ref().map(|r| r.status),
+            Some(MemoryDreamStatus::Completed)
+        );
+        // MEMORY.md must NOT be written yet while awaiting approval.
+        assert!(svc.read_file("MEMORY.md".to_owned(), false).await.is_err());
+
+        let pending = svc
+            .pending_l1_approval()
+            .expect("read pending")
+            .expect("pending proposal staged");
+        assert!(
+            pending
+                .proposed_content
+                .contains("Always run cargo clippy with -D warnings before pushing.")
+        );
+        assert!(pending.unified_diff.contains("MEMORY.md"));
+
+        let snap = svc.refresh_status_now().await.expect("refresh status");
+        assert_eq!(snap.pending_l1_approval.as_ref(), Some(&pending));
+
+        // Simulate restart: reopening MemoryService on the same data_dir recovers the pending L1
+        // approval right into the initial status snapshot.
+        let svc_restarted = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, false)
+            .expect("reopen service");
+        assert_eq!(
+            svc_restarted
+                .watch_status()
+                .borrow()
+                .pending_l1_approval
+                .as_ref(),
+            Some(&pending)
+        );
+
+        // Mismatched run_id is refused with Conflict.
+        let wrong_approve = crate::memory::commands::approve_pending_l1(
+            &svc_restarted,
+            Some("dream-wrong-id".to_owned()),
+        )
+        .await;
+        assert!(wrong_approve.is_err());
+
+        // Rejecting via RPC command discards the pending proposal without modifying MEMORY.md.
+        let reject_val = crate::memory::commands::reject_pending_l1(
+            &svc_restarted,
+            Some(pending.run_id.clone()),
+        )
+        .await
+        .expect("reject_pending_l1");
+        let reject_res = reject_val.memory_pending_l1.expect("reject result");
+        assert!(!reject_res.approved);
+        assert!(reject_res.applied);
+        assert_eq!(reject_res.run_id.as_deref(), Some(pending.run_id.as_str()));
+        assert!(
+            svc_restarted
+                .read_file("MEMORY.md".to_owned(), false)
+                .await
+                .is_err()
+        );
+        assert!(
+            svc_restarted
+                .watch_status()
+                .borrow()
+                .pending_l1_approval
+                .is_none()
+        );
+
+        // Stage a second proposal and approve it via RPC command -> commits MEMORY.md, records
+        // Dreaming history run, clears pending status, and emits LocalWrite sync trigger.
+        fs::write(
+            shard_dir.join("home-mac.md"),
+            "# Episodic Log — 2026-12-02 (device: home-mac)\n\n## 11:00 UTC · thread:t2 · project:goat2\n<!-- e:01JE9Z3A2B3C4D5E6F7G8H9J0L src:user observed:2026-12-02 scope:shared -->\n- Always keep CARGO_BUILD_JOBS=2 on shared lane machines.\n",
+        )
+        .unwrap();
+        let _ = crate::memory::commands::dream_now(&svc_restarted, Some(false))
+            .await
+            .expect("second dream_now");
+        let pending2 = svc_restarted
+            .pending_l1_approval()
+            .unwrap()
+            .expect("second pending proposal");
+
+        let mut sync_rx = svc_restarted.subscribe_sync_triggers();
+        let approve_val = crate::memory::commands::approve_pending_l1(
+            &svc_restarted,
+            Some(pending2.run_id.clone()),
+        )
+        .await
+        .expect("approve_pending_l1");
+        let approve_res = approve_val.memory_pending_l1.expect("approve result");
+        assert!(approve_res.approved);
+        assert!(approve_res.applied);
+        assert_eq!(
+            approve_res.run_id.as_deref(),
+            Some(pending2.run_id.as_str())
+        );
+        assert!(approve_res.revision.is_some());
+
+        let mem_doc = svc_restarted
+            .read_file("MEMORY.md".to_owned(), false)
+            .await
+            .expect("MEMORY.md committed");
+        assert!(
+            mem_doc
+                .content
+                .contains("Always keep CARGO_BUILD_JOBS=2 on shared lane machines.")
+        );
+        assert!(svc_restarted.pending_l1_approval().unwrap().is_none());
+        assert!(
+            svc_restarted
+                .watch_status()
+                .borrow()
+                .pending_l1_approval
+                .is_none()
+        );
+        assert!(matches!(sync_rx.try_recv(), Ok(SyncTrigger::LocalWrite)));
+
+        let runs = svc_restarted
+            .list_history_runs(Some(10), Some(MemoryHistoryRunKind::Dreaming))
+            .await
+            .expect("dreaming history runs");
+        assert!(
+            runs.iter()
+                .any(|r| r.files.iter().any(|f| f.path == "MEMORY.md")),
+            "approving pending L1 must record a Dreaming history run for MEMORY.md"
+        );
+    }
+
+    #[tokio::test]
+    async fn watcher_suppresses_remove_revert_forget_remote_sync_and_retention_and_exposes_tombstone_progress()
+     {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, true)
+            .expect("open service");
+        svc.register_trusted_peer("laptop-peer");
+        svc.start_watcher(MemoryWatcherConfig {
+            debounce: Duration::from_millis(60),
+            history_coalesce: Duration::from_secs(300),
+        })
+        .expect("start watcher");
+
+        // 1. Write then remove_file -> must NOT record a false "Edited/Removed outside GOAT" run.
+        svc.write_file(EditRequest {
+            path: "concepts/removable.md".to_owned(),
+            content: "# Removable\n\nTemporary note.\n".to_owned(),
+            base_revision: None,
+            require_base_if_exists: false,
+            allow_shrink: false,
+            actor: "ui".to_owned(),
+            source: None,
+        })
+        .await
+        .expect("write removable");
+        let remove_run = svc
+            .remove_file("concepts/removable.md".to_owned(), None, "ui")
+            .await
+            .expect("remove_file");
+
+        // 2. Write a second file, forget it by path -> suppresses watcher and exposes
+        //    tombstone_purge_progress on refresh_status_now().
+        svc.write_file(EditRequest {
+            path: "concepts/forgettable.md".to_owned(),
+            content: "# Forgettable\n\nSecretly temporary fact.\n".to_owned(),
+            base_revision: None,
+            require_base_if_exists: false,
+            allow_shrink: false,
+            actor: "ui".to_owned(),
+            source: None,
+        })
+        .await
+        .expect("write forgettable");
+        let forget_res = svc
+            .forget(ForgetRequest {
+                memory_id: None,
+                sentence: None,
+                source_id: None,
+                path: Some("concepts/forgettable.md".to_owned()),
+                actor: "ui".to_owned(),
+                caller_thread_id: None,
+            })
+            .await
+            .expect("forget");
+        assert!(!forget_res.tombstone_id.is_empty());
+
+        // 3. Revert the remove_file run (restores concepts/removable.md) then revert the revert
+        //    (removes concepts/removable.md again via revert_run -> NotFound branch).
+        let revert_restore = svc
+            .revert_run(remove_run.run_id.clone(), None)
+            .await
+            .expect("revert restore");
+        let revert_remove = svc
+            .revert_run(revert_restore.revert_run_id.clone(), None)
+            .await
+            .expect("revert back to removed");
+        assert!(
+            revert_remove
+                .restored_files
+                .iter()
+                .any(|p| p == "concepts/removable.md")
+        );
+
+        // 4. Prune an expired episodic shard via service facade -> suppresses watcher & syncs.
+        let old_dir = svc.memory_root().join("episodic/2025-01-01");
+        fs::create_dir_all(&old_dir).unwrap();
+        fs::write(
+            old_dir.join("home-mac.md"),
+            "# Episodic Log — 2025-01-01\n- Old entry to retire.\n",
+        )
+        .unwrap();
+        let prune_res = svc
+            .prune_expired_episodic(MemoryEpisodicRetention::Days30, Utc::now())
+            .await
+            .expect("prune expired episodic");
+        assert_eq!(prune_res.pruned_shards, 1);
+
+        // Wait past 2x watcher debounce to confirm no false external-editor runs appear.
+        tokio::time::sleep(Duration::from_millis(220)).await;
+
+        let runs = svc.list_history_runs(Some(50), None).await.expect("runs");
+        let external_runs: Vec<&MemoryHistoryRun> = runs
+            .iter()
+            .filter(|r| r.actor == "external-editor")
+            .collect();
+        assert!(
+            external_runs.is_empty(),
+            "internal remove/revert/forget/prune must not create external-editor history runs: {external_runs:?}"
+        );
+
+        // 5. Status snapshot exposes tombstone_purge_progress for both forget and retention prune.
+        let status = svc.refresh_status_now().await.expect("refresh_status_now");
+        let progress = status
+            .tombstone_purge_progress
+            .iter()
+            .find(|p| p.tombstone_id == forget_res.tombstone_id)
+            .expect("tombstone purge progress present in MemoryStatusSnapshot");
+        assert_eq!(progress.total_devices, 2);
+        assert_eq!(progress.acked_devices, vec!["home-mac".to_owned()]);
+        assert_eq!(progress.pending_devices, vec!["laptop-peer".to_owned()]);
+
+        svc.shutdown();
     }
 }

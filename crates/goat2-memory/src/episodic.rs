@@ -73,6 +73,15 @@ pub fn bot_shard_logical_path(
     Ok(path)
 }
 
+/// Marker embedded in retention-pruned episodic provenance stubs so neither dream extraction nor
+/// Pen 2 sync resurrects expired raw notes over a retired shard.
+pub const PRUNED_STUB_MARKER: &str = "<!-- pruned:";
+
+/// Returns `true` if `content` is a retention-pruned episodic provenance stub.
+pub fn is_pruned_stub(content: &str) -> bool {
+    content.contains(PRUNED_STUB_MARKER)
+}
+
 /// Builds the virtual merged logical path `episodic/YYYY-MM-DD.md`.
 pub fn virtual_logical_path(date: &str) -> Result<String, MemoryError> {
     let path = format!("episodic/{date}.md");

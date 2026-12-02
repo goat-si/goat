@@ -10,6 +10,8 @@
 //! - `memory_rebuild_index`
 //! - `memory_dream_now`
 //! - `memory_cancel_dream`
+//! - `memory_approve_pending_l1`
+//! - `memory_reject_pending_l1`
 //! - `memory_list_history_runs`
 //! - `memory_revert_run`
 //! - `memory_semantic_action`
@@ -288,6 +290,28 @@ pub async fn cancel_dream(service: &MemoryService) -> CommandReply {
     let cancelled = service.cancel_dream();
     Ok(CommandValue {
         memory_dream_cancelled: Some(cancelled),
+        ..CommandValue::default()
+    })
+}
+
+pub async fn approve_pending_l1(service: &MemoryService, run_id: Option<String>) -> CommandReply {
+    let res = service
+        .approve_pending_l1_approval(run_id)
+        .await
+        .map_err(map_cmd_err)?;
+    Ok(CommandValue {
+        memory_pending_l1: Some(res),
+        ..CommandValue::default()
+    })
+}
+
+pub async fn reject_pending_l1(service: &MemoryService, run_id: Option<String>) -> CommandReply {
+    let res = service
+        .reject_pending_l1_approval(run_id)
+        .await
+        .map_err(map_cmd_err)?;
+    Ok(CommandValue {
+        memory_pending_l1: Some(res),
         ..CommandValue::default()
     })
 }

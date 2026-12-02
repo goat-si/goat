@@ -146,7 +146,7 @@ fn normalize_rel_path(rel: &Path) -> Option<String> {
 /// Normalizes a caller-supplied logical relative path string (`/` separators, Unicode NFC).
 fn normalize_rel_path_str(rel_path: &str) -> Option<String> {
     let unified = rel_path.replace('\\', "/");
-    let trimmed = unified.trim_start_matches("./").trim_start_matches('/');
+    let trimmed = unified.trim_start_matches('/');
     normalize_rel_path(Path::new(trimmed))
 }
 
@@ -154,6 +154,28 @@ fn normalize_rel_path_str(rel_path: &str) -> Option<String> {
 struct TrackedFile {
     sha256: String,
     last_snapshot_at: Option<Instant>,
+}
+
+/// Short-lived suppression record bridging internal `MemoryService` notifications and OS fs I/O
+/// when a notification arrives slightly before a disk write/remove lands or during a debounce window.
+#[derive(Debug, Clone)]
+enum PendingInternalOp {
+    Write {
+        previous_sha256: Option<String>,
+        expires_at: Instant,
+    },
+    Remove {
+        previous_sha256: Option<String>,
+        expires_at: Instant,
+    },
+}
+
+impl PendingInternalOp {
+    fn expires_at(&self) -> Instant {
+        match self {
+            Self::Write { expires_at, .. } | Self::Remove { expires_at, .. } => *expires_at,
+        }
+    }
 }
 
 /// A real external content change detected after content SHA-256 reconciliation.
@@ -180,7 +202,9 @@ pub enum ExternalMemoryChange {
 pub struct MemoryFsReconciler {
     memory_root: PathBuf,
     history_coalesce: Duration,
+    suppression_window: Duration,
     tracked: HashMap<String, TrackedFile>,
+    pending_internal: HashMap<String, PendingInternalOp>,
 }
 
 impl MemoryFsReconciler {
@@ -189,8 +213,17 @@ impl MemoryFsReconciler {
         Self {
             memory_root,
             history_coalesce,
+            suppression_window: Duration::from_millis(MEMORY_WATCHER_DEBOUNCE_MS.saturating_mul(2)),
             tracked: HashMap::new(),
+            pending_internal: HashMap::new(),
         }
+    }
+
+    /// Overrides the internal-operation suppression window (used by [`spawn_memory_watcher`] to
+    /// match the configured debounce window).
+    pub fn with_suppression_window(mut self, window: Duration) -> Self {
+        self.suppression_window = window;
+        self
     }
 
     /// Creates a reconciler using [`MEMORY_HISTORY_AUTOSAVE_COALESCE_SECS`].
@@ -222,6 +255,7 @@ impl MemoryFsReconciler {
     pub fn seed_from_disk(&mut self) -> io::Result<usize> {
         let disk = scan_memory_tree(&self.memory_root)?;
         self.tracked.clear();
+        self.pending_internal.clear();
         for (path, (_, sha256)) in disk {
             self.tracked.insert(
                 path,
@@ -244,17 +278,25 @@ impl MemoryFsReconciler {
             return;
         }
         let sha256 = sha256_lf_hex(content);
+        let previous_sha256 = self.tracked.get(&norm).map(|t| t.sha256.clone());
         if let Some(existing) = self.tracked.get_mut(&norm) {
             existing.sha256 = sha256;
         } else {
             self.tracked.insert(
-                norm,
+                norm.clone(),
                 TrackedFile {
                     sha256,
                     last_snapshot_at: None,
                 },
             );
         }
+        self.pending_internal.insert(
+            norm,
+            PendingInternalOp::Write {
+                previous_sha256,
+                expires_at: Instant::now() + self.suppression_window,
+            },
+        );
     }
 
     /// Records an internal removal performed by `MemoryService` so the subsequent OS filesystem
@@ -263,7 +305,43 @@ impl MemoryFsReconciler {
         let Some(norm) = normalize_rel_path_str(rel_path) else {
             return;
         };
-        self.tracked.remove(&norm);
+        let previous_sha256 = self.tracked.remove(&norm).map(|t| t.sha256);
+        self.pending_internal.insert(
+            norm,
+            PendingInternalOp::Remove {
+                previous_sha256,
+                expires_at: Instant::now() + self.suppression_window,
+            },
+        );
+    }
+
+    /// Refreshes internal tracking for `rel_path` directly from its current on-disk state
+    /// (recording an internal write when the file exists, or an internal removal when absent).
+    ///
+    /// Useful after multi-file internal mutations (Pen 2 remote sync, snapshot apply, forget, or
+    /// retention pruning) where the caller has affected paths rather than in-memory file bodies.
+    pub fn record_internal_sync_from_disk(&mut self, rel_path: &str) {
+        let Some(norm) = normalize_rel_path_str(rel_path) else {
+            return;
+        };
+        if should_ignore_memory_rel_path(Path::new(&norm)) {
+            return;
+        }
+        match read_regular_file_no_symlinks(&self.memory_root, &norm) {
+            Some(content) => self.record_internal_write(&norm, &content),
+            None => self.record_internal_remove(&norm),
+        }
+    }
+
+    /// Suppresses watcher self-echo for a batch of internally written/updated and removed paths
+    /// (e.g. from `apply_remote_ops`, `apply_snapshot_chunk`, `forget`, or `prune_expired_episodic`).
+    pub fn record_internal_batch(&mut self, written_paths: &[String], removed_paths: &[String]) {
+        for path in removed_paths {
+            self.record_internal_remove(path);
+        }
+        for path in written_paths {
+            self.record_internal_sync_from_disk(path);
+        }
     }
 
     /// Walks `<memory_root>` (skipping symlinks & ignored paths) and compares content SHA-256
@@ -273,6 +351,9 @@ impl MemoryFsReconciler {
             return Vec::new();
         };
 
+        self.pending_internal
+            .retain(|_, pending| now < pending.expires_at());
+
         let mut changes = Vec::new();
 
         for (path, (content, sha256)) in &disk {
@@ -281,8 +362,29 @@ impl MemoryFsReconciler {
                 .get(path)
                 .is_some_and(|prev| prev.sha256 == *sha256);
             if unchanged {
+                self.pending_internal.remove(path);
                 continue;
             }
+
+            // If an internal notification arrived just before the OS I/O completed, suppress
+            // emitting a spurious diff while disk still holds the exact previous content.
+            if let Some(pending) = self.pending_internal.get(path) {
+                let matches_pre_io_state = match pending {
+                    PendingInternalOp::Remove {
+                        previous_sha256: Some(prev),
+                        ..
+                    }
+                    | PendingInternalOp::Write {
+                        previous_sha256: Some(prev),
+                        ..
+                    } => prev == sha256,
+                    _ => false,
+                };
+                if matches_pre_io_state {
+                    continue;
+                }
+            }
+            self.pending_internal.remove(path);
 
             let last_snap = self.tracked.get(path).and_then(|t| t.last_snapshot_at);
             let record_history_snapshot = match last_snap {
@@ -319,12 +421,58 @@ impl MemoryFsReconciler {
         removed_paths.sort();
 
         for path in removed_paths {
+            // Suppress only if a brand-new internal file creation hasn't landed on disk yet.
+            // If the file existed previously (`previous_sha256.is_some()`, e.g. a buggy caller
+            // calling `notify_internal_write(path, "")` on a deleted file), emit `Removed`!
+            if matches!(
+                self.pending_internal.get(&path),
+                Some(PendingInternalOp::Write {
+                    previous_sha256: None,
+                    ..
+                })
+            ) {
+                continue;
+            }
+            self.pending_internal.remove(&path);
             self.tracked.remove(&path);
             changes.push(ExternalMemoryChange::Removed { path });
         }
 
+        // Clear confirmed internal removals once the file is gone from disk so any later external
+        // re-creation with identical content is detected immediately.
+        self.pending_internal.retain(|path, pending| {
+            !matches!(pending, PendingInternalOp::Remove { .. }) || disk.contains_key(path)
+        });
+
         changes
     }
+}
+
+/// Reads a single regular UTF-8 file under `memory_root` without following any symlinks.
+fn read_regular_file_no_symlinks(memory_root: &Path, norm_rel: &str) -> Option<String> {
+    if let Ok(meta) = fs::symlink_metadata(memory_root) {
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return None;
+        }
+    } else {
+        return None;
+    }
+    let mut cur = memory_root.to_path_buf();
+    for segment in norm_rel.split('/') {
+        if segment.is_empty() || segment == "." || segment == ".." {
+            return None;
+        }
+        cur.push(segment);
+        let meta = fs::symlink_metadata(&cur).ok()?;
+        if meta.file_type().is_symlink() {
+            return None;
+        }
+    }
+    let meta = fs::symlink_metadata(&cur).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    fs::read_to_string(&cur).ok()
 }
 
 /// Walks `memory_root` skipping symlinks and ignored paths, returning deterministic
@@ -510,6 +658,23 @@ impl MemoryWatcherHandle {
         guard.record_internal_remove(rel_path);
     }
 
+    /// Suppresses external-change emission for `rel_path` by syncing its current on-disk state
+    /// (write if present, remove if absent).
+    pub fn notify_internal_sync_from_disk(&self, rel_path: &str) {
+        let mut guard = self.reconciler.lock().unwrap_or_else(|p| p.into_inner());
+        guard.record_internal_sync_from_disk(rel_path);
+    }
+
+    /// Suppresses external-change emission for a batch of internally written and removed paths
+    /// (e.g. Pen 2 remote sync, snapshot apply, forget, or retention pruning).
+    pub fn notify_internal_batch(&self, written_paths: &[String], removed_paths: &[String]) {
+        if written_paths.is_empty() && removed_paths.is_empty() {
+            return;
+        }
+        let mut guard = self.reconciler.lock().unwrap_or_else(|p| p.into_inner());
+        guard.record_internal_batch(written_paths, removed_paths);
+    }
+
     /// Stops the live watcher and waits for its background debounce worker to exit.
     ///
     /// Safe to call multiple times.
@@ -575,7 +740,13 @@ pub fn spawn_memory_watcher(
         .watch(&canonical_root, RecursiveMode::Recursive)
         .map_err(io::Error::other)?;
 
-    let mut reconciler_inner = MemoryFsReconciler::new(canonical_root, config.history_coalesce);
+    let mut reconciler_inner = MemoryFsReconciler::new(canonical_root, config.history_coalesce)
+        .with_suppression_window(
+            config
+                .debounce
+                .saturating_mul(2)
+                .max(Duration::from_millis(250)),
+        );
     reconciler_inner.seed_from_disk()?;
     let reconciler = Arc::new(Mutex::new(reconciler_inner));
     let worker_reconciler = Arc::clone(&reconciler);
@@ -908,5 +1079,159 @@ mod tests {
         let mut rec = MemoryFsReconciler::with_default_coalesce(root);
         assert_eq!(rec.seed_from_disk().expect("seed"), 0);
         assert!(rec.reconcile_disk(Instant::now()).is_empty());
+    }
+
+    #[test]
+    fn internal_remove_suppresses_deletion_whereas_empty_write_does_not() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("memory");
+        fs::create_dir_all(root.join("projects")).expect("mkdir");
+        let alpha = root.join("projects/alpha.md");
+        let beta = root.join("projects/beta.md");
+        fs::write(&alpha, "# Alpha\n").expect("seed alpha");
+        fs::write(&beta, "# Beta\n").expect("seed beta");
+
+        let mut rec = MemoryFsReconciler::with_default_coalesce(root);
+        assert_eq!(rec.seed_from_disk().expect("seed"), 2);
+
+        // 1. Proper internal remove suppresses deletion completely.
+        fs::remove_file(&alpha).expect("remove alpha");
+        rec.record_internal_remove("projects/alpha.md");
+        assert!(
+            rec.reconcile_disk(Instant::now()).is_empty(),
+            "record_internal_remove must suppress ExternalMemoryChange::Removed"
+        );
+        assert!(rec.tracked_sha256("projects/alpha.md").is_none());
+
+        // 2. Buggy `record_internal_write(path, "")` on a deleted file does NOT suppress deletion!
+        fs::remove_file(&beta).expect("remove beta");
+        rec.record_internal_write("projects/beta.md", "");
+        let changes = rec.reconcile_disk(Instant::now());
+        assert_eq!(
+            changes,
+            vec![ExternalMemoryChange::Removed {
+                path: "projects/beta.md".to_owned(),
+            }],
+            "calling record_internal_write(path, \"\") on a deleted file must NOT suppress removal"
+        );
+    }
+
+    #[test]
+    fn live_watcher_suppresses_internal_remove_and_batch_sync_and_forget_mutations() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("memory");
+        fs::create_dir_all(root.join("projects")).expect("mkdir");
+        fs::create_dir_all(root.join("episodic/2026-10-01")).expect("mkdir episodic");
+        let alpha = root.join("projects/alpha.md");
+        let beta = root.join("projects/beta.md");
+        let old_ep = root.join("episodic/2026-10-01/dev-a.md");
+        fs::write(&alpha, "# Alpha\n- keep\n").expect("seed alpha");
+        fs::write(&beta, "# Beta\n- forget me\n").expect("seed beta");
+        fs::write(&old_ep, "# Old\n- expired\n").expect("seed ep");
+
+        let (tx, rx) = std_mpsc::channel::<Vec<ExternalMemoryChange>>();
+        let handle = spawn_memory_watcher(
+            root.clone(),
+            MemoryWatcherConfig {
+                debounce: Duration::from_millis(80),
+                history_coalesce: Duration::from_secs(MEMORY_HISTORY_AUTOSAVE_COALESCE_SECS),
+            },
+            Arc::new(move |changes| {
+                let _ = tx.send(changes);
+            }),
+        )
+        .expect("spawn watcher");
+
+        // 1. Internal remove suppresses delete over the full debounce window.
+        fs::remove_file(&alpha).expect("remove alpha");
+        handle.notify_internal_remove("./projects/alpha.md");
+        assert!(
+            rx.recv_timeout(Duration::from_millis(300)).is_err(),
+            "notify_internal_remove must suppress live external removal"
+        );
+
+        // 2. Calling notify_internal_write(path, "") on a deleted file emits Removed!
+        let gamma = root.join("projects/gamma.md");
+        handle.notify_internal_write("projects/gamma.md", "# Gamma\n");
+        fs::write(&gamma, "# Gamma\n").expect("write gamma");
+        assert!(rx.recv_timeout(Duration::from_millis(250)).is_err());
+
+        fs::remove_file(&gamma).expect("remove gamma");
+        handle.notify_internal_write("projects/gamma.md", "");
+        let bogus_removed = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("empty-string write must NOT suppress deletion");
+        assert_eq!(
+            bogus_removed,
+            vec![ExternalMemoryChange::Removed {
+                path: "projects/gamma.md".to_owned(),
+            }]
+        );
+
+        // 3. Batch suppression for remote sync / forget / retention prune writes + deletes.
+        let synced_new = root.join("projects/from-peer.md");
+        fs::write(&synced_new, "# From Peer\n- synced content\n").expect("write peer");
+        fs::write(
+            &old_ep,
+            "# Episodic Log — 2026-10-01 (pruned 2026-12-02)\n<!-- pruned:2026-12-02 retention:30d original_entries:1 -->\n",
+        )
+        .expect("write stub");
+        fs::remove_file(&beta).expect("forget remove beta");
+
+        handle.notify_internal_batch(
+            &[
+                "projects/from-peer.md".to_owned(),
+                "episodic/2026-10-01/dev-a.md".to_owned(),
+            ],
+            &["projects/beta.md".to_owned()],
+        );
+        assert!(
+            rx.recv_timeout(Duration::from_millis(300)).is_err(),
+            "notify_internal_batch must suppress remote sync, forget, and prune mutations"
+        );
+
+        // 4. Subsequent genuine external edit on a previously-removed path is STILL detected!
+        let recreated = "# Alpha recreated externally\n";
+        fs::write(&alpha, recreated).expect("recreate alpha");
+        let ext_batch = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("external recreation after internal remove must be detected");
+        assert_eq!(
+            ext_batch,
+            vec![ExternalMemoryChange::Modified {
+                path: "projects/alpha.md".to_owned(),
+                sha256: sha256_lf_hex(recreated),
+                content: recreated.to_owned(),
+                record_history_snapshot: true,
+            }]
+        );
+
+        handle.shutdown();
+    }
+
+    #[test]
+    fn pre_io_internal_remove_suppresses_stale_disk_read_but_detects_new_external_content() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("memory");
+        fs::create_dir_all(root.join("projects")).expect("mkdir");
+        let target = root.join("projects/alpha.md");
+        fs::write(&target, "# Alpha old\n").expect("seed");
+
+        let mut rec = MemoryFsReconciler::with_default_coalesce(root);
+        assert_eq!(rec.seed_from_disk().expect("seed"), 1);
+
+        // Notify internal remove BEFORE fs::remove_file lands.
+        rec.record_internal_remove("projects/alpha.md");
+        // Intermediate reconcile while old content is still on disk emits 0 spurious changes!
+        assert!(rec.reconcile_disk(Instant::now()).is_empty());
+
+        // If an external editor writes DIFFERENT content right away, it IS detected!
+        fs::write(&target, "# Alpha brand new external\n").expect("external write");
+        let changes = rec.reconcile_disk(Instant::now());
+        assert_eq!(changes.len(), 1);
+        assert!(matches!(
+            &changes[0],
+            ExternalMemoryChange::Modified { path, .. } if path == "projects/alpha.md"
+        ));
     }
 }
