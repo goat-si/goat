@@ -2143,7 +2143,11 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         userTurnLimit: 10,
         deferWork: true,
       });
-      assert.lengthOf(backgroundWindow.projection.visibleTurnItems, sqlPageLimit);
+      assert.lengthOf(backgroundWindow.projection.visibleTurnItems, 1);
+      assert.strictEqual(
+        backgroundWindow.projection.visibleTurnItems[0]?.item.deferredWork?.itemCount,
+        1000,
+      );
       yield* sql`
         UPDATE orchestration_v2_projection_turn_items
         SET type = 'user_message', payload_json = json_set(payload_json, '$.type', 'user_message')

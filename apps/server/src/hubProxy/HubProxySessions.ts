@@ -820,7 +820,10 @@ export const make = Effect.gen(function* () {
         : yield* open(nodeId, [AuthOrchestrationReadScope]);
       const response = yield* send(
         HttpClientRequest.get(
-          new URL("api/orchestration/shell", upstream.httpBaseUrl).toString(),
+          new URL(
+            "api/orchestration/shell?omitIdleSubagents=1&omitOlderSettled=1",
+            upstream.httpBaseUrl,
+          ).toString(),
         ).pipe(
           HttpClientRequest.setHeaders({
             authorization: `Bearer ${upstream.token}`,

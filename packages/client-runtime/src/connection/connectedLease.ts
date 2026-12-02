@@ -16,6 +16,7 @@ import * as ConnectionWakeups from "./wakeups.ts";
 
 type QueuedSignal = SupervisorSignal & { readonly attemptSequence: number };
 const BETTER_ROUTE_CHECK_INTERVAL = "60 seconds";
+const UNANSWERED_REQUEST_CHECK_EVERY = "2500 millis";
 
 export function makeConnectedLeaseMonitor<
   Lease extends ConnectionDriver.EnvironmentConnectionLease,
@@ -101,6 +102,30 @@ export function makeConnectedLeaseMonitor<
       Stream.runForEach(() => requestBetterRouteCheck(lease)),
       Effect.forkScoped,
     );
+    const requestUnanswered = yield* Queue.dropping<void>(1);
+    if (lease.session.awaitingReply !== undefined) {
+      const awaitingReply = lease.session.awaitingReply;
+      let observedFrames: number | undefined;
+      yield* Stream.tick(UNANSWERED_REQUEST_CHECK_EVERY).pipe(
+        Stream.drop(1),
+        Stream.runForEach(() =>
+          Effect.gen(function* () {
+            if (!(yield* awaitingReply)) {
+              observedFrames = undefined;
+              return;
+            }
+            const frames = yield* lease.session.inboundFrames;
+            if (observedFrames !== frames) {
+              observedFrames = frames;
+              return;
+            }
+            observedFrames = undefined;
+            yield* Queue.offer(requestUnanswered, undefined);
+          }),
+        ),
+        Effect.forkScoped,
+      );
+    }
     const routes = yield* currentRoutes;
     const route = routes.find(
       (candidate) =>
@@ -113,6 +138,7 @@ export function makeConnectedLeaseMonitor<
     for (;;) {
       const event = yield* Effect.raceAllFirst([
         takeSignal.pipe(Effect.map((signal) => ({ _tag: "Signal" as const, signal }))),
+        Queue.take(requestUnanswered).pipe(Effect.as({ _tag: "RequestUnanswered" as const })),
         (probe ? Fiber.join(probe) : Effect.never).pipe(
           Effect.map((exit) => ({ _tag: "Probe" as const, exit })),
         ),
@@ -120,6 +146,29 @@ export function makeConnectedLeaseMonitor<
           Effect.map((replace) => ({ _tag: "Replacement" as const, replace })),
         ),
       ]);
+      if (event._tag === "RequestUnanswered") {
+        if ((yield* currentNetwork) === "offline") continue;
+        if (replacement === undefined) {
+          const at = yield* Clock.monotonicTimeNanos;
+          const frames = yield* lease.session.inboundFrames;
+          replacementFrames = frames;
+          replacement = yield* Effect.forkChild(
+            checkReplacement(lease, { at, frames, longResume: true }),
+          );
+        }
+        if (probe === undefined) {
+          yield* Ref.set(probeUnanswered, true);
+          const timeout: Duration.Input =
+            routeKind === "loopback" || routeKind === "lan" ? "3 seconds" : "15 seconds";
+          probe = yield* Effect.forkChild(
+            lease.session.probe.pipe(
+              Effect.timeout(loopbackBudget(loopback, timeout)),
+              Effect.exit,
+            ),
+          );
+        }
+        continue;
+      }
       if (event._tag === "Probe") {
         probe = undefined;
         if (Exit.isSuccess(event.exit)) {

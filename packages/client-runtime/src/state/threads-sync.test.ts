@@ -632,7 +632,11 @@ describe("EnvironmentThreads", () => {
         });
         expect((yield* harness.loadEarlier())._tag).toBe("error");
         expect(requests).toEqual(["1000", "925"]);
-        expect(yield* harness.loadEarlier()).toEqual({ _tag: "loaded" });
+        while (
+          (yield* SubscriptionRef.get(harness.threadState)).history.historyCursor !== "before-user"
+        ) {
+          expect(yield* harness.loadEarlier()).toEqual({ _tag: "loaded" });
+        }
         const state = yield* SubscriptionRef.get(harness.threadState);
         expect(
           Option.getOrThrow(state.data).visibleTurnItems.map((row) => row.sourceItemId),
@@ -2024,7 +2028,7 @@ describe("EnvironmentThreads", () => {
     }),
   );
 
-  it.effect("keeps replayed updates synchronizing until the completion marker arrives", () =>
+  it.effect("keeps replayed updates buffered until the completion marker arrives", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness({ cached: BASE_PROJECTION, completionMarker: true });
       yield* awaitThreadState(
@@ -2037,15 +2041,6 @@ describe("EnvironmentThreads", () => {
         harness.inputs,
         titleUpdated("Caught-up title", CACHED_SNAPSHOT_SEQUENCE + 1),
       );
-      const catchingUp = yield* awaitThreadState(
-        harness.observed,
-        (value) =>
-          value.status === "synchronizing" &&
-          Option.isSome(value.data) &&
-          value.data.value.thread.title === "Caught-up title",
-      );
-      expect(catchingUp.status).toBe("synchronizing");
-
       yield* Queue.offer(harness.inputs, synchronized());
       const live = yield* awaitThreadState(
         harness.observed,

@@ -34,6 +34,7 @@ import {
   makeWsRpcProtocolClient,
   drainNodeIo,
   PING_TIMEOUT,
+  SOCKET_SILENCE_TIMEOUT,
   makeWsRpcSocketProtocol,
   type WsRpcProtocolClient,
 } from "./protocol.ts";
@@ -69,6 +70,7 @@ export interface RpcSession {
   readonly ready: Effect.Effect<void, ConnectionAttemptError>;
   readonly probe: Effect.Effect<void, ConnectionAttemptError>;
   readonly inboundFrames: Effect.Effect<number>;
+  readonly awaitingReply?: Effect.Effect<boolean>;
   readonly closed: Effect.Effect<never, ConnectionAttemptError>;
 }
 
@@ -247,7 +249,7 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
               detail: !wasConnected
                 ? `${connection.label} could not establish a WebSocket connection.${networkHint}`
                 : timedOut
-                  ? `${connection.label} stopped responding for 300s. ${UNRESPONSIVE_HOST_HINT}`
+                  ? `${connection.label} stopped responding for ${Duration.toSeconds(SOCKET_SILENCE_TIMEOUT)}s. ${UNRESPONSIVE_HOST_HINT}`
                   : `${connection.label} disconnected.`,
               ...socketFailureLocation(via),
             }),
@@ -279,6 +281,10 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
       ),
       Layer.provide(Layer.succeed(Socket.WebSocketConstructor, countingWebSocketConstructor)),
     );
+    // Tracks requests awaiting a first response (Chunk/Exit). Once a stream emits
+    // its first Chunk, the server has answered and the socket is idle until another
+    // Request is sent.
+    const pendingRequests = new Set<string>();
     const layerProtocol = Layer.effect(
       RpcClient.Protocol,
       makeWsRpcSocketProtocol(
@@ -289,10 +295,53 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
       ).pipe(
         Effect.map((protocol) => ({
           ...protocol,
-          send: (clientId, request, transferables) =>
-            request._tag !== "Request" && Deferred.isDoneUnsafe(disconnected)
-              ? Effect.void
-              : protocol.send(clientId, request, transferables),
+          run: (clientId, f) =>
+            protocol.run(clientId, (data) => {
+              switch (data._tag) {
+                case "Chunk":
+                case "Exit":
+                  pendingRequests.delete(String(data.requestId));
+                  break;
+                case "Defect":
+                  pendingRequests.clear();
+                  break;
+                case "ClientProtocolError":
+                  if (data.requestIds === undefined) {
+                    pendingRequests.clear();
+                  } else {
+                    for (const id of data.requestIds) {
+                      pendingRequests.delete(String(id));
+                    }
+                  }
+                  break;
+              }
+              return f(data);
+            }),
+          send: (clientId, request, transferables) => {
+            if (request._tag === "Interrupt") {
+              pendingRequests.delete(String(request.requestId));
+            }
+            if (request._tag !== "Request" && Deferred.isDoneUnsafe(disconnected)) {
+              return Effect.void;
+            }
+            if (request._tag === "Request" && request.isNotification !== true) {
+              const id = String(request.id);
+              pendingRequests.add(id);
+              return protocol.send(clientId, request, transferables).pipe(
+                Effect.tapError(() =>
+                  Effect.sync(() => {
+                    pendingRequests.delete(id);
+                  }),
+                ),
+                Effect.onInterrupt(() =>
+                  Effect.sync(() => {
+                    pendingRequests.delete(id);
+                  }),
+                ),
+              );
+            }
+            return protocol.send(clientId, request, transferables);
+          },
         })),
       ),
     ).pipe(
@@ -515,6 +564,9 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
       ),
       probe,
       inboundFrames: Effect.sync(() => inboundFrames),
+      awaitingReply: Effect.sync(
+        () => !Deferred.isDoneUnsafe(disconnected) && pendingRequests.size > 0,
+      ),
       closed: Effect.raceFirst(
         Deferred.await(disconnected),
         Deferred.await(configSubscriptionClosed),

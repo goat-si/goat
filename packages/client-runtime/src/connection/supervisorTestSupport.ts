@@ -75,6 +75,7 @@ export const makeHarness = Effect.fn("TestConnectionHarness.make")(function* (op
   readonly initialConfig?: (attempt: number) => Effect.Effect<ServerConfig, ConnectionAttemptError>;
   readonly configEvents?: Stream.Stream<ServerConfigStreamEvent>;
   readonly inboundFrames?: Effect.Effect<number>;
+  readonly awaitingReply?: Effect.Effect<boolean>;
   readonly openProbeSocket?: ConnectionDriver.EnvironmentConnectionLease["openProbeSocket"];
   readonly checkHost?: (prepared: PreparedConnection) => Effect.Effect<ConnectionDriver.RouteCheck>;
   readonly checkRoute?: (route: ConnectionRoute) => Effect.Effect<ConnectionDriver.RouteCheck>;
@@ -146,6 +147,7 @@ export const makeHarness = Effect.fn("TestConnectionHarness.make")(function* (op
         ready: options?.ready?.(attempt) ?? Effect.void,
         probe: options?.probe?.(attempt) ?? Effect.void,
         inboundFrames: options?.inboundFrames ?? Effect.succeed(0),
+        ...(options?.awaitingReply === undefined ? {} : { awaitingReply: options.awaitingReply }),
         closed: Deferred.await(closed),
       } satisfies RpcSession.RpcSession),
       () => Ref.update(releaseCount, (count) => count + 1),

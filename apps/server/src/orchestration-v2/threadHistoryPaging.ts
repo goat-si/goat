@@ -7,6 +7,12 @@ import {
   type TurnItemId,
 } from "@goat/contracts";
 
+import {
+  computeBoundedCohortAnchors,
+  messagesForBoundedProjection,
+  pruneProjectionCohorts,
+} from "./threadBoundedCohorts.ts";
+
 /**
  * Every window stops at the byte budget. A window that holds a user turn also
  * stops at `maxUserTurns` or `maxTurnItems` rows, which keeps ordinary turns
@@ -22,19 +28,26 @@ export const THREAD_HISTORY_PAGE_POLICY = {
 
 /** Tighter tail window for bandwidth- and memory-constrained mobile clients. */
 export const COMPACT_THREAD_HISTORY_PAGE_POLICY = {
-  maxUserTurns: 4,
-  maxItems: 35,
-  maxTurnItems: 120,
-  maxEncodedBytes: 262_144,
+  maxUserTurns: 3,
+  maxItems: 24,
+  maxTurnItems: 48,
+  maxEncodedBytes: 131_072,
 } as const;
 
 export const THREAD_HISTORY_INLINE_WORK_ITEM_LIMIT = 150;
+export const COMPACT_THREAD_HISTORY_INLINE_WORK_ITEM_LIMIT = 12;
 
-export const OLDER_THREAD_USER_TURN_LIMIT = 20;
+const OLDER_THREAD_USER_TURN_LIMIT = 20;
 export const COMPACT_OLDER_THREAD_USER_TURN_LIMIT = 8;
 
 export function threadHistoryPagePolicy(compactWindow = false): ThreadHistoryPagePolicy {
   return compactWindow ? COMPACT_THREAD_HISTORY_PAGE_POLICY : THREAD_HISTORY_PAGE_POLICY;
+}
+
+export function threadHistoryInlineWorkItemLimit(compactWindow = false): number {
+  return compactWindow
+    ? COMPACT_THREAD_HISTORY_INLINE_WORK_ITEM_LIMIT
+    : THREAD_HISTORY_INLINE_WORK_ITEM_LIMIT;
 }
 
 export function olderThreadHistoryBasePolicy(compactWindow = false): ThreadHistoryPagePolicy {
@@ -245,7 +258,10 @@ export function isFoldableWorkItem(item: HistoryRow["item"]): boolean {
   );
 }
 
-export function deferWorkHistoryRows<Row extends HistoryRow>(items: ReadonlyArray<Row>): Row[] {
+export function deferWorkHistoryRows<Row extends HistoryRow>(
+  items: ReadonlyArray<Row>,
+  inlineWorkItemLimit: number = THREAD_HISTORY_INLINE_WORK_ITEM_LIMIT,
+): Row[] {
   const blocked = new Set(
     items.flatMap(({ item }) =>
       item.runId != null &&
@@ -274,7 +290,7 @@ export function deferWorkHistoryRows<Row extends HistoryRow>(items: ReadonlyArra
     const first = group[0];
     const last = group.at(-1);
     if (first === undefined || last === undefined) continue;
-    if (group.length <= THREAD_HISTORY_INLINE_WORK_ITEM_LIMIT) continue;
+    if (group.length <= inlineWorkItemLimit) continue;
     for (const row of group.slice(1)) omitted.add(row);
     anchors.set(first, {
       ...first,
@@ -612,45 +628,7 @@ function localTurnItemsForVisibleWindow(
   return visible.filter((row) => isLocalProjectedRow(projection, row)).map((row) => row.item);
 }
 
-function messagesForBoundedProjection(
-  projection: OrchestrationV2ThreadProjection,
-  turnItems: ReadonlyArray<OrchestrationV2TurnItem>,
-): OrchestrationV2ThreadProjection["messages"] {
-  const retainedMessageIds = new Set<string>();
-  for (const item of turnItems) {
-    if ("messageId" in item) {
-      retainedMessageIds.add(String(item.messageId));
-    }
-  }
-
-  const latestRun = projection.runs.reduce<(typeof projection.runs)[number] | null>(
-    (latest, run) => (latest === null || run.ordinal > latest.ordinal ? run : latest),
-    null,
-  );
-  const retainedRunIds = new Set<string>();
-  for (const run of projection.runs) {
-    if (
-      run.id === latestRun?.id ||
-      run.status === "preparing" ||
-      run.status === "starting" ||
-      run.status === "running" ||
-      run.status === "waiting" ||
-      run.status === "queued"
-    ) {
-      retainedRunIds.add(String(run.id));
-      retainedMessageIds.add(String(run.userMessageId));
-    }
-  }
-
-  return projection.messages.filter(
-    (message) =>
-      retainedMessageIds.has(String(message.id)) ||
-      (message.runId !== null && retainedRunIds.has(String(message.runId))) ||
-      message.delegatedCompletion !== undefined ||
-      // Keep the workflow script outside the history window; clients use it to open the coordinator thread.
-      message.workflowScript === true,
-  );
-}
+const TIMELINE_MIN_FLOOR_BYTES = 16_384;
 
 /** Watermark prevents old missing updates from appending newest when bounded windows lack local rows. */
 export function computeLatestLocalTurnOrdinal(
@@ -686,30 +664,8 @@ export function buildBoundedThreadProjection(input: {
 }): BoundedProjectionResult {
   const policy = input.policy ?? THREAD_HISTORY_PAGE_POLICY;
   const threadId = input.projection.thread.id;
-  const runOrdinals = new Map(input.projection.runs.map((run) => [run.id, run.ordinal]));
-  let latestTodoList: (typeof input.projection.plans)[number] | undefined;
-  let latestTodoListOrdinal = -1;
-  for (const plan of input.projection.plans) {
-    const ordinal = plan.runId === null ? undefined : runOrdinals.get(plan.runId);
-    if (
-      plan.kind === "todo_list" &&
-      plan.status !== "superseded" &&
-      ordinal !== undefined &&
-      ordinal >= latestTodoListOrdinal
-    ) {
-      latestTodoList = plan;
-      latestTodoListOrdinal = ordinal;
-    }
-  }
-  const controlProjection = {
-    ...input.projection,
-    plans: input.projection.plans.filter(
-      (plan) => plan.status === "active" || plan.id === latestTodoList?.id,
-    ),
-    contextHandoffs: input.projection.contextHandoffs.filter(
-      (handoff) => handoff.status === "pending" || handoff.status === "ready",
-    ),
-  };
+  const anchors = computeBoundedCohortAnchors(input.projection);
+  const controlProjection = pruneProjectionCohorts(input.projection, [], anchors, false);
   const latestLocalTurnOrdinal = computeLatestLocalTurnOrdinal(input.projection.turnItems);
 
   const pendingRequestIds = new Set<string>(
@@ -736,9 +692,10 @@ export function buildBoundedThreadProjection(input: {
     turnItems: [],
     visibleTurnItems: [],
   });
-  // Required dependency cards share the half-budget reserved for the timeline.
+  // Respect controlBytes when control state is large while keeping a small floor for timeline rows.
+  const timelineFloor = Math.min(policy.maxEncodedBytes / 2, TIMELINE_MIN_FLOOR_BYTES);
   const windowBudget = Math.max(
-    Math.max(policy.maxEncodedBytes / 2 - dependencyReserve, 0),
+    Math.max(timelineFloor - dependencyReserve, 0),
     policy.maxEncodedBytes - dependencyReserve - controlBytes - 1_024,
   );
   const windowPolicy: ThreadHistoryPagePolicy = { ...policy, maxEncodedBytes: windowBudget };
@@ -765,46 +722,15 @@ export function buildBoundedThreadProjection(input: {
   }
   const turnItems = [...turnItemById.values()];
 
-  const visiblePlanIds = new Set(
-    turnItems.flatMap((item) =>
-      item.type === "proposed_plan" || item.type === "todo_list" ? [String(item.planId)] : [],
-    ),
-  );
-  const visibleHandoffIds = new Set(
-    turnItems.flatMap((item) => (item.type === "handoff" ? [String(item.contextHandoffId)] : [])),
-  );
-  const plans = input.projection.plans
-    .filter(
-      (plan) =>
-        plan.status === "active" ||
-        plan.id === latestTodoList?.id ||
-        visiblePlanIds.has(String(plan.id)),
-    )
-    .map((plan) =>
-      plan.status === "active" || plan.id === latestTodoList?.id
-        ? plan
-        : plan.kind === "proposed_plan"
-          ? { ...plan, markdown: "", detailInTurnItem: true as const }
-          : { ...plan, explanation: undefined, detailInTurnItem: true as const },
-    );
-  const contextHandoffs = input.projection.contextHandoffs
-    .filter(
-      (handoff) =>
-        handoff.status === "pending" ||
-        handoff.status === "ready" ||
-        visibleHandoffIds.has(String(handoff.id)),
-    )
-    .map((handoff) =>
-      handoff.status === "pending" || handoff.status === "ready"
-        ? handoff
-        : { ...handoff, summaryText: "", detailInTurnItem: true as const },
-    );
+  const retainedItems: OrchestrationV2TurnItem[] = [
+    ...turnItems,
+    ...visibleTurnItems.map((row) => row.item),
+  ];
+  const pruned = pruneProjectionCohorts(input.projection, retainedItems, anchors, true);
 
   const projection = {
-    ...controlProjection,
-    plans,
-    contextHandoffs,
-    messages: messagesForBoundedProjection(controlProjection, turnItems),
+    ...pruned,
+    messages: messagesForBoundedProjection(input.projection, turnItems, pruned.runs),
     turnItems,
     visibleTurnItems,
   };
