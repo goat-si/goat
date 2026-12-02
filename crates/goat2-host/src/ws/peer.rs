@@ -38,19 +38,21 @@ pub const MESH_CAP_REMOTE_DISPATCH: &str = "remote_dispatch/1";
 /// Peer accepts `callerThreadTitle` and `launchedBy` on `PeerRpcBody::LaunchThread`.
 pub const MESH_CAP_REMOTE_DISPATCH_LINEAGE: &str = "remote_dispatch.lineage/1";
 pub const MESH_CAP_UI_START_THREAD: &str = "ui_start_thread/1";
+pub const MESH_CAP_UI_THREAD_CONTROL: &str = "ui_thread_control/1";
 pub const MESH_CAP_MEMORY_SYNC: &str = goat2_mesh::memory_sync::MESH_CAP_MEMORY_SYNC;
 /// Capability advertised only when a live remote-update transport executor is configured.
 pub const MESH_CAP_REMOTE_UPDATE: &str = "remote_update/1";
 pub const MESH_CAP_MUX: &str = "mux/1";
 /// Peer serves local-only thread search queries on [PEER_SEARCH_PATH].
 pub const MESH_CAP_SEARCH_THREADS: &str = "search_threads/1";
-pub const MESH_CAPABILITIES: [&str; 9] = [
+pub const MESH_CAPABILITIES: [&str; 10] = [
     "cards",
     "host_status",
     "usage",
     MESH_CAP_REMOTE_DISPATCH,
     MESH_CAP_REMOTE_DISPATCH_LINEAGE,
     MESH_CAP_UI_START_THREAD,
+    MESH_CAP_UI_THREAD_CONTROL,
     MESH_CAP_MEMORY_SYNC,
     MESH_CAP_MUX,
     MESH_CAP_SEARCH_THREADS,
@@ -414,6 +416,8 @@ pub enum PeerCapability {
     SearchThreads,
     ControlRaft,
     RemoteUpdate,
+    /// Person-origin thread control (send/steer, stop, answer) relayed from another machine's UI.
+    ControlThreads,
 }
 
 /// Role assigned to a mesh peer for fail-closed capability checks in [PeerAccess::peer_may].
@@ -678,7 +682,8 @@ impl PeerAccess {
                 PeerCapability::ReadUsage
                 | PeerCapability::RemoteDispatch
                 | PeerCapability::MemorySync
-                | PeerCapability::SearchThreads,
+                | PeerCapability::SearchThreads
+                | PeerCapability::ControlThreads,
             ) => false,
             (
                 PeerRole::Worker,
@@ -691,7 +696,8 @@ impl PeerAccess {
                 PeerCapability::ReadUsage
                 | PeerCapability::MemorySync
                 | PeerCapability::SearchThreads
-                | PeerCapability::ControlRaft,
+                | PeerCapability::ControlRaft
+                | PeerCapability::ControlThreads,
             ) => false,
             (
                 PeerRole::Peer,
@@ -701,7 +707,8 @@ impl PeerAccess {
                 | PeerCapability::MemorySync
                 | PeerCapability::SearchThreads
                 | PeerCapability::ControlRaft
-                | PeerCapability::RemoteDispatch,
+                | PeerCapability::RemoteDispatch
+                | PeerCapability::ControlThreads,
             ) => true,
         }
     }
@@ -1279,6 +1286,9 @@ async fn upgrade_rpc(
     if !app
         .access
         .peer_may(&peer.node_id, PeerCapability::RemoteDispatch)
+        && !app
+            .access
+            .peer_may(&peer.node_id, PeerCapability::ControlThreads)
     {
         return axum::http::StatusCode::FORBIDDEN.into_response();
     }
@@ -1298,6 +1308,9 @@ async fn rpc_connection(socket: WebSocket, app: PeerApp, peer: Arc<Peer>) {
     if !app
         .access
         .peer_may(&peer.node_id, PeerCapability::RemoteDispatch)
+        && !app
+            .access
+            .peer_may(&peer.node_id, PeerCapability::ControlThreads)
     {
         let _ = tokio::time::timeout(PEER_RPC_WRITE_TIMEOUT, sink.close()).await;
         return;
@@ -1376,11 +1389,17 @@ async fn rpc_connection(socket: WebSocket, app: PeerApp, peer: Arc<Peer>) {
                                 continue;
                             }
                         };
-                        // Re-check RemoteDispatch per frame so a request read in the same select!
-                        // poll as a revocation, role demotion, or cordon is never dispatched.
+                        // Person-origin thread control needs ControlThreads (full peers only);
+                        // agent-origin operations keep the remote-dispatch gate.
+                        let is_ui_control = matches!(&req.body, crate::mcp::remote_dispatch::PeerRpcBody::UiThreadControl { .. });
+                        let capability = if is_ui_control {
+                            PeerCapability::ControlThreads
+                        } else {
+                            PeerCapability::RemoteDispatch
+                        };
                         if !app
                             .access
-                            .peer_may(&peer.node_id, PeerCapability::RemoteDispatch)
+                            .peer_may(&peer.node_id, capability)
                         {
                             tracing::info!(
                                 node = %peer.node_id,
@@ -1424,16 +1443,27 @@ async fn rpc_connection(socket: WebSocket, app: PeerApp, peer: Arc<Peer>) {
                             let _ = tokio::time::timeout(PEER_RPC_WRITE_TIMEOUT, tx.send(encoded)).await;
                         }).abort_handle();
                         in_flight.retain(|h| !h.is_finished());
-                        in_flight.push(handle);
+                        // A person command already admitted must finish its local dedupe record even
+                        // if this stream closes before the reply. Otherwise a same-key retry of a
+                        // stop or answer could execute twice after an uncertain outcome.
+                        if !is_ui_control {
+                            in_flight.push(handle);
+                        }
                     }
                     Message::Close(_) => break,
                     _ => {}
                 }
             }
             changed = members.changed() => {
-                if changed.is_err() || !app.access.peer_may(&peer.node_id, PeerCapability::RemoteDispatch) {
+                if changed.is_err()
+                    || (!app.access.peer_may(&peer.node_id, PeerCapability::RemoteDispatch)
+                        && !app.access.peer_may(&peer.node_id, PeerCapability::ControlThreads))
+                {
                     tracing::info!(node = %peer.node_id, "peer left the mesh: its rpc stream is closed");
                     break;
+                }
+                if !app.access.peer_may(&peer.node_id, PeerCapability::RemoteDispatch) {
+                    for handle in in_flight.drain(..) { handle.abort(); }
                 }
             }
             _ = timer.tick() => {

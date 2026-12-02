@@ -1144,6 +1144,7 @@ async fn review_p1_regressions_oid_validation_pending_cleanup_stale_trash_and_wa
     let send_key = format!("send-after-fresh-{}", uuid::Uuid::new_v4().simple());
     t.host
         .command(ClientFrame::SendInput {
+            machine: None,
             req_id: send_key.clone(),
             client_request_id: send_key,
             thread_id: thread_id.clone(),

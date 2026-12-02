@@ -926,9 +926,14 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
     ...(fenced ? [] : thread.starting).map((s) => ({ id: s.clientRequestId, text: s.text, createdAt: s.at })),
     ...outbox.map((o) => ({ id: o.clientRequestId, text: o.text, createdAt: o.createdAt })),
   ], [outbox, thread.starting, fenced]);
+  const uncertainStop = useRef<{ body: string; key: string } | null>(null);
   const run = async (body: Parameters<typeof client.command>[0], clientRequestId?: string) => {
     setError(null);
-    const r = await client.command(body, clientRequestId);
+    const fingerprint = clientRequestId === undefined && body.type === "stop_thread" && card?.machine ? JSON.stringify(body) : null;
+    const key = clientRequestId ?? (fingerprint ? (uncertainStop.current?.body === fingerprint ? uncertainStop.current.key : newId()) : undefined);
+    if (fingerprint && key) uncertainStop.current = { body: fingerprint, key };
+    const r = await client.command(body, key);
+    if (fingerprint && key) uncertainStop.current = !r.ok && r.error?.code === "unknown_outcome" ? { body: fingerprint, key } : null;
     if (!r.ok) setError(r.error?.message ?? "The host did not take this.");
     return r;
   };
@@ -1002,6 +1007,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
   // Needs-you dock: the thread's asks are answered in the composer's top drawer; the timeline keeps the concise record.
   const dock = useComposerDock({
     threadId: card?.id ?? null,
+    ...(card?.machine ? { machine: card.machine } : {}),
     openRequests: card ? thread.openRequests : [],
     requestItems: thread.requestItems,
     hasOlder: thread.hasOlder,
@@ -1032,7 +1038,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
         openHandoffRequestId: openHandoff?.requestId ?? null,
         emergencyStopped: snap.computerUseState.emergencyStopped,
         resolveHandoff: (threadId, requestId) =>
-          run({ type: "resolve_request", threadId, requestId, outcome: "accept" }),
+          run({ type: "resolve_request", threadId, requestId, outcome: "accept", ...(card?.machine ? { machine: card.machine } : {}) }),
         resumeComputerUse: () => client.resumeComputerUse(),
         clearThreadAgentCursor: (threadId) => client.clearThreadAgentCursor(threadId),
         setError,
@@ -1057,7 +1063,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
     if (!(await dock.beforeSend(text))) return false;
     if (modelChangePending(target.id)) return false;
     client.sendMessage(
-      { threadId: target.id },
+      { threadId: target.id, ...(target.machine ? { machine: target.machine } : {}) },
       text,
       followUpModeOf(target, {
         followUpBehavior,
@@ -1330,7 +1336,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
   };
   // While a turn runs, Stop stays; a draft (or a queued edit) also gets its own send/save button.
   const sendButton = runningPrimary && card
-    ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{(composer.hasContent || editing || reviewComments.length > 0 || browserAnnotations.length > 0 || uploads.attachments.length > 0) && send}<P.ComposerStop button={btn("Stop", () => void run({ type: "stop_thread", threadId: card.id }))} /></div>
+    ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{(composer.hasContent || editing || reviewComments.length > 0 || browserAnnotations.length > 0 || uploads.attachments.length > 0) && send}<P.ComposerStop button={btn("Stop", () => void run({ type: "stop_thread", threadId: card.id, ...(card.machine ? { machine: card.machine } : {}) }))} /></div>
     : toMain ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{send}</div> : send;
   return (
     <div data-thread-main="" style={{ boxSizing: "border-box", containerType: "inline-size", display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, overflow: "clip", width: "100%" }}>

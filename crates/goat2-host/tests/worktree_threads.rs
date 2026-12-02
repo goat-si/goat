@@ -1083,6 +1083,7 @@ async fn a_draft_thread_gets_its_worktree_from_its_first_message() {
         .thread_id
         .unwrap();
     let send = |key: &str, ws: Option<WorkspaceStrategy>| ClientFrame::SendInput {
+        machine: None,
         req_id: format!("r-{key}"),
         client_request_id: key.into(),
         thread_id: id.clone(),
@@ -1152,6 +1153,7 @@ async fn a_draft_thread_gets_its_worktree_from_its_first_message() {
     let refused = t
         .host
         .command(ClientFrame::SendInput {
+            machine: None,
             req_id: "r-plain-2".into(),
             client_request_id: "plain-2".into(),
             thread_id: plain.clone(),
@@ -1208,6 +1210,7 @@ async fn a_first_send_refused_after_its_workspace_was_recorded_can_be_sent_again
     let worktree =
         serde_json::json!({"type": "worktree", "baseRef": "main", "startFromOrigin": false});
     let send = |key: &str, w: Option<WorkspaceStrategy>| ClientFrame::SendInput {
+        machine: None,
         req_id: format!("r-{key}"),
         client_request_id: key.into(),
         thread_id: id.clone(),
@@ -1220,6 +1223,7 @@ async fn a_first_send_refused_after_its_workspace_was_recorded_can_be_sent_again
     let first = t
         .host
         .command(ClientFrame::SendInput {
+            machine: None,
             req_id: "r-first".into(),
             client_request_id: "first".into(),
             thread_id: id.clone(),

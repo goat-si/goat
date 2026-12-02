@@ -136,6 +136,7 @@ async fn resolve_request(
     outcome: RequestOutcome,
 ) {
     host.command(ClientFrame::ResolveRequest {
+        machine: None,
         req_id: "r".into(),
         client_request_id: format!("resolve-{request_id}"),
         thread_id: thread_id.clone(),

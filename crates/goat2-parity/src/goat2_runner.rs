@@ -109,6 +109,7 @@ pub fn command_for_step(step: &Step, ctx: &StepContext<'_>) -> Result<Option<Cli
             ..
         } => match ctx.threads.get(alias) {
             Some(thread_id) => ClientFrame::SendInput {
+                machine: None,
                 req_id: id.clone(),
                 client_request_id: input.clone(),
                 thread_id: thread_id.clone(),
@@ -215,6 +216,7 @@ pub fn command_for_step(step: &Step, ctx: &StepContext<'_>) -> Result<Option<Cli
                 .cloned()
                 .ok_or_else(|| format!("request {request} of {alias} has not opened"))?;
             ClientFrame::ResolveRequest {
+                machine: None,
                 req_id: id.clone(),
                 client_request_id: id.clone(),
                 thread_id: thread(alias)?,
@@ -228,6 +230,7 @@ pub fn command_for_step(step: &Step, ctx: &StepContext<'_>) -> Result<Option<Cli
         Step::Interrupt {
             id, thread: alias, ..
         } => ClientFrame::StopThread {
+            machine: None,
             req_id: id.clone(),
             client_request_id: id.clone(),
             thread_id: thread(alias)?,
