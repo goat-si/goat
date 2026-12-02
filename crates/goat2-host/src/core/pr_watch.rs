@@ -724,6 +724,123 @@ mod tests {
             comment_wakes: 0,
         }
     }
+
+    #[tokio::test]
+    async fn unregister_waiting_for_caller_fence_does_not_block_actor_stop() {
+        use crate::api::Caller;
+        use crate::core::HostOptions;
+        use crate::core::commands::{NewThread, create_thread};
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::{LaneAStore, ThreadStore};
+        use goat2_contracts::{ModelSelection, RunId, RuntimeMode, ThreadKind};
+        use std::{future::poll_fn, sync::Arc, task::Poll};
+        use tokio::time::timeout;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store: Arc<dyn ThreadStore> = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
+        let opts = HostOptions::new(
+            dir.path().to_path_buf(),
+            1,
+            "ui-token".into(),
+            dir.path().display().to_string(),
+        );
+        let host = Host::open(
+            opts,
+            store,
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        let new_thread = |title: &str| {
+            create_thread(
+                &host,
+                None,
+                NewThread {
+                    project_id: None,
+                    kind: ThreadKind::User,
+                    side_chat_of: None,
+                    title: title.into(),
+                    bot_id: None,
+                    parent: None,
+                    launched_by: None,
+                    engine: goat2_contracts::EngineConfig {
+                        provider_instance_id: "codex".into(),
+                        model_selection: ModelSelection {
+                            instance_id: "codex".into(),
+                            model: "gpt-5.3-codex".into(),
+                            options: None,
+                        },
+                        runtime_mode: RuntimeMode::ApprovalRequired,
+                        cwd: dir.path().display().to_string(),
+                    },
+                },
+            )
+            .unwrap()
+            .id
+        };
+        let a = new_thread("caller A");
+        let b = new_thread("thread B");
+        let run_id = RunId::new("active-run");
+        host.runtime_update(&a, |rt| rt.active_run = Some(run_id.clone()));
+        let caller = Caller {
+            process_generation: 1,
+            thread_id: a.clone(),
+            run_id,
+            kind: ThreadKind::User,
+        };
+        let mut a_watch = watch();
+        a_watch.thread_id = a.clone();
+        let mut b_watch = watch();
+        b_watch.thread_id = b.clone();
+        save(&path(&host), &[a_watch, b_watch]).unwrap();
+
+        let fence = host.fence(&caller).await.unwrap();
+        let (parked_tx, parked_rx) = tokio::sync::oneshot::channel();
+        let task_host = host.clone();
+        let task_a = a.clone();
+        let unregister_task = tokio::spawn(async move {
+            let mut future = Box::pin(unregister(&task_host, &caller, &task_a, None));
+            // A single poll runs unregister until it actually waits on the held fence.
+            let first = poll_fn(|cx| Poll::Ready(future.as_mut().poll(cx))).await;
+            assert!(first.is_pending(), "unregister unexpectedly completed");
+            parked_tx.send(()).unwrap();
+            future.await
+        });
+        timeout(Duration::from_secs(10), parked_rx)
+            .await
+            .expect("unregister was not polled")
+            .expect("unregister task failed before parking");
+        assert!(
+            host.inner.pr_watch_lock.try_lock().is_ok(),
+            "unregister holds pr_watch_lock while waiting for the caller fence"
+        );
+        let (reply, stopped) = tokio::sync::oneshot::channel();
+        host.actor(&b)
+            .unwrap()
+            .send(Msg::Stop {
+                hold: false,
+                reply: Some(reply),
+            })
+            .unwrap();
+        timeout(Duration::from_secs(10), stopped)
+            .await
+            .expect("stopping thread B blocked behind unregister")
+            .unwrap()
+            .unwrap();
+        let remaining = read(&path(&host)).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].thread_id, a);
+        drop(fence);
+        assert!(
+            timeout(Duration::from_secs(10), unregister_task)
+                .await
+                .expect("unregister did not finish after releasing the fence")
+                .unwrap()
+                .unwrap()
+        );
+        assert!(read(&path(&host)).unwrap().is_empty());
+    }
     #[test]
     fn cursor_preserves_boundaries_and_rejects_partial_activity() {
         let w = watch();
