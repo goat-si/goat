@@ -1,3 +1,4 @@
+import { useGT } from "gt-react";
 import { useAtomValue } from "@effect/atom-react";
 import { Link, useLocation } from "@tanstack/react-router";
 
@@ -6,6 +7,7 @@ import { decisionInbox } from "../../state/decisionInbox";
 import { useSidebar } from "../ui/sidebar";
 
 export function DecisionInboxSidebarRow() {
+  const gt = useGT();
   const { count, total } = useAtomValue(decisionInbox.summaryAtom);
   const active = useLocation({ select: (location) => location.pathname === "/decisions" });
   const { isMobile, setOpenMobile } = useSidebar();
@@ -28,8 +30,8 @@ export function DecisionInboxSidebarRow() {
         )}
       >
         {count > 0
-          ? `${count} ${count === 1 ? "decision" : "decisions"} waiting`
-          : `${total} with agents`}
+          ? gt("{count, plural, one {# decision waiting} other {# decisions waiting}}", { count })
+          : gt("{count} with agents", { count: total })}
       </Link>
     </li>
   );

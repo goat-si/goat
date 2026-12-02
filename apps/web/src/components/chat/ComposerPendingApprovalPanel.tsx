@@ -1,3 +1,4 @@
+import { useGT } from "gt-react";
 import {
   FULL_ACCESS_OVERRIDE_QUESTION,
   fullAccessOverrideExplanation,
@@ -20,27 +21,33 @@ export const ComposerPendingApprovalPanel = memo(function ComposerPendingApprova
   pendingCount,
   className,
 }: ComposerPendingApprovalPanelProps) {
+  const gt = useGT();
+  // ACP also sends GOAT’s generic file-change summary as the approval prompt.
+  const detail =
+    approval.requestKind === "file-change" && approval.detail === "Changed files"
+      ? gt("Changed files")
+      : approval.detail;
   const Detail = approval.requestKind === "mcp-elicitation" ? "span" : "code";
   const fallbackLabel =
     approval.requestKind === "mcp-elicitation"
-      ? "App access approval"
+      ? gt("App access approval")
       : approval.requestKind === "command"
-        ? "Command approval"
+        ? gt("Command approval")
         : approval.requestKind === "file-read"
-          ? "File read approval"
+          ? gt("File read approval")
           : approval.requestKind === "permission"
-            ? "App permission approval"
-            : "File change approval";
+            ? gt("App permission approval")
+            : gt("File change approval");
   const detailAriaLabel =
     approval.requestKind === "mcp-elicitation"
-      ? "App access request"
+      ? gt("App access request")
       : approval.requestKind === "command"
-        ? "Command"
+        ? gt("Command")
         : approval.requestKind === "file-read"
-          ? "File to read"
+          ? gt("File to read")
           : approval.requestKind === "permission"
-            ? "Permission request"
-            : "File change";
+            ? gt("Permission request")
+            : gt("File change");
 
   return (
     <span
@@ -54,16 +61,16 @@ export const ComposerPendingApprovalPanel = memo(function ComposerPendingApprova
         {approval.fullAccessOverride ? (
           <Popover>
             <PopoverTrigger openOnHover render={<InlineButton tone="muted" />}>
-              {FULL_ACCESS_OVERRIDE_QUESTION}
+              {gt(FULL_ACCESS_OVERRIDE_QUESTION)}
             </PopoverTrigger>
             <PopoverPopup
               {...composerFloatingLayerProps}
-              aria-label={FULL_ACCESS_OVERRIDE_QUESTION}
+              aria-label={gt(FULL_ACCESS_OVERRIDE_QUESTION)}
               tooltipStyle
               side="top"
               className="max-w-[min(22rem,calc(100vw-2rem))] whitespace-normal"
             >
-              {fullAccessOverrideExplanation(approval.fullAccessOverride)}
+              {gt(fullAccessOverrideExplanation(approval.fullAccessOverride))}
             </PopoverPopup>
           </Popover>
         ) : null}
@@ -83,8 +90,8 @@ export const ComposerPendingApprovalPanel = memo(function ComposerPendingApprova
         tabIndex={0}
       >
         {approval.responseCapability === "not_resumable"
-          ? "Provider process is gone. Interrupt or restart the run to respond."
-          : approval.detail || fallbackLabel}
+          ? gt("Provider process is gone. Interrupt or restart the run to respond.")
+          : detail || fallbackLabel}
       </Detail>
       {approval.reason ? (
         <span className="w-full min-w-0 text-2xs text-muted-foreground wrap-break-word">
