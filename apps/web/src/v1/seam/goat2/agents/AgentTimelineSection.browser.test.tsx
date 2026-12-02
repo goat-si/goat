@@ -2,7 +2,6 @@ import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
-import { SHAPES, COLORS } from '@goat2/bot-face'
 import type { BotProfile } from '@goat2/contracts-rs'
 import { AgentTimelineSection } from '../../../../agents/AgentTimelineSection'
 import { AgentRunningChip } from '../../../../agents/AgentRunningChip'
@@ -259,30 +258,46 @@ it('keeps narrow inline names visible and elapsed labels on one line', () => {
   }
 })
 
-it('uses the parent bot face and renders a driver icon before provider metadata', () => {
+it('renders provider glyphs for subagents and keeps the main bot face only when no provider metadata is set', () => {
   const host = document.createElement('div')
   document.body.append(host)
   const root = createRoot(host)
   const bot = { role: 'member', face: { shape: 'round', color: 'clay', goat: false } } as BotProfile
   const p = projection(1)
   try {
+    // Non-main bot subagents render a provider glyph avatar with status dot instead of a bot face.
     flushSync(() => root.render(<V1Boundary><AgentTimelineSection projection={p} bot={bot} /></V1Boundary>))
-    const body = host.querySelector<SVGPathElement>('[data-part="body"]')!
-    expect(body.getAttribute('d')).toBe(SHAPES.round.body)
-    expect(body.getAttribute('fill')).toBe(COLORS.clay.hex)
+    expect(host.querySelector('[data-agent-avatar="waiting"] [data-provider-fallback="unknown"]')?.textContent).toBe('?')
+    expect(host.querySelector('[data-agent-avatar-status="waiting"]')).not.toBeNull()
+    expect(host.querySelector('[data-bot-face]')).toBeNull()
     expect(host.querySelector('span[data-needs-you-dot]')).not.toBeNull()
+
+    // Main bot threads without providerInstanceId/provider/driver keep the main bot face.
     flushSync(() => root.render(<V1Boundary><AgentTimelineSection projection={p} bot={{ ...bot, role: 'main' }} /></V1Boundary>))
-    expect(host.querySelector('[data-bot-face] svg')).not.toBeNull()
-    expect(host.querySelector('[data-part="body"]')).toBeNull()
+    expect(host.querySelector('[data-bot-face="waiting"] svg')).not.toBeNull()
+    expect(host.querySelector('[data-agent-avatar]')).toBeNull()
+
+    // Once provider metadata is present, even a main bot child uses the provider glyph.
+    const withProvider = { ...p.entries[0]!, providerInstanceId: 'codex' }
+    flushSync(() => root.render(<V1Boundary><AgentTimelineSection projection={{ ...p, entries: [withProvider] }} bot={{ ...bot, role: 'main' }} /></V1Boundary>))
+    expect(host.querySelector('[data-agent-avatar="waiting"] [data-provider-fallback="codex"] svg')).not.toBeNull()
+    expect(host.querySelector('[data-bot-face]')).toBeNull()
+
+    // Without a bot, fallback provider glyph renders with status indicator.
     flushSync(() => root.render(<V1Boundary><AgentTimelineSection projection={p} /></V1Boundary>))
-    expect(host.querySelector('[data-part="body"]')?.getAttribute('fill')).toBe(COLORS.slate.hex)
+    expect(host.querySelector('[data-agent-avatar="waiting"] [data-provider-fallback="unknown"]')?.textContent).toBe('?')
+    expect(host.querySelector('[data-bot-face]')).toBeNull()
+
+    // Native subagents render their driver glyph before provider metadata loads.
     const native = { ...p.entries[0]!, origin: 'provider_native' as const, driver: 'codex' }
     flushSync(() => root.render(<V1Boundary><AgentTimelineSection projection={{ ...p, entries: [native] }} /></V1Boundary>))
     expect(host.querySelector('[data-provider-fallback="codex"] svg')).not.toBeNull()
+
+    // Expanded mixed list: native row uses driver glyph, remaining main-bot rows without provider use main bot face.
     const many = projection(4)
-    flushSync(() => root.render(<V1Boundary><AgentTimelineSection projection={{ ...many, entries: [native, ...many.entries.slice(1)] }} bot={bot} expanded /></V1Boundary>))
+    flushSync(() => root.render(<V1Boundary><AgentTimelineSection projection={{ ...many, entries: [native, ...many.entries.slice(1)] }} bot={{ ...bot, role: 'main' }} expanded /></V1Boundary>))
     expect(host.querySelectorAll('[data-provider-fallback="codex"] svg').length).toBeGreaterThan(0)
-    expect(host.querySelector('[data-agent-row] [data-part="body"]')?.getAttribute('fill')).toBe(COLORS.clay.hex)
+    expect(host.querySelector('[data-agent-row="agent-1"] [data-bot-face] svg')).not.toBeNull()
   } finally {
     root.unmount()
     host.remove()

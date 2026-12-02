@@ -309,17 +309,37 @@ test("createSafeHost and opencode safeHost extract externalMcpServers secrets ce
     itemId: "i1",
     text: "stdio=ghp_external_stdio_secret_1234 bare=lin_external_http_secret_5678 hdr=custom-http-header-secret-9012 env=production",
   });
+  // Window holdback retains at least the tail (keep >= 36 from Bearer header secret) until exited flushes it.
+  const preExitText = h.events
+    .filter((e): e is Extract<EngineEvent, { type: "text_delta" }> => e.type === "text_delta")
+    .map((e) => e.text)
+    .join("");
+  assert.doesNotMatch(preExitText, /env=production/);
+  assert.doesNotMatch(
+    preExitText,
+    /ghp_external_stdio_secret_1234|lin_external_http_secret_5678|custom-http-header-secret-9012/,
+  );
+
   // Flush on exited (not just turn_finished)
   safe.emit({ type: "exited", reason: "crashed with ghp_external_stdio_secret_1234" });
   safe.log("warn", "leaked custom-http-header-secret-9012 and Bearer ephemeral_log_tok");
   safe.fail("fatal lin_external_http_secret_5678 and Bearer ephemeral_fail_tok");
 
-  const delta = h.events.find((e) => e.type === "text_delta");
-  assert.ok(delta && delta.type === "text_delta");
-  assert.equal(delta.text, "stdio=[redacted] bare=[redacted] hdr=[redacted] env=production");
+  const exitedIndex = h.events.findIndex((e) => e.type === "exited");
+  assert.ok(exitedIndex > 0, "buffered text_delta chunks must flush before exited");
+  assert.equal(exitedIndex, h.events.length - 1, "exited must follow all flushed text_delta chunks");
+  const joinedDelta = h.events
+    .slice(0, exitedIndex)
+    .filter((e): e is Extract<EngineEvent, { type: "text_delta" }> => e.type === "text_delta")
+    .map((e) => e.text)
+    .join("");
+  assert.equal(joinedDelta, "stdio=[redacted] bare=[redacted] hdr=[redacted] env=production");
+  assert.doesNotMatch(
+    joinedDelta,
+    /ghp_external_stdio_secret_1234|lin_external_http_secret_5678|custom-http-header-secret-9012/,
+  );
 
-  const exited = h.events.find((e) => e.type === "exited");
-  assert.deepEqual(exited, { type: "exited", reason: "crashed with [redacted]" });
+  assert.deepEqual(h.events[exitedIndex], { type: "exited", reason: "crashed with [redacted]" });
   assert.deepEqual(h.logs, [
     { level: "warn", message: "leaked [redacted] and Bearer [redacted]" },
   ]);

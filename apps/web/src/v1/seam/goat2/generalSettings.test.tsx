@@ -1180,7 +1180,7 @@ describe("GeneralSettingsScreen component integration", () => {
       model: pickedModel.slug,
     });
 
-    // 4. Open composer ModelChip and verify the exact same starred model appears in its Favorites section
+    // 4. Open composer ModelChip and verify the exact same starred model is synced in both its provider tab and Favorites tab
     const composerTrigger = composerHost.querySelector<HTMLButtonElement>(
       `button[aria-label="Composer model: ${codex.probe.models[0]!.slug}"]`,
     );
@@ -1191,7 +1191,20 @@ describe("GeneralSettingsScreen component integration", () => {
 
     // Each picker panel renders in the shared popup root (gap G33); the composer's is the one opened last.
     const composerPanel = [...document.querySelectorAll<HTMLElement>("[data-model-chip-popup]")].at(-1);
-    const composerFavorites = composerPanel?.querySelector<HTMLElement>('[data-model-section="favorites"]') ?? null;
+    expect(composerPanel).toBeTruthy();
+    expect(
+      composerPanel!.querySelector<HTMLButtonElement>(
+        `button[aria-label="Remove ${pickedModel.name} from favorites"]`,
+      ),
+    ).not.toBeNull();
+
+    // Switch to the dedicated Favorites rail tab in the single-tab picker and verify the starred model appears there.
+    const favoritesTab = composerPanel!.querySelector<HTMLButtonElement>('button[aria-label="Favorites"]');
+    expect(favoritesTab).not.toBeNull();
+    await act(async () => {
+      favoritesTab!.click();
+    });
+    const composerFavorites = composerPanel!.querySelector<HTMLElement>('[data-model-section="favorites"]');
     expect(composerFavorites).not.toBeNull();
     expect(composerFavorites!.textContent).toContain(pickedModel.name);
 

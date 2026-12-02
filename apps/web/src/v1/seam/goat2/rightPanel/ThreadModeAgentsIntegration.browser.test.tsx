@@ -58,8 +58,10 @@ it('opens the Agents tab from thread details in the real thread frame', async ()
     await vi.waitFor(() => expect(dialog.textContent).toContain('Lineage · 2 running'))
     expect(dialog.textContent).toContain('Details agent 0')
     expect(dialog.textContent).toContain('Details agent 1')
+    expect(dialog.querySelector<HTMLButtonElement>('[data-lineage-previous-toggle]')?.textContent).toBe('0')
     expect(dialog.textContent).not.toMatch(/usage/i)
-    const previous = [...dialog.querySelectorAll('button')].find(button => button.textContent?.includes('Previous agents'))!
+    const previous = dialog.querySelector<HTMLButtonElement>('[aria-label="Open Previous agents in right panel"]')!
+    expect(previous).not.toBeNull()
     previous.click()
     await vi.waitFor(() => expect(document.querySelector('[role="tab"][aria-label="Agents 2"]')).not.toBeNull())
     await vi.waitFor(() => expect(document.querySelector('[aria-label="Agents"]')?.textContent).toContain('Details agent 0'))

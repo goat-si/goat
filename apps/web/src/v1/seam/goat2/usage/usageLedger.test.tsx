@@ -453,17 +453,19 @@ describe("V1UsageScreen live CLI usage ledger integration", () => {
     expect(chartTable?.textContent).toContain("Codex");
     expect(chartTable?.textContent).not.toContain("Claude Code");
 
-    await act(async () => {
-      filterTrigger?.click();
-    });
+    // MenuCheckboxItem keeps the menu open (closeOnClick=false), so "Show all providers" is already rendered inside it.
     const showAllItem = [...document.querySelectorAll<HTMLElement>('[data-slot="menu-item"]')].find(
       (item) => item.textContent?.includes("Show all providers"),
     );
+    expect(showAllItem).toBeTruthy();
     await act(async () => {
       showAllItem?.click();
     });
+    expect(filterTrigger?.textContent).toContain("All providers");
+    expect(host.textContent).toContain("claude-opus-4-6");
 
     const pricesTrigger = host.querySelector<HTMLButtonElement>("[data-usage-model-prices-trigger]");
+    expect(pricesTrigger).not.toBeNull();
     await act(async () => {
       pricesTrigger?.click();
     });
@@ -471,15 +473,20 @@ describe("V1UsageScreen live CLI usage ledger integration", () => {
     const inputRate = document.querySelector<HTMLInputElement>("#usage-price-inputCostPerMillionTokens");
     const outputRate = document.querySelector<HTMLInputElement>("#usage-price-outputCostPerMillionTokens");
     const cacheRate = document.querySelector<HTMLInputElement>("#usage-price-cacheReadCostPerMillionTokens");
+    expect(modelInput).not.toBeNull();
+    expect(inputRate).not.toBeNull();
+    expect(outputRate).not.toBeNull();
+    expect(cacheRate).not.toBeNull();
     await act(async () => {
-      if (modelInput) setInputValue(modelInput, "gpt-6.1-sol");
-      if (inputRate) setInputValue(inputRate, "10");
-      if (outputRate) setInputValue(outputRate, "20");
-      if (cacheRate) setInputValue(cacheRate, "2");
+      setInputValue(modelInput!, "gpt-6.1-sol");
+      setInputValue(inputRate!, "10");
+      setInputValue(outputRate!, "20");
+      setInputValue(cacheRate!, "2");
     });
     const form = document.querySelector<HTMLFormElement>("[data-usage-price-overrides]");
+    expect(form).not.toBeNull();
     await act(async () => {
-      form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     });
 
     expect(host.textContent).toContain("$12.00");
