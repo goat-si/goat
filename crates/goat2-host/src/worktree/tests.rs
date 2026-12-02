@@ -6768,16 +6768,54 @@ mod worktree_safety_tests {
         prepare(&Git::default(), &req2).await.unwrap();
         assert!(marker2.exists());
 
-        // 6. Removing the setup script via person WS revokes the project's stored approval.
-        let ws_revoke: ClientFrame = serde_json::from_value(serde_json::json!({
+        // 6. Removing the setup script via person WS (saving non-empty scripts without
+        //    `runOnWorktreeCreate`, matching GOAT 1) revokes the stored approval and skips
+        //    `goat.json`. Clearing back to `scripts: []` keeps `goat.json` unapproved (never
+        //    flipping or auto-approving it).
+        let ws_non_setup: ClientFrame = serde_json::from_value(serde_json::json!({
             "type": "update_project",
-            "reqId": "r-ws-revoke-3",
-            "clientRequestId": "ws-revoke-3",
+            "reqId": "r-ws-revoke-3a",
+            "clientRequestId": "ws-revoke-3a",
+            "projectId": project_id,
+            "scripts": [{
+                "id": "dev",
+                "name": "Dev",
+                "command": "echo dev",
+                "icon": "play",
+                "runOnWorktreeCreate": false,
+                "async": false
+            }]
+        }))
+        .unwrap();
+        host.command(ws_non_setup).await.unwrap();
+        let _ = std::fs::remove_file(&marker2);
+        let req3a = PrepareRequest {
+            strategy: serde_json::from_value(serde_json::json!({
+                "type": "worktree",
+                "baseRef": "main",
+                "branch": "proj-non-setup-3a",
+                "startFromOrigin": false
+            }))
+            .unwrap(),
+            ..req.clone()
+        };
+        prepare(&Git::default(), &req3a)
+            .await
+            .expect("non-empty scripts without setup must override goat.json without bricking");
+        assert!(
+            !marker2.exists(),
+            "goat.json setup script must not run when stored scripts override it"
+        );
+
+        let ws_clear: ClientFrame = serde_json::from_value(serde_json::json!({
+            "type": "update_project",
+            "reqId": "r-ws-revoke-3b",
+            "clientRequestId": "ws-revoke-3b",
             "projectId": project_id,
             "scripts": []
         }))
         .unwrap();
-        host.command(ws_revoke).await.unwrap();
+        host.command(ws_clear).await.unwrap();
 
         let req3 = PrepareRequest {
             strategy: serde_json::from_value(serde_json::json!({
@@ -6792,7 +6830,7 @@ mod worktree_safety_tests {
         let refused_after_revoke = prepare(&Git::default(), &req3).await.unwrap_err();
         assert!(
             refused_after_revoke.error.contains("not approved"),
-            "removed script approval must be revoked: {}",
+            "removed script approval must stay revoked after clearing scripts: {}",
             refused_after_revoke.error
         );
         host.shutdown().await;
@@ -7254,6 +7292,175 @@ mod worktree_safety_tests {
             refused.error
         );
         assert!(!tamper_marker.exists());
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn goat_json_saves_never_flip_approval_and_replay_does_not_reseed_after_revoke() {
+        use crate::api::WsHost;
+        use crate::core::{Host, HostOptions};
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+        use goat2_contracts::ClientFrame;
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let root = repo(dir.path(), "no-flip-goat-json");
+
+        let marker = dir.path().join("no-flip-ran");
+        std::fs::write(
+            root.join("goat.json"),
+            serde_json::json!({
+                "scripts": [{
+                    "name": "Setup",
+                    "command": format!("echo ok > '{}'", marker.display()),
+                    "runOnWorktreeCreate": true,
+                    "async": false
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        sh(&root, &["add", "goat.json"]);
+        sh(&root, &["commit", "-qm", "add goat.json"]);
+
+        let (store, _) = LaneAStore::open(&data_dir).unwrap();
+        let fake = Arc::new(FakeEngine::new(FakeScript::default()));
+        let opts = HostOptions::new(
+            data_dir.clone(),
+            1,
+            "ui-token".into(),
+            root.display().to_string(),
+        );
+        let host = Host::open(
+            opts,
+            Arc::new(store),
+            fake,
+            StallRecorder::open(&data_dir).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+
+        let ws_create: ClientFrame = serde_json::from_value(serde_json::json!({
+            "type": "create_project",
+            "reqId": "r-nf-create",
+            "clientRequestId": "nf-create-1",
+            "title": "No Flip",
+            "workspaceRoot": root.display().to_string()
+        }))
+        .unwrap();
+        let created = host.command(ws_create.clone()).await.unwrap();
+        let project_id = created
+            .project_created
+            .expect("project_created")
+            .project
+            .id
+            .as_str()
+            .to_owned();
+
+        let mk_req = |branch: &str| PrepareRequest {
+            project_title: "No Flip".into(),
+            project_root: root.clone(),
+            strategy: serde_json::from_value(serde_json::json!({
+                "type": "worktree",
+                "baseRef": "main",
+                "branch": branch,
+                "startFromOrigin": false
+            }))
+            .unwrap(),
+            default_dir: data_dir.join("worktrees"),
+            worktrees_directory: String::new(),
+            home: Some(home.clone()),
+            shell: PathBuf::from("/bin/sh"),
+            extras: PrepareExtras::default(),
+            resume: None,
+            planned_branch: None,
+        };
+
+        // 1. Saving empty scripts repeatedly must keep the unchanged approved goat.json active
+        //    every time (never toggling on/off).
+        for idx in 1..=3 {
+            let ws_empty: ClientFrame = serde_json::from_value(serde_json::json!({
+                "type": "update_project",
+                "reqId": format!("r-nf-empty-{idx}"),
+                "clientRequestId": format!("nf-empty-{idx}"),
+                "projectId": project_id,
+                "scripts": []
+            }))
+            .unwrap();
+            host.command(ws_empty).await.unwrap();
+            let _ = std::fs::remove_file(&marker);
+            prepare(&Git::default(), &mk_req(&format!("nf-empty-ok-{idx}")))
+                .await
+                .expect("repeated scripts: [] saves must keep unchanged goat.json approved");
+            assert!(marker.exists());
+        }
+
+        // 2. Adding a non-setup script ("Dev") overrides goat.json (GOAT 1 parity): worktree
+        //    preparation succeeds without running goat.json, and revokes the setup approval.
+        let ws_dev: ClientFrame = serde_json::from_value(serde_json::json!({
+            "type": "update_project",
+            "reqId": "r-nf-dev",
+            "clientRequestId": "nf-dev-1",
+            "projectId": project_id,
+            "scripts": [{
+                "id": "dev",
+                "name": "Dev",
+                "command": "echo dev",
+                "icon": "play",
+                "runOnWorktreeCreate": false,
+                "async": false
+            }]
+        }))
+        .unwrap();
+        host.command(ws_dev).await.unwrap();
+        let _ = std::fs::remove_file(&marker);
+        prepare(&Git::default(), &mk_req("nf-dev-ok"))
+            .await
+            .expect("adding Dev script must not brick worktree creation");
+        assert!(
+            !marker.exists(),
+            "goat.json must not run when Dev script is configured"
+        );
+
+        // 3. Clearing scripts back to [] after revocation leaves goat.json unapproved across
+        //    repeated saves (never silently approving agent/repo edits).
+        for idx in 1..=2 {
+            let ws_clear: ClientFrame = serde_json::from_value(serde_json::json!({
+                "type": "update_project",
+                "reqId": format!("r-nf-clear-{idx}"),
+                "clientRequestId": format!("nf-clear-{idx}"),
+                "projectId": project_id,
+                "scripts": []
+            }))
+            .unwrap();
+            host.command(ws_clear).await.unwrap();
+            let err = prepare(&Git::default(), &mk_req(&format!("nf-clear-refused-{idx}")))
+                .await
+                .unwrap_err();
+            assert!(
+                err.error.contains("not approved"),
+                "save #{idx} of scripts: [] after revoke must remain fail-closed: {}",
+                err.error
+            );
+        }
+
+        // 4. Replaying the original create_project request (same clientRequestId) after deliberate
+        //    revocation MUST NOT re-seed goat.json (F3).
+        host.command(ws_create).await.unwrap();
+        let err_after_replay = prepare(&Git::default(), &mk_req("nf-replay-still-revoked"))
+            .await
+            .unwrap_err();
+        assert!(
+            err_after_replay.error.contains("not approved"),
+            "replayed create_project must never re-seed approval after revocation: {}",
+            err_after_replay.error
+        );
         host.shutdown().await;
     }
 }

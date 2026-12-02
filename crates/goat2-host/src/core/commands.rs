@@ -5110,25 +5110,27 @@ async fn project_frame(host: &Host, frame: &Command) -> Executed {
     let sync_scripts = decoded.has_explicit_scripts();
     let threads = HostThreads::new(host.clone());
     let answer = tokio::task::spawn_blocking(move || {
-        let answer = decoded.run(&projects, &threads)?;
-        // Only person-authenticated WS project commands may approve/revoke setup-script digests;
-        // Bot MCP callers in `core/mcp_ops.rs` call `ProjectFrame::run` directly and never pass
-        // through this WS handler.
-        match &answer {
-            // Explicit `scripts` on person WS create/update syncs or revokes approvals.
-            FrameAnswer::Created(created) if sync_scripts => {
-                projects.sync_setup_script_approval(&created.project);
+        let (answer, replayed) = decoded.run_with_replay(&projects, &threads)?;
+        // Only fresh person-authenticated WS project commands may approve/revoke setup-script
+        // digests; Bot MCP callers in `core/mcp_ops.rs` call `ProjectFrame::run` directly and
+        // never pass through this WS handler, and idempotent replays never re-seed/re-sync after
+        // a later revocation or update.
+        if !replayed {
+            match &answer {
+                // Explicit `scripts` on fresh person WS create/update syncs or revokes approvals.
+                FrameAnswer::Created(created) if sync_scripts => {
+                    projects.sync_setup_script_approval(&created.project);
+                }
+                FrameAnswer::Project(project) if sync_scripts => {
+                    projects.sync_setup_script_approval(project);
+                }
+                // Fresh person WS `create_project` without explicit `scripts` seeds `goat.json`.
+                FrameAnswer::Created(created) => {
+                    projects.seed_setup_script_approval_if_unapproved(&created.project);
+                }
+                // `open_project_folder` already seeds on `created == true` inside `Projects::open_folder`.
+                FrameAnswer::Opened(_) | FrameAnswer::Project(_) => {}
             }
-            FrameAnswer::Project(project) if sync_scripts => {
-                projects.sync_setup_script_approval(project);
-            }
-            // Person WS `create_project` without explicit `scripts` seeds `goat.json` only when
-            // unapproved, so idempotent replays neither revoke nor overwrite prior approvals.
-            FrameAnswer::Created(created) => {
-                projects.seed_setup_script_approval_if_unapproved(&created.project);
-            }
-            // `open_project_folder` already seeds on `created == true` inside `Projects::open_folder`.
-            FrameAnswer::Opened(_) | FrameAnswer::Project(_) => {}
         }
         Ok(answer)
     })

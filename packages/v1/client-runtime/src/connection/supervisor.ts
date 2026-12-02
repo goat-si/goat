@@ -1317,7 +1317,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         continue;
       }
 
-      if (failedProbe) {
+      if (failedProbe && (error.retryAfterMillis ?? 0) <= 0) {
         resetRetryLadder();
         yield* setState(connectingState(yield* Ref.get(intent), generation, 1, latestFailure));
         continue;

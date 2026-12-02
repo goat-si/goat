@@ -86,14 +86,19 @@ pub fn goat_json_setup_script(root_or_worktree: &Path) -> Option<ProjectScriptSp
 }
 
 /// Unified setup-script resolution shared across worktree preparation, restore, and approval
-/// seeding: prefers the project's explicit `project.scripts` (`runOnWorktreeCreate`), falling
-/// back to `goat.json` (or legacy `t3.json`) inside `root_or_worktree`.
+/// seeding (GOAT 1 parity: `packages/shared/src/projectScripts.ts:33,46`):
+/// - When `project_scripts` is non-empty, stored scripts are configured and take full precedence
+///   (if none has `runOnWorktreeCreate`, no setup script runs).
+/// - Only when `project_scripts` is empty ("unconfigured") does resolution fall back to
+///   `goat.json` (or legacy `t3.json`) inside `root_or_worktree`.
 pub fn resolve_setup_script(
     project_scripts: &[goat2_contracts::ProjectScript],
     root_or_worktree: &Path,
 ) -> Option<ProjectScriptSpec> {
-    project_scripts_setup_script(project_scripts)
-        .or_else(|| goat_json_setup_script(root_or_worktree))
+    if !project_scripts.is_empty() {
+        return project_scripts_setup_script(project_scripts);
+    }
+    goat_json_setup_script(root_or_worktree)
 }
 
 /// Loads the live project's configured `scripts` from `<data_dir>/projects.json` matching
@@ -1124,16 +1129,14 @@ pub fn replace_project_setup_script_approval(
 }
 
 /// Synchronizes a person-configured project's setup script approval in
-/// `<data_dir>/approved-setup-scripts.json`:
-/// - Revokes stale non-hook setup script approvals for `project_root`.
-/// - If `scripts` defines a `runOnWorktreeCreate` script, approves its current digest.
-/// - Otherwise, if no prior setup script approval was being revoked (e.g. a newly opened or
-///   unapproved project whose setup script lives in `goat.json`), falls back to
-///   [`goat_json_setup_script`] so `goat.json` repos are approved consistently with
-///   [`resolve_setup_script`].
-/// - If a prior setup script approval WAS present and `scripts` no longer contains a
-///   `runOnWorktreeCreate` script (e.g. person explicitly saved `scripts: []`), keeps the
-///   revocation fail-closed rather than re-approving `goat.json`.
+/// `<data_dir>/approved-setup-scripts.json` deterministically from `scripts` alone (never
+/// flipping based on prior store state):
+/// - When `scripts` is non-empty (stored scripts override `goat.json`, matching GOAT 1):
+///   revokes stale non-hook setup script approvals for `project_root`, and approves the explicit
+///   `runOnWorktreeCreate` script if present (or leaves revoked if none, since nothing will run).
+/// - When `scripts` is empty (`scripts: []`): keeps an existing unchanged `goat.json` approval if
+///   its current digest already matches `approved`; otherwise revokes stale setup script approvals
+///   and leaves it unapproved (never silently approving an unapproved or agent-modified `goat.json`).
 ///
 /// Must ONLY be called from person-authenticated UI paths (never from agent/bot MCP paths).
 pub fn sync_project_setup_script_approval(
@@ -1141,22 +1144,62 @@ pub fn sync_project_setup_script_approval(
     project_root: &Path,
     scripts: &[goat2_contracts::ProjectScript],
 ) -> Result<Option<String>, ScriptDigestError> {
-    let explicit_setup = project_scripts_setup_script(scripts);
     let _guard = APPROVAL_STORE_LOCK
         .lock()
         .unwrap_or_else(|p| p.into_inner());
     let mut approved = ApprovedScriptDigests::load_from_data_dir(data_dir)?;
+    if !scripts.is_empty() {
+        let explicit_setup = project_scripts_setup_script(scripts);
+        let revoked = revoke_project_setup_scripts_in_memory(&mut approved, project_root);
+        let digest = match explicit_setup {
+            Some(setup) => {
+                Some(approved.approve_project_script(project_root, project_root, &setup)?)
+            }
+            None => None,
+        };
+        if revoked || digest.is_some() {
+            approved.save_to_data_dir(data_dir).map_err(|err| {
+                ScriptDigestError::StoreUnreadable {
+                    detail: format!(
+                        "could not persist {}: {err}",
+                        data_dir.join(APPROVED_SETUP_SCRIPTS_FILE).display()
+                    ),
+                }
+            })?;
+        }
+        return Ok(digest);
+    }
+
+    if let Some(goat_setup) = goat_json_setup_script(project_root)
+        && let Ok(existing_digest) = verify_setup_script_digest_for_project(
+            project_root,
+            project_root,
+            &goat_setup,
+            &approved,
+        )
+    {
+        let key = project_root_key(project_root);
+        let mut trimmed = false;
+        if let Some(entries) = approved.projects.get_mut(&key) {
+            let before = entries.len();
+            entries.retain(|name, _| is_hook_approval_key(name) || name == &goat_setup.name);
+            trimmed = entries.len() != before;
+        }
+        if trimmed {
+            approved.save_to_data_dir(data_dir).map_err(|err| {
+                ScriptDigestError::StoreUnreadable {
+                    detail: format!(
+                        "could not persist {}: {err}",
+                        data_dir.join(APPROVED_SETUP_SCRIPTS_FILE).display()
+                    ),
+                }
+            })?;
+        }
+        return Ok(Some(existing_digest));
+    }
+
     let revoked = revoke_project_setup_scripts_in_memory(&mut approved, project_root);
-    let effective_setup = match explicit_setup {
-        Some(setup) => Some(setup),
-        None if !revoked => goat_json_setup_script(project_root),
-        None => None,
-    };
-    let digest = match effective_setup {
-        Some(setup) => Some(approved.approve_project_script(project_root, project_root, &setup)?),
-        None => None,
-    };
-    if revoked || digest.is_some() {
+    if revoked {
         approved
             .save_to_data_dir(data_dir)
             .map_err(|err| ScriptDigestError::StoreUnreadable {
@@ -1166,7 +1209,7 @@ pub fn sync_project_setup_script_approval(
                 ),
             })?;
     }
-    Ok(digest)
+    Ok(None)
 }
 
 /// One-time startup migration: if `<data_dir>/approved-setup-scripts.json` does not exist yet,

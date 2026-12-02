@@ -147,6 +147,11 @@ export class PenSocket implements Socket.WebSocketLike {
     return delay;
   }
 
+  /** Returns the already-computed reconnect delay without advancing backoff state. */
+  peekReconnectDelayMs(): number | null {
+    return this.lastReconnectDelayMs;
+  }
+
   private recordOverCap(): void {
     if (this.options.governor !== undefined) {
       this.options.governor.recordOverCap(this.options.nodeId, PEN_OVER_CAP_BACKOFF_MS);

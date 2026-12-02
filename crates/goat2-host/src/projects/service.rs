@@ -962,15 +962,23 @@ impl Projects {
     /// A keyed retry replays the first outcome before the folder is looked at again.
     pub fn create(&self, input: ProjectCreate) -> Result<Project, ProjectsError> {
         let _op = self.op_lock();
+        self.create_locked(input).map(|(project, _)| project)
+    }
+
+    pub(crate) fn create_with_replay(
+        &self,
+        input: ProjectCreate,
+    ) -> Result<(Project, bool), ProjectsError> {
+        let _op = self.op_lock();
         self.create_locked(input)
     }
 
-    fn create_locked(&self, input: ProjectCreate) -> Result<Project, ProjectsError> {
+    fn create_locked(&self, input: ProjectCreate) -> Result<(Project, bool), ProjectsError> {
         if let Some(key) = &input.key
             && let Some(replayed) =
                 self.replay(key, ProjectReceiptToolKnown::Create, &input.project_id)
         {
-            return replayed;
+            return replayed.map(|project| (project, true));
         }
         let raw =
             ProjectText::parse(&input.workspace_root).map_err(|_| ProjectsError::Invalid {
@@ -988,6 +996,7 @@ impl Projects {
             },
             input.key.as_ref(),
         )
+        .map(|project| (project, false))
     }
 
     /// Synchronizes SHA-256 setup script approvals for a person-configured project.
@@ -1100,7 +1109,7 @@ impl Projects {
         if let Some(existing) = self.get_by_workspace_root(&input.workspace_root, false)? {
             return Ok((existing, false));
         }
-        Ok((self.create_locked(input)?, true))
+        Ok((self.create_locked(input)?.0, true))
     }
 
     /// The host step of v1's open-workspace activation (C5-15 `open_project_folder`;
@@ -1177,7 +1186,7 @@ impl Projects {
                     detail: "Workspace roots must not be empty.".to_owned(),
                 }
             })?;
-        let project = self.create_locked(ProjectCreate {
+        let (project, _) = self.create_locked(ProjectCreate {
             project_id,
             title,
             workspace_root: workspace_root.to_owned(),
@@ -1194,14 +1203,21 @@ impl Projects {
 
     /// ProjectService.update (ProjectService.ts:482-529). A new root is normalized here; whether it is
     /// a move at all is decided against the current row when the change is planned.
-    pub fn update(&self, mut patch: ProjectPatch) -> Result<Project, ProjectsError> {
+    pub fn update(&self, patch: ProjectPatch) -> Result<Project, ProjectsError> {
+        self.update_with_replay(patch).map(|(project, _)| project)
+    }
+
+    pub(crate) fn update_with_replay(
+        &self,
+        mut patch: ProjectPatch,
+    ) -> Result<(Project, bool), ProjectsError> {
         let _op = self.op_lock();
         let key = patch.key.take();
         if let Some(key) = &key
             && let Some(replayed) =
                 self.replay(key, ProjectReceiptToolKnown::Update, &patch.project_id)
         {
-            return replayed;
+            return replayed.map(|project| (project, true));
         }
         if self.get(&patch.project_id, false).is_none() {
             return Err(ProjectsError::NotFound {
@@ -1216,6 +1232,7 @@ impl Projects {
             patch.workspace_root = Some(self.normalize(raw.as_str(), false)?);
         }
         self.commit(ProjectCommand::MetaUpdate(Box::new(patch)), key.as_ref())
+            .map(|project| (project, false))
     }
 
     /// ProjectService.delete (ProjectService.ts:589-662): a project with threads needs `force`, and its

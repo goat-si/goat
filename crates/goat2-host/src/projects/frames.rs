@@ -169,6 +169,17 @@ impl ProjectFrame {
         projects: &Projects,
         threads: &dyn ProjectThreads,
     ) -> Result<FrameAnswer, Fail> {
+        self.run_with_replay(projects, threads)
+            .map(|(answer, _)| answer)
+    }
+
+    /// Run it and report whether the result came from an idempotent receipt replay (`true`)
+    /// rather than a fresh mutation (`false`).
+    pub(crate) fn run_with_replay(
+        self,
+        projects: &Projects,
+        threads: &dyn ProjectThreads,
+    ) -> Result<(FrameAnswer, bool), Fail> {
         match self {
             Self::Create {
                 input,
@@ -180,7 +191,7 @@ impl ProjectFrame {
                     // idempotency_conflict and a retry replays ProjectCreateResult (with commitError).
                     if let Some(replayed) = projects.replayed_create(&key, &project_id) {
                         return replayed
-                            .map(FrameAnswer::Created)
+                            .map(|created| (FrameAnswer::Created(created), true))
                             .map_err(|e| Box::new(project_error(e)));
                     }
                     // v1 handlers.ts:161-170: title-only creation takes only a title.
@@ -195,7 +206,7 @@ impl ProjectFrame {
                     let created = projects
                         .create_named(project_id, input.title, Some(key))
                         .map_err(|e| Box::new(project_error(e)))?;
-                    return Ok(FrameAnswer::Created(created));
+                    return Ok((FrameAnswer::Created(created), false));
                 };
                 // v1 handlers.ts:194-199: creating records no default model (only an update does), so one
                 // given here would be dropped silently; refuse it instead.
@@ -204,8 +215,8 @@ impl ProjectFrame {
                         "Creating a project does not set its default model; set defaultModelSelection afterwards with update_project.",
                     ));
                 }
-                let project = projects
-                    .create(ProjectCreate {
+                let (project, replayed) = projects
+                    .create_with_replay(ProjectCreate {
                         project_id,
                         title: input.title,
                         workspace_root: workspace_root.as_str().to_owned(),
@@ -216,25 +227,31 @@ impl ProjectFrame {
                         key: Some(key),
                     })
                     .map_err(|e| Box::new(project_error(e)))?;
-                Ok(FrameAnswer::Created(ProjectCreateResult {
-                    project,
-                    commit_error: None,
-                }))
+                Ok((
+                    FrameAnswer::Created(ProjectCreateResult {
+                        project,
+                        commit_error: None,
+                    }),
+                    replayed,
+                ))
             }
             Self::Update { input, key } => {
                 let mut patch = ProjectPatch::from(input);
                 patch.key = Some(key);
-                let project = projects
-                    .update(patch)
+                let (project, replayed) = projects
+                    .update_with_replay(patch)
                     .map_err(|e| Box::new(project_error(e)))?;
-                Ok(FrameAnswer::Project(project))
+                Ok((FrameAnswer::Project(project), replayed))
             }
             Self::Delete { input, key } => {
                 let force = input.force.unwrap_or(false);
-                Ok(FrameAnswer::Project(
-                    projects
-                        .delete(&input.project_id, force, Some(&key), threads)
-                        .map_err(|e| Box::new(project_error(e)))?,
+                Ok((
+                    FrameAnswer::Project(
+                        projects
+                            .delete(&input.project_id, force, Some(&key), threads)
+                            .map_err(|e| Box::new(project_error(e)))?,
+                    ),
+                    false,
                 ))
             }
             Self::Open {
@@ -245,7 +262,10 @@ impl ProjectFrame {
                 let (project, created) = projects
                     .open_folder(&workspace_root, project_id, Some(key))
                     .map_err(|e| Box::new(project_error(e)))?;
-                Ok(FrameAnswer::Opened(ProjectOpened { project, created }))
+                Ok((
+                    FrameAnswer::Opened(ProjectOpened { project, created }),
+                    !created,
+                ))
             }
         }
     }

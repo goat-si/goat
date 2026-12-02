@@ -47,6 +47,7 @@ const PEN_OVER_CAP_ERROR_CODE = "ERR_PEN_OVER_CAP";
 const PEN_OVER_CAP_BACKOFF_MS = 60_000;
 
 interface Goat2PenSocketLike extends Socket.WebSocketLike {
+  readonly peekReconnectDelayMs?: () => number | null;
   readonly getReconnectDelayMs?: () => number;
   readonly failure?: unknown;
 }
@@ -78,7 +79,16 @@ const resolveRetryAfterMillis = (
   error: { readonly code?: number; readonly reason?: string; readonly message?: string },
 ): number | undefined => {
   let retryAfterMillis: number | undefined;
-  if (typeof socket.getReconnectDelayMs === "function") {
+  if (typeof socket.peekReconnectDelayMs === "function") {
+    try {
+      const delay = socket.peekReconnectDelayMs();
+      if (typeof delay === "number" && Number.isFinite(delay) && delay > 0) {
+        retryAfterMillis = delay;
+      }
+    } catch {
+      // Fall back to close code / native failure inspection below.
+    }
+  } else if (typeof socket.getReconnectDelayMs === "function" && socket.readyState === 3) {
     try {
       const delay = socket.getReconnectDelayMs();
       if (typeof delay === "number" && Number.isFinite(delay) && delay > 0) {
