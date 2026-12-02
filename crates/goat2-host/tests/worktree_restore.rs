@@ -226,6 +226,7 @@ async fn get_status(
     .await
     .unwrap()
     .thread_workspace_status
+    .map(|status| *status)
     .unwrap()
 }
 

@@ -120,7 +120,6 @@ import { ViewedImagesTimelineRow } from "./TimelineWorkEntryRow";
 import { UserMessageRow } from "./TimelineUserMessageRow";
 import {
   AssistantTimelineRow,
-  AssistantChangedFilesSection,
   AssistantMetaTimelineRow,
   ProposedPlanTimelineRow,
   HtmlRenderTimelineRow,
@@ -1518,9 +1517,6 @@ function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-
         />
       </div>
       {loading ? <WorkHistorySkeleton /> : null}
-      {row.expanded && ctx.onOpenTurnDiff ? (
-        <AssistantChangedFilesSection turnSummary={row.turnDiffSummary} routeThreadKey={ctx.routeThreadKey} resolvedTheme={ctx.resolvedTheme} onOpenTurnDiff={ctx.onOpenTurnDiff} />
-      ) : null}
     </div>
   );
 }
