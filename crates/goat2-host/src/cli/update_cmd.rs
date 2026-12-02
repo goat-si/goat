@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::CliOutcome;
 use super::args::CliCommand;
@@ -135,176 +134,54 @@ enum HttpGetResult {
     NetworkError(String),
 }
 
-fn decode_chunked_body(raw: &[u8]) -> Result<Vec<u8>, String> {
-    let mut out = Vec::new();
-    let mut pos = 0usize;
-    while pos < raw.len() {
-        let Some(rel_end) = raw[pos..].windows(2).position(|w| w == b"\r\n") else {
-            return Err("truncated chunked HTTP response".into());
-        };
-        let size_line = std::str::from_utf8(&raw[pos..pos + rel_end])
-            .map_err(|_| "invalid chunked size header".to_owned())?;
-        let size_hex = size_line.split(';').next().unwrap_or("").trim();
-        let chunk_size =
-            usize::from_str_radix(size_hex, 16).map_err(|_| "malformed chunked size".to_owned())?;
-        pos += rel_end + 2;
-        if chunk_size == 0 {
-            break;
-        }
-        if pos + chunk_size + 2 > raw.len() {
-            return Err("truncated chunked HTTP payload".into());
-        }
-        if out.len().saturating_add(chunk_size) > MAX_REMOTE_BODY_BYTES {
-            return Err("remote manifest exceeds size cap".into());
-        }
-        out.extend_from_slice(&raw[pos..pos + chunk_size]);
-        pos += chunk_size + 2;
+async fn fetch_remote_url(url: &url::Url, timeout: Duration) -> HttpGetResult {
+    if !matches!(url.scheme(), "http" | "https") {
+        return HttpGetResult::NetworkError("unsupported URL scheme".into());
     }
-    Ok(out)
-}
-
-async fn http_get_plain(url: &url::Url, timeout: Duration) -> HttpGetResult {
-    let Some(host) = url.host_str() else {
-        return HttpGetResult::NetworkError("URL missing host".into());
-    };
-    let port = url.port_or_known_default().unwrap_or(80);
-    let connect_addr = format!("{host}:{port}");
-    let host_header = if url.port().is_some() {
-        format!("{host}:{port}")
-    } else {
-        host.to_owned()
-    };
-    let path = if url.path().is_empty() {
-        "/"
-    } else {
-        url.path()
+    let client = match reqwest::Client::builder()
+        .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent("goat2-cli")
+        .build()
+    {
+        Ok(c) => c,
+        Err(err) => return HttpGetResult::NetworkError(format!("http client init failed: {err}")),
     };
 
-    let work = async {
-        let mut stream = tokio::net::TcpStream::connect(&connect_addr)
-            .await
-            .map_err(|err| format!("connect failed: {err}"))?;
-        let request = format!(
-            "GET {path} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: goat2-cli\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
-        );
-        stream
-            .write_all(request.as_bytes())
-            .await
-            .map_err(|err| format!("write failed: {err}"))?;
-        let _ = stream.shutdown().await;
-
-        let mut raw = Vec::new();
-        let mut limited = stream.take((MAX_REMOTE_BODY_BYTES + 8192) as u64);
-        limited
-            .read_to_end(&mut raw)
-            .await
-            .map_err(|err| format!("read failed: {err}"))?;
-
-        let Some(header_end) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
-            return Err("malformed HTTP response (missing headers)".into());
-        };
-        let header_str = std::str::from_utf8(&raw[..header_end])
-            .map_err(|_| "non-UTF-8 HTTP response headers".to_owned())?;
-        let mut lines = header_str.split("\r\n");
-        let status_line = lines.next().ok_or("empty HTTP response")?;
-        let status: u16 = status_line
-            .split_whitespace()
-            .nth(1)
-            .and_then(|s| s.parse().ok())
-            .ok_or("invalid HTTP status line")?;
-
-        let mut is_chunked = false;
-        for line in lines {
-            if let Some((name, val)) = line.split_once(':')
-                && name.trim().eq_ignore_ascii_case("transfer-encoding")
-                && val.to_ascii_lowercase().contains("chunked")
-            {
-                is_chunked = true;
+    let mut resp = match client
+        .get(url.clone())
+        .header(reqwest::header::ACCEPT, "application/json")
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(err) => {
+            if err.is_timeout() {
+                return HttpGetResult::NetworkError("request timed out".into());
             }
+            return HttpGetResult::NetworkError(format!("request failed: {err}"));
         }
-
-        let body_slice = &raw[header_end + 4..];
-        let body = if is_chunked {
-            decode_chunked_body(body_slice)?
-        } else {
-            if body_slice.len() > MAX_REMOTE_BODY_BYTES {
-                return Err("remote manifest exceeds size cap".into());
-            }
-            body_slice.to_vec()
-        };
-
-        Ok((status, body))
     };
 
-    match tokio::time::timeout(timeout, work).await {
-        Ok(Ok((status, body))) => HttpGetResult::Response { status, body },
-        Ok(Err(err)) => HttpGetResult::NetworkError(err),
-        Err(_) => HttpGetResult::NetworkError("request timed out".into()),
-    }
-}
-
-async fn http_get_https(url: &url::Url, timeout: Duration) -> HttpGetResult {
-    let max_time = timeout.as_secs().max(1).to_string();
-    let max_size = MAX_REMOTE_BODY_BYTES.to_string();
-    let mut cmd = tokio::process::Command::new("curl");
-    cmd.args([
-        "-sS",
-        "-L",
-        "--max-time",
-        &max_time,
-        "--max-filesize",
-        &max_size,
-        "-w",
-        "\n%{http_code}",
-        "--",
-        url.as_str(),
-    ])
-    .stdin(std::process::Stdio::null())
-    .stdout(std::process::Stdio::piped())
-    .stderr(std::process::Stdio::piped())
-    .kill_on_drop(true);
-
-    let output = match tokio::time::timeout(timeout + Duration::from_secs(1), cmd.output()).await {
-        Ok(Ok(out)) => out,
-        Ok(Err(err)) => {
-            return HttpGetResult::NetworkError(format!("https fetch unavailable: {err}"));
-        }
-        Err(_) => return HttpGetResult::NetworkError("request timed out".into()),
-    };
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        let detail = if stderr.is_empty() {
-            "https fetch failed".to_owned()
-        } else {
-            stderr
-        };
-        return HttpGetResult::NetworkError(detail);
-    }
-
-    let stdout = output.stdout;
-    let Some(split_idx) = stdout.iter().rposition(|&b| b == b'\n') else {
-        return HttpGetResult::NetworkError("missing HTTP status from curl".into());
-    };
-    let status_str = std::str::from_utf8(&stdout[split_idx + 1..])
-        .unwrap_or("")
-        .trim();
-    let Ok(status) = status_str.parse::<u16>() else {
-        return HttpGetResult::NetworkError("invalid HTTP status from curl".into());
-    };
-    let body = stdout[..split_idx].to_vec();
-    if body.len() > MAX_REMOTE_BODY_BYTES {
+    let status = resp.status().as_u16();
+    if let Some(len) = resp.content_length()
+        && len > MAX_REMOTE_BODY_BYTES as u64
+    {
         return HttpGetResult::NetworkError("remote manifest exceeds size cap".into());
     }
-    HttpGetResult::Response { status, body }
-}
 
-async fn fetch_remote_url(url: &url::Url, timeout: Duration) -> HttpGetResult {
-    match url.scheme() {
-        "http" => http_get_plain(url, timeout).await,
-        "https" => http_get_https(url, timeout).await,
-        _ => HttpGetResult::NetworkError("unsupported URL scheme".into()),
+    let mut body = Vec::new();
+    while let Some(chunk) = match resp.chunk().await {
+        Ok(c) => c,
+        Err(err) => return HttpGetResult::NetworkError(format!("read failed: {err}")),
+    } {
+        if body.len().saturating_add(chunk.len()) > MAX_REMOTE_BODY_BYTES {
+            return HttpGetResult::NetworkError("remote manifest exceeds size cap".into());
+        }
+        body.extend_from_slice(&chunk);
     }
+
+    HttpGetResult::Response { status, body }
 }
 
 fn extract_manifest_version(manifest: &Value) -> Option<String> {
@@ -602,6 +479,7 @@ async fn execute_apply(
 mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     fn make_test_archive(dir: &Path, version: &str) -> (PathBuf, String) {
         let source = dir.join("archive-src");

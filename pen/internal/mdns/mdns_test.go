@@ -460,22 +460,46 @@ func TestAdvertiserUnicastReplyForNon5353Source(t *testing.T) {
 	drain(querierTransport)
 	drain(bystanderTransport)
 
-	// Send query from ephemeral port 54321 to multicast group.
-	query, err := BuildQuery(ServiceType)
+	// Send legacy query with non-zero ID from ephemeral port 54321 to multicast group.
+	const queryID uint16 = 0x4242
+	query, err := EncodeMessage(&Message{
+		Header: Header{ID: queryID, Flags: 0},
+		Questions: []Question{
+			{Name: ServiceType, Type: TypePTR, Class: ClassIN},
+		},
+	})
 	if err != nil {
-		t.Fatalf("BuildQuery: %v", err)
+		t.Fatalf("EncodeMessage: %v", err)
 	}
 	mcast, _ := net.ResolveUDPAddr("udp4", MulticastAddrV4)
 	if _, err := querierTransport.SendTo(query, mcast); err != nil {
 		t.Fatalf("querier SendTo: %v", err)
 	}
 
-	// Querier must receive the unicast response directly.
+	// Querier must receive a direct RFC 6762 §6.7 unicast reply echoing ID & question with TTL <= 10s.
 	buf := make([]byte, 4096)
 	_ = querierTransport.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
 	n, _, err := querierTransport.ReadFrom(buf)
 	if err != nil {
 		t.Fatalf("expected unicast reply to ephemeral-port querier, got err: %v", err)
+	}
+	replyMsg, err := DecodeMessage(buf[:n])
+	if err != nil {
+		t.Fatalf("DecodeMessage(unicast reply): %v", err)
+	}
+	if replyMsg.Header.ID != queryID {
+		t.Fatalf("expected echoed query ID 0x%04x, got 0x%04x", queryID, replyMsg.Header.ID)
+	}
+	if len(replyMsg.Questions) != 1 || NormalizeName(replyMsg.Questions[0].Name) != NormalizeName(ServiceType) {
+		t.Fatalf("expected echoed question for %s, got %+v", ServiceType, replyMsg.Questions)
+	}
+	for _, rr := range append(append([]ResourceRecord{}, replyMsg.Answers...), replyMsg.Additionals...) {
+		if rr.TTL > LegacyUnicastMaxTTL {
+			t.Fatalf("expected legacy unicast TTL <= %d, got %d on %+v", LegacyUnicastMaxTTL, rr.TTL, rr)
+		}
+		if rr.Class&0x8000 != 0 {
+			t.Fatalf("expected cache-flush bit cleared on legacy unicast reply, got class 0x%04x", rr.Class)
+		}
 	}
 	recs, err := ParseResponse(buf[:n], ServiceType, time.Now())
 	if err != nil || len(recs) != 1 || recs[0].Instance != "studio-a" {

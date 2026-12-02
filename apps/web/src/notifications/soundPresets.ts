@@ -183,15 +183,77 @@ function scheduleToneStep(
   oscillator.stop(endTime + 0.01);
 }
 
-/** Synthesizes the chosen notification sound preset via Web Audio, falling back to `fallbackPlay` when oscillators are unavailable. */
+export interface PlayPresetSoundOptions {
+  /** When true, untouched default presets (chime for completion, bell for input) delegate to `fallbackPlay` to preserve native audio files. */
+  readonly preferFallbackForDefault?: boolean | undefined;
+  /** When true (default), skips playback if the same event kind is already playing so back-to-back alerts merge cleanly. */
+  readonly deduplicate?: boolean | undefined;
+}
+
+const activePlaybackKinds = new Set<NotificationSoundEventKind>();
+const activePlaybackTimers = new Map<NotificationSoundEventKind, ReturnType<typeof setTimeout>>();
+
+/** Clears any tracked in-flight synthesized preset playback (e.g. when a notification coordinator stops or switches mode). */
+export function clearActivePresetPlayback(): void {
+  for (const timer of activePlaybackTimers.values()) {
+    clearTimeout(timer);
+  }
+  activePlaybackTimers.clear();
+  activePlaybackKinds.clear();
+}
+
+export function isDefaultSoundPreset(
+  preset: NotificationSoundPreset,
+  kind: NotificationSoundEventKind,
+): boolean {
+  return (kind === "completion" && preset === "chime") || (kind === "input" && preset === "bell");
+}
+
+/** Unlocks/resumes the preset synthesizer AudioContext during a user gesture. */
+export function unlockPresetNotificationAudio(): void {
+  const context = getOrCreateSynthAudioContext();
+  if (context && context.state === "suspended" && typeof context.resume === "function") {
+    void context.resume().catch(() => {
+      // Ignore autoplay unlock errors until the next gesture.
+    });
+  }
+}
+
+function sequenceDurationMs(steps: ReadonlyArray<SoundToneStep>): number {
+  let maxEndSec = 0;
+  for (const step of steps) {
+    const endSec = step.delaySec + step.durationSec + 0.02;
+    if (endSec > maxEndSec) maxEndSec = endSec;
+  }
+  return Math.max(50, Math.ceil(maxEndSec * 1000));
+}
+
+async function runFallback(
+  fallbackPlay: FallbackNotificationSoundPlayer | undefined,
+  kind: NotificationSoundEventKind,
+  shouldPlay: () => boolean,
+): Promise<boolean> {
+  if (!fallbackPlay || !shouldPlay()) return false;
+  await fallbackPlay(kind, shouldPlay);
+  return true;
+}
+
+/** Synthesizes the chosen notification sound preset via Web Audio, merging back-to-back alerts and falling back cleanly when needed. */
 export async function playPresetNotificationSound(
   preset: NotificationSoundPreset,
   kind: NotificationSoundEventKind,
   shouldPlay: () => boolean,
   fallbackPlay?: FallbackNotificationSoundPlayer,
+  options?: PlayPresetSoundOptions,
 ): Promise<boolean> {
   if (preset === "none" || !shouldPlay()) {
     return false;
+  }
+
+  const deduplicate = options?.deduplicate ?? false;
+
+  if (options?.preferFallbackForDefault && fallbackPlay && isDefaultSoundPreset(preset, kind)) {
+    return await runFallback(fallbackPlay, kind, shouldPlay);
   }
 
   const context = getOrCreateSynthAudioContext();
@@ -200,10 +262,11 @@ export async function playPresetNotificationSound(
     typeof context.createOscillator !== "function" ||
     typeof context.createGain !== "function"
   ) {
-    if (!fallbackPlay) return false;
-    const pending = fallbackPlay(kind, shouldPlay);
-    await pending;
-    return true;
+    return await runFallback(fallbackPlay, kind, shouldPlay);
+  }
+
+  if (deduplicate && activePlaybackKinds.has(kind)) {
+    return false;
   }
 
   const synthContext = context as SynthAudioContextLike & {
@@ -211,34 +274,55 @@ export async function playPresetNotificationSound(
     readonly createGain: () => GainNodeLike;
   };
 
-  if (synthContext.state === "suspended" && typeof synthContext.resume === "function") {
-    try {
-      await synthContext.resume();
-    } catch {
+  if (deduplicate) activePlaybackKinds.add(kind);
+  let releaseViaTimer = false;
+  try {
+    if (synthContext.state === "suspended" && typeof synthContext.resume === "function") {
+      try {
+        await synthContext.resume();
+      } catch {
+        return await runFallback(fallbackPlay, kind, shouldPlay);
+      }
+    }
+
+    if (!shouldPlay()) {
       return false;
     }
-  }
 
-  if (!shouldPlay() || synthContext.state === "closed" || synthContext.state === "suspended") {
-    return false;
-  }
-
-  try {
-    const steps = SOUND_PRESET_PROFILES[preset][kind];
-    const baseTime = typeof synthContext.currentTime === "number" ? synthContext.currentTime : 0;
-    for (const step of steps) {
-      scheduleToneStep(synthContext, baseTime, step);
+    if (synthContext.state === "closed" || synthContext.state === "suspended") {
+      return await runFallback(fallbackPlay, kind, shouldPlay);
     }
-    return true;
-  } catch {
-    if (!fallbackPlay || !shouldPlay()) return false;
-    const pending = fallbackPlay(kind, shouldPlay);
-    await pending;
-    return true;
+
+    try {
+      const steps = SOUND_PRESET_PROFILES[preset][kind];
+      const baseTime = typeof synthContext.currentTime === "number" ? synthContext.currentTime : 0;
+      for (const step of steps) {
+        scheduleToneStep(synthContext, baseTime, step);
+      }
+      if (deduplicate) {
+        releaseViaTimer = true;
+        const holdMs = sequenceDurationMs(steps);
+        const existingTimer = activePlaybackTimers.get(kind);
+        if (existingTimer !== undefined) clearTimeout(existingTimer);
+        const timer = setTimeout(() => {
+          activePlaybackTimers.delete(kind);
+          activePlaybackKinds.delete(kind);
+        }, holdMs);
+        activePlaybackTimers.set(kind, timer);
+      }
+      return true;
+    } catch {
+      return await runFallback(fallbackPlay, kind, shouldPlay);
+    }
+  } finally {
+    if (deduplicate && !releaseViaTimer) {
+      activePlaybackKinds.delete(kind);
+    }
   }
 }
 
 export function __resetSoundPresetAudioForTests(): void {
   cachedAudioCtor = null;
   cachedAudioContext = null;
+  clearActivePresetPlayback();
 }

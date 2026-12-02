@@ -564,6 +564,19 @@ func NewAdvertiser(rec Record, transport Transport, targetAddr net.Addr) (*Adver
 	}, nil
 }
 
+func (a *Advertiser) replyLegacyUnicast(dst net.Addr, queryID uint16, questions []Question) error {
+	ttl := a.Record.TTL
+	if ttl == 0 {
+		ttl = DefaultTTL
+	}
+	pkt, err := BuildLegacyUnicastReply(queryID, questions, a.Record, a.serviceName(), ttl)
+	if err != nil {
+		return err
+	}
+	_, err = a.Transport.WriteTo(pkt, dst)
+	return err
+}
+
 func (a *Advertiser) announceTo(dst net.Addr) error {
 	ttl := a.Record.TTL
 	if ttl == 0 {
@@ -697,8 +710,9 @@ func (a *Advertiser) serveLoop(runCtx context.Context, done chan struct{}) {
 			qName := NormalizeName(q.Name)
 			if (q.Type == TypePTR && qName == wantSvc) || qName == fullInst {
 				if isUnicastQuerySource(src) {
-					// RFC 6762 §6.7: legacy/ephemeral-port queriers receive a direct unicast reply.
-					_ = a.announceTo(src)
+					// RFC 6762 §6.7: legacy/ephemeral-port queriers receive a direct unicast reply
+					// echoing query ID + questions with TTL capped at 10s.
+					_ = a.replyLegacyUnicast(src, msg.Header.ID, msg.Questions)
 				} else {
 					_ = a.Announce()
 				}

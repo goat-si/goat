@@ -47,12 +47,7 @@ export function isMenuBarResidencySupported(): boolean {
   if (typeof bridge.menuBarResidencySupported === "boolean") {
     return bridge.menuBarResidencySupported;
   }
-  return (
-    typeof bridge.setMenuBarResidency === "function" ||
-    bridge.platform === "darwin" ||
-    bridge.platform === "win32" ||
-    bridge.platform === "linux"
-  );
+  return typeof bridge.setMenuBarResidency === "function";
 }
 
 function forwardMenuBarResidencyToDesktop(enabled: boolean): void {

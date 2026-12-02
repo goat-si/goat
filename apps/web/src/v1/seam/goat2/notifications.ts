@@ -5,6 +5,12 @@
 // kept in this browser by the seam's client settings (hooks/useSettings.ts).
 import { getClientSettings, subscribeClientSettings, updateClientSettings } from "../hooks/useSettings";
 import {
+  clientModeToDeliveryMode,
+  deliveryModeToClientMode,
+  notificationPrefs,
+} from "../../../notifications/prefs.ts";
+import { unlockPresetNotificationAudio } from "../../../notifications/soundPresets.ts";
+import {
   hasDesktopNotifications,
   hasNotificationSound,
   NOTIFICATION_MODE_LABELS,
@@ -18,6 +24,22 @@ import { createLiveRegion } from "../../hooks/useLiveRegion";
 import { GOAT2_ENVIRONMENT_ID } from "./environment";
 import type * as Api from "./surfaces.types.ts";
 
+let modeSourceBound = false;
+
+export function ensureNotificationModeSynced(): void {
+  if (modeSourceBound) return;
+  modeSourceBound = true;
+  notificationPrefs.attachModeSource({
+    get: () => clientModeToDeliveryMode(getClientSettings().notificationMode),
+    set: (mode) => {
+      void updateClientSettings({ notificationMode: deliveryModeToClientMode(mode) });
+    },
+    subscribe: subscribeClientSettings,
+  });
+}
+
+ensureNotificationModeSynced();
+
 export const v1Notifications: typeof Api.v1Notifications = {
   mode: () => getClientSettings().notificationMode,
   setMode: (mode) => updateClientSettings({ notificationMode: mode }),
@@ -26,7 +48,10 @@ export const v1Notifications: typeof Api.v1Notifications = {
   hasDesktopNotifications,
   hasNotificationSound,
   playSound: playNotificationSound,
-  unlockAudio: unlockNotificationAudio,
+  unlockAudio: () => {
+    unlockNotificationAudio();
+    unlockPresetNotificationAudio();
+  },
   tag: (threadId) => threadNotificationTag(GOAT2_ENVIRONMENT_ID, threadId as Parameters<typeof threadNotificationTag>[1]),
   createGate: createThreadNotificationGate,
   nextBackgroundAnnouncement: (memory, threads, openThreadKey) =>

@@ -12,6 +12,10 @@ import {
   type PrefsHost,
   type PrefsStorage,
 } from "./prefs.ts";
+import {
+  __resetSoundPresetAudioForTests,
+  playPresetNotificationSound,
+} from "./soundPresets.ts";
 
 function createMemoryStorage(initial: Record<string, string> = {}): PrefsStorage & {
   readonly data: Map<string, string>;
@@ -189,5 +193,80 @@ describe("NotificationPrefs 4-way delivery mode & sound presets", () => {
 
     unsub();
     detach();
+  });
+
+  it("deduplicates back-to-back preset playback, falls back on suspended AudioContext, and preserves default native sound files", async () => {
+    __resetSoundPresetAudioForTests();
+    const originalAudioContext = (globalThis as { AudioContext?: unknown }).AudioContext;
+    try {
+      // 1. Default presets with preferFallbackForDefault delegate to fallbackPlay.
+      const fallback = vi.fn(async () => {});
+      expect(
+        await playPresetNotificationSound("chime", "completion", () => true, fallback, {
+          preferFallbackForDefault: true,
+        }),
+      ).toBe(true);
+      expect(fallback).toHaveBeenCalledTimes(1);
+
+      // 2. Suspended synth AudioContext falls back to fallbackPlay instead of silently returning false.
+      class SuspendedAudioContext {
+        state = "suspended";
+        currentTime = 0;
+        destination = {};
+        resume = vi.fn(async () => {});
+        createOscillator = vi.fn();
+        createGain = vi.fn();
+      }
+      (globalThis as { AudioContext?: unknown }).AudioContext = SuspendedAudioContext;
+      __resetSoundPresetAudioForTests();
+      const suspendedFallback = vi.fn(async () => {});
+      expect(
+        await playPresetNotificationSound("ping", "completion", () => true, suspendedFallback),
+      ).toBe(true);
+      expect(suspendedFallback).toHaveBeenCalledTimes(1);
+
+      // 3. Back-to-back alerts of the same kind merge cleanly while the first tone is active.
+      const started: number[] = [];
+      class RunningAudioContext {
+        state = "running";
+        currentTime = 0;
+        destination = {};
+        createOscillator() {
+          return {
+            type: "sine",
+            frequency: { setValueAtTime: vi.fn() },
+            connect: vi.fn(),
+            start: (t?: number) => {
+              started.push(t ?? 0);
+            },
+            stop: vi.fn(),
+          };
+        }
+        createGain() {
+          return {
+            gain: { setValueAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn() },
+            connect: vi.fn(),
+          };
+        }
+      }
+      (globalThis as { AudioContext?: unknown }).AudioContext = RunningAudioContext;
+      __resetSoundPresetAudioForTests();
+      const first = await playPresetNotificationSound("ping", "completion", () => true, undefined, {
+        deduplicate: true,
+      });
+      const second = await playPresetNotificationSound("ping", "completion", () => true, undefined, {
+        deduplicate: true,
+      });
+      expect(first).toBe(true);
+      expect(second).toBe(false);
+      expect(started.length).toBeGreaterThan(0);
+    } finally {
+      __resetSoundPresetAudioForTests();
+      if (originalAudioContext === undefined) {
+        delete (globalThis as { AudioContext?: unknown }).AudioContext;
+      } else {
+        (globalThis as { AudioContext?: unknown }).AudioContext = originalAudioContext;
+      }
+    }
   });
 });

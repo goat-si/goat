@@ -7,6 +7,7 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -109,41 +110,93 @@ fn is_live_managed_label(data_dir: &Path, platform: ServicePlatform, label: &str
     }
 }
 
-async fn dispatch_native_service(
-    command: crate::service::systemd::ServiceCommand,
+const HOST_SERVICE_DISPATCH_TIMEOUT: Duration = Duration::from_secs(30);
+
+async fn dispatch_via_host_binary(
+    verb: &str,
     data_dir: &Path,
+    explicit_host_bin: Option<&Path>,
 ) -> CliOutcome {
+    let host_bin = match resolve_host_bin(explicit_host_bin) {
+        Ok(path) => path,
+        Err(outcome) => return outcome,
+    };
     let abs_dir = match std::path::absolute(data_dir) {
         Ok(dir) => dir,
         Err(err) => {
             return CliOutcome::error("invalid_data_dir", format!("invalid data directory: {err}"));
         }
     };
-    // Run `crate::service::dispatch` on a clean OS thread inside `spawn_blocking` because
-    // `ProcessRunner` builds its own current-thread Tokio runtime for manager CLI calls.
-    let join_res = tokio::task::spawn_blocking(move || {
-        std::thread::spawn(move || crate::service::dispatch(command, &abs_dir))
-            .join()
-            .map_err(|_| (1, "native service dispatcher panicked".to_owned()))
-    })
-    .await;
+    dispatch_via_host_binary_exe(&host_bin, verb, &abs_dir).await
+}
 
-    match join_res {
-        Ok(Ok(Ok(payload))) => CliOutcome::Applied(payload),
-        Ok(Ok(Err((code, message)))) => {
-            let err_code = if code == 2 {
-                "unsupported_platform"
-            } else {
-                "service_dispatch_failed"
-            };
-            CliOutcome::error(err_code, message)
+async fn dispatch_via_host_binary_exe(host_bin: &Path, verb: &str, abs_dir: &Path) -> CliOutcome {
+    let mut cmd = tokio::process::Command::new(host_bin);
+    cmd.args(["service", verb, "--data-dir"])
+        .arg(abs_dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+
+    let output = match tokio::time::timeout(HOST_SERVICE_DISPATCH_TIMEOUT, cmd.output()).await {
+        Ok(Ok(out)) => out,
+        Ok(Err(err)) => {
+            return CliOutcome::error(
+                "service_dispatch_failed",
+                format!(
+                    "failed to launch host service command via {}: {err}",
+                    host_bin.display()
+                ),
+            );
         }
-        Ok(Err((_, message))) => CliOutcome::error("service_dispatch_failed", message),
-        Err(err) => CliOutcome::error(
-            "service_dispatch_failed",
-            format!("service dispatcher task failed: {err}"),
-        ),
+        Err(_) => {
+            return CliOutcome::error(
+                "service_dispatch_failed",
+                format!(
+                    "host service {verb} timed out after {}s",
+                    HOST_SERVICE_DISPATCH_TIMEOUT.as_secs()
+                ),
+            );
+        }
+    };
+
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+
+    if output.status.success() {
+        let payload = if stdout.is_empty() {
+            json!({
+                "action": verb,
+                "ok": true,
+                "dataDir": abs_dir.display().to_string(),
+            })
+        } else {
+            serde_json::from_str::<Value>(&stdout).unwrap_or_else(|_| {
+                json!({
+                    "action": verb,
+                    "ok": true,
+                    "output": stdout,
+                })
+            })
+        };
+        return CliOutcome::Applied(payload);
     }
+
+    let code = output.status.code().unwrap_or(1);
+    let err_code = if code == 2 {
+        "unsupported_platform"
+    } else {
+        "service_dispatch_failed"
+    };
+    let detail = if !stderr.is_empty() {
+        stderr
+    } else if !stdout.is_empty() {
+        stdout
+    } else {
+        format!("goat2-host service {verb} exited with status {code}")
+    };
+    CliOutcome::error(err_code, detail)
 }
 
 async fn execute_internal(
@@ -156,38 +209,23 @@ async fn execute_internal(
             CliCommand::ServiceInstall {
                 dry_run: false,
                 platform,
-                host_bin: None,
+                host_bin,
                 label: None,
             } if is_native_platform_match(*platform) => {
-                return dispatch_native_service(
-                    crate::service::systemd::ServiceCommand::Install {
-                        no_start: false,
-                        allow_dev_binary: false,
-                    },
-                    data_dir,
-                )
-                .await;
+                return dispatch_via_host_binary("install", data_dir, host_bin.as_deref()).await;
             }
             CliCommand::ServiceUninstall {
                 dry_run: false,
                 platform,
                 label: None,
             } if is_native_platform_match(*platform) => {
-                return dispatch_native_service(
-                    crate::service::systemd::ServiceCommand::Uninstall,
-                    data_dir,
-                )
-                .await;
+                return dispatch_via_host_binary("uninstall", data_dir, None).await;
             }
             CliCommand::ServiceStatus {
                 platform,
                 label: None,
             } if is_native_platform_match(*platform) => {
-                return dispatch_native_service(
-                    crate::service::systemd::ServiceCommand::Status,
-                    data_dir,
-                )
-                .await;
+                return dispatch_via_host_binary("status", data_dir, None).await;
             }
             _ => {}
         }
@@ -806,6 +844,53 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn native_service_dispatches_via_resolved_host_binary_executable() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        fs::create_dir_all(&data_dir).unwrap();
+        let fake_host = dir.path().join("goat2-host");
+        let args_log = dir.path().join("args.log");
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"{}\"\nprintf '{{\"verb\":\"%s\",\"ok\":true}}\\n' \"$2\"\n",
+            args_log.display()
+        );
+        fs::write(&fake_host, script).unwrap();
+        fs::set_permissions(&fake_host, fs::Permissions::from_mode(0o755)).unwrap();
+
+        // `goat2 service install --host-bin <fake_host>` dispatches through the host binary
+        // instead of running `crate::service::dispatch` under `goat2`'s own `current_exe()`.
+        let install_cmd = CliCommand::ServiceInstall {
+            dry_run: false,
+            platform: ServicePlatform::detect_default(),
+            host_bin: Some(fake_host.clone()),
+            label: None,
+        };
+        let out = execute(&data_dir, &install_cmd).await;
+        match out {
+            CliOutcome::Applied(val) => {
+                assert_eq!(val["verb"], "install");
+                assert_eq!(val["ok"], true);
+            }
+            other => panic!("expected Applied from fake host binary, got {other:?}"),
+        }
+        let logged = fs::read_to_string(&args_log).unwrap();
+        let abs_data = std::path::absolute(&data_dir).unwrap();
+        assert_eq!(
+            logged.trim(),
+            format!("service install --data-dir {}", abs_data.display())
+        );
+
+        // Direct helper check for status and uninstall verbs.
+        let status_out = dispatch_via_host_binary_exe(&fake_host, "status", &abs_data).await;
+        assert!(matches!(status_out, CliOutcome::Applied(ref v) if v["verb"] == "status"));
+        let uninstall_out = dispatch_via_host_binary_exe(&fake_host, "uninstall", &abs_data).await;
+        assert!(matches!(uninstall_out, CliOutcome::Applied(ref v) if v["verb"] == "uninstall"));
+    }
+
     #[tokio::test]
     async fn direct_install_and_uninstall_refuse_to_bypass_managed_service_dispatch() {
         let dir = tempfile::tempdir().unwrap();
@@ -817,20 +902,7 @@ mod tests {
         let managed_systemd = crate::service::unit_base(&data_dir);
         let managed_launchd = crate::service::label(&data_dir);
 
-        // Passing --host-bin without --dry-run on default managed label refuses bypass.
-        let install_with_host_bin = CliCommand::ServiceInstall {
-            dry_run: false,
-            platform: Some(ServicePlatform::Systemd),
-            host_bin: Some(fake_bin.clone()),
-            label: None,
-        };
-        let out = execute(&data_dir, &install_with_host_bin).await;
-        assert!(matches!(
-            out,
-            CliOutcome::Error { ref code, .. } if code == "managed_service_bypass_refused"
-        ));
-
-        // Explicitly passing the managed systemd label refuses bypass on install and uninstall.
+        // Explicitly passing the managed systemd label refuses direct-write bypass on install and uninstall.
         let install_managed_label = CliCommand::ServiceInstall {
             dry_run: false,
             platform: Some(ServicePlatform::Systemd),

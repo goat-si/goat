@@ -120,6 +120,12 @@ describe("residencyStore & formatSasCode", () => {
     setMenuBarResidencySupportedForTest(null);
     expect(isMenuBarResidencySupported()).toBe(false);
 
+    // A desktop preload exposing only platform without setMenuBarResidency stays hidden (no dead toggle).
+    (window as { goat2Desktop?: unknown }).goat2Desktop = {
+      platform: "darwin",
+    };
+    expect(isMenuBarResidencySupported()).toBe(false);
+
     const setMenuBarResidency = vi.fn<(enabled: boolean) => void>();
     (window as { goat2Desktop?: unknown }).goat2Desktop = {
       platform: "darwin",

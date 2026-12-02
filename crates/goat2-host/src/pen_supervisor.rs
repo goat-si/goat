@@ -309,10 +309,14 @@ struct RealPenProcess {
 
 impl RealPenProcess {
     async fn take_stderr_tail(&mut self) -> Option<String> {
-        let handle = self.stderr_task.take()?;
-        match tokio::time::timeout(Duration::from_millis(500), handle).await {
+        let mut handle = self.stderr_task.take()?;
+        match tokio::time::timeout(Duration::from_millis(500), &mut handle).await {
             Ok(Ok(s)) if !s.is_empty() => Some(s),
-            _ => None,
+            Ok(_) => None,
+            Err(_) => {
+                handle.abort();
+                None
+            }
         }
     }
 }

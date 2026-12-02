@@ -78,6 +78,7 @@ unicode-normalization = "0.1"
 # Files tab (lane P3-F, PRD part3/files.md decision 2): gitignore matching and folder watching.
 ignore = "0.4"
 notify = "8"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -89,4 +90,3 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Network
 tokio = { workspace = true, features = ["test-util"] }
 jsonschema = { version = "0.63", default-features = false }
 tempfile = "3"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }

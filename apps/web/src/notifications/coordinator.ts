@@ -225,7 +225,10 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
       const current = readSoundPresets();
       return (kind === "completion" ? current.completed : current.needsInput) !== "none";
     };
-    void playPresetNotificationSound(preset, kind, shouldPlay, kit.playSound);
+    void playPresetNotificationSound(preset, kind, shouldPlay, kit.playSound, {
+      preferFallbackForDefault: true,
+      deduplicate: true,
+    });
   };
 
   // v1 present (:396-504), GOAT 2 rules above.

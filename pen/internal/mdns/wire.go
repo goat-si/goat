@@ -562,9 +562,25 @@ func BuildQuery(service string) ([]byte, error) {
 	return EncodeMessage(msg)
 }
 
+// LegacyUnicastMaxTTL is the maximum TTL (10s) for RFC 6762 §6.7 legacy unicast replies.
+const LegacyUnicastMaxTTL uint32 = 10
+
 // BuildAnnouncement encodes a Pen 2 Record into a DNS-SD mDNS response containing
 // PTR, SRV, TXT, and A/AAAA records. Passing ttl == 0 produces a goodbye packet.
 func BuildAnnouncement(rec Record, service string, ttl uint32) ([]byte, error) {
+	return buildResponse(0, nil, rec, service, ttl, true)
+}
+
+// BuildLegacyUnicastReply encodes an RFC 6762 §6.7 legacy unicast response that echoes
+// the query ID and question section, clears cache-flush bits, and caps TTL at 10s.
+func BuildLegacyUnicastReply(queryID uint16, questions []Question, rec Record, service string, ttl uint32) ([]byte, error) {
+	if ttl == 0 || ttl > LegacyUnicastMaxTTL {
+		ttl = LegacyUnicastMaxTTL
+	}
+	return buildResponse(queryID, questions, rec, service, ttl, false)
+}
+
+func buildResponse(queryID uint16, questions []Question, rec Record, service string, ttl uint32, cacheFlush bool) ([]byte, error) {
 	if strings.TrimSpace(service) == "" {
 		service = ServiceType
 	}
@@ -584,6 +600,10 @@ func BuildAnnouncement(rec Record, service string, ttl uint32) ([]byte, error) {
 	}
 
 	txtEntries := recordToTXT(rec)
+	rrClass := ClassIN
+	if cacheFlush {
+		rrClass = ClassCacheFlush
+	}
 
 	answers := []ResourceRecord{
 		{
@@ -599,7 +619,7 @@ func BuildAnnouncement(rec Record, service string, ttl uint32) ([]byte, error) {
 		{
 			Name:  fullInstance,
 			Type:  TypeSRV,
-			Class: ClassCacheFlush,
+			Class: rrClass,
 			TTL:   ttl,
 			SRV: &SRVData{
 				Priority: 0,
@@ -611,7 +631,7 @@ func BuildAnnouncement(rec Record, service string, ttl uint32) ([]byte, error) {
 		{
 			Name:  fullInstance,
 			Type:  TypeTXT,
-			Class: ClassCacheFlush,
+			Class: rrClass,
 			TTL:   ttl,
 			TXT:   txtEntries,
 		},
@@ -626,7 +646,7 @@ func BuildAnnouncement(rec Record, service string, ttl uint32) ([]byte, error) {
 			additionals = append(additionals, ResourceRecord{
 				Name:  hostName,
 				Type:  TypeA,
-				Class: ClassCacheFlush,
+				Class: rrClass,
 				TTL:   ttl,
 				Addr:  unmapped,
 			})
@@ -634,18 +654,31 @@ func BuildAnnouncement(rec Record, service string, ttl uint32) ([]byte, error) {
 			additionals = append(additionals, ResourceRecord{
 				Name:  hostName,
 				Type:  TypeAAAA,
-				Class: ClassCacheFlush,
+				Class: rrClass,
 				TTL:   ttl,
 				Addr:  unmapped,
 			})
 		}
 	}
 
+	var echoedQuestions []Question
+	if len(questions) > 0 {
+		echoedQuestions = make([]Question, len(questions))
+		for i, q := range questions {
+			echoedQuestions[i] = Question{
+				Name:  NormalizeName(q.Name),
+				Type:  q.Type,
+				Class: q.Class & 0x7FFF,
+			}
+		}
+	}
+
 	msg := &Message{
 		Header: Header{
-			ID:    0,
+			ID:    queryID,
 			Flags: FlagResponse | FlagAuth,
 		},
+		Questions:   echoedQuestions,
 		Answers:     answers,
 		Additionals: additionals,
 	}

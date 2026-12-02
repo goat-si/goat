@@ -12,7 +12,10 @@ import {
   type NotificationSoundKind,
   type NotificationSoundPreset,
 } from "../../../notifications/prefs.ts";
-import { playPresetNotificationSound } from "../../../notifications/soundPresets.ts";
+import {
+  playPresetNotificationSound,
+  unlockPresetNotificationAudio,
+} from "../../../notifications/soundPresets.ts";
 import { useWebT, type WebTranslationKey } from "../../../i18n/index.ts";
 import {
   hasDesktopNotifications,
@@ -22,14 +25,13 @@ import {
 } from "../../threadNotifications";
 import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import {
-  getClientSettings,
-  subscribeClientSettings,
   updateClientSettings,
   useClientSettings,
 } from "../hooks/useSettings";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "../../components/settings/settingsLayout";
 import { Button } from "../../components/ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../components/ui/select";
+import { ensureNotificationModeSynced } from "./notifications";
 import { FallbackToastProviders } from "./V1AppRootOverlay";
 import type * as Api from "./surfaces.types.ts";
 
@@ -52,16 +54,8 @@ const PRESET_LABEL_KEYS: Readonly<Record<NotificationSoundPreset, WebTranslation
   none: "settings.notifications.preset.none",
 };
 
-// Keep notificationPrefs.mode() derived from and synced with clientSettings.notificationMode so they never drift.
-notificationPrefs.attachModeSource({
-  get: () => clientModeToDeliveryMode(getClientSettings().notificationMode),
-  set: (mode) => {
-    void updateClientSettings({ notificationMode: deliveryModeToClientMode(mode) });
-  },
-  subscribe: subscribeClientSettings,
-});
-
 export function NotificationSettingsScreen(props: Props) {
+  ensureNotificationModeSynced();
   const t = useWebT();
   const threadAlertChoices: ReadonlyArray<{ readonly value: ThreadAlerts; readonly label: string }> = [
     { value: "needs_you", label: t("settings.notifications.choice.needsYou") },
@@ -137,6 +131,7 @@ function AlertStyleRow() {
     setPermissionMessage(null);
     if (hasNotificationSound(nextClientMode)) {
       unlockNotificationAudio();
+      unlockPresetNotificationAudio();
     }
     if (hasDesktopNotifications(nextClientMode)) {
       if (typeof Notification === "undefined" || !window.isSecureContext) {
@@ -272,11 +267,13 @@ function SoundPresetRow({ kind }: { readonly kind: NotificationSoundKind }) {
             onClick={() => {
               if (preset === "none") return;
               unlockNotificationAudio();
+              unlockPresetNotificationAudio();
               void playPresetNotificationSound(
                 preset,
                 isCompleted ? "completion" : "input",
                 () => true,
                 playNotificationSound,
+                { deduplicate: false },
               );
             }}
           >
