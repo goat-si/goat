@@ -215,6 +215,7 @@ impl TestEnv {
         let resp = self
             .host
             .command(ClientFrame::StartThread {
+                context_records: None,
                 attachments: None,
                 machine: None,
                 req_id: key.into(),

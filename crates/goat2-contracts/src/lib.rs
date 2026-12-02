@@ -22,6 +22,7 @@ pub mod card;
 pub mod codegen;
 pub mod computer_use_permissions;
 pub mod connect;
+pub mod context;
 pub mod cursor;
 pub mod decision;
 pub mod desktop_apps;
@@ -96,6 +97,7 @@ pub use computer_use_permissions::{
     ComputerUseReadiness, ComputerUseReadinessKnown,
 };
 pub use connect::*;
+pub use context::*;
 pub use cursor::*;
 pub use decision::*;
 pub use desktop_apps::{

@@ -314,6 +314,9 @@ enum Pending {
         /// The tool this approval showed, with the session its call belongs to (P2-B). Re-checked
         /// against the driver's record before an accept is sent.
         identity: Option<PermissionIdentity>,
+        /// Suppress `allow_always` / session-wide approval caching for GOAT screen tools,
+        /// Code Mode runners, and generic GOAT dispatchers (`goat_call`).
+        suppress_session: bool,
         /// The turn of an `execute` approval: accepting it opens client terminals (v1
         /// adapter.ts:5261-5269).
         execute_turn: Option<String>,
@@ -1757,12 +1760,22 @@ impl Shared {
             Disposition::Allow => {
                 // v1 `selectAutoApprovedPermissionOption`: allow-once first, then the flavor's
                 // session choice (never a broader grant listed before it, final review finding 1).
+                // Outside full-access, never fall back to `allow_always` for non-cacheable GOAT
+                // screen/runner/dispatcher tools so an auto-allowed call cannot persist a session
+                // grant covering future `screen.run` calls.
+                let block_session_fallback = policy.runtime_mode
+                    != goat2_contracts::RuntimeMode::FullAccess
+                    && identity
+                        .as_ref()
+                        .is_some_and(approval_identity::ToolIdentity::is_non_cacheable_goat);
                 if let Some(option_id) = self
                     .flavor
                     .permission_option_id(&options, PermissionChoice::Accept)
                     .or_else(|| {
-                        self.flavor
-                            .permission_option_id(&options, PermissionChoice::AcceptForSession)
+                        (!block_session_fallback).then(|| {
+                            self.flavor
+                                .permission_option_id(&options, PermissionChoice::AcceptForSession)
+                        })?
                     })
                 {
                     let _ = responder.respond(selected(&option_id));
@@ -1900,6 +1913,19 @@ impl Shared {
                     .and_then(|t| t.title.clone())
                     .unwrap_or_else(|| "Permission requested".to_owned())
             };
+            let suppress_session = signal
+                || identity
+                    .as_ref()
+                    .is_some_and(approval_identity::ToolIdentity::is_non_cacheable_goat);
+            let mut approval_options = self.flavor.approval_options(&answerable_params);
+            if suppress_session {
+                approval_options.retain(|opt| {
+                    !matches!(
+                        opt.decision,
+                        goat2_contracts::ApprovalDecision::AcceptForSession
+                    )
+                });
+            }
             let item = self.request_item(
                 &mut state,
                 &turn_id,
@@ -1912,7 +1938,7 @@ impl Shared {
                     reason: identity
                         .as_ref()
                         .map(approval_identity::ToolIdentity::label),
-                    options: Some(self.flavor.approval_options(&answerable_params)),
+                    options: Some(approval_options),
                 },
             );
             state.pending.insert(
@@ -1925,6 +1951,7 @@ impl Shared {
                         identity,
                         recorded,
                     }),
+                    suppress_session,
                     execute_turn: (kind.as_deref() == Some("execute")).then(|| turn_id.clone()),
                 },
             );
@@ -4003,12 +4030,17 @@ impl EngineSession for AcpSession {
                 responder,
                 options,
                 identity,
+                suppress_session,
                 execute_turn,
             } => {
                 let choice = match answer.outcome {
                     RequestOutcome::Accept => Some(PermissionChoice::Accept),
                     RequestOutcome::AcceptForSession | RequestOutcome::AcceptAlways => {
-                        Some(PermissionChoice::AcceptForSession)
+                        if suppress_session {
+                            Some(PermissionChoice::Accept)
+                        } else {
+                            Some(PermissionChoice::AcceptForSession)
+                        }
                     }
                     RequestOutcome::Decline => Some(PermissionChoice::Decline),
                     _ => None,
@@ -4047,6 +4079,17 @@ impl EngineSession for AcpSession {
                 }
                 let option =
                     choice.and_then(|c| self.shared.flavor.permission_option_id(&options, c));
+                if suppress_session && choice == Some(PermissionChoice::Accept) && option.is_none()
+                {
+                    self.shared.refuse_permission(
+                        "this tool cannot be allowed for the session and the agent offered no allow-once option",
+                        &options,
+                        responder,
+                    );
+                    self.shared.rearm_idle_settlement();
+                    self.shared.rearm_transcript_settlement();
+                    return Ok(());
+                }
                 // v1 makeAcpClientPolicyGrants (clientPolicy.ts:357-373): an accepted execute
                 // approval opens client terminals for its turn, or for the session.
                 if let (Some(turn), Some(_)) = (&execute_turn, &option) {

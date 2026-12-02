@@ -60,6 +60,7 @@ async fn a_save_lands_only_in_a_workspace_a_thread_uses_and_honours_its_version(
     assert!(!cwd.join("notes/a.md").exists());
 
     host.command(ClientFrame::StartThread {
+        context_records: None,
         attachments: None,
         req_id: "r-t".into(),
         client_request_id: "t".into(),

@@ -9,6 +9,7 @@ import type { ChatAttachmentInput } from "./ChatAttachmentInput.ts";
 import type { CleanupPreviewId } from "./CleanupPreviewId.ts";
 import type { CleanupPreviewResponse } from "./CleanupPreviewResponse.ts";
 import type { ClosedModelSelection } from "./ClosedModelSelection.ts";
+import type { ComposerContextRecord } from "./ComposerContextRecord.ts";
 import type { CursorNameLabel } from "./CursorNameLabel.ts";
 import type { DiffScope } from "./DiffScope.ts";
 import type { FollowUpModeKnown } from "./FollowUpModeKnown.ts";
@@ -378,7 +379,7 @@ allowMissing?: boolean, range?: WorkspaceFileRange, } | { "type": "workspace_wri
  * `not_found` / `attachment_not_uploaded`. A client never picks a blob path, and checks the same
  * limits before it sends.
  */
-attachments?: Array<ChatAttachmentInput>, workspaceStrategy?: WorkspaceStrategy, } | { "type": "fork_thread", reqId: string, clientRequestId: string, threadId: ThreadId, parent?: ThreadId, runId?: RunId,
+attachments?: Array<ChatAttachmentInput>, workspaceStrategy?: WorkspaceStrategy, contextRecords?: Array<ComposerContextRecord>, } | { "type": "fork_thread", reqId: string, clientRequestId: string, threadId: ThreadId, parent?: ThreadId, runId?: RunId,
 /**
  * At most 200 Unicode scalars; whitespace-only uses the default, otherwise preserved.
  */
@@ -410,7 +411,7 @@ attachments?: Array<ChatAttachmentInput>, mode?: StartMode, workspaceStrategy?: 
  * `not_available` (passing: a resend with the same `clientRequestId` runs again),
  * never by starting a thread without its project.
  */
-projectId?: ProjectId, } | { "type": "stop_thread", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, } | { "type": "stop_agents", reqId: string, clientRequestId: string, threadId: ThreadId, targets: Array<StopAgentTarget>, } | { "type": "resume_queue", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "resolve_request", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, requestId: RequestId, outcome: RequestOutcomeKnown, text?: string, answers?: { [key in string]: JsonValue },
+projectId?: ProjectId, contextRecords?: Array<ComposerContextRecord>, } | { "type": "stop_thread", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, } | { "type": "stop_agents", reqId: string, clientRequestId: string, threadId: ThreadId, targets: Array<StopAgentTarget>, } | { "type": "resume_queue", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "resolve_request", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, requestId: RequestId, outcome: RequestOutcomeKnown, text?: string, answers?: { [key in string]: JsonValue },
 /**
  * Kind `decision`: the chosen option id (with outcome `decided`).
  */

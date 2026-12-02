@@ -105,6 +105,7 @@ fn input(id: &str) -> LogEvent {
         mode: InputMode::Followup,
         text: "Please look at the failing test and fix it; explain what changed.".into(),
         attachments: Vec::new(),
+        context_records: Vec::new(),
         client_request_id: format!("cr-{id}"),
         kind: None,
         source: None,

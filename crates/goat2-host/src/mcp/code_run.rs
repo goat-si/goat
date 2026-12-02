@@ -544,6 +544,7 @@ pub(super) async fn execute_code_run(
                 wall_ms: u64::from(wall_ms),
                 mode: CellMode::Code,
                 code_ctx: Some(code_ctx),
+                binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
             },
         )
         .await;

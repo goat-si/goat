@@ -428,6 +428,7 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                     mode: e.mode.clone(),
                     source: e.from.clone(),
                     attachments: e.attachments.clone(),
+                    context_records: e.context_records.clone(),
                 });
                 if e.starts_run {
                     fold.starting_input_ids.push(e.input_id.clone());
@@ -447,6 +448,10 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
             {
                 if let Some(text) = &e.text {
                     fold.queued_inputs[pos].text = text.clone();
+                    // Replacing a queued input's text drops its previous structured context
+                    // records so a mention removed during edit never stays active as a binding
+                    // hint or prompt block.
+                    fold.queued_inputs[pos].context_records.clear();
                     // C5-34: replacing a queued input's text moves it (v1 message.updated).
                     card.latest_user_message_at = iso(&line.at);
                 }
@@ -825,6 +830,156 @@ pub fn refresh_counts(card: &mut ThreadCard, fold: &Fold) -> bool {
 }
 
 #[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_created() -> ThreadCreated {
+        ThreadCreated {
+            kind: ThreadKind::User,
+            title: "Context fold test".into(),
+            project_id: None,
+            bot_id: None,
+            parent: None,
+            launched_by: None,
+            side_chat_of: None,
+            forked_from: None,
+            engine_ref: None,
+            workspace: None,
+            client_request_id: None,
+            request_hash: None,
+            engine: EngineConfig {
+                provider_instance_id: ProviderInstanceId::new("pi-1"),
+                model_selection: ModelSelection {
+                    instance_id: ProviderInstanceId::new("pi-1"),
+                    model: "gpt-5".into(),
+                    options: None,
+                },
+                runtime_mode: RuntimeMode::FullAccess,
+                cwd: "/w".into(),
+            },
+            follow_up_mode: FollowUpMode::Steer,
+        }
+    }
+
+    #[test]
+    fn input_accepted_context_records_fold_into_queued_input_and_round_trip() {
+        let tid = ThreadId::new("t-ctx");
+        let epoch = Epoch::new("ep-1");
+        let created = sample_created();
+        let (mut card, mut fold) = initial(&tid, &created, &epoch, 1, "2026-12-02T00:00:00Z");
+
+        let records = vec![
+            ComposerContextRecord::Tab {
+                mention_id: "tab_1".into(),
+                tab_id: "t-9".into(),
+                title: Some("Specs".into()),
+                url: Some("https://example.com/specs".into()),
+                environment_id: Some("env-local".into()),
+                browser_instance_id: None,
+            },
+            ComposerContextRecord::Window {
+                mention_id: "win_1".into(),
+                app_bundle_id: "com.apple.Terminal".into(),
+                window_id: "w-3".into(),
+                app_name: Some("Terminal".into()),
+                window_title: Some("goat2".into()),
+            },
+        ];
+
+        let line = LogLine::new(
+            2,
+            "2026-12-02T00:00:01Z",
+            LogEvent::InputAccepted(InputAccepted {
+                input_id: InputId::new("in-1"),
+                from: InputSource::User,
+                mode: InputMode::Followup,
+                text: "Check @tab_1 and @win_1".into(),
+                attachments: Vec::new(),
+                context_records: records.clone(),
+                client_request_id: "cr-1".into(),
+                created_by: None,
+                sender_thread_id: None,
+                creation_source: None,
+                kind: None,
+                source: None,
+                request_hash: None,
+                starts_run: false,
+            }),
+        );
+        apply(&mut card, &mut fold, &line);
+
+        assert_eq!(fold.queued_inputs.len(), 1);
+        assert_eq!(fold.queued_inputs[0].context_records, records);
+
+        // Round-trip the Fold through JSON and ensure contextRecords survive intact.
+        let fold_json = serde_json::to_value(&fold).unwrap();
+        assert_eq!(
+            fold_json["queuedInputs"][0]["contextRecords"],
+            serde_json::to_value(&records).unwrap()
+        );
+        let decoded_fold: Fold = serde_json::from_value(fold_json).unwrap();
+        assert_eq!(decoded_fold, fold);
+
+        // An input without context_records omits `contextRecords` on the wire.
+        let plain_line = LogLine::new(
+            3,
+            "2026-12-02T00:00:02Z",
+            LogEvent::InputAccepted(InputAccepted {
+                input_id: InputId::new("in-2"),
+                from: InputSource::User,
+                mode: InputMode::Followup,
+                text: "Plain message".into(),
+                attachments: Vec::new(),
+                context_records: Vec::new(),
+                client_request_id: "cr-2".into(),
+                created_by: None,
+                sender_thread_id: None,
+                creation_source: None,
+                kind: None,
+                source: None,
+                request_hash: None,
+                starts_run: false,
+            }),
+        );
+        apply(&mut card, &mut fold, &plain_line);
+        let fold_json = serde_json::to_value(&fold).unwrap();
+        assert!(fold_json["queuedInputs"][1].get("contextRecords").is_none());
+
+        // Reordering or changing mode without replacing text preserves context_records.
+        let mode_only = LogLine::new(
+            4,
+            "2026-12-02T00:00:03Z",
+            LogEvent::InputChanged(InputChanged {
+                input_id: InputId::new("in-1"),
+                text: None,
+                mode: Some(InputMode::Steer),
+                cancelled: None,
+                position: None,
+                starts_run: None,
+            }),
+        );
+        apply(&mut card, &mut fold, &mode_only);
+        assert_eq!(fold.queued_inputs[0].context_records, records);
+
+        // Editing the queued text clears stale context_records so deleted mentions never bind.
+        let edited = LogLine::new(
+            5,
+            "2026-12-02T00:00:04Z",
+            LogEvent::InputChanged(InputChanged {
+                input_id: InputId::new("in-1"),
+                text: Some("Edited without mentions".into()),
+                mode: None,
+                cancelled: None,
+                position: None,
+                starts_run: None,
+            }),
+        );
+        apply(&mut card, &mut fold, &edited);
+        assert!(fold.queued_inputs[0].context_records.is_empty());
+    }
+}
+
+#[cfg(test)]
 mod restart_durability_tests {
     use super::*;
 
@@ -958,6 +1113,7 @@ mod restart_durability_tests {
             mode: InputMode::Steer,
             source: InputSource::User,
             attachments: vec![],
+            context_records: vec![],
             created_by: None,
             sender_thread_id: None,
             creation_source: None,

@@ -40,6 +40,7 @@ async fn setup_host() -> (Host, FakeEngine, tempfile::TempDir) {
 async fn start_user_thread(host: &Host, req_id: &str) -> ThreadId {
     let resp = host
         .command(ClientFrame::StartThread {
+            context_records: None,
             attachments: None,
             machine: None,
             req_id: req_id.into(),

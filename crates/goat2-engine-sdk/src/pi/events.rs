@@ -1316,19 +1316,34 @@ impl Translator {
             .or_else(|| s(event, "placeholder"))
             .filter(|t| !t.trim().is_empty());
         let request_id = RequestId::new(Self::item_id(turn, id).0);
-        let summary = detail.unwrap_or(title).to_owned();
+        let is_screen_confirm = method == "confirm" && title == "Allow Screen tool?";
+        let summary = if is_screen_confirm {
+            "Screen tool".to_owned()
+        } else {
+            detail.unwrap_or(title).to_owned()
+        };
         let body = if method == "confirm" {
-            let file = matches!(title, "Allow edit?" | "Allow write?");
-            TurnItemBody::ApprovalRequest {
-                request_id,
-                request_kind: if file {
-                    ProviderRequestKind::FileChange
-                } else {
-                    ProviderRequestKind::Command
-                },
-                prompt: Some(summary.clone()),
-                reason: None,
-                options: None,
+            if is_screen_confirm {
+                TurnItemBody::ApprovalRequest {
+                    request_id,
+                    request_kind: ProviderRequestKind::Command,
+                    prompt: Some("Screen tool".to_owned()),
+                    reason: detail.map(str::to_owned),
+                    options: None,
+                }
+            } else {
+                let file = matches!(title, "Allow edit?" | "Allow write?");
+                TurnItemBody::ApprovalRequest {
+                    request_id,
+                    request_kind: if file {
+                        ProviderRequestKind::FileChange
+                    } else {
+                        ProviderRequestKind::Command
+                    },
+                    prompt: Some(summary.clone()),
+                    reason: None,
+                    options: None,
+                }
             }
         } else {
             let options = if method == "select" {
@@ -1972,5 +1987,52 @@ mod no_raw_text_tests {
         assert!(!serialized.contains("sk-ext-secret-999"), "{serialized}");
         assert!(!serialized.contains("http-tok-88888"), "{serialized}");
         assert!(serialized.contains("[redacted]"), "{serialized}");
+    }
+
+    #[test]
+    fn screen_confirm_projects_prompt_and_reason_without_leaking_payload() {
+        let mut t = Translator::new(ThreadId::from("test"), "session".into(), "pi", "pi".into());
+        for detail in [
+            "Tool: goat.goat_screen_run",
+            "Tool: goat.goat_call (screen.run)",
+        ] {
+            let events = t.translate(
+                &json!({
+                    "type": "extension_ui_request",
+                    "id": format!("req-{detail}"),
+                    "method": "confirm",
+                    "title": "Allow Screen tool?",
+                    "message": detail
+                }),
+                "turn-1",
+            );
+            let opened = events
+                .iter()
+                .find_map(|event| match event {
+                    EngineEvent::RequestOpened { summary, item, .. } => {
+                        Some((summary.as_str(), item.as_deref()))
+                    }
+                    _ => None,
+                })
+                .expect("RequestOpened for screen confirm");
+            assert_eq!(opened.0, "Screen tool");
+            let item = opened.1.expect("approval item");
+            match &item.body {
+                TurnItemBody::ApprovalRequest {
+                    prompt,
+                    reason,
+                    request_kind,
+                    ..
+                } => {
+                    assert_eq!(*request_kind, ProviderRequestKind::Command);
+                    assert_eq!(prompt.as_deref(), Some("Screen tool"));
+                    assert_eq!(reason.as_deref(), Some(detail));
+                }
+                other => panic!("expected ApprovalRequest, got {other:?}"),
+            }
+            let serialized = format!("{events:?}");
+            assert!(!serialized.contains("code"));
+            assert!(!serialized.contains("invocationToken"));
+        }
     }
 }

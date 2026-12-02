@@ -760,6 +760,34 @@ export default async function goatMcpExtension(pi: ExtensionAPI) {
       candidates.every((target) => target === "code.run" || target === "goat_run" || target === "goat_code_run")
     );
   };
+  const goatCallTargetsScreen = (input: unknown, depth = 0): boolean => {
+    if (depth > 8 || typeof input !== "object" || input === null || Array.isArray(input)) return false;
+    const rec = input as Record<string, unknown>;
+    for (const key of ["path", "name", "tool"] as const) {
+      const value = rec[key];
+      if (typeof value === "string") {
+        const trimmed = value.trim();
+        if (trimmed === "screen.run" || trimmed === "goat_screen_run") return true;
+        if (trimmed === "surface.call" || trimmed === "goat_call" || trimmed === "goat_surface_call") {
+          for (const nestedKey of ["args", "arguments", "input"] as const) {
+            if (goatCallTargetsScreen(rec[nestedKey], depth + 1)) return true;
+          }
+        }
+      }
+    }
+    return typeof rec.resource === "string" && rec.resource.trim() === "screen" &&
+      typeof rec.verb === "string" && rec.verb.trim() === "run";
+  };
+  const isGoatScreenToolCall = (name: string, input: unknown): boolean => {
+    if (!ownsTool(name)) return false;
+    if (name === "mcp__goat__goat_screen_run") return true;
+    if (name !== "mcp__goat__goat_call") return false;
+    return goatCallTargetsScreen(input);
+  };
+  const screenApprovalDetail = (name: string, _input: unknown): string =>
+    name === "mcp__goat__goat_screen_run"
+      ? "Tool: goat.goat_screen_run"
+      : "Tool: goat.goat_call (screen.run)";
 
   pi.on("tool_call", async (event, ctx) => {
     const omo = env(PROFILE_ENV) === "omo";
@@ -789,11 +817,17 @@ export default async function goatMcpExtension(pi: ExtensionAPI) {
     if (!inPlanMode && mode === "auto-accept-edits" && FILE_CHANGE_TOOLS.has(event.toolName)) {
       return;
     }
-    const approved = await ctx.ui.confirm(
-      `Allow ${event.toolName}?`,
-      toolInputSummary(event.input),
-      { signal: ctx.signal },
-    );
+    const approved = isGoatScreenToolCall(event.toolName, event.input)
+      ? await ctx.ui.confirm(
+          "Allow Screen tool?",
+          screenApprovalDetail(event.toolName, event.input),
+          { signal: ctx.signal },
+        )
+      : await ctx.ui.confirm(
+          `Allow ${event.toolName}?`,
+          toolInputSummary(event.input),
+          { signal: ctx.signal },
+        );
     if (!approved) {
       return { block: true, reason: `${event.toolName} was declined in GOAT.` };
     }

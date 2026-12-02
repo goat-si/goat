@@ -494,6 +494,13 @@ impl EngineFactory for HelperFactory {
             .expect("cursor capabilities exist")
     }
 
+    fn screen_approval_identity(&self) -> bool {
+        matches!(
+            self.driver,
+            EngineDriver::Cursor | EngineDriver::Opencode | EngineDriver::Muse
+        )
+    }
+
     /// One short-lived helper answers `probe` (the engine's own install, version, sign-in and
     /// model checks) and exits. A `capabilities` field next to the probe result replaces the
     /// static capabilities until the next successful probe says otherwise.
@@ -2233,5 +2240,24 @@ mod auth_tests {
             init["skills"]["screenCodeSkillPath"],
             "/tmp/builtin-skills/screen-code/SKILL.md"
         );
+    }
+
+    #[test]
+    fn helper_factory_screen_approval_identity_matches_supported_drivers() {
+        let launch = HelperLaunch::new("node", "/tmp/helper.mjs");
+        for driver in [
+            EngineDriver::Cursor,
+            EngineDriver::Opencode,
+            EngineDriver::Muse,
+        ] {
+            let factory = HelperFactory::new(driver.clone(), launch.clone())
+                .expect("supported helper driver");
+            assert!(
+                factory.screen_approval_identity(),
+                "{driver:?} must report screen_approval_identity() == true"
+            );
+        }
+        let non_helper = HelperFactory::fake(EngineDriver::Codex, launch);
+        assert!(!non_helper.screen_approval_identity());
     }
 }

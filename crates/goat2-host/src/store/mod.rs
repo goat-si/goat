@@ -773,6 +773,7 @@ mod tests {
                             .append(
                                 &id,
                                 vec![LogEvent::InputAccepted(InputAccepted {
+                                    context_records: Vec::new(),
                                     created_by: None,
                                     sender_thread_id: None,
                                     creation_source: None,
@@ -995,6 +996,7 @@ mod tests {
                 .map(|k| {
                     let n = batch * 100 + k;
                     LogEvent::InputAccepted(InputAccepted {
+                        context_records: Vec::new(),
                         created_by: None,
                         sender_thread_id: None,
                         creation_source: None,

@@ -1796,6 +1796,7 @@ mod tests {
     #[test]
     fn sender_note_attributes_slack_messages_escapes_literals_and_ignores_leading_skill() {
         let queued = QueuedInput {
+            context_records: Vec::new(),
             input_id: goat2_contracts::InputId::new("in_slack_1"),
             source: InputSource::Slack {
                 connection_id: "slack-main".into(),

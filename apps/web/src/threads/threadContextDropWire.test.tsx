@@ -159,6 +159,7 @@ const ALLOWED_SEND_INPUT_KEYS = new Set([
   "text",
   "mode",
   "attachments",
+  "contextRecords",
   "workspaceStrategy",
 ]);
 
@@ -233,6 +234,14 @@ describe("ThreadColumn & BotChat thread context chip drop", () => {
     expect(frame.threadId).toBe("t-active");
     expect(frame.text).toBe("[Thread: Auth Migration Plan](thread:t-other)");
     expect(frame.text).not.toContain("goat-context://");
+    expect(frame.contextRecords).toEqual([
+      {
+        kind: "thread",
+        mentionId: "thread_1",
+        threadId: "t-other",
+        title: "Auth Migration Plan",
+      },
+    ]);
     // Strict @goat2/contracts-rs check: ZERO unknown/invented keys.
     for (const key of Object.keys(frame)) {
       expect(ALLOWED_SEND_INPUT_KEYS.has(key), `Unexpected SendInput key: ${key}`).toBe(true);
@@ -311,6 +320,14 @@ describe("ThreadColumn & BotChat thread context chip drop", () => {
     const frame = sendFrames[0]!;
     expect(frame.threadId).toBe("t-bot-1");
     expect(frame.text).toBe("[Thread: Deploy Checklist](thread:t-ref-9)");
+    expect(frame.contextRecords).toEqual([
+      {
+        kind: "thread",
+        mentionId: "thread_1",
+        threadId: "t-ref-9",
+        title: "Deploy Checklist",
+      },
+    ]);
     for (const key of Object.keys(frame)) {
       expect(ALLOWED_SEND_INPUT_KEYS.has(key), `Unexpected BotChat SendInput key: ${key}`).toBe(true);
     }

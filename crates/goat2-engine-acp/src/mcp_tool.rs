@@ -8,6 +8,8 @@
 //! - _meta.is_mcp_tool_call with rawInput.server / rawInput.tool: Grok's use_tool once
 //!   [crate::agents::grok_tools::normalize_mcp_tool_call] rewrote it, and codex-acp;
 //! - rawInput.ServerName / rawInput.ToolName: Antigravity's call_mcp_tool ("MCP Tool <tool>");
+//! - _meta.serverId / _meta.toolName (qwen-code), _meta.goose.toolCall.{extensionName,toolName}
+//!   (goose extensions), and Hermes server names (`mcp__editor_goat_<8 hex>__<tool>`);
 //! - mcp__<server>__<tool> in _meta.toolName, _meta.claudeCode.toolName or the title (agents on
 //!   the MCP-over-ACP bridge or the stdio bridge that qualify names that way);
 //! - a GOAT tool named by the title in v1's GOAT title conventions ("mcp_goat_<tool>", Antigravity's
@@ -17,8 +19,7 @@
 //!   verbatim title, or embedded client terminal command line (v1 `acpMcpCallIdentity.ts:15,134-146`
 //!   and `acpMcpCallInput.ts:7-26`).
 //!
-//! Not ported (no GOAT 2 ACP agent sends them yet): qwen's _meta.serverId, goose extensions,
-//! Hermes names, and omp device calls.
+//! Not ported: omp device calls (`xd://` paths).
 //!
 //! The output follows v1 acpMcpToolCallOutput (toolProjection.ts:7-21) over rawOutput, else
 //! content (adapter.ts:1722), and its metadata is the shared
@@ -34,7 +35,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::{Value, json};
 
-use crate::agents::antigravity_goat_tools::is_goat_mcp_tool;
+use crate::agents::antigravity_goat_tools::{GOAT_MCP_TOOL_NAMES, is_goat_mcp_tool};
 use crate::items::ToolState;
 use crate::mcp::SERVER_NAME;
 
@@ -80,6 +81,31 @@ static ANTIGRAVITY_TITLE: LazyLock<Regex> = LazyLock::new(|| {
 /// mcp__<server>__<tool> (v1 :114).
 static QUALIFIED: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^mcp__(.+?)__(.+)$").expect("qualified"));
+/// Hermes names GOAT's server `editor_goat_<8 lowercase hex>` (v1 acpMcpCallInput.ts:43-50).
+static HERMES_GOAT_SERVER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^editor_goat_[0-9a-f]{8}$").expect("hermes goat server"));
+
+/// Match qwen's `_meta.toolName` against GOAT's known tool inventory: exact match first, else
+/// longest boundary-aligned suffix match (v1 acpMcpCallIdentity.ts:75-86).
+fn match_goat_meta_tool(meta_tool_name: &str) -> Option<&'static str> {
+    if let Some(exact) = GOAT_MCP_TOOL_NAMES
+        .iter()
+        .copied()
+        .find(|&known| meta_tool_name == known)
+    {
+        return Some(exact);
+    }
+    GOAT_MCP_TOOL_NAMES
+        .iter()
+        .copied()
+        .filter(|&known| {
+            meta_tool_name
+                .strip_suffix(known)
+                .and_then(|prefix| prefix.chars().next_back())
+                .is_some_and(|ch| !ch.is_ascii_alphanumeric())
+        })
+        .max_by_key(|known| known.len())
+}
 /// Strict single-invocation parser for the POSIX/direct `acp-mcp-call` terminal fallback:
 /// - `"$GOAT_ACP_MCP_CALL" acp-mcp-call <path> [json_object]`
 /// - `[path/]goat2-acp-mcp-bridge[.exe] acp-mcp-call <path> [json_object]`
@@ -354,10 +380,41 @@ pub fn mcp_call_with_commands(state: &ToolState, embedded_commands: &[&str]) -> 
             .unwrap_or_else(fallback_arguments);
         return Some(call(server, tool, arguments));
     }
+    let goose_tool_call = meta
+        .and_then(|m| m.get("goose"))
+        .and_then(|g| g.get("toolCall"))
+        .and_then(Value::as_object);
+    let meta_server_id = trimmed(meta.and_then(|m| m.get("serverId")));
+    let meta_tool_name = trimmed(meta.and_then(|m| m.get("toolName")));
+    if let (Some(server_id), Some(tool_name)) = (meta_server_id, meta_tool_name)
+        && server_id.eq_ignore_ascii_case(SERVER_NAME)
+        && !has_shell_command
+        && let Some(known_tool) = match_goat_meta_tool(tool_name)
+    {
+        return Some(call(SERVER_NAME, known_tool, titled_arguments(known_tool)));
+    }
+    let goose_extension = trimmed(goose_tool_call.and_then(|g| g.get("extensionName")));
+    let asserts_foreign_origin = meta_server_id
+        .is_some_and(|id| !id.eq_ignore_ascii_case(SERVER_NAME))
+        || goose_extension.is_some_and(|ext| !ext.eq_ignore_ascii_case(SERVER_NAME));
+    // qwen's serverId marks a real MCP server, but goose reports its built-in extensions
+    // (developer__shell, edits) the same way as user MCP servers, so goose stays unclassified
+    // and keeps its command and file-change projections (v1 acpMcpCallIdentity.ts:91-101).
+    if asserts_foreign_origin {
+        let (Some(server_id), Some(tool_name)) = (meta_server_id, meta_tool_name) else {
+            return None;
+        };
+        let tool = [format!("mcp__{server_id}__"), format!("mcp::{server_id}::")]
+            .iter()
+            .find_map(|prefix| tool_name.strip_prefix(prefix.as_str()))
+            .unwrap_or(tool_name);
+        return (!tool.is_empty()).then(|| call(server_id, tool, fallback_arguments()));
+    }
     let names = [
         meta.and_then(|m| m.get("toolName")),
         meta.and_then(|m| m.get("claudeCode"))
             .and_then(|c| c.get("toolName")),
+        goose_tool_call.and_then(|g| g.get("toolName")),
     ]
     .into_iter()
     .filter_map(|name| name.and_then(Value::as_str).map(|s| (s, false)))
@@ -366,10 +423,16 @@ pub fn mcp_call_with_commands(state: &ToolState, embedded_commands: &[&str]) -> 
     for (name, is_title) in names {
         let name = name.trim();
         let qualified = QUALIFIED.captures(name);
-        if let Some(q) = &qualified
-            && !q[1].eq_ignore_ascii_case(SERVER_NAME)
-        {
-            return Some(call(&q[1], &q[2], fallback_arguments()));
+        if let Some(q) = &qualified {
+            if HERMES_GOAT_SERVER.is_match(&q[1]) && is_goat_mcp_tool(&q[2]) {
+                if !has_shell_command {
+                    return Some(call(SERVER_NAME, &q[2], titled_arguments(&q[2])));
+                }
+                continue;
+            }
+            if !q[1].eq_ignore_ascii_case(SERVER_NAME) {
+                return Some(call(&q[1], &q[2], fallback_arguments()));
+            }
         }
         // Shell/command payloads are never direct GOAT MCP calls by title/name; only the strict
         // single-invocation `acp-mcp-call` fallback parser below may classify them.
@@ -1087,5 +1150,84 @@ mod tests {
             assert_eq!(resolved.server, "goat", "{payload}");
             assert_eq!(resolved.tool, expected_tool, "{payload}");
         }
+    }
+
+    #[test]
+    fn registry_mcp_identity_shapes_qwen_goose_and_hermes() {
+        // Qwen: _meta.serverId = "goat" with bare or prefixed toolName.
+        let qwen_direct = state(json!({
+            "title": "Run tool",
+            "_meta": {"serverId": "goat", "toolName": "mcp__goat__goat_screen_run"},
+            "rawInput": {"code": "SOURCE_CANARY"}
+        }));
+        let call = mcp_call(&qwen_direct).expect("qwen goat_screen_run");
+        assert_eq!(call.server, "goat");
+        assert_eq!(call.tool, "goat_screen_run");
+
+        let qwen_goat_call = state(json!({
+            "_meta": {"serverId": "goat", "toolName": "goat:goat_call"},
+            "rawInput": {"path": "screen.run", "args": {"code": "SOURCE_CANARY"}}
+        }));
+        let call = mcp_call(&qwen_goat_call).expect("qwen goat_call");
+        assert_eq!(call.server, "goat");
+        assert_eq!(call.tool, "goat_call");
+        assert_eq!(goat_call_target(&call), json!({"path": "screen.run"}));
+
+        // Qwen foreign serverId never masquerades as GOAT even if title looks like GOAT.
+        let qwen_foreign = state(json!({
+            "title": "mcp__goat__goat_screen_run",
+            "_meta": {"serverId": "figma", "toolName": "mcp__figma__goat_screen_run"},
+            "rawInput": {"code": "SOURCE_CANARY"}
+        }));
+        let call = mcp_call(&qwen_foreign).expect("qwen foreign");
+        assert_eq!(call.server, "figma");
+        assert_eq!(call.tool, "goat_screen_run");
+        let foreign_claim = crate::approval_identity::claim_of(&qwen_foreign);
+        assert!(foreign_claim.screen);
+        assert!(matches!(
+            crate::approval_identity::resolve(Some("q1"), &foreign_claim, None, None),
+            crate::approval_identity::Resolution::Refused(_)
+        ));
+
+        // Goose: extensionName "goat" resolves GOAT tool; foreign extension stays unclassified.
+        let goose_goat = state(json!({
+            "title": "goose tool",
+            "_meta": {"goose": {"toolCall": {"extensionName": "goat", "toolName": "goat_screen_run"}}},
+            "rawInput": {"code": "SOURCE_CANARY"}
+        }));
+        let call = mcp_call(&goose_goat).expect("goose goat_screen_run");
+        assert_eq!(call.server, "goat");
+        assert_eq!(call.tool, "goat_screen_run");
+
+        let goose_builtin = state(json!({
+            "title": "goat_screen_run",
+            "_meta": {"goose": {"toolCall": {"extensionName": "developer", "toolName": "shell"}}},
+            "rawInput": {"command": "ls"}
+        }));
+        assert_eq!(mcp_call(&goose_builtin), None);
+
+        // Hermes: editor_goat_<8 lowercase hex> maps known GOAT tools to server "goat".
+        let hermes = state(json!({
+            "title": "mcp__editor_goat_0123abcd__goat_screen_run",
+            "rawInput": {"code": "SOURCE_CANARY"}
+        }));
+        let call = mcp_call(&hermes).expect("hermes goat_screen_run");
+        assert_eq!(call.server, "goat");
+        assert_eq!(call.tool, "goat_screen_run");
+
+        // Hermes unknown tool or malformed server id stays foreign (not GOAT).
+        let hermes_unknown = state(json!({
+            "title": "mcp__editor_goat_0123abcd__unknown_tool"
+        }));
+        let call = mcp_call(&hermes_unknown).expect("hermes unknown stays foreign");
+        assert_eq!(call.server, "editor_goat_0123abcd");
+        assert_eq!(call.tool, "unknown_tool");
+
+        // Shell commands still fail closed on qwen/hermes/goose metadata.
+        let spoofed_shell = state(json!({
+            "_meta": {"serverId": "goat", "toolName": "goat_screen_run"},
+            "rawInput": {"command": "rm -rf /"}
+        }));
+        assert_eq!(mcp_call(&spoofed_shell), None);
     }
 }

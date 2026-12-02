@@ -54,6 +54,7 @@ async fn start_user_thread(
 ) -> ThreadId {
     let resp = host
         .command(ClientFrame::StartThread {
+            context_records: None,
             attachments: None,
             machine: None,
             req_id: req_id.into(),
@@ -496,6 +497,7 @@ async fn bot_threads_retain_existing_bot_persona_and_brief_without_regression() 
 
     host.command(ClientFrame::SendInput {
         machine: None,
+        context_records: None,
         req_id: "bot-send".into(),
         client_request_id: "bot-send".into(),
         thread_id: bot_thread_id.clone(),
@@ -536,6 +538,7 @@ async fn queued_followup_unblocks_on_fresh_resumed_session_when_previous_session
     // Queue an async follow-up while Turn 1 is still active.
     host.command(ClientFrame::SendInput {
         machine: None,
+        context_records: None,
         req_id: "r-exited-2".into(),
         client_request_id: "followup-after-recycle".into(),
         thread_id: tid.clone(),

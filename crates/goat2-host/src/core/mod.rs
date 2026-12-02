@@ -9,6 +9,8 @@ pub mod actor;
 mod card_forward;
 pub(crate) mod command_receipts;
 pub mod commands;
+#[cfg(test)]
+mod context_screen_tests;
 pub(crate) mod fork;
 pub(crate) mod handoff;
 pub mod inbox_feed;
@@ -460,6 +462,9 @@ pub struct Runtime {
     /// A start in flight on an engine that reports TurnStarted: its run is published for the
     /// agent's GOAT calls only once the engine says the turn GOAT started is running.
     pub start_gate: Option<StartGate>,
+    /// Server-provided screen binding hints derived from trusted `context_records` in the active
+    /// run (and merged from trusted steered inputs). Never populated from untrusted display text.
+    pub screen_binding_hints: crate::screen::ScreenBindingHints,
 }
 
 /// The binding of a starting run to the agent's GOAT calls, for engines whose
@@ -3107,6 +3112,7 @@ impl Host {
         run_id: &RunId,
         process_generation: u64,
         slot: Arc<sched::RunSlot>,
+        binding_hints: crate::screen::ScreenBindingHints,
     ) {
         self.runtime_update(id, |rt| {
             if let Some(old) = rt.start_gate.take() {
@@ -3122,6 +3128,7 @@ impl Host {
             rt.report = None;
             rt.notified.clear();
             rt.last_answer.clear();
+            rt.screen_binding_hints = binding_hints;
             rt.start_gate = Some(StartGate {
                 run_id: run_id.clone(),
                 process_generation,
@@ -3391,6 +3398,8 @@ impl Host {
                             | "opencode"
                             | "opencode2"
                             | "pi"
+                            | "omo"
+                            | "muse"
                             | "antigravity"
                             | "acpRegistry"
                             | "grok"
@@ -4279,7 +4288,7 @@ mod start_gate_tests {
             .acquire(sched::Priority::Human)
             .await
             .unwrap();
-        host.open_start_gate(&id, &run, 1, permit.slot());
+        host.open_start_gate(&id, &run, 1, permit.slot(), Default::default());
         host.runtime_update(&id, |rt| rt.stopping = true);
         host.bind_start_gate(&id, 1, &run, "late-gate-turn");
         let runtime = host.runtime_of(&id).unwrap();

@@ -1314,6 +1314,7 @@ impl Host {
             self.add_waiter(&child.id, caller.run_id.clone())
         });
         let input = NewInput {
+            context_records: Vec::new(),
             caller_run: None,
             from: InputSource::System,
             created_by: Some(goat2_contracts::Actor::Agent),
@@ -1545,6 +1546,7 @@ impl Host {
                     wall_ms: u64::from(wall),
                     mode: crate::screen::goat_port::CellMode::Screen,
                     code_ctx: None,
+                    binding_hints: &runtime.screen_binding_hints,
                 },
             )
             .await;
@@ -3935,6 +3937,7 @@ impl McpHost for Host {
                     );
                 };
                 let first = NewInput {
+                    context_records: Vec::new(),
                     caller_run: None,
                     from: InputSource::System,
                     created_by: Some(goat2_contracts::Actor::Agent),
@@ -4116,6 +4119,7 @@ impl McpHost for Host {
             self.add_waiter(&child.id, caller.run_id.clone())
         });
         let input = NewInput {
+            context_records: Vec::new(),
             caller_run: None,
             from: InputSource::System,
             created_by: Some(goat2_contracts::Actor::Agent),
@@ -4320,6 +4324,7 @@ impl McpHost for Host {
                 .mark_scheduled_descendant(child.id.clone());
         }
         let input = NewInput {
+            context_records: Vec::new(),
             caller_run: None,
             from: InputSource::System,
             created_by: Some(goat2_contracts::Actor::Agent),
@@ -6661,6 +6666,7 @@ impl McpHost for Host {
         // the calling run when it admits the input instead (CallerRun, as merge_back does).
         drop(fenced);
         let command = crate::api::Command::SendInput {
+            context_records: None,
             req_id: "mcp".into(),
             client_request_id: mcp_command_key(
                 caller,
@@ -12131,6 +12137,7 @@ mod mcp3b_contract_tests {
 
         host.command(goat2_contracts::ClientFrame::SendInput {
             machine: None,
+            context_records: None,
             req_id: "r-a".into(),
             client_request_id: "in-slot-a".into(),
             thread_id: child_a.clone(),
@@ -12153,6 +12160,7 @@ mod mcp3b_contract_tests {
         // Start child B while the single run slot is busy -> child B waits in WaitingPermit.
         host.command(goat2_contracts::ClientFrame::SendInput {
             machine: None,
+            context_records: None,
             req_id: "r-b".into(),
             client_request_id: "in-slot-b".into(),
             thread_id: child_b.clone(),

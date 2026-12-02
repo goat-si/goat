@@ -1272,6 +1272,10 @@ impl EngineFactory for RegistryAgentEngine {
         self.capabilities.clone()
     }
 
+    fn screen_approval_identity(&self) -> bool {
+        true
+    }
+
     /// A model refresh (`refresh_models`) first reloads the registry index
     /// ([SourceInner::reload_index], v1 `invalidateCaches`); otherwise as [Self::probe_instance].
     /// v1's other per-instance caches cleared there (learned models, the last accepted catalog,

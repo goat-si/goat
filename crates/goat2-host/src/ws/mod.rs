@@ -6676,6 +6676,7 @@ mod tests {
             .append(
                 &ThreadId::from("t"),
                 vec![LogEvent::InputAccepted(goat2_contracts::InputAccepted {
+                    context_records: Vec::new(),
                     created_by: None,
                     sender_thread_id: None,
                     creation_source: None,

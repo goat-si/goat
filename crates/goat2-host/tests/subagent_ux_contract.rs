@@ -77,6 +77,7 @@ async fn start_parent(w: &World, key: &str) -> (ThreadId, Caller) {
     let parent_id = w
         .host
         .command(ClientFrame::StartThread {
+            context_records: None,
             attachments: None,
             machine: None,
             req_id: format!("req-{key}"),
@@ -210,6 +211,7 @@ async fn a_parent_admits_32_children_and_refuses_the_33rd_with_a_message_naming_
     let refused_ws = w
         .host
         .command(ClientFrame::StartThread {
+            context_records: None,
             attachments: None,
             machine: None,
             req_id: "req-ws-33".into(),

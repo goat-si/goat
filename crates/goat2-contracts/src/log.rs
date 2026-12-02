@@ -538,6 +538,9 @@ pub struct InputAccepted {
     pub text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<ChatAttachment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<crate::ComposerContextRecord>>")]
+    pub context_records: Vec<crate::ComposerContextRecord>,
     /// Idempotency key, kept so the host dedupes across restarts. Host-generated for child and
     /// system inputs.
     pub client_request_id: String,
@@ -1501,6 +1504,9 @@ pub struct QueuedInput {
     pub source: InputSource,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<ChatAttachment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<crate::ComposerContextRecord>>")]
+    pub context_records: Vec<crate::ComposerContextRecord>,
     /// Lane A's store slice copies these from `input.accepted` and keeps them through checkpoints
     /// and compaction so a queued input delivered after a restart still gets its sender note.
     /// The thread-store fold copies them when it queues the input; every later move (steer,

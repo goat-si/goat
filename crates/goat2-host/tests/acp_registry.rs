@@ -366,6 +366,7 @@ async fn start_thread(host: &Host, instance: &str, text: &str) -> ThreadId {
     command(
         host,
         ClientFrame::StartThread {
+            context_records: None,
             attachments: None,
             machine: None,
             req_id: "r".into(),
@@ -394,7 +395,7 @@ async fn start_thread(host: &Host, instance: &str, text: &str) -> ThreadId {
 }
 
 #[tokio::test]
-async fn real_acp_session_cannot_discover_or_call_screen() {
+async fn real_acp_session_can_discover_and_call_screen() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let s = setup_with_mcp_url(
@@ -421,14 +422,14 @@ async fn real_acp_session_cannot_discover_or_call_screen() {
     .unwrap();
     let text = assistant_text(&s.host, &thread);
     assert!(
-        text.contains("mcp tools: goat_describe,goat_call"),
+        text.contains("goat_describe,goat_call,goat_screen_run"),
         "{text}"
     );
-    assert!(!text.contains("goat_screen_run"), "{text}");
     assert!(
-        text.contains("screen result: screen_engine_not_ready"),
+        !text.contains("screen result: screen_engine_not_ready"),
         "{text}"
     );
+    assert!(text.contains("\"type\":\"screen_cell\""), "{text}");
 }
 
 fn assistant_text(host: &Host, id: &ThreadId) -> String {

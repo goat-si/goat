@@ -512,6 +512,7 @@ async fn deliver(host: &Host, w: &Watch, pending: &Pending) -> Result<(), String
         creation_source: None,
         text: pending.text.clone(),
         attachments: Vec::new(),
+        context_records: Vec::new(),
         mode: Some(InputMode::Followup),
         client_request_id: pending.id.clone(),
         kind: None,

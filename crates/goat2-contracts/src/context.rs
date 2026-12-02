@@ -1,0 +1,572 @@
+//! Structured context mentions (`tab`, `app`, `window`, `thread`) attached to composer inputs.
+
+use std::collections::HashMap;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+/// Maximum number of context records attached to a single composer input.
+pub const MAX_COMPOSER_CONTEXT_RECORDS: usize = 32;
+/// Maximum character count for a `mentionId`.
+pub const MAX_CONTEXT_ID_CHARS: usize = 128;
+/// Maximum character count for display label fields (`title`, `name`, `appName`, `windowTitle`).
+pub const MAX_CONTEXT_LABEL_CHARS: usize = 200;
+/// Maximum character count for identifier/URL fields (`tabId`, `appBundleId`, `windowId`,
+/// `threadId`, `url`, `environmentId`, `browserInstanceId`).
+pub const MAX_CONTEXT_FIELD_CHARS: usize = 2048;
+
+/// One structured context reference attached to a composer message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ComposerContextRecord {
+    Tab {
+        #[serde(rename = "mentionId")]
+        mention_id: String,
+        #[serde(rename = "tabId")]
+        tab_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        url: Option<String>,
+        #[serde(
+            default,
+            rename = "environmentId",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[ts(optional)]
+        environment_id: Option<String>,
+        #[serde(
+            default,
+            rename = "browserInstanceId",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[ts(optional)]
+        browser_instance_id: Option<String>,
+    },
+    App {
+        #[serde(rename = "mentionId")]
+        mention_id: String,
+        #[serde(rename = "appBundleId")]
+        app_bundle_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        name: Option<String>,
+    },
+    Window {
+        #[serde(rename = "mentionId")]
+        mention_id: String,
+        #[serde(rename = "appBundleId")]
+        app_bundle_id: String,
+        #[serde(rename = "windowId")]
+        window_id: String,
+        #[serde(default, rename = "appName", skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        app_name: Option<String>,
+        #[serde(
+            default,
+            rename = "windowTitle",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[ts(optional)]
+        window_title: Option<String>,
+    },
+    Thread {
+        #[serde(rename = "mentionId")]
+        mention_id: String,
+        #[serde(rename = "threadId")]
+        thread_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        title: Option<String>,
+    },
+}
+
+impl ComposerContextRecord {
+    /// Returns this record's `mentionId`.
+    pub fn mention_id(&self) -> &str {
+        match self {
+            Self::Tab { mention_id, .. }
+            | Self::App { mention_id, .. }
+            | Self::Window { mention_id, .. }
+            | Self::Thread { mention_id, .. } => mention_id,
+        }
+    }
+}
+
+fn validate_mention_id(value: &str, index: usize) -> Result<(), String> {
+    if value.is_empty() {
+        return Err(format!(
+            "contextRecords[{index}].mentionId must be non-empty"
+        ));
+    }
+    if value.chars().count() > MAX_CONTEXT_ID_CHARS {
+        return Err(format!(
+            "contextRecords[{index}].mentionId exceeds {MAX_CONTEXT_ID_CHARS} chars"
+        ));
+    }
+    if !value
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err(format!(
+            "contextRecords[{index}].mentionId contains invalid characters"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_required_field(field: &str, value: &str, index: usize) -> Result<(), String> {
+    if value.is_empty() || value.trim().is_empty() {
+        return Err(format!("contextRecords[{index}].{field} must be non-empty"));
+    }
+    if value.chars().count() > MAX_CONTEXT_FIELD_CHARS {
+        return Err(format!(
+            "contextRecords[{index}].{field} exceeds {MAX_CONTEXT_FIELD_CHARS} chars"
+        ));
+    }
+    if value.chars().any(char::is_control) {
+        return Err(format!(
+            "contextRecords[{index}].{field} contains control characters"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_optional_field(field: &str, value: Option<&str>, index: usize) -> Result<(), String> {
+    let Some(value) = value else {
+        return Ok(());
+    };
+    if value.is_empty() || value.trim().is_empty() {
+        return Err(format!(
+            "contextRecords[{index}].{field} must be non-empty when present"
+        ));
+    }
+    if value.chars().count() > MAX_CONTEXT_FIELD_CHARS {
+        return Err(format!(
+            "contextRecords[{index}].{field} exceeds {MAX_CONTEXT_FIELD_CHARS} chars"
+        ));
+    }
+    if value.chars().any(char::is_control) {
+        return Err(format!(
+            "contextRecords[{index}].{field} contains control characters"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_optional_label(field: &str, value: Option<&str>, index: usize) -> Result<(), String> {
+    let Some(value) = value else {
+        return Ok(());
+    };
+    if value.chars().count() > MAX_CONTEXT_LABEL_CHARS {
+        return Err(format!(
+            "contextRecords[{index}].{field} exceeds {MAX_CONTEXT_LABEL_CHARS} chars"
+        ));
+    }
+    if value.chars().any(char::is_control) {
+        return Err(format!(
+            "contextRecords[{index}].{field} contains control characters"
+        ));
+    }
+    Ok(())
+}
+
+/// Validates a slice of [`ComposerContextRecord`] items for size, character bounds,
+/// control-character safety, and `mentionId` uniqueness.
+pub fn validate_composer_context_records(records: &[ComposerContextRecord]) -> Result<(), String> {
+    if records.len() > MAX_COMPOSER_CONTEXT_RECORDS {
+        return Err(format!(
+            "contextRecords has {} entries, exceeding limit of {MAX_COMPOSER_CONTEXT_RECORDS}",
+            records.len()
+        ));
+    }
+    let mut seen: HashMap<&str, &ComposerContextRecord> = HashMap::with_capacity(records.len());
+    for (index, record) in records.iter().enumerate() {
+        let mention_id = record.mention_id();
+        validate_mention_id(mention_id, index)?;
+        match record {
+            ComposerContextRecord::Tab {
+                tab_id,
+                title,
+                url,
+                environment_id,
+                browser_instance_id,
+                ..
+            } => {
+                validate_required_field("tabId", tab_id, index)?;
+                validate_optional_label("title", title.as_deref(), index)?;
+                validate_optional_field("url", url.as_deref(), index)?;
+                validate_optional_field("environmentId", environment_id.as_deref(), index)?;
+                validate_optional_field(
+                    "browserInstanceId",
+                    browser_instance_id.as_deref(),
+                    index,
+                )?;
+            }
+            ComposerContextRecord::App {
+                app_bundle_id,
+                name,
+                ..
+            } => {
+                validate_required_field("appBundleId", app_bundle_id, index)?;
+                validate_optional_label("name", name.as_deref(), index)?;
+            }
+            ComposerContextRecord::Window {
+                app_bundle_id,
+                window_id,
+                app_name,
+                window_title,
+                ..
+            } => {
+                validate_required_field("appBundleId", app_bundle_id, index)?;
+                validate_required_field("windowId", window_id, index)?;
+                validate_optional_label("appName", app_name.as_deref(), index)?;
+                validate_optional_label("windowTitle", window_title.as_deref(), index)?;
+            }
+            ComposerContextRecord::Thread {
+                thread_id, title, ..
+            } => {
+                validate_required_field("threadId", thread_id, index)?;
+                validate_optional_label("title", title.as_deref(), index)?;
+            }
+        }
+        if let Some(existing) = seen.insert(mention_id, record)
+            && *existing != *record
+        {
+            return Err(format!(
+                "contextRecords[{index}] has conflicting duplicate mentionId {mention_id:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn serde_round_trips_all_variants_and_omits_none_fields() {
+        let cases = [
+            (
+                ComposerContextRecord::Tab {
+                    mention_id: "tab_1".into(),
+                    tab_id: "t-42".into(),
+                    title: Some("GOAT Dashboard".into()),
+                    url: Some("https://example.com/dashboard".into()),
+                    environment_id: Some("env_local".into()),
+                    browser_instance_id: Some("bi_1".into()),
+                },
+                json!({
+                    "kind": "tab",
+                    "mentionId": "tab_1",
+                    "tabId": "t-42",
+                    "title": "GOAT Dashboard",
+                    "url": "https://example.com/dashboard",
+                    "environmentId": "env_local",
+                    "browserInstanceId": "bi_1",
+                }),
+            ),
+            (
+                ComposerContextRecord::Tab {
+                    mention_id: "tab_min".into(),
+                    tab_id: "t-1".into(),
+                    title: None,
+                    url: None,
+                    environment_id: None,
+                    browser_instance_id: None,
+                },
+                json!({
+                    "kind": "tab",
+                    "mentionId": "tab_min",
+                    "tabId": "t-1",
+                }),
+            ),
+            (
+                ComposerContextRecord::App {
+                    mention_id: "app-1".into(),
+                    app_bundle_id: "com.apple.Safari".into(),
+                    name: Some("Safari".into()),
+                },
+                json!({
+                    "kind": "app",
+                    "mentionId": "app-1",
+                    "appBundleId": "com.apple.Safari",
+                    "name": "Safari",
+                }),
+            ),
+            (
+                ComposerContextRecord::App {
+                    mention_id: "app_min".into(),
+                    app_bundle_id: "com.apple.Finder".into(),
+                    name: None,
+                },
+                json!({
+                    "kind": "app",
+                    "mentionId": "app_min",
+                    "appBundleId": "com.apple.Finder",
+                }),
+            ),
+            (
+                ComposerContextRecord::Window {
+                    mention_id: "win_1".into(),
+                    app_bundle_id: "com.apple.Terminal".into(),
+                    window_id: "win-99".into(),
+                    app_name: Some("Terminal".into()),
+                    window_title: Some("zsh — goat2".into()),
+                },
+                json!({
+                    "kind": "window",
+                    "mentionId": "win_1",
+                    "appBundleId": "com.apple.Terminal",
+                    "windowId": "win-99",
+                    "appName": "Terminal",
+                    "windowTitle": "zsh — goat2",
+                }),
+            ),
+            (
+                ComposerContextRecord::Window {
+                    mention_id: "win_min".into(),
+                    app_bundle_id: "com.apple.Terminal".into(),
+                    window_id: "win-1".into(),
+                    app_name: None,
+                    window_title: None,
+                },
+                json!({
+                    "kind": "window",
+                    "mentionId": "win_min",
+                    "appBundleId": "com.apple.Terminal",
+                    "windowId": "win-1",
+                }),
+            ),
+            (
+                ComposerContextRecord::Thread {
+                    mention_id: "thr_1".into(),
+                    thread_id: "thread-abc".into(),
+                    title: Some("Fix parser".into()),
+                },
+                json!({
+                    "kind": "thread",
+                    "mentionId": "thr_1",
+                    "threadId": "thread-abc",
+                    "title": "Fix parser",
+                }),
+            ),
+            (
+                ComposerContextRecord::Thread {
+                    mention_id: "thr_min".into(),
+                    thread_id: "thread-xyz".into(),
+                    title: None,
+                },
+                json!({
+                    "kind": "thread",
+                    "mentionId": "thr_min",
+                    "threadId": "thread-xyz",
+                }),
+            ),
+        ];
+
+        for (record, expected_json) in cases {
+            let encoded = serde_json::to_value(&record).unwrap();
+            assert_eq!(encoded, expected_json);
+            let decoded: ComposerContextRecord = serde_json::from_value(encoded).unwrap();
+            assert_eq!(decoded, record);
+            assert_eq!(
+                decoded.mention_id(),
+                expected_json["mentionId"].as_str().unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn validation_accepts_valid_records_and_exact_duplicates() {
+        let tab = ComposerContextRecord::Tab {
+            mention_id: "ctx_A1-b".into(),
+            tab_id: "tab-1".into(),
+            title: Some("Docs".into()),
+            url: Some("https://docs.example.com".into()),
+            environment_id: Some("env-1".into()),
+            browser_instance_id: Some("bi-1".into()),
+        };
+        let thread = ComposerContextRecord::Thread {
+            mention_id: "ctx_2".into(),
+            thread_id: "thr-2".into(),
+            title: Some(String::new()),
+        };
+        assert!(validate_composer_context_records(&[]).is_ok());
+        assert!(validate_composer_context_records(&[tab.clone(), tab, thread]).is_ok());
+    }
+
+    #[test]
+    fn validation_rejects_too_many_records() {
+        let records: Vec<_> = (0..=MAX_COMPOSER_CONTEXT_RECORDS)
+            .map(|i| ComposerContextRecord::Thread {
+                mention_id: format!("m_{i}"),
+                thread_id: format!("t-{i}"),
+                title: None,
+            })
+            .collect();
+        assert!(validate_composer_context_records(&records).is_err());
+    }
+
+    #[test]
+    fn validation_rejects_bad_mention_id() {
+        for bad_id in [
+            "".to_owned(),
+            "has space".to_owned(),
+            "bad.dot".to_owned(),
+            "bad/slash".to_owned(),
+            "bad:colon".to_owned(),
+            "é".to_owned(),
+            "a".repeat(MAX_CONTEXT_ID_CHARS + 1),
+        ] {
+            let record = ComposerContextRecord::App {
+                mention_id: bad_id.clone(),
+                app_bundle_id: "com.example.App".into(),
+                name: None,
+            };
+            assert!(
+                validate_composer_context_records(&[record]).is_err(),
+                "expected bad mentionId {bad_id:?} to fail"
+            );
+        }
+    }
+
+    #[test]
+    fn validation_rejects_blank_oversized_and_control_char_fields() {
+        // Blank / whitespace required target ID
+        assert!(
+            validate_composer_context_records(&[ComposerContextRecord::Tab {
+                mention_id: "m1".into(),
+                tab_id: "   ".into(),
+                title: None,
+                url: None,
+                environment_id: None,
+                browser_instance_id: None,
+            }])
+            .is_err()
+        );
+
+        // Oversized required target ID
+        assert!(
+            validate_composer_context_records(&[ComposerContextRecord::Thread {
+                mention_id: "m1".into(),
+                thread_id: "x".repeat(MAX_CONTEXT_FIELD_CHARS + 1),
+                title: None,
+            }])
+            .is_err()
+        );
+
+        // Control chars in required target ID
+        assert!(
+            validate_composer_context_records(&[ComposerContextRecord::Window {
+                mention_id: "m1".into(),
+                app_bundle_id: "com.apple.Safari".into(),
+                window_id: "win\n1".into(),
+                app_name: None,
+                window_title: None,
+            }])
+            .is_err()
+        );
+
+        // Empty optional url / environmentId / browserInstanceId
+        for bad_tab in [
+            ComposerContextRecord::Tab {
+                mention_id: "m1".into(),
+                tab_id: "t1".into(),
+                title: None,
+                url: Some(String::new()),
+                environment_id: None,
+                browser_instance_id: None,
+            },
+            ComposerContextRecord::Tab {
+                mention_id: "m1".into(),
+                tab_id: "t1".into(),
+                title: None,
+                url: None,
+                environment_id: Some(" ".into()),
+                browser_instance_id: None,
+            },
+            ComposerContextRecord::Tab {
+                mention_id: "m1".into(),
+                tab_id: "t1".into(),
+                title: None,
+                url: None,
+                environment_id: None,
+                browser_instance_id: Some("bi\0id".into()),
+            },
+            ComposerContextRecord::Tab {
+                mention_id: "m1".into(),
+                tab_id: "t1".into(),
+                title: None,
+                url: Some("u".repeat(MAX_CONTEXT_FIELD_CHARS + 1)),
+                environment_id: None,
+                browser_instance_id: None,
+            },
+        ] {
+            assert!(validate_composer_context_records(&[bad_tab]).is_err());
+        }
+
+        // Oversized and control-char labels (NUL, C0, C1)
+        for bad_label in [
+            "a".repeat(MAX_CONTEXT_LABEL_CHARS + 1),
+            "hello\0world".into(),
+            "line1\nline2".into(),
+            "c1\u{0085}ctrl".into(),
+        ] {
+            assert!(
+                validate_composer_context_records(&[ComposerContextRecord::App {
+                    mention_id: "m1".into(),
+                    app_bundle_id: "com.apple.Safari".into(),
+                    name: Some(bad_label.clone()),
+                }])
+                .is_err()
+            );
+            assert!(
+                validate_composer_context_records(&[ComposerContextRecord::Window {
+                    mention_id: "m1".into(),
+                    app_bundle_id: "com.apple.Safari".into(),
+                    window_id: "w1".into(),
+                    app_name: Some(bad_label.clone()),
+                    window_title: None,
+                }])
+                .is_err()
+            );
+            assert!(
+                validate_composer_context_records(&[ComposerContextRecord::Window {
+                    mention_id: "m1".into(),
+                    app_bundle_id: "com.apple.Safari".into(),
+                    window_id: "w1".into(),
+                    app_name: None,
+                    window_title: Some(bad_label),
+                }])
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn validation_rejects_conflicting_duplicate_mention_id() {
+        let a = ComposerContextRecord::Tab {
+            mention_id: "dup_1".into(),
+            tab_id: "tab-1".into(),
+            title: Some("First".into()),
+            url: None,
+            environment_id: None,
+            browser_instance_id: None,
+        };
+        let b = ComposerContextRecord::Tab {
+            mention_id: "dup_1".into(),
+            tab_id: "tab-2".into(),
+            title: Some("Second".into()),
+            url: None,
+            environment_id: None,
+            browser_instance_id: None,
+        };
+        assert!(validate_composer_context_records(&[a, b]).is_err());
+    }
+}

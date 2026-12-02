@@ -2245,6 +2245,143 @@
         }
       ]
     },
+    "ComposerContextRecord": {
+      "description": "One structured context reference attached to a composer message.",
+      "oneOf": [
+        {
+          "properties": {
+            "browserInstanceId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "environmentId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "tab",
+              "type": "string"
+            },
+            "mentionId": {
+              "type": "string"
+            },
+            "tabId": {
+              "type": "string"
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "url": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "mentionId",
+            "tabId"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "appBundleId": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "app",
+              "type": "string"
+            },
+            "mentionId": {
+              "type": "string"
+            },
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "mentionId",
+            "appBundleId"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "appBundleId": {
+              "type": "string"
+            },
+            "appName": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "window",
+              "type": "string"
+            },
+            "mentionId": {
+              "type": "string"
+            },
+            "windowId": {
+              "type": "string"
+            },
+            "windowTitle": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "mentionId",
+            "appBundleId",
+            "windowId"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "thread",
+              "type": "string"
+            },
+            "mentionId": {
+              "type": "string"
+            },
+            "threadId": {
+              "type": "string"
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "mentionId",
+            "threadId"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "ComputerUseApp": {
       "additionalProperties": false,
       "description": "An app name exactly as approved on the card.",
@@ -5835,6 +5972,12 @@
         "clientRequestId": {
           "description": "Idempotency key, kept so the host dedupes across restarts. Host-generated for child and\nsystem inputs.",
           "type": "string"
+        },
+        "contextRecords": {
+          "items": {
+            "$ref": "#/$defs/ComposerContextRecord"
+          },
+          "type": "array"
         },
         "createdBy": {
           "$ref": "#/$defs/Actor",
@@ -11146,6 +11289,12 @@
         "attachments": {
           "items": {
             "$ref": "#/$defs/ChatAttachment"
+          },
+          "type": "array"
+        },
+        "contextRecords": {
+          "items": {
+            "$ref": "#/$defs/ComposerContextRecord"
           },
           "type": "array"
         },

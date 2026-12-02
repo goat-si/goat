@@ -77,6 +77,7 @@ fn change(id: &ThreadId, key: &str, instance: &str) -> ClientFrame {
 fn send(id: &ThreadId, key: &str) -> ClientFrame {
     ClientFrame::SendInput {
         machine: None,
+        context_records: None,
         req_id: "r".into(),
         client_request_id: key.into(),
         thread_id: id.clone(),
@@ -100,6 +101,7 @@ async fn eventually(what: &str, f: impl Fn() -> bool) {
 
 async fn started_thread(host: &Host) -> ThreadId {
     host.command(ClientFrame::StartThread {
+        context_records: None,
         attachments: None,
         machine: None,
         project_id: None,
@@ -367,6 +369,7 @@ async fn setup_two_drivers(
 fn send_text(id: &ThreadId, key: &str, text: &str) -> ClientFrame {
     ClientFrame::SendInput {
         machine: None,
+        context_records: None,
         req_id: "r".into(),
         client_request_id: key.into(),
         thread_id: id.clone(),
@@ -425,7 +428,7 @@ async fn h2_delivers_redacted_handoff_across_drivers_clears_pending_and_allows_n
 
     // Run 1 + Run 2 on codex (including both a live secret and a Bearer credential).
     let id = host
-        .command(ClientFrame::StartThread {
+        .command(ClientFrame::StartThread { context_records: None,
             attachments: None,
             machine: None,
             project_id: None,

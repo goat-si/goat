@@ -804,6 +804,7 @@ mod rc2_machine_tests {
                 mode: InputMode::Steer,
                 text: id.into(),
                 attachments: vec![],
+                context_records: vec![],
                 client_request_id: id.into(),
                 kind: None,
                 source: None,

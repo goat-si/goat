@@ -230,6 +230,8 @@ struct Shared {
     install_updates: Option<mpsc::UnboundedSender<goat2_contracts::ProviderInstallState>>,
     turn_texts: HashMap<ThreadId, Vec<String>>,
     capabilities: Option<goat2_contracts::ProviderCapabilities>,
+    /// Override for `EngineFactory::screen_approval_identity()`. `None` defaults to `true`.
+    screen_approval_identity: Option<bool>,
 }
 
 /// The fake engine factory. Clone it to keep a control handle.
@@ -245,6 +247,18 @@ pub struct FakeEngine {
 }
 
 impl FakeEngine {
+    /// Builder configuring what `EngineFactory::screen_approval_identity()` reports (defaults to
+    /// `true` so fake sessions exercise screen capabilities unless a test opts out).
+    pub fn with_screen_approval_identity(self, enabled: bool) -> Self {
+        self.set_screen_approval_identity(enabled);
+        self
+    }
+
+    /// Updates what `EngineFactory::screen_approval_identity()` reports for subsequent starts.
+    pub fn set_screen_approval_identity(&self, enabled: bool) {
+        self.shared.lock().expect("fake").screen_approval_identity = Some(enabled);
+    }
+
     pub fn set_fork_capabilities(&self, capabilities: goat2_contracts::ProviderCapabilities) {
         self.shared.lock().expect("fake").fork_capabilities = Some(capabilities);
     }
@@ -961,6 +975,14 @@ impl EngineFactory for FakeEngine {
             .clone()
             .or_else(|| shared.capabilities.clone())
             .unwrap_or_else(super::codex::codex_capabilities)
+    }
+
+    fn screen_approval_identity(&self) -> bool {
+        self.shared
+            .lock()
+            .expect("fake")
+            .screen_approval_identity
+            .unwrap_or(true)
     }
 
     async fn fork(&self, spec: super::NativeForkSpec) -> Result<EngineRef, EngineError> {

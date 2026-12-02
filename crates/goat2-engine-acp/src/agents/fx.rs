@@ -213,10 +213,11 @@ impl AcpFlavor for Fx {
     fn engine_driver(&self) -> EngineDriver {
         EngineDriver::Fx
     }
-    /// Off: GOAT 1 has no recorded fx MCP call or permission shape (packages/provider-fx at
-    /// 916b5ccc1b2 only sets supportsMcpTools), so an fx approval's tool cannot be checked yet.
+    /// On: `AcpEngineFactory` enforces `crate::approval_identity::resolve` fail-closed on every
+    /// `Fx` permission request, refusing ambiguous, unverified, or contradictory GOAT tool
+    /// approvals and scrubbing verified screen tool prompts.
     fn screen_approval_identity(&self) -> bool {
-        false
+        true
     }
     fn capabilities(&self) -> ProviderCapabilities {
         let mut c = acp_base_capabilities();

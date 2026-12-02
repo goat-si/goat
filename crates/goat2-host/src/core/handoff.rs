@@ -918,6 +918,7 @@ mod tests {
 
     fn accepted(input_id: &str, text: &str) -> LogEvent {
         LogEvent::InputAccepted(InputAccepted {
+            context_records: Vec::new(),
             input_id: InputId::new(input_id),
             from: InputSource::User,
             mode: InputMode::Followup,
@@ -1056,6 +1057,7 @@ mod tests {
     #[test]
     fn slash_command_deferral_matches_only_compact_without_attachments() {
         let mk = |text: &str, with_attachment: bool| QueuedInput {
+            context_records: Vec::new(),
             input_id: InputId::new("in-1"),
             text: text.into(),
             mode: InputMode::Followup,

@@ -10,7 +10,7 @@ import type { ConnectionState, Transport } from "./transport.ts";
 import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
 import type { ClientFrame, CommandBody, CommandResult, DiffList, DiffPatch, FrameOf, HostFrame, HostSettings, InputModeKnown, LogLine, McpServerInput, TerminalCursor, TerminalFrame, ThreadCard, ThreadId, UsageLedgerSnapshot } from "./wire.ts";
 import type { ProviderCommandBody, ServerProviderEntry } from "../providers/wire.ts";
-import type { AgentCursorSnapshot, AttachmentUploadRequest, AttachmentUploadUrl, ClientAppearanceSettings, CommandError, EnvironmentThemeRecord, FleetSnapshot, MachineColorRecord, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
+import type { AgentCursorSnapshot, AttachmentUploadRequest, AttachmentUploadUrl, ClientAppearanceSettings, CommandError, ComposerContextRecord, EnvironmentThemeRecord, FleetSnapshot, MachineColorRecord, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
 import { MachineInterestCoordinator, type ElevatedMachineInterest, type MachineInterestHoldOptions } from "./machineInterest.ts";
 import { PhonesFeedController, type PhonesFeed } from "./phones.ts";
 import { MemoryStatusFeedController, type MemoryStatusFeed } from "./memory.ts";
@@ -1282,8 +1282,14 @@ export class HostClient {
   }
 
   /** Send a message: shows at once (outbox), goes out once the socket is up. */
-  sendMessage(target: OutboxTarget, text: string, mode: InputModeKnown, attachments?: ReadonlyArray<import("@goat2/contracts-rs").ChatAttachmentInput>) {
-    this.outbox.add(target, text, mode, attachments);
+  sendMessage(
+    target: OutboxTarget,
+    text: string,
+    mode: InputModeKnown,
+    attachments?: ReadonlyArray<import("@goat2/contracts-rs").ChatAttachmentInput>,
+    contextRecords?: ReadonlyArray<ComposerContextRecord>,
+  ) {
+    this.outbox.add(target, text, mode, attachments, contextRecords);
     this.flushOutbox();
   }
   resend(clientRequestId: string) {
