@@ -41,7 +41,7 @@ const ANSWER_MARGIN: Duration = Duration::from_millis(500);
 /// The message of a row whose probe is still running.
 const CHECKING: &str = "Checking status…";
 /// The message of a row whose check was still running when refresh_providers had to answer.
-const CHECK_TIMED_OUT: &str = "The status check timed out.";
+pub(crate) const CHECK_TIMED_OUT: &str = "The status check timed out.";
 /// How long refresh_providers waits for the probes before it answers with what it has: under
 /// the web client's 15 s command bound.
 pub const REFRESH_ANSWER_WITHIN: Duration = Duration::from_secs(10);

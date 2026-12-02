@@ -717,7 +717,7 @@
     "path": "thread.turn_diff",
     "name": "goat_thread_turn_diff",
     "summary": "Read the code changes between two turns of a thread",
-    "description": "Read the unified diff of a thread's workspace between two turn checkpoints, as the app's diff panel does. Cut at 256 KiB; truncated says when.",
+    "description": "Read the unified diff of a thread's workspace between two turn checkpoints, as the app's diff panel does. The caller's result budget can cut the diff; truncated says when.",
     "effect": "read",
     "requires": "either",
     "inputSchema": {

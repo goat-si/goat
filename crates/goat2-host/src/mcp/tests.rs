@@ -633,7 +633,9 @@ impl McpHost for Fake {
     ) -> SurfaceResult {
         self.routes.lock().unwrap().push("thread.turn_diff");
         if args.to_turn_count == 100 {
-            return SurfaceResult::ok(json!({"diff": "x".repeat(100_000), "truncated": false}));
+            return SurfaceResult::ok(
+                json!({"threadId":args.thread_id,"fromTurnCount":args.from_turn_count,"toTurnCount":args.to_turn_count,"diff": "한\"\n".repeat(25_000), "truncated": false}),
+            );
         }
         SurfaceResult::ok(json!({}))
     }
@@ -1238,7 +1240,7 @@ async fn call(url: &str, token: &str, name: &str, args: Value) -> Value {
     value
 }
 #[tokio::test]
-async fn thread_turn_diff_direct_and_call_keep_large_result() {
+async fn thread_turn_diff_direct_and_call_use_driver_budget() {
     let (url, _) = serve().await;
     let args = json!({"threadId":"child", "fromTurnCount":0, "toTurnCount":100});
     let direct = call(&url, "good", "goat_thread_turn_diff", args.clone()).await;
@@ -1246,14 +1248,34 @@ async fn thread_turn_diff_direct_and_call_keep_large_result() {
         &url,
         "good",
         "goat_call",
-        json!({"path":"thread.turn_diff", "args":args}),
+        json!({"path":"thread.turn_diff", "args":args.clone()}),
     )
     .await;
     assert_eq!(direct, indirect);
     let by_name = call(&url, "good", "goat_call", json!({"name":"goat_thread_turn_diff", "args": {"threadId":"child", "fromTurnCount":0, "toTurnCount":100}})).await;
     assert_eq!(direct, by_name);
-    assert_eq!(direct["value"]["diff"].as_str().unwrap().len(), 100_000);
-    assert_eq!(direct["value"]["truncated"], false);
+    for (token, cap) in [
+        ("good", super::DEFAULT_MCP_RESULT_MAX_BYTES),
+        ("antigravity", super::ANTIGRAVITY_MCP_RESULT_MAX_BYTES),
+    ] {
+        let direct = call(&url, token, "goat_thread_turn_diff", args.clone()).await;
+        let indirect = call(
+            &url,
+            token,
+            "goat_call",
+            json!({"path":"thread.turn_diff", "args":args.clone()}),
+        )
+        .await;
+        assert_eq!(direct, indirect);
+        assert!(direct.to_string().len() <= cap);
+        assert_eq!(direct["value"]["threadId"], "child");
+        assert_eq!(direct["value"]["fromTurnCount"], 0);
+        assert_eq!(direct["value"]["toTurnCount"], 100);
+        assert_eq!(direct["value"]["truncated"], true);
+        let diff = direct["value"]["diff"].as_str().unwrap();
+        assert!(!diff.is_empty());
+        assert!("한\"\n".repeat(25_000).starts_with(diff));
+    }
 }
 
 #[tokio::test]

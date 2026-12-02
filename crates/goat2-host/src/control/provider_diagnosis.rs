@@ -50,7 +50,11 @@ fn diagnosis(host: &Host, entry: &ServerProviderEntry) -> Value {
             if entry.probe.status == State::Error {
                 checks.push(json!({"id":"readiness","status":"fail","reason":"probe_failed","summary":"Provider readiness check failed.","fix":{"actor":"agent","instruction":"Run provider.diagnose again; if it still fails, ask a person to check the provider.","path":"provider.diagnose"}}));
             } else if entry.probe.status == State::Warning {
-                checks.push(json!({"id":"readiness","status":"warn","reason":"not_checked","summary":"Provider readiness is uncertain."}));
+                checks.push(if entry.probe.message.as_deref() == Some(crate::providers::CHECK_TIMED_OUT) {
+                    json!({"id":"readiness","status":"warn","reason":"timed_out","summary":"The status check timed out."})
+                } else {
+                    json!({"id":"readiness","status":"warn","reason":"not_checked","summary":"Provider readiness is uncertain."})
+                });
             }
         } else {
             checks.push(json!({"id":"executable","status":"fail","reason":"executable_missing","summary":"Provider executable is not installed.","fix":{"actor":"human","instruction":"Install the provider on this machine or set its executable path in GOAT settings.","handoff":"terminal"}}));
@@ -65,6 +69,7 @@ fn diagnosis(host: &Host, entry: &ServerProviderEntry) -> Value {
 }
 
 pub(crate) async fn diagnose(host: &Host, args: ProviderDiagnoseArgs) -> SurfaceResult {
+    let arrived = tokio::time::Instant::now();
     if args
         .instance_id
         .as_deref()
@@ -92,7 +97,19 @@ pub(crate) async fn diagnose(host: &Host, args: ProviderDiagnoseArgs) -> Surface
     let entries = match args.instance_id.as_deref() {
         // v1: a matching instanceId refreshes that instance's snapshot first.
         Some(id) if current.iter().any(|p| p.instance_id.as_str() == id) => {
-            if host.inner.providers.refresh(host, Some(id)).await.is_err() {
+            if host
+                .inner
+                .providers
+                .refresh_for_command(
+                    host,
+                    Some(id),
+                    crate::engine::ProbeOptions::default(),
+                    arrived + host.inner.opts.refresh_answer_within,
+                    arrived + host.inner.opts.refresh_busy_within,
+                )
+                .await
+                .is_err()
+            {
                 return SurfaceResult::err(
                     ErrorCode::Unavailable,
                     "providers_unavailable",

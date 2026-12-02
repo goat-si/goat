@@ -64,7 +64,7 @@
         "driver": {
           "type": "string",
           "minLength": 1,
-          "description": "Diagnose every instance of one driver, such as claudeCloud or devinCloud. A cloud driver with no instance is still diagnosed so the result says how to add one.",
+          "description": "Diagnose every instance of one driver. An unknown driver returns an empty diagnoses list.",
           "maxLength": 64,
           "pattern": "^[a-zA-Z][a-zA-Z0-9_-]*$"
         }

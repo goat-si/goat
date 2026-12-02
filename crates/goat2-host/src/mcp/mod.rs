@@ -3253,13 +3253,9 @@ impl ServerHandler for CircuitGuardedService {
                 && resolve_call_args(&args).is_ok_and(|(path, _)| {
                     entry(&path).is_some_and(|e| e["path"] == "thread.turn_diff")
                 }));
-        // The result's value has its own 256 KiB limit; leave room for the surface envelope.
-        let max_bytes = if is_turn_diff {
-            256 * 1024 + 1024
-        } else {
-            mcp_result_max_bytes(grant.driver_kind.as_deref())
-        };
-        let (result, is_write) = match entry(req.name.as_ref()).and_then(|e| e["path"].as_str()) {
+        let max_bytes = mcp_result_max_bytes(grant.driver_kind.as_deref());
+        let (mut result, is_write) = match entry(req.name.as_ref()).and_then(|e| e["path"].as_str())
+        {
             Some("screen.run") => (
                 self.inner
                     .call(&self.breaker, grant, "screen.run", args)
@@ -3325,6 +3321,9 @@ impl ServerHandler for CircuitGuardedService {
             ),
             None => return Err(ErrorData::invalid_params("Unknown tool", None)),
         };
+        if is_turn_diff {
+            outbound::clip_turn_diff(&mut result, max_bytes);
+        }
         Ok(tool_result_with_policy(result, max_bytes, is_write)?.into())
     }
 }
