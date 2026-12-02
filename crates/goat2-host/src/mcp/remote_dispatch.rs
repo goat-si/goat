@@ -2827,8 +2827,14 @@ pub async fn handle_peer_rpc(host: &Host, peer: &Peer, req: PeerRpcRequest) -> P
     let req_id = req.req_id;
     let result = match req.body {
         PeerRpcBody::UiNewThreadOptions {} => {
-            let projects = match host.watch_projects() {
-                Ok(rx) => rx.borrow().clone(),
+            // Only live projects: archived or soft-deleted ones (kept 30 days) never reach the picker.
+            let projects: Vec<_> = match host.watch_projects() {
+                Ok(rx) => rx
+                    .borrow()
+                    .iter()
+                    .filter(|p| p.archived_at.is_none() && p.deleted_at.is_none())
+                    .cloned()
+                    .collect(),
                 Err(reason) => {
                     return PeerRpcResponse::from_surface(
                         req_id,
@@ -2885,22 +2891,21 @@ pub async fn handle_peer_rpc(host: &Host, peer: &Peer, req: PeerRpcRequest) -> P
                     for check in checks {
                         match check {
                             Ok((id, true)) => worktree_project_ids.push(id),
-                            Ok((_, false)) => {}
-                            Err(_) => {
-                                return PeerRpcResponse::from_surface(
-                                    req_id,
-                                    SurfaceResult::err(
-                                        ErrorCode::Unavailable,
-                                        "not_available",
-                                        "could not check project worktree support",
-                                        true,
-                                    ),
-                                );
-                            }
+                            // A folder git cannot check (removed, unmounted) offers no worktree; the
+                            // other projects stay pickable.
+                            Ok((_, false)) | Err(_) => {}
                         }
                     }
                     SurfaceResult::ok(
-                        json!({ "projects": projects, "providers": providers.into_iter().filter(|p| p.enabled).collect::<Vec<_>>(), "worktreeProjectIds": worktree_project_ids }),
+                        json!({ "projects": projects, "providers": providers.into_iter().filter(|p| p.enabled).map(|mut p| {
+                            // The picker needs models only: no sign-in flow, install, usage or config names travel.
+                            p.auth_flow = None;
+                            p.install = None;
+                            p.usage = None;
+                            p.config = Vec::new();
+                            p.environment = Vec::new();
+                            p
+                        }).collect::<Vec<_>>(), "worktreeProjectIds": worktree_project_ids }),
                     )
                 }
                 None => SurfaceResult::err(
