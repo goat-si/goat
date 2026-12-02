@@ -1,6 +1,7 @@
-// Post-fill secret fence bound to committed main-frame loaderId (R2-P1-1), pre-fill evaluate taint
-// across all live documents on (threadKey, origin) (R2-P1-2), host-only secret/login/card fill actions
-// (S2-01 + R1-P2-1), and observation draft filtering (S2-04).
+// Post-fill secret fence bound to committed main-frame loaderId + navigation history entry id (R3-P1-1),
+// pre-fill evaluate taint across all live docs on (threadKey, origin) (R2-P1-2), per-(threadKey, origin)
+// serialization gate (R3-P2-2), host-only secret/login/card fill actions (S2-01 + R1-P2-1 + R3-P2-1),
+// and observation draft filtering (S2-04).
 import { createHash } from "node:crypto";
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
 import {
@@ -97,22 +98,36 @@ export function filterDraftElements<
   return out;
 }
 
-export type LoaderIdReader = (runtimeTabId: string) => Promise<string | null>;
+export interface DocIdentity {
+  readonly loaderId: string | null;
+  readonly historyEntryId: number | null;
+}
 
-export interface SecretFenceEntry {
+export type DocIdentityReader = (runtimeTabId: string) => Promise<DocIdentity>;
+
+interface DocRecord {
+  failClosed: boolean;
+  readonly loaderIds: Set<string>;
+  readonly historyEntryIds: Set<number>;
+}
+
+interface TabFenceRecord {
   readonly runtimeTabId: string;
   readonly threadKey: string;
-  readonly origin: string;
-  readonly loaderId: string | null;
-  readonly filledNodes: Set<number>;
+  readonly origins: Set<string>;
+  readonly doc: DocRecord;
+  readonly filledNodes: Map<number, DocRecord>;
 }
 
 export interface SecretFence {
+  withOriginGate<T>(threadKey: string, origin: string | null, work: () => Promise<T>): Promise<T>;
   recordFill(input: {
     readonly runtimeTabId: string;
     readonly threadKey: string;
     readonly origin: string;
-    readonly loaderId: string | null;
+    readonly failClosed: boolean;
+    readonly loaderIds: ReadonlyArray<string>;
+    readonly historyEntryIds: ReadonlyArray<number>;
     readonly backendNodeId?: number;
     readonly secrets: ReadonlyArray<string>;
   }): void;
@@ -120,89 +135,136 @@ export interface SecretFence {
     readonly threadKey: string;
     readonly origin: string | null;
     readonly runtimeTabId: string;
-    readonly docs: ReadonlyArray<{ readonly runtimeTabId: string; readonly loaderId: string | null }>;
+    readonly docs: ReadonlyArray<{ readonly runtimeTabId: string; readonly loaderId: string | null; readonly historyEntryId: number | null }>;
   }): void;
-  /** Called ONLY when a tab closes or its guest is replaced (never on pending/same-doc navigation). */
-  onTabGone(runtimeTabId: string): void;
+  /** Called on tab close: removes all fence & taint state for this tab. */
+  onTabClosed(runtimeTabId: string): void;
+  /** Called on guest_replaced: clears old guest's loaderIds & failClosed while preserving session historyEntryIds. */
+  onGuestReplaced(runtimeTabId: string): void;
   isFenced(
     runtimeTabId: string,
     threadKey: string,
     liveOrigin: string | null,
-    readLoaderId: LoaderIdReader,
+    readDoc: DocIdentityReader,
   ): Promise<boolean>;
   isOriginTainted(
     runtimeTabId: string,
     threadKey: string,
     origin: string,
-    readLoaderId: LoaderIdReader,
+    readDoc: DocIdentityReader,
   ): Promise<boolean>;
   isNodeSecretFilled(
     runtimeTabId: string,
     backendNodeId: number,
-    readLoaderId: LoaderIdReader,
+    readDoc: DocIdentityReader,
   ): Promise<boolean>;
   secretsForThread(threadKey: string): ReadonlyArray<string>;
   clear(): void;
 }
 
+const newDocRecord = (): DocRecord => ({ failClosed: false, loaderIds: new Set(), historyEntryIds: new Set() });
+
+function mergeDocRecord(
+  target: DocRecord,
+  add: { readonly failClosed: boolean; readonly loaderIds: ReadonlyArray<string>; readonly historyEntryIds: ReadonlyArray<number> },
+): void {
+  if (add.failClosed) target.failClosed = true;
+  for (const id of add.loaderIds) if (id.length > 0) target.loaderIds.add(id);
+  for (const id of add.historyEntryIds) if (Number.isSafeInteger(id)) target.historyEntryIds.add(id);
+}
+
 /**
- * Returns true if the recorded document is still alive (fail-closed on null/unreadable loaderId).
- * Returns false ONLY when Chromium confirms a different non-empty committed main-frame loaderId.
+ * Evaluates whether a persistent fence/taint record currently applies to runtimeTabId without
+ * deleting loaderIds or historyEntryIds (so bfcache restores and back/forward history returns re-engage it!).
  */
-async function isDocStillActive(
+async function isRecordCurrentlyActive(
   runtimeTabId: string,
-  recordedLoaderId: string | null,
-  readLoaderId: LoaderIdReader,
+  record: DocRecord,
+  readDoc: DocIdentityReader,
 ): Promise<boolean> {
-  if (recordedLoaderId === null) return true;
+  if (record.failClosed) return true;
+  let current: DocIdentity;
   try {
-    const current = await readLoaderId(runtimeTabId);
-    if (typeof current === "string" && current.length > 0 && current !== recordedLoaderId) {
-      return false;
-    }
-    return true;
+    current = await readDoc(runtimeTabId);
   } catch {
     return true;
   }
+  if (current.loaderId === null || current.loaderId.length === 0) return true;
+  if (record.loaderIds.has(current.loaderId)) return true;
+  if (record.historyEntryIds.size > 0) {
+    if (current.historyEntryId === null) return true;
+    if (record.historyEntryIds.has(current.historyEntryId)) return true;
+  }
+  return false;
 }
 
 const originKey = (threadKey: string, origin: string): string => `${threadKey}\u0000${origin}`;
 
 /**
- * Tracks active post-fill fences (committed loaderId-bound), pre-fill evaluate taint across all live
- * documents on (threadKey, origin), secret-filled node ids, and bounded filled secrets per thread.
+ * Tracks persistent post-fill fences (loaderIds + historyEntryIds), pre-fill evaluate taint across all
+ * live docs on (threadKey, origin), per-(threadKey, origin) serialization gates, and bounded filled secrets.
  */
 export function createSecretFence(): SecretFence {
-  const tabFences = new Map<string, SecretFenceEntry>();
+  const tabFences = new Map<string, TabFenceRecord>();
   const threadSecrets = new Map<string, Set<string>>();
-  /** (threadKey, origin) -> map of evaluated runtimeTabId -> committed loaderId (null = fail-closed until tab gone). */
-  const taintedByOrigin = new Map<string, Map<string, string | null>>();
-  /** Per-tab taint fallback (covers null-origin or evaluated tab navigating across origins). */
-  const taintedByTab = new Map<string, string | null>();
+  const taintedByOrigin = new Map<string, Map<string, DocRecord>>();
+  const taintedByTab = new Map<string, DocRecord>();
+  const gates = new Map<string, Promise<void>>();
 
-  const rememberTaintOnTab = (tabId: string, loaderId: string | null) => {
-    // Keep null (strictest fail-closed) if already recorded as null on this tab.
-    if (taintedByTab.has(tabId) && taintedByTab.get(tabId) === null) return;
-    taintedByTab.set(tabId, loaderId);
+  const addTaintToMap = (map: Map<string, DocRecord>, tabId: string, doc: DocIdentity) => {
+    let rec = map.get(tabId);
+    if (!rec) {
+      rec = newDocRecord();
+      map.set(tabId, rec);
+    }
+    mergeDocRecord(rec, {
+      failClosed: doc.loaderId === null,
+      loaderIds: doc.loaderId !== null ? [doc.loaderId] : [],
+      historyEntryIds: doc.historyEntryId !== null ? [doc.historyEntryId] : [],
+    });
   };
 
   return {
-    recordFill(input): void {
-      const existing = tabFences.get(input.runtimeTabId);
-      const keepNodes =
-        existing !== undefined && existing.loaderId === input.loaderId
-          ? new Set(existing.filledNodes)
-          : new Set<number>();
-      if (input.backendNodeId !== undefined) keepNodes.add(input.backendNodeId);
-      const effectiveLoaderId =
-        existing !== undefined && existing.loaderId === null ? null : input.loaderId;
-      tabFences.set(input.runtimeTabId, {
-        runtimeTabId: input.runtimeTabId,
-        threadKey: input.threadKey,
-        origin: input.origin,
-        loaderId: effectiveLoaderId,
-        filledNodes: keepNodes,
+    async withOriginGate<T>(threadKey: string, origin: string | null, work: () => Promise<T>): Promise<T> {
+      const key = `${threadKey}\u0000${origin ?? "*"}`;
+      const prev = gates.get(key) ?? Promise.resolve();
+      let release: () => void = () => undefined;
+      const next = new Promise<void>((resolve) => {
+        release = resolve;
       });
+      const tail = prev.then(() => next);
+      gates.set(key, tail);
+      await prev;
+      try {
+        return await work();
+      } finally {
+        release();
+        if (gates.get(key) === tail) gates.delete(key);
+      }
+    },
+
+    recordFill(input): void {
+      let entry = tabFences.get(input.runtimeTabId);
+      if (!entry || entry.threadKey !== input.threadKey) {
+        entry = {
+          runtimeTabId: input.runtimeTabId,
+          threadKey: input.threadKey,
+          origins: new Set(),
+          doc: newDocRecord(),
+          filledNodes: new Map(),
+        };
+        tabFences.set(input.runtimeTabId, entry);
+      }
+      entry.origins.add(input.origin);
+      mergeDocRecord(entry.doc, input);
+      if (input.backendNodeId !== undefined) {
+        let nodeRec = entry.filledNodes.get(input.backendNodeId);
+        if (!nodeRec) {
+          nodeRec = newDocRecord();
+          entry.filledNodes.set(input.backendNodeId, nodeRec);
+        }
+        mergeDocRecord(nodeRec, input);
+      }
       if (input.secrets.length > 0) {
         let set = threadSecrets.get(input.threadKey);
         if (!set) {
@@ -223,9 +285,12 @@ export function createSecretFence(): SecretFence {
     },
 
     recordEvaluate(input): void {
-      const docs = input.docs.length > 0 ? input.docs : [{ runtimeTabId: input.runtimeTabId, loaderId: null }];
+      const docs =
+        input.docs.length > 0
+          ? input.docs
+          : [{ runtimeTabId: input.runtimeTabId, loaderId: null, historyEntryId: null }];
       for (const doc of docs) {
-        rememberTaintOnTab(doc.runtimeTabId, doc.loaderId);
+        addTaintToMap(taintedByTab, doc.runtimeTabId, doc);
       }
       if (input.origin !== null) {
         const key = originKey(input.threadKey, input.origin);
@@ -235,13 +300,12 @@ export function createSecretFence(): SecretFence {
           taintedByOrigin.set(key, map);
         }
         for (const doc of docs) {
-          if (map.has(doc.runtimeTabId) && map.get(doc.runtimeTabId) === null) continue;
-          map.set(doc.runtimeTabId, doc.loaderId);
+          addTaintToMap(map, doc.runtimeTabId, doc);
         }
       }
     },
 
-    onTabGone(runtimeTabId: string): void {
+    onTabClosed(runtimeTabId: string): void {
       tabFences.delete(runtimeTabId);
       taintedByTab.delete(runtimeTabId);
       for (const [key, map] of [...taintedByOrigin.entries()]) {
@@ -250,22 +314,46 @@ export function createSecretFence(): SecretFence {
       }
     },
 
+    onGuestReplaced(runtimeTabId: string): void {
+      const fence = tabFences.get(runtimeTabId);
+      if (fence) {
+        fence.doc.loaderIds.clear();
+        fence.doc.failClosed = false;
+        for (const [nodeId, nodeRec] of [...fence.filledNodes.entries()]) {
+          nodeRec.loaderIds.clear();
+          nodeRec.failClosed = false;
+          if (nodeRec.historyEntryIds.size === 0) fence.filledNodes.delete(nodeId);
+        }
+        if (fence.doc.historyEntryIds.size === 0) tabFences.delete(runtimeTabId);
+      }
+      const tabTaint = taintedByTab.get(runtimeTabId);
+      if (tabTaint) {
+        tabTaint.loaderIds.clear();
+        tabTaint.failClosed = false;
+        if (tabTaint.historyEntryIds.size === 0) taintedByTab.delete(runtimeTabId);
+      }
+      for (const [key, map] of [...taintedByOrigin.entries()]) {
+        const rec = map.get(runtimeTabId);
+        if (!rec) continue;
+        rec.loaderIds.clear();
+        rec.failClosed = false;
+        if (rec.historyEntryIds.size === 0) map.delete(runtimeTabId);
+        if (map.size === 0) taintedByOrigin.delete(key);
+      }
+    },
+
     async isFenced(
       runtimeTabId: string,
       threadKey: string,
       liveOrigin: string | null,
-      readLoaderId: LoaderIdReader,
+      readDoc: DocIdentityReader,
     ): Promise<boolean> {
       const own = tabFences.get(runtimeTabId);
-      if (own !== undefined) {
-        if (await isDocStillActive(runtimeTabId, own.loaderId, readLoaderId)) return true;
-        tabFences.delete(runtimeTabId);
-      }
+      if (own !== undefined && (await isRecordCurrentlyActive(runtimeTabId, own.doc, readDoc))) return true;
       if (liveOrigin !== null) {
         for (const [id, entry] of [...tabFences.entries()]) {
-          if (entry.threadKey !== threadKey || entry.origin !== liveOrigin) continue;
-          if (await isDocStillActive(id, entry.loaderId, readLoaderId)) return true;
-          tabFences.delete(id);
+          if (entry.threadKey !== threadKey || !entry.origins.has(liveOrigin)) continue;
+          if (await isRecordCurrentlyActive(id, entry.doc, readDoc)) return true;
         }
       }
       return false;
@@ -275,24 +363,15 @@ export function createSecretFence(): SecretFence {
       runtimeTabId: string,
       threadKey: string,
       origin: string,
-      readLoaderId: LoaderIdReader,
+      readDoc: DocIdentityReader,
     ): Promise<boolean> {
-      if (taintedByTab.has(runtimeTabId)) {
-        const recorded = taintedByTab.get(runtimeTabId) ?? null;
-        if (await isDocStillActive(runtimeTabId, recorded, readLoaderId)) return true;
-        taintedByTab.delete(runtimeTabId);
-      }
-      const key = originKey(threadKey, origin);
-      const map = taintedByOrigin.get(key);
+      const own = taintedByTab.get(runtimeTabId);
+      if (own !== undefined && (await isRecordCurrentlyActive(runtimeTabId, own, readDoc))) return true;
+      const map = taintedByOrigin.get(originKey(threadKey, origin));
       if (map) {
-        for (const [docTabId, recorded] of [...map.entries()]) {
-          if (await isDocStillActive(docTabId, recorded, readLoaderId)) return true;
-          map.delete(docTabId);
-          if (taintedByTab.has(docTabId) && taintedByTab.get(docTabId) === recorded) {
-            taintedByTab.delete(docTabId);
-          }
+        for (const [docTabId, rec] of [...map.entries()]) {
+          if (await isRecordCurrentlyActive(docTabId, rec, readDoc)) return true;
         }
-        if (map.size === 0) taintedByOrigin.delete(key);
       }
       return false;
     },
@@ -300,13 +379,12 @@ export function createSecretFence(): SecretFence {
     async isNodeSecretFilled(
       runtimeTabId: string,
       backendNodeId: number,
-      readLoaderId: LoaderIdReader,
+      readDoc: DocIdentityReader,
     ): Promise<boolean> {
       const entry = tabFences.get(runtimeTabId);
-      if (!entry || !entry.filledNodes.has(backendNodeId)) return false;
-      if (await isDocStillActive(runtimeTabId, entry.loaderId, readLoaderId)) return true;
-      tabFences.delete(runtimeTabId);
-      return false;
+      const nodeRec = entry?.filledNodes.get(backendNodeId);
+      if (!nodeRec) return false;
+      return isRecordCurrentlyActive(runtimeTabId, nodeRec, readDoc);
     },
 
     secretsForThread(threadKey: string): ReadonlyArray<string> {
@@ -319,6 +397,7 @@ export function createSecretFence(): SecretFence {
       threadSecrets.clear();
       taintedByOrigin.clear();
       taintedByTab.clear();
+      gates.clear();
     },
   };
 }
@@ -331,6 +410,16 @@ export function liveOriginOf(state: DesktopPreviewTabState, fallbackUrl: string 
   } catch {
     return null;
   }
+}
+
+export function createDocIdentityReader(tabs: ActionContext["tabs"]): DocIdentityReader {
+  return async (runtimeTabId: string): Promise<DocIdentity> => {
+    const [loaderId, historyEntryId] = await Promise.all([
+      tabs.mainFrameLoaderId ? tabs.mainFrameLoaderId(runtimeTabId).catch(() => null) : Promise.resolve(null),
+      tabs.mainFrameHistoryEntryId ? tabs.mainFrameHistoryEntryId(runtimeTabId).catch(() => null) : Promise.resolve(null),
+    ]);
+    return { loaderId, historyEntryId };
+  };
 }
 
 function checkLiveOrigin(state: DesktopPreviewTabState, fallbackUrl: string | null, expectedOrigin: string): AutomationRefusal | null {
@@ -359,11 +448,24 @@ function mapFillStatus(
 const TAINT_REFUSAL_MSG =
   "Secret fill is refused on a page or origin where evaluate has already run until every evaluated document is replaced or closed.";
 
+function combinePrePostDoc(preDoc: DocIdentity, postDoc: DocIdentity, forceFailClosed: boolean): {
+  readonly failClosed: boolean;
+  readonly loaderIds: ReadonlyArray<string>;
+  readonly historyEntryIds: ReadonlyArray<number>;
+} {
+  const loaderIds = [preDoc.loaderId, postDoc.loaderId].filter((v): v is string => v !== null && v.length > 0);
+  const historyEntryIds = [preDoc.historyEntryId, postDoc.historyEntryId].filter(
+    (v): v is number => v !== null && Number.isSafeInteger(v),
+  );
+  const failClosed =
+    forceFailClosed || preDoc.loaderId === null || postDoc.loaderId === null || preDoc.loaderId !== postDoc.loaderId;
+  return { failClosed, loaderIds, historyEntryIds };
+}
+
 export function createSecretFillActions(
   ctx: ActionContext,
 ): Pick<AutomationPort, "fillSecret" | "fillLogin" | "fillCard"> {
-  const readLoaderId: LoaderIdReader = (tabId) =>
-    ctx.tabs.mainFrameLoaderId ? ctx.tabs.mainFrameLoaderId(tabId) : Promise.resolve(null);
+  const readDoc = createDocIdentityReader(ctx.tabs);
 
   return {
     async fillSecret(requestId, ref, target, value) {
@@ -382,46 +484,49 @@ export function createSecretFillActions(
       }
       const originError = checkLiveOrigin(checked.state, checked.tab.url, target.origin);
       if (originError) return originError;
-      if (await ctx.fence.isOriginTainted(ref.tabId, ctx.threadKey, target.origin, readLoaderId)) {
-        return refusal("redaction_refused", TAINT_REFUSAL_MSG);
-      }
       if (!ctx.tabs.fillSecretField) return refusal("unavailable", "fill_secret is not wired on this desktop build.");
-      if (!ctx.sessions.remember(ctx.threadKey, [value], [])) {
-        return refusal("redaction_history_lost", "The masking memory for this thread exceeded its bounds.");
-      }
-      const fingerprint = `fill_secret|${ref.tabId}|${target.origin}|${fillKind}|${target.backendNodeId ?? "active"}|${hashSecret([value])}`;
-      const reservation = ctx.ledger().reserve(requestId, fingerprint);
-      if (reservation.kind !== "new") return reservation.receipt;
-      if (target.deadlineAt !== undefined && deadlineClock() >= target.deadlineAt) {
-        return ctx.ledger().settle(requestId, refusal("expired", "The deadline passed before the browser acted."));
-      }
-      const rechecked = ctx.live(ref);
-      if ("kind" in rechecked) return ctx.ledger().settle(requestId, rechecked);
-      const recheckOrigin = checkLiveOrigin(rechecked.state, rechecked.tab.url, target.origin);
-      if (recheckOrigin) return ctx.ledger().settle(requestId, recheckOrigin);
-      if (await ctx.fence.isOriginTainted(ref.tabId, ctx.threadKey, target.origin, readLoaderId)) {
-        return ctx.ledger().settle(requestId, refusal("redaction_refused", TAINT_REFUSAL_MSG));
-      }
-      const loaderId = await readLoaderId(ref.tabId);
-      const record = () =>
-        ctx.fence.recordFill({
-          runtimeTabId: ref.tabId,
-          threadKey: ctx.threadKey,
-          origin: target.origin,
-          loaderId,
-          ...(target.backendNodeId !== undefined ? { backendNodeId: target.backendNodeId } : {}),
-          secrets: [value],
-        });
-      try {
-        const status = await ctx.tabs.fillSecretField(ref.tabId, target.backendNodeId, value, target.origin, fillKind);
-        if (status === "ok" || status === "unavailable") record();
-        const mapped = mapFillStatus(status, ref.tabId);
-        if (mapped) return ctx.ledger().settle(requestId, mapped);
-        return ctx.ledger().settle(requestId, { kind: "dispatched", requestId, ref, at: ctx.now() });
-      } catch {
-        record();
-        return ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: "lost_channel" });
-      }
+      return ctx.fence.withOriginGate(ctx.threadKey, target.origin, async () => {
+        if (await ctx.fence.isOriginTainted(ref.tabId, ctx.threadKey, target.origin, readDoc)) {
+          return refusal("redaction_refused", TAINT_REFUSAL_MSG);
+        }
+        if (!ctx.sessions.remember(ctx.threadKey, [value], [])) {
+          return refusal("redaction_history_lost", "The masking memory for this thread exceeded its bounds.");
+        }
+        const fingerprint = `fill_secret|${ref.tabId}|${target.origin}|${fillKind}|${target.backendNodeId ?? "active"}|${hashSecret([value])}`;
+        const reservation = ctx.ledger().reserve(requestId, fingerprint);
+        if (reservation.kind !== "new") return reservation.receipt;
+        if (target.deadlineAt !== undefined && deadlineClock() >= target.deadlineAt) {
+          return ctx.ledger().settle(requestId, refusal("expired", "The deadline passed before the browser acted."));
+        }
+        const rechecked = ctx.live(ref);
+        if ("kind" in rechecked) return ctx.ledger().settle(requestId, rechecked);
+        const recheckOrigin = checkLiveOrigin(rechecked.state, rechecked.tab.url, target.origin);
+        if (recheckOrigin) return ctx.ledger().settle(requestId, recheckOrigin);
+        const preDoc = await readDoc(ref.tabId);
+        const recordPost = async (forceFailClosed: boolean) => {
+          const postDoc = await readDoc(ref.tabId).catch(() => ({ loaderId: null, historyEntryId: null }));
+          ctx.fence.recordFill({
+            runtimeTabId: ref.tabId,
+            threadKey: ctx.threadKey,
+            origin: target.origin,
+            ...combinePrePostDoc(preDoc, postDoc, forceFailClosed),
+            ...(target.backendNodeId !== undefined ? { backendNodeId: target.backendNodeId } : {}),
+            secrets: [value],
+          });
+        };
+        try {
+          const fillFn = ctx.tabs.fillSecretField;
+          if (!fillFn) return ctx.ledger().settle(requestId, refusal("unavailable", "fill_secret is not wired on this desktop build."));
+          const status = await fillFn(ref.tabId, target.backendNodeId, value, target.origin, fillKind);
+          if (status === "ok" || status === "unavailable") await recordPost(status === "unavailable");
+          const mapped = mapFillStatus(status, ref.tabId);
+          if (mapped) return ctx.ledger().settle(requestId, mapped);
+          return ctx.ledger().settle(requestId, { kind: "dispatched", requestId, ref, at: ctx.now() });
+        } catch {
+          await recordPost(true);
+          return ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: "lost_channel" });
+        }
+      });
     },
 
     async fillLogin(requestId, ref, target, credentials): Promise<FillDeliveryResult> {
@@ -439,58 +544,61 @@ export function createSecretFillActions(
       }
       const originError = checkLiveOrigin(checked.state, checked.tab.url, target.origin);
       if (originError) return { receipt: originError };
-      if (await ctx.fence.isOriginTainted(ref.tabId, ctx.threadKey, target.origin, readLoaderId)) {
-        return { receipt: refusal("redaction_refused", TAINT_REFUSAL_MSG) };
-      }
       if (!ctx.tabs.fillLoginFields) return { receipt: refusal("unavailable", "fill_login is not wired on this desktop build.") };
       const secrets = hasPass && credentials.password ? [credentials.password] : [];
-      if (secrets.length > 0 && !ctx.sessions.remember(ctx.threadKey, secrets, [])) {
-        return { receipt: refusal("redaction_history_lost", "The masking memory for this thread exceeded its bounds.") };
-      }
-      const fingerprint = `fill_login|${ref.tabId}|${target.origin}|${target.backendNodeId ?? "active"}|${hashSecret([credentials.username ?? "", credentials.password ?? ""])}`;
-      const reservation = ctx.ledger().reserve(requestId, fingerprint);
-      if (reservation.kind !== "new") return { receipt: reservation.receipt };
-      if (target.deadlineAt !== undefined && deadlineClock() >= target.deadlineAt) {
-        return { receipt: ctx.ledger().settle(requestId, refusal("expired", "The deadline passed before the browser acted.")) };
-      }
-      const rechecked = ctx.live(ref);
-      if ("kind" in rechecked) return { receipt: ctx.ledger().settle(requestId, rechecked) };
-      const recheckOrigin = checkLiveOrigin(rechecked.state, rechecked.tab.url, target.origin);
-      if (recheckOrigin) return { receipt: ctx.ledger().settle(requestId, recheckOrigin) };
-      if (await ctx.fence.isOriginTainted(ref.tabId, ctx.threadKey, target.origin, readLoaderId)) {
-        return { receipt: ctx.ledger().settle(requestId, refusal("redaction_refused", TAINT_REFUSAL_MSG)) };
-      }
-      const loaderId = await readLoaderId(ref.tabId);
-      const record = () =>
-        ctx.fence.recordFill({
-          runtimeTabId: ref.tabId,
-          threadKey: ctx.threadKey,
-          origin: target.origin,
-          loaderId,
-          ...(target.backendNodeId !== undefined ? { backendNodeId: target.backendNodeId } : {}),
-          secrets,
-        });
-      try {
-        const res = await ctx.tabs.fillLoginFields(ref.tabId, target.backendNodeId, credentials, target.origin);
-        if (res === "origin_mismatch") {
-          return { receipt: ctx.ledger().settle(requestId, refusal("origin_mismatch", "The target element's frame origin does not match the secret's bound origin.")) };
+      return ctx.fence.withOriginGate(ctx.threadKey, target.origin, async () => {
+        if (await ctx.fence.isOriginTainted(ref.tabId, ctx.threadKey, target.origin, readDoc)) {
+          return { receipt: refusal("redaction_refused", TAINT_REFUSAL_MSG) };
         }
-        if (res === "field_mismatch") {
-          return { receipt: ctx.ledger().settle(requestId, refusal("field_mismatch", "The target element does not match a login password field.")) };
+        if (secrets.length > 0 && !ctx.sessions.remember(ctx.threadKey, secrets, [])) {
+          return { receipt: refusal("redaction_history_lost", "The masking memory for this thread exceeded its bounds.") };
         }
-        if (res === "devtools_open") return { receipt: ctx.ledger().settle(requestId, refusal("devtools_open", "DevTools holds this tab's debugger.")) };
-        if (res === null) return { receipt: ctx.ledger().settle(requestId, refusal("tab_closed", `Tab ${ref.tabId} has no live page.`)) };
-        if (res === "unavailable") {
-          record();
-          return { receipt: ctx.ledger().settle(requestId, refusal("unavailable", "fill_login could not be completed.")) };
+        const fingerprint = `fill_login|${ref.tabId}|${target.origin}|${target.backendNodeId ?? "active"}|${hashSecret([credentials.username ?? "", credentials.password ?? ""])}`;
+        const reservation = ctx.ledger().reserve(requestId, fingerprint);
+        if (reservation.kind !== "new") return { receipt: reservation.receipt };
+        if (target.deadlineAt !== undefined && deadlineClock() >= target.deadlineAt) {
+          return { receipt: ctx.ledger().settle(requestId, refusal("expired", "The deadline passed before the browser acted.")) };
         }
-        if (res.delivery !== "none") record();
-        const receipt = ctx.ledger().settle(requestId, { kind: "dispatched", requestId, ref, at: ctx.now() });
-        return { receipt, delivery: res.delivery, filledFields: res.filledFields };
-      } catch {
-        record();
-        return { receipt: ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: "lost_channel" }) };
-      }
+        const rechecked = ctx.live(ref);
+        if ("kind" in rechecked) return { receipt: ctx.ledger().settle(requestId, rechecked) };
+        const recheckOrigin = checkLiveOrigin(rechecked.state, rechecked.tab.url, target.origin);
+        if (recheckOrigin) return { receipt: ctx.ledger().settle(requestId, recheckOrigin) };
+        const preDoc = await readDoc(ref.tabId);
+        const recordPost = async (forceFailClosed: boolean) => {
+          const postDoc = await readDoc(ref.tabId).catch(() => ({ loaderId: null, historyEntryId: null }));
+          ctx.fence.recordFill({
+            runtimeTabId: ref.tabId,
+            threadKey: ctx.threadKey,
+            origin: target.origin,
+            ...combinePrePostDoc(preDoc, postDoc, forceFailClosed),
+            ...(target.backendNodeId !== undefined ? { backendNodeId: target.backendNodeId } : {}),
+            secrets,
+          });
+        };
+        try {
+          const fillFn = ctx.tabs.fillLoginFields;
+          if (!fillFn) return { receipt: ctx.ledger().settle(requestId, refusal("unavailable", "fill_login is not wired on this desktop build.")) };
+          const res = await fillFn(ref.tabId, target.backendNodeId, credentials, target.origin);
+          if (res === "origin_mismatch") {
+            return { receipt: ctx.ledger().settle(requestId, refusal("origin_mismatch", "The target element's frame origin does not match the secret's bound origin.")) };
+          }
+          if (res === "field_mismatch") {
+            return { receipt: ctx.ledger().settle(requestId, refusal("field_mismatch", "The target element does not match a login password field.")) };
+          }
+          if (res === "devtools_open") return { receipt: ctx.ledger().settle(requestId, refusal("devtools_open", "DevTools holds this tab's debugger.")) };
+          if (res === null) return { receipt: ctx.ledger().settle(requestId, refusal("tab_closed", `Tab ${ref.tabId} has no live page.`)) };
+          if (res === "unavailable") {
+            await recordPost(true);
+            return { receipt: ctx.ledger().settle(requestId, refusal("unavailable", "fill_login could not be completed.")) };
+          }
+          if (res.delivery !== "none") await recordPost(false);
+          const receipt = ctx.ledger().settle(requestId, { kind: "dispatched", requestId, ref, at: ctx.now() });
+          return { receipt, delivery: res.delivery, filledFields: res.filledFields };
+        } catch {
+          await recordPost(true);
+          return { receipt: ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: "lost_channel" }) };
+        }
+      });
     },
 
     async fillCard(requestId, ref, target, card): Promise<FillDeliveryResult> {
@@ -509,58 +617,61 @@ export function createSecretFillActions(
       }
       const originError = checkLiveOrigin(checked.state, checked.tab.url, target.origin);
       if (originError) return { receipt: originError };
-      if (await ctx.fence.isOriginTainted(ref.tabId, ctx.threadKey, target.origin, readLoaderId)) {
-        return { receipt: refusal("redaction_refused", TAINT_REFUSAL_MSG) };
-      }
       if (!ctx.tabs.fillCardFields) return { receipt: refusal("unavailable", "fill_card is not wired on this desktop build.") };
       const secrets = [card.number, card.cvc].filter((v): v is string => typeof v === "string" && v.length > 0);
-      if (secrets.length > 0 && !ctx.sessions.remember(ctx.threadKey, secrets, [])) {
-        return { receipt: refusal("redaction_history_lost", "The masking memory for this thread exceeded its bounds.") };
-      }
-      const fingerprint = `fill_card|${ref.tabId}|${target.origin}|${target.backendNodeId ?? "active"}|${hashSecret([card.number ?? "", card.expMonth ?? "", card.expYear ?? "", card.cvc ?? "", card.name ?? ""])}`;
-      const reservation = ctx.ledger().reserve(requestId, fingerprint);
-      if (reservation.kind !== "new") return { receipt: reservation.receipt };
-      if (target.deadlineAt !== undefined && deadlineClock() >= target.deadlineAt) {
-        return { receipt: ctx.ledger().settle(requestId, refusal("expired", "The deadline passed before the browser acted.")) };
-      }
-      const rechecked = ctx.live(ref);
-      if ("kind" in rechecked) return { receipt: ctx.ledger().settle(requestId, rechecked) };
-      const recheckOrigin = checkLiveOrigin(rechecked.state, rechecked.tab.url, target.origin);
-      if (recheckOrigin) return { receipt: ctx.ledger().settle(requestId, recheckOrigin) };
-      if (await ctx.fence.isOriginTainted(ref.tabId, ctx.threadKey, target.origin, readLoaderId)) {
-        return { receipt: ctx.ledger().settle(requestId, refusal("redaction_refused", TAINT_REFUSAL_MSG)) };
-      }
-      const loaderId = await readLoaderId(ref.tabId);
-      const record = () =>
-        ctx.fence.recordFill({
-          runtimeTabId: ref.tabId,
-          threadKey: ctx.threadKey,
-          origin: target.origin,
-          loaderId,
-          ...(target.backendNodeId !== undefined ? { backendNodeId: target.backendNodeId } : {}),
-          secrets,
-        });
-      try {
-        const res = await ctx.tabs.fillCardFields(ref.tabId, target.backendNodeId, card, target.origin);
-        if (res === "origin_mismatch") {
-          return { receipt: ctx.ledger().settle(requestId, refusal("origin_mismatch", "The target element's frame origin does not match the secret's bound origin.")) };
+      return ctx.fence.withOriginGate(ctx.threadKey, target.origin, async () => {
+        if (await ctx.fence.isOriginTainted(ref.tabId, ctx.threadKey, target.origin, readDoc)) {
+          return { receipt: refusal("redaction_refused", TAINT_REFUSAL_MSG) };
         }
-        if (res === "field_mismatch") {
-          return { receipt: ctx.ledger().settle(requestId, refusal("field_mismatch", "The target element does not match a card input field.")) };
+        if (secrets.length > 0 && !ctx.sessions.remember(ctx.threadKey, secrets, [])) {
+          return { receipt: refusal("redaction_history_lost", "The masking memory for this thread exceeded its bounds.") };
         }
-        if (res === "devtools_open") return { receipt: ctx.ledger().settle(requestId, refusal("devtools_open", "DevTools holds this tab's debugger.")) };
-        if (res === null) return { receipt: ctx.ledger().settle(requestId, refusal("tab_closed", `Tab ${ref.tabId} has no live page.`)) };
-        if (res === "unavailable") {
-          record();
-          return { receipt: ctx.ledger().settle(requestId, refusal("unavailable", "fill_card could not be completed.")) };
+        const fingerprint = `fill_card|${ref.tabId}|${target.origin}|${target.backendNodeId ?? "active"}|${hashSecret([card.number ?? "", card.expMonth ?? "", card.expYear ?? "", card.cvc ?? "", card.name ?? ""])}`;
+        const reservation = ctx.ledger().reserve(requestId, fingerprint);
+        if (reservation.kind !== "new") return { receipt: reservation.receipt };
+        if (target.deadlineAt !== undefined && deadlineClock() >= target.deadlineAt) {
+          return { receipt: ctx.ledger().settle(requestId, refusal("expired", "The deadline passed before the browser acted.")) };
         }
-        if (res.delivery !== "none") record();
-        const receipt = ctx.ledger().settle(requestId, { kind: "dispatched", requestId, ref, at: ctx.now() });
-        return { receipt, delivery: res.delivery, filledFields: res.filledFields };
-      } catch {
-        record();
-        return { receipt: ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: "lost_channel" }) };
-      }
+        const rechecked = ctx.live(ref);
+        if ("kind" in rechecked) return { receipt: ctx.ledger().settle(requestId, rechecked) };
+        const recheckOrigin = checkLiveOrigin(rechecked.state, rechecked.tab.url, target.origin);
+        if (recheckOrigin) return { receipt: ctx.ledger().settle(requestId, recheckOrigin) };
+        const preDoc = await readDoc(ref.tabId);
+        const recordPost = async (forceFailClosed: boolean) => {
+          const postDoc = await readDoc(ref.tabId).catch(() => ({ loaderId: null, historyEntryId: null }));
+          ctx.fence.recordFill({
+            runtimeTabId: ref.tabId,
+            threadKey: ctx.threadKey,
+            origin: target.origin,
+            ...combinePrePostDoc(preDoc, postDoc, forceFailClosed),
+            ...(target.backendNodeId !== undefined ? { backendNodeId: target.backendNodeId } : {}),
+            secrets,
+          });
+        };
+        try {
+          const fillFn = ctx.tabs.fillCardFields;
+          if (!fillFn) return { receipt: ctx.ledger().settle(requestId, refusal("unavailable", "fill_card is not wired on this desktop build.")) };
+          const res = await fillFn(ref.tabId, target.backendNodeId, card, target.origin);
+          if (res === "origin_mismatch") {
+            return { receipt: ctx.ledger().settle(requestId, refusal("origin_mismatch", "The target element's frame origin does not match the secret's bound origin.")) };
+          }
+          if (res === "field_mismatch") {
+            return { receipt: ctx.ledger().settle(requestId, refusal("field_mismatch", "The target element does not match a card input field.")) };
+          }
+          if (res === "devtools_open") return { receipt: ctx.ledger().settle(requestId, refusal("devtools_open", "DevTools holds this tab's debugger.")) };
+          if (res === null) return { receipt: ctx.ledger().settle(requestId, refusal("tab_closed", `Tab ${ref.tabId} has no live page.`)) };
+          if (res === "unavailable") {
+            await recordPost(true);
+            return { receipt: ctx.ledger().settle(requestId, refusal("unavailable", "fill_card could not be completed.")) };
+          }
+          if (res.delivery !== "none") await recordPost(false);
+          const receipt = ctx.ledger().settle(requestId, { kind: "dispatched", requestId, ref, at: ctx.now() });
+          return { receipt, delivery: res.delivery, filledFields: res.filledFields };
+        } catch {
+          await recordPost(true);
+          return { receipt: ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: "lost_channel" }) };
+        }
+      });
     },
   };
 }

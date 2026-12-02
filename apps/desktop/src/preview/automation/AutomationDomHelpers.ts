@@ -518,15 +518,32 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
     async mainFrameLoaderId(tabId: string): Promise<string | null> {
       const found = await sessionFor(tabId);
       if (found === null || typeof found === "string") return null;
-      try {
-        const tree = (await found.send("Page.getFrameTree", {})) as {
-          frameTree?: { frame?: { loaderId?: unknown } };
-        };
-        const loaderId = tree?.frameTree?.frame?.loaderId;
-        return typeof loaderId === "string" && loaderId.length > 0 ? loaderId : null;
-      } catch {
-        return null;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          const tree = (await found.send("Page.getFrameTree", {})) as { frameTree?: { frame?: { loaderId?: unknown } } };
+          const id = tree?.frameTree?.frame?.loaderId;
+          return typeof id === "string" && id.length > 0 ? id : null;
+        } catch {
+          if (attempt > 0 || found.isDestroyed() || found.isDevToolsOpened()) return null;
+        }
       }
+      return null;
+    },
+
+    async mainFrameHistoryEntryId(tabId: string): Promise<number | null> {
+      const found = await sessionFor(tabId);
+      if (found === null || typeof found === "string") return null;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          const hist = (await found.send("Page.getNavigationHistory", {})) as { currentIndex?: unknown; entries?: ReadonlyArray<{ id?: unknown }> };
+          const idx = typeof hist?.currentIndex === "number" && Number.isSafeInteger(hist.currentIndex) ? hist.currentIndex : -1;
+          const id = idx >= 0 && Array.isArray(hist.entries) ? hist.entries[idx]?.id : undefined;
+          return typeof id === "number" && Number.isSafeInteger(id) ? id : null;
+        } catch {
+          if (attempt > 0 || found.isDestroyed() || found.isDevToolsOpened()) return null;
+        }
+      }
+      return null;
     },
 
     async matchElementValue(
@@ -556,7 +573,7 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
           if (
             type === "password" ||
             acTokens.some((tok) => sensitiveAc.has(tok)) ||
-            /password|passcode|pin|otp|totp|2fa|mfa|cvc|cvv|csc|security.?code|card.?num|cc.?num|\\bpan\\b|secret|token/i.test(meta)
+            /password|passcode|(?:^|[^a-z0-9])pin(?:$|[^a-z0-9])|otp|totp|2fa|mfa|cvc|cvv|csc|security.?code|card.?num|cc.?num|\\bpan\\b|secret|token/i.test(meta)
           ) {
             return "redaction_refused";
           }
