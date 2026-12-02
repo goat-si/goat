@@ -9,11 +9,16 @@ const project = (id: string, patch: Record<string, unknown> = {}) =>
 describe("sidebar projects (host projects -> v1 project snapshots)", () => {
   it("decodes each project on its own: one v1 cannot read is skipped, the others stay", () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
-    const newer = project("newer", { scripts: [{ id: "s", name: "Launch", command: "go", icon: "rocket", runOnWorktreeCreate: false }], defaultThreadEnvMode: "sandbox" });
+    const newer = project("newer", { title: "" });
     const out = environmentProjectsOf([project("api-server"), newer, project("web")]);
     expect(out.map((p) => p.id)).toEqual(["api-server", "web"]);
     expect(error).toHaveBeenCalledOnce();
     error.mockRestore();
+  });
+  it("normalizes open host enums before decoding", () => {
+    const out = environmentProjectsOf([project("newer", { scripts: [{ id: "s", name: "Launch", command: "go", icon: "terminal", runOnWorktreeCreate: false }], defaultThreadEnvMode: "sandbox" })]);
+    expect(out[0]?.scripts[0]?.icon).toBe("play");
+    expect(out[0]?.defaultThreadEnvMode).toBeUndefined();
   });
   it("leaves archived and deleted projects out", () => {
     expect(environmentProjectsOf([project("a", { archivedAt: at }), project("b", { deletedAt: at }), project("c")]).map((p) => p.id)).toEqual(["c"]);

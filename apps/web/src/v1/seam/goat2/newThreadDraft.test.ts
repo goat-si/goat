@@ -38,6 +38,14 @@ afterEach(() => {
 });
 
 describe("newThreadDraft defaults & last-used project persistence", () => {
+  it("keeps a host project with a newer script icon and its worktree strategy", () => {
+    setGoat2HostProjects([makeProject({ id: "repo", title: "Repo", workspaceRoot: "/repo", defaultModelSelection: { instanceId: "codex", model: "model", options: null }, scripts: [{ id: "s", name: "Setup", command: "pwd", icon: "terminal", runOnWorktreeCreate: false }] })]);
+    expect(newThreadProject().id).toBe("repo");
+    expect(newThreadProject().scripts[0]?.icon).toBe("play");
+    expect(newThreadProject().defaultModelSelection).toEqual({ instanceId: "codex", model: "model" });
+    chooseNewThreadEnvMode("worktree");
+    expect(newThreadWorkspaceStrategy()).toEqual({ type: "worktree", baseRef: "HEAD", startFromOrigin: true });
+  });
   it("respects project.defaultThreadEnvMode on initial load, project switch, and post-send reset", () => {
     const localProj = makeProject({
       id: "proj-local",
