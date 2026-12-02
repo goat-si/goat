@@ -38,6 +38,10 @@ pub struct StoredHistoryRecord {
     pub pinned: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub autosave: bool,
+    /// Start timestamp of an anchored autosave coalescing window so periodic edits every
+    /// `< window` seconds emit a new snapshot once the anchored window elapses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_start_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
 }
@@ -57,6 +61,7 @@ impl From<MemoryHistoryEntry> for StoredHistoryRecord {
             content: entry.content,
             pinned: false,
             autosave: false,
+            window_start_at: None,
             path: None,
         }
     }
@@ -270,19 +275,30 @@ pub fn append_history_for_page(
     let mut new_rec = StoredHistoryRecord::from(entry);
     new_rec.pinned = opts.pinned;
     new_rec.autosave = opts.autosave;
+    new_rec.window_start_at = opts.autosave.then(|| new_rec.at.clone());
     new_rec.path = Some(logical_path.to_owned());
 
-    // 5-minute external autosave coalescing: collapse consecutive unpinned autosaves within window.
+    // 5-minute anchored external autosave coalescing: collapse consecutive unpinned autosaves
+    // only while within `coalesce_window_secs` of the window's FIRST autosave (`window_start_at`).
     if opts.autosave
         && !opts.pinned
         && let Some(last) = records.last_mut()
         && last.autosave
         && !last.pinned
-        && within_coalesce_window(&last.at, &new_rec.at, opts.coalesce_window_secs)
+        && within_coalesce_window(
+            last.window_start_at.as_deref().unwrap_or(&last.at),
+            &new_rec.at,
+            opts.coalesce_window_secs,
+        )
     {
         let kept_prev = last.previous_revision.clone();
+        let kept_window_start = last
+            .window_start_at
+            .clone()
+            .or_else(|| Some(last.at.clone()));
         *last = new_rec;
         last.previous_revision = kept_prev;
+        last.window_start_at = kept_window_start;
     } else {
         records.push(new_rec);
     }
@@ -1207,8 +1223,6 @@ pub fn three_way_reverse_merge(
                         // while also retaining any pre-run lines from `theirs` that were neither in `base`
                         // nor already in `ours` (e.g. a concurrent append at EOF!).
                         let base_region = &base_lines[region_start..region_end];
-                        let base_set: BTreeSet<&str> = base_region.iter().copied().collect();
-                        let ours_set: BTreeSet<&str> = ours_slice.iter().copied().collect();
                         let pure_append_both = base_region.is_empty();
                         if pure_append_both {
                             merged_lines.extend(theirs_slice.iter().copied());
@@ -1218,12 +1232,11 @@ pub fn three_way_reverse_merge(
                                 }
                             }
                         } else {
+                            // True overlapping conflict on the same lines: preserve later manual
+                            // edits (`ours`) cleanly without duplicating both versions inline, and
+                            // signal `had_conflicts = true` so the caller can materialize the
+                            // displaced pre-run version under `conflicts/`.
                             had_conflicts = true;
-                            for line in &theirs_slice {
-                                if !base_set.contains(line) && !ours_set.contains(line) {
-                                    merged_lines.push(*line);
-                                }
-                            }
                             merged_lines.extend(ours_slice);
                         }
                     }

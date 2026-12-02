@@ -883,4 +883,302 @@ fn v2_directories_episodic_md_global_history_cap_autosave_remove_and_pii() {
     let status = store.status_snapshot(true, false).unwrap();
     assert_eq!(status.memory_root_path, dir.path().display().to_string());
     assert!(status.has_git_dir);
+    assert!(!status.dream_enabled);
+    assert!(status.dream_leader_device.is_none());
+}
+
+#[test]
+fn review_r1_regressions_f1_f2_f3_f4_f5_f6_f8_f12_f16() {
+    use goat2_contracts::MemorySemanticState;
+    use goat2_memory::semantic::{BekkoInferenceBackend, Embedder};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    // --- F1 Repro 1: dream run + 21 later edits still reverts cleanly without duplicating lines ---
+    let dir = TempDir::new().unwrap();
+    let mut store = MemoryStore::open(dir.path(), "dev-a").unwrap();
+    let initial = "---\nid: 01JE9X2K8M4P7Q9R1S3T5V7W11\n---\n\n## Current\n- Fact A\n- Fact B: Original value\n- Fact C\n";
+    store.write_file(edit("projects/f1.md", initial)).unwrap();
+    let after_dream = "---\nid: 01JE9X2K8M4P7Q9R1S3T5V7W11\n---\n\n## Current\n- Fact A\n- Fact B: Dreamed value\n- Fact C\n";
+    let (_, dream_run) = store
+        .write_file_v2(
+            edit("projects/f1.md", after_dream),
+            WriteV2Options {
+                pin_preimage: true,
+                run_kind: MemoryHistoryRunKind::Dreaming,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let dream_run = dream_run.unwrap();
+    // Perform 21 later manual edits appending lines (past MEMORY_HISTORY_MAX_VERSIONS = 20!)
+    let mut cur = after_dream.to_owned();
+    for i in 1..=21 {
+        cur.push_str(&format!("- Later edit {i}\n"));
+        store.write_file(edit("projects/f1.md", &cur)).unwrap();
+    }
+    let rev = store.revert_run(&dream_run.run_id, None, "user").unwrap();
+    assert_eq!(rev.restored_files, vec!["projects/f1.md".to_owned()]);
+    let reverted = store.read_file("projects/f1.md", false).unwrap().content;
+    assert!(reverted.contains("Fact B: Original value"));
+    assert!(
+        !reverted.contains("Fact B: Dreamed value"),
+        "dreamed line must not duplicate after 21 later edits:\n{reverted}"
+    );
+    assert!(reverted.contains("Later edit 21"));
+
+    // --- F1 Repro 2: autosave runs are non-revertible, and missing after-image refuses cleanly ---
+    let (_, auto_run) = store
+        .write_file_v2(
+            edit("concepts/auto.md", "auto draft 1\n"),
+            WriteV2Options {
+                autosave: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let auto_run = auto_run.unwrap();
+    assert!(!auto_run.revertible);
+    assert!(store.revert_run(&auto_run.run_id, None, "user").is_err());
+
+    // --- F2: common short conversational messages MUST produce 0 hits ---
+    store
+        .write_file(edit(
+            "USER.md",
+            "## Current\n- This list is on goat2 for 네트워크 testing.\n",
+        ))
+        .unwrap();
+    store
+        .write_file(edit(
+            "bots/ops-bot/MEMORY.md",
+            "## Current\n- Secret opsbot canary protocol alpha.\n",
+        ))
+        .unwrap();
+    let embedder = DeterministicHashEmbedder::default();
+    store.rebuild_all_indexes(Some(&embedder)).unwrap();
+
+    for short_msg in [
+        "hi", "a", "is", "on", "go", "it", "so?", "do it", "ok", "thanks", "hello", "네", "응",
+        "안녕", "좋아",
+    ] {
+        let res = store
+            .search_v2(
+                HybridSearchV2Request {
+                    query: short_msg.to_owned(),
+                    include_history: false,
+                    ..Default::default()
+                },
+                Some(&embedder),
+            )
+            .unwrap();
+        assert!(
+            res.hits.is_empty(),
+            "short filler `{short_msg}` must produce 0 hits, got {:?}",
+            res.hits
+        );
+    }
+
+    // --- F4: shared thread search (bot_id = None) excludes bots/ unless include_bots = true ---
+    let shared_search = store
+        .search_v2(
+            HybridSearchV2Request {
+                query: "opsbot canary".to_owned(),
+                bot_id: None,
+                include_bots: false,
+                ..Default::default()
+            },
+            Some(&embedder),
+        )
+        .unwrap();
+    assert!(
+        shared_search.hits.is_empty(),
+        "shared thread search must not leak private bot memory"
+    );
+    let settings_search = store
+        .search_v2(
+            HybridSearchV2Request {
+                query: "opsbot canary".to_owned(),
+                bot_id: None,
+                include_bots: true,
+                ..Default::default()
+            },
+            Some(&embedder),
+        )
+        .unwrap();
+    assert_eq!(settings_search.hits.len(), 1);
+    assert_eq!(settings_search.hits[0].path, "bots/ops-bot/MEMORY.md");
+
+    // --- F5: overlapping revert conflict keeps user's later edit cleanly and writes conflicts/ ---
+    store
+        .write_file(edit("concepts/conf.md", "header\nline-B\nfooter\n"))
+        .unwrap();
+    let (_, run_c) = store
+        .write_file_v2(
+            edit("concepts/conf.md", "header\nline-D\nfooter\n"),
+            WriteV2Options {
+                pin_preimage: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let run_c = run_c.unwrap();
+    store
+        .write_file(edit("concepts/conf.md", "header\nline-W\nfooter\n"))
+        .unwrap();
+    store.revert_run(&run_c.run_id, None, "user").unwrap();
+    let conf_doc = store.read_file("concepts/conf.md", false).unwrap();
+    assert!(conf_doc.content.contains("line-W"));
+    assert!(
+        !conf_doc.content.contains("line-B"),
+        "conflicting revert must not duplicate both lines inline"
+    );
+    assert!(
+        !conf_doc.conflicts.is_empty(),
+        "conflicting revert must materialize displaced pre-run version in conflicts/"
+    );
+
+    // --- F6: ensure_ulid preserves existing page ULID when incoming write omits frontmatter ---
+    let (_, _) = store
+        .write_file_v2(
+            edit("concepts/ulid-keep.md", "## Current\n- v1\n"),
+            WriteV2Options {
+                ensure_ulid: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let doc1 = store.read_file("concepts/ulid-keep.md", false).unwrap();
+    let id1 = goat2_memory::io::parse_frontmatter(&doc1.content)
+        .id()
+        .unwrap()
+        .to_owned();
+    let (_, _) = store
+        .write_file_v2(
+            edit(
+                "concepts/ulid-keep.md",
+                "## Current\n- v2 without frontmatter\n",
+            ),
+            WriteV2Options {
+                ensure_ulid: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let doc2 = store.read_file("concepts/ulid-keep.md", false).unwrap();
+    let id2 = goat2_memory::io::parse_frontmatter(&doc2.content)
+        .id()
+        .unwrap()
+        .to_owned();
+    assert_eq!(id1, id2, "ensure_ulid must preserve existing page ULID");
+
+    // --- F3: BekkoOnnxEmbedder with attached backend reaches ReadyWarm & ReadyUnloaded ---
+    struct MockOnnxBackend {
+        loaded: AtomicBool,
+        inner: DeterministicHashEmbedder,
+    }
+    impl BekkoInferenceBackend for MockOnnxBackend {
+        fn load(
+            &self,
+            _model_path: &std::path::Path,
+            _tokenizer_path: &std::path::Path,
+        ) -> Result<u64, MemoryError> {
+            self.loaded.store(true, Ordering::SeqCst);
+            Ok(89 * 1024 * 1024)
+        }
+        fn unload(&self) {
+            self.loaded.store(false, Ordering::SeqCst);
+        }
+        fn is_loaded(&self) -> bool {
+            self.loaded.load(Ordering::SeqCst)
+        }
+        fn embed_batch(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, MemoryError> {
+            self.inner.embed(texts)
+        }
+    }
+    let model_dir = dir.path().join("models/bekko");
+    fs::create_dir_all(&model_dir).unwrap();
+    fs::write(model_dir.join("model_quantized.onnx"), b"fake-onnx").unwrap();
+    fs::write(model_dir.join("tokenizer.json"), b"{}").unwrap();
+    let backend = Arc::new(MockOnnxBackend {
+        loaded: AtomicBool::new(false),
+        inner: DeterministicHashEmbedder::default(),
+    });
+    let mut bekko = BekkoOnnxEmbedder::with_backend(BekkoOnnxConfig::new(&model_dir), backend);
+    assert_eq!(bekko.semantic_state(), MemorySemanticState::ReadyUnloaded);
+    bekko.prewarm().unwrap();
+    assert_eq!(bekko.semantic_state(), MemorySemanticState::ReadyWarm);
+    assert!(bekko.is_ready());
+    assert_eq!(bekko.ram_bytes(), 89 * 1024 * 1024);
+    let vecs = bekko
+        .embed(&["GOAT 2 folder-first memory".to_owned()])
+        .unwrap();
+    assert_eq!(vecs.len(), 1);
+    assert_eq!(vecs[0].len(), 384);
+    bekko.unload();
+    assert_eq!(bekko.semantic_state(), MemorySemanticState::ReadyUnloaded);
+
+    // --- F8: legacy plaintext v1 tombstone in forgotten.jsonl is migrated on open ---
+    let legacy_dir = TempDir::new().unwrap();
+    fs::write(
+        legacy_dir.path().join("forgotten.jsonl"),
+        "{\"tombstoneId\":\"fg-legacy-1\",\"sentence\":\"Old Legacy Plaintext Secret\",\"at\":\"2026-12-01T00:00:00Z\",\"actor\":\"user\"}\n",
+    )
+    .unwrap();
+    let mut migrated_store = MemoryStore::open(legacy_dir.path(), "dev-a").unwrap();
+    let after_open = fs::read_to_string(legacy_dir.path().join("forgotten.jsonl")).unwrap();
+    assert!(!after_open.contains("Old Legacy Plaintext Secret"));
+    assert!(after_open.contains("shingleHashes"));
+    assert!(matches!(
+        migrated_store.write_file(edit("USER.md", "- Old Legacy Plaintext Secret\n")),
+        Err(MemoryError::Forgotten { .. })
+    ));
+
+    // --- F12: date-coded ID like S20261202 must NOT trigger passport PII false positive ---
+    store
+        .write_file(edit(
+            "concepts/session.md",
+            "- Session S20261202 completed\n",
+        ))
+        .unwrap();
+
+    // --- F16: anchored 5-min autosave window creates new snapshot after 5 min from FIRST save ---
+    let page_id = "01JE9X2K8M4P7Q9R1S3T5V7W16";
+    for (idx, ts) in [
+        "2026-12-02T10:00:00Z",
+        "2026-12-02T10:04:00Z", // +4m from 10:00 -> coalesces into first window
+        "2026-12-02T10:08:00Z", // +8m from 10:00 (> 5m anchored!) -> MUST start a 2nd snapshot!
+    ]
+    .iter()
+    .enumerate()
+    {
+        append_history_for_page(
+            dir.path(),
+            page_id,
+            "concepts/anchored.md",
+            goat2_contracts::MemoryHistoryEntry {
+                revision: format!("sha256:a{idx}"),
+                previous_revision: None,
+                at: (*ts).to_owned(),
+                actor: "external".to_owned(),
+                source: Some("watcher".to_owned()),
+                content: format!("anchored {idx}\n"),
+            },
+            20,
+            512 * 1024,
+            AppendHistoryOptions {
+                pinned: false,
+                autosave: true,
+                coalesce_window_secs: 300,
+                global_max_bytes: 16 * 1024 * 1024,
+            },
+        )
+        .unwrap();
+    }
+    let anchored =
+        goat2_memory::history::read_history_records_by_page_id(dir.path(), page_id).unwrap();
+    assert_eq!(
+        anchored.len(),
+        2,
+        "anchored 5-min window must emit a second snapshot once 5m from window start elapses"
+    );
 }

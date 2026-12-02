@@ -36,6 +36,9 @@ pub struct HybridSearchV2Request {
     pub thread_id: Option<String>,
     pub bot_id: Option<String>,
     pub exclude_shared_memory: bool,
+    /// When `false` (default — shared thread recall), private `bots/**` files are excluded unless
+    /// `bot_id` explicitly targets that bot. Set `true` for Settings > Overview "All" search.
+    pub include_bots: bool,
     /// When `false` (per-turn recall), `## History` chunks are omitted unless the query carries a
     /// temporal cue (`when`, `before`, `used to`, `언제`, `전에`, `이전`, `예전`, etc.).
     pub include_history: bool,
@@ -53,6 +56,7 @@ impl Default for HybridSearchV2Request {
             thread_id: None,
             bot_id: None,
             exclude_shared_memory: false,
+            include_bots: false,
             include_history: true,
             limit: None,
             time_budget_ms: None,
@@ -862,11 +866,25 @@ pub fn run_hybrid_search_v2(
         });
     }
 
-    // Lane A: Exact + 2-char Korean-safe substring & Hangul-stemmed scan over chunks.
+    // Filter low-signal stopword-only / ultra-short queries ("hi", "a", "is", "do it", "네")
+    // before running any lane so common conversational fillers never inject recall noise.
+    let substantive_tokens = extract_substantive_tokens(&terms);
+    if substantive_tokens.is_empty() {
+        return Ok(HybridSearchV2Result {
+            query: req.query.clone(),
+            hits: Vec::new(),
+            incomplete: false,
+            incomplete_reasons: Vec::new(),
+            scanned_files: 0,
+            used_semantic: false,
+        });
+    }
+
+    // Lane A: Exact + 2-char Korean-safe whole-token scan over chunks.
     let mut exact_matches: Vec<(usize, i64, u32, u32, String)> = Vec::new();
     for (idx, item) in chunks.iter().enumerate() {
         if let Some((rel_start, rel_end, excerpt, raw_score)) =
-            exact_match_chunk(&item.chunk.body, &terms)
+            exact_match_chunk_substantive(&item.chunk.body, &substantive_tokens)
         {
             let abs_start = item
                 .chunk
@@ -886,7 +904,8 @@ pub fn run_hybrid_search_v2(
         exact_rank_map.insert(idx, (rank + 1, start_line, end_line, excerpt));
     }
 
-    // Lane B: FTS5 trigram BM25 candidates mapped onto chunks.
+    // Lane B: FTS5 trigram BM25 candidates mapped onto chunks (built from substantive tokens >= 3 chars).
+    let fts_expr_v2 = build_substantive_fts_expr(&substantive_tokens);
     let mut fts_scored: Vec<(usize, f64, f32)> = Vec::new();
     match index.state() {
         MemoryIndexState::Building => add_reason(MemoryIncompleteReason::IndexBuilding),
@@ -894,7 +913,7 @@ pub fn run_hybrid_search_v2(
             add_reason(MemoryIncompleteReason::IndexUnavailable);
         }
         MemoryIndexState::Ready => {
-            if let Some(fts_expr) = &terms.fts_expr {
+            if let Some(fts_expr) = &fts_expr_v2 {
                 if started.elapsed() >= time_budget {
                     add_reason(MemoryIncompleteReason::TimeBudget);
                 } else {
@@ -914,11 +933,8 @@ pub fn run_hybrid_search_v2(
                                         .nfc()
                                         .collect::<String>()
                                         .to_lowercase();
-                                    let has_term = body_lower.contains(&terms.raw_lower)
-                                        || terms
-                                            .stemmed_tokens
-                                            .iter()
-                                            .any(|t| body_lower.contains(t));
+                                    let has_term =
+                                        substantive_tokens.iter().any(|t| body_lower.contains(t));
                                     if has_term {
                                         fts_scored.push((cidx, cand.bm25, bm25_norm));
                                         matched_any_chunk = true;
@@ -1145,6 +1161,9 @@ fn doc_matches_filter_v2(doc: &SearchableDoc, req: &HybridSearchV2Request) -> bo
         if !is_own_thread {
             return false;
         }
+    } else if !req.include_bots && doc.path.starts_with("bots/") {
+        // Shared threads never leak per-bot private memory unless `include_bots` is opted in.
+        return false;
     }
 
     let legacy_req = SearchRequest {
@@ -1159,8 +1178,163 @@ fn doc_matches_filter_v2(doc: &SearchableDoc, req: &HybridSearchV2Request) -> bo
     doc_matches_filter(doc, &legacy_req)
 }
 
-fn exact_match_chunk(body: &str, terms: &QueryTerms) -> Option<(u32, u32, String, i64)> {
-    exact_match_doc(body, terms)
+const STOPWORDS_EN: &[&str] = &[
+    "a", "an", "and", "any", "are", "as", "at", "be", "been", "but", "by", "bye", "can", "did",
+    "do", "does", "for", "from", "go", "got", "had", "has", "have", "he", "hello", "her", "here",
+    "hey", "hi", "him", "his", "how", "i", "if", "in", "into", "is", "it", "its", "just", "me",
+    "my", "no", "not", "now", "of", "ok", "okay", "on", "or", "our", "out", "please", "she", "so",
+    "than", "thank", "thanks", "that", "the", "their", "them", "then", "there", "these", "they",
+    "this", "those", "to", "too", "up", "us", "was", "we", "were", "what", "when", "where", "who",
+    "why", "will", "with", "yes", "you", "your",
+];
+
+const STOPWORDS_KO: &[&str] = &[
+    "네",
+    "예",
+    "응",
+    "어",
+    "음",
+    "아",
+    "오",
+    "ㅋ",
+    "ㅎ",
+    "ㅋㅋ",
+    "ㅎㅎ",
+    "감사",
+    "고마워",
+    "안녕",
+    "알겠어",
+    "그래",
+    "좋아",
+    "오케이",
+    "맞아",
+    "아니",
+    "그냥",
+    "정말",
+    "진짜",
+];
+
+fn is_stopword(tok: &str) -> bool {
+    STOPWORDS_EN.contains(&tok) || STOPWORDS_KO.contains(&tok)
+}
+
+/// Filters `QueryTerms` down to substantive tokens that may pass the v2 zero-noise gate:
+/// excludes English/Korean filler stopwords and requires >= 2 Hangul syllables OR >= 3 chars.
+fn extract_substantive_tokens(terms: &QueryTerms) -> Vec<String> {
+    let mut out = Vec::new();
+    for tok in &terms.stemmed_tokens {
+        if is_stopword(tok) {
+            continue;
+        }
+        let char_len = tok.chars().count();
+        let qualifies = if is_all_hangul(tok) {
+            char_len >= 2
+        } else {
+            char_len >= 3
+        };
+        if qualifies {
+            out.push(tok.clone());
+        }
+    }
+    out
+}
+
+fn build_substantive_fts_expr(substantive_tokens: &[String]) -> Option<String> {
+    let trigram_terms: Vec<String> = substantive_tokens
+        .iter()
+        .filter(|t| t.chars().count() >= 3)
+        .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
+        .collect();
+    if trigram_terms.is_empty() {
+        None
+    } else {
+        Some(trigram_terms.join(" AND "))
+    }
+}
+
+fn tokenize_for_exact(text: &str) -> Vec<String> {
+    let lower: String = text.nfc().collect::<String>().to_lowercase();
+    let mut tokens = Vec::new();
+    let mut cur = String::new();
+    for c in lower.chars() {
+        if is_word_char(c) {
+            cur.push(c);
+        } else if !cur.is_empty() {
+            tokens.push(std::mem::take(&mut cur));
+        }
+    }
+    if !cur.is_empty() {
+        tokens.push(cur);
+    }
+    tokens
+}
+
+fn token_matches_substantive(doc_tokens: &[String], query_tok: &str) -> bool {
+    let query_is_hangul = is_all_hangul(query_tok);
+    for doc_tok in doc_tokens {
+        if doc_tok == query_tok {
+            return true;
+        }
+        if query_is_hangul && is_all_hangul(doc_tok) {
+            let stemmed = strip_hangul_suffix(doc_tok);
+            if stemmed == query_tok || doc_tok.contains(query_tok) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Whole-token exact matching for Lane A of `run_hybrid_search_v2`:
+/// prevents partial-substring false positives ("hi" in "this", "go" in "goat2", "네" in "네트워크")
+/// while preserving 2-char Korean name recall ("병준", "병준이", "로마").
+fn exact_match_chunk_substantive(
+    body: &str,
+    substantive_tokens: &[String],
+) -> Option<(u32, u32, String, i64)> {
+    if substantive_tokens.is_empty() {
+        return None;
+    }
+    let lines: Vec<&str> = body.lines().collect();
+    let line_tokens: Vec<Vec<String>> = lines.iter().map(|l| tokenize_for_exact(l)).collect();
+
+    // 1. All substantive tokens present on the same line (highest precision).
+    for (idx, toks) in line_tokens.iter().enumerate() {
+        if substantive_tokens
+            .iter()
+            .all(|qt| token_matches_substantive(toks, qt))
+        {
+            let line_no = (idx + 1) as u32;
+            return Some((line_no, line_no, clip_excerpt(lines[idx]), 10_000));
+        }
+    }
+
+    // 2. All substantive tokens present across the chunk (multi-line match).
+    let all_chunk_tokens: Vec<String> = line_tokens.iter().flatten().cloned().collect();
+    if substantive_tokens
+        .iter()
+        .all(|qt| token_matches_substantive(&all_chunk_tokens, qt))
+    {
+        let mut first_hit: Option<usize> = None;
+        let mut last_hit: Option<usize> = None;
+        for (idx, toks) in line_tokens.iter().enumerate() {
+            if substantive_tokens
+                .iter()
+                .any(|qt| token_matches_substantive(toks, qt))
+            {
+                if first_hit.is_none() {
+                    first_hit = Some(idx);
+                }
+                last_hit = Some(idx);
+            }
+        }
+        let start = first_hit.unwrap_or(0);
+        let end = last_hit.unwrap_or(start);
+        let excerpt = clip_excerpt(lines.get(start).copied().unwrap_or(""));
+        return Some(((start + 1) as u32, (end + 1) as u32, excerpt, 7_500));
+    }
+
+    None
 }
 
 /// Maps SQLite FTS5 `bm25()` (more negative = stronger match) into `[0.0, 1.0]`.

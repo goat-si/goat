@@ -21,10 +21,14 @@ use crate::paths::{
 
 /// One durable tombstone line stored in `forgotten.jsonl`.
 ///
-/// For newly created sentence forgets, `forgotten.jsonl` stores ONLY salted shingle hashes
+/// For sentence forgets, `forgotten.jsonl` stores ONLY salted shingle hashes
 /// (`salt` + `shingle_hashes`) and a non-sensitive `redacted_label` (`sentence` is cleared to
-/// `None`) so forgotten plaintext never leaks back onto disk or across synced peers.
-/// Legacy v1 tombstones carrying plaintext `sentence` remain readable and enforceable.
+/// `None`) so forgotten plaintext is never persisted in `forgotten.jsonl`.
+/// Legacy v1 tombstones carrying plaintext `sentence` remain readable and are automatically
+/// migrated to salted shingle hashes on store open.
+///
+/// Note: cross-device `MemoryOpKind::Forget` sync ops currently use the frozen v1
+/// `MemoryForgetTarget` contract in `goat2-contracts/src/memory_sync.rs` (outside Lane M1).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ForgetTombstone {
@@ -412,6 +416,29 @@ pub fn read_forgotten_lines(root: &Path) -> Result<Vec<String>, MemoryError> {
         .filter(|l| !l.is_empty())
         .map(str::to_owned)
         .collect())
+}
+
+/// Migrates any legacy v1 plaintext `sentence` tombstones in `forgotten.jsonl` to salted
+/// shingle hashes + redacted labels in place, returning the number of migrated entries.
+pub fn migrate_legacy_plaintext_tombstones(root: &Path) -> Result<u32, MemoryError> {
+    let existing = read_tombstones(root)?;
+    let mut migrated: u32 = 0;
+    let mut updated = Vec::with_capacity(existing.len());
+    for ts in existing {
+        if ts.sentence.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+            let safe = ts.redacted_for_disk();
+            if safe.sentence.is_none() {
+                migrated = migrated.saturating_add(1);
+            }
+            updated.push(safe);
+        } else {
+            updated.push(ts);
+        }
+    }
+    if migrated > 0 {
+        write_tombstones(root, &updated)?;
+    }
+    Ok(migrated)
 }
 
 /// Appends `tombstone` (redacted to salted shingle hashes — zero plaintext sentence) to

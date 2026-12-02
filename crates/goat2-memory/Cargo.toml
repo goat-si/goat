@@ -11,6 +11,11 @@ publish = false
 name = "goat2_memory"
 path = "src/lib.rs"
 
+[features]
+default = []
+# Feature gate reserved for concrete ONNX Runtime (`ort` + `tokenizers`) wiring in M3 (`goat2-host`).
+semantic-onnx = []
+
 [dependencies]
 goat2-contracts = { path = "../goat2-contracts" }
 goat2-secret-redaction = { path = "../goat2-secret-redaction" }

@@ -53,8 +53,9 @@ use crate::episodic::{
 };
 use crate::forget::{
     ForgetTombstone, ThreadPurgeScope, append_tombstone, check_anti_resurrection,
-    is_superseded_by_whole_path_tombstone, merge_forgotten_lines, purge_files_and_history,
-    read_forgotten_lines, read_tombstones, scrub_content_against_tombstones,
+    is_superseded_by_whole_path_tombstone, merge_forgotten_lines,
+    migrate_legacy_plaintext_tombstones, purge_files_and_history, read_forgotten_lines,
+    read_tombstones, scrub_content_against_tombstones,
 };
 use crate::history::{
     AppendHistoryOptions, append_history_for_page, append_history_run, compute_unified_diff,
@@ -334,6 +335,7 @@ impl MemoryStore {
         fs::create_dir_all(&root)?;
 
         let device_id = sanitize_slug(&device_id.into());
+        let _ = migrate_legacy_plaintext_tombstones(&root)?;
         let has_existing_files = has_any_memory_files(&root)?;
         let index = MemoryIndex::open(&root, has_existing_files)?;
         let vector_index = VectorIndex::open(&root);
@@ -596,17 +598,47 @@ impl MemoryStore {
         // 0. Refuse NFC-vs-NFD and case-insensitive sibling path collisions.
         check_path_collision(&self.root, &info.path)?;
 
+        // Read existing content early so `ensure_ulid` preserves an existing page's ULID rather
+        // than minting a new ID when an edit omits frontmatter.
+        let existing = safe_read_to_string(&self.root, Path::new(&info.path))?;
+        let created = existing.is_none();
+        let old_bytes = existing.as_ref().map_or(0usize, String::len);
+        let previous_revision = existing.as_ref().map(|c| revision_for(c.as_bytes()));
+
         // Normalize line endings to LF before scanning, hashing, and writing.
         let mut content = normalize_lf(&req.content);
         let now_str = now_rfc3339();
         if opts.ensure_ulid {
-            let (with_ulid, _) = ensure_frontmatter_ulid(
-                &content,
-                Some(kind_to_str(info.kind)),
-                None,
-                Some(&now_str),
-            );
-            content = with_ulid;
+            if parse_frontmatter(&content).id().is_none()
+                && let Some(existing_id) = existing
+                    .as_deref()
+                    .and_then(|prev| parse_frontmatter(prev).id().map(str::to_owned))
+                    .filter(|id| crate::io::is_valid_ulid(id))
+            {
+                let fm = parse_frontmatter(&content);
+                if fm.body_start_offset > 0 {
+                    // Existing frontmatter block without `id:` -> insert preserved ULID.
+                    let after_open = content.find('\n').map_or(0, |i| i + 1);
+                    let mut rebuilt = String::with_capacity(content.len() + 40);
+                    rebuilt.push_str(&content[..after_open]);
+                    rebuilt.push_str(&format!("id: {existing_id}\n"));
+                    rebuilt.push_str(&content[after_open..]);
+                    content = rebuilt;
+                } else {
+                    content = format!(
+                        "---\nid: {existing_id}\nkind: {}\nupdated: {now_str}\n---\n\n{content}",
+                        kind_to_str(info.kind)
+                    );
+                }
+            } else {
+                let (with_ulid, _) = ensure_frontmatter_ulid(
+                    &content,
+                    Some(kind_to_str(info.kind)),
+                    None,
+                    Some(&now_str),
+                );
+                content = with_ulid;
+            }
         }
 
         // 1. Secret & PII refusal guard (never echoes secrets/PII)
@@ -638,12 +670,6 @@ impl MemoryStore {
                 tombstone_id: ts.tombstone_id.clone(),
             });
         }
-
-        // 4. Read existing content (symlink-safe)
-        let existing = safe_read_to_string(&self.root, Path::new(&info.path))?;
-        let created = existing.is_none();
-        let old_bytes = existing.as_ref().map_or(0usize, String::len);
-        let previous_revision = existing.as_ref().map(|c| revision_for(c.as_bytes()));
 
         // 5. Optimistic concurrency check
         if let Some(cur_content) = &existing {
@@ -743,7 +769,9 @@ impl MemoryStore {
         let sha = sha256_hex(content.as_bytes());
         let ts_ms = now_ms();
 
-        // 9. Append local page-ID history (per-file + 16 MiB global cap + 5m autosave coalesce)
+        // 9. Append local page-ID history (per-file + 16 MiB global cap + 5m autosave coalesce).
+        // When `pin_preimage` is set (Dreaming/Revert), also pin the after-image so 3-way reverse
+        // merge still has an exact base even after >20 later edits!
         append_history_for_page(
             &self.root,
             &page_id,
@@ -759,7 +787,7 @@ impl MemoryStore {
             self.config.history_max_versions,
             self.config.history_max_bytes_per_file,
             AppendHistoryOptions {
-                pinned: false,
+                pinned: opts.pin_preimage,
                 autosave: opts.autosave,
                 coalesce_window_secs: self.config.history_autosave_coalesce_secs,
                 global_max_bytes: self.config.history_global_max_bytes,
@@ -767,6 +795,7 @@ impl MemoryStore {
         )?;
 
         // 9b. Append run manifest to `.history/runs.jsonl` when content changed.
+        // Coalesced autosaves overwrite previous snapshots and are recorded as non-revertible.
         let recorded_run = if opts.record_run && existing.as_deref() != Some(content.as_str()) {
             let computed =
                 compute_unified_diff(&info.path, existing.as_deref().unwrap_or(""), &content);
@@ -790,7 +819,7 @@ impl MemoryStore {
                 actor: req.actor,
                 device_id: self.device_id.clone(),
                 summary,
-                revertible: true,
+                revertible: !opts.autosave,
                 reverted_by: None,
                 files: vec![MemoryHistoryRunFileDiff {
                     page_id,
@@ -1000,12 +1029,23 @@ impl MemoryStore {
             .map(normalize_logical_path);
 
         let tombstones = read_tombstones(&self.root)?;
-        let mut restored_files: Vec<String> = Vec::new();
-        let mut merged_with_later_edits: Vec<String> = Vec::new();
-        let mut skipped_tombstoned: u32 = 0;
-        let mut revert_diffs: Vec<MemoryHistoryRunFileDiff> = Vec::new();
         let now_str = now_rfc3339();
         let ts_ms = now_ms();
+
+        // Phase 1: Pre-validate every file's revisions, reverse-merge, tombstones, secrets, size
+        // caps, collisions, and hard budget BEFORE mutating any file on disk (atomic failure!).
+        struct PlannedRevertFile {
+            info: MemoryPathInfo,
+            page_id: String,
+            current: Option<String>,
+            final_content: Option<String>,
+            conflict_preimage: Option<String>,
+            had_later_edits: bool,
+            skip_all_tombstoned: bool,
+        }
+
+        let mut planned: Vec<PlannedRevertFile> = Vec::new();
+        let mut skipped_tombstoned: u32 = 0;
 
         for file_diff in &target_run.files {
             if let Some(ref filter) = normalized_filter
@@ -1031,42 +1071,63 @@ impl MemoryStore {
                 ),
                 None => None,
             };
+            // Distinguish `after_revision == None` (true Remove run) from an evicted after-image!
+            // If `after_revision` was recorded but its content is no longer in history, refuse
+            // rather than silently merging against an empty base.
             let after_content = match &file_diff.after_revision {
-                Some(rev) => {
+                Some(rev) => Some(
                     find_revision_content(&self.root, &file_diff.page_id, &info.path, rev)?
-                }
+                        .ok_or_else(|| {
+                            MemoryError::InvalidRequest(format!(
+                                "after-image revision `{rev}` for `{}` is no longer in history",
+                                info.path
+                            ))
+                        })?,
+                ),
                 None => None,
             };
 
-            let (desired_content, had_later_edits) =
+            let (desired_content, had_later_edits, had_conflicts) =
                 match (&before_content, &after_content, &current) {
                     (Some(before), Some(after), Some(cur)) => {
                         let merge = three_way_reverse_merge(before, after, cur);
-                        (Some(merge.merged), merge.had_later_edits)
+                        (
+                            Some(merge.merged),
+                            merge.had_later_edits,
+                            merge.had_conflicts,
+                        )
                     }
                     (Some(before), None, Some(cur)) => {
-                        // Target run removed the file; user later recreated it -> preserve user's later
-                        // edits merged with pre-removal content.
+                        // Target run was a `Remove`; user later recreated it.
                         let merge = three_way_reverse_merge(before, "", cur);
-                        (Some(merge.merged), merge.had_later_edits)
+                        (
+                            Some(merge.merged),
+                            merge.had_later_edits,
+                            merge.had_conflicts,
+                        )
                     }
-                    (Some(before), _, None) => (Some(before.clone()), false),
+                    (Some(before), _, None) => (Some(before.clone()), false, false),
                     (None, Some(after), Some(cur)) => {
                         if cur == after {
-                            (None, false)
+                            (None, false, false)
                         } else {
                             let merge = three_way_reverse_merge("", after, cur);
                             if merge.merged.trim().is_empty() {
-                                (None, merge.had_later_edits)
+                                (None, merge.had_later_edits, merge.had_conflicts)
                             } else {
-                                (Some(merge.merged), merge.had_later_edits)
+                                (
+                                    Some(merge.merged),
+                                    merge.had_later_edits,
+                                    merge.had_conflicts,
+                                )
                             }
                         }
                     }
-                    (None, None, _) | (None, _, None) => (None, false),
+                    (None, None, _) | (None, _, None) => (None, false, false),
                 };
 
-            // Enforce tombstone anti-resurrection check before writing anything back!
+            // Enforce tombstone anti-resurrection check before accepting candidate content.
+            let mut skip_all_tombstoned = false;
             let final_content: Option<String> = match desired_content {
                 Some(candidate) => {
                     if check_anti_resurrection(
@@ -1091,28 +1152,87 @@ impl MemoryStore {
                                 )
                                 .is_none() =>
                             {
-                                Some(clean)
+                                Some(normalize_lf(&clean))
                             }
                             _ => {
-                                // Entire content is tombstoned -> never resurrect!
-                                continue;
+                                skip_all_tombstoned = true;
+                                None
                             }
                         }
                     } else {
-                        Some(candidate)
+                        Some(normalize_lf(&candidate))
                     }
                 }
                 None => None,
             };
 
-            // Pin current pre-image before mutating so this revert itself is revertible!
+            // Validate write guards (collision, secrets/PII, per-file cap, hard budget) upfront!
+            if let Some(ref normalized) = final_content {
+                check_path_collision(&self.root, &info.path)?;
+                if let Err(rules) = scan_for_secrets(normalized) {
+                    return Err(MemoryError::SecretRefused { rules });
+                }
+                let cap = self.file_cap_for(&info);
+                if normalized.len() > cap {
+                    return Err(MemoryError::FileTooLarge {
+                        path: info.path.clone(),
+                        bytes: normalized.len() as u64,
+                        max_bytes: cap as u64,
+                    });
+                }
+                let old_bytes = current.as_ref().map_or(0u64, |c| c.len() as u64);
+                check_file_write_budget(
+                    &self.root,
+                    old_bytes,
+                    normalized.len() as u64,
+                    self.config.files_hard_bytes,
+                )?;
+            }
+
+            // If a true line-level conflict occurred, prepare the displaced pre-run content for
+            // `conflicts/<slug>/...` (scrubbed against tombstones & secrets so nothing leaks).
+            let conflict_preimage = if had_conflicts
+                && let Some(ref pre) = before_content
+                && let Some(clean_pre) =
+                    scrub_content_against_tombstones(&tombstones, &info.path, pre)
+                && scan_for_secrets(&clean_pre).is_ok()
+            {
+                Some(normalize_lf(&clean_pre))
+            } else {
+                None
+            };
+
+            planned.push(PlannedRevertFile {
+                info,
+                page_id: file_diff.page_id.clone(),
+                current,
+                final_content,
+                conflict_preimage,
+                had_later_edits,
+                skip_all_tombstoned,
+            });
+        }
+
+        // Phase 2: Apply all pre-validated file operations cleanly.
+        let mut restored_files: Vec<String> = Vec::new();
+        let mut merged_with_later_edits: Vec<String> = Vec::new();
+        let mut revert_diffs: Vec<MemoryHistoryRunFileDiff> = Vec::new();
+
+        for plan in planned {
+            if plan.skip_all_tombstoned {
+                continue;
+            }
+            let info = plan.info;
+            let current = plan.current;
             let current_rev = current.as_ref().map(|c| revision_for(c.as_bytes()));
+
+            // Pin current pre-image before mutating so this revert itself is revertible!
             if let (Some(cur_str), Some(cur_rev)) = (&current, &current_rev) {
-                let pinned = pin_history_revision(&self.root, &file_diff.page_id, cur_rev)?;
+                let pinned = pin_history_revision(&self.root, &plan.page_id, cur_rev)?;
                 if !pinned {
                     append_history_for_page(
                         &self.root,
-                        &file_diff.page_id,
+                        &plan.page_id,
                         &info.path,
                         MemoryHistoryEntry {
                             revision: cur_rev.clone(),
@@ -1134,11 +1254,25 @@ impl MemoryStore {
                 }
             }
 
-            if let Some(new_text) = final_content {
-                let normalized = normalize_lf(&new_text);
-                if let Err(rules) = scan_for_secrets(&normalized) {
-                    return Err(MemoryError::SecretRefused { rules });
+            // Surface any overlapping 3-way merge conflict as a non-destructive conflict file.
+            if let Some(conflict_body) = plan.conflict_preimage {
+                let conflict_path = format!(
+                    "conflicts/{}/{}-0-revert-{}.md",
+                    path_to_slug(&info.path),
+                    ts_ms,
+                    sanitize_slug(run_id)
+                );
+                if classify_path(&conflict_path).is_ok() {
+                    atomic_write(
+                        &self.root,
+                        Path::new(&conflict_path),
+                        conflict_body.as_bytes(),
+                    )?;
+                    self.reindex_regular_file(&conflict_path)?;
                 }
+            }
+
+            if let Some(normalized) = plan.final_content {
                 atomic_write(&self.root, Path::new(&info.path), normalized.as_bytes())?;
                 let new_rev = revision_for(normalized.as_bytes());
                 let new_sha = sha256_hex(normalized.as_bytes());
@@ -1237,7 +1371,7 @@ impl MemoryStore {
                 let computed =
                     compute_unified_diff(&info.path, current.as_deref().unwrap_or(""), "");
                 revert_diffs.push(MemoryHistoryRunFileDiff {
-                    page_id: file_diff.page_id.clone(),
+                    page_id: plan.page_id,
                     path: info.path.clone(),
                     before_revision: current_rev,
                     after_revision: None,
@@ -1248,7 +1382,7 @@ impl MemoryStore {
                 });
             }
 
-            if had_later_edits {
+            if plan.had_later_edits {
                 merged_with_later_edits.push(info.path.clone());
             }
             restored_files.push(info.path);
@@ -2546,10 +2680,10 @@ impl MemoryStore {
             updated_at: now_rfc3339(),
             memory_root_path: self.root.display().to_string(),
             semantic,
-            episodic_retention: MemoryEpisodicRetention::Days90,
-            dream_enabled: true,
-            dream_require_l1_approval: true,
-            dream_leader_device: Some(self.device_id.clone()),
+            episodic_retention: MemoryEpisodicRetention::default(),
+            dream_enabled: false,
+            dream_require_l1_approval: false,
+            dream_leader_device: None,
             dream_pending_sessions: 0,
             dream_last_run_at: None,
             dream_stage: None,

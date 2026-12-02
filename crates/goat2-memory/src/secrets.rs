@@ -144,10 +144,23 @@ fn contains_korean_pccc(content: &str) -> bool {
     false
 }
 
+/// Returns `true` if a `[MSRGD]\d{8}` candidate is actually a date-coded identifier
+/// like `S20261202` (`19xx`/`20xx` + valid `MM` + valid `DD`).
+fn is_date_coded_id(token: &str) -> bool {
+    let bytes = token.as_bytes();
+    if bytes.len() != 9 || !bytes[1..].iter().all(u8::is_ascii_digit) {
+        return false;
+    }
+    let year: u32 = token[1..5].parse().unwrap_or(0);
+    let month: u32 = token[5..7].parse().unwrap_or(0);
+    let day: u32 = token[7..9].parse().unwrap_or(0);
+    (1900..=2099).contains(&year) && (1..=12).contains(&month) && (1..=31).contains(&day)
+}
+
 fn contains_passport(content: &str) -> bool {
     let bytes = content.as_bytes();
     for m in KOREAN_PASSPORT_RE.find_iter(content) {
-        if has_ascii_word_boundaries(bytes, m.start(), m.end()) {
+        if has_ascii_word_boundaries(bytes, m.start(), m.end()) && !is_date_coded_id(m.as_str()) {
             return true;
         }
     }

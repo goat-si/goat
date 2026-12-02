@@ -2,9 +2,11 @@
 //! test embedder, int8 quantization helpers, and delete-safe `.index/bekko-vectors.*` store.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use goat2_contracts::{MemorySemanticState, MemorySemanticStatus};
 use serde::{Deserialize, Serialize};
@@ -85,24 +87,80 @@ impl BekkoOnnxConfig {
     }
 }
 
-/// Local `bekko-embedding-v1-a8m` ONNX embedder with graceful Exact+FTS5 fallback when
-/// disabled, missing model artifacts, failing SHA-256 verification, or built without ONNX runtime.
-#[derive(Debug, Clone)]
+/// Pluggable ONNX inference session backend injected by the host runtime (`goat2-host` M3
+/// `model_manager.rs` wires `ort` + `tokenizers` behind the `semantic-onnx` feature without
+/// mutating `Cargo.lock` during Lane M1).
+pub trait BekkoInferenceBackend: Send + Sync {
+    /// Loads the verified ONNX model and `tokenizer.json`, returning estimated resident RAM bytes.
+    fn load(&self, model_path: &Path, tokenizer_path: &Path) -> Result<u64, MemoryError>;
+    /// Unloads the in-memory session (used by the 10-minute idle auto-unload lifecycle).
+    fn unload(&self);
+    /// Returns `true` while the inference session is loaded and ready to embed.
+    fn is_loaded(&self) -> bool;
+    /// Produces `BEKKO_EMBEDDING_DIM` (384-dim) float32 embeddings for `texts`.
+    fn embed_batch(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, MemoryError>;
+}
+
+/// Local `bekko-embedding-v1-a8m` ONNX embedder managing artifact verification (model, tokenizer,
+/// and SHA-256), `prewarm()` / `unload()` lifecycle (`ReadyWarm` / `ReadyUnloaded`), and graceful
+/// Exact+FTS5 fallback (`Disabled` / `NotDownloaded` / `FallbackFtsOnly` / `Error`).
+///
+/// Note: concrete `ort` + `tokenizers` crate dependencies are wired by Lane M3
+/// (`crates/goat2-host/Cargo.toml` & `model_manager.rs`) via [`BekkoOnnxEmbedder::with_backend`]
+/// so Lane M1 keeps `Cargo.lock` untouched under `--locked`.
+#[derive(Clone)]
 pub struct BekkoOnnxEmbedder {
     config: BekkoOnnxConfig,
+    backend: Option<Arc<dyn BekkoInferenceBackend>>,
     resolved_model_path: Option<PathBuf>,
+    resolved_tokenizer_path: Option<PathBuf>,
     resolved_sha256: String,
     state: MemorySemanticState,
     last_error: Option<String>,
     ram_bytes: u64,
 }
 
+impl fmt::Debug for BekkoOnnxEmbedder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BekkoOnnxEmbedder")
+            .field("config", &self.config)
+            .field("has_backend", &self.backend.is_some())
+            .field("resolved_model_path", &self.resolved_model_path)
+            .field("resolved_tokenizer_path", &self.resolved_tokenizer_path)
+            .field("state", &self.state)
+            .field("last_error", &self.last_error)
+            .field("ram_bytes", &self.ram_bytes)
+            .finish()
+    }
+}
+
 impl BekkoOnnxEmbedder {
-    /// Creates a new Bekko embedder and inspects `config.model_dir` for artifacts.
+    /// Creates a new Bekko embedder without an attached runtime backend (verifies artifacts and
+    /// degrades cleanly to `FallbackFtsOnly` until a backend is attached via [`Self::with_backend`]).
     pub fn new(config: BekkoOnnxConfig) -> Self {
         let mut embedder = Self {
             config,
+            backend: None,
             resolved_model_path: None,
+            resolved_tokenizer_path: None,
+            resolved_sha256: String::new(),
+            state: MemorySemanticState::NotDownloaded,
+            last_error: None,
+            ram_bytes: 0,
+        };
+        embedder.refresh_status();
+        embedder
+    }
+
+    /// Creates a new Bekko embedder wired to an ONNX inference backend.
+    /// Starts in `ReadyUnloaded` once artifacts verify; call [`Self::prewarm`] to transition to
+    /// `ReadyWarm` (or `ReadyWarm` immediately if the backend is already loaded).
+    pub fn with_backend(config: BekkoOnnxConfig, backend: Arc<dyn BekkoInferenceBackend>) -> Self {
+        let mut embedder = Self {
+            config,
+            backend: Some(backend),
+            resolved_model_path: None,
+            resolved_tokenizer_path: None,
             resolved_sha256: String::new(),
             state: MemorySemanticState::NotDownloaded,
             last_error: None,
@@ -120,24 +178,77 @@ impl BekkoOnnxEmbedder {
         self.resolved_model_path.as_deref()
     }
 
+    pub fn resolved_tokenizer_path(&self) -> Option<&Path> {
+        self.resolved_tokenizer_path.as_deref()
+    }
+
     pub fn last_error(&self) -> Option<&str> {
         self.last_error.as_deref()
+    }
+
+    /// Loads the verified ONNX model + tokenizer into the attached backend, transitioning to
+    /// `MemorySemanticState::ReadyWarm`.
+    pub fn prewarm(&mut self) -> Result<(), MemoryError> {
+        self.refresh_status();
+        let (Some(model_path), Some(tokenizer_path)) = (
+            self.resolved_model_path.clone(),
+            self.resolved_tokenizer_path.clone(),
+        ) else {
+            return Err(MemoryError::IndexUnavailable(format!(
+                "bekko model artifacts unavailable (state: {:?})",
+                self.state
+            )));
+        };
+        let Some(backend) = self.backend.clone() else {
+            self.state = MemorySemanticState::FallbackFtsOnly;
+            return Err(MemoryError::IndexUnavailable(
+                "no ONNX inference backend attached; using Exact+FTS5 fallback".to_owned(),
+            ));
+        };
+        match backend.load(&model_path, &tokenizer_path) {
+            Ok(ram_bytes) => {
+                self.ram_bytes = ram_bytes;
+                self.state = MemorySemanticState::ReadyWarm;
+                self.last_error = None;
+                Ok(())
+            }
+            Err(err) => {
+                self.ram_bytes = 0;
+                self.state = MemorySemanticState::Error;
+                self.last_error = Some(err.to_string());
+                Err(err)
+            }
+        }
+    }
+
+    /// Unloads the attached ONNX inference session (10-minute idle auto-unload lifecycle),
+    /// transitioning from `ReadyWarm` to `ReadyUnloaded`.
+    pub fn unload(&mut self) {
+        if let Some(backend) = &self.backend {
+            backend.unload();
+        }
+        self.ram_bytes = 0;
+        if self.state == MemorySemanticState::ReadyWarm {
+            self.state = MemorySemanticState::ReadyUnloaded;
+        }
     }
 
     /// Re-inspects `model_dir` for `model_quantized.onnx` (or `model.onnx`) and `tokenizer.json`,
     /// verifying `expected_sha256` when configured.
     pub fn refresh_status(&mut self) {
         self.resolved_model_path = None;
+        self.resolved_tokenizer_path = None;
         self.resolved_sha256.clear();
         self.last_error = None;
-        self.ram_bytes = 0;
 
         if !self.config.enabled {
+            self.ram_bytes = 0;
             self.state = MemorySemanticState::Disabled;
             return;
         }
 
         if self.config.model_dir.as_os_str().is_empty() {
+            self.ram_bytes = 0;
             self.state = MemorySemanticState::NotDownloaded;
             return;
         }
@@ -151,11 +262,13 @@ impl BekkoOnnxEmbedder {
         } else if full_path.is_file() {
             full_path
         } else {
+            self.ram_bytes = 0;
             self.state = MemorySemanticState::NotDownloaded;
             return;
         };
 
         if !tokenizer_path.is_file() {
+            self.ram_bytes = 0;
             self.state = MemorySemanticState::NotDownloaded;
             return;
         }
@@ -170,6 +283,7 @@ impl BekkoOnnxEmbedder {
                     .filter(|s| !s.is_empty())
                     && !actual_sha.eq_ignore_ascii_case(expected)
                 {
+                    self.ram_bytes = 0;
                     self.state = MemorySemanticState::Error;
                     self.last_error = Some(format!(
                         "bekko model sha256 mismatch: expected {expected}, got {actual_sha}"
@@ -177,15 +291,25 @@ impl BekkoOnnxEmbedder {
                     return;
                 }
                 self.resolved_model_path = Some(model_path);
+                self.resolved_tokenizer_path = Some(tokenizer_path);
                 self.resolved_sha256 = actual_sha;
-                // ONNX runtime execution provider is feature-gated; degrade cleanly to Exact+FTS5.
-                self.state = MemorySemanticState::FallbackFtsOnly;
-                self.last_error = Some(
-                    "ONNX runtime backend is not enabled in this build; using Exact+FTS5 fallback"
-                        .to_owned(),
-                );
+                if let Some(backend) = &self.backend {
+                    if backend.is_loaded() {
+                        self.state = MemorySemanticState::ReadyWarm;
+                    } else {
+                        self.ram_bytes = 0;
+                        self.state = MemorySemanticState::ReadyUnloaded;
+                    }
+                } else {
+                    self.ram_bytes = 0;
+                    self.state = MemorySemanticState::FallbackFtsOnly;
+                    self.last_error = Some(
+                        "no ONNX inference backend attached; using Exact+FTS5 fallback".to_owned(),
+                    );
+                }
             }
             Err(err) => {
+                self.ram_bytes = 0;
                 self.state = MemorySemanticState::Error;
                 self.last_error = Some(format!("failed to read bekko model artifact: {err}"));
             }
@@ -222,6 +346,10 @@ impl Embedder for BekkoOnnxEmbedder {
 
     fn is_ready(&self) -> bool {
         matches!(self.state, MemorySemanticState::ReadyWarm)
+            && self
+                .backend
+                .as_ref()
+                .is_some_and(|backend| backend.is_loaded())
     }
 
     fn semantic_state(&self) -> MemorySemanticState {
@@ -232,7 +360,30 @@ impl Embedder for BekkoOnnxEmbedder {
         self.ram_bytes
     }
 
-    fn embed(&self, _texts: &[String]) -> Result<Vec<Vec<f32>>, MemoryError> {
+    fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, MemoryError> {
+        if self.is_ready()
+            && let Some(backend) = &self.backend
+        {
+            let mut vectors = backend.embed_batch(texts)?;
+            if vectors.len() != texts.len() {
+                return Err(MemoryError::IndexUnavailable(format!(
+                    "bekko backend returned {} vectors for {} inputs",
+                    vectors.len(),
+                    texts.len()
+                )));
+            }
+            for vec in &mut vectors {
+                if vec.len() != BEKKO_EMBEDDING_DIM {
+                    return Err(MemoryError::IndexUnavailable(format!(
+                        "bekko backend dimension mismatch: expected {BEKKO_EMBEDDING_DIM}, got {}",
+                        vec.len()
+                    )));
+                }
+                l2_normalize(vec);
+            }
+            return Ok(vectors);
+        }
+
         let reason = match self.state {
             MemorySemanticState::Disabled => "local semantic search is disabled".to_owned(),
             MemorySemanticState::NotDownloaded => format!(
@@ -250,11 +401,15 @@ impl Embedder for BekkoOnnxEmbedder {
                 .last_error
                 .clone()
                 .unwrap_or_else(|| "bekko model failed verification".to_owned()),
-            MemorySemanticState::FallbackFtsOnly
-            | MemorySemanticState::ReadyUnloaded
-            | MemorySemanticState::ReadyWarm => self.last_error.clone().unwrap_or_else(|| {
-                "bekko ONNX runtime unavailable; falling back to Exact+FTS5".to_owned()
-            }),
+            MemorySemanticState::ReadyUnloaded => {
+                "bekko ONNX session is unloaded; call prewarm() or use Exact+FTS5 fallback"
+                    .to_owned()
+            }
+            MemorySemanticState::FallbackFtsOnly | MemorySemanticState::ReadyWarm => {
+                self.last_error.clone().unwrap_or_else(|| {
+                    "bekko ONNX runtime unavailable; falling back to Exact+FTS5".to_owned()
+                })
+            }
         };
         Err(MemoryError::IndexUnavailable(reason))
     }
