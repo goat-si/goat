@@ -3687,3 +3687,10 @@ Pure TS/Web slice wiring v1 thread context chip drag-and-drop into `V1ThreadComp
 | GOAT 2 | GOAT 1 (`916b5ccc1b2`) | Treatment |
 |---|---|---|
 | `apps/web/src/v1/seam/goat2/sidebar/{ThreadSidebarList.tsx,ThreadSidebarVirtualList.tsx}` | `apps/web/src/components/sidebar/sidebarPartition.ts:193-209`, `packages/client-runtime/src/state/threadListPriority.ts:214-225` | Adapted the partition precedence: snoozed, Priority, explicitly settled, pinned, then active. An explicit `settledOverride: "active"` beats automatic settlement from a null priority rank; reopened rows sort with `sortThreadsForSidebar` before the settled Threads shelf in both plain and virtualized lists. Host cards continue to persist the override; no host rank is synthesized. |
+
+### Mobile usage period totals (S13)
+
+`apps/mobile/src/features/usage/{UsageRouteScreen,UsageRouteSections}.tsx` adapt the chart card,
+provider colors and empty state from `origin/dev` `064e2b2814d05951c0493410f04582e56ea94243`,
+`apps/mobile/src/features/usage/UsageRouteScreen.tsx:553-612`. The period-only card and caption are
+new for the GOAT 2 ledger's missing day-by-model intersection; v1 has no equivalent card there.

@@ -1,4 +1,7 @@
 {
+  "fb905b3823736278": "{model}, {period}",
+  "11a5a798041da0a8": "{tokens} tokens",
+  "ed6bb7819c246893": "Daily usage by model isn't available yet. This shows the total for the period.",
   "0df2005b6be2aa79": "Mientras esté en pausa, los agentes no podrán leer ni guardar recuerdos de GOAT en este entorno. Los mensajes de ese período se excluirán de los resúmenes posteriores. Una solicitud que ya se estaba enviando cuando pausaste puede terminar igualmente.",
   "bff6d8d7d2ebfda1": "Se ha actualizado la configuración de memoria.",
   "fc747df3adbcb304": "Usar la memoria de GOAT en las conversaciones",

@@ -106,6 +106,35 @@ function UsageScreen(props: {
   const sourceMessages = usageSourceMessages(
     selectedEnvironments.flatMap((environment) => environment.summary?.sources ?? []),
   );
+  const selectedModel = merged.models.length === 1 ? merged.models[0] : undefined;
+  const summaries = selectedEnvironments.flatMap((environment) =>
+    environment.summary === null ? [] : [environment.summary],
+  );
+  const periodOnlyModel =
+    selectedModel !== undefined &&
+    (merged.totalTokens > 0 || merged.costUsd > 0) &&
+    summaries.every((summary) => {
+      if (summary.buckets.length === 0 && (summary.periodModels?.length ?? 0) === 0) return true;
+      const include = summary.modelFilter?.include;
+      return (
+        include?.length === 1 &&
+        include[0]?.model === selectedModel.model &&
+        (include[0].provider === undefined || include[0].provider === selectedModel.provider)
+      );
+    }) &&
+    summaries.some(
+      (summary) =>
+        (summary.periodModels?.length ?? 0) > 0 &&
+        summary.sources.some(
+          (source) =>
+            source.status === "partial" &&
+            source.message?.includes(
+              "Daily breakdown for this usage is not available from the host usage ledger.",
+            ),
+        ),
+    )
+      ? selectedModel
+      : undefined;
   const canReadDiagnostics = selectedEnvironments.some(
     (environment) => environment.canReadDiagnostics,
   );
@@ -238,7 +267,11 @@ function UsageScreen(props: {
   ) : null;
 
   return (
-    <SettingsScreen title={gt("Usage")} trailing={environmentFilter} workspaceRoot={props.workspace}>
+    <SettingsScreen
+      title={gt("Usage")}
+      trailing={environmentFilter}
+      workspaceRoot={props.workspace}
+    >
       {Platform.OS === "ios" ? (
         <NativeStackScreenOptions
           optionsVersion={JSON.stringify({ showEnvironmentFilter, filterIcon, environmentActions })}
@@ -342,9 +375,12 @@ function UsageScreen(props: {
               <ChatGptUsageSummary selectedEnvironmentIds={selectedEnvironmentIds} />
               {merged.duplicateSources.length > 0 ? (
                 <Text className="text-sm text-foreground-muted">
-                  {gt("Counted once across environments sharing a transcript directory: {sources}", {
-                    sources: merged.duplicateSources.join(", "),
-                  })}
+                  {gt(
+                    "Counted once across environments sharing a transcript directory: {sources}",
+                    {
+                      sources: merged.duplicateSources.join(", "),
+                    },
+                  )}
                 </Text>
               ) : null}
               {isPending ? (
@@ -388,6 +424,8 @@ function UsageScreen(props: {
                           untilDay={window.untilDay}
                           isPast24Hours={isPast24Hours}
                           timeZone={window.timeZone}
+                          periodOnlyModel={periodOnlyModel}
+                          periodLabel={windowDays === 1 ? "24h" : `${windowDays}d`}
                         />
                       </UsageDim>
                     ) : null}
@@ -404,6 +442,7 @@ function UsageScreen(props: {
                         merged={merged}
                         isPast24Hours={isPast24Hours}
                         isSnapshot={isGoat2Snapshot}
+                        periodOnly={periodOnlyModel !== undefined}
                       />
                       <CostSection merged={merged} />
                     </UsageDim>

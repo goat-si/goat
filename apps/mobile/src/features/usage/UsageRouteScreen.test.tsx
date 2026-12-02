@@ -94,10 +94,7 @@ vi.mock("@react-navigation/native", () => ({
 
 vi.mock("@effect/atom-react", () => ({
   useAtomValue: (atom: unknown) => {
-    if (
-      atom === mockState.presentationsAtom ||
-      atom === mockState.presentationsWithProvidersAtom
-    ) {
+    if (atom === mockState.presentationsAtom || atom === mockState.presentationsWithProvidersAtom) {
       return mockState.presentations;
     }
     return new Map();
@@ -238,6 +235,12 @@ vi.mock("./ChatGptUsageSummary", () => ({
 
 vi.mock("./UsageDailyChart", () => ({
   UsageDailyChart: () => <div data-testid="usage-daily-chart" />,
+}));
+
+vi.mock("./UsageRouteSections", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./UsageRouteSections")>()),
+  // The Reanimated Babel plugin injects a native require for ShareBar's `segment.value` in Node.
+  CostSection: () => null,
 }));
 
 vi.mock("./UsageLimitsSection", () => ({
@@ -424,6 +427,22 @@ function makeUsageView(options: {
     isPending: options.isPending ?? false,
     isPartial: false,
     refresh: vi.fn(async () => {}),
+  };
+}
+
+function makeFilteredPeriodSummary(): UsageSummary {
+  const summary = makeUsageSummary("goat2:usage-ledger");
+  const { day: _day, ...periodModel } = summary.buckets[0]!;
+  return {
+    ...summary,
+    buckets: [],
+    periodModels: [periodModel],
+    modelFilter: { include: [{ provider: "codex", model: "gpt-5.4" }] },
+    sources: summary.sources.map((source) => ({
+      ...source,
+      status: "partial" as const,
+      message: "Daily breakdown for this usage is not available from the host usage ledger.",
+    })),
   };
 }
 
@@ -617,6 +636,72 @@ describe("UsageRouteScreen", () => {
         btn90d?.click();
       });
       expect(findButton(view.container, "90d")?.getAttribute("aria-selected")).toBe("true");
+    } finally {
+      view.cleanup();
+    }
+  });
+
+  it("shows the filtered model period total instead of an empty daily chart", () => {
+    mockState.tabParam = "usage";
+    mockState.usageView = makeUsageView({ summary: makeFilteredPeriodSummary() });
+    const view = renderScreen();
+    try {
+      expect(view.container.querySelectorAll('[data-testid="usage-daily-chart"]')).toHaveLength(0);
+      expect(view.container.textContent).toContain(
+        "Daily usage by model isn't available yet. This shows the total for the period.",
+      );
+      expect(view.container.textContent).toContain("gpt-5.4, 30d");
+      expect(view.container.textContent).toContain("120K tokens");
+      expect(view.container.textContent).toContain("$1.25");
+      expect(view.container.textContent).not.toContain("No activity in this window.");
+      expect(view.container.textContent).not.toContain("0 per active day");
+    } finally {
+      view.cleanup();
+    }
+  });
+
+  it("keeps the empty state for zero totals and the chart for all models", () => {
+    mockState.tabParam = "usage";
+    const filtered = makeFilteredPeriodSummary();
+    mockState.usageView = makeUsageView({ summary: { ...filtered, periodModels: [] } });
+    const empty = renderScreen();
+    try {
+      expect(empty.container.textContent).toContain("No activity in this window.");
+      expect(empty.container.textContent).not.toContain(
+        "Daily usage by model isn't available yet.",
+      );
+    } finally {
+      empty.cleanup();
+    }
+
+    mockState.usageView = makeUsageView({ summary: makeUsageSummary("goat2:usage-ledger") });
+    const all = renderScreen();
+    try {
+      expect(all.container.querySelectorAll('[data-testid="usage-daily-chart"]')).toHaveLength(1);
+      expect(all.container.textContent).not.toContain("Daily usage by model isn't available yet.");
+    } finally {
+      all.cleanup();
+    }
+  });
+
+  it("keeps the real daily chart for a filtered model when only another breakdown is partial", () => {
+    mockState.tabParam = "usage";
+    const summary = makeUsageSummary("goat2:usage-ledger");
+    mockState.usageView = makeUsageView({
+      summary: {
+        ...summary,
+        modelFilter: { include: [{ provider: "codex", model: "gpt-5.4" }] },
+        sources: summary.sources.map((source) => ({
+          ...source,
+          status: "partial" as const,
+          message: "Hourly breakdown is unavailable.",
+        })),
+      },
+    });
+    const view = renderScreen();
+    try {
+      expect(view.container.querySelectorAll('[data-testid="usage-daily-chart"]')).toHaveLength(1);
+      expect(view.container.textContent).not.toContain("Daily usage by model isn't available yet.");
     } finally {
       view.cleanup();
     }
