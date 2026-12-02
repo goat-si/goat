@@ -90,5 +90,7 @@
   "61ee56caa5880fae": "Rechner des Ausführenden",
   "0158b772ab348c18": "Letzte Aktualisierung",
   "b949b3f1ed6bb373": "Bericht des Ausführenden erhalten",
-  "a7a2c522026264c0": "Bericht des Ausführenden fehlt"
+  "a7a2c522026264c0": "Bericht des Ausführenden fehlt",
+  "79b4237ac6a4d271": "Erneuter Versuch fehlgeschlagen: {error}",
+  "1c79d42e902ff431": "Erneut versuchen"
 }

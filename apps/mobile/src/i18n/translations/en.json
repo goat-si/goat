@@ -90,5 +90,7 @@
   "61ee56caa5880fae": "Worker machine",
   "0158b772ab348c18": "Latest update",
   "b949b3f1ed6bb373": "Worker report received",
-  "a7a2c522026264c0": "Worker report missing"
+  "a7a2c522026264c0": "Worker report missing",
+  "79b4237ac6a4d271": "Could not retry: {error}",
+  "1c79d42e902ff431": "Retry"
 }

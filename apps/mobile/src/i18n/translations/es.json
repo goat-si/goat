@@ -90,5 +90,7 @@
   "61ee56caa5880fae": "Equipo del agente de trabajo",
   "0158b772ab348c18": "Última actualización",
   "b949b3f1ed6bb373": "Informe del agente recibido",
-  "a7a2c522026264c0": "Falta el informe del agente"
+  "a7a2c522026264c0": "Falta el informe del agente",
+  "79b4237ac6a4d271": "No se pudo reintentar: {error}",
+  "1c79d42e902ff431": "Reintentar"
 }

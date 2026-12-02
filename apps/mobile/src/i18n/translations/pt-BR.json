@@ -90,5 +90,7 @@
   "61ee56caa5880fae": "Máquina do agente executor",
   "0158b772ab348c18": "Última atualização",
   "b949b3f1ed6bb373": "Relatório do agente recebido",
-  "a7a2c522026264c0": "Relatório do agente ausente"
+  "a7a2c522026264c0": "Relatório do agente ausente",
+  "79b4237ac6a4d271": "Não foi possível tentar novamente: {error}",
+  "1c79d42e902ff431": "Tentar novamente"
 }
