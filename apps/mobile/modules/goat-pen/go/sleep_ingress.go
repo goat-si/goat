@@ -224,6 +224,16 @@ func (s *SleepIngress) PullFromRelayJSON(id *mobile.Identity, baseURL, accountID
 	return string(raw), nil
 }
 
+// PullSleepIngressFromRelayJSON is a package-level wrapper around SleepIngress.PullFromRelayJSON so Swift invokes
+// it as a plain C function (PenbridgePullSleepIngressFromRelayJSON), avoiding ObjC selector preposition splitting
+// differences across Xcode versions.
+func PullSleepIngressFromRelayJSON(ingress *SleepIngress, id *mobile.Identity, baseURL, accountID, deviceID, cursor string, limit int, autoAck bool, timeoutMs int) (string, error) {
+	if ingress == nil {
+		return "", errors.New("penbridge: sleep ingress is required")
+	}
+	return ingress.PullFromRelayJSON(id, baseURL, accountID, deviceID, cursor, limit, autoAck, timeoutMs)
+}
+
 // Stop cancels in-flight pulls and zeroes the underlying P-256 key material and buffered envelopes.
 func (s *SleepIngress) Stop() {
 	s.mu.Lock()

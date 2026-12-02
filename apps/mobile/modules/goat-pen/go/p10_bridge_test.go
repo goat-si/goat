@@ -425,9 +425,12 @@ func TestSleepIngressBridgeRelayPullOpenAndStop(t *testing.T) {
 		t.Fatalf("postOut = %s err=%v", postRaw, err)
 	}
 
-	pullRaw, err := ing.PullFromRelayJSON(phoneID, srv.URL, "acct_s1", "dev_s1", "", 10, true, 5000)
+	if _, err := PullSleepIngressFromRelayJSON(nil, phoneID, srv.URL, "acct_s1", "dev_s1", "", 10, false, 5000); err == nil {
+		t.Fatal("PullSleepIngressFromRelayJSON(nil, ...) unexpectedly succeeded")
+	}
+	pullRaw, err := PullSleepIngressFromRelayJSON(ing, phoneID, srv.URL, "acct_s1", "dev_s1", "", 10, true, 5000)
 	if err != nil {
-		t.Fatalf("PullFromRelayJSON: %v", err)
+		t.Fatalf("PullSleepIngressFromRelayJSON: %v", err)
 	}
 	var pullOut sleepRelayPullJSON
 	if err := json.Unmarshal([]byte(pullRaw), &pullOut); err != nil {

@@ -149,6 +149,11 @@ export interface SleepRelayPulledItem {
 export type SleepRelayItem = SleepRelayPulledItem;
 export interface SleepRelayPullResult {
   items: SleepRelayPulledItem[];
+  /**
+   * Envelope IDs rejected during decrypt/auth/replay validation.
+   * Do NOT acknowledge rejectedIds blindly: with autoAck=false, an unacknowledged
+   * envelope redelivered in the same process session is flagged as a replay until restart.
+   */
   rejectedIds: string[];
   rejectedCount: number;
   lastError: string;

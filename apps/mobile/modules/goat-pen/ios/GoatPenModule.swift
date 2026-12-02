@@ -560,7 +560,7 @@ public class GoatPenModule: Module {
           let timeoutMs = try self.intOption(options, "timeoutMs", defaultValue: 15000)
           let identity = try makeIdentity(decodeKey(noiseKey))
           var error: NSError?
-          let raw = ingress.pullFromRelayJSON(identity, baseURL: baseUrl, accountID: accountId, deviceID: deviceId, cursor: cursor, limit: limit, autoAck: autoAck, timeoutMs: timeoutMs, error: &error)
+          let raw = PenbridgePullSleepIngressFromRelayJSON(ingress, identity, baseUrl, accountId, deviceId, cursor, limit, autoAck, timeoutMs, &error)
           if let error { throw error }
           promise.resolve(raw)
         } catch {
