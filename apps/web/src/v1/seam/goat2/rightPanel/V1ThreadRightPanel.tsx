@@ -10,9 +10,18 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactN
 import type { PreviewSessionSnapshot } from "@goat/contracts";
 import type { PullRequestSummary } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
+import { useWebT } from "../../../../i18n/index.ts";
 import { RightPanelTabs } from "../../../components/RightPanelTabs";
 import { RightPanelSheet } from "../../../components/RightPanelSheet";
-import { ArchiveIcon, UndoIcon } from "../../../components/solar";
+import {
+  ArchiveIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  EllipsisIcon,
+  ExternalLinkIcon,
+  MessagesSquareIcon,
+  UndoIcon,
+} from "../../../components/solar";
 import { Button } from "../../../components/ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../../components/ui/popover";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
@@ -347,6 +356,7 @@ function PresentRightPanel(
   },
 ) {
   const { panel, animationsActive, durationMs } = props;
+  const webT = useWebT();
   const { ref, open, maximized, sheet } = panel;
   const state = useRightPanelStore((s) => selectThreadRightPanelState(s.byThreadKey, ref));
   const inlineSize = usePreviewPanelInlineSize({
@@ -450,9 +460,11 @@ function PresentRightPanel(
     label: sideChatPermanentLabels?.get(card.id) ?? card.title,
     summary: sideChatSummariesByThreadId[card.id] ?? null,
   }));
-  const [archiveDrawerOpen, setArchiveDrawerOpen] = useState(false);
+  const [sideChatMenuOpen, setSideChatMenuOpen] = useState(false);
+  const [archivedListExpanded, setArchivedListExpanded] = useState(false);
   const handleRestoreArchivedSideChat = (threadId: string, label: string) => {
-    setArchiveDrawerOpen(false);
+    setSideChatMenuOpen(false);
+    setArchivedListExpanded(false);
     if (props.onRestoreSideChat) {
       props.onRestoreSideChat(threadId, label);
       return;
@@ -461,71 +473,8 @@ function PresentRightPanel(
       void restoreSideChat(client, parentCardId, threadId, label);
     }
   };
-  const archivedSideChatsControl =
-    archivedSideChats.length > 0 ? (
-      <Popover open={archiveDrawerOpen} onOpenChange={setArchiveDrawerOpen}>
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <PopoverTrigger
-                render={
-                  <Button
-                    type="button"
-                    size="icon-xs"
-                    variant="ghost-muted"
-                    aria-label={`Archived side chats (${archivedSideChats.length})`}
-                    data-side-chat-archive-trigger=""
-                    className="[-webkit-app-region:no-drag]"
-                  />
-                }
-              />
-            }
-          >
-            <ArchiveIcon className="size-3.5" />
-          </TooltipTrigger>
-          <TooltipPopup side="bottom">
-            {`Archived side chats (${archivedSideChats.length})`}
-          </TooltipPopup>
-        </Tooltip>
-        <PopoverPopup
-          align="end"
-          side="bottom"
-          sideOffset={6}
-          padding="compact"
-          width="sm"
-          data-side-chat-archive-drawer=""
-        >
-          <div className="mb-1.5 flex items-center justify-between px-1">
-            <span className="text-xs font-medium text-muted-foreground">Archived side chats</span>
-            <span className="text-2xs tabular-nums text-muted-foreground">{archivedSideChats.length}</span>
-          </div>
-          <ul className="m-0 flex max-h-64 list-none flex-col gap-0.5 overflow-y-auto p-0">
-            {archivedSideChats.map((entry) => (
-              <li key={entry.threadId} className="list-none">
-                <button
-                  type="button"
-                  data-archived-side-chat={entry.threadId}
-                  onClick={() => handleRestoreArchivedSideChat(entry.threadId, entry.label)}
-                  className="group flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                >
-                  <span className="shrink-0 font-medium text-foreground">{entry.label}</span>
-                  <span className="min-w-0 flex-1 truncate text-muted-foreground">
-                    {entry.summary ?? "No messages"}
-                  </span>
-                  <span className="inline-flex shrink-0 items-center gap-1 text-2xs font-medium text-muted-foreground group-hover:text-foreground">
-                    <UndoIcon aria-hidden className="size-3" />
-                    Restore
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        </PopoverPopup>
-      </Popover>
-    ) : null;
   const layoutControls = open ? (
     <div className="mr-px flex items-center gap-0.5">
-      {archivedSideChatsControl}
       <PanelLayoutControls
         showThreadPanelControl={false}
         showTerminalControl={false}
@@ -547,6 +496,140 @@ function PresentRightPanel(
     </div>
   ) : null;
   const activeSideChat = activeSurface ? sideChatThreadId(activeSurface) : null;
+  const hasTopSideChatActions = Boolean(
+    props.onNewSideChat || (props.onOpenSideChatThread && activeSideChat !== null),
+  );
+  const showSideChatOverflow =
+    hasTopSideChatActions || archivedSideChats.length > 0;
+  const sideChatOverflowMenu =
+    showSideChatOverflow && activeSideChat !== null ? (
+      <div className="pointer-events-none absolute top-1.5 right-2 z-10 flex items-center">
+        <Popover
+          open={sideChatMenuOpen}
+          onOpenChange={(nextOpen) => {
+            setSideChatMenuOpen(nextOpen);
+            if (!nextOpen) setArchivedListExpanded(false);
+          }}
+        >
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <PopoverTrigger
+                  render={
+                    <Button
+                      type="button"
+                      size="icon-xs"
+                      variant="ghost-muted"
+                      aria-label={webT("sideChat.overflow.moreActions")}
+                      aria-haspopup="menu"
+                      aria-expanded={sideChatMenuOpen}
+                      data-side-chat-overflow-trigger=""
+                      className="pointer-events-auto [-webkit-app-region:no-drag]"
+                    />
+                  }
+                />
+              }
+            >
+              <EllipsisIcon aria-hidden="true" className="size-3.5" />
+            </TooltipTrigger>
+            <TooltipPopup side="bottom">
+              {webT("sideChat.overflow.moreActions")}
+            </TooltipPopup>
+          </Tooltip>
+          <PopoverPopup
+            align="end"
+            side="bottom"
+            sideOffset={6}
+            padding="compact"
+            width="sm"
+            data-side-chat-overflow-menu=""
+          >
+            <div className="flex flex-col gap-0.5">
+              {props.onNewSideChat ? (
+                <button
+                  type="button"
+                  data-side-chat-menu-new=""
+                  onClick={() => {
+                    setSideChatMenuOpen(false);
+                    setArchivedListExpanded(false);
+                    props.onNewSideChat?.();
+                  }}
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                >
+                  <MessagesSquareIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+                  <span className="min-w-0 flex-1 truncate">{webT("sideChat.overflow.newSideChat")}</span>
+                </button>
+              ) : null}
+              {props.onOpenSideChatThread ? (
+                <button
+                  type="button"
+                  data-side-chat-menu-open-full=""
+                  onClick={() => {
+                    setSideChatMenuOpen(false);
+                    setArchivedListExpanded(false);
+                    props.onOpenSideChatThread?.(activeSideChat);
+                  }}
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                >
+                  <ExternalLinkIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+                  <span className="min-w-0 flex-1 truncate">{webT("sideChat.overflow.openFullThread")}</span>
+                </button>
+              ) : null}
+              {archivedSideChats.length > 0 ? (
+                <>
+                  {hasTopSideChatActions ? (
+                    <div role="separator" className="my-1 h-px bg-border/60" />
+                  ) : null}
+                  <button
+                    type="button"
+                    aria-expanded={archivedListExpanded}
+                    data-side-chat-archived-toggle=""
+                    onClick={() => setArchivedListExpanded((prev) => !prev)}
+                    className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs font-medium text-foreground transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                  >
+                    <ArchiveIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+                    <span className="min-w-0 flex-1 truncate tabular-nums">
+                      {webT("sideChat.overflow.archivedCount", { count: archivedSideChats.length })}
+                    </span>
+                    {archivedListExpanded ? (
+                      <ChevronDownIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+                    ) : (
+                      <ChevronRightIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+                    )}
+                  </button>
+                  {archivedListExpanded ? (
+                    <ul
+                      data-side-chat-archive-drawer=""
+                      className="m-0 mt-0.5 flex max-h-60 list-none flex-col gap-0.5 overflow-y-auto border-t border-border/60 p-0 pt-1"
+                    >
+                      {archivedSideChats.map((entry) => (
+                        <li key={entry.threadId} className="list-none">
+                          <button
+                            type="button"
+                            data-archived-side-chat={entry.threadId}
+                            onClick={() => handleRestoreArchivedSideChat(entry.threadId, entry.label)}
+                            className="group flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                          >
+                            <span className="shrink-0 font-medium text-foreground">{entry.label}</span>
+                            <span className="min-w-0 flex-1 truncate text-muted-foreground">
+                              {entry.summary ?? webT("sideChat.overflow.noMessages")}
+                            </span>
+                            <span className="inline-flex shrink-0 items-center gap-1 text-2xs font-medium text-muted-foreground group-hover:text-foreground">
+                              <UndoIcon aria-hidden="true" className="size-3" />
+                              {webT("sideChat.overflow.restore")}
+                            </span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                </>
+              ) : null}
+            </div>
+          </PopoverPopup>
+        </Popover>
+      </div>
+    ) : null;
   const sideChatTabs = useMemo(
     () => state.surfaces.flatMap((surface) => {
       const threadId = sideChatThreadId(surface);
@@ -555,13 +638,17 @@ function PresentRightPanel(
     [state.surfaces],
   );
   const unreadSurfaceIds = useSideChatUnread(sideChatTabs, open ? activeSideChat : null, props.sideChatParent?.cards ?? NO_CARDS);
-  // v1's singleton side-chat surface never shows here: useSideChats reconciles it away (P3-T).
-  // The terminal tab runs the drawer's atom commands (write, resize) in the app registry, as V1ThreadTerminal does.
+  // The terminal tab runs the drawer's atom commands (write, resize) in the app registry.
   const content = activeSurface === null ? null : activeSurface.kind === "agents" ? (
     open ? props.agentsSurface?.(activeSurface.selectedAgentKey, activeSurface.selectionRevision) ?? null : null
   ) : activeSurface.kind === "side-chat" ? (
     props.sideChat && activeSideChat !== null
-      ? <div data-right-panel="side-chat" className="flex min-h-0 flex-1 flex-col">{props.sideChat(activeSideChat)}</div>
+      ? (
+        <div data-right-panel="side-chat" className="relative flex min-h-0 flex-1 flex-col">
+          {sideChatOverflowMenu}
+          {props.sideChat(activeSideChat)}
+        </div>
+      )
       : null
   ) : activeSurface.kind === "terminal" && hasWorkspace && props.threadId !== null && client !== null ? (
     <AppAtomRegistryProvider><PersistentThreadTerminalPanel

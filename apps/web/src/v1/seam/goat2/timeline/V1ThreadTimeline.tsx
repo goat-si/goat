@@ -125,6 +125,8 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput {
   readonly botName?: string | null | undefined;
   /** Optional locale override for Computer Use history receipt rows. */
   readonly locale?: CuaLocale | undefined;
+  /** Optional explicit resume handler for the active Esc emergency-stop history line. */
+  readonly onResumeComputerUse?: (() => void | Promise<unknown>) | undefined;
 }
 
 const RUN_STATUS: Record<string, OrchestrationV2RunStatus> = {
@@ -171,7 +173,12 @@ const reportedUndecodable = new Set<string>();
 
 export function renderComputerUseHistoryEntry(
   entry: ComputerUseHistoryEntry,
-  options: { readonly botName?: string | null; readonly locale?: CuaLocale },
+  options: {
+    readonly botName?: string | null;
+    readonly locale?: CuaLocale;
+    readonly onResume?: () => void;
+    readonly resuming?: boolean;
+  },
 ): ReactNode {
   if (entry.kind === "approval_receipt") {
     return (
@@ -188,6 +195,8 @@ export function renderComputerUseHistoryEntry(
     <ComputerUseEscStopHistoryLine
       targetSummary={entry.targetSummary}
       timestampLabel={entry.timestampLabel}
+      {...(options.onResume !== undefined ? { onResume: options.onResume } : {})}
+      {...(options.resuming !== undefined ? { resuming: options.resuming } : {})}
       {...(options.locale !== undefined ? { locale: options.locale } : {})}
     />
   );
@@ -243,6 +252,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     skills,
     botName,
     locale,
+    onResumeComputerUse,
   } = props;
   const webT = useWebT();
   const listRef = useRef<LegendListRef | null>(null);
@@ -333,6 +343,46 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     client ? () => client.getSnapshot().connection === "open" : READ_FALSE,
     READ_FALSE,
   );
+  const computerUseStopped = useSyncExternalStore(
+    client ? client.subscribe : NO_SUBSCRIBE,
+    client ? () => client.getSnapshot().computerUseState?.emergencyStopped === true : READ_FALSE,
+    READ_FALSE,
+  );
+  const [resumingComputerUse, setResumingComputerUse] = useState(false);
+  const resumeComputerUseSeqRef = useRef(0);
+  const handleResumeComputerUse = () => {
+    if (resumingComputerUse) return;
+    if (!onResumeComputerUse && (!client || !connected)) return;
+    const seq = resumeComputerUseSeqRef.current + 1;
+    resumeComputerUseSeqRef.current = seq;
+    setResumingComputerUse(true);
+    const pendingResume = onResumeComputerUse
+      ? Promise.resolve(onResumeComputerUse())
+      : client
+        ? client.resumeComputerUse().then((result) => {
+            if (!result.ok) {
+              toastManager.add({
+                type: "error",
+                title: "Could not resume computer use",
+                description: result.error?.message || "The host did not resume computer use.",
+              });
+            }
+          })
+        : Promise.resolve();
+    void pendingResume
+      .catch((err: unknown) => {
+        toastManager.add({
+          type: "error",
+          title: "Could not resume computer use",
+          description: err instanceof Error ? err.message : "The host did not resume computer use.",
+        });
+      })
+      .finally(() => {
+        if (resumeComputerUseSeqRef.current === seq) {
+          setResumingComputerUse(false);
+        }
+      });
+  };
 
   // v1 ChatView.tsx:3481 / useChatTerminalActions.ts:308-315: run fenced shell blocks in a drawer terminal.
   const canRunShell = onRunShellCommand !== undefined || (client !== null && Boolean(cwd) && !stopped);
@@ -363,6 +413,12 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   // 60fps, no task over 50 ms).
   const projectedLines = useMemo(() => projectGoat2Lines(threadId, lines, childCards), [threadId, lines, childCards]);
   const screenCellImages = cachedScreenCellImagesByToolItem(lines);
+  let latestEscStopAttachmentId: string | null = null;
+  for (const [attachmentId, entry] of projectedLines.computerUseHistoryByAttachmentId) {
+    if (entry.kind === "esc_stop") {
+      latestEscStopAttachmentId = attachmentId;
+    }
+  }
   const renderCuaOrHtmlRow =
     projectedLines.computerUseHistoryByAttachmentId.size > 0
       ? (row: Extract<MessagesTimelineRow, { kind: "html-render" }>) => {
@@ -370,9 +426,16 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
             row.htmlRender.attachmentId,
           );
           if (cuaEntry) {
+            const canResumeEscStop =
+              cuaEntry.kind === "esc_stop" &&
+              row.htmlRender.attachmentId === latestEscStopAttachmentId &&
+              (onResumeComputerUse !== undefined || (client !== null && connected && computerUseStopped));
             return renderComputerUseHistoryEntry(cuaEntry, {
               botName: botName ?? null,
               ...(locale !== undefined ? { locale } : {}),
+              ...(canResumeEscStop
+                ? { onResume: handleResumeComputerUse, resuming: resumingComputerUse }
+                : {}),
             });
           }
           return <DefaultHtmlRenderRow row={row} />;

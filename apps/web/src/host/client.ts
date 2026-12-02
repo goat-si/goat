@@ -91,7 +91,7 @@ export const CARD_PUBLISH_MS = 16;
  * watchers, so a hidden window streaming next to 10,000 cards stays within PRD perf.md's hidden-window budget). */
 export const CARD_PUBLISH_HIDDEN_MS = 250;
 /** Frames of one thread's stream: they change only that thread's view, never the cards. */
-const THREAD_STREAM_FRAMES: ReadonlySet<string> = new Set(["thread_event", "text_append", "thread_usage"]);
+const THREAD_STREAM_FRAMES: ReadonlySet<string> = new Set(["thread_event", "text_append", "thread_usage", "agent_cursor"]);
 interface CardWatcher {
   readonly cb: (changes: CardChanges) => void;
   readonly intervalMs: number;
@@ -186,8 +186,6 @@ export interface HostSnapshot {
   usageLedger?: UsageLedgerSnapshot | null;
   /** Host-wide computer-use emergency stop state (updated by computer_use_state frames). */
   computerUseState?: ComputerUseStateSnapshot;
-  /** Latest live agent cursor snapshot per watched thread (updated by agent_cursor frames). */
-  agentCursors?: Readonly<Record<string, AgentCursorSnapshot>>;
 }
 
 let seq = 0;
@@ -305,8 +303,10 @@ export class HostClient {
   private settingsSubId: string | null = null;
   /** High-frequency agent cursor frames dispatched outside HostSnapshot to stay within 60fps budgets. */
   private agentCursorWatchers = new Set<(event: AgentCursorFrameEvent) => void>();
-  private agentCursorResetWatchers = new Set<() => void>();
+  private agentCursorResetWatchers = new Set<(threadId: ThreadId | null) => void>();
   private lastAgentCursors = new Map<string, AgentCursorFrameEvent>();
+  private threadAgentCursors = new Map<string, AgentCursorSnapshot>();
+  private threadAgentCursorWatchers = new Map<string, Set<() => void>>();
   /** The host's settings, or null while unknown or refused (a host without the settings feed). */
   private lastSettings: HostSettings | null = null;
   /** Whether the connected host injects external MCP servers into engine sessions (W4-3 Slice 2). */
@@ -341,7 +341,7 @@ export class HostClient {
       for (const id of byAge.slice(0, Math.max(0, byAge.length - CLOSED_THREADS_KEPT))) delete state.threads[id];
       this.closedThreads = byAge.slice(-CLOSED_THREADS_KEPT);
     }
-    this.snapshot = { state, connection: transport.state, everConnected: transport.state === "open", disconnectCount: 0, intentionallyClosed: false, fromCache: cached !== null, outbox: this.outbox.list(), demo: opts.demo, usageLedger: null, computerUseState: INITIAL_COMPUTER_USE_STATE, agentCursors: {} };
+    this.snapshot = { state, connection: transport.state, everConnected: transport.state === "open", disconnectCount: 0, intentionallyClosed: false, fromCache: cached !== null, outbox: this.outbox.list(), demo: opts.demo, usageLedger: null, computerUseState: INITIAL_COMPUTER_USE_STATE };
     this.outbox.subscribe(() => this.set({ outbox: this.outbox.list() }));
     transport.onState((s) => this.onState(s));
     transport.onFrame((f) => this.onFrame(f));
@@ -592,9 +592,6 @@ export class HostClient {
       for (const watch of this.workspaceWatches) this.subscribeWorkspace(watch);
       for (const watch of this.pullRequestWatches) this.subscribePullRequestWatch(watch);
     } else if (s === "closed") {
-      if (this.snapshot.agentCursors && Object.keys(this.snapshot.agentCursors).length > 0) {
-        this.set({ agentCursors: {} });
-      }
       this.cleanupSubId = null;
       this.setCleanupFeed(NO_STORAGE_CLEANUP);
       this.usageSubId = null;
@@ -632,8 +629,7 @@ export class HostClient {
       this.vcsPending.clear();
       for (const waiter of this.agentPages.values()) { clearTimeout(waiter.timer); waiter.reject?.(new Error("Lost the connection to the host before it answered.")); }
       this.agentPages.clear();
-      this.lastAgentCursors.clear();
-      for (const onReset of this.agentCursorResetWatchers) onReset();
+      this.clearAllAgentCursorsInternal();
     }
   }
 
@@ -871,7 +867,7 @@ export class HostClient {
       return;
     }
     if (frame.type === "agent_cursor") {
-      // Browser overlay listeners (subscribeAgentCursor) first, then the thread's cursor snapshot for the status strip.
+      // Dedicated fast path: notify overlay & per-thread cursor subscribers without mutating HostSnapshot.
       const event: AgentCursorFrameEvent = {
         threadId: frame.threadId,
         snapshot: frame.snapshot,
@@ -887,24 +883,20 @@ export class HostClient {
       for (const listener of this.agentCursorWatchers) listener(event);
       const view = this.snapshot.state.threads[frame.threadId];
       if (!view || view.subId !== frame.subId) return;
-      const prevCursors = this.snapshot.agentCursors ?? {};
-      const prev = prevCursors[frame.threadId];
+      const prev = this.threadAgentCursors.get(frame.threadId);
       if (prev === frame.snapshot) return;
       if (frame.snapshot.phase === "hidden") {
-        if (prev === undefined) return;
-        const { [frame.threadId]: _gone, ...rest } = prevCursors;
-        this.set({ agentCursors: rest });
+        if (this.threadAgentCursors.delete(frame.threadId)) {
+          this.notifyThreadAgentCursor(frame.threadId);
+        }
         return;
       }
-      this.set({ agentCursors: { ...prevCursors, [frame.threadId]: frame.snapshot } });
+      this.threadAgentCursors.set(frame.threadId, frame.snapshot);
+      this.notifyThreadAgentCursor(frame.threadId);
       return;
     }
     if (frame.type === "thread_reset" && this.snapshot.state.threads[frame.threadId]?.subId === frame.subId) {
-      const prevCursors = this.snapshot.agentCursors;
-      if (prevCursors && prevCursors[frame.threadId] !== undefined) {
-        const { [frame.threadId]: _gone, ...rest } = prevCursors;
-        this.set({ agentCursors: rest });
-      }
+      this.clearThreadAgentCursorsInternal(frame.threadId);
     }
     if (this.hostCapability.onFrame(frame)) return;
     if (this.hostStatusFeed.onFrame(frame)) return;
@@ -1182,11 +1174,7 @@ export class HostClient {
       const m = (this.watched.get(threadId) ?? 1) - 1;
       if (m > 0) { this.watched.set(threadId, m); return; }
       this.watched.delete(threadId);
-      const prevCursors = this.snapshot.agentCursors;
-      if (prevCursors && prevCursors[threadId] !== undefined) {
-        const { [threadId]: _gone, ...rest } = prevCursors;
-        this.set({ agentCursors: rest });
-      }
+      this.clearThreadAgentCursorsInternal(threadId);
       const t = this.snapshot.state.threads[threadId];
       if (t?.subId && this.snapshot.connection === "open") this.send({ type: "unsubscribe", subId: t.subId });
       if (!t) return;
@@ -2053,10 +2041,70 @@ export class HostClient {
     return this.command({ type: "handoff_take_over", ...input }, clientRequestId);
   }
 
+  /** Subscribes to cursor reset events (threadId on thread reset/unwatch, null on disconnect/close). */
+  subscribeAgentCursorReset(listener: (threadId: ThreadId | null) => void): () => void {
+    this.agentCursorResetWatchers.add(listener);
+    return () => {
+      this.agentCursorResetWatchers.delete(listener);
+    };
+  }
+
+  /** Latest active cursor snapshot for a watched thread (outside HostSnapshot). */
+  getThreadAgentCursor(threadId: string): AgentCursorSnapshot | null {
+    return this.threadAgentCursors.get(threadId) ?? null;
+  }
+
+  /** Subscribes to cursor updates for a single thread without waking other threads or HostSnapshot subscribers. */
+  subscribeThreadAgentCursor(threadId: string, listener: () => void): () => void {
+    let listeners = this.threadAgentCursorWatchers.get(threadId);
+    if (!listeners) {
+      listeners = new Set();
+      this.threadAgentCursorWatchers.set(threadId, listeners);
+    }
+    listeners.add(listener);
+    return () => {
+      const current = this.threadAgentCursorWatchers.get(threadId);
+      if (!current) return;
+      current.delete(listener);
+      if (current.size === 0) this.threadAgentCursorWatchers.delete(threadId);
+    };
+  }
+
+  /** Clears active cursor state for one thread and notifies dedicated cursor subscribers. */
+  clearThreadAgentCursor(threadId: string): void {
+    this.clearThreadAgentCursorsInternal(threadId);
+  }
+
+  private notifyThreadAgentCursor(threadId: string): void {
+    const listeners = this.threadAgentCursorWatchers.get(threadId);
+    if (!listeners) return;
+    for (const listener of [...listeners]) listener();
+  }
+
+  private clearThreadAgentCursorsInternal(threadId: string): void {
+    const prefix = `${threadId}\u0000`;
+    for (const key of [...this.lastAgentCursors.keys()]) {
+      if (key.startsWith(prefix)) this.lastAgentCursors.delete(key);
+    }
+    for (const listener of [...this.agentCursorResetWatchers]) listener(threadId);
+    if (this.threadAgentCursors.delete(threadId)) {
+      this.notifyThreadAgentCursor(threadId);
+    }
+  }
+
+  private clearAllAgentCursorsInternal(): void {
+    this.lastAgentCursors.clear();
+    for (const listener of [...this.agentCursorResetWatchers]) listener(null);
+    if (this.threadAgentCursors.size > 0) {
+      const cleared = [...this.threadAgentCursors.keys()];
+      this.threadAgentCursors.clear();
+      for (const threadId of cleared) this.notifyThreadAgentCursor(threadId);
+    }
+  }
+
   close() {
     this.intentionallyClosed = true;
-    this.lastAgentCursors.clear();
-    for (const onReset of this.agentCursorResetWatchers) onReset();
+    this.clearAllAgentCursorsInternal();
     if (this.snapshot.intentionallyClosed !== true) {
       this.set({ intentionallyClosed: true });
     }

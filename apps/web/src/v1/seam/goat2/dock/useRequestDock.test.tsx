@@ -2,9 +2,11 @@
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { HostClient } from "../../../../host/client.ts";
+import { HostClient } from "../../../../host/client.ts";
+import { demoWorld } from "../../../../host/demoWorld.ts";
+import { FakeHost, item } from "../../../../host/fakeHost.ts";
 import { HostProvider } from "../../../../host/HostProvider.tsx";
-import { item } from "../../../../host/fakeHost.ts";
+import { memoryStorage } from "../../../../host/outbox.ts";
 import type { CommandResult, TurnItem } from "../../../../host/wire.ts";
 import {
   useV1RequestDock,
@@ -50,6 +52,9 @@ function mountDock(props: {
   onInterrupt?: () => void;
   onImplementPlanInNewThread?: () => void;
   client?: HostClient | null;
+  onOpenComputerUseSettings?: () => void;
+  onCheckComputerUsePermissions?: () => void | Promise<unknown>;
+  desktop?: boolean;
 }) {
   const resolved: Goat2ResolveRequest[] = [];
   const state: HarnessState = { dock: null, draft: props.initialDraft ?? "" };
@@ -75,6 +80,12 @@ function mountDock(props: {
       ...(props.onImplementPlanInNewThread
         ? { onImplementPlanInNewThread: props.onImplementPlanInNewThread }
         : {}),
+      ...(props.onOpenComputerUseSettings
+        ? { onOpenComputerUseSettings: props.onOpenComputerUseSettings }
+        : {}),
+      ...(props.onCheckComputerUsePermissions
+        ? { onCheckComputerUsePermissions: props.onCheckComputerUsePermissions }
+        : {}),
     });
     state.dock = dock;
     return (
@@ -96,7 +107,7 @@ function mountDock(props: {
   root = createRoot(container);
   const renderWith = (openRequests: ReadonlyArray<Goat2OpenRequest>) => {
     const tree = props.client ? (
-      <HostProvider value={{ client: props.client, now: () => new Date(), desktop: false, build: null }}>
+      <HostProvider value={{ client: props.client, now: () => new Date(), desktop: props.desktop ?? false, build: null }}>
         <Harness openRequests={openRequests} />
       </HostProvider>
     ) : (
@@ -461,5 +472,147 @@ describe("useV1RequestDock", () => {
     });
     expect(resolved).toEqual([{ requestId: "ho-dock-1", outcome: "accept" }]);
     expect(state.draft).toBe("draft stays safe");
+  });
+
+  it("wires Check again on Helper did not answer to re-check computer_use_permissions without misrouting to Open settings", async () => {
+    const fake = new FakeHost(demoWorld(), { connect: "open" });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
+    const onOpenSettings = vi.fn();
+
+    let nextPermissionsState: "helper_unreachable" | "ready" = "helper_unreachable";
+    const commandSpy = vi.spyOn(client, "command").mockImplementation(async (body) => {
+      if (body.type === "computer_use_permissions") {
+        return {
+          type: "command_result",
+          reqId: "req-perms",
+          ok: true,
+          value: {
+            computerUsePermissions: {
+              platform: "macos",
+              state: nextPermissionsState,
+              accessibility: nextPermissionsState === "ready" ? "granted" : "unknown",
+              screenRecording: nextPermissionsState === "ready" ? "granted" : "unknown",
+              nextStep:
+                nextPermissionsState === "ready"
+                  ? null
+                  : "Helper did not answer. Try again.",
+              panes: {
+                accessibility: { name: "Accessibility", url: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility" },
+                screenRecording: { name: "Screen Recording", url: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture" },
+              },
+              checkedAt: Date.now(),
+            },
+          },
+        };
+      }
+      return { type: "command_result", reqId: "req-other", ok: true, value: {} };
+    });
+
+    try {
+      const { state, resolved, container: host } = mountDock({
+        client,
+      desktop: true,
+        onOpenComputerUseSettings: onOpenSettings,
+        openRequests: [
+          {
+            requestId: "cua_perm_1",
+            runId: "r1",
+            itemId: null,
+            kind: "approval",
+            summary: "Helper did not answer the readiness check.",
+            at: T,
+          },
+        ],
+      });
+
+      const checkAgainBtn = host.querySelector<HTMLButtonElement>(
+        'button[data-cua-permission-action="check_again"]',
+      );
+      expect(checkAgainBtn).not.toBeNull();
+      expect(host.querySelector('button[data-cua-permission-action="open_settings"]')).toBeNull();
+
+      // First check: helper is still unreachable -> does not open settings or resolve request.
+      await act(async () => {
+        checkAgainBtn?.click();
+        await Promise.resolve();
+      });
+      expect(commandSpy).toHaveBeenCalledWith({ type: "computer_use_permissions" });
+      expect(onOpenSettings).not.toHaveBeenCalled();
+      expect(resolved).toEqual([]);
+      expect(state.dock?.error).toContain("Helper did not answer");
+
+      // Second check: helper answers ready -> automatically resolves waiting request with accept.
+      nextPermissionsState = "ready";
+      await act(async () => {
+        checkAgainBtn?.click();
+        await Promise.resolve();
+      });
+      expect(commandSpy).toHaveBeenCalledTimes(2);
+      expect(onOpenSettings).not.toHaveBeenCalled();
+      expect(resolved).toEqual([{ requestId: "cua_perm_1", outcome: "accept" }]);
+    } finally {
+      client.close();
+    }
+  });
+
+  it("invokes custom onCheckComputerUsePermissions on Helper did not answer while keeping Open settings for missing permissions", async () => {
+    const onOpenSettings = vi.fn();
+    const onCheckAgain = vi.fn();
+
+    const unreachable = mountDock({
+      onOpenComputerUseSettings: onOpenSettings,
+      onCheckComputerUsePermissions: onCheckAgain,
+      openRequests: [
+        {
+          requestId: "cua_perm_unreachable",
+          runId: "r1",
+          itemId: null,
+          kind: "approval",
+          summary: "Helper did not respond; readiness check timed out.",
+          at: T,
+        },
+      ],
+    });
+
+    const checkBtn = unreachable.container.querySelector<HTMLButtonElement>(
+      'button[data-cua-permission-action="check_again"]',
+    );
+    expect(checkBtn).not.toBeNull();
+    await act(async () => {
+      checkBtn?.click();
+      await Promise.resolve();
+    });
+    expect(onCheckAgain).toHaveBeenCalledTimes(1);
+    expect(onOpenSettings).not.toHaveBeenCalled();
+
+    act(() => root?.unmount());
+    root = null;
+    container?.remove();
+    container = null;
+
+    // Missing macOS permissions (helper reachable) still shows Open settings.
+    const missing = mountDock({
+      onOpenComputerUseSettings: onOpenSettings,
+      onCheckComputerUsePermissions: onCheckAgain,
+      openRequests: [
+        {
+          requestId: "cua_perm_missing",
+          runId: "r1",
+          itemId: null,
+          kind: "approval",
+          summary: "Grant Accessibility and Screen Recording to continue.",
+          at: T,
+        },
+      ],
+    });
+    const openBtn = missing.container.querySelector<HTMLButtonElement>(
+      'button[data-cua-permission-action="open_settings"]',
+    );
+    expect(openBtn).not.toBeNull();
+    expect(missing.container.querySelector('button[data-cua-permission-action="check_again"]')).toBeNull();
+    act(() => {
+      openBtn?.click();
+    });
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
   });
 });

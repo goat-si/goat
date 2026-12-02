@@ -465,4 +465,67 @@ describe("SecretsSettingsPage", () => {
     expect(container.textContent).toContain("Secrets management unavailable on this host");
     expect(container.textContent).not.toContain("Could not load secrets");
   });
+
+  it("gates WS secret commands on host_status capability so unsupported hosts never receive unknown frames", async () => {
+    const command = vi.fn();
+    const unsupportedClient = {
+      getSnapshot: () => ({ connection: "open" as const }),
+      watchHostStatus: (cb: (status: Record<string, unknown> | null) => void) => {
+        cb({ type: "host_status", subId: "s-1", forge: true });
+        return () => {};
+      },
+      command,
+    };
+
+    const unsupportedStore = createHostSecretsStore(unsupportedClient as never);
+    const listed = await unsupportedStore.listSecrets();
+    expect(listed).toEqual({ ok: false, kind: "unavailable" });
+    const created = await unsupportedStore.createSecret({
+      name: "api-key",
+      scope: "global",
+      value: "secret-val",
+    });
+    expect(created.ok).toBe(false);
+    if (!created.ok) expect(created.code).toBe("unavailable");
+    expect(command).not.toHaveBeenCalled();
+
+    const supportedCommand = vi.fn(async (body: { type: string }) => {
+      if (body.type === "list_secrets") {
+        return {
+          type: "command_result" as const,
+          reqId: "r-1",
+          ok: true as const,
+          value: {
+            secrets: [
+              {
+                id: "sec-1",
+                name: "deploy-key",
+                scope: "global",
+                domain: "api.example.com",
+                source: "local_vault",
+                createdAt: "2026-12-01T00:00:00.000Z",
+              },
+            ],
+          },
+        };
+      }
+      return { type: "command_result" as const, reqId: "r-2", ok: true as const, value: {} };
+    });
+    const supportedClient = {
+      getSnapshot: () => ({ connection: "open" as const }),
+      watchHostStatus: (cb: (status: Record<string, unknown> | null) => void) => {
+        cb({ type: "host_status", subId: "s-2", secrets: true });
+        return () => {};
+      },
+      command: supportedCommand,
+    };
+
+    const supportedStore = createHostSecretsStore(supportedClient as never);
+    const okListed = await supportedStore.listSecrets();
+    expect(okListed.ok).toBe(true);
+    if (okListed.ok) {
+      expect(okListed.secrets.map((s) => s.name)).toEqual(["deploy-key"]);
+    }
+    expect(supportedCommand).toHaveBeenCalledWith({ type: "list_secrets" });
+  });
 });

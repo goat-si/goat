@@ -13,6 +13,7 @@ import {
   SELECT_STYLE,
 } from "../projects/styles.tsx";
 import type { RoutinesCopy } from "./copy.ts";
+import { loadRoutinesGlobalSettings } from "./globalSettings.ts";
 import {
   getWeekdayLabels,
   MIN_ROUTINE_INTERVAL_MS,
@@ -66,15 +67,21 @@ export function RoutineCreatePanel({ locale, copy, onSubmit, onCancel }: Routine
   const webhookHeaderId = `${idPrefix}-webhook-header`;
   const policyId = `${idPrefix}-policy`;
 
+  const defaults = loadRoutinesGlobalSettings();
   const [title, setTitle] = useState("");
   const [prompt, setPrompt] = useState("");
-  const [scheduleType, setScheduleType] = useState<RoutineScheduleType>("interval");
-  const [intervalMinutes, setIntervalMinutes] = useState("30");
-  const [timeOfDay, setTimeOfDay] = useState("09:00");
+  const [scheduleType, setScheduleType] = useState<RoutineScheduleType>(
+    defaults.defaultScheduleType,
+  );
+  const [intervalMinutes, setIntervalMinutes] = useState(
+    String(defaults.defaultIntervalMinutes),
+  );
+  const [timeOfDay, setTimeOfDay] = useState(defaults.defaultTimeOfDay);
   const [weekdays, setWeekdays] = useState<readonly number[]>([]);
   const [webhookHeader, setWebhookHeader] = useState("");
-  const [notificationPolicy, setNotificationPolicy] =
-    useState<RoutineNotificationPolicy>("important_updates");
+  const [notificationPolicy, setNotificationPolicy] = useState<RoutineNotificationPolicy>(
+    defaults.defaultNotificationPolicy,
+  );
 
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);

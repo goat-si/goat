@@ -205,6 +205,215 @@ describe("@goat2/usage-model ledger helpers", () => {
     expect(selectLedgerBucket(snap, "all").window).toBe("all");
   });
 
+  it("derives a true 90d bucket excluding data older than 90 days when quarter90d is absent on the snapshot", () => {
+    const recentAgg = makeAgg({
+      eventCount: 2,
+      inputTokens: 40_000,
+      cacheReadTokens: 60_000,
+      outputTokens: 20_000,
+      totalTokens: 120_000,
+      estimatedCostUsd: 0.6,
+      effectiveCostUsd: 0.6,
+      pricedEventCount: 2,
+    });
+    const midWindowAgg = makeAgg({
+      eventCount: 3,
+      inputTokens: 100_000,
+      cacheReadTokens: 150_000,
+      outputTokens: 50_000,
+      totalTokens: 300_000,
+      reportedCostUsd: 1.5,
+      estimatedCostUsd: 0,
+      effectiveCostUsd: 1.5,
+      pricedEventCount: 3,
+    });
+    const boundary90dAgg = makeAgg({
+      eventCount: 1,
+      inputTokens: 25_000,
+      cacheReadTokens: 0,
+      outputTokens: 15_000,
+      totalTokens: 40_000,
+      estimatedCostUsd: 0.2,
+      effectiveCostUsd: 0.2,
+      pricedEventCount: 1,
+    });
+    const staleAgg = makeAgg({
+      eventCount: 5,
+      inputTokens: 500_000,
+      cacheReadTokens: 400_000,
+      outputTokens: 100_000,
+      totalTokens: 1_000_000,
+      estimatedCostUsd: 9.0,
+      effectiveCostUsd: 9.0,
+      pricedEventCount: 5,
+    });
+
+    const month30d: UsageLedgerBucket = {
+      window: "month30d",
+      totals: recentAgg,
+      byProvider: [{ provider: "codex", aggregate: recentAgg }],
+      byModel: [{ provider: "codex", model: "gpt-6.1-sol", aggregate: recentAgg }],
+      byDay: [{ day: "2026-11-21", provider: "codex", aggregate: recentAgg }],
+      bySession: [
+        {
+          provider: "codex",
+          sessionId: "sess-10d",
+          models: ["gpt-6.1-sol"],
+          firstSeen: "2026-11-21T09:00:00.000Z",
+          lastSeen: "2026-11-21T10:00:00.000Z",
+          aggregate: recentAgg,
+        },
+      ],
+    };
+
+    const allTotals = makeAgg({
+      eventCount: 11,
+      inputTokens: 665_000,
+      cacheReadTokens: 610_000,
+      outputTokens: 185_000,
+      totalTokens: 1_460_000,
+      reportedCostUsd: 1.5,
+      estimatedCostUsd: 9.8,
+      effectiveCostUsd: 11.3,
+      pricedEventCount: 11,
+    });
+
+    const snapshotWithoutQuarter90d: UsageLedgerSnapshot = {
+      generatedAt: "2026-12-01T12:00:00.000Z",
+      today: emptyBucket("today"),
+      week7d: emptyBucket("week7d"),
+      month30d,
+      all: {
+        window: "all",
+        totals: allTotals,
+        byProvider: [
+          {
+            provider: "codex",
+            aggregate: makeAgg({
+              eventCount: 8,
+              inputTokens: 565_000,
+              cacheReadTokens: 460_000,
+              outputTokens: 135_000,
+              totalTokens: 1_160_000,
+              estimatedCostUsd: 9.8,
+              effectiveCostUsd: 9.8,
+              pricedEventCount: 8,
+            }),
+          },
+          { provider: "claude", aggregate: midWindowAgg },
+        ],
+        byModel: [
+          {
+            provider: "codex",
+            model: "gpt-6.1-sol",
+            aggregate: makeAgg({
+              eventCount: 8,
+              inputTokens: 565_000,
+              cacheReadTokens: 460_000,
+              outputTokens: 135_000,
+              totalTokens: 1_160_000,
+              estimatedCostUsd: 9.8,
+              effectiveCostUsd: 9.8,
+              pricedEventCount: 8,
+            }),
+          },
+          { provider: "claude", model: "claude-opus-4-6", aggregate: midWindowAgg },
+        ],
+        byDay: [
+          { day: "2026-08-03", provider: "codex", aggregate: staleAgg }, // 120 days old -> excluded from 90d
+          { day: "2026-09-02", provider: "codex", aggregate: boundary90dAgg }, // exactly 90 days old -> included
+          { day: "2026-10-17", provider: "claude", aggregate: midWindowAgg }, // 45 days old -> in 90d, not 30d
+          { day: "2026-11-21", provider: "codex", aggregate: recentAgg }, // 10 days old -> in 30d and 90d
+        ],
+        bySession: [
+          {
+            provider: "codex",
+            sessionId: "sess-120d",
+            models: ["gpt-6.1-sol"],
+            firstSeen: "2026-08-03T08:00:00.000Z",
+            lastSeen: "2026-08-03T09:00:00.000Z",
+            aggregate: staleAgg,
+          },
+          {
+            provider: "codex",
+            sessionId: "sess-90d",
+            models: ["gpt-6.1-sol"],
+            firstSeen: "2026-09-02T12:00:00.000Z",
+            lastSeen: "2026-09-02T12:30:00.000Z",
+            aggregate: boundary90dAgg,
+          },
+          {
+            provider: "claude",
+            sessionId: "sess-45d",
+            models: ["claude-opus-4-6"],
+            firstSeen: "2026-10-17T10:00:00.000Z",
+            lastSeen: "2026-10-17T11:00:00.000Z",
+            aggregate: midWindowAgg,
+          },
+          {
+            provider: "codex",
+            sessionId: "sess-10d",
+            models: ["gpt-6.1-sol"],
+            firstSeen: "2026-11-21T09:00:00.000Z",
+            lastSeen: "2026-11-21T10:00:00.000Z",
+            aggregate: recentAgg,
+          },
+        ],
+      },
+    };
+
+    const bucket30d = selectLedgerBucket(snapshotWithoutQuarter90d, "30d");
+    const bucket90d = selectLedgerBucket(snapshotWithoutQuarter90d, "90d");
+    const bucketAll = selectLedgerBucket(snapshotWithoutQuarter90d, "all");
+
+    expect(bucket90d.window).toBe("quarter90d");
+    // Data between 31 and 90 days is in 90d, not 30d; data older than 90 days is only in all.
+    expect(bucket30d.totals.totalTokens).toBe(120_000);
+    expect(bucket90d.totals.totalTokens).toBe(460_000);
+    expect(bucketAll.totals.totalTokens).toBe(1_460_000);
+    expect(bucket90d.byDay.map((row) => row.day)).toEqual(["2026-09-02", "2026-10-17", "2026-11-21"]);
+    expect(bucket90d.bySession.map((row) => row.sessionId)).toEqual(["sess-90d", "sess-45d", "sess-10d"]);
+
+    const breakdown90d = aggregateLedgerBucket({ bucket: bucket90d });
+    expect(breakdown90d.totalTokens).toBe(460_000);
+    expect(breakdown90d.totalCostUsd).toBeCloseTo(2.3, 6);
+    expect(breakdown90d.sessionCount).toBe(3);
+    expect(breakdown90d.models.map((m) => m.model)).toEqual(["claude-opus-4-6", "gpt-6.1-sol"]);
+
+    const breakdownAll = aggregateLedgerBucket({ bucket: bucketAll });
+    expect(breakdownAll.totalTokens).toBe(1_460_000);
+  });
+
+  it("excludes untimestamped all-time totals when deriving 90d without byDay or bySession rows", () => {
+    const recentAgg = makeAgg({ totalTokens: 50_000, estimatedCostUsd: 0.25, effectiveCostUsd: 0.25 });
+    const allOnlyAgg = makeAgg({ totalTokens: 900_000, estimatedCostUsd: 4.5, effectiveCostUsd: 4.5 });
+    const snap: UsageLedgerSnapshot = {
+      generatedAt: "2026-12-01T12:00:00.000Z",
+      today: emptyBucket("today"),
+      week7d: emptyBucket("week7d"),
+      month30d: {
+        window: "month30d",
+        totals: recentAgg,
+        byProvider: [{ provider: "codex", aggregate: recentAgg }],
+        byModel: [{ provider: "codex", model: "gpt-6.1-sol", aggregate: recentAgg }],
+        byDay: [],
+        bySession: [],
+      },
+      all: {
+        window: "all",
+        totals: allOnlyAgg,
+        byProvider: [{ provider: "codex", aggregate: allOnlyAgg }],
+        byModel: [{ provider: "codex", model: "gpt-6.1-sol", aggregate: allOnlyAgg }],
+        byDay: [],
+        bySession: [],
+      },
+    };
+
+    const bucket90d = selectLedgerBucket(snap, "90d");
+    expect(bucket90d.window).toBe("quarter90d");
+    expect(bucket90d.totals.totalTokens).toBe(50_000);
+  });
+
   it("maps ledger providers to UsageProviderKind and driver safely", () => {
     expect(ledgerProviderToUsageProviderKind("codex")).toBe("codex");
     expect(ledgerProviderToUsageProviderKind("claude")).toBe("claude");

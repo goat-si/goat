@@ -85,6 +85,10 @@ describe("settingsSearch", () => {
     expect(matchSettingsSectionPaths("mcp", { isMac: false }).has("/settings/integrations")).toBe(true);
     expect(matchSettingsSectionPaths("whitespace", { isMac: false }).has("/settings/general")).toBe(true);
     expect(matchSettingsSectionPaths("telemetry", { isMac: false }).has("/settings/developer")).toBe(true);
+    expect(matchSettingsSectionPaths("secrets", { isMac: false }).has("/settings/secrets")).toBe(true);
+    expect(matchSettingsSectionPaths("vault", { isMac: false }).has("/settings/secrets")).toBe(true);
+    expect(matchSettingsSectionPaths("routines", { isMac: false }).has("/settings/routines")).toBe(true);
+    expect(matchSettingsSectionPaths("cron", { isMac: false }).has("/settings/routines")).toBe(true);
   });
 
   it("maintains unique ids and valid anchors across all search entries", () => {

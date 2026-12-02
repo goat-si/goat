@@ -169,17 +169,20 @@ describe("ThreadSidebarProjectsView", () => {
       }),
     );
 
-    // Expanded with previewCount=2: shows first 2 idle + running-older + needs-older (no duplicates), hiddenCount=1 (idle-third).
+    // Expanded with previewCount=2: urgent rows pinned at TOP, followed by first 2 idle (no duplicates), hiddenCount=1 (idle-third).
     const rowIds = () => [...host.querySelectorAll<HTMLElement>("[data-row-id]")].map((el) => el.dataset.rowId);
-    expect(rowIds()).toEqual(["idle-newest", "idle-second", "running-older", "needs-older"]);
+    expect(rowIds()).toEqual(["running-older", "needs-older", "idle-newest", "idle-second"]);
     expect(host.querySelector('[data-project-show-more="repo:proj-alpha"]')?.textContent).toBe("Show 1 more");
+    // Attention dot is hidden while the project is expanded.
+    expect(host.querySelector('[data-project-attention-dot="repo:proj-alpha"]')).toBeNull();
 
-    // Collapsing Alpha Repo hides idle threads but KEEPS running-older and needs-older visible!
+    // Collapsing Alpha Repo hides idle threads, KEEPS urgent rows visible, and shows a trailing attention dot.
     const toggleBtn = host.querySelector<HTMLButtonElement>('[data-project-group-toggle="repo:proj-alpha"]');
     expect(toggleBtn?.getAttribute("aria-expanded")).toBe("true");
     act(() => toggleBtn?.click());
     expect(toggleBtn?.getAttribute("aria-expanded")).toBe("false");
     expect(rowIds()).toEqual(["running-older", "needs-older"]);
+    expect(host.querySelector('[data-project-attention-dot="repo:proj-alpha"]')).not.toBeNull();
   });
 
   it("folds snoozed threads into a single 'Snoozed · N' row at the bottom instead of dumping them into project buckets", () => {

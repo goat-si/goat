@@ -7,6 +7,7 @@ import { HostClient } from "../../../../host/client.ts";
 import { HostProvider } from "../../../../host/HostProvider.tsx";
 import { memoryStorage } from "../../../../host/outbox.ts";
 import { OfflineTransport } from "../../../../host/transport.ts";
+import { setWebLocaleForTest } from "../../../../i18n/index.ts";
 import { resolveAdjacentThreadId, visibleSidebarThreadIds } from "../../../../ui-state/shortcuts.ts";
 import { dismissContextMenu } from "../../../contextMenuFallback.ts";
 import { V1I18n } from "../i18n.tsx";
@@ -238,6 +239,7 @@ afterEach(() => {
   cleanup?.();
   cleanup = null;
   clearSidebarUndo();
+  setWebLocaleForTest(null);
   clearThreadSidebarSearch();
   clearPalettePortStateForTests();
   document.body.innerHTML = "";
@@ -498,9 +500,13 @@ describe("S25 ThreadSidebarList LegendList virtualization", () => {
       onMarkUnread: (threadId) => markedUnread.push(threadId),
     });
 
-    // Snoozed · 2 sits at the bottom after Threads and its settled row.
+    // Snoozed · 2 sits at the bottom after Threads and its settled row, and localizes in Korean.
     const settledHeader = view.container.querySelector('[data-testid="sidebar-settled-header"]')!;
     const snoozedHeader = view.container.querySelector('[data-testid="sidebar-snoozed-header"]')!;
+    expect(snoozedHeader.textContent?.trim()).toBe("Snoozed · 2");
+    act(() => setWebLocaleForTest("ko"));
+    expect(snoozedHeader.textContent?.trim()).toBe("다시 알림 · 2");
+    act(() => setWebLocaleForTest("en"));
     expect(snoozedHeader.textContent?.trim()).toBe("Snoozed · 2");
     expect(Boolean(settledHeader.compareDocumentPosition(snoozedHeader) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
     expect(view.container.querySelector('[data-sidebar-row*="snz-1"]')).toBeNull();

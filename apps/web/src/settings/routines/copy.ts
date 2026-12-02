@@ -89,6 +89,26 @@ export interface RoutinesCopy {
   readonly cardCreatedBadge: string;
   readonly cardScheduleLabel: string;
   readonly cardOpenInSettingsButton: string;
+  readonly globalTitle: string;
+  readonly globalSubtitle: string;
+  readonly openRoutinesButton: string;
+  readonly globalManagerHintTitle: string;
+  readonly globalManagerHintBody: string;
+  readonly globalDefaultsTitle: string;
+  readonly globalDefaultsSubtitle: string;
+  readonly globalDefaultTriggerLabel: string;
+  readonly globalDefaultIntervalLabel: string;
+  readonly globalDefaultTimeLabel: string;
+  readonly globalDefaultNotificationLabel: string;
+  readonly globalSaveButton: string;
+  readonly globalResetButton: string;
+  readonly globalSavedNotice: string;
+  readonly globalResetNotice: string;
+  readonly globalHostStatusTitle: string;
+  readonly globalHostStatusChecking: string;
+  readonly globalHostStatusAvailable: string;
+  readonly globalHostStatusUnavailable: string;
+  readonly globalHostStatusDisconnected: string;
 }
 
 const EN_COPY: RoutinesCopy = {
@@ -194,6 +214,28 @@ const EN_COPY: RoutinesCopy = {
   cardCreatedBadge: "Routine created",
   cardScheduleLabel: "Schedule",
   cardOpenInSettingsButton: "Open in Settings",
+  globalTitle: "Routines",
+  globalSubtitle: "Global defaults for new routines and host scheduler status. Manage individual routines from the Routines rail view.",
+  openRoutinesButton: "Open Routines",
+  globalManagerHintTitle: "Manage individual routines in the Routines view",
+  globalManagerHintBody:
+    "Create, pause, trigger, or delete scheduled routines from the Routines destination in the left rail. This settings page configures shared defaults only.",
+  globalDefaultsTitle: "Default routine settings",
+  globalDefaultsSubtitle: "Pre-filled whenever you create a new routine on this device.",
+  globalDefaultTriggerLabel: "Default trigger type",
+  globalDefaultIntervalLabel: "Default interval (minutes)",
+  globalDefaultTimeLabel: "Default local time (HH:MM)",
+  globalDefaultNotificationLabel: "Default notification policy",
+  globalSaveButton: "Save defaults",
+  globalResetButton: "Reset to defaults",
+  globalSavedNotice: "Saved routine defaults.",
+  globalResetNotice: "Restored default routine settings.",
+  globalHostStatusTitle: "Host scheduler status",
+  globalHostStatusChecking: "Checking connected host capabilities...",
+  globalHostStatusAvailable: "Connected host advertises WebSocket routine management.",
+  globalHostStatusUnavailable:
+    "Connected host does not advertise WebSocket routine commands yet. Scheduled tasks created via agent tools remain managed by the host scheduler.",
+  globalHostStatusDisconnected: "Host not connected. Connect to a GOAT host to inspect scheduler availability.",
 };
 
 const KO_COPY: RoutinesCopy = {
@@ -298,6 +340,28 @@ const KO_COPY: RoutinesCopy = {
   cardCreatedBadge: "루틴 생성됨",
   cardScheduleLabel: "일정",
   cardOpenInSettingsButton: "설정에서 열기",
+  globalTitle: "루틴",
+  globalSubtitle: "새 루틴의 전역 기본값과 호스트 스케줄러 상태를 설정해요. 개별 루틴은 왼쪽 레일의 루틴 화면에서 관리해요.",
+  openRoutinesButton: "루틴 열기",
+  globalManagerHintTitle: "개별 루틴은 루틴 화면에서 관리해요",
+  globalManagerHintBody:
+    "루틴 생성, 일시정지, 즉시 실행, 삭제는 왼쪽 레일의 루틴 화면에서 처리해요. 이 설정 페이지에서는 공통 기본값만 구성해요.",
+  globalDefaultsTitle: "루틴 기본 설정",
+  globalDefaultsSubtitle: "이 기기에서 새 루틴을 만들 때 미리 채워지는 기본값이에요.",
+  globalDefaultTriggerLabel: "기본 트리거 방식",
+  globalDefaultIntervalLabel: "기본 실행 간격 (분)",
+  globalDefaultTimeLabel: "기본 실행 시각 (HH:MM)",
+  globalDefaultNotificationLabel: "기본 알림 정책",
+  globalSaveButton: "기본값 저장",
+  globalResetButton: "기본값으로 되돌리기",
+  globalSavedNotice: "루틴 기본 설정을 저장했어요.",
+  globalResetNotice: "루틴 기본 설정을 초기화했어요.",
+  globalHostStatusTitle: "호스트 스케줄러 상태",
+  globalHostStatusChecking: "연결된 호스트 기능을 확인하는 중이에요...",
+  globalHostStatusAvailable: "연결된 호스트가 웹소켓 기반 루틴 관리를 지원해요.",
+  globalHostStatusUnavailable:
+    "연결된 호스트가 아직 웹소켓 루틴 명령을 지원하지 않아요. 에이전트 도구로 만든 예약 작업은 호스트 스케줄러가 계속 관리해요.",
+  globalHostStatusDisconnected: "호스트에 연결되지 않았어요. 스케줄러 상태를 확인하려면 GOAT 호스트에 연결해 주세요.",
 };
 
 export function getRoutinesCopy(locale: WebLocale): RoutinesCopy {

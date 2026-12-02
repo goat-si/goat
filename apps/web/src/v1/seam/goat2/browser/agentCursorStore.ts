@@ -21,14 +21,17 @@ const hostCursorSubscriptions = new WeakMap<
 export function subscribeHostAgentCursors(client: HostClient): () => void {
   let entry = hostCursorSubscriptions.get(client);
   if (!entry) {
-    const unsubscribe = client.subscribeAgentCursor(
-      (event) => {
-        applyAgentCursorFrame(event.threadId, event.snapshot);
-      },
-      () => {
-        clearAllAgentCursors();
-      },
-    );
+    const unsubscribeFrames = client.subscribeAgentCursor((event) => {
+      applyAgentCursorFrame(event.threadId, event.snapshot);
+    });
+    const unsubscribeReset = client.subscribeAgentCursorReset?.((threadId) => {
+      if (threadId === null) clearAllAgentCursors();
+      else clearThreadAgentCursors(threadId);
+    });
+    const unsubscribe = () => {
+      unsubscribeFrames();
+      unsubscribeReset?.();
+    };
     entry = { count: 0, unsubscribe };
     hostCursorSubscriptions.set(client, entry);
   }

@@ -112,6 +112,7 @@ export type ParseCloneRepositoryResult =
   | { readonly ok: false; readonly reason: "invalid_repo" | "missing_destination" };
 
 const SCP_SSH_REPO_PATTERN = /^git@([A-Za-z0-9._-]+):([A-Za-z0-9._\-/~]+)$/;
+const OWNER_REPO_SHORTHAND_PATTERN = /^([A-Za-z0-9][A-Za-z0-9._-]{0,99})\/([A-Za-z0-9._-]+)$/;
 
 function stripGitSuffix(name: string): string {
   return name.endsWith(".git") ? name.slice(0, -4) : name;
@@ -163,6 +164,24 @@ function resolveRepositoryUrl(
       protocol === "https"
         ? `https://${host}/${cleanPath.endsWith(".git") ? cleanPath : `${cleanPath}.git`}`
         : trimmed;
+    return { cloneUrl, repoName };
+  }
+
+  const shorthandMatch = OWNER_REPO_SHORTHAND_PATTERN.exec(trimmed);
+  if (shorthandMatch) {
+    const owner = shorthandMatch[1] ?? "";
+    const rawName = shorthandMatch[2] ?? "";
+    if (owner.includes("..") || rawName.includes("..") || rawName.startsWith("-")) {
+      return null;
+    }
+    const repoName = stripGitSuffix(rawName);
+    if (!repoName || repoName === "." || repoName === ".." || repoName.startsWith("-")) {
+      return null;
+    }
+    const cloneUrl =
+      protocol === "ssh"
+        ? `git@github.com:${owner}/${repoName}.git`
+        : `https://github.com/${owner}/${repoName}.git`;
     return { cloneUrl, repoName };
   }
 

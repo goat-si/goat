@@ -13,6 +13,7 @@ import { MaximizeIcon, MinimizeIcon, XIcon } from "../../../components/solar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import { useNativeTitlebarHeight } from "../../../lib/windowControlsOverlay";
 import { v1PortalRoot } from "../../base-ui/portalRoot.ts";
+import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
 import { isImeComposingEvent } from "../../../../ui-state/ime.ts";
 import type { Goat2FleetView } from "./fleetAdapter";
 
@@ -79,7 +80,17 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return target.closest("[contenteditable='true'], [contenteditable='']") !== null;
 }
 
+const CONNECTION_LEGEND_KEY: Readonly<Record<string, WebTranslationKey>> = {
+  connected: "fleet.graph.connConnected",
+  reconnecting: "fleet.graph.connReconnecting",
+  degraded: "fleet.graph.connDegraded",
+  unreachable: "fleet.graph.connUnreachable",
+  stopped: "fleet.graph.connStopped",
+  attention: "fleet.graph.connAttention",
+};
+
 function GraphLegendBar(props: { readonly view: Goat2FleetView; readonly hint: string }) {
+  const webT = useWebT();
   const { view, hint } = props;
   const connectionLegend = fleetConnectionLegend(view.connections.values());
   const legend = (dot: CSSProperties, label: string) => (
@@ -104,18 +115,23 @@ function GraphLegendBar(props: { readonly view: Goat2FleetView; readonly hint: s
         width: "100%",
       }}
     >
-      {legend({ backgroundColor: "var(--goat2-fleet-running, #2F80ED)" }, "Running")}
-      {legend({ backgroundColor: NEEDS_YOU }, "Needs you")}
-      {legend({ boxShadow: "var(--goat2-faint, #8F8F8F) 0px 0px 0px 1.5px inset" }, "Reported")}
+      {legend({ backgroundColor: "var(--goat2-fleet-running, #2F80ED)" }, webT("fleet.graph.legendRunning"))}
+      {legend({ backgroundColor: NEEDS_YOU }, webT("fleet.graph.legendNeedsYou"))}
+      {legend({ boxShadow: "var(--goat2-faint, #8F8F8F) 0px 0px 0px 1.5px inset" }, webT("fleet.graph.legendReported"))}
       {connectionLegend.length > 0 ? (
         <div style={{ backgroundColor: "var(--goat2-card-border, #E2E2E2)", flexShrink: 0, height: 12, width: 1 }} />
       ) : null}
-      {connectionLegend.map((entry) => (
-        <div key={entry.label} style={{ alignItems: "center", display: "flex", flexShrink: 0, gap: 6 }}>
-          <FleetConnectionIcon state={entry.state} />
-          <div style={{ ...text(12, 16, MUTED), whiteSpace: "pre" }}>{entry.label}</div>
-        </div>
-      ))}
+      {connectionLegend.map((entry) => {
+        const key = CONNECTION_LEGEND_KEY[entry.state];
+        return (
+          <div key={entry.state} style={{ alignItems: "center", display: "flex", flexShrink: 0, gap: 6 }}>
+            <FleetConnectionIcon state={entry.state} />
+            <div style={{ ...text(12, 16, MUTED), whiteSpace: "pre" }}>
+              {key ? webT(key) : entry.label}
+            </div>
+          </div>
+        );
+      })}
       <div style={{ ...text(12, 16, FAINT), marginLeft: "auto" }}>{hint}</div>
     </div>
   );
@@ -134,6 +150,7 @@ export interface FleetGraphCardProps {
 }
 
 export function FleetGraphCard(props: FleetGraphCardProps) {
+  const webT = useWebT();
   const { view } = props;
   const [fullscreen, setFullscreen] = useState(false);
   const expandButtonRef = useRef<HTMLButtonElement>(null);
@@ -239,7 +256,7 @@ export function FleetGraphCard(props: FleetGraphCardProps) {
       tabIndex={-1}
       role="dialog"
       aria-modal="true"
-      aria-label="Fleet topology graph"
+      aria-label={webT("fleet.graph.dialogAria")}
       data-fleet-graph-fullscreen="true"
       onKeyDown={handleDialogKeyDown}
       className="@container/fleet-graph fixed inset-0 z-50 flex flex-col outline-none"
@@ -267,7 +284,7 @@ export function FleetGraphCard(props: FleetGraphCardProps) {
         }}
       >
         <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 10, minWidth: 0 }}>
-          <h2 style={{ ...text(15, 20, INK, 600), margin: 0 }}>Fleet</h2>
+          <h2 style={{ ...text(15, 20, INK, 600), margin: 0 }}>{webT("fleet.title")}</h2>
           <span
             data-fleet-graph-count=""
             style={{
@@ -280,10 +297,14 @@ export function FleetGraphCard(props: FleetGraphCardProps) {
               whiteSpace: "nowrap",
             }}
           >
-            {totalMachines} {totalMachines === 1 ? "machine" : "machines"}
+            {totalMachines === 1
+              ? webT("fleet.graph.machineCountOne", { count: totalMachines })
+              : webT("fleet.graph.machineCountOther", { count: totalMachines })}
           </span>
           <div style={text(12, 16, MUTED)}>
-            {props.unavailable === null ? props.summaryText : `Last known · ${props.unavailable}`}
+            {props.unavailable === null
+              ? props.summaryText
+              : webT("fleet.status.lastKnownReason", { reason: props.unavailable })}
           </div>
         </div>
         <div
@@ -335,11 +356,11 @@ export function FleetGraphCard(props: FleetGraphCardProps) {
                   ...text(11, 15, MUTED, 500),
                 }}
               >
-                Settings…
+                {webT("fleet.table.settings")}
               </button>
               <button
                 type="button"
-                aria-label={`Clear ${selectedMachine.label} filter`}
+                aria-label={webT("fleet.graph.clearFilterAria", { name: selectedMachine.label })}
                 onClick={props.onClearSelection}
                 className="bg-transparent transition-colors hover:bg-[var(--goat2-surface-muted,#F3F3F3)] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 style={{
@@ -364,7 +385,7 @@ export function FleetGraphCard(props: FleetGraphCardProps) {
               render={
                 <button
                   type="button"
-                  aria-label="Exit fullscreen"
+                  aria-label={webT("fleet.graph.exitFullscreen")}
                   data-fleet-graph-exit=""
                   onClick={() => closeFullscreen(true)}
                   className={GRAPH_ACTION_BUTTON_CLASS}
@@ -375,7 +396,7 @@ export function FleetGraphCard(props: FleetGraphCardProps) {
               }
             />
             <TooltipPopup side="left">
-              <span>Exit fullscreen</span>
+              <span>{webT("fleet.graph.exitFullscreen")}</span>
               <kbd style={KBD_HINT}>Esc</kbd>
             </TooltipPopup>
           </Tooltip>
@@ -402,14 +423,14 @@ export function FleetGraphCard(props: FleetGraphCardProps) {
           fillHeight
         />
       </div>
-      <GraphLegendBar view={view} hint="Click a machine to filter · Esc to exit" />
+      <GraphLegendBar view={view} hint={webT("fleet.graph.hintFullscreen")} />
     </div>
   ) : null;
 
   return (
     <>
       <section
-        aria-label="Fleet graph"
+        aria-label={webT("fleet.graph.sectionAria")}
         data-fleet-graph-card=""
         className="@container/fleet-graph"
         style={{
@@ -432,7 +453,7 @@ export function FleetGraphCard(props: FleetGraphCardProps) {
                   <button
                     ref={expandButtonRef}
                     type="button"
-                    aria-label="Expand fleet graph"
+                    aria-label={webT("fleet.graph.expand")}
                     aria-haspopup="dialog"
                     aria-expanded={fullscreen}
                     data-fleet-graph-expand=""
@@ -445,14 +466,14 @@ export function FleetGraphCard(props: FleetGraphCardProps) {
                 }
               />
               <TooltipPopup side="left">
-                <span>Expand fleet graph</span>
+                <span>{webT("fleet.graph.expand")}</span>
                 <kbd style={KBD_HINT}>F</kbd>
               </TooltipPopup>
             </Tooltip>
           </div>
           {fullscreen ? (
             <div style={{ alignItems: "center", display: "flex", height: 340, justifyContent: "center", ...text(12, 16, FAINT) }}>
-              Viewing fleet graph in fullscreen
+              {webT("fleet.graph.viewingFullscreen")}
             </div>
           ) : (
             <FleetGraph
@@ -465,7 +486,7 @@ export function FleetGraphCard(props: FleetGraphCardProps) {
             />
           )}
         </div>
-        <GraphLegendBar view={view} hint="Click a machine to filter" />
+        <GraphLegendBar view={view} hint={webT("fleet.graph.hintCard")} />
       </section>
       {fullscreenOverlay === null
         ? null

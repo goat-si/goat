@@ -2,7 +2,7 @@
 // (origin/dev 916b5ccc: Sidebar Activity view, ChatHeader, MessagesTimeline, TimelineWorkGroupRows, WorkLog,
 // TurnFoldLabel, ChatComposer/ComposerSurface, QueuedRunsControl), so the generated parts carry v1's
 // resolved look; this file maps GOAT 2 data onto them.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { openThreadFindForId } from "@v1/surfaces";
 import { ProviderGlyph } from "@goat2/provider-icons";
@@ -11,7 +11,7 @@ import { ThreadFrame } from "./ThreadFrame.tsx";
 import { RAIL_WIDTH, SharedTitlebarControls, TITLEBAR_CONTROLS_LEFT, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
 import { useClient, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
 import { confirmDialog, createV1ThreadChipInsertion, getThreadConfirmations, hasActiveComputerUseStrip, isConfirmDialogActive, reviewComments as lineComments, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, openCommandPalette, openThreadPullRequest, resetNewThreadWorkspace, sideChat, SidebarResizeHandle, ThreadComputerUseStrip, ThreadSidebarHeader, ThreadHeaderBreadcrumb, ThreadSidebarList, toggleThreadDiffPanel, useComposerAttachmentUploads, useFollowUpBehavior, useNewThreadTarget, prepareThreadShells, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, useV1ComposerTriggers, useV1ThreadComposerState, V1AgentsDetailsSection, V1Boundary, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1GitActionsControl, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadDetailsPopover, V1ThreadPrChip, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
-import type { ChatAttachmentInput, RuntimeModeKnown } from "@goat2/contracts-rs";
+import type { AgentCursorPhase, ChatAttachmentInput, RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
 import { threadProjectLabel } from "./threadProject.ts";
@@ -741,6 +741,62 @@ function isActiveDesktopCursor(
   return cursor.phase !== "hidden" && cursor.phase !== "resting";
 }
 
+interface DesktopCursorStatus {
+  readonly targetId: string;
+  readonly phase: AgentCursorPhase;
+  readonly needsYou: boolean;
+  readonly label: string | null;
+}
+
+const NOOP_CURSOR_UNSUBSCRIBE = () => {};
+
+function useDesktopAgentCursor(client: HostClient, threadId: string | null): DesktopCursorStatus | null {
+  const subRef = useRef<{
+    client: HostClient;
+    threadId: string | null;
+    subscribe: (listener: () => void) => () => void;
+    last: DesktopCursorStatus | null;
+  } | null>(null);
+
+  if (!subRef.current || subRef.current.client !== client || subRef.current.threadId !== threadId) {
+    subRef.current = {
+      client,
+      threadId,
+      subscribe: (listener: () => void) =>
+        threadId ? client.subscribeThreadAgentCursor(threadId, listener) : NOOP_CURSOR_UNSUBSCRIBE,
+      last: null,
+    };
+  }
+
+  const read = (): DesktopCursorStatus | null => {
+    const raw = threadId ? client.getThreadAgentCursor(threadId) : null;
+    if (!raw || !isActiveDesktopCursor(raw)) {
+      if (subRef.current) subRef.current.last = null;
+      return null;
+    }
+    const next: DesktopCursorStatus = {
+      targetId: raw.identity.targetId,
+      phase: raw.phase,
+      needsYou: raw.needsYou === true,
+      label: raw.label ?? null,
+    };
+    const prev = subRef.current?.last ?? null;
+    if (
+      prev !== null &&
+      prev.targetId === next.targetId &&
+      prev.phase === next.phase &&
+      prev.needsYou === next.needsYou &&
+      prev.label === next.label
+    ) {
+      return prev;
+    }
+    if (subRef.current) subRef.current.last = next;
+    return next;
+  };
+
+  return useSyncExternalStore(subRef.current.subscribe, read, () => null);
+}
+
 /**
  * sideChatOf: the main thread when this column is drawn in its side chat tab (P3-T), where empty fills the timeline
  * area until the first message. A main thread's column takes "/side" (onSideCommand: false keeps the draft, as while
@@ -819,8 +875,8 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
     intentionallyClosed: s.intentionallyClosed,
     demo: s.demo,
     computerUseState: s.computerUseState ?? INITIAL_COMPUTER_USE_STATE,
-    agentCursor: card ? s.agentCursors?.[card.id] ?? null : null,
   }));
+  const desktopCursor = useDesktopAgentCursor(client, card?.id ?? null);
   const outbox = useMemo(() => (card ? snap.outbox.filter((o) => o.target.threadId === card.id) : []), [snap.outbox, card?.id]);
   // Unlogged messages (outbox) and messages the host admitted to start the next run render as v1's optimistic user
   // message; only inputs the host reports waiting go to the Queued banner (v1 queued_turn, composerTurnPlan.ts:47-50).
@@ -912,13 +968,39 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
     ...(onOpenComputerUseSettings ? { onOpenComputerUseSettings } : {}),
     locale,
   });
-  const desktopCursor = isActiveDesktopCursor(snap.agentCursor) ? snap.agentCursor : null;
   const showCuaStrip = hasActiveComputerUseStrip({
     emergencyStopped: snap.computerUseState.emergencyStopped,
     cursorPhase: desktopCursor?.phase ?? null,
     cursorNeedsYou: desktopCursor?.needsYou === true,
     dockState: dock.cuaState,
   });
+  const handleReturnToBot = () => {
+    if (dock.resumeComputerUsePause) {
+      dock.resumeComputerUsePause();
+      return;
+    }
+    const openHandoff = card
+      ? thread.openRequests.find((req) => req.kind === "handoff")
+      : undefined;
+    if (card && openHandoff) {
+      void run({
+        type: "resolve_request",
+        threadId: card.id,
+        requestId: openHandoff.requestId,
+        outcome: "accept",
+      }).then((result) => {
+        if (result.ok) client.clearThreadAgentCursor(card.id);
+      });
+      return;
+    }
+    void client.resumeComputerUse().then((result) => {
+      if (result.ok && card) {
+        client.clearThreadAgentCursor(card.id);
+      } else if (!result.ok) {
+        setError(result.error?.message ?? "Could not return control to the bot.");
+      }
+    });
+  };
   const followUpBehavior = useFollowUpBehavior();
   // A follow-up to an open thread, from this composer or from its side chat's Send to main thread: while a model change
   // is pending the text stays where it is (sending would race the change); an open approval is declined only when the
@@ -1263,6 +1345,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
                 botName={bot?.name ?? desktopCursor?.label ?? null}
                 onStopComputerUse={(reason) => client.stopComputerUse(reason)}
                 onResumeComputerUse={() => client.resumeComputerUse()}
+                onReturnToBot={handleReturnToBot}
                 {...(dock.resumeComputerUsePause ? { onResumePause: dock.resumeComputerUsePause } : {})}
                 {...(onOpenComputerUseSettings ? { onOpenSettings: onOpenComputerUseSettings } : {})}
                 locale={locale}

@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat/shared/keybindings";
+import { setWebLocaleForTest } from "../../../../i18n/index.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -79,6 +80,7 @@ afterEach(() => {
   const tabIds = Object.keys(readGoat2ThreadBrowser(ref).tabs);
   removeGoat2BrowserTabs(`${ref.environmentId}:${ref.threadId}`, tabIds);
   contextMenuShow.mockReset();
+  setWebLocaleForTest(null);
   vi.restoreAllMocks();
 });
 
@@ -235,7 +237,7 @@ describe("V1ThreadRightPanel polish", () => {
     expect(tooltip?.textContent).toBe(`Toggle right panel (${expectedShortcut})`);
   });
 
-  it("keeps permanent Side N tab labels while showing 40-char auto-summary in archived side-chats drawer and restoring on click", async () => {
+  it("removes the Right Panel Archive header icon button and places Archived · N cleanly inside the side-chat overflow menu with EN/KO copy", async () => {
     const parent = thread_card__example as unknown as ThreadCard;
     const liveSide = {
       ...parent,
@@ -267,11 +269,28 @@ describe("V1ThreadRightPanel polish", () => {
     const tab = row.querySelector<HTMLElement>('[role="tab"]')!;
     expect(tab.getAttribute("aria-label")).toBe("Side 1");
 
-    const archiveTrigger = row.querySelector<HTMLButtonElement>("[data-side-chat-archive-trigger]")!;
-    expect(archiveTrigger).not.toBeNull();
-    expect(archiveTrigger.getAttribute("aria-label")).toBe("Archived side chats (1)");
+    // No Archive icon button in the Right Panel header bar.
+    expect(row.querySelector("[data-side-chat-archive-trigger]")).toBeNull();
+
+    // Overflow trigger lives inside the side-chat view and contains "Archived · 1".
+    const overflowTrigger = row.querySelector<HTMLButtonElement>("[data-side-chat-overflow-trigger]")!;
+    expect(overflowTrigger).not.toBeNull();
     await act(async () => {
-      archiveTrigger.click();
+      overflowTrigger.click();
+      await Promise.resolve();
+    });
+
+    const archivedToggle = document.querySelector<HTMLButtonElement>("[data-side-chat-archived-toggle]")!;
+    expect(archivedToggle).not.toBeNull();
+    expect(archivedToggle.textContent).toContain("Archived · 1");
+
+    // Localizes cleanly in Korean.
+    act(() => setWebLocaleForTest("ko"));
+    expect(archivedToggle.textContent).toContain("보관됨 · 1");
+    act(() => setWebLocaleForTest("en"));
+
+    await act(async () => {
+      archivedToggle.click();
       await Promise.resolve();
     });
 

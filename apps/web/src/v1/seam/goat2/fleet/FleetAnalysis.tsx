@@ -5,6 +5,7 @@ import { useState, type CSSProperties, type ReactNode } from "react";
 import type { EnvironmentId, HostStatusEntry } from "@goat/contracts";
 import { cpuPercent, loadPerCore, memoryPercent } from "@goat/client-runtime/state/host-metrics";
 import type { FleetHeatTier } from "@goat/client-runtime/state/fleet-heat";
+import { useWebT } from "../../../../i18n/index.ts";
 import {
   fleetHostRows,
   hottestHost,
@@ -118,6 +119,7 @@ export interface FleetAnalysisProps {
 }
 
 export function FleetAnalysis(props: FleetAnalysisProps) {
+  const webT = useWebT();
   const { view, live } = props;
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<FleetStatusFilter>("all");
@@ -139,8 +141,8 @@ export function FleetAnalysis(props: FleetAnalysisProps) {
           }));
           setLocalNotice(
             nextCordoned
-              ? `${machineLabel} cordoned. New runs will not schedule on this host.`
-              : `${machineLabel} uncordoned. Host is accepting new runs.`,
+              ? webT("fleet.notice.cordoned", { label: machineLabel })
+              : webT("fleet.notice.uncordoned", { label: machineLabel }),
           );
           props.onCordonMachine?.(machineId, nextCordoned);
         }
@@ -158,8 +160,8 @@ export function FleetAnalysis(props: FleetAnalysisProps) {
           }));
           setLocalNotice(
             nextDraining
-              ? `${machineLabel} draining. Active runs will finish before pausing.`
-              : `${machineLabel} drain cancelled. Host returned to active scheduling.`,
+              ? webT("fleet.notice.draining", { label: machineLabel })
+              : webT("fleet.notice.drainCancelled", { label: machineLabel }),
           );
           props.onDrainMachine?.(machineId, nextDraining);
         }
@@ -233,20 +235,22 @@ export function FleetAnalysis(props: FleetAnalysisProps) {
         <div style={{ alignItems: "center", display: "flex", gap: 10 }}>
           <div style={{ backgroundColor: ACCENT, borderRadius: 4, height: 7, width: 7 }} />
           <h1 style={{ margin: 0, color: INK, fontFamily: SANS, fontSize: 18, fontWeight: 600, lineHeight: "22px" }}>
-            Fleet
+            {webT("fleet.title")}
           </h1>
-          <div style={{ ...label(11), color: ACCENT }}>TELEMETRY</div>
+          <div style={{ ...label(11), color: ACCENT }}>{webT("fleet.analysis.telemetryBadge")}</div>
         </div>
         <div role="status" style={mono(DIM)}>
           {props.unavailable !== null ? (
-            `Last known · ${props.unavailable}`
+            webT("fleet.status.lastKnownReason", { reason: props.unavailable })
           ) : (
             <>
-              {view.runningKnown ? `${totals.running} running` : "running —"}
+              {view.runningKnown
+                ? webT("fleet.summary.runningCount", { count: totals.running })
+                : webT("fleet.analysis.runningUnknown")}
               {view.attentionKnown && totals.attention > 0 ? (
                 <>
                   {" "}
-                  · <span style={{ color: NEEDS_YOU }}>{totals.attention} need you</span>
+                  · <span style={{ color: NEEDS_YOU }}>{webT("fleet.summary.needYouCount", { count: totals.attention })}</span>
                 </>
               ) : null}
             </>
@@ -254,7 +258,7 @@ export function FleetAnalysis(props: FleetAnalysisProps) {
         </div>
         {hottest === null ? null : (
           <div style={{ alignItems: "baseline", display: "flex", gap: 7 }}>
-            <div style={label()}>HOTTEST</div>
+            <div style={label()}>{webT("fleet.analysis.hottest")}</div>
             <div style={{ color: INK, fontFamily: SANS, fontSize: 12, lineHeight: "16px", whiteSpace: "pre" }}>
               {hottest.row.label}
             </div>
@@ -264,7 +268,7 @@ export function FleetAnalysis(props: FleetAnalysisProps) {
           </div>
         )}
         <div style={{ alignItems: "baseline", display: "flex", gap: 7 }}>
-          <div style={label()}>SAMPLED</div>
+          <div style={label()}>{webT("fleet.analysis.sampled")}</div>
           <div style={{ ...mono(INK), fontVariantNumeric: "tabular-nums" }}>{clock.format(view.observedAt)}</div>
         </div>
         <div style={{ flexGrow: 1 }} />
@@ -288,7 +292,7 @@ export function FleetAnalysis(props: FleetAnalysisProps) {
 
       <div className="fleet-analysis-grid" data-fleet-analysis-grid="">
         <section
-          aria-label="Threads"
+          aria-label={webT("fleet.analysis.threadsAria")}
           className="fleet-analysis-threads"
           style={{
             boxSizing: "border-box",
@@ -299,22 +303,26 @@ export function FleetAnalysis(props: FleetAnalysisProps) {
             padding: 24,
           }}
         >
-          <div style={{ ...label(11), color: INK }}>THREADS</div>
+          <div style={{ ...label(11), color: INK }}>{webT("fleet.analysis.threadsHeading")}</div>
           <Stat
             dot={RUNNING}
-            name="RUNNING"
+            name={webT("fleet.analysis.statRunning")}
             value={view.runningKnown ? totals.running : "—"}
-            line={`on ${totals.machines} ${totals.machines === 1 ? "machine" : "machines"}`}
+            line={
+              totals.machines === 1
+                ? webT("fleet.analysis.onMachineOne", { count: totals.machines })
+                : webT("fleet.analysis.onMachineOther", { count: totals.machines })
+            }
           />
           <Stat
             dot={NEEDS_YOU}
-            name="NEED YOU"
+            name={webT("fleet.analysis.statNeedYou")}
             value={view.attentionKnown ? totals.attention : "—"}
           />
         </section>
 
         <section
-          aria-label="Hosts"
+          aria-label={webT("fleet.analysis.hostsAria")}
           style={{
             boxSizing: "border-box",
             display: "flex",
@@ -326,7 +334,9 @@ export function FleetAnalysis(props: FleetAnalysisProps) {
           }}
         >
           <div style={{ alignItems: "center", display: "flex", justifyContent: "space-between", gap: 12 }}>
-            <div style={{ ...label(11), color: INK }}>{`HOSTS ${reporting}/${totals.machines}`}</div>
+            <div style={{ ...label(11), color: INK }}>
+              {webT("fleet.analysis.hostsHeading", { reporting, total: totals.machines })}
+            </div>
           </div>
 
           {showFilters ? (
@@ -365,11 +375,11 @@ export function FleetAnalysis(props: FleetAnalysisProps) {
             className="fleet-analysis-host-grid"
             style={{ borderBottom: `1px solid ${RULE}`, paddingBottom: 8 }}
           >
-            <div style={label()}>HOST</div>
-            <div style={label()}>CPU</div>
-            <div style={label()}>MEM</div>
-            <div style={{ ...label(), textAlign: "right" }}>LOAD 1M</div>
-            <div style={{ ...label(), textAlign: "right" }}>RELAY</div>
+            <div style={label()}>{webT("fleet.analysis.colHost")}</div>
+            <div style={label()}>{webT("fleet.analysis.colCpu")}</div>
+            <div style={label()}>{webT("fleet.analysis.colMem")}</div>
+            <div style={{ ...label(), textAlign: "right" }}>{webT("fleet.analysis.colLoad")}</div>
+            <div style={{ ...label(), textAlign: "right" }}>{webT("fleet.analysis.colRelay")}</div>
             <div aria-hidden />
           </div>
 
@@ -378,7 +388,7 @@ export function FleetAnalysis(props: FleetAnalysisProps) {
               data-fleet-empty-filter=""
               style={{ color: DIM, fontFamily: SANS, fontSize: 12, lineHeight: "17px", paddingBlock: 18, textAlign: "center" }}
             >
-              No hosts match this filter.
+              {webT("fleet.table.emptyFilter")}
             </div>
           ) : (
             <FleetVirtualList
@@ -460,7 +470,11 @@ export function FleetAnalysis(props: FleetAnalysisProps) {
                           <HostControlTag mode={controlMode} />
                         </div>
                         <div style={{ ...mono(DIM, 10), lineHeight: "13px" }}>
-                          {stale ? "LAST KNOWN" : current ? "THIS DEVICE" : "MACHINE"}
+                          {stale
+                            ? webT("fleet.analysis.rowLastKnown")
+                            : current
+                              ? webT("fleet.analysis.rowThisDevice")
+                              : webT("fleet.analysis.rowMachine")}
                         </div>
                       </div>
                     </div>
@@ -507,7 +521,7 @@ export function FleetAnalysis(props: FleetAnalysisProps) {
                     <div style={{ alignItems: "center", display: "flex", gap: 8, minWidth: 0 }}>
                       <div
                         role="meter"
-                        aria-label={`${row.label} memory used`}
+                        aria-label={webT("fleet.analysis.memoryMeterAria", { name: row.label })}
                         aria-valuemin={0}
                         aria-valuemax={100}
                         aria-valuenow={mem ?? 0}
@@ -536,7 +550,9 @@ export function FleetAnalysis(props: FleetAnalysisProps) {
                     </div>
 
                     <div
-                      aria-label={`One-minute load per core: ${load === null ? "unavailable" : load.toFixed(1)}`}
+                      aria-label={webT("fleet.analysis.loadAria", {
+                        value: load === null ? webT("fleet.analysis.unavailable") : load.toFixed(1),
+                      })}
                       style={{
                         ...mono(DIM),
                         fontVariantNumeric: "tabular-nums",

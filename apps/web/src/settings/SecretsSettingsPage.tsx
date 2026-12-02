@@ -16,6 +16,7 @@ import { getSecretsCopy } from "./secrets/copy.ts";
 import { createHostSecretsStore } from "./secrets/hostAdapter.ts";
 import { SecretCreatePanel } from "./secrets/SecretCreatePanel.tsx";
 import { SecretRowCard } from "./secrets/SecretRowCard.tsx";
+import { SETTINGS_SECRETS_PATH } from "./SettingsMode.tsx";
 import "./secrets/secrets.css";
 import {
   countSecretsByScope,
@@ -34,12 +35,11 @@ import {
   type SecretsStorePort,
 } from "./secrets/types.ts";
 
-export const SETTINGS_SECRETS_PATH = "/settings/secrets";
-
 export {
   createHostSecretsStore,
   MASKED_SECRET_DISPLAY,
   SECRET_SCOPES,
+  SETTINGS_SECRETS_PATH,
   validateSecretName,
   type CreateSecretInput,
   type RotateSecretInput,

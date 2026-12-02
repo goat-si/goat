@@ -218,7 +218,7 @@ describe("resolveDefaultDiffSelection", () => {
     expect(resolveDefaultDiffSelection(undefined)).toEqual(BRANCH_DEFAULT_SELECTION);
   });
 
-  it("defaults bot, worker, and delegated child threads to This turn", () => {
+  it("defaults bot, worker, delegated child, and launchedBy threads to This turn", () => {
     expect(resolveDefaultDiffSelection({ kind: "bot", parent: null })).toEqual(
       LATEST_TURN_SELECTION,
     );
@@ -229,6 +229,13 @@ describe("resolveDefaultDiffSelection", () => {
       resolveDefaultDiffSelection({
         kind: "user",
         parent: { threadId: "t-parent", itemId: "item-1", relation: "subagent" },
+      }),
+    ).toEqual(LATEST_TURN_SELECTION);
+    expect(
+      resolveDefaultDiffSelection({
+        kind: "user",
+        parent: null,
+        launchedBy: { threadId: "t-launcher", kind: "launch" },
       }),
     ).toEqual(LATEST_TURN_SELECTION);
   });

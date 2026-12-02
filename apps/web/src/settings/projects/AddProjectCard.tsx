@@ -174,7 +174,9 @@ export function AddProjectCard({
         return;
       }
       if (!directCloneHandler) {
-        setError(null);
+        setError(
+          `${webT("settings.projects.add.cloneFallbackTitle")} — ${webT("settings.projects.add.cloneFallbackDescription")}`,
+        );
         return;
       }
       setError(null);
@@ -244,10 +246,20 @@ export function AddProjectCard({
   const copyCloneCommand = () => {
     if (!parsedClone.ok) return;
     const cmd = parsedClone.target.gitCloneCommand;
-    if (typeof navigator === "undefined" || !navigator.clipboard) return;
-    void navigator.clipboard.writeText(cmd).then(() => {
-      setCopiedCloneCmd(true);
-    });
+    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+      setError(webT("settings.projects.add.cloneFallbackDescription"));
+      return;
+    }
+    void navigator.clipboard
+      .writeText(cmd)
+      .then(() => {
+        setCopiedCloneCmd(true);
+        setError(null);
+      })
+      .catch(() => {
+        setCopiedCloneCmd(false);
+        setError(webT("settings.projects.add.cloneFallbackDescription"));
+      });
   };
 
   const useClonedFolder = () => {

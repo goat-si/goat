@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FleetSnapshot, HostSample } from "@goat2/contracts-rs";
+import { setWebLocaleForTest } from "../../../../i18n/index.ts";
 import { createGoat2FleetAdapter } from "./fleetAdapter";
 import { FleetAnalysis } from "./FleetAnalysis";
 
@@ -23,6 +24,7 @@ const cleanups: Array<() => void> = [];
 
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
+  setWebLocaleForTest(null);
   document.querySelectorAll("body > [data-v1-portal]").forEach((el) => el.remove());
   document.body.innerHTML = "";
   vi.restoreAllMocks();
@@ -106,6 +108,24 @@ describe("FleetAnalysis responsive grid, summary strip, overflow actions, and vi
       },
     ],
   } as unknown as FleetSnapshot;
+
+  it("hides unreported Home and Relay summary strip on 1-machine hosts and localizes Analysis UI in Korean", () => {
+    const singleHostSnapshot: FleetSnapshot = {
+      machines: [
+        {
+          status: { machine: { nodeId: "dev-1", name: "Primary Studio" }, state: "online" as const, version: "1" },
+          sample,
+        },
+      ],
+    };
+    const { container } = mountAnalysis(singleHostSnapshot);
+    expect(container.querySelector("[data-fleet-summary-strip]")).toBeNull();
+
+    act(() => setWebLocaleForTest("ko"));
+    expect(container.textContent).toContain("플릿");
+    expect(container.textContent).toContain("텔레메트리");
+    expect(container.textContent).toContain("이 기기");
+  });
 
   it("never fabricates Home or Relay values when the host does not report them", () => {
     const { container } = mountAnalysis(unreportedSnapshot);

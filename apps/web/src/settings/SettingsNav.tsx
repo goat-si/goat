@@ -5,29 +5,43 @@
 import { useEffect, useRef, useState, type ComponentType, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { scrollToSettingsTarget, setV1Location } from "@v1/surfaces";
 import {
-  ArchiveIcon, BellIcon, BlocksIcon, BotIcon, BrainIcon, CodeIcon, GitBranchIcon, HardDriveIcon, InfoIcon, KeyboardIcon, MessageCircleIcon, MessagesSquareIcon, MonitorIcon, PaletteIcon,
+  ArchiveIcon, BellIcon, BlocksIcon, BotIcon, BrainIcon, CalendarClockIcon, CodeIcon, GitBranchIcon, HardDriveIcon, InfoIcon, KeyboardIcon, LockIcon, MessageCircleIcon, MessagesSquareIcon, MonitorIcon, PaletteIcon,
   ServerIcon, Settings2Icon, SnapShotIcon, FolderIcon, XIcon,
 } from "../v1/components/solar/index.tsx";
 import { FAINT, INK, text } from "../providers/ui.tsx";
-import { SETTINGS_ABOUT_PATH, SETTINGS_APPEARANCE_PATH, SETTINGS_ARCHIVED_PATH, SETTINGS_CHANNELS_PATH, SETTINGS_COMPUTER_USE_PATH, SETTINGS_DEVELOPER_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_INTEGRATIONS_PATH, SETTINGS_KEYBINDINGS_PATH, SETTINGS_MEMORY_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_PROJECTS_PATH, SETTINGS_SOURCE_CONTROL_PATH, SETTINGS_STORAGE_PATH } from "./SettingsMode.tsx";
+import { SETTINGS_ABOUT_PATH, SETTINGS_APPEARANCE_PATH, SETTINGS_ARCHIVED_PATH, SETTINGS_CHANNELS_PATH, SETTINGS_COMPUTER_USE_PATH, SETTINGS_DEVELOPER_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_INTEGRATIONS_PATH, SETTINGS_KEYBINDINGS_PATH, SETTINGS_MEMORY_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_PROJECTS_PATH, SETTINGS_ROUTINES_PATH, SETTINGS_SECRETS_PATH, SETTINGS_SOURCE_CONTROL_PATH, SETTINGS_STORAGE_PATH } from "./SettingsMode.tsx";
 
 import { SETTINGS_PERMISSIONS_PATH, permissionsAvailable } from "./PermissionsPage.tsx";
 import { normalizeSettingsQuery, SETTINGS_SEARCH_ENTRIES } from "./settingsSearch.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
-import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
+import { useWebLocale, useWebT, type WebLocale, type WebTranslationKey } from "../i18n/index.ts";
 
 export interface SettingsSection {
   path: string;
   label: string;
-  labelKey: WebTranslationKey;
+  labelKey?: WebTranslationKey;
+  labelKo?: string;
   icon: ComponentType<{ size?: number }>;
   live: boolean;
 }
-export const SETTINGS_GROUPS: ReadonlyArray<{
+export interface SettingsGroup {
   label: string;
-  labelKey: WebTranslationKey;
+  labelKey?: WebTranslationKey;
+  labelKo?: string;
   sections: ReadonlyArray<SettingsSection>;
-}> = [
+}
+
+export function settingsSectionDisplayLabel(
+  item: { readonly label: string; readonly labelKey?: WebTranslationKey; readonly labelKo?: string },
+  locale: WebLocale,
+  translate: (key: WebTranslationKey) => string,
+): string {
+  if (item.labelKey) return translate(item.labelKey);
+  if (locale === "ko" && item.labelKo) return item.labelKo;
+  return item.label;
+}
+
+export const SETTINGS_GROUPS: ReadonlyArray<SettingsGroup> = [
   { label: "General", labelKey: "settings.group.general", sections: [
     { path: SETTINGS_GENERAL_PATH, label: "General", labelKey: "settings.section.general", icon: Settings2Icon, live: true },
     { path: SETTINGS_APPEARANCE_PATH, label: "Appearance", labelKey: "settings.section.appearance", icon: PaletteIcon, live: true },
@@ -41,6 +55,12 @@ export const SETTINGS_GROUPS: ReadonlyArray<{
     { path: SETTINGS_GOAT_BOT_PATH, label: "Bots", labelKey: "settings.section.bots", icon: MessageCircleIcon, live: true },
     { path: SETTINGS_INTEGRATIONS_PATH, label: "Skills & MCP", labelKey: "settings.section.skillsMcp", icon: BlocksIcon, live: true },
     { path: SETTINGS_CHANNELS_PATH, label: "Channels", labelKey: "settings.section.channels", icon: MessagesSquareIcon, live: true },
+  ] },
+  { label: "Automation", labelKey: "settings.group.automation", sections: [
+    { path: SETTINGS_ROUTINES_PATH, label: "Routines", labelKey: "nav.routines", icon: CalendarClockIcon, live: true },
+  ] },
+  { label: "Security & Access", labelKey: "settings.group.securityAccess", sections: [
+    { path: SETTINGS_SECRETS_PATH, label: "Secrets", labelKey: "settings.section.secrets", icon: LockIcon, live: true },
   ] },
   { label: "Machines", labelKey: "settings.group.machines", sections: [{ path: "/settings/machines", label: "Machines", labelKey: "settings.section.machines", icon: ServerIcon, live: true }] },
   { label: "Data", labelKey: "settings.group.data", sections: [
@@ -380,6 +400,7 @@ function sectionIconForPath(targetPath: string): ComponentType<{ size?: number }
 }
 
 export function SettingsNav({ path, onOpen }: { path: string; onOpen: (path: string) => void }) {
+  const locale = useWebLocale();
   const webT = useWebT();
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
@@ -405,10 +426,10 @@ export function SettingsNav({ path, onOpen }: { path: string; onOpen: (path: str
 
   const groups = SETTINGS_GROUPS.map((g) => ({
     ...g,
-    displayLabel: webT(g.labelKey),
+    displayLabel: settingsSectionDisplayLabel(g, locale, webT),
     sections: g.sections
       .filter((s) => s.path !== SETTINGS_PERMISSIONS_PATH || permissionsAvailable())
-      .map((s) => ({ ...s, displayLabel: webT(s.labelKey) })),
+      .map((s) => ({ ...s, displayLabel: settingsSectionDisplayLabel(s, locale, webT) })),
   })).filter((g) => g.sections.length > 0);
 
   const clearSearch = () => {

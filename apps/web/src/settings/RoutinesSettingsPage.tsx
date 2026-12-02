@@ -16,7 +16,12 @@ import { getRoutinesCopy } from "./routines/copy.ts";
 import { createHostRoutinesStore } from "./routines/hostAdapter.ts";
 import { RoutineCreatePanel } from "./routines/RoutineCreatePanel.tsx";
 import { RoutineCreationCard, type RoutineCreationCardProps } from "./routines/RoutineCreationCard.tsx";
+import {
+  RoutinesGlobalSettingsMain,
+  type RoutinesGlobalSettingsMainProps,
+} from "./routines/RoutinesGlobalSettingsMain.tsx";
 import { RoutineRowCard } from "./routines/RoutineRowCard.tsx";
+import { SETTINGS_ROUTINES_PATH } from "./SettingsMode.tsx";
 import "./routines/routines.css";
 import {
   filterRoutines,
@@ -40,16 +45,17 @@ import {
   type RoutineWebhookSchedule,
 } from "./routines/types.ts";
 
-export const SETTINGS_ROUTINES_PATH = "/settings/routines";
-
 export {
   createHostRoutinesStore,
   formatRoutineSchedule,
   MIN_ROUTINE_INTERVAL_MS,
   RoutineCreationCard,
+  RoutinesGlobalSettingsMain,
+  SETTINGS_ROUTINES_PATH,
   validateTimeOfDay,
   type CreateRoutineInput,
   type RoutineCreationCardProps,
+  type RoutinesGlobalSettingsMainProps,
   type RoutineCreatorKind,
   type RoutineEntry,
   type RoutineFixedTimeSchedule,

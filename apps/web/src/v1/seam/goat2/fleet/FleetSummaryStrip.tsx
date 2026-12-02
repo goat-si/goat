@@ -1,4 +1,5 @@
 import type { CSSProperties } from "react";
+import { useWebT } from "../../../../i18n/index.ts";
 import type { Goat2FleetView } from "./fleetAdapter";
 import { formatRelayBytes, type FleetHostControlMode } from "./fleetHelpers";
 
@@ -22,9 +23,19 @@ export function FleetSummaryStrip(props: {
   readonly drainingCount?: number | undefined;
   readonly compact?: boolean | undefined;
 }) {
+  const webT = useWebT();
   const { view, cordonedCount = 0, drainingCount = 0, compact = false } = props;
+  const isSingleMachine = view.snapshot.machines.length <= 1;
+  const showRelay = !isSingleMachine || view.relayTotalBytesToday !== null;
+  const showHome = !isSingleMachine || view.homeMachineName !== null;
+  const showControls = cordonedCount > 0 || drainingCount > 0;
+
+  if (!showRelay && !showHome && !showControls) {
+    return null;
+  }
+
   const relayLabel = view.relayTotalBytesToday === null ? "—" : formatRelayBytes(view.relayTotalBytesToday);
-  const homeLabel = view.homeMachineName ?? "Not reported";
+  const homeLabel = view.homeMachineName ?? webT("fleet.strip.notReported");
 
   return (
     <div
@@ -47,53 +58,65 @@ export function FleetSummaryStrip(props: {
         width: "100%",
       }}
     >
-      <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: "6px 20px", minWidth: 0 }}>
-        <div
-          data-fleet-relay-today=""
-          style={{ alignItems: "baseline", display: "inline-flex", gap: 6, whiteSpace: "nowrap" }}
-        >
-          <span style={textStyle(12, 16, FAINT, 500)}>Relay today</span>
-          <span
-            style={{
-              ...textStyle(13, 18, view.relayTotalBytesToday === null ? MUTED : INK, 600),
-              fontVariantNumeric: "tabular-nums",
-            }}
-          >
-            {relayLabel}
-          </span>
+      {showRelay || showHome ? (
+        <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: "6px 20px", minWidth: 0 }}>
+          {showRelay ? (
+            <div
+              data-fleet-relay-today=""
+              style={{ alignItems: "baseline", display: "inline-flex", gap: 6, whiteSpace: "nowrap" }}
+            >
+              <span style={textStyle(12, 16, FAINT, 500)}>{webT("fleet.strip.relayToday")}</span>
+              <span
+                style={{
+                  ...textStyle(13, 18, view.relayTotalBytesToday === null ? MUTED : INK, 600),
+                  fontVariantNumeric: "tabular-nums",
+                }}
+              >
+                {relayLabel}
+              </span>
+            </div>
+          ) : null}
+          {showRelay && showHome ? (
+            <div
+              aria-hidden
+              style={{ backgroundColor: "var(--goat2-border, #ECECEC)", flexShrink: 0, height: 12, width: 1 }}
+            />
+          ) : null}
+          {showHome ? (
+            <div
+              data-fleet-home-summary=""
+              style={{ alignItems: "baseline", display: "inline-flex", gap: 6, minWidth: 0 }}
+            >
+              <span style={textStyle(12, 16, FAINT, 500)}>{webT("fleet.strip.homePrefix")}</span>
+              <span
+                style={{
+                  ...textStyle(13, 18, view.homeMachineName === null ? MUTED : INK, 500),
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {homeLabel}
+              </span>
+            </div>
+          ) : null}
         </div>
-        <div
-          aria-hidden
-          style={{ backgroundColor: "var(--goat2-border, #ECECEC)", flexShrink: 0, height: 12, width: 1 }}
-        />
-        <div
-          data-fleet-home-summary=""
-          style={{ alignItems: "baseline", display: "inline-flex", gap: 6, minWidth: 0 }}
-        >
-          <span style={textStyle(12, 16, FAINT, 500)}>Home:</span>
-          <span
-            style={{
-              ...textStyle(13, 18, view.homeMachineName === null ? MUTED : INK, 500),
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              whiteSpace: "nowrap",
-            }}
-          >
-            {homeLabel}
-          </span>
-        </div>
-      </div>
+      ) : null}
 
-      {cordonedCount > 0 || drainingCount > 0 ? (
+      {showControls ? (
         <div
           data-fleet-control-summary=""
           style={{ alignItems: "center", display: "inline-flex", gap: 10, ...textStyle(12, 16, MUTED) }}
         >
           {cordonedCount > 0 ? (
-            <span style={{ fontVariantNumeric: "tabular-nums" }}>{cordonedCount} cordoned</span>
+            <span style={{ fontVariantNumeric: "tabular-nums" }}>
+              {webT("fleet.strip.cordonedCount", { count: cordonedCount })}
+            </span>
           ) : null}
           {drainingCount > 0 ? (
-            <span style={{ fontVariantNumeric: "tabular-nums" }}>{drainingCount} draining</span>
+            <span style={{ fontVariantNumeric: "tabular-nums" }}>
+              {webT("fleet.strip.drainingCount", { count: drainingCount })}
+            </span>
           ) : null}
         </div>
       ) : null}
@@ -103,6 +126,7 @@ export function FleetSummaryStrip(props: {
 
 /** Neutral inline tag on the Home host row (never a colored pill or one-sided accent bar). */
 export function HomeHostTag() {
+  const webT = useWebT();
   return (
     <span
       data-fleet-home-tag=""
@@ -122,15 +146,16 @@ export function HomeHostTag() {
         whiteSpace: "nowrap",
       }}
     >
-      Home · fires routines
+      {webT("fleet.strip.homeTag")}
     </span>
   );
 }
 
 /** Subtle neutral status chip shown when a host is cordoned or draining. */
 export function HostControlTag({ mode }: { readonly mode: FleetHostControlMode }) {
+  const webT = useWebT();
   if (mode === "active") return null;
-  const label = mode === "cordoned" ? "Cordoned" : "Draining";
+  const label = mode === "cordoned" ? webT("fleet.strip.cordoned") : webT("fleet.strip.draining");
   return (
     <span
       data-fleet-control-tag={mode}

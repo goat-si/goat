@@ -403,7 +403,10 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
 [data-fleet-screen] [role="row"]:focus-visible,
 [data-fleet-analysis] button:focus-visible,
 [data-fleet-menu] button:focus-visible,
-[data-fleet-sidebar] button:focus-visible {
+[data-fleet-sidebar] button:focus-visible,
+[data-settings-page="machines"] button:focus-visible,
+[data-settings-page="machines"] summary:focus-visible,
+[data-settings-page="machines"] input:focus-visible {
   outline: 2px solid var(--goat2-focus-ring);
   outline-offset: 2px;
 }

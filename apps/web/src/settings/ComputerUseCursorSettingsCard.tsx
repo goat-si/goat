@@ -14,6 +14,7 @@ import {
 import { useClient } from "../host/HostProvider.tsx";
 import { FAINT, INK, LINE, MUTED, Toggle, text } from "../providers/ui.tsx";
 import { updateAgentCursorSettings } from "../v1/seam/goat2/browser/agentCursorSettings.ts";
+import { syncHostAgentCursorSettings } from "../v1/seam/goat2/browser/agentCursorSettings.ts";
 import { getCuaCopy, type CuaLocale } from "../v1/seam/goat2/cua/cuaCopy.ts";
 
 export type CursorSettingsFeedStatus = "loading" | "live" | "unavailable";
@@ -173,8 +174,10 @@ export function ComputerUseCursorSettingsCard({
       .then((result) => {
         if (mountedClientRef.current !== client || saveSeqRef.current !== seq) return;
         if (result.ok) {
-          if (hostSettings && onSettingsUpdated) {
-            onSettingsUpdated({ ...hostSettings, ...patch });
+          if (hostSettings) {
+            const nextSettings = { ...hostSettings, ...patch };
+            syncHostAgentCursorSettings(client, nextSettings);
+            onSettingsUpdated?.(nextSettings);
           }
           setPendingPatch(null);
         } else {

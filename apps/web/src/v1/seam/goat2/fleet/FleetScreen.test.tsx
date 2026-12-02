@@ -3,6 +3,7 @@ import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FleetSnapshot, HostSample } from "@goat2/contracts-rs";
+import { setWebLocaleForTest } from "../../../../i18n/index.ts";
 import { V1I18n } from "../i18n.tsx";
 import { FleetScreen, FleetSidebar } from "./FleetScreen.tsx";
 
@@ -188,6 +189,7 @@ afterEach(() => {
   }
   cleanupShims?.();
   cleanupShims = null;
+  setWebLocaleForTest(null);
   document.querySelectorAll("body > [data-v1-portal]").forEach((el) => el.remove());
   document.body.innerHTML = "";
   vi.restoreAllMocks();
@@ -615,6 +617,26 @@ describe("Fleet fluid wide-screen layout, summary strip, overflow actions, filte
     descriptor?.set?.call(input, value);
     input.dispatchEvent(new Event("input", { bubbles: true }));
   }
+
+  it("hides unreported Home and Relay summary rows on 1-machine hosts, exposes ARIA rowgroups, and localizes in Korean", () => {
+    const { container, unmount } = mountFluidFleet({ data: snapshot });
+    expect(container.querySelector("[data-fleet-summary-strip]")).toBeNull();
+
+    const table = container.querySelector<HTMLElement>('[role="table"][data-fleet-machines-table]');
+    expect(table).not.toBeNull();
+    const rowgroups = table?.querySelectorAll(':scope > [role="rowgroup"]') ?? [];
+    expect(rowgroups.length).toBe(2);
+    expect(rowgroups[0]?.querySelectorAll('[role="columnheader"]').length).toBe(7);
+    expect(rowgroups[1]?.querySelectorAll('[role="row"]').length).toBe(1);
+
+    act(() => setWebLocaleForTest("ko"));
+    expect(container.textContent).toContain("플릿");
+    expect(container.textContent).toContain("테이블");
+    expect(container.textContent).toContain("분석");
+    expect(container.textContent).toContain("기기");
+    expect(container.textContent).toContain("설정…");
+    unmount();
+  });
 
   it("never fabricates Home or Relay values when the host does not report them", () => {
     const { container, unmount } = mountFluidFleet({ data: multiMachineSnapshot });

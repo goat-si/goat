@@ -8,10 +8,13 @@ import {
   SETTINGS_CHANNELS_PATH,
   SETTINGS_GENERAL_PATH,
   SETTINGS_MEMORY_PATH,
+  SETTINGS_ROUTINES_PATH,
+  SETTINGS_SECRETS_PATH,
   SETTINGS_SOURCE_CONTROL_PATH,
 } from "./SettingsMode.tsx";
 import { SETTINGS_GROUPS, SettingsNav, searchSettingsNav, settingsSection } from "./SettingsNav.tsx";
 import { ChannelsSettingsMain } from "./ChannelsSettingsPage.tsx";
+import { setWebLocaleForTest } from "../i18n/index.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -49,6 +52,7 @@ afterEach(() => {
   cleanup?.();
   cleanup = null;
   localStorage.clear();
+  setWebLocaleForTest(null);
   delete (window as { goat2Desktop?: unknown }).goat2Desktop;
   vi.restoreAllMocks();
 });
@@ -175,5 +179,47 @@ describe("SettingsNav keyword search & Planned badge", () => {
     expect(host.querySelector('[data-channels-readonly-note]')).not.toBeNull();
     expect(host.textContent).toContain("Not connected · Host connector not available yet");
     expect(host.querySelectorAll('button[role="switch"]').length).toBe(0);
+  });
+
+  it("mounts Security & Access > Secrets and Automation > Routines as live sections with search and KO labels", () => {
+    const onOpen = vi.fn();
+    const host = render(createElement(SettingsNav, { path: SETTINGS_GENERAL_PATH, onOpen }));
+
+    const securityGroup = SETTINGS_GROUPS.find((g) => g.label === "Security & Access");
+    expect(securityGroup?.sections.map((s) => s.path)).toEqual([SETTINGS_SECRETS_PATH]);
+
+    const automationGroup = SETTINGS_GROUPS.find((g) => g.label === "Automation");
+    expect(automationGroup?.sections.map((s) => s.path)).toEqual([SETTINGS_ROUTINES_PATH]);
+
+    expect(settingsSection(SETTINGS_SECRETS_PATH)?.live).toBe(true);
+    expect(settingsSection(SETTINGS_ROUTINES_PATH)?.live).toBe(true);
+
+    const secretsBtn = host.querySelector<HTMLButtonElement>(`[data-settings-section="${SETTINGS_SECRETS_PATH}"]`);
+    expect(secretsBtn).not.toBeNull();
+    expect(secretsBtn?.querySelector("[data-settings-planned]")).toBeNull();
+
+    const routinesBtn = host.querySelector<HTMLButtonElement>(`[data-settings-section="${SETTINGS_ROUTINES_PATH}"]`);
+    expect(routinesBtn).not.toBeNull();
+    expect(routinesBtn?.querySelector("[data-settings-planned]")).toBeNull();
+
+    expect(searchSettingsNav("secrets").some((i) => i.path === SETTINGS_SECRETS_PATH)).toBe(true);
+    expect(searchSettingsNav("vault").some((i) => i.path === SETTINGS_SECRETS_PATH)).toBe(true);
+    expect(searchSettingsNav("routines").some((i) => i.path === SETTINGS_ROUTINES_PATH)).toBe(true);
+    expect(searchSettingsNav("automation").some((i) => i.path === SETTINGS_ROUTINES_PATH)).toBe(true);
+
+    act(() => {
+      secretsBtn?.click();
+      routinesBtn?.click();
+    });
+    expect(onOpen).toHaveBeenCalledWith(SETTINGS_SECRETS_PATH);
+    expect(onOpen).toHaveBeenCalledWith(SETTINGS_ROUTINES_PATH);
+
+    act(() => {
+      setWebLocaleForTest("ko");
+    });
+    expect(host.textContent).toContain("보안 및 접근");
+    expect(host.textContent).toContain("시크릿");
+    expect(host.textContent).toContain("자동화");
+    expect(host.textContent).toContain("루틴");
   });
 });

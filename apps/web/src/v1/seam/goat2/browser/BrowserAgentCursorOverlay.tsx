@@ -69,7 +69,7 @@ export function resolveBrowserCursorViewportBox(input: {
 export function BrowserAgentCursorOverlay(props: BrowserAgentCursorOverlayProps) {
   const { threadId, tabId, runtimeTabId, controller } = props;
   const client = useOptionalHostClient();
-  const settings = useAgentCursorSettings();
+  const settings = useAgentCursorSettings(client);
   const { snapshot, activeAgentCount } = useAgentCursorForTab(threadId, tabId, runtimeTabId);
   const { surfaceRect, surfaceContent } = useBrowserSurfaceStore(
     useShallow((state) => {

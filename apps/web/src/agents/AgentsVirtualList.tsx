@@ -1,6 +1,7 @@
 import { LegendList } from '@legendapp/list/react'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import type { BotProfile, ServerProviderEntry } from '@goat2/contracts-rs'
+import { useWebT, webT, type WebTranslationKey } from '../i18n/index.ts'
 import { AgentAvatar } from './AgentAvatar'
 import { agentName, agentTask } from './agentTitle'
 import { AgentRowStatus } from './AgentListRow'
@@ -9,12 +10,12 @@ import { stopTarget, type StopResult } from './stopAgents'
 
 export const AGENT_SEARCH_THRESHOLD = 6
 
-export type AgentListGroup = 'attention' | 'working' | 'failed' | 'stopped' | 'completed' | 'other'
+export type AgentListGroup = 'attention' | 'failed' | 'working' | 'stopped' | 'completed' | 'other'
 
 export const AGENT_GROUP_ORDER: readonly AgentListGroup[] = [
   'attention',
-  'working',
   'failed',
+  'working',
   'stopped',
   'completed',
   'other',
@@ -22,21 +23,48 @@ export const AGENT_GROUP_ORDER: readonly AgentListGroup[] = [
 
 export const AGENT_GROUP_LABELS: Readonly<Record<AgentListGroup, string>> = {
   attention: 'Needs attention',
-  working: 'Working',
   failed: 'Failed',
+  working: 'Working',
   stopped: 'Stopped',
   completed: 'Completed',
   other: 'Status unavailable',
 }
 
+const AGENT_GROUP_LABEL_KEYS: Readonly<Record<AgentListGroup, WebTranslationKey>> = {
+  attention: 'agents.group.attention',
+  failed: 'agents.group.failed',
+  working: 'agents.group.working',
+  stopped: 'agents.group.stopped',
+  completed: 'agents.group.completed',
+  other: 'agents.group.other',
+}
+
+function StopIcon() {
+  return (
+    <svg width="10" height="10" viewBox="0 0 12 12" aria-hidden="true" className="shrink-0">
+      <rect x="2" y="2" width="8" height="8" rx="1.5" fill="currentColor" />
+    </svg>
+  )
+}
+
+function PendingStopIcon() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true" className="shrink-0">
+      <circle cx="4" cy="8" r="1.25" fill="currentColor" />
+      <circle cx="8" cy="8" r="1.25" fill="currentColor" />
+      <circle cx="12" cy="8" r="1.25" fill="currentColor" />
+    </svg>
+  )
+}
+
 export function agentListGroup(agent: AgentEntry): AgentListGroup {
   if (agent.needsYou) return 'attention'
   switch (agent.lifecycle) {
+    case 'failed':
+      return 'failed'
     case 'running':
     case 'queued':
       return 'working'
-    case 'failed':
-      return 'failed'
     case 'interrupted':
       return 'stopped'
     case 'done':
@@ -49,8 +77,8 @@ export function agentListGroup(agent: AgentEntry): AgentListGroup {
 export function orderAgentsForList(entries: readonly AgentEntry[]): AgentEntry[] {
   const buckets: Record<AgentListGroup, AgentEntry[]> = {
     attention: [],
-    working: [],
     failed: [],
+    working: [],
     stopped: [],
     completed: [],
     other: [],
@@ -76,6 +104,7 @@ export function matchesAgentQuery(agent: AgentEntry, entryIndex: number, normali
     agent.effort,
     agent.lifecycle,
     AGENT_GROUP_LABELS[group],
+    webT(AGENT_GROUP_LABEL_KEYS[group]),
   ]
   if (agent.needsYou) fields.push('waiting', 'needs you')
   if (agent.lifecycle === 'interrupted') fields.push('stopped')
@@ -89,36 +118,46 @@ export function AgentsVirtualList({ entries, providers, bot, activeKey, results,
   results: ReadonlyMap<string, StopResult>; pending: ReadonlySet<string>; stopEnabled: boolean
   onDetail: (agent: AgentEntry) => void; onOpenThread: (threadId: string) => void; onStop: (agent: AgentEntry) => void
 }) {
+  const tr = useWebT()
   const [query, setQuery] = useState('')
   const showSearch = entries.length > AGENT_SEARCH_THRESHOLD
   const normalizedQuery = showSearch ? query.trim().toLowerCase() : ''
 
-  const entryIndexByKey = new Map<string, number>()
-  for (let i = 0; i < entries.length; i++) {
-    const entry = entries[i]
-    if (entry) entryIndexByKey.set(entry.key, i)
-  }
+  const entryIndexByKey = useMemo(() => {
+    const map = new Map<string, number>()
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i]
+      if (entry) map.set(entry.key, i)
+    }
+    return map
+  }, [entries])
 
-  // Adapted from GOAT 1 mobile ThreadAgentsSheet.tsx and SubagentRow.tsx @916b5ccc1b2.
-  const ordered = orderAgentsForList(entries)
-  const visible = normalizedQuery
-    ? ordered.filter(agent => matchesAgentQuery(agent, entryIndexByKey.get(agent.key) ?? 0, normalizedQuery))
-    : ordered
+  const ordered = useMemo(() => orderAgentsForList(entries), [entries])
+  const visible = useMemo(
+    () =>
+      normalizedQuery
+        ? ordered.filter(agent => matchesAgentQuery(agent, entryIndexByKey.get(agent.key) ?? 0, normalizedQuery))
+        : ordered,
+    [entryIndexByKey, normalizedQuery, ordered],
+  )
 
-  const extraData = { providers, bot, activeKey, results, pending, stopEnabled, entryIndexByKey, visible, onDetail, onOpenThread, onStop }
+  const extraData = useMemo(
+    () => ({ providers, bot, activeKey, results, pending, stopEnabled, entryIndexByKey, visible, onDetail, onOpenThread, onStop, tr }),
+    [providers, bot, activeKey, results, pending, stopEnabled, entryIndexByKey, visible, onDetail, onOpenThread, onStop, tr],
+  )
 
   return (
     <div className="flex h-full min-h-0 flex-col">
       {showSearch && (
         <div className="shrink-0 border-b border-border px-3 py-2">
-          <div className="flex items-center gap-1.5 rounded-md border border-border bg-background px-2 py-1 text-xs focus-within:border-foreground/40">
+          <div className="flex items-center gap-1.5 rounded-md border border-border bg-background px-2 py-1 text-xs focus-within:border-foreground/40 focus-within:ring-2 focus-within:ring-ring">
             <input
               type="search"
               value={query}
               onChange={event => setQuery(event.target.value)}
-              placeholder="Filter agents…"
-              aria-label="Filter agents"
-              className="min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground outline-none"
+              placeholder={tr('agents.filterPlaceholder')}
+              aria-label={tr('agents.filterAria')}
+              className="min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none"
             />
             {normalizedQuery && (
               <span className="shrink-0 tabular-nums text-muted-foreground" data-agent-filter-count="">
@@ -129,10 +168,10 @@ export function AgentsVirtualList({ entries, providers, bot, activeKey, results,
               <button
                 type="button"
                 onClick={() => setQuery('')}
-                aria-label="Clear filter"
-                className="shrink-0 rounded px-1 text-xs text-muted-foreground hover:text-foreground"
+                aria-label={tr('agents.clearFilter')}
+                className="shrink-0 rounded px-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
-                Clear
+                {tr('agents.clear')}
               </button>
             )}
           </div>
@@ -140,13 +179,13 @@ export function AgentsVirtualList({ entries, providers, bot, activeKey, results,
       )}
       {normalizedQuery && visible.length === 0 ? (
         <div className="flex flex-col items-start gap-2 p-3 text-xs text-muted-foreground" role="status">
-          <p>No agents match &ldquo;{query.trim()}&rdquo;.</p>
+          <p>{tr('agents.noMatches', { query: query.trim() })}</p>
           <button
             type="button"
             onClick={() => setQuery('')}
-            className="rounded border border-border px-2 py-1 text-foreground hover:bg-muted"
+            className="rounded border border-border px-2 py-1 text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            Clear filter
+            {tr('agents.clearFilter')}
           </button>
         </div>
       ) : (
@@ -169,7 +208,7 @@ export function AgentsVirtualList({ entries, providers, bot, activeKey, results,
                 <>
                   {heading && (
                     <div data-agent-group-heading={group} className="px-3 pt-3 text-xs font-medium text-muted-foreground">
-                      {AGENT_GROUP_LABELS[group]}
+                      {tr(AGENT_GROUP_LABEL_KEYS[group])}
                     </div>
                   )}
                   <div
@@ -177,7 +216,12 @@ export function AgentsVirtualList({ entries, providers, bot, activeKey, results,
                     className={`group relative flex min-w-0 overflow-hidden items-center gap-2 px-3 py-2 text-sm ${activeKey === agent.key ? 'bg-muted' : ''}`}
                   >
                     <AgentAvatar agent={agent} provider={providers.find(p => p.instanceId === agent.providerInstanceId) ?? null} bot={bot} />
-                    <button type="button" className="min-w-0 flex-1 text-left" aria-label={`Details for ${label}`} onClick={() => onDetail(agent)}>
+                    <button
+                      type="button"
+                      className="min-w-0 flex-1 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      aria-label={tr('agents.detailsFor', { name: label })}
+                      onClick={() => onDetail(agent)}
+                    >
                       <span className="block truncate font-medium text-foreground">{label}</span>
                       <span className="block truncate text-xs text-muted-foreground">{task}</span>
                       {result && <span className="text-xs text-muted-foreground">{result.status}{result.message ? `: ${result.message}` : ''}</span>}
@@ -191,9 +235,10 @@ export function AgentsVirtualList({ entries, providers, bot, activeKey, results,
                                 type="button"
                                 disabled={pending.has(agent.key) || result?.status === 'stopped'}
                                 onClick={() => onStop(agent)}
-                                aria-label={`Stop ${label}`}
+                                aria-label={tr('agents.stopAgent', { name: label })}
+                                className="inline-flex h-6 w-6 items-center justify-center rounded border border-transparent text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
                               >
-                                {pending.has(agent.key) ? '…' : '■'}
+                                {pending.has(agent.key) ? <PendingStopIcon /> : <StopIcon />}
                               </button>
                             ),
                           }

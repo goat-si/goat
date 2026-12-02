@@ -79,6 +79,7 @@ describe("Fleet semantic tokens and anti-slop guards", () => {
     expect(appCss).toContain("@container fleet-analysis (min-width: 1100px)");
     expect(appCss).toContain("@container fleet-analysis (min-width: 1280px)");
     expect(appCss).toContain("[data-fleet-menu] button:focus-visible");
+    expect(appCss).toContain('[data-settings-page="machines"] button:focus-visible');
   });
 
   it("wires all semantic fleet tokens and removes linear-gradient divider, brackets, and Mac hardcoding", () => {

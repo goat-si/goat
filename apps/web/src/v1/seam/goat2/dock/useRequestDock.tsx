@@ -35,6 +35,8 @@ import {
   type PendingUserInputDraftAnswer,
 } from "@goat/client-runtime/state/user-input-draft";
 import { seedUserInputDraftAnswers } from "@goat/client-runtime/state/thread-requests";
+import { readComputerUsePermissions } from "../../../../host/computerUsePermissions.ts";
+import { isHelperUnreachable } from "../../../../host/computerUseViewModel.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { useWebT } from "../../../../i18n/index.ts";
 import { derivePendingUserInputProgress } from "../../../pendingUserInput.ts";
@@ -200,6 +202,8 @@ export interface V1RequestDockInput {
   readonly botName?: string | null;
   /** Opens Computer Use permissions settings / macOS guide when a Permission needed dock card is clicked. */
   readonly onOpenComputerUseSettings?: () => void;
+  /** Re-checks Computer Use helper / permission readiness when "Helper did not answer" Check again is clicked. */
+  readonly onCheckComputerUsePermissions?: () => void | Promise<unknown>;
   /** Optional locale override for Computer Use dock copy. */
   readonly locale?: CuaLocale;
   /** Optional Code Mode (`goat_run`) approval context panel rendered beneath the active approval row. */
@@ -257,8 +261,10 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   draftsRef.current = drafts;
   const [indexes, setIndexes] = useState<Record<string, number>>({});
   const [responding, setResponding] = useState<ReadonlyArray<string>>([]);
+  const [checkingPermissions, setCheckingPermissions] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inFlight = useRef(new Set<string>());
+  const checkSeqRef = useRef(0);
 
   const permissionRequest = dock.computerUsePermissions[0] ?? null;
   const resumeRequest = permissionRequest ? null : (dock.computerUseResumes[0] ?? null);
@@ -279,6 +285,8 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   const progress = userInput ? derivePendingUserInputProgress(userInput.questions, answers, currentQuestionIndex) : null;
   const activeQuestion = progress?.activeQuestion ?? null;
   const activeRequestId = permissionRequest?.requestId ?? resumeRequest?.requestId ?? approval?.requestId ?? requestKey;
+  const activeRequestIdRef = useRef<string | null>(activeRequestId);
+  activeRequestIdRef.current = activeRequestId;
 
   // Who owns the composer text: the person's message (null), the active question's answer (its key), or something else
   // for now (suspended, sign-in confirmation, masked secret form, or handoff drawer). Entering a question keeps the
@@ -307,6 +315,8 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   });
   // ratchet-allow react-effect-hooks -- clears request-scoped submission error when the active request changes
   useEffect(() => {
+    checkSeqRef.current += 1;
+    setCheckingPermissions(false);
     setError(null);
   }, [activeRequestId]);
 
@@ -409,6 +419,46 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
 
   const onDismiss = (requestId: RuntimeRequestId) => {
     void send({ requestId, outcome: "cancel" });
+  };
+
+  const handleCheckAgain = async (requestId: RuntimeRequestId) => {
+    if (input.disabled === true || checkingPermissions || inFlight.current.has(requestId)) return;
+    const seq = checkSeqRef.current + 1;
+    checkSeqRef.current = seq;
+    setError(null);
+    setCheckingPermissions(true);
+    try {
+      if (input.onCheckComputerUsePermissions) {
+        await input.onCheckComputerUsePermissions();
+        return;
+      }
+      if (hostClient !== null && typeof hostClient.command === "function") {
+        const perms = await readComputerUsePermissions(true, (body) => hostClient.command(body));
+        if (checkSeqRef.current !== seq || activeRequestIdRef.current !== requestId) return;
+        if (perms === null) {
+          setError("Could not check computer-use helper status.");
+          return;
+        }
+        if (isHelperUnreachable(perms)) {
+          setError("Helper did not answer. Try checking again in a moment.");
+          return;
+        }
+        if (perms.state === "ready") {
+          await send({ requestId, outcome: "accept" });
+          return;
+        }
+        setError("Permissions are still needed. Open settings to allow access.");
+        return;
+      }
+      await send({ requestId, outcome: "accept" });
+    } catch (err: unknown) {
+      if (checkSeqRef.current !== seq || activeRequestIdRef.current !== requestId) return;
+      setError(err instanceof Error ? err.message : "Could not check computer-use helper status.");
+    } finally {
+      if (checkSeqRef.current === seq) {
+        setCheckingPermissions(false);
+      }
+    }
   };
 
   const disabled = input.disabled === true;
@@ -540,13 +590,16 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
             detail: permissionRequest.detail,
           }}
           disabled={disabled}
-          responding={responding.includes(permissionRequest.requestId)}
+          responding={responding.includes(permissionRequest.requestId) || checkingPermissions}
           onOpenSettings={() => {
             if (input.onOpenComputerUseSettings) {
               input.onOpenComputerUseSettings();
             } else {
               openDefaultComputerUseSettings();
             }
+          }}
+          onCheckAgain={() => {
+            void handleCheckAgain(permissionRequest.requestId);
           }}
           onNotNow={() => onDismiss(permissionRequest.requestId)}
           {...(input.locale ? { locale: input.locale } : {})}

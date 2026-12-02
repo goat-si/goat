@@ -58,6 +58,8 @@ function parseSecretEntry(raw: unknown): SecretEntry | null {
   };
 }
 
+const CAPABILITY_PROBE_TIMEOUT_MS = 1_200;
+
 function isUnsupportedCommand(result: CommandResult): boolean {
   const code = String(result.error?.code ?? "");
   const reason = result.error?.reason ?? "";
@@ -65,9 +67,11 @@ function isUnsupportedCommand(result: CommandResult): boolean {
   return (
     code === "bad_frame" ||
     code === "unsupported" ||
+    reason === "unsupported" ||
     reason === "unsupported_command" ||
     reason === "not_available" ||
     reason === "bad_frame" ||
+    reason === "no_answer" ||
     /not a valid [a-z0-9_]+ frame/i.test(message) ||
     /unsupported command/i.test(message) ||
     /unknown command/i.test(message)
@@ -79,6 +83,46 @@ function isDisconnectedResult(result: CommandResult): boolean {
   return reason === "not_connected" || reason === "disconnected";
 }
 
+function probeHostSecretsSupport(client: HostClient): Promise<boolean> {
+  const maybeWatch = (
+    client as unknown as {
+      watchHostStatus?: (cb: (status: Record<string, unknown> | null) => void) => () => void;
+    }
+  ).watchHostStatus;
+  if (typeof maybeWatch !== "function") {
+    return Promise.resolve(true);
+  }
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    let unsubscribe: (() => void) | null = null;
+    const finish = (supported: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (unsubscribe) {
+        const stop = unsubscribe;
+        unsubscribe = null;
+        stop();
+      }
+      resolve(supported);
+    };
+    const timer = setTimeout(() => finish(false), CAPABILITY_PROBE_TIMEOUT_MS);
+    try {
+      unsubscribe = maybeWatch.call(client, (status) => {
+        if (status === null) return;
+        finish(status.secrets === true);
+      });
+      if (settled && unsubscribe) {
+        const stop = unsubscribe;
+        unsubscribe = null;
+        stop();
+      }
+    } catch {
+      finish(false);
+    }
+  });
+}
+
 function sendSecretCommand(
   client: HostClient,
   payload: Readonly<Record<string, unknown>>,
@@ -88,8 +132,9 @@ function sendSecretCommand(
 
 /**
  * Host-backed SecretsStorePort adapter.
- * Surfaces honest disconnected/unavailable states when no host is mounted or the
- * connected host does not yet expose the secrets commands; never fakes persistence.
+ * Probes host_status capability before dispatching secrets metadata commands so
+ * older hosts degrade immediately to an honest unavailable state without sending
+ * unsupported frames or hanging.
  */
 export function createHostSecretsStore(client: HostClient | null): SecretsStorePort {
   return {
@@ -99,6 +144,9 @@ export function createHostSecretsStore(client: HostClient | null): SecretsStoreP
       }
       if (client.getSnapshot().connection !== "open") {
         return { ok: false, kind: "disconnected" };
+      }
+      if (!(await probeHostSecretsSupport(client))) {
+        return { ok: false, kind: "unavailable" };
       }
       const result = await sendSecretCommand(client, { type: "list_secrets" });
       if (!result.ok) {
@@ -133,6 +181,13 @@ export function createHostSecretsStore(client: HostClient | null): SecretsStoreP
       if (!client || client.getSnapshot().connection !== "open") {
         return { ok: false, message: "Not connected to the host.", code: "unavailable" };
       }
+      if (!(await probeHostSecretsSupport(client))) {
+        return {
+          ok: false,
+          message: "Secrets management is unavailable on this host.",
+          code: "unavailable",
+        };
+      }
       const result = await sendSecretCommand(client, {
         type: "create_secret",
         name: input.name,
@@ -165,6 +220,13 @@ export function createHostSecretsStore(client: HostClient | null): SecretsStoreP
       if (!client || client.getSnapshot().connection !== "open") {
         return { ok: false, message: "Not connected to the host.", code: "unavailable" };
       }
+      if (!(await probeHostSecretsSupport(client))) {
+        return {
+          ok: false,
+          message: "Secrets management is unavailable on this host.",
+          code: "unavailable",
+        };
+      }
       const result = await sendSecretCommand(client, {
         type: "rotate_secret",
         id: input.id,
@@ -185,6 +247,13 @@ export function createHostSecretsStore(client: HostClient | null): SecretsStoreP
     async revokeSecret(id: string): Promise<SecretsMutationResult> {
       if (!client || client.getSnapshot().connection !== "open") {
         return { ok: false, message: "Not connected to the host.", code: "unavailable" };
+      }
+      if (!(await probeHostSecretsSupport(client))) {
+        return {
+          ok: false,
+          message: "Secrets management is unavailable on this host.",
+          code: "unavailable",
+        };
       }
       const result = await sendSecretCommand(client, {
         type: "revoke_secret",

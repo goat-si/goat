@@ -6,6 +6,7 @@ import { useEffect, useLayoutEffect, useRef, type KeyboardEvent as ReactKeyboard
 import { ProviderDriverKind, ProviderInstanceId } from "@goat/contracts";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import { pinOrderKeyBetween } from "@goat/client-runtime/state/thread-sort";
+import { useWebT } from "../../../../i18n/index.ts";
 import type { SidebarSection } from "../../../components/Sidebar.logic.ts";
 import { SidebarSectionHeader } from "../../../components/sidebar/SidebarListMarkers.tsx";
 import { SidebarPriorityHeader } from "../../../components/sidebar/SidebarPriorityHeader.tsx";
@@ -97,6 +98,7 @@ export function SidebarSnoozedRow({
   readonly expanded: boolean;
   readonly onToggle: () => void;
 }) {
+  const webT = useWebT();
   return (
     <li
       data-thread-selection-safe
@@ -117,13 +119,13 @@ export function SidebarSnoozedRow({
         ) : (
           <ChevronRightIcon aria-hidden className="size-3.5 shrink-0 opacity-75" />
         )}
-        <span className="truncate tabular-nums">{`Snoozed · ${count}`}</span>
+        <span className="truncate tabular-nums">{webT("sidebar.projects.snoozedRow", { count })}</span>
       </button>
     </li>
   );
 }
 
-/** v1's settled shelf "Show N more" row (Sidebar.tsx settled tail), also paging Priority and Pinned in GOAT 2. */
+/** Settled shelf "Show N more" row, also paging Priority and Pinned sections. */
 export function ShowMoreRow({
   id,
   parent,
@@ -135,6 +137,7 @@ export function ShowMoreRow({
   count: number;
   onClick: () => void;
 }) {
+  const webT = useWebT();
   return (
     <li className="list-none">
       <button
@@ -142,10 +145,10 @@ export function ShowMoreRow({
         data-sidebar-row={id}
         data-sidebar-parent={parent}
         onClick={onClick}
-        className="flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-sm text-sidebar-muted-foreground/55 hover:bg-sidebar-row-hover hover:text-sidebar-foreground redesign:text-sidebar-muted-foreground"
+        className="flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-sm text-sidebar-muted-foreground/55 hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring redesign:text-sidebar-muted-foreground"
       >
         <ChevronDownIcon aria-hidden className="size-4 shrink-0" />
-        {"Show " + count + " more"}
+        {webT("sidebar.list.showMore", { count })}
       </button>
     </li>
   );
@@ -282,6 +285,7 @@ export interface ThreadSidebarVirtualListProps {
 }
 
 export function ThreadSidebarVirtualList(props: ThreadSidebarVirtualListProps) {
+  const webT = useWebT();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<LegendListRef | null>(null);
   const lastScrolledActiveKeyRef = useRef<string | null>(null);
@@ -432,7 +436,7 @@ export function ThreadSidebarVirtualList(props: ThreadSidebarVirtualListProps) {
             return (
               <ul role="presentation" className="m-0 list-none p-0 pb-px">
                 <li data-testid="sidebar-pinned-header" className="mx-0.5 flex h-8 list-none items-center px-2">
-                  <span className="text-xs font-medium text-sidebar-foreground">Pinned</span>
+                  <span className="text-xs font-medium text-sidebar-foreground">{webT("sidebar.list.pinned")}</span>
                 </li>
               </ul>
             );
@@ -453,7 +457,7 @@ export function ThreadSidebarVirtualList(props: ThreadSidebarVirtualListProps) {
               <ul role="presentation" className="m-0 list-none p-0 pb-px">
                 <SidebarSectionHeader
                   marker="settled-header"
-                  label="Threads"
+                  label={webT("sidebar.list.threads")}
                   count={item.count}
                   hostsUndoNotice={false}
                   toggle={{ expanded: item.expanded, onToggle: props.onToggleFold }}
@@ -488,6 +492,7 @@ export interface ThreadSidebarVirtualSearchListProps {
 }
 
 export function ThreadSidebarVirtualSearchList(props: ThreadSidebarVirtualSearchListProps) {
+  const webT = useWebT();
   const listRef = useRef<LegendListRef | null>(null);
 
   // ratchet-allow react-effect-hooks -- keeps keyboard-highlighted search result scrolled into view in virtualized results
@@ -505,7 +510,7 @@ export function ThreadSidebarVirtualSearchList(props: ThreadSidebarVirtualSearch
     <div
       id="sidebar-thread-search-results"
       role="listbox"
-      aria-label="Thread search results"
+      aria-label={webT("sidebar.list.searchResultsAria")}
       data-goat2-search-virtualized="true"
       className="flex min-h-0 flex-1 flex-col"
     >

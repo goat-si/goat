@@ -7,6 +7,7 @@ export interface FleetVirtualListProps<T> {
   readonly maxViewportHeight?: number | undefined;
   readonly overscan?: number | undefined;
   readonly as?: "div" | "ul" | undefined;
+  readonly listRole?: string | undefined;
   readonly listStyle?: CSSProperties | undefined;
   readonly renderItem: (item: T, index: number) => ReactNode;
 }
@@ -18,6 +19,7 @@ export function FleetVirtualList<T>(props: FleetVirtualListProps<T>) {
     maxViewportHeight = 520,
     overscan = 3,
     as = "div",
+    listRole,
     listStyle,
     renderItem,
   } = props;
@@ -68,6 +70,7 @@ export function FleetVirtualList<T>(props: FleetVirtualListProps<T>) {
     }
     return (
       <div
+        role={listRole}
         data-fleet-virtualized="false"
         data-fleet-total-count={items.length}
         data-fleet-rendered-count={visible.length}
@@ -109,7 +112,7 @@ export function FleetVirtualList<T>(props: FleetVirtualListProps<T>) {
       onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
       style={scrollStyle}
     >
-      <div style={listStyle}>{content}</div>
+      <div role={listRole} style={listStyle}>{content}</div>
     </div>
   );
 }

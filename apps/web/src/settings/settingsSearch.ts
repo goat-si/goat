@@ -13,6 +13,8 @@ export type SettingsPagePath =
   | "/settings/goat-bot"
   | "/settings/integrations"
   | "/settings/channels"
+  | "/settings/routines"
+  | "/settings/secrets"
   | "/settings/machines"
   | "/settings/projects"
   | "/settings/source-control"
@@ -589,6 +591,26 @@ export const OTHER_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> =
     pageLabel: "Channels",
     scope: "page",
     keywords: ["channels", "slack", "telegram", "discord", "messaging", "bot routing", "chat"],
+  },
+  {
+    id: "page-routines",
+    title: "Routines",
+    description: "Configure global defaults for scheduled routines and inspect host scheduler availability.",
+    section: "Automation",
+    path: "/settings/routines",
+    pageLabel: "Routines",
+    scope: "page",
+    keywords: ["routines", "automation", "scheduled tasks", "schedule", "cron", "interval", "fixed time", "webhook", "defaults"],
+  },
+  {
+    id: "page-secrets",
+    title: "Secrets",
+    description: "Store write-only API keys, tokens, and scoped credentials on the host.",
+    section: "Security & Access",
+    path: "/settings/secrets",
+    pageLabel: "Secrets",
+    scope: "page",
+    keywords: ["secrets", "security", "access", "vault", "api key", "token", "credentials", "rotate", "revoke", "write-only"],
   },
   {
     id: "page-machines",

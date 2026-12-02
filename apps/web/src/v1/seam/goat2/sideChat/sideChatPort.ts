@@ -22,6 +22,7 @@ import { useStore } from "zustand";
 import type { HostClient } from "../../../../host/client.ts";
 import { useClient } from "../../../../host/HostProvider.tsx";
 import { followUpModeOf } from "../../../../host/followUpMode.ts";
+import { webT } from "../../../../i18n/index.ts";
 import { formatShortcutLabel, resolveShortcutCommand, shortcutLabelForCommand } from "../../../keybindings";
 import { getKeyboardLayoutMap } from "../../../keyboardLayout";
 import { isTerminalFocused } from "../../../lib/terminalFocus";
@@ -47,6 +48,7 @@ import {
   permanentSideChatLabels,
   restoreSideChatCommand,
   retireSideChatCommand,
+  sideChatHasMessages,
   sideChatNumber,
 } from "./sideChatTabs";
 import { clearSideChatStart, sideChatStartPending, startSideChat, useSideChatStarts } from "./sideChatStarts";
@@ -226,14 +228,14 @@ function retire(client: Client, parentId: string, entries: readonly SideChatArch
   if (!firstEntry) return;
   const toastTitle =
     entries.length === 1
-      ? `${firstEntry.title} archived`
-      : `${entries.length} side chats archived`;
+      ? webT("sideChat.toast.archivedOne", { title: firstEntry.title })
+      : webT("sideChat.toast.archivedMany", { count: entries.length });
   let undone = false;
   const toastId = toastManager.add({
     title: toastTitle,
     timeout: SIDE_CHAT_ARCHIVE_UNDO_TIMEOUT_MS,
     actionProps: {
-      children: "Undo",
+      children: webT("sideChat.toast.undo"),
       onClick: () => {
         if (undone) return;
         undone = true;
@@ -268,16 +270,42 @@ function retire(client: Client, parentId: string, entries: readonly SideChatArch
   }
 }
 
-/** Closes side chat tabs immediately (no confirmation modal), archiving each side chat with a 5s Undo toast. */
+/**
+ * Closes side chat tabs immediately (no confirmation modal):
+ * - Empty tabs (never talked to, no messages or queued outbox input) close cleanly without sending archive_thread or popping a toast.
+ * - Talked-to side chats archive immediately with a 5s Undo toast.
+ */
 export function closeSideChats(client: Client, parentId: string, threadIds: readonly string[]): void {
   const ids = threadIds.filter((id) => !closing.has(id));
   if (ids.length === 0) return;
-  const { cards } = client.getSnapshot().state;
-  const entries: SideChatArchiveEntry[] = ids.map((threadId) => ({
-    threadId,
-    title: permanentLabelFor(cards, parentId, threadId),
-  }));
-  retire(client, parentId, entries);
+  const snapshot = client.getSnapshot();
+  const { cards, threads } = snapshot.state;
+  const outbox = snapshot.outbox ?? [];
+  const talkedToEntries: SideChatArchiveEntry[] = [];
+  const emptyIds: string[] = [];
+  for (const threadId of ids) {
+    const unsent =
+      asking.has(threadId) ||
+      outbox.some((entry) => entry.target.threadId === threadId);
+    if (sideChatHasMessages(cards[threadId], threads?.[threadId]?.lines, unsent)) {
+      talkedToEntries.push({
+        threadId,
+        title: permanentLabelFor(cards, parentId, threadId),
+      });
+    } else {
+      emptyIds.push(threadId);
+    }
+  }
+  if (emptyIds.length > 0) {
+    for (const threadId of emptyIds) {
+      retired.add(threadId);
+      useRightPanelStore.getState().closeSurface(refOf(parentId), sideChatSurfaceId(threadId));
+    }
+    clearSideChatDrafts(emptyIds);
+  }
+  if (talkedToEntries.length > 0) {
+    retire(client, parentId, talkedToEntries);
+  }
 }
 
 /** Kept as a no-op compatibility helper; closing side chats no longer opens a confirmation modal. */

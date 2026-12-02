@@ -1,4 +1,5 @@
 import type { CSSProperties } from "react";
+import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
 import type { FleetStatusFilter } from "./fleetHelpers";
 
 const FONT = '"SF Pro", system-ui, sans-serif';
@@ -15,11 +16,11 @@ const textStyle = (size: number, line: number, color: string, weight?: number): 
   ...(weight === undefined ? {} : { fontWeight: weight, fontVariationSettings: `"wght" ${weight}` }),
 });
 
-const FILTER_OPTIONS: ReadonlyArray<{ readonly id: FleetStatusFilter; readonly label: string }> = [
-  { id: "all", label: "All" },
-  { id: "online", label: "Online" },
-  { id: "offline", label: "Offline" },
-  { id: "attention", label: "Attention" },
+const FILTER_OPTIONS: ReadonlyArray<{ readonly id: FleetStatusFilter; readonly labelKey: WebTranslationKey }> = [
+  { id: "all", labelKey: "fleet.filter.all" },
+  { id: "online", labelKey: "fleet.filter.online" },
+  { id: "offline", labelKey: "fleet.filter.offline" },
+  { id: "attention", labelKey: "fleet.filter.attention" },
 ];
 
 export function FleetFilterBar(props: {
@@ -30,6 +31,7 @@ export function FleetFilterBar(props: {
   readonly totalCount: number;
   readonly matchedCount: number;
 }) {
+  const webT = useWebT();
   const { query, onQueryChange, statusFilter, onStatusFilterChange, totalCount, matchedCount } = props;
   const filtered = query.trim() !== "" || statusFilter !== "all";
 
@@ -69,8 +71,8 @@ export function FleetFilterBar(props: {
           type="search"
           value={query}
           onChange={(event) => onQueryChange(event.target.value)}
-          placeholder="Search hosts…"
-          aria-label="Filter hosts by name"
+          placeholder={webT("fleet.filter.searchPlaceholder")}
+          aria-label={webT("fleet.filter.searchAria")}
           data-fleet-host-search=""
           style={{ all: "unset", flex: "1 1 0%", minWidth: 0, ...textStyle(12, 17, INK) }}
         />
@@ -82,13 +84,13 @@ export function FleetFilterBar(props: {
             data-fleet-filter-count=""
             style={{ ...textStyle(12, 16, FAINT), fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}
           >
-            Showing {matchedCount} of {totalCount}
+            {webT("fleet.filter.showingCount", { matched: matchedCount, total: totalCount })}
           </span>
         ) : null}
 
         <div
           role="group"
-          aria-label="Filter hosts by status"
+          aria-label={webT("fleet.filter.statusGroupAria")}
           data-fleet-status-filters=""
           style={{
             backgroundColor: "var(--goat2-seg-track, #F3F3F3)",
@@ -124,7 +126,7 @@ export function FleetFilterBar(props: {
                   ...textStyle(12, 16, active ? INK : MUTED, 500),
                 }}
               >
-                {option.label}
+                {webT(option.labelKey)}
               </button>
             );
           })}

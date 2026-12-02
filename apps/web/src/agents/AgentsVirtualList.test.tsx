@@ -2,6 +2,7 @@
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { setWebLocaleForTest } from '../i18n/index.ts'
 import type { AgentEntry, AgentProjection } from './model.ts'
 import {
   AGENT_GROUP_LABELS,
@@ -58,6 +59,7 @@ let cleanup: (() => void) | null = null
 afterEach(() => {
   cleanup?.()
   cleanup = null
+  setWebLocaleForTest(null)
   document.body.innerHTML = ''
 })
 
@@ -157,9 +159,9 @@ describe('AgentsVirtualList grouping, O(1) indexing, and search bar', () => {
     expect(ordered.map(entry => entry.key)).toEqual([
       'wait-done',
       'wait-run',
+      'failed-1',
       'queued-1',
       'running-1',
-      'failed-1',
       'stopped-1',
       'done-1',
       'unknown-1',
@@ -173,7 +175,7 @@ describe('AgentsVirtualList grouping, O(1) indexing, and search bar', () => {
         activeKey: null,
         results: new Map(),
         pending: new Set<string>(),
-        stopEnabled: false,
+        stopEnabled: true,
         onDetail: vi.fn(),
         onOpenThread: vi.fn(),
         onStop: vi.fn(),
@@ -186,12 +188,26 @@ describe('AgentsVirtualList grouping, O(1) indexing, and search bar', () => {
     }))
     expect(headings).toEqual([
       { group: 'attention', text: AGENT_GROUP_LABELS.attention },
-      { group: 'working', text: AGENT_GROUP_LABELS.working },
       { group: 'failed', text: AGENT_GROUP_LABELS.failed },
+      { group: 'working', text: AGENT_GROUP_LABELS.working },
       { group: 'stopped', text: AGENT_GROUP_LABELS.stopped },
       { group: 'completed', text: AGENT_GROUP_LABELS.completed },
       { group: 'other', text: AGENT_GROUP_LABELS.other },
     ])
+
+    // Stop action uses crisp inline SVG (aria-hidden) instead of raw square glyph.
+    const stopBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Stop Running worker"]')
+    expect(stopBtn).not.toBeNull()
+    expect(stopBtn?.querySelector('svg[aria-hidden="true"]')).not.toBeNull()
+    expect(stopBtn?.textContent).not.toContain('■')
+
+    // Localizes group headings and labels cleanly in Korean.
+    act(() => setWebLocaleForTest('ko'))
+    expect(container.textContent).toContain('확인 필요')
+    expect(container.textContent).toContain('실패')
+    expect(container.textContent).toContain('작업 중')
+    expect(container.textContent).toContain('완료')
+    act(() => setWebLocaleForTest('en'))
 
     const rows = [...container.querySelectorAll('[data-agent-row]')].map(node =>
       node.getAttribute('data-agent-row'),
@@ -369,6 +385,10 @@ describe('AgentDetail stepper and Enter-to-send', () => {
     expect(pos()).toBe('1 / 3')
     expect(prevBtn()?.disabled).toBe(true)
     expect(nextBtn()?.disabled).toBe(false)
+    expect(prevBtn()?.querySelector('svg[aria-hidden="true"]')).not.toBeNull()
+    expect(nextBtn()?.querySelector('svg[aria-hidden="true"]')).not.toBeNull()
+    expect(prevBtn()?.textContent).not.toContain('‹')
+    expect(nextBtn()?.textContent).not.toContain('›')
 
     // Step forward -> Working second
     act(() => {

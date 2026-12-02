@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import {
   RoutineCreationCard,
+  RoutinesGlobalSettingsMain,
   RoutinesSettingsMain,
   RoutinesSettingsPage,
   SETTINGS_ROUTINES_PATH,
@@ -17,6 +18,7 @@ import {
   type RoutinesMutationResult,
   type RoutinesStorePort,
 } from "./RoutinesSettingsPage.tsx";
+import { ROUTINES_GLOBAL_SETTINGS_STORAGE_KEY } from "./routines/globalSettings.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -26,6 +28,7 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0).reverse()) cleanup();
   document.body.innerHTML = "";
   document.documentElement.lang = "en";
+  localStorage.removeItem(ROUTINES_GLOBAL_SETTINGS_STORAGE_KEY);
   setWebLocaleForTest(null);
   vi.restoreAllMocks();
 });
@@ -584,5 +587,133 @@ describe("RoutinesSettingsPage", () => {
     const attr = container.querySelector('[data-routine-attribution="r-plain"]');
     expect(attr?.textContent).toContain("Audit setup thread");
     expect(attr?.querySelector("button")).toBeNull();
+  });
+
+  it("never dispatches unsupported WS routine frames when host_status omits scheduledTasks capability", async () => {
+    const command = vi.fn();
+    const unsupportedClient = {
+      getSnapshot: () => ({ connection: "open" as const }),
+      watchHostStatus: (cb: (status: Record<string, unknown> | null) => void) => {
+        cb({ type: "host_status", subId: "h-1", forge: true });
+        return () => {};
+      },
+      command,
+    };
+
+    const store = createHostRoutinesStore(unsupportedClient as never);
+    const listed = await store.listRoutines();
+    expect(listed).toEqual({ ok: false, kind: "unavailable" });
+    const created = await store.createRoutine({
+      title: "Check",
+      prompt: "Run checks",
+      enabled: true,
+      schedule: { type: "interval", everyMs: 60_000 },
+      notificationPolicy: "important_updates",
+    });
+    expect(created.ok).toBe(false);
+    if (!created.ok) expect(created.code).toBe("unavailable");
+    expect(command).not.toHaveBeenCalled();
+
+    const supportedCommand = vi.fn(async () => ({
+      type: "command_result" as const,
+      reqId: "r-ok",
+      ok: true as const,
+      value: {
+        tasks: [
+          {
+            scheduledTaskId: "st-1",
+            title: "Morning digest",
+            prompt: "Summarize overnight checks",
+            enabled: true,
+            schedule: { type: "fixed_time", timeOfDay: "09:00" },
+            notificationPolicy: "all_runs",
+            createdAt: "2026-12-01T00:00:00.000Z",
+          },
+        ],
+      },
+    }));
+    const supportedClient = {
+      getSnapshot: () => ({ connection: "open" as const }),
+      watchHostStatus: (cb: (status: Record<string, unknown> | null) => void) => {
+        cb({ type: "host_status", subId: "h-2", scheduledTasks: true });
+        return () => {};
+      },
+      command: supportedCommand,
+    };
+
+    const supportedStore = createHostRoutinesStore(supportedClient as never);
+    const okListed = await supportedStore.listRoutines();
+    expect(okListed.ok).toBe(true);
+    if (okListed.ok) {
+      expect(okListed.routines.map((r) => r.title)).toEqual(["Morning digest"]);
+    }
+    expect(supportedCommand).toHaveBeenCalledWith({ type: "list_scheduled_tasks" });
+  });
+
+  it("renders RoutinesGlobalSettingsMain strictly for global defaults with Open Routines link and propagates defaults to RoutineCreatePanel", async () => {
+    const onOpenRoutines = vi.fn();
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    cleanups.push(() => {
+      act(() => root.unmount());
+      container.remove();
+    });
+
+    await act(async () => {
+      root.render(<RoutinesGlobalSettingsMain onOpenRoutines={onOpenRoutines} />);
+    });
+    await flush();
+
+    // Must not duplicate individual routine CRUD rows or creation form.
+    expect(container.querySelector("[data-routines-global-settings]")).not.toBeNull();
+    expect(container.querySelectorAll("[data-routine-row]")).toHaveLength(0);
+    expect(container.querySelector('input[name="routineTitle"]')).toBeNull();
+
+    // Clicking Open Routines delegates to Rail Routines.
+    const openBtn = container.querySelector<HTMLButtonElement>("[data-open-rail-routines]");
+    expect(openBtn).not.toBeNull();
+    await act(async () => {
+      openBtn?.click();
+    });
+    expect(onOpenRoutines).toHaveBeenCalledTimes(1);
+
+    // Save custom global defaults.
+    const fixedTimeRadio = findButton(container, "Fixed time");
+    const intervalInput = container.querySelector<HTMLInputElement>('input[name="defaultIntervalMinutes"]');
+    const timeInput = container.querySelector<HTMLInputElement>('input[name="defaultTimeOfDay"]');
+    const policySelect = container.querySelector<HTMLSelectElement>('select[name="defaultNotificationPolicy"]');
+    expect(fixedTimeRadio && intervalInput && timeInput && policySelect).toBeTruthy();
+
+    await act(async () => {
+      fixedTimeRadio?.click();
+      if (intervalInput) setNativeValue(intervalInput, "45");
+      if (timeInput) setNativeValue(timeInput, "07:15");
+      if (policySelect) setNativeValue(policySelect, "failed_runs_only");
+    });
+    await act(async () => {
+      findButton(container, "Save defaults")?.click();
+    });
+    expect(container.textContent).toContain("Saved routine defaults.");
+
+    // Full routine manager's create form inherits the saved global defaults.
+    const { store } = makeMemoryStore([]);
+    const { container: managerContainer } = await renderRoutinesPage({ store });
+    await flush();
+    await act(async () => {
+      findButton(managerContainer, "Create routine")?.click();
+    });
+    const managerTimeInput = managerContainer.querySelector<HTMLInputElement>('input[name="timeOfDay"]');
+    const managerPolicySelect = managerContainer.querySelector<HTMLSelectElement>('select[name="notificationPolicy"]');
+    expect(managerTimeInput?.value).toBe("07:15");
+    expect(managerPolicySelect?.value).toBe("failed_runs_only");
+
+    // Korean live localization on global settings page.
+    await act(async () => {
+      document.documentElement.lang = "ko";
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    });
+    expect(container.textContent).toContain("루틴 열기");
+    expect(container.textContent).toContain("루틴 기본 설정");
   });
 });

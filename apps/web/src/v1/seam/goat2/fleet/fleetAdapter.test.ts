@@ -114,10 +114,10 @@ describe("GOAT 2 fleet adapter: known and unknown counts (lane R-E slice F)", ()
 describe("Fleet screen text with unknown counts (lane R-E slice F review)", () => {
   const machine = (id: string, state: string, extra: Record<string, unknown> = {}) =>
     ({ status: { machine: { nodeId: id, name: id }, state }, ...extra }) as unknown as import("@goat2/contracts-rs").FleetMachine;
-  it("a machine without counters or a sample reads 'Reading…', not 0 running", async () => {
+  it("a machine without counters or a sample reads 'Syncing…', not 0 running", async () => {
     const { machineLine } = await import("./FleetScreen");
     const view = createGoat2FleetAdapter(() => 1)({ machines: [machine("a", "online")] }, true);
-    expect(machineLine(view, view.snapshot.machines[0]!, true)).toBe("Reading…");
+    expect(machineLine(view, view.snapshot.machines[0]!, true)).toBe("Syncing…");
     const known = createGoat2FleetAdapter(() => 1)({ machines: [machine("a", "online", { work: { running: 0, attention: 0, agents: [] } })] }, true);
     expect(machineLine(known, known.snapshot.machines[0]!, true)).toBe("0 running");
   });

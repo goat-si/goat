@@ -36,6 +36,7 @@ import { type RightPanelSurface, selectThreadRightPanelState, useRightPanelStore
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { isViewedRightPanelThread } from "../rightPanel/viewedRightPanelThreads";
 import { updateAgentCursorSettings } from "./agentCursorSettings";
+import { subscribeHostAgentCursorSettings } from "./agentCursorSettings";
 import { clearThreadAgentCursors, subscribeHostAgentCursors } from "./agentCursorStore";
 
 /** Runtime tab ids shown in this app session (their guest may start); app start = none. */
@@ -209,7 +210,7 @@ function handleAgentTab(request: Goat2AgentTabRequest): void {
 function useBrowserHostLifetime(): void {
   const client = useOptionalHostClient();
 
-  // ratchet-allow react-effect-hooks -- wires app-lifetime browser surface, right-panel close, desktop link/agent-tab, forwarded shortcuts, host cursor settings, and host agent_cursor subscriptions
+  // ratchet-allow react-effect-hooks -- wires app-lifetime browser surface, right-panel close, desktop link/agent-tab, forwarded shortcuts, host cursor settings, and host agent_cursor/settings subscriptions
   useEffect(() => {
     const unsubscribeCursors = client ? subscribeHostAgentCursors(client) : undefined;
     const unsubscribeSettings = client?.watchSettings((settings) => {
@@ -231,12 +232,14 @@ function useBrowserHostLifetime(): void {
       });
     };
     window.addEventListener("keydown", onWindowKeyDown);
+    const unsubscribeCursorSettings = client ? subscribeHostAgentCursorSettings(client) : undefined;
     const bridge = previewBridge;
     if (!bridge) {
       return () => {
         window.removeEventListener("keydown", onWindowKeyDown);
         unsubscribeSettings?.();
         unsubscribeCursors?.();
+        unsubscribeCursorSettings?.();
       };
     }
     void bridge.setForwardedShortcuts?.(DEFAULT_PREVIEW_FORWARDED_SHORTCUTS).catch(() => undefined);
@@ -281,6 +284,7 @@ function useBrowserHostLifetime(): void {
       window.removeEventListener("keydown", onWindowKeyDown);
       unsubscribeSettings?.();
       unsubscribeCursors?.();
+      unsubscribeCursorSettings?.();
       unsubscribeSurface();
       unsubscribePanel();
       unsubscribeLinks();

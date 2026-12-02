@@ -244,7 +244,12 @@ export default function DiffPanel({
         })
       : undefined;
   const hostList = useGoat2DiffList(branchDiffPreviewInput);
-  const isGitRepo = hostList?.state !== "not_repository";
+  const isNotGitRepository =
+    hostList?.state === "not_repository" ||
+    (hostList?.state === "unavailable" &&
+      typeof hostList.message === "string" &&
+      /not a git repository/i.test(hostList.message));
+  const isGitRepo = !isNotGitRepository;
   // GOAT 2: the turns come from the host's checkpoint index (v1 useThreadCheckpointSummaries), newest first.
   const orderedTurnDiffSummaries = (hostList?.turns ?? [])
     .flatMap((turn) =>
@@ -1037,13 +1042,21 @@ export default function DiffPanel({
           Select a thread to inspect turn diffs.
         </div>
       ) : !isGitRepo && diffSelection.kind !== "tool-call" ? (
-        <div className="flex flex-1 items-center justify-center px-5 text-center text-xs text-muted-foreground/70">
-          Turn diffs are unavailable because this project is not a git repository.
+        <div
+          role="status"
+          data-diff-panel-not-git=""
+          className="flex flex-1 flex-col items-center justify-center gap-1.5 px-6 text-center"
+        >
+          <p className="text-xs font-medium text-foreground">Not a Git repository</p>
+          <p className="max-w-xs text-xs text-muted-foreground/80">
+            Branch and turn diffs require a Git repository. Open a Git project or initialize Git in
+            this folder to inspect changes.
+          </p>
         </div>
       ) : awaitingCheckpoint ? (
         <DiffPanelAwaitingCheckpoint runActive={selectedRunActive} />
       ) : hostList?.state === "no_checkpoint" ? (
-        // GOAT 2: the host names the run when its turn has no checkpoint (v1 awaiting state, not running).
+        // GOAT 2: the host names the run when its turn has no checkpoint.
         hostList.runId ? (
           <DiffPanelAwaitingCheckpoint runActive={false} />
         ) : (
@@ -1051,6 +1064,30 @@ export default function DiffPanel({
             No completed turns yet.
           </div>
         )
+      ) : hostScope === "branch" &&
+        hostList?.state === "unavailable" &&
+        !renderablePatch &&
+        !lazySource ? (
+        <div
+          role="status"
+          data-diff-panel-branch-unavailable=""
+          className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center"
+        >
+          <p className="text-xs font-medium text-foreground">Branch comparison unavailable</p>
+          <p className="max-w-xs text-xs text-muted-foreground/80">
+            {hostList.message ?? "No base branch is available to compare in this repository yet."}
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+            <InlineButton onClick={() => selectScopeValue("uncommitted")}>
+              View uncommitted changes
+            </InlineButton>
+            {orderedTurnDiffSummaries.length > 0 ? (
+              <InlineButton onClick={() => selectScopeValue("latest")}>
+                View this turn
+              </InlineButton>
+            ) : null}
+          </div>
+        </div>
       ) : (
         <>
           <div

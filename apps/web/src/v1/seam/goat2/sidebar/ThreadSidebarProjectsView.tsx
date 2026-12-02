@@ -353,24 +353,32 @@ export function ThreadSidebarProjectsView({
           const key = keyOf(thread);
           return isUrgentProjectThread(key, cardByKey.get(key), urgentKeys);
         });
+        const urgentKeySet = new Set(urgentThreads.map(keyOf));
+        const nonUrgentThreads = bucket.threads.filter((thread) => !urgentKeySet.has(keyOf(thread)));
+        const orderedThreads = [...urgentThreads, ...nonUrgentThreads];
 
         let visibleThreads: EnvironmentThreadShell[] = [];
         if (expanded) {
-          if (showAll || bucket.threads.length <= previewCount) {
-            visibleThreads = bucket.threads;
+          if (showAll || orderedThreads.length <= previewCount) {
+            visibleThreads = orderedThreads;
           } else {
-            const initial = bucket.threads.slice(0, previewCount);
-            const includedKeys = new Set(initial.map(keyOf));
-            const extras: EnvironmentThreadShell[] = [];
-            for (const thread of bucket.threads.slice(previewCount)) {
+            const includedKeys = new Set(urgentKeySet);
+            const previewNonUrgent: EnvironmentThreadShell[] = [];
+            for (const thread of bucket.threads.slice(0, previewCount)) {
               const key = keyOf(thread);
               if (includedKeys.has(key)) continue;
-              if (key === activeRootKey || isUrgentProjectThread(key, cardByKey.get(key), urgentKeys)) {
-                includedKeys.add(key);
-                extras.push(thread);
+              includedKeys.add(key);
+              previewNonUrgent.push(thread);
+            }
+            const activeExtra: EnvironmentThreadShell[] = [];
+            if (activeRootKey !== null && !includedKeys.has(activeRootKey)) {
+              const activeThread = bucket.threads.find((thread) => keyOf(thread) === activeRootKey);
+              if (activeThread) {
+                includedKeys.add(activeRootKey);
+                activeExtra.push(activeThread);
               }
             }
-            visibleThreads = extras.length > 0 ? [...initial, ...extras] : initial;
+            visibleThreads = [...urgentThreads, ...previewNonUrgent, ...activeExtra];
           }
         } else if (urgentThreads.length > 0) {
           visibleThreads = urgentThreads;
@@ -408,6 +416,15 @@ export function ThreadSidebarProjectsView({
                   <span className="shrink-0 text-xs font-normal tabular-nums text-sidebar-muted-foreground">
                     {bucket.threads.length}
                   </span>
+                ) : null}
+                {!expanded && urgentThreads.length > 0 ? (
+                  <span
+                    data-project-attention-dot={bucket.key}
+                    aria-hidden="true"
+                    title={webT("sidebar.projects.attentionCount", { count: urgentThreads.length })}
+                    className="size-1.5 shrink-0 rounded-full"
+                    style={{ backgroundColor: "var(--goat2-accent-blue, #0169CC)" }}
+                  />
                 ) : null}
               </button>
 

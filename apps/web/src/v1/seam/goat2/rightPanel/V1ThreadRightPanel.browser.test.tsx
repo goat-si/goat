@@ -325,9 +325,14 @@ it("keeps permanent Side N tab labels with 40-char auto-summary in tooltip and a
     document.body.textContent?.includes("Side 1 · Explain why token refresh runs twice af… · " + PARENT.title + " · Idle"),
   ).toBe(true);
 
-  const archiveBtn = row.querySelector<HTMLElement>("[data-side-chat-archive-trigger]")!;
-  expect(archiveBtn).not.toBeNull();
-  await userEvent.click(archiveBtn);
+  expect(row.querySelector("[data-side-chat-archive-trigger]")).toBeNull();
+  const overflowBtn = row.querySelector<HTMLElement>("[data-side-chat-overflow-trigger]")!;
+  expect(overflowBtn).not.toBeNull();
+  await userEvent.click(overflowBtn);
+  const archivedToggle = () => document.querySelector<HTMLElement>("[data-side-chat-archived-toggle]");
+  await expect.poll(archivedToggle).not.toBeNull();
+  expect(archivedToggle()!.textContent).toContain("Archived · 1");
+  await userEvent.click(archivedToggle()!);
   const drawerItem = () => document.querySelector<HTMLElement>('[data-archived-side-chat="side-b"]');
   await expect.poll(drawerItem).not.toBeNull();
   expect(drawerItem()!.textContent).toContain("Side 2");

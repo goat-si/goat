@@ -1,6 +1,7 @@
 import { useState, type CSSProperties } from "react";
 import type { HostSample } from "@goat2/contracts-rs";
 import type { FleetMachine } from "@goat/client-runtime/state/fleet";
+import { useWebT } from "../../../../i18n/index.ts";
 import type { Goat2FleetView } from "./fleetAdapter";
 import { FleetFilterBar } from "./FleetFilterBar";
 import { FleetHostMenu } from "./FleetHostMenu";
@@ -82,6 +83,7 @@ export interface FleetMachinesTableProps {
 }
 
 export function FleetMachinesTable(props: FleetMachinesTableProps) {
+  const webT = useWebT();
   const { view, live, hostControls, statusNotice } = props;
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<FleetStatusFilter>("all");
@@ -216,7 +218,7 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
               ...text(12, 16, MUTED),
             }}
           >
-            Settings…
+            {webT("fleet.table.settings")}
           </button>
           <FleetHostMenu
             machineId={machine.id}
@@ -233,12 +235,12 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
 
   return (
     <section
-      aria-label="Machines"
+      aria-label={webT("fleet.table.sectionAria")}
       style={{ boxSizing: "border-box", display: "flex", flexDirection: "column", gap: 10, width: "100%" }}
     >
       <div style={{ alignItems: "center", boxSizing: "border-box", display: "flex", flexShrink: 0, flexWrap: "wrap", gap: 8, justifyContent: "space-between" }}>
-        <div style={text(13, 18, INK, 600)}>Machines</div>
-        <div style={text(12, 17, FAINT)}>Each machine reports on its own; rows update as they answer</div>
+        <div style={text(13, 18, INK, 600)}>{webT("fleet.table.heading")}</div>
+        <div style={text(12, 17, FAINT)}>{webT("fleet.table.subtitle")}</div>
       </div>
 
       {showFilters ? (
@@ -285,36 +287,42 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
           width: "100%",
         }}
       >
-        <div
-          role="row"
-          className="fleet-machines-grid"
-          style={{
-            backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-            borderBottom: "1px solid var(--goat2-line, #F0F0F0)",
-            paddingBlock: 8,
-          }}
-        >
-          <div role="columnheader" style={text(12, 16, FAINT)}>Machine</div>
-          <div role="columnheader" style={text(12, 16, FAINT)}>Running</div>
-          <div role="columnheader" style={text(12, 16, FAINT)}>Load (1 min)</div>
-          <div role="columnheader" style={text(12, 16, FAINT)}>Memory</div>
-          <div role="columnheader" style={text(12, 16, FAINT)}>Disk</div>
-          <div role="columnheader" style={{ ...text(12, 16, FAINT), textAlign: "right" }}>Relay</div>
-          <div role="columnheader" aria-label="Actions" />
+        <div role="rowgroup">
+          <div
+            role="row"
+            className="fleet-machines-grid"
+            style={{
+              backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+              borderBottom: "1px solid var(--goat2-line, #F0F0F0)",
+              paddingBlock: 8,
+            }}
+          >
+            <div role="columnheader" style={text(12, 16, FAINT)}>{webT("fleet.table.colMachine")}</div>
+            <div role="columnheader" style={text(12, 16, FAINT)}>{webT("fleet.table.colRunning")}</div>
+            <div role="columnheader" style={text(12, 16, FAINT)}>{webT("fleet.table.colLoad")}</div>
+            <div role="columnheader" style={text(12, 16, FAINT)}>{webT("fleet.table.colMemory")}</div>
+            <div role="columnheader" style={text(12, 16, FAINT)}>{webT("fleet.table.colDisk")}</div>
+            <div role="columnheader" style={{ ...text(12, 16, FAINT), textAlign: "right" }}>{webT("fleet.table.colRelay")}</div>
+            <div role="columnheader" aria-label={webT("fleet.table.colActionsAria")} />
+          </div>
         </div>
 
         {filteredMachines.length === 0 ? (
-          <div
-            data-fleet-empty-filter=""
-            style={{ paddingBlock: 22, paddingInline: 14, textAlign: "center", ...text(12, 17, MUTED) }}
-          >
-            No hosts match this filter.
+          <div role="rowgroup">
+            <div
+              role="row"
+              data-fleet-empty-filter=""
+              style={{ paddingBlock: 22, paddingInline: 14, textAlign: "center", ...text(12, 17, MUTED) }}
+            >
+              <div role="cell">{webT("fleet.table.emptyFilter")}</div>
+            </div>
           </div>
         ) : (
           <FleetVirtualList
             items={filteredMachines}
             rowHeight={48}
             maxViewportHeight={520}
+            listRole="rowgroup"
             renderItem={(machine) => renderRow(machine)}
           />
         )}

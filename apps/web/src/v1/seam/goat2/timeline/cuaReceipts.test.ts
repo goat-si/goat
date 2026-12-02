@@ -378,4 +378,33 @@ describe("Computer Use chronological timeline receipts", () => {
     );
     expect(timelineSource).not.toContain("data-cua-timeline-receipts");
   });
+
+  it("renders a Resume button on Esc stop history entries when onResume is wired", () => {
+    const entry = {
+      kind: "esc_stop" as const,
+      id: "cua-esc-req:cua_esc_stop_1",
+      runId: null,
+      requestId: "cua_esc_stop_1",
+      targetSummary: "Notes",
+      at: TS_1,
+      timestampLabel: "14:00",
+    };
+
+    const withoutResume = renderToStaticMarkup(
+      renderComputerUseHistoryEntry(entry, { botName: "Scout", locale: "en" }),
+    );
+    expect(withoutResume).toContain("data-cua-esc-history-line");
+    expect(withoutResume).not.toContain("data-cua-esc-history-resume");
+
+    const withResume = renderToStaticMarkup(
+      renderComputerUseHistoryEntry(entry, {
+        botName: "Scout",
+        locale: "en",
+        onResume: () => {},
+        resuming: false,
+      }),
+    );
+    expect(withResume).toContain("data-cua-esc-history-resume");
+    expect(withResume).toContain("Resume");
+  });
 });

@@ -131,6 +131,8 @@ function parseRoutineEntry(raw: unknown): RoutineEntry | null {
   };
 }
 
+const CAPABILITY_PROBE_TIMEOUT_MS = 1_200;
+
 function isUnsupportedCommand(result: CommandResult): boolean {
   const code = String(result.error?.code ?? "");
   const reason = result.error?.reason ?? "";
@@ -138,9 +140,11 @@ function isUnsupportedCommand(result: CommandResult): boolean {
   return (
     code === "bad_frame" ||
     code === "unsupported" ||
+    reason === "unsupported" ||
     reason === "unsupported_command" ||
     reason === "not_available" ||
     reason === "bad_frame" ||
+    reason === "no_answer" ||
     /not a valid [a-z0-9_]+ frame/i.test(message) ||
     /unsupported command/i.test(message) ||
     /unknown command/i.test(message)
@@ -152,6 +156,58 @@ function isDisconnectedResult(result: CommandResult): boolean {
   return reason === "not_connected" || reason === "disconnected";
 }
 
+function probeHostRoutinesSupport(client: HostClient): Promise<boolean> {
+  const maybeWatch = (
+    client as unknown as {
+      watchHostStatus?: (cb: (status: Record<string, unknown> | null) => void) => () => void;
+    }
+  ).watchHostStatus;
+  if (typeof maybeWatch !== "function") {
+    return Promise.resolve(true);
+  }
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    let unsubscribe: (() => void) | null = null;
+    const finish = (supported: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (unsubscribe) {
+        const stop = unsubscribe;
+        unsubscribe = null;
+        stop();
+      }
+      resolve(supported);
+    };
+    const timer = setTimeout(() => finish(false), CAPABILITY_PROBE_TIMEOUT_MS);
+    try {
+      unsubscribe = maybeWatch.call(client, (status) => {
+        if (status === null) return;
+        finish(status.scheduledTasks === true || status.routines === true);
+      });
+      if (settled && unsubscribe) {
+        const stop = unsubscribe;
+        unsubscribe = null;
+        stop();
+      }
+    } catch {
+      finish(false);
+    }
+  });
+}
+
+export type RoutinesHostAvailability = "disconnected" | "available" | "unavailable";
+
+export async function probeRoutinesHostAvailability(
+  client: HostClient | null,
+): Promise<RoutinesHostAvailability> {
+  if (!client || client.getSnapshot().connection !== "open") {
+    return "disconnected";
+  }
+  const supported = await probeHostRoutinesSupport(client);
+  return supported ? "available" : "unavailable";
+}
+
 function sendRoutineCommand(
   client: HostClient,
   payload: Readonly<Record<string, unknown>>,
@@ -161,14 +217,18 @@ function sendRoutineCommand(
 
 /**
  * Host-backed RoutinesStorePort adapter.
- * Surfaces honest disconnected/unavailable states when no host is mounted or the
- * connected host does not yet expose the scheduled tasks commands; never fakes persistence.
+ * Probes host_status capability before sending scheduled-task WS commands so hosts
+ * that only expose schedule tools via MCP degrade cleanly to an explicit unavailable
+ * state without dispatching unsupported WS frames or hanging.
  */
 export function createHostRoutinesStore(client: HostClient | null): RoutinesStorePort {
   return {
     async listRoutines(): Promise<RoutinesListResult> {
       if (!client || client.getSnapshot().connection !== "open") {
         return { ok: false, kind: "disconnected" };
+      }
+      if (!(await probeHostRoutinesSupport(client))) {
+        return { ok: false, kind: "unavailable" };
       }
       const result = await sendRoutineCommand(client, { type: "list_scheduled_tasks" });
       if (!result.ok) {
@@ -204,6 +264,13 @@ export function createHostRoutinesStore(client: HostClient | null): RoutinesStor
       if (!client || client.getSnapshot().connection !== "open") {
         return { ok: false, message: "Not connected to the host.", code: "unavailable" };
       }
+      if (!(await probeHostRoutinesSupport(client))) {
+        return {
+          ok: false,
+          message: "Scheduled tasks are unavailable over WebSocket on this host.",
+          code: "unavailable",
+        };
+      }
       const result = await sendRoutineCommand(client, {
         type: "create_scheduled_task",
         title: input.title,
@@ -234,6 +301,13 @@ export function createHostRoutinesStore(client: HostClient | null): RoutinesStor
       if (!client || client.getSnapshot().connection !== "open") {
         return { ok: false, message: "Not connected to the host.", code: "unavailable" };
       }
+      if (!(await probeHostRoutinesSupport(client))) {
+        return {
+          ok: false,
+          message: "Scheduled tasks are unavailable over WebSocket on this host.",
+          code: "unavailable",
+        };
+      }
       const result = await sendRoutineCommand(client, {
         type: "set_scheduled_task_enabled",
         id,
@@ -255,6 +329,13 @@ export function createHostRoutinesStore(client: HostClient | null): RoutinesStor
       if (!client || client.getSnapshot().connection !== "open") {
         return { ok: false, message: "Not connected to the host.", code: "unavailable" };
       }
+      if (!(await probeHostRoutinesSupport(client))) {
+        return {
+          ok: false,
+          message: "Scheduled tasks are unavailable over WebSocket on this host.",
+          code: "unavailable",
+        };
+      }
       const result = await sendRoutineCommand(client, {
         type: "run_scheduled_task_now",
         id,
@@ -274,6 +355,13 @@ export function createHostRoutinesStore(client: HostClient | null): RoutinesStor
     async deleteRoutine(id: string): Promise<RoutinesMutationResult> {
       if (!client || client.getSnapshot().connection !== "open") {
         return { ok: false, message: "Not connected to the host.", code: "unavailable" };
+      }
+      if (!(await probeHostRoutinesSupport(client))) {
+        return {
+          ok: false,
+          message: "Scheduled tasks are unavailable over WebSocket on this host.",
+          code: "unavailable",
+        };
       }
       const result = await sendRoutineCommand(client, {
         type: "delete_scheduled_task",

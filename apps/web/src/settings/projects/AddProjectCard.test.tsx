@@ -209,12 +209,60 @@ describe("parseCloneRepositoryInput", () => {
 
     expect(
       parseCloneRepositoryInput({
-        repository: "team/widgets",
+        repository: "acme/app",
         protocol: "https",
         destination: "/work/app",
         title: "",
       }),
-    ).toEqual({ ok: false, reason: "invalid_repo" });
+    ).toEqual({
+      ok: true,
+      target: {
+        cloneUrl: "https://github.com/acme/app.git",
+        repoName: "app",
+        destinationPath: "/work/app",
+        projectTitle: "app",
+        gitCloneCommand: "git clone -- https://github.com/acme/app.git /work/app",
+      },
+    });
+
+    expect(
+      parseCloneRepositoryInput({
+        repository: "acme/app.git",
+        protocol: "ssh",
+        destination: "/work/app",
+        title: "Acme App",
+      }),
+    ).toEqual({
+      ok: true,
+      target: {
+        cloneUrl: "git@github.com:acme/app.git",
+        repoName: "app",
+        destinationPath: "/work/app",
+        projectTitle: "Acme App",
+        gitCloneCommand: "git clone -- git@github.com:acme/app.git /work/app",
+      },
+    });
+
+    for (const unsafe of [
+      "/etc/passwd",
+      "../app",
+      "acme/..",
+      "acme/.git",
+      "-acme/app",
+      "acme/-app",
+      "acme/app/extra",
+      "acme/app;rm",
+      "file:///tmp/repo",
+    ]) {
+      expect(
+        parseCloneRepositoryInput({
+          repository: unsafe,
+          protocol: "https",
+          destination: "/work/app",
+          title: "",
+        }),
+      ).toEqual({ ok: false, reason: "invalid_repo" });
+    }
 
     expect(
       parseCloneRepositoryInput({
@@ -341,6 +389,68 @@ describe("AddProjectCard -> Clone repository mode", () => {
     const folderTitleInput = host.querySelector<HTMLInputElement>('input[aria-label="New project name"]');
     expect(folderInput?.value).toBe("/work/cli-tool");
     expect(folderTitleInput?.value).toBe("CLI Tool");
+  });
+
+  it("never silently no-ops on Enter when no clone handler is wired and surfaces inline fallback alert", async () => {
+    const { host, command, onCreated } = mountCard({});
+
+    await click(getButton(host, "Clone repository"));
+    const repoInput = host.querySelector<HTMLInputElement>('input[aria-label="Repository URL"]') as HTMLInputElement;
+    const destInput = host.querySelector<HTMLInputElement>('input[aria-label="Destination folder path"]') as HTMLInputElement;
+
+    await typeInto(repoInput, "acme/app");
+    await typeInto(destInput, "/work/app");
+
+    expect(host.querySelector("[data-clone-command]")?.textContent).toBe(
+      "git clone -- https://github.com/acme/app.git /work/app",
+    );
+
+    await act(async () => {
+      destInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      await Promise.resolve();
+    });
+
+    const alert = host.querySelector('[role="alert"]');
+    expect(alert).not.toBeNull();
+    expect(alert?.textContent).toContain("Direct cloning is not available on this host yet");
+    expect(command).not.toHaveBeenCalled();
+    expect(onCreated).not.toHaveBeenCalled();
+  });
+
+  it("normalizes owner/repo shorthand through window.goat2Desktop.cloneRepository and registers the cloned folder", async () => {
+    const cloneRepository = vi.fn(async () => ({ ok: true as const, cwd: "/work/acme-app" }));
+    (window as { goat2Desktop?: unknown }).goat2Desktop = {
+      platform: "linux",
+      revealWindow: vi.fn(async () => undefined),
+      setNotificationBadge: vi.fn(async () => undefined),
+      cloneRepository,
+    };
+
+    const { host, command, onCreated } = mountCard({});
+    await click(getButton(host, "Clone repository"));
+
+    const repoInput = host.querySelector<HTMLInputElement>('input[aria-label="Repository URL"]') as HTMLInputElement;
+    const destInput = host.querySelector<HTMLInputElement>('input[aria-label="Destination folder path"]') as HTMLInputElement;
+
+    await click(getButton(host, "SSH"));
+    await typeInto(repoInput, "acme/app");
+    await typeInto(destInput, "/work/acme-app");
+
+    const submitButtons = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).filter(
+      (b) => b.textContent?.trim() === "Clone repository",
+    );
+    await click(submitButtons[submitButtons.length - 1] as HTMLButtonElement);
+
+    expect(cloneRepository).toHaveBeenCalledWith({
+      url: "git@github.com:acme/app.git",
+      destination: "/work/acme-app",
+      protocol: "ssh",
+    });
+    expect(command).toHaveBeenCalledWith({
+      type: "open_project_folder",
+      workspaceRoot: "/work/acme-app",
+    });
+    expect(onCreated).toHaveBeenCalledWith("prj-cloned");
   });
 
   it("renders Clone repository labels and guidance in Korean locale", async () => {

@@ -23,7 +23,11 @@ afterEach(() => {
 it("shows a side chat again when another client unarchives it, even if its archived card came before the archive reply", async () => {
   const cards: Record<string, ThreadCard> = {
     "t-main": card("t-main"),
-    "t-side": card("t-side", { title: "Side 1", sideChatOf: "t-main" }),
+    "t-side": card("t-side", {
+      title: "Side 1",
+      sideChatOf: "t-main",
+      latestAnswerExcerpt: "Talked-to reply",
+    }),
   };
   let answer!: (result: CommandResult) => void;
   const client = {
@@ -110,8 +114,8 @@ it("archives a talked-to side chat immediately without confirmation modal and re
 it("shows a plural archived toast when closing multiple side chats and restores all on Undo", async () => {
   const cards: Record<string, ThreadCard> = {
     "t-main": card("t-main"),
-    "t-s1": card("t-s1", { title: "Side 1", sideChatOf: "t-main" }),
-    "t-s2": card("t-s2", { title: "Side 2", sideChatOf: "t-main" }),
+    "t-s1": card("t-s1", { title: "Side 1", sideChatOf: "t-main", latestAnswerExcerpt: "First answer" }),
+    "t-s2": card("t-s2", { title: "Side 2", sideChatOf: "t-main", latestAnswerExcerpt: "Second answer" }),
   };
   const commands: unknown[] = [];
   const client = {
@@ -189,4 +193,77 @@ it("counts archived siblings when numbering new side chats and keeps labels perm
   const labels = resolvePermanentSideChatLabels(cards, "t-parent-perm");
   expect(labels.get("t-perm-1")).toBe("Side 1");
   expect(labels.get("t-perm-2")).toBe("Side 2");
+});
+
+it("closes an empty never-talked-to side chat cleanly without archiving or showing a toast", () => {
+  const cards: Record<string, ThreadCard> = {
+    "t-main-empty": card("t-main-empty"),
+    "t-empty-1": card("t-empty-1", {
+      title: "Side 1",
+      sideChatOf: "t-main-empty",
+      status: "idle",
+      latestAnswerExcerpt: "",
+    }),
+  };
+  const commands: unknown[] = [];
+  const client = {
+    getSnapshot: () => ({ state: { cards, threads: {} }, outbox: [] }),
+    command: async (body: unknown) => {
+      commands.push(body);
+      return { type: "command_result", reqId: "r", ok: true, value: {} } as unknown as CommandResult;
+    },
+  } as unknown as Parameters<typeof closeSideChats>[0];
+
+  const toastAddSpy = vi.spyOn(toastManager, "add");
+  useRightPanelStore
+    .getState()
+    .openSideChat(rightPanelThreadRef("t-main-empty"), { threadId: "t-empty-1", title: "Side 1" });
+
+  closeSideChats(client, "t-main-empty", ["t-empty-1"]);
+
+  expect(commands).toEqual([]);
+  expect(toastAddSpy).not.toHaveBeenCalled();
+  expect(liveSideChats(cards, "t-main-empty")).toEqual([]);
+  expect(
+    selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, rightPanelThreadRef("t-main-empty")).surfaces,
+  ).toEqual([]);
+});
+
+it("archives and toasts only talked-to tabs when closing a mix of empty and talked-to side chats", async () => {
+  const cards: Record<string, ThreadCard> = {
+    "t-main-mix": card("t-main-mix"),
+    "t-mix-empty": card("t-mix-empty", {
+      title: "Side 1",
+      sideChatOf: "t-main-mix",
+      status: "idle",
+      latestAnswerExcerpt: "",
+    }),
+    "t-mix-talked": card("t-mix-talked", {
+      title: "Side 2",
+      sideChatOf: "t-main-mix",
+      latestAnswerExcerpt: "Real conversation",
+    }),
+  };
+  const commands: unknown[] = [];
+  const client = {
+    getSnapshot: () => ({ state: { cards, threads: {} }, outbox: [] }),
+    command: async (body: unknown) => {
+      commands.push(body);
+      return { type: "command_result", reqId: "r", ok: true, value: {} } as unknown as CommandResult;
+    },
+  } as unknown as Parameters<typeof closeSideChats>[0];
+
+  const toastAddSpy = vi.spyOn(toastManager, "add").mockReturnValue("toast-mix");
+  useRightPanelStore
+    .getState()
+    .openSideChat(rightPanelThreadRef("t-main-mix"), { threadId: "t-mix-empty", title: "Side 1" });
+  useRightPanelStore
+    .getState()
+    .openSideChat(rightPanelThreadRef("t-main-mix"), { threadId: "t-mix-talked", title: "Side 2" });
+
+  closeSideChats(client, "t-main-mix", ["t-mix-empty", "t-mix-talked"]);
+
+  expect(commands).toEqual([{ type: "archive_thread", threadId: "t-mix-talked", archived: true }]);
+  expect(toastAddSpy).toHaveBeenCalledTimes(1);
+  expect((toastAddSpy.mock.calls[0]?.[0] as { title?: string }).title).toBe("Side 2 archived");
 });

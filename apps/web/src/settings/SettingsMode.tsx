@@ -26,4 +26,6 @@ export const SETTINGS_MEMORY_PATH = "/settings/memory";
 /** Settings > Developer: live client & host diagnostics with redacted JSON copy (#6D). */
 export const SETTINGS_DEVELOPER_PATH = "/settings/developer";
 export const SETTINGS_ABOUT_PATH = "/settings/about";
+export const SETTINGS_SECRETS_PATH = "/settings/secrets";
+export const SETTINGS_ROUTINES_PATH = "/settings/routines";
 

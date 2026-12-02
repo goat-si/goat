@@ -971,4 +971,28 @@ describe("buffered cardDraft clear ordering (P2-7)", () => {
       vi.useRealTimers();
     }
   });
+  it("isolates 60fps agent_cursor frames from HostSnapshot and clears state on unwatch, thread_reset, and disconnect", () => {
+    const t = new Scripted(); const client = new HostClient(t, { outbox: memoryStorage(), cache: null, demo: null }); t.open();
+    const mk = (subId: string, threadId: string, seq: number): HostFrame => ({ type: "agent_cursor", subId, threadId, snapshot: { identity: { environmentId: "local", runId: "r1", turnId: "u1", targetId: "desktop:Notes", generation: 1, sequence: seq }, phase: "moving", point: { fx: seq / 60, fy: 0.5 }, label: "Scout" } });
+    const unwatch = client.watchThread("t-c");
+    const sub = t.sent.findLast((f) => f.type === "subscribe_thread" && f.threadId === "t-c");
+    if (!sub || sub.type !== "subscribe_thread") throw new Error("missing sub");
+    const snapBefore = client.getSnapshot(); const snapSpy = vi.fn(); const threadSpy = vi.fn(); const otherSpy = vi.fn();
+    const frames: number[] = []; const resets: Array<string | null> = [];
+    const stops = [client.subscribe(snapSpy), client.subscribeAgentCursor((e) => frames.push(e.snapshot.identity.sequence)), client.subscribeAgentCursorReset((id) => resets.push(id)), client.subscribeThreadAgentCursor("t-c", threadSpy), client.subscribeThreadAgentCursor("t-other", otherSpy)];
+    for (let s = 1; s <= 60; s++) t.emit(mk(sub.subId, "t-c", s));
+    expect(snapSpy).not.toHaveBeenCalled(); expect(client.getSnapshot()).toBe(snapBefore);
+    expect(frames).toHaveLength(60); expect(threadSpy).toHaveBeenCalledTimes(60); expect(otherSpy).not.toHaveBeenCalled();
+    expect(client.getThreadAgentCursor("t-c")?.identity.sequence).toBe(60);
+    unwatch(); expect(client.getThreadAgentCursor("t-c")).toBeNull(); expect(resets).toEqual(["t-c"]);
+    const unwatch2 = client.watchThread("t-c");
+    const sub2 = t.sent.findLast((f) => f.type === "subscribe_thread" && f.threadId === "t-c");
+    if (!sub2 || sub2.type !== "subscribe_thread") throw new Error("missing sub2");
+    t.emit(mk(sub2.subId, "t-c", 61)); t.emit({ type: "thread_reset", subId: sub2.subId, threadId: "t-c", reason: "epoch_changed", epoch: "2" });
+    expect(client.getThreadAgentCursor("t-c")).toBeNull();
+    t.emit(mk(sub2.subId, "t-c", 62)); t.close();
+    expect(client.getThreadAgentCursor("t-c")).toBeNull(); expect(resets).toEqual(["t-c", "t-c", null]);
+    const late: unknown[] = []; client.subscribeAgentCursor((e) => late.push(e))(); expect(late).toHaveLength(0);
+    for (const stop of stops) stop(); unwatch2();
+  });
 });

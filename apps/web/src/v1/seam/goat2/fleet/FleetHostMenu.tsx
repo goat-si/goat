@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
+import { useWebT } from "../../../../i18n/index.ts";
 import { v1PortalRoot } from "../../base-ui/portalRoot.ts";
 import type { FleetHostControlMode } from "./fleetHelpers";
 
@@ -59,6 +60,7 @@ export interface FleetHostMenuProps {
 }
 
 export function FleetHostMenu(props: FleetHostMenuProps) {
+  const webT = useWebT();
   const { machineId, machineLabel, controlMode, onToggleCordon, onToggleDrain, onOpenSettings } = props;
   const [open, setOpen] = useState(false);
   const [coords, setCoords] = useState<MenuCoords>({ top: 48, right: 16 });
@@ -170,7 +172,7 @@ export function FleetHostMenu(props: FleetHostMenuProps) {
       ref={menuRef}
       tabIndex={-1}
       role="menu"
-      aria-label={`Actions for ${machineLabel}`}
+      aria-label={webT("fleet.menu.ariaLabel", { name: machineLabel })}
       data-fleet-menu=""
       data-fleet-host-menu={machineId}
       onKeyDown={handleMenuKeyDown}
@@ -214,8 +216,8 @@ export function FleetHostMenu(props: FleetHostMenuProps) {
           triggerRef.current?.focus();
         }}
       >
-        <span>{isCordoned ? "Uncordon" : "Cordon"}</span>
-        {!canCordon ? <span style={textStyle(11, 14, FAINT)}>Host command unavailable</span> : null}
+        <span>{isCordoned ? webT("fleet.menu.uncordon") : webT("fleet.menu.cordon")}</span>
+        {!canCordon ? <span style={textStyle(11, 14, FAINT)}>{webT("fleet.menu.hostCommandUnavailable")}</span> : null}
       </button>
 
       <button
@@ -237,8 +239,8 @@ export function FleetHostMenu(props: FleetHostMenuProps) {
           triggerRef.current?.focus();
         }}
       >
-        <span>{isDraining ? "Cancel drain" : "Drain"}</span>
-        {!canDrain ? <span style={textStyle(11, 14, FAINT)}>Host command unavailable</span> : null}
+        <span>{isDraining ? webT("fleet.menu.cancelDrain") : webT("fleet.menu.drain")}</span>
+        {!canDrain ? <span style={textStyle(11, 14, FAINT)}>{webT("fleet.menu.hostCommandUnavailable")}</span> : null}
       </button>
 
       {onOpenSettings ? (
@@ -263,7 +265,7 @@ export function FleetHostMenu(props: FleetHostMenuProps) {
               onOpenSettings(machineId);
             }}
           >
-            <span>Settings…</span>
+            <span>{webT("fleet.menu.settings")}</span>
           </button>
         </>
       ) : null}
@@ -279,7 +281,7 @@ export function FleetHostMenu(props: FleetHostMenuProps) {
       <button
         ref={triggerRef}
         type="button"
-        aria-label={`More actions for ${machineLabel}`}
+        aria-label={webT("fleet.menu.moreActionsAria", { name: machineLabel })}
         aria-haspopup="menu"
         aria-expanded={open}
         data-fleet-host-menu-trigger={machineId}

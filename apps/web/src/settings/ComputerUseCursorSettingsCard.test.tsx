@@ -16,6 +16,7 @@ import {
   getAgentCursorSettings,
   resetAgentCursorSettingsForTests,
 } from "../v1/seam/goat2/browser/agentCursorSettings.ts";
+import { getHostAgentCursorSettings } from "../v1/seam/goat2/browser/agentCursorSettings.ts";
 import { ComputerUseCursorSettingsCard } from "./ComputerUseCursorSettingsCard.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -178,6 +179,12 @@ describe("Settings > Computer use > Cursor", () => {
     await rerender();
     expect(borderToggle?.getAttribute("aria-checked")).toBe("false");
     expect(onUpdated).toHaveBeenCalledTimes(3);
+    expect(getHostAgentCursorSettings(client)).toEqual({
+      showAgentCursor: false,
+      nameLabel: "always",
+      windowBorder: false,
+      reduceMotion: "system",
+    });
   });
 
   it("rolls back optimistic change and surfaces an alert when updateSettings fails", async () => {

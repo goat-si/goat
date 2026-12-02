@@ -70,13 +70,21 @@ export const BRANCH_DEFAULT_SELECTION = {
 
 /**
  * Default diff scope by thread kind (sticky per thread once the user picks a scope in useDiffPanelStore):
- * - Bot/Worker threads (`kind === "bot" | "worker"` or delegated child with `parent !== null`) default to "This turn".
- * - Human coding threads (`kind === "user"` with `parent === null`) default to "Branch vs <base>" (automatic baseRef).
+ * - Bot/Worker threads (`kind === "bot" | "worker"`), delegated children (`parent !== null`), or
+ *   agent-launched threads (`launchedBy != null`) default to "This turn".
+ * - Human coding threads (`kind === "user"` with `parent === null` and no `launchedBy`) default to
+ *   "Branch vs <base>" (automatic baseRef).
  */
 export function resolveDefaultDiffSelection(
-  card: Pick<ThreadCard, "kind" | "parent"> | null | undefined,
+  card: Pick<ThreadCard, "kind" | "parent" | "launchedBy"> | null | undefined,
 ): DiffPanelSelection {
-  if (card && (card.kind === "bot" || card.kind === "worker" || card.parent !== null)) {
+  if (
+    card &&
+    (card.kind === "bot" ||
+      card.kind === "worker" ||
+      card.parent !== null ||
+      card.launchedBy != null)
+  ) {
     return LATEST_TURN_SELECTION;
   }
   return BRANCH_DEFAULT_SELECTION;

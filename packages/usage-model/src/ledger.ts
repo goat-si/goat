@@ -27,6 +27,7 @@ import {
   type LedgerChartSeries,
   type UsageLedgerRange,
 } from "./ledgerChart.ts";
+import { deriveQuarter90dBucket } from "./ledgerQuarter90d.ts";
 import { isSafeOverrideKey } from "./priceOverrides.ts";
 import {
   availableUsageProviders,
@@ -127,6 +128,7 @@ function safeAddFinite(sum: number, delta: number): number {
 export function selectLedgerBucket(
   snapshot: UsageLedgerSnapshot,
   range: UsageLedgerRange,
+  nowMs?: number,
 ): UsageLedgerBucket {
   switch (range) {
     case "today":
@@ -136,7 +138,7 @@ export function selectLedgerBucket(
     case "30d":
       return snapshot.month30d;
     case "90d":
-      return snapshot.quarter90d ?? snapshot.all;
+      return snapshot.quarter90d ?? deriveQuarter90dBucket(snapshot, nowMs);
     case "all":
       return snapshot.all;
   }

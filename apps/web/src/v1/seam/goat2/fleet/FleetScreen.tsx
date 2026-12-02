@@ -4,6 +4,7 @@
 import { useState, type CSSProperties, type ReactNode } from "react";
 import type { FleetSnapshot as Goat2FleetSnapshot } from "@goat2/contracts-rs";
 import type { FleetMachine } from "@goat/client-runtime/state/fleet";
+import { useWebT, webT, type WebTranslationKey, type WebTranslationVars } from "../../../../i18n/index.ts";
 import { createGoat2FleetAdapter, type Goat2FleetView } from "./fleetAdapter";
 import { FleetAnalysis } from "./FleetAnalysis";
 import { FleetGraphCard } from "./FleetGraphCard";
@@ -64,17 +65,24 @@ function LaptopGlyph({ size, color = INK }: { readonly size: number; readonly co
   );
 }
 
+type WebTranslate = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
+
 /** Secondary status line for a machine across the table and sidebar. */
-export function machineLine(view: Goat2FleetView, machine: FleetMachine, live: boolean): string {
+export function machineLine(
+  view: Goat2FleetView,
+  machine: FleetMachine,
+  live: boolean,
+  tr: WebTranslate = webT,
+): string {
   const state = view.records.get(machine.id)?.status.state;
-  if (view.refused) return "Last known";
-  if (!live) return "Reconnecting…";
-  if (state === "goat_off") return "Switched off";
-  if (state === "offline") return "Offline";
-  if (state === "update_needed") return "Update available";
-  if (state === "blocked") return "Needs attention";
-  if (!view.runningKnownIds.has(machine.id)) return "Reading…";
-  return `${machine.running} running`;
+  if (view.refused) return tr("fleet.status.lastKnown");
+  if (!live) return tr("fleet.status.reconnecting");
+  if (state === "goat_off") return tr("fleet.status.switchedOff");
+  if (state === "offline") return tr("fleet.status.offline");
+  if (state === "update_needed") return tr("fleet.status.updateAvailable");
+  if (state === "blocked") return tr("fleet.status.needsAttention");
+  if (!view.runningKnownIds.has(machine.id)) return tr("fleet.status.syncing");
+  return tr("fleet.status.runningCount", { count: machine.running });
 }
 
 /** The Overview badge: the need-you total only when every counted machine reports it (never a partial sum). */
@@ -84,7 +92,7 @@ export function overviewAttention(view: Goat2FleetView | null): number | null {
 }
 
 /** The header line: "1 online · 2 running · 1 need you". */
-function summaryLine(view: Goat2FleetView, live: boolean): string {
+function summaryLine(view: Goat2FleetView, live: boolean, tr: WebTranslate): string {
   let online = 0;
   let reconnecting = 0;
   let off = 0;
@@ -98,17 +106,18 @@ function summaryLine(view: Goat2FleetView, live: boolean): string {
       off += 1;
     }
   }
-  const parts = [`${online} online`];
-  if (reconnecting > 0) parts.push(`${reconnecting} reconnecting`);
-  if (off > 0) parts.push(`${off} off`);
-  if (view.runningKnown) parts.push(`${view.snapshot.totals.running} running`);
+  const parts = [tr("fleet.summary.onlineCount", { count: online })];
+  if (reconnecting > 0) parts.push(tr("fleet.summary.reconnectingCount", { count: reconnecting }));
+  if (off > 0) parts.push(tr("fleet.summary.offCount", { count: off }));
+  if (view.runningKnown) parts.push(tr("fleet.summary.runningCount", { count: view.snapshot.totals.running }));
   if (view.attentionKnown && view.snapshot.totals.attention > 0) {
-    parts.push(`${view.snapshot.totals.attention} need you`);
+    parts.push(tr("fleet.summary.needYouCount", { count: view.snapshot.totals.attention }));
   }
   return parts.join(" · ");
 }
 
 function Tabs(props: { readonly tab: FleetTab; readonly onTab: (tab: FleetTab) => void; readonly analysis: boolean }) {
+  const tr = useWebT();
   const tab = (id: FleetTab, label: string, enabled: boolean) => {
     const active = props.tab === id;
     return (
@@ -146,7 +155,7 @@ function Tabs(props: { readonly tab: FleetTab; readonly onTab: (tab: FleetTab) =
   return (
     <div
       role="tablist"
-      aria-label="Fleet view"
+      aria-label={tr("fleet.tabs.ariaLabel")}
       style={{
         backgroundColor: "var(--goat2-seg-track, #F3F3F3)",
         borderRadius: 8,
@@ -155,8 +164,8 @@ function Tabs(props: { readonly tab: FleetTab; readonly onTab: (tab: FleetTab) =
         padding: 2,
       }}
     >
-      {tab("table", "Table", true)}
-      {tab("analysis", "Analysis", props.analysis)}
+      {tab("table", tr("fleet.tabs.table"), true)}
+      {tab("analysis", tr("fleet.tabs.analysis"), props.analysis)}
     </div>
   );
 }
@@ -199,6 +208,7 @@ function Message({ children }: { readonly children: ReactNode }) {
 }
 
 export function FleetScreen(props: FleetScreenProps) {
+  const tr = useWebT();
   const live = props.live && props.unavailable === null;
   const view = useGoat2FleetView(props.snapshot, props.live, props.unavailable !== null);
   const [hostControls, setHostControls] = useState<FleetHostControlState>({});
@@ -216,8 +226,8 @@ export function FleetScreen(props: FleetScreenProps) {
     }));
     setStatusNotice(
       nextCordoned
-        ? `${label} cordoned. New runs will not schedule on this host.`
-        : `${label} uncordoned. Host is accepting new runs.`,
+        ? tr("fleet.notice.cordoned", { label })
+        : tr("fleet.notice.uncordoned", { label }),
     );
     props.onCordonMachine(machineId, nextCordoned);
   };
@@ -232,8 +242,8 @@ export function FleetScreen(props: FleetScreenProps) {
     }));
     setStatusNotice(
       nextDraining
-        ? `${label} draining. Active runs will finish before pausing.`
-        : `${label} drain cancelled. Host returned to active scheduling.`,
+        ? tr("fleet.notice.draining", { label })
+        : tr("fleet.notice.drainCancelled", { label }),
     );
     props.onDrainMachine(machineId, nextDraining);
   };
@@ -300,13 +310,13 @@ export function FleetScreen(props: FleetScreenProps) {
       >
         <div style={{ alignItems: "end", boxSizing: "border-box", display: "flex", flexWrap: "wrap", gap: 12, width: "100%" }}>
           <div style={{ boxSizing: "border-box", display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 4, minWidth: 200 }}>
-            <h1 style={{ ...text(20, 26, INK, 600), margin: 0 }}>Fleet</h1>
+            <h1 style={{ ...text(20, 26, INK, 600), margin: 0 }}>{tr("fleet.title")}</h1>
             <div role="status" style={text(13, 18, MUTED)}>
               {view === null
-                ? (props.unavailable ?? (props.live ? "Reading this machine…" : "Not connected to GOAT host."))
+                ? (props.unavailable ?? (props.live ? tr("fleet.status.checkingMachine") : tr("fleet.status.notConnected")))
                 : props.unavailable === null
-                  ? summaryLine(view, live)
-                  : `Last known · ${props.unavailable}`}
+                  ? summaryLine(view, live, tr)
+                  : tr("fleet.status.lastKnownReason", { reason: props.unavailable })}
             </div>
           </div>
           <Tabs tab={props.tab} onTab={props.onTab} analysis />
@@ -332,7 +342,7 @@ export function FleetScreen(props: FleetScreenProps) {
               live={live}
               unavailable={props.unavailable}
               selected={props.selectedMachineId}
-              summaryText={summaryLine(view, live)}
+              summaryText={summaryLine(view, live, tr)}
               dotOf={dotOf}
               onSelect={toggle}
               onClearSelection={() => props.onSelectMachine(null)}
@@ -349,7 +359,7 @@ export function FleetScreen(props: FleetScreenProps) {
               onToggleCordon={cordonHandler}
               onToggleDrain={drainHandler}
               dotOf={dotOf}
-              machineLine={machineLine}
+              machineLine={(v, m, isLive) => machineLine(v, m, isLive, tr)}
             />
           </div>
         )}
@@ -370,6 +380,7 @@ export interface FleetSidebarProps {
 
 /** Machines sidebar: search, Overview with need-you count, This machine, Your machines, Machine settings…. */
 export function FleetSidebar(props: FleetSidebarProps) {
+  const tr = useWebT();
   const view = useGoat2FleetView(props.snapshot, props.live, (props.unavailable ?? null) !== null);
   const [query, setQuery] = useState("");
   const q = query.trim().toLowerCase();
@@ -450,7 +461,7 @@ export function FleetSidebar(props: FleetSidebarProps) {
   );
 
   return (
-    <nav aria-label="Machines" style={{
+    <nav aria-label={tr("fleet.sidebar.ariaLabel")} style={{
         backgroundColor: "var(--goat2-sidebar, #F7F7F7)",
         borderRight: "1px solid var(--goat2-border, #ECECEC)",
         boxSizing: "border-box",
@@ -484,8 +495,8 @@ export function FleetSidebar(props: FleetSidebarProps) {
         <input
           value={query}
           onChange={(event) => setQuery(event.target.value)}
-          placeholder="Search machines"
-          aria-label="Search machines"
+          placeholder={tr("fleet.sidebar.searchPlaceholder")}
+          aria-label={tr("fleet.sidebar.searchPlaceholder")}
           style={{ all: "unset", flex: "1 1 0%", minWidth: 0, ...text(13, 18, INK) }}
         />
       </label>
@@ -512,19 +523,19 @@ export function FleetSidebar(props: FleetSidebarProps) {
           <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden style={{ flexShrink: 0 }}>
             <path d="M3 12h3l3-7 4 14 3-7h5" fill="none" stroke={INK} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
-          <div style={{ ...text(13, 18, INK, 500), flex: "1 1 0%" }}>Overview</div>
+          <div style={{ ...text(13, 18, INK, 500), flex: "1 1 0%" }}>{tr("fleet.sidebar.overview")}</div>
           {attention > 0 ? <div style={text(12, 17, NEEDS_YOU, 600)}>{attention}</div> : null}
         </button>
         {view !== null && current.length > 0 ? (
           <>
-            {group("This machine")}
-            {current.map((m) => row(m, `This machine · ${machineLine(view, m, props.live)}`))}
+            {group(tr("fleet.sidebar.thisMachine"))}
+            {current.map((m) => row(m, tr("fleet.sidebar.thisMachineLine", { line: machineLine(view, m, props.live, tr) })))}
           </>
         ) : null}
         {view !== null && others.length > 0 ? (
           <>
-            {group("Your machines")}
-            {others.map((m) => row(m, machineLine(view, m, props.live)))}
+            {group(tr("fleet.sidebar.yourMachines"))}
+            {others.map((m) => row(m, machineLine(view, m, props.live, tr)))}
           </>
         ) : null}
       </div>
@@ -552,7 +563,7 @@ export function FleetSidebar(props: FleetSidebarProps) {
           <circle cx="15" cy="12" r="2" fill="var(--goat2-surface, #FFFFFF)" stroke={INK} strokeWidth="1.5" />
           <circle cx="11" cy="18" r="2" fill="var(--goat2-surface, #FFFFFF)" stroke={INK} strokeWidth="1.5" />
         </svg>
-        <div style={text(13, 18, INK, 500)}>Machine settings…</div>
+        <div style={text(13, 18, INK, 500)}>{tr("fleet.sidebar.machineSettings")}</div>
       </button>
     </nav>
   );
