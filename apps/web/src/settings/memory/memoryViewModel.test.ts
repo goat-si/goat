@@ -9,25 +9,44 @@ import {
   MEMORY_SYNC_JOURNAL_HARD_BYTES,
   MEMORY_SYNC_JOURNAL_TARGET_BYTES,
   type MemoryFileEntry,
+  type MemoryHistoryRun,
+  type MemorySemanticState,
+  type MemorySemanticStatus,
   type MemoryStatusSnapshot,
+  type MemoryStatusSnapshotV2,
   type MemorySyncPeerState,
   type MemorySyncPeerStatus,
 } from "../../host/memory.ts";
 import {
+  DREAM_STAGE_ORDER,
+  FORBIDDEN_JARGON_PATTERN,
+  MEMORY_FORGET_PURGE_PREVIEW,
   MEMORY_FULL_BANNER,
+  NEW_PAGE_FOLDER_OPTIONS,
+  buildFallbackEffectivePromptPreview,
+  buildNewPageTemplate,
   containsForbiddenJargon,
   derivePeerRows,
   deriveStorageMeters,
   describeIndexState,
   describePeerState,
+  describeSemanticStatus,
+  estimateForgetPurgeScope,
   evaluateFileSize,
+  extractMarkdownCurrentLines,
   extractMarkdownHistoryLines,
   fileByteCap,
+  filterFilesByOverviewScope,
   formatMemoryBytes,
   formatRelativeMemoryTime,
+  formatRunFactsSummary,
+  groupEpisodicByMonth,
+  groupHistoryRunsByDay,
   groupMemoryFiles,
   isL1MemoryFile,
   needsShrinkConfirmation,
+  parseUnifiedDiff,
+  stripNoisyFrontmatterDiffLines,
   summarizeHistoryEntry,
   utf8ByteLength,
 } from "./memoryViewModel.ts";
@@ -308,5 +327,276 @@ describe("deriveStorageMeters, peers, index state, and jargon guard", () => {
     expect(containsForbiddenJargon("Vector index")).toBe(true);
     expect(containsForbiddenJargon("HLC clock skew")).toBe(true);
     expect(containsForbiddenJargon("LWW merge")).toBe(true);
+  });
+});
+
+describe("Memory v2 viewModel helpers (scope, episodic months, diff, history runs, semantic, prompt preview, purge scope)", () => {
+  const entry = (path: string, kind: MemoryFileEntry["kind"] = "concept"): MemoryFileEntry => ({
+    path,
+    kind,
+    bytes: 140,
+    revision: "rev-1",
+    updatedAt: "2026-12-02T04:00:00Z",
+    synced: true,
+    virtualMerged: false,
+    hasConflict: false,
+  });
+
+  it("filters by overview scope, groups v2 folders (Machines, Companies, Bots), and hides empty folders", () => {
+    const files = [
+      entry("USER.md", "l1"),
+      entry("machines/mac-studio.md", "concept"),
+      entry("companies/lidge.md", "concept"),
+      entry("bots/main/MEMORY.md", "agent"),
+      entry("bots/ops/MEMORY.md", "agent"),
+    ];
+
+    const allGroups = groupMemoryFiles(files);
+    expect(allGroups.map((g) => [g.id, g.label])).toEqual([
+      ["core", "Core memory"],
+      ["machines", "Machines"],
+      ["companies", "Companies"],
+      ["bots", "Bots"],
+    ]);
+
+    const shared = filterFilesByOverviewScope(files, "shared");
+    expect(shared.map((f) => f.path)).toEqual(["USER.md", "machines/mac-studio.md", "companies/lidge.md"]);
+
+    const mainBot = groupMemoryFiles(files, "bot:main");
+    expect(mainBot.map((g) => g.id)).toEqual(["bots"]);
+    expect(mainBot[0]?.files.map((f) => f.path)).toEqual(["bots/main/MEMORY.md"]);
+  });
+
+  it("groups episodic notes by descending month and builds canonical new page templates", () => {
+    const groups = groupEpisodicByMonth([
+      entry("USER.md", "l1"),
+      entry("episodic/2026-11-30-release.md", "episodic"),
+      entry("episodic/2026-12-01/macbook-pro-main.md", "episodic"),
+      entry("episodic/2026-12-02/mac-studio.md", "episodic"),
+    ]);
+    expect(groups.map((g) => [g.monthKey, g.label])).toEqual([
+      ["2026-12", "Dec 2026"],
+      ["2026-11", "Nov 2026"],
+    ]);
+    expect(groups[0]?.files.map((f) => f.path)).toEqual([
+      "episodic/2026-12-02/mac-studio.md",
+      "episodic/2026-12-01/macbook-pro-main.md",
+    ]);
+
+    expect(NEW_PAGE_FOLDER_OPTIONS.map((o) => o.prefix)).toEqual([
+      "projects/",
+      "machines/",
+      "companies/",
+      "people/",
+      "concepts/",
+      "sites/",
+      "agent/",
+      "bots/",
+    ]);
+    const tpl = buildNewPageTemplate("machines/mini.md", "Mac Mini", "2026-12-02T09:00:00Z");
+    expect(tpl).toContain("kind: machine");
+    expect(tpl).toContain("## Current");
+    expect(tpl).toContain("## History");
+    expect(tpl).toContain("[2026-12-02] Page created.");
+    expect(tpl).not.toContain("—");
+  });
+
+  it("extracts ## Current bullets, strips noisy updated: frontmatter diff churn, and parses word-level unified diffs", () => {
+    const md = [
+      "# Machine",
+      "## Current",
+      "<!-- fact:a observed:2026-12-02 -->",
+      "- Primary build host on Tailscale.",
+      "* Runs Bekko a8m locally.",
+      "## History",
+      "- [2026-11-20] Old note.",
+    ].join("\n");
+    expect(extractMarkdownCurrentLines(md)).toEqual([
+      { id: "current-line-4", text: "Primary build host on Tailscale." },
+      { id: "current-line-5", text: "Runs Bekko a8m locally." },
+    ]);
+
+    const diff = [
+      "--- a/machines/mac-studio.md",
+      "+++ b/machines/mac-studio.md",
+      "@@ -2,4 +2,4 @@",
+      " title: Mac Studio",
+      "-updated: 2026-12-01T12:00:00Z",
+      "+updated: 2026-12-02T04:00:00Z",
+      " provenance: user",
+      "@@ -10,2 +10,2 @@",
+      "-Primary build machine on local network.",
+      "+Primary heavy build machine on Tailscale.",
+    ].join("\n");
+
+    const stripped = stripNoisyFrontmatterDiffLines(diff);
+    expect(stripped.hiddenLineCount).toBe(2);
+    expect(stripped.filteredDiff).not.toContain("updated:");
+    expect(stripped.filteredDiff).toContain("Tailscale");
+
+    const rows = parseUnifiedDiff(stripped.filteredDiff);
+    const removeRow = rows.find((r) => r.kind === "remove");
+    const addRow = rows.find((r) => r.kind === "add");
+    expect(removeRow?.gutter).toBe("-");
+    expect(addRow?.gutter).toBe("+");
+    expect(removeRow?.spans.some((s) => !s.changed && s.text.includes("Primary"))).toBe(true);
+    expect(removeRow?.spans.some((s) => s.changed && s.text.includes("local"))).toBe(true);
+    expect(addRow?.spans.some((s) => s.changed && s.text.includes("Tailscale"))).toBe(true);
+    expect(rows.some((r) => r.kind === "hunk" && r.gutter === "@@")).toBe(true);
+  });
+
+  it("groups history runs by day with Today/Yesterday labels, formats fact counts, and checks all semantic labels against FORBIDDEN_JARGON_PATTERN", () => {
+    const runs: MemoryHistoryRun[] = [
+      {
+        runId: "r-today",
+        kind: "dreaming",
+        at: "2026-12-02T04:00:00Z",
+        actor: "dream",
+        deviceId: "mac-studio",
+        summary: "Fallback summary",
+        revertible: true,
+        revertedBy: null,
+        files: [
+          {
+            pageId: "p1",
+            path: "machines/mac-studio.md",
+            beforeRevision: "rev-1",
+            afterRevision: "rev-2",
+            unifiedDiff: "",
+            factsAdded: 3,
+            factsMovedToHistory: 1,
+            factsRemoved: 0,
+          },
+        ],
+      },
+      {
+        runId: "r-yest",
+        kind: "extraction",
+        at: "2026-12-01T18:00:00Z",
+        actor: "agent",
+        deviceId: "mbp",
+        summary: "Appended 4 notes",
+        revertible: true,
+        revertedBy: null,
+        files: [],
+      },
+      {
+        runId: "r-old",
+        kind: "edit",
+        at: "2026-11-30T10:00:00Z",
+        actor: "ui",
+        deviceId: "mbp",
+        summary: "Edited USER.md",
+        revertible: true,
+        revertedBy: null,
+        files: [],
+      },
+    ];
+
+    const nowMs = Date.parse("2026-12-02T09:00:00Z");
+    const dayGroups = groupHistoryRunsByDay(runs, nowMs);
+    expect(dayGroups.map((g) => g.label)).toEqual([
+      "Today · Dec 2, 2026",
+      "Yesterday · Dec 1, 2026",
+      "Nov 30, 2026",
+    ]);
+    for (const g of dayGroups) {
+      expect(g.label).not.toContain("—");
+      expect(FORBIDDEN_JARGON_PATTERN.test(g.label)).toBe(false);
+    }
+
+    expect(formatRunFactsSummary(runs[0]!)).toBe("+3 facts added, 1 moved to History, 0 removed");
+    expect(formatRunFactsSummary(runs[1]!)).toBe("Appended 4 notes");
+    expect(DREAM_STAGE_ORDER).toEqual(["collect", "consolidate", "gate", "commit"]);
+
+    const states: readonly MemorySemanticState[] = [
+      "ready_warm",
+      "ready_unloaded",
+      "downloading",
+      "not_downloaded",
+      "fallback_fts_only",
+      "disabled",
+      "error",
+    ];
+    const labels: string[] = [];
+    for (const state of states) {
+      const sem: MemorySemanticStatus = {
+        enabled: state !== "disabled",
+        state,
+        modelId: "hotchpotch/bekko-embedding-v1-a8m",
+        downloadPercent: state === "downloading" ? 42 : null,
+        indexedChunks: 10,
+        staleFiles: 0,
+        ramBytes: 89 * 1024 * 1024,
+        error: state === "error" ? "Network proxy blocked download" : null,
+      };
+      const desc = describeSemanticStatus(sem);
+      labels.push(desc.label);
+      expect(FORBIDDEN_JARGON_PATTERN.test(desc.label)).toBe(false);
+      expect(FORBIDDEN_JARGON_PATTERN.test(desc.detail)).toBe(false);
+      expect(desc.label).not.toContain("—");
+      expect(desc.detail).not.toContain("—");
+    }
+    expect(labels).toEqual([
+      "Ready · Warm",
+      "Ready · Idle",
+      "Downloading 42%",
+      "Not downloaded",
+      "FTS-only fallback",
+      "Disabled",
+      "Error",
+    ]);
+    expect(FORBIDDEN_JARGON_PATTERN.test(MEMORY_FORGET_PURGE_PREVIEW)).toBe(false);
+    expect(MEMORY_FORGET_PURGE_PREVIEW).not.toContain("—");
+  });
+
+  it("builds fallback Effective Prompt preview and estimates Permanent Forget purge scope", () => {
+    const files = [
+      entry("USER.md", "l1"),
+      entry("MEMORY.md", "l1"),
+      entry("bots/main/MEMORY.md", "agent"),
+      entry("conflicts/user-md/1-mac.md", "conflict"),
+    ];
+    const docs = {
+      "USER.md": "- Prefers concise answers.",
+      "MEMORY.md": "- Always run tests.",
+      "bots/main/MEMORY.md": "- Bot-only checklist.",
+    };
+
+    const preview = buildFallbackEffectivePromptPreview(files, docs, {
+      botId: "main",
+      excludeSharedMemory: true,
+    });
+    expect(preview.excludeSharedMemory).toBe(true);
+    expect(preview.slots.find((s) => s.slot === "user")?.included).toBe(false);
+    expect(preview.slots.find((s) => s.slot === "bot_memory")?.included).toBe(true);
+    expect(preview.slots.find((s) => s.slot === "taxonomy")?.included).toBe(false);
+    expect(preview.rendered).toContain("Bot-only checklist.");
+    expect(preview.rendered).not.toContain("Prefers concise answers.");
+
+    const v2Status: MemoryStatusSnapshotV2 = {
+      ...makeStatus({
+        sync: {
+          ...makeStatus().sync,
+          peers: [
+            { deviceId: "d1", name: "Mac Studio", state: "caught_up", pendingOps: 0, snapshotNeeded: false },
+            { deviceId: "d2", name: "Laptop", state: "error", pendingOps: 2, snapshotNeeded: false },
+          ],
+        },
+      }),
+      hasGitDir: true,
+    };
+    const scope = estimateForgetPurgeScope(
+      { path: "USER.md", historyVersionCount: 4 },
+      files,
+      v2Status,
+    );
+    expect(scope).toEqual({
+      fileCount: 2,
+      historyVersionCount: 4,
+      syncedDeviceCount: 2,
+      totalDeviceCount: 3,
+      hasGitDir: true,
+    });
   });
 });

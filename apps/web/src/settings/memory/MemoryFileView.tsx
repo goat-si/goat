@@ -2,13 +2,26 @@ import { useState, type CSSProperties } from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { MemoryFileDocument } from "../../host/memory.ts";
+import { useWebT } from "../../i18n/index.ts";
 import { Button, FAINT, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
 import {
+  AlertTriangleIcon,
+  BanIcon,
+  ClockIcon,
+  EditIcon,
+  EyeIcon,
+  SparklesIcon,
+  TrashIcon,
+} from "./memoryIcons.tsx";
+import {
+  extractMarkdownCurrentLines,
   extractMarkdownHistoryLines,
   formatMemoryBytes,
   formatRelativeMemoryTime,
   summarizeHistoryEntry,
+  type MarkdownHistoryLine,
 } from "./memoryViewModel.ts";
+import "./memoryStyles.css";
 
 export interface MemoryFileViewProps {
   readonly file: MemoryFileDocument | null;
@@ -17,8 +30,12 @@ export interface MemoryFileViewProps {
   readonly error: string | null;
   readonly showHistory: boolean;
   readonly nowMs?: number | undefined;
+  readonly dreamStage?: string | null | undefined;
+  readonly removing?: boolean | undefined;
   readonly onToggleHistory: () => void;
   readonly onEdit: () => void;
+  readonly onRemoveFile?: (() => void) | undefined;
+  readonly onOpenEffectivePrompt?: (() => void) | undefined;
   readonly onForgetFile: () => void;
   readonly onForgetHistoryLine: (sentence: string) => void;
   readonly onSelectFile?: ((path: string) => void) | undefined;
@@ -48,7 +65,9 @@ const MARKDOWN_COMPONENTS: Components = {
     <h3 style={{ ...text(14, INK, 600), lineHeight: 1.4, textWrap: "balance", margin: "14px 0 6px" }}>{children}</h3>
   ),
   p: ({ children }) => (
-    <p style={{ ...text(13, INK), lineHeight: 1.55, maxWidth: "65ch", margin: "0 0 10px", overflowWrap: "anywhere" }}>{children}</p>
+    <p style={{ ...text(13, INK), lineHeight: 1.55, maxWidth: "65ch", margin: "0 0 10px", overflowWrap: "anywhere" }}>
+      {children}
+    </p>
   ),
   ul: ({ children }) => (
     <ul style={{ margin: "0 0 12px", paddingLeft: 18, display: "flex", flexDirection: "column", gap: 6 }}>
@@ -147,9 +166,7 @@ const MARKDOWN_COMPONENTS: Components = {
   },
   table: ({ children }) => (
     <div style={{ overflowX: "auto", margin: "0 0 10px" }}>
-      <table style={{ width: "100%", borderCollapse: "collapse", ...text(12, INK) }}>
-        {children}
-      </table>
+      <table style={{ width: "100%", borderCollapse: "collapse", ...text(12, INK) }}>{children}</table>
     </div>
   ),
   th: ({ children }) => (
@@ -157,16 +174,14 @@ const MARKDOWN_COMPONENTS: Components = {
       style={{
         textAlign: "left",
         padding: "6px 8px",
-        borderBottom: `1px solid var(--goat2-border-strong, #DADADA)`,
+        borderBottom: "1px solid var(--goat2-border-strong, #DADADA)",
         fontWeight: 600,
       }}
     >
       {children}
     </th>
   ),
-  td: ({ children }) => (
-    <td style={{ padding: "6px 8px", borderBottom: `1px solid ${LINE}` }}>{children}</td>
-  ),
+  td: ({ children }) => <td style={{ padding: "6px 8px", borderBottom: `1px solid ${LINE}` }}>{children}</td>,
 };
 
 const ACTION_CHIP_STYLE: CSSProperties = {
@@ -174,6 +189,7 @@ const ACTION_CHIP_STYLE: CSSProperties = {
   boxSizing: "border-box",
   display: "inline-flex",
   alignItems: "center",
+  gap: 5,
   height: 28,
   paddingInline: 10,
   borderRadius: 8,
@@ -182,6 +198,126 @@ const ACTION_CHIP_STYLE: CSSProperties = {
   flexShrink: 0,
 };
 
+const COUNT_PILL_STYLE: CSSProperties = {
+  backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
+  border: "1px solid var(--goat2-border, #ECECEC)",
+  borderRadius: 999,
+  padding: "0 6px",
+  fontVariantNumeric: "tabular-nums",
+};
+
+function SectionLineList({
+  title,
+  lines,
+  sectionAttr,
+  lineAttrPrefix,
+  buttonAttr,
+  activeRowKey,
+  forgetLabel,
+  forgetAriaLabel,
+  onActiveChange,
+  onForgetLine,
+}: {
+  readonly title: string;
+  readonly lines: readonly MarkdownHistoryLine[];
+  readonly sectionAttr: "current" | "history";
+  readonly lineAttrPrefix: string;
+  readonly buttonAttr: "current" | "history";
+  readonly activeRowKey: string | null;
+  readonly forgetLabel: string;
+  readonly forgetAriaLabel: string;
+  readonly onActiveChange: (rowKey: string | null) => void;
+  readonly onForgetLine: (sentence: string) => void;
+}) {
+  return (
+    <section
+      aria-label={title}
+      {...(sectionAttr === "current"
+        ? { "data-memory-current-lines": "" }
+        : { "data-memory-history-lines": "" })}
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        gap: 8,
+        paddingTop: 12,
+        borderTop: `1px solid ${LINE}`,
+      }}
+    >
+      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <span style={{ ...text(12, FAINT, 600), letterSpacing: "0.02em", textTransform: "uppercase" }}>
+          {title}
+        </span>
+        <span style={{ ...text(11, MUTED, 600), ...COUNT_PILL_STYLE }}>{lines.length}</span>
+      </div>
+      <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+        {lines.map((line) => {
+          const rowKey = `${lineAttrPrefix}:${line.id}`;
+          const highlighted = activeRowKey === rowKey;
+          return (
+            <div
+              key={line.id}
+              {...(sectionAttr === "history"
+                ? { "data-memory-history-line": line.id }
+                : { "data-memory-current-line": line.id })}
+              onMouseEnter={() => onActiveChange(rowKey)}
+              onMouseLeave={() => onActiveChange(activeRowKey === rowKey ? null : activeRowKey)}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 10,
+                padding: "7px 10px",
+                borderRadius: 8,
+                border: "1px solid var(--goat2-border, #ECECEC)",
+                backgroundColor: highlighted
+                  ? "var(--goat2-surface-muted, #F3F3F3)"
+                  : "var(--goat2-surface-subtle, #FAFAFA)",
+              }}
+            >
+              <span style={{ ...text(12, INK), overflowWrap: "anywhere", minWidth: 0 }}>{line.text}</span>
+              <button
+                type="button"
+                className="memory-danger-btn"
+                aria-label={forgetAriaLabel}
+                {...(buttonAttr === "history"
+                  ? { "data-memory-forget-history-line": "" }
+                  : { "data-memory-forget-current-line": "" })}
+                onFocus={() => onActiveChange(rowKey)}
+                onBlur={() => onActiveChange(activeRowKey === rowKey ? null : activeRowKey)}
+                onClick={() => onForgetLine(line.text)}
+                style={{
+                  all: "unset",
+                  boxSizing: "border-box",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  height: 24,
+                  paddingInline: 8,
+                  borderRadius: 6,
+                  cursor: "pointer",
+                  flexShrink: 0,
+                  opacity: highlighted ? 1 : 0.78,
+                  boxShadow: highlighted
+                    ? "var(--goat2-danger, #D83A3A) 0px 0px 0px 1px inset"
+                    : "var(--goat2-border-strong, #DADADA) 0px 0px 0px 1px inset",
+                }}
+              >
+                <span
+                  style={{
+                    ...text(11, highlighted ? "var(--goat2-danger, #D83A3A)" : MUTED, 500),
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {forgetLabel}
+                </span>
+              </button>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
 export function MemoryFileView({
   file,
   loading,
@@ -189,18 +325,30 @@ export function MemoryFileView({
   error,
   showHistory,
   nowMs,
+  dreamStage,
+  removing,
   onToggleHistory,
   onEdit,
+  onRemoveFile,
+  onOpenEffectivePrompt,
   onForgetFile,
   onForgetHistoryLine,
   onSelectFile,
 }: MemoryFileViewProps) {
-  const [activeHistoryId, setActiveHistoryId] = useState<string | null>(null);
+  const webT = useWebT();
+  const [activeLineKey, setActiveLineKey] = useState<string | null>(null);
+  const [confirmRemovePath, setConfirmRemovePath] = useState<string | null>(null);
 
   if (loading && !file) {
     return (
-      <div data-memory-file-view-loading="" style={{ padding: "24px 12px", ...text(13, MUTED) }}>
-        Loading memory file…
+      <div
+        data-memory-file-view-loading=""
+        style={{ padding: "18px 12px", display: "flex", flexDirection: "column", gap: 10 }}
+      >
+        <div className="memory-skeleton" style={{ height: 20, width: "42%" }} />
+        <div className="memory-skeleton" style={{ height: 14, width: "75%" }} />
+        <div className="memory-skeleton" style={{ height: 14, width: "68%" }} />
+        <span style={text(13, MUTED)}>{webT("settings.memory.file.loading")}</span>
       </div>
     );
   }
@@ -221,15 +369,18 @@ export function MemoryFileView({
             {error}
           </div>
         ) : (
-          <span style={text(13, MUTED)}>Select a memory file to read or edit it.</span>
+          <span style={text(13, MUTED)}>{webT("settings.memory.file.selectPrompt")}</span>
         )}
       </div>
     );
   }
 
+  const markdownCurrentLines = extractMarkdownCurrentLines(file.content);
   const markdownHistoryLines = extractMarkdownHistoryLines(file.content);
   const savedHistoryEntries = file.history ?? [];
   const updatedLabel = formatRelativeMemoryTime(file.updatedAt, nowMs);
+  const showRemoveConfirm = Boolean(onRemoveFile) && confirmRemovePath === file.path;
+  const activeDreamStage = dreamStage?.trim() ? dreamStage.trim() : null;
 
   return (
     <article
@@ -263,39 +414,83 @@ export function MemoryFileView({
           >
             {file.path}
           </code>
-          <span style={text(12, FAINT)}>
-            Updated {updatedLabel} · {formatMemoryBytes(file.bytes)} ·{" "}
-            {file.synced ? "Synced" : "Local only"}
+          <span style={{ ...text(12, FAINT), fontVariantNumeric: "tabular-nums" }}>
+            {webT("settings.memory.file.updated", { time: updatedLabel })} ·{" "}
+            {formatMemoryBytes(file.bytes)} ·{" "}
+            {file.synced
+              ? webT("settings.memory.file.synced")
+              : webT("settings.memory.file.localOnly")}
           </span>
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", flexShrink: 0 }}>
+          <Button onClick={onEdit}>
+            <EditIcon size={13} />
+            {webT("settings.memory.file.edit")}
+          </Button>
+          {onOpenEffectivePrompt ? (
+            <button
+              type="button"
+              className="memory-chip-btn"
+              data-memory-effective-prompt-btn=""
+              onClick={onOpenEffectivePrompt}
+              style={{ ...ACTION_CHIP_STYLE, color: INK }}
+            >
+              <EyeIcon size={13} />
+              <span style={{ ...text(12, INK, 500), lineHeight: "16px", whiteSpace: "nowrap" }}>
+                {webT("settings.memory.file.effectivePrompt")}
+              </span>
+            </button>
+          ) : null}
           <button
             type="button"
+            className="memory-chip-btn"
             aria-expanded={showHistory}
             data-memory-history-toggle=""
             onClick={onToggleHistory}
             style={{
               ...ACTION_CHIP_STYLE,
-              backgroundColor: showHistory
-                ? "var(--goat2-surface-muted, #F3F3F3)"
-                : "transparent",
+              color: INK,
+              backgroundColor: showHistory ? "var(--goat2-surface-muted, #F3F3F3)" : "transparent",
             }}
           >
+            <ClockIcon size={13} />
             <span style={{ ...text(12, INK, 500), lineHeight: "16px", whiteSpace: "nowrap" }}>
-              History
+              {webT("settings.memory.file.revisions")}
             </span>
           </button>
-          <Button onClick={onEdit}>Edit</Button>
+          {onRemoveFile ? (
+            <button
+              type="button"
+              className="memory-chip-btn"
+              data-memory-remove-file=""
+              disabled={removing}
+              onClick={() => setConfirmRemovePath((cur) => (cur === file.path ? null : file.path))}
+              style={{
+                ...ACTION_CHIP_STYLE,
+                color: MUTED,
+                opacity: removing ? 0.5 : 1,
+                cursor: removing ? "default" : "pointer",
+              }}
+            >
+              <TrashIcon size={13} />
+              <span style={{ ...text(12, INK, 500), lineHeight: "16px", whiteSpace: "nowrap" }}>
+                {webT("settings.memory.file.remove")}
+              </span>
+            </button>
+          ) : null}
           <button
             type="button"
+            className="memory-danger-btn"
             data-memory-forget-file=""
             onClick={onForgetFile}
             style={{
               ...ACTION_CHIP_STYLE,
-              boxShadow: "var(--goat2-border-strong, #DADADA) 0px 0px 0px 1px inset",
+              color: "var(--goat2-danger, #D83A3A)",
+              boxShadow: "var(--goat2-danger-border, #F2C9C9) 0px 0px 0px 1px inset",
             }}
           >
+            <BanIcon size={13} />
             <span
               style={{
                 ...text(12, "var(--goat2-danger, #D83A3A)", 500),
@@ -303,11 +498,85 @@ export function MemoryFileView({
                 whiteSpace: "nowrap",
               }}
             >
-              Forget this file…
+              {webT("settings.memory.file.forgetFile")}
             </span>
           </button>
         </div>
       </header>
+
+      {activeDreamStage ? (
+        <div
+          role="status"
+          data-memory-dream-banner=""
+          style={{
+            backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+            border: "1px solid var(--goat2-status-warn, #C27A0E)",
+            borderRadius: 8,
+            padding: "8px 10px",
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            color: "var(--goat2-status-warn, #C27A0E)",
+          }}
+        >
+          <SparklesIcon size={14} />
+          <span style={text(12, "var(--goat2-status-warn, #C27A0E)", 500)}>
+            {webT("settings.memory.file.dreamInProgress", { stage: activeDreamStage })}
+          </span>
+        </div>
+      ) : null}
+
+      {showRemoveConfirm ? (
+        <div
+          role="alert"
+          data-memory-remove-confirm=""
+          style={{
+            backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+            border: "1px solid var(--goat2-border-strong, #DADADA)",
+            borderRadius: 8,
+            padding: "10px 12px",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 10,
+            flexWrap: "wrap",
+          }}
+        >
+          <span style={text(12, INK, 500)}>{webT("settings.memory.file.removeConfirm")}</span>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
+            <Button disabled={Boolean(removing)} onClick={() => setConfirmRemovePath(null)}>
+              {webT("settings.memory.tree.cancel")}
+            </Button>
+            <button
+              type="button"
+              data-memory-confirm-remove=""
+              disabled={removing}
+              onClick={() => {
+                setConfirmRemovePath(null);
+                onRemoveFile?.();
+              }}
+              style={{
+                all: "unset",
+                boxSizing: "border-box",
+                display: "inline-flex",
+                alignItems: "center",
+                height: 28,
+                paddingInline: 10,
+                borderRadius: 8,
+                backgroundColor: INK,
+                cursor: removing ? "default" : "pointer",
+                opacity: removing ? 0.55 : 1,
+              }}
+            >
+              <span style={{ ...text(12, "var(--goat2-primary-ink, #FFFFFF)", 500), whiteSpace: "nowrap" }}>
+                {removing
+                  ? webT("settings.memory.file.removing")
+                  : webT("settings.memory.file.confirmRemove")}
+              </span>
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       {error ? (
         <div role="alert" style={text(12, "var(--goat2-danger, #D83A3A)")}>
@@ -315,37 +584,49 @@ export function MemoryFileView({
         </div>
       ) : null}
 
-      {file.conflicts.length > 0 ? (() => {
-        const firstConflict = file.conflicts[0];
-        return (
-          <div
-            role="status"
-            data-memory-file-conflicts=""
-            style={{
-              backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-              border: "1px solid var(--goat2-status-warn, #C27A0E)",
-              borderRadius: 8,
-              padding: "8px 10px",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 8,
-              flexWrap: "wrap",
-            }}
-          >
-            <span style={text(12, "var(--goat2-status-warn, #C27A0E)", 500)}>
-              {file.conflicts.length === 1
-                ? "1 conflicting copy exists from another device."
-                : `${file.conflicts.length} conflicting copies exist from other devices.`}
-            </span>
-            {onSelectFile && firstConflict ? (
-              <Button onClick={() => onSelectFile(firstConflict)}>
-                Open conflict copy
-              </Button>
-            ) : null}
-          </div>
-        );
-      })() : null}
+      {file.conflicts.length > 0
+        ? (() => {
+            const firstConflict = file.conflicts[0];
+            return (
+              <div
+                role="status"
+                data-memory-file-conflicts=""
+                style={{
+                  backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+                  border: "1px solid var(--goat2-status-warn, #C27A0E)",
+                  borderRadius: 8,
+                  padding: "8px 10px",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                  flexWrap: "wrap",
+                }}
+              >
+                <span
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 6,
+                    color: "var(--goat2-status-warn, #C27A0E)",
+                    ...text(12, "var(--goat2-status-warn, #C27A0E)", 500),
+                    fontVariantNumeric: "tabular-nums",
+                  }}
+                >
+                  <AlertTriangleIcon size={14} />
+                  {file.conflicts.length === 1
+                    ? webT("settings.memory.file.conflictOne")
+                    : webT("settings.memory.file.conflictOther", { count: file.conflicts.length })}
+                </span>
+                {onSelectFile && firstConflict ? (
+                  <Button onClick={() => onSelectFile(firstConflict)}>
+                    {webT("settings.memory.file.openConflict")}
+                  </Button>
+                ) : null}
+              </div>
+            );
+          })()
+        : null}
 
       <div data-memory-markdown-body="" style={{ minWidth: 0 }}>
         <Markdown remarkPlugins={REMARK_PLUGINS} components={MARKDOWN_COMPONENTS}>
@@ -353,89 +634,39 @@ export function MemoryFileView({
         </Markdown>
       </div>
 
+      {markdownCurrentLines.length > 0 ? (
+        <SectionLineList
+          title={webT("settings.memory.file.currentSection")}
+          lines={markdownCurrentLines}
+          sectionAttr="current"
+          lineAttrPrefix="cur"
+          buttonAttr="current"
+          activeRowKey={activeLineKey}
+          forgetLabel={webT("settings.memory.file.forgetLine")}
+          forgetAriaLabel={webT("settings.memory.file.forgetLineAria")}
+          onActiveChange={setActiveLineKey}
+          onForgetLine={onForgetHistoryLine}
+        />
+      ) : null}
+
       {markdownHistoryLines.length > 0 ? (
-        <section
-          aria-label="History entries"
-          data-memory-history-lines=""
-          style={{
-            display: "flex",
-            flexDirection: "column",
-            gap: 8,
-            paddingTop: 12,
-            borderTop: `1px solid ${LINE}`,
-          }}
-        >
-          <div style={{ ...text(12, FAINT, 600), letterSpacing: "0.02em", textTransform: "uppercase" }}>
-            History entries
-          </div>
-          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-            {markdownHistoryLines.map((line) => {
-              const rowKey = `md:${line.id}`;
-              const highlighted = activeHistoryId === rowKey;
-              return (
-                <div
-                  key={line.id}
-                  data-memory-history-line={line.id}
-                  onMouseEnter={() => setActiveHistoryId(rowKey)}
-                  onMouseLeave={() => setActiveHistoryId((current) => (current === rowKey ? null : current))}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 10,
-                    padding: "7px 10px",
-                    borderRadius: 8,
-                    border: "1px solid var(--goat2-border, #ECECEC)",
-                    backgroundColor: highlighted
-                      ? "var(--goat2-surface-muted, #F3F3F3)"
-                      : "var(--goat2-surface-subtle, #FAFAFA)",
-                  }}
-                >
-                  <span style={{ ...text(12, INK), overflowWrap: "anywhere", minWidth: 0 }}>
-                    {line.text}
-                  </span>
-                  <button
-                    type="button"
-                    aria-label="Forget history line"
-                    data-memory-forget-history-line=""
-                    onFocus={() => setActiveHistoryId(rowKey)}
-                    onBlur={() => setActiveHistoryId((current) => (current === rowKey ? null : current))}
-                    onClick={() => onForgetHistoryLine(line.text)}
-                    style={{
-                      all: "unset",
-                      boxSizing: "border-box",
-                      display: "inline-flex",
-                      alignItems: "center",
-                      height: 24,
-                      paddingInline: 8,
-                      borderRadius: 6,
-                      cursor: "pointer",
-                      flexShrink: 0,
-                      opacity: highlighted ? 1 : 0.72,
-                      boxShadow: highlighted
-                        ? "var(--goat2-danger, #D83A3A) 0px 0px 0px 1px inset"
-                        : "var(--goat2-border-strong, #DADADA) 0px 0px 0px 1px inset",
-                    }}
-                  >
-                    <span
-                      style={{
-                        ...text(11, highlighted ? "var(--goat2-danger, #D83A3A)" : MUTED, 500),
-                        whiteSpace: "nowrap",
-                      }}
-                    >
-                      Forget…
-                    </span>
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        </section>
+        <SectionLineList
+          title={webT("settings.memory.file.historySection")}
+          lines={markdownHistoryLines}
+          sectionAttr="history"
+          lineAttrPrefix="hist"
+          buttonAttr="history"
+          activeRowKey={activeLineKey}
+          forgetLabel={webT("settings.memory.file.forgetLine")}
+          forgetAriaLabel={webT("settings.memory.file.forgetLineAria")}
+          onActiveChange={setActiveLineKey}
+          onForgetLine={onForgetHistoryLine}
+        />
       ) : null}
 
       {showHistory ? (
         <section
-          aria-label="File change history"
+          aria-label={webT("settings.memory.file.savedChanges")}
           data-memory-history-panel=""
           style={{
             display: "flex",
@@ -445,13 +676,20 @@ export function MemoryFileView({
             borderTop: `1px solid ${LINE}`,
           }}
         >
-          <div style={{ ...text(12, FAINT, 600), letterSpacing: "0.02em", textTransform: "uppercase" }}>
-            Saved changes
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <span style={{ ...text(12, FAINT, 600), letterSpacing: "0.02em", textTransform: "uppercase" }}>
+              {webT("settings.memory.file.savedChanges")}
+            </span>
+            {savedHistoryEntries.length > 0 ? (
+              <span style={{ ...text(11, MUTED, 600), ...COUNT_PILL_STYLE }}>
+                {savedHistoryEntries.length}
+              </span>
+            ) : null}
           </div>
           {loadingHistory ? (
-            <span style={text(12, MUTED)}>Loading history…</span>
+            <span style={text(12, MUTED)}>{webT("settings.memory.file.loadingHistory")}</span>
           ) : savedHistoryEntries.length === 0 ? (
-            <span style={text(12, MUTED)}>No saved change entries yet.</span>
+            <span style={text(12, MUTED)}>{webT("settings.memory.file.noHistory")}</span>
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
               {savedHistoryEntries.map((entry) => {
@@ -487,13 +725,11 @@ export function MemoryFileView({
                       >
                         {entry.revision}
                       </code>
-                      <span style={text(11, FAINT)}>
+                      <span style={{ ...text(11, FAINT), fontVariantNumeric: "tabular-nums" }}>
                         {formatRelativeMemoryTime(entry.at, nowMs)} · {entry.actor}
                       </span>
                     </div>
-                    <span style={{ ...text(12, MUTED), overflowWrap: "anywhere" }}>
-                      {summaryLine}
-                    </span>
+                    <span style={{ ...text(12, MUTED), overflowWrap: "anywhere" }}>{summaryLine}</span>
                   </div>
                 );
               })}

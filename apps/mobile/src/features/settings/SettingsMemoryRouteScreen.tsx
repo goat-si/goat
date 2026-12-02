@@ -88,6 +88,7 @@ import {
   MemoryConfirmation,
 } from "./memoryScreenParts";
 import { MemoryEditor, MemoryEditRecovery } from "./MemoryEditor";
+import { MemoryV2Screen } from "./MemoryV2Screen";
 import { memorySaveMessage } from "@goat/client-runtime/state/memory";
 import { memoryBodyGapNotice, useMemoryEditSession } from "./useMemoryEditSession";
 import {
@@ -217,6 +218,9 @@ function MemoryEnvironment({
   const readAllowed = useAtomValue(memory.syncStatus.permissionAtom(environmentId));
   const adminAllowed = useAtomValue(memory.hubSettingsGet.permissionAtom(environmentId));
   const writeAllowed = useAtomValue(memory.upsert.permissionAtom(environmentId));
+  if (Option.isSome(session) && session.value.target._tag === "Goat2PenConnectionTarget") {
+    return <MemoryV2Screen environmentId={environmentId} />;
+  }
   const supported = config !== null && supportsMemoryProtocol(config.environment.capabilities);
   // Remount all projections on connection replacement or loss of access. No late reply survives.
   if (!supported)

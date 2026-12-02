@@ -1,82 +1,95 @@
-// Settings > Memory + Pen 2 Sync Status (Lane MS-W wired 1:1 to MS-H `@goat2/contracts-rs`).
-// Renders calm file-based memory browsing, editing, search, forget flows, storage meters,
-// and device sync status inside the V1Boundary.
+// Settings > Memory (Memory v2 3-Tab IA: Overview | History | Configure).
+// Calm achromatic productivity surface following $dev-design and frozen Memory v2 contracts.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { setV1Location, V1Boundary } from "@v1/surfaces";
-import { useHostContext } from "../host/HostProvider.tsx";
+import { useHostContext, useHostSelector } from "../host/HostProvider.tsx";
 import {
+  memoryCancelDream,
   memoryCompact,
+  memoryDreamNow,
   memoryForget,
   memoryListFiles,
+  memoryListHistoryRuns,
   memoryReadFile,
   memoryRebuildIndex,
+  memoryRemoveFile,
+  memoryRevertRun,
   memorySearch,
+  memorySemanticAction,
   memorySyncNow,
   memoryWriteFile,
+  readMemoryStatusDetail,
+  updateBotMemoryIsolation,
   updateMemorySettings,
+  type MemoryEffectivePromptPreview,
+  type MemoryEpisodicRetention,
   type MemoryFileDocument,
   type MemoryFileEntry,
+  type MemoryHistoryRun,
+  type MemoryRevertResult,
   type MemoryScope,
   type MemorySearchResult,
+  type MemorySemanticActionKind,
   type MemoryStatusFeed,
 } from "../host/memory.ts";
-import { INK, MUTED, Toggle, text } from "../providers/ui.tsx";
-import { SETTINGS_MEMORY_PATH, SETTINGS_PROVIDERS_PATH } from "./SettingsMode.tsx";
-import { MemoryEditor, type MemoryEditConflict } from "./memory/MemoryEditor.tsx";
-import { MemoryFileTree } from "./memory/MemoryFileTree.tsx";
-import { MemoryFileView } from "./memory/MemoryFileView.tsx";
-import { MemoryForgetDialog, type MemoryForgetDialogTarget } from "./memory/MemoryForgetDialog.tsx";
-import { MemorySearchPanel } from "./memory/MemorySearchPanel.tsx";
-import { MemoryStorageMeter } from "./memory/MemoryStorageMeter.tsx";
-import { MemorySyncPanel } from "./memory/MemorySyncPanel.tsx";
-import { formatMemoryBytes } from "./memory/memoryViewModel.ts";
 import { useWebT } from "../i18n/index.ts";
+import { SETTINGS_MEMORY_PATH, SETTINGS_PROVIDERS_PATH } from "./SettingsMode.tsx";
+import { MemoryConfigureTab } from "./memory/MemoryConfigureTab.tsx";
+import type { MemoryEditConflict } from "./memory/MemoryEditor.tsx";
+import { MemoryEffectivePromptDrawer } from "./memory/MemoryEffectivePromptDrawer.tsx";
+import { MemoryForgetDialog, type MemoryForgetDialogTarget } from "./memory/MemoryForgetDialog.tsx";
+import { MemoryHistoryTab, type MemoryHistoryFilter } from "./memory/MemoryHistoryTab.tsx";
+import { MemoryOverviewTab } from "./memory/MemoryOverviewTab.tsx";
+import { MemorySettingsHeader, type MemorySettingsTab } from "./memory/MemorySettingsHeader.tsx";
+import {
+  chooseInitialFile,
+  deriveBotsList,
+  fetchEffectivePromptWithFallback,
+  folderPrefixForPath,
+  mergeDetailWithOverrides,
+  type LocalDetailOverrides,
+} from "./memory/memoryPageHelpers.ts";
+import {
+  estimateForgetPurgeScope,
+  filterFilesByOverviewScope,
+  formatMemoryBytes,
+  type MemoryOverviewScopeFilter,
+} from "./memory/memoryViewModel.ts";
+import "./memory/memoryStyles.css";
 
 export { SETTINGS_MEMORY_PATH };
+export type { MemorySettingsTab };
 
 export interface MemorySettingsMainProps {
   readonly onOpenThread?: ((threadId: string) => void) | undefined;
+  readonly initialTab?: MemorySettingsTab | undefined;
 }
 
-function folderPrefixForPath(path: string): string | null {
-  const slashIndex = path.indexOf("/");
-  if (slashIndex <= 0) return null;
-  return path.slice(0, slashIndex + 1);
-}
-
-function chooseInitialFile(
-  files: readonly MemoryFileEntry[],
-  current: string | null,
-): string | null {
-  if (current !== null && files.some((entry) => entry.path === current)) {
-    return current;
-  }
-  const userFile = files.find((entry) => entry.path === "USER.md");
-  if (userFile) return userFile.path;
-  return files[0]?.path ?? null;
-}
-
-export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {}) {
+export function MemorySettingsMain({
+  onOpenThread,
+  initialTab = "overview",
+}: MemorySettingsMainProps = {}) {
   const webT = useWebT();
   const hostCtx = useHostContext();
   const { client } = hostCtx;
   const memoryTransport = hostCtx.rawTransport ?? hostCtx.transport ?? null;
-  const nowMs = hostCtx.now().getTime();
+  const nowDate = hostCtx.now();
+  const nowMs = nowDate.getTime();
+  const nowIso = nowDate.toISOString();
+  const botsRecord = useHostSelector((s) => s.state.bots);
 
-  const [feed, setFeed] = useState<MemoryStatusFeed>({
-    state: "loading",
-    status: null,
-    message: null,
-  });
-
+  const [activeTab, setActiveTab] = useState<MemorySettingsTab>(initialTab);
+  const [feed, setFeed] = useState<MemoryStatusFeed>({ state: "loading", status: null, message: null });
   const [headerSaving, setHeaderSaving] = useState(false);
   const [headerError, setHeaderError] = useState<string | null>(null);
+  const [folderFeedback, setFolderFeedback] = useState<string | null>(null);
 
+  const [overviewScope, setOverviewScope] = useState<MemoryOverviewScopeFilter>("all");
   const [files, setFiles] = useState<readonly MemoryFileEntry[]>([]);
   const [filesLoading, setFilesLoading] = useState(false);
   const [filesError, setFilesError] = useState<string | null>(null);
   const [filesReloadNonce, setFilesReloadNonce] = useState(0);
-
+  const [creatingPage, setCreatingPage] = useState(false);
   const [expandedFolders, setExpandedFolders] = useState<ReadonlySet<string>>(
     () => new Set<string>(["projects/", "conflicts/"]),
   );
@@ -87,6 +100,7 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
   const [fileError, setFileError] = useState<string | null>(null);
   const [showHistory, setShowHistory] = useState(false);
   const [fileReloadNonce, setFileReloadNonce] = useState(0);
+  const [removingFile, setRemovingFile] = useState(false);
 
   const [editing, setEditing] = useState(false);
   const [editBaseRevision, setEditBaseRevision] = useState<string | null>(null);
@@ -109,6 +123,30 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
   const [searchError, setSearchError] = useState<string | null>(null);
   const [searchResult, setSearchResult] = useState<MemorySearchResult | null>(null);
 
+  const [promptDrawerOpen, setPromptDrawerOpen] = useState(false);
+  const [promptBotId, setPromptBotId] = useState<string | null>(null);
+  const [promptLoading, setPromptLoading] = useState(false);
+  const [promptError, setPromptError] = useState<string | null>(null);
+  const [promptPreview, setPromptPreview] = useState<MemoryEffectivePromptPreview | null>(null);
+
+  const [historyFilter, setHistoryFilter] = useState<MemoryHistoryFilter>("all");
+  const [historyRuns, setHistoryRuns] = useState<readonly MemoryHistoryRun[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyUnavailable, setHistoryUnavailable] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [historyReloadNonce, setHistoryReloadNonce] = useState(0);
+  const [revertingRunId, setRevertingRunId] = useState<string | null>(null);
+  const [lastRevertResult, setLastRevertResult] = useState<MemoryRevertResult | null>(null);
+
+  const [detailOverrides, setDetailOverrides] = useState<LocalDetailOverrides>({});
+  const [botExclusionOverrides, setBotExclusionOverrides] = useState<Readonly<Record<string, boolean>>>({});
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [dreaming, setDreaming] = useState(false);
+  const [dreamNotice, setDreamNotice] = useState<string | null>(null);
+  const [semanticBusy, setSemanticBusy] = useState(false);
+  const [semanticNotice, setSemanticNotice] = useState<string | null>(null);
+  const [togglingBotId, setTogglingBotId] = useState<string | null>(null);
+
   const [syncToggleSaving, setSyncToggleSaving] = useState(false);
   const [syncingNow, setSyncingNow] = useState(false);
   const [compacting, setCompacting] = useState(false);
@@ -120,8 +158,14 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
   const filesReqSeq = useRef(0);
   const fileReqSeq = useRef(0);
   const searchReqSeq = useRef(0);
+  const historyReqSeq = useRef(0);
+  const promptReqSeq = useRef(0);
   const selectedPathRef = useRef<string | null>(selectedPath);
   selectedPathRef.current = selectedPath;
+  const activeFileRef = useRef<MemoryFileDocument | null>(activeFile);
+  activeFileRef.current = activeFile;
+  const filesRef = useRef<readonly MemoryFileEntry[]>(files);
+  filesRef.current = files;
 
   // oxlint-disable-next-line goat/react-effect-budget -- Sync lifted v1 router location for Settings navigation highlight on mount and unmount.
   useLayoutEffect(() => {
@@ -133,6 +177,9 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
   useEffect(() => client.watchMemoryStatus(setFeed), [client]);
 
   const statusReady = feed.state === "ready" && feed.status !== null;
+  const status = feed.status;
+  const detail = status ? mergeDetailWithOverrides(readMemoryStatusDetail(status), detailOverrides) : null;
+  const botsList = deriveBotsList(botsRecord, botExclusionOverrides);
 
   // oxlint-disable-next-line goat/react-effect-budget -- Load memory file listing from host when memory status becomes ready or refreshes.
   useEffect(() => {
@@ -148,12 +195,14 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
         return;
       }
       setFiles(outcome.value);
-      const nextSelected = chooseInitialFile(outcome.value, selectedPathRef.current);
-      if (nextSelected !== selectedPathRef.current) {
-        setSelectedPath(nextSelected);
-      }
+      const visible = filterFilesByOverviewScope(outcome.value, overviewScope);
+      const nextSelected = chooseInitialFile(
+        visible.length > 0 ? visible : outcome.value,
+        selectedPathRef.current,
+      );
+      if (nextSelected !== selectedPathRef.current) setSelectedPath(nextSelected);
     });
-  }, [client, memoryTransport, statusReady, filesReloadNonce]);
+  }, [client, memoryTransport, statusReady, filesReloadNonce, overviewScope]);
 
   // oxlint-disable-next-line goat/react-effect-budget -- Read selected memory file contents and optional history from host when selection changes; paused while editing so reconnects cannot move the pinned edit base revision.
   useEffect(() => {
@@ -168,22 +217,63 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
     const seq = ++fileReqSeq.current;
     setFileLoading(true);
     setFileError(null);
-    void memoryReadFile(
-      client,
-      { path: selectedPath, includeHistory: showHistory },
-      memoryTransport,
-    ).then((outcome) => {
-      if (fileReqSeq.current !== seq) return;
-      setFileLoading(false);
-      if (!outcome.ok) {
-        setFileError(outcome.message);
-        return;
-      }
-      setActiveFile(outcome.value);
-    });
+    void memoryReadFile(client, { path: selectedPath, includeHistory: showHistory }, memoryTransport).then(
+      (outcome) => {
+        if (fileReqSeq.current !== seq) return;
+        setFileLoading(false);
+        if (!outcome.ok) {
+          setFileError(outcome.message);
+          return;
+        }
+        setActiveFile(outcome.value);
+      },
+    );
   }, [client, memoryTransport, statusReady, selectedPath, showHistory, fileReloadNonce, editing]);
 
-  const status = feed.status;
+  // oxlint-disable-next-line goat/react-effect-budget -- Load day-grouped history runs when the History tab is active or refreshed.
+  useEffect(() => {
+    if (!statusReady || activeTab !== "history") return;
+    const seq = ++historyReqSeq.current;
+    setHistoryLoading(true);
+    setHistoryError(null);
+    setHistoryUnavailable(false);
+    void memoryListHistoryRuns(client, { limit: 100 }, memoryTransport).then((outcome) => {
+      if (historyReqSeq.current !== seq) return;
+      setHistoryLoading(false);
+      if (!outcome.ok) {
+        if (outcome.kind === "unavailable") {
+          setHistoryUnavailable(true);
+          setHistoryRuns([]);
+          return;
+        }
+        setHistoryError(outcome.message);
+        return;
+      }
+      setHistoryRuns(outcome.value);
+    });
+  }, [client, memoryTransport, statusReady, activeTab, historyReloadNonce]);
+
+  const loadEffectivePrompt = (botId: string | null) => {
+    const seq = ++promptReqSeq.current;
+    setPromptLoading(true);
+    setPromptError(null);
+    void fetchEffectivePromptWithFallback({
+      client,
+      transport: memoryTransport,
+      botId,
+      files: filesRef.current,
+      activeFile: activeFileRef.current,
+      bots: botsList,
+    }).then((result) => {
+      if (promptReqSeq.current !== seq) return;
+      setPromptLoading(false);
+      if (!result.ok) {
+        setPromptError(result.message);
+        return;
+      }
+      setPromptPreview(result.preview);
+    });
+  };
 
   const ensureFolderOpen = (prefix: string | null) => {
     if (!prefix) return;
@@ -198,11 +288,8 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
   const handleToggleFolder = (folderKey: string) => {
     setExpandedFolders((prev) => {
       const next = new Set(prev);
-      if (next.has(folderKey)) {
-        next.delete(folderKey);
-      } else {
-        next.add(folderKey);
-      }
+      if (next.has(folderKey)) next.delete(folderKey);
+      else next.add(folderKey);
       return next;
     });
   };
@@ -228,45 +315,89 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
     openFileNow(path);
   };
 
-  const handleConfirmDiscardAndSwitch = () => {
-    if (!pendingDiscardPath) return;
-    openFileNow(pendingDiscardPath);
+  const handleOpenFolder = () => {
+    const rootPath = detail?.memoryRootPath ?? "~/.goat/memory";
+    const desktopBridge = typeof window !== "undefined" ? window.goat2Desktop : undefined;
+    if (typeof desktopBridge?.revealInFinder === "function" && detail?.memoryRootPath) {
+      setHeaderError(null);
+      void desktopBridge.revealInFinder(detail.memoryRootPath).catch((err: unknown) => {
+        setHeaderError(err instanceof Error ? err.message : webT("settings.memory.copyPath"));
+      });
+      return;
+    }
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      void navigator.clipboard
+        .writeText(rootPath)
+        .then(() => {
+          setFolderFeedback(webT("settings.memory.pathCopied"));
+          setTimeout(() => setFolderFeedback(null), 2400);
+        })
+        .catch(() => setFolderFeedback(rootPath));
+      return;
+    }
+    setFolderFeedback(rootPath);
   };
 
   const handleToggleMemoryEnabled = (next: boolean) => {
     if (headerSaving) return;
     setHeaderSaving(true);
     setHeaderError(null);
-    void updateMemorySettings(client, { memoryEnabled: next }).then((outcome) => {
+    void updateMemorySettings(client, { memoryEnabled: next }, memoryTransport).then((outcome) => {
       setHeaderSaving(false);
-      if (!outcome.ok) {
-        setHeaderError(outcome.message);
-      }
+      if (!outcome.ok) setHeaderError(outcome.message);
     });
   };
 
-  const handleStartEdit = () => {
-    if (!activeFile) return;
-    setEditBaseRevision(activeFile.revision);
-    setEditBaseContent(activeFile.content);
-    setEditorDirty(false);
-    setPendingDiscardPath(null);
-    setEditing(true);
-    setEditError(null);
-    setEditConflict(null);
-    setRequireShrinkConfirm(false);
+  const handleUpdateV2Settings = (patch: {
+    readonly memoryEnabled?: boolean;
+    readonly memoryEpisodicRetention?: MemoryEpisodicRetention;
+    readonly memoryDreamEnabled?: boolean;
+    readonly memoryDreamRequireL1Approval?: boolean;
+    readonly memorySemanticEnabled?: boolean;
+  }) => {
+    if (savingSettings) return;
+    setSavingSettings(true);
+    setSyncActionError(null);
+    void updateMemorySettings(client, patch, memoryTransport).then((outcome) => {
+      setSavingSettings(false);
+      if (!outcome.ok) {
+        setSyncActionError(outcome.message);
+        return;
+      }
+      setDetailOverrides((prev) => ({
+        ...prev,
+        ...(patch.memoryEpisodicRetention !== undefined
+          ? { episodicRetention: patch.memoryEpisodicRetention }
+          : {}),
+        ...(patch.memoryDreamEnabled !== undefined ? { dreamEnabled: patch.memoryDreamEnabled } : {}),
+        ...(patch.memoryDreamRequireL1Approval !== undefined
+          ? { dreamRequireL1Approval: patch.memoryDreamRequireL1Approval }
+          : {}),
+        ...(patch.memorySemanticEnabled !== undefined
+          ? { semanticEnabled: patch.memorySemanticEnabled }
+          : {}),
+      }));
+    });
   };
 
-  const handleCancelEdit = () => {
-    setEditing(false);
-    setEditBaseRevision(null);
-    setEditBaseContent("");
-    setEditorDirty(false);
-    setPendingDiscardPath(null);
-    setEditError(null);
-    setEditConflict(null);
-    setRequireShrinkConfirm(false);
-    setFileReloadNonce((n) => n + 1);
+  const handleCreatePage = (path: string, initialContent: string) => {
+    if (creatingPage) return;
+    setCreatingPage(true);
+    setFilesError(null);
+    void memoryWriteFile(client, { path, content: initialContent }, memoryTransport).then((outcome) => {
+      setCreatingPage(false);
+      if (!outcome.ok) {
+        setFilesError(outcome.message);
+        return;
+      }
+      if (outcome.value.status === "ok") {
+        ensureFolderOpen(folderPrefixForPath(path));
+        setSelectedPath(path);
+        setFilesReloadNonce((n) => n + 1);
+        setFileReloadNonce((n) => n + 1);
+        setHistoryReloadNonce((n) => n + 1);
+      }
+    });
   };
 
   const submitFileWrite = (
@@ -304,6 +435,7 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
         setEditError(null);
         setFilesReloadNonce((n) => n + 1);
         setFileReloadNonce((n) => n + 1);
+        setHistoryReloadNonce((n) => n + 1);
         return;
       }
       if (outcome.value.status === "conflict") {
@@ -322,47 +454,28 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
     });
   };
 
-  const handleSaveEdit = (content: string, options?: { readonly allowShrink?: boolean }) => {
-    if (!activeFile) return;
-    submitFileWrite(
-      activeFile.path,
-      editBaseRevision ?? activeFile.revision,
-      content,
-      options?.allowShrink,
-    );
-  };
-
-  const handleLoadTheirs = () => {
-    if (!activeFile || !editConflict) return;
-    setEditBaseRevision(editConflict.currentRevision);
-    setEditBaseContent(editConflict.currentContent);
-    setEditorDirty(false);
-    setPendingDiscardPath(null);
-    setEditConflict(null);
-    setEditError(null);
-    setRequireShrinkConfirm(false);
-  };
-
-  const handleKeepMine = (content: string) => {
-    if (!activeFile || !editConflict) return;
-    const nextBase = editConflict.currentRevision.length > 0 ? editConflict.currentRevision : undefined;
-    setEditBaseRevision(nextBase ?? null);
-    submitFileWrite(activeFile.path, nextBase, content);
-  };
-
-  const handleOpenForgetFile = () => {
-    if (!activeFile) return;
-    setForgetError(null);
-    setForgetTarget({ kind: "file", path: activeFile.path });
-  };
-
-  const handleOpenForgetHistoryLine = (sentence: string) => {
-    if (!activeFile) return;
-    setForgetError(null);
-    setForgetTarget({
-      kind: "sentence",
-      path: activeFile.path,
-      sentence,
+  const handleRemoveActiveFile = () => {
+    if (!activeFile || removingFile) return;
+    const targetPath = activeFile.path;
+    setRemovingFile(true);
+    setFileError(null);
+    void memoryRemoveFile(
+      client,
+      { path: targetPath, baseRevision: activeFile.revision },
+      memoryTransport,
+    ).then((outcome) => {
+      setRemovingFile(false);
+      if (!outcome.ok) {
+        setFileError(outcome.message);
+        return;
+      }
+      if (selectedPathRef.current === targetPath) {
+        setEditing(false);
+        setSelectedPath(null);
+        setActiveFile(null);
+      }
+      setFilesReloadNonce((n) => n + 1);
+      setHistoryReloadNonce((n) => n + 1);
     });
   };
 
@@ -373,10 +486,7 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
     const input =
       target.kind === "file"
         ? { path: target.path }
-        : {
-            path: target.path,
-            sentence: target.sentence,
-          };
+        : { path: target.path, sentence: target.sentence };
 
     void memoryForget(client, input, memoryTransport).then((outcome) => {
       setForgetting(false);
@@ -390,11 +500,11 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
         setEditing(false);
         setSelectedPath(null);
         setActiveFile(null);
-        setFilesReloadNonce((n) => n + 1);
       } else {
-        setFilesReloadNonce((n) => n + 1);
         setFileReloadNonce((n) => n + 1);
       }
+      setFilesReloadNonce((n) => n + 1);
+      setHistoryReloadNonce((n) => n + 1);
     });
   };
 
@@ -407,10 +517,7 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
     setSearchError(null);
     void memorySearch(
       client,
-      {
-        query: trimmed,
-        ...(scope !== "all" ? { scope } : {}),
-      },
+      { query: trimmed, ...(scope !== "all" ? { scope } : {}) },
       memoryTransport,
     ).then((outcome) => {
       if (searchReqSeq.current !== seq) return;
@@ -423,24 +530,104 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
     });
   };
 
-  const handleSearchClear = () => {
-    searchReqSeq.current += 1;
-    setSearchQuery("");
-    setActiveSearchQuery("");
-    setSearchLoading(false);
-    setSearchError(null);
-    setSearchResult(null);
+  const handleRevertRun = (runId: string) => {
+    if (revertingRunId !== null) return;
+    setRevertingRunId(runId);
+    setHistoryError(null);
+    void memoryRevertRun(client, { runId }, memoryTransport).then((outcome) => {
+      setRevertingRunId(null);
+      if (!outcome.ok) {
+        setHistoryError(outcome.message);
+        return;
+      }
+      setLastRevertResult(outcome.value);
+      setHistoryReloadNonce((n) => n + 1);
+      setFilesReloadNonce((n) => n + 1);
+      setFileReloadNonce((n) => n + 1);
+    });
+  };
+
+  const handleDreamNow = () => {
+    if (dreaming) return;
+    setDreaming(true);
+    setSyncActionError(null);
+    setDreamNotice(null);
+    void memoryDreamNow(client, {}, memoryTransport).then((outcome) => {
+      setDreaming(false);
+      if (!outcome.ok) {
+        setSyncActionError(outcome.message);
+        return;
+      }
+      if (outcome.value.status) {
+        setFeed((prev) => ({
+          state: prev.state === "disconnected" ? prev.state : "ready",
+          status: outcome.value.status,
+          message: null,
+        }));
+      }
+      const nextStage =
+        outcome.value.stage === "completed" || outcome.value.stage === "cancelled"
+          ? null
+          : outcome.value.stage;
+      setDetailOverrides((prev) => ({ ...prev, dreamStage: nextStage }));
+      setDreamNotice(outcome.value.summary ?? webT("settings.memory.config.dreamRunning"));
+      setFilesReloadNonce((n) => n + 1);
+      setHistoryReloadNonce((n) => n + 1);
+    });
+  };
+
+  const handleCancelDream = () => {
+    setSyncActionError(null);
+    void memoryCancelDream(client, memoryTransport).then((outcome) => {
+      setDreaming(false);
+      if (!outcome.ok) {
+        setSyncActionError(outcome.message);
+        return;
+      }
+      setDetailOverrides((prev) => ({ ...prev, dreamStage: null }));
+      setDreamNotice(null);
+    });
+  };
+
+  const handleSemanticAction = (action: MemorySemanticActionKind) => {
+    if (semanticBusy) return;
+    setSemanticBusy(true);
+    setSyncActionError(null);
+    setSemanticNotice(null);
+    void memorySemanticAction(client, { action }, memoryTransport).then((outcome) => {
+      setSemanticBusy(false);
+      if (!outcome.ok) {
+        setSyncActionError(outcome.message);
+        return;
+      }
+      setDetailOverrides((prev) => ({ ...prev, semantic: outcome.value }));
+      setSemanticNotice(webT("settings.memory.config.semanticChunks", { count: outcome.value.indexedChunks }));
+    });
+  };
+
+  const handleToggleBotExcludeShared = (botId: string, next: boolean) => {
+    if (togglingBotId !== null) return;
+    setTogglingBotId(botId);
+    setSyncActionError(null);
+    void updateBotMemoryIsolation(client, { botId, excludeSharedMemory: next }, memoryTransport).then(
+      (outcome) => {
+        setTogglingBotId(null);
+        if (!outcome.ok) {
+          setSyncActionError(outcome.message);
+          return;
+        }
+        setBotExclusionOverrides((prev) => ({ ...prev, [botId]: next }));
+      },
+    );
   };
 
   const handleToggleSync = (next: boolean) => {
     if (syncToggleSaving) return;
     setSyncToggleSaving(true);
     setSyncActionError(null);
-    void updateMemorySettings(client, { memorySyncEnabled: next }).then((outcome) => {
+    void updateMemorySettings(client, { memorySyncEnabled: next }, memoryTransport).then((outcome) => {
       setSyncToggleSaving(false);
-      if (!outcome.ok) {
-        setSyncActionError(outcome.message);
-      }
+      if (!outcome.ok) setSyncActionError(outcome.message);
     });
   };
 
@@ -460,7 +647,7 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
         status: outcome.value,
         message: null,
       }));
-      setSyncNotice("Sync started.");
+      setSyncNotice(webT("settings.memory.sync.syncStarted"));
       setFilesReloadNonce((n) => n + 1);
     });
   };
@@ -478,8 +665,10 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
       }
       setCompactMessage(
         outcome.value.reclaimedBytes > 0
-          ? `Compacted memory — freed ${formatMemoryBytes(outcome.value.reclaimedBytes)}`
-          : "Compacted memory — already compact",
+          ? webT("settings.memory.config.compactedFreed", {
+              bytes: formatMemoryBytes(outcome.value.reclaimedBytes),
+            })
+          : webT("settings.memory.config.compactedAlready"),
       );
       setFilesReloadNonce((n) => n + 1);
     });
@@ -498,21 +687,28 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
       }
       setSyncNotice(
         outcome.value.indexState === "building"
-          ? "Search index rebuild started."
-          : `Rebuilt search index (${outcome.value.indexedFiles} ${outcome.value.indexedFiles === 1 ? "file" : "files"}).`,
+          ? webT("settings.memory.sync.rebuildStarted")
+          : webT("settings.memory.sync.rebuildDone", { count: outcome.value.indexedFiles }),
       );
     });
   };
 
   const handleOpenConflicts = () => {
+    setActiveTab("overview");
     ensureFolderOpen("conflicts/");
     const firstConflict = files.find(
       (entry) => entry.kind === "conflict" || entry.path.startsWith("conflicts/"),
     );
-    if (firstConflict) {
-      handleSelectFile(firstConflict.path);
-    }
+    if (firstConflict) handleSelectFile(firstConflict.path);
   };
+
+  const desktopRevealAvailable =
+    typeof window !== "undefined" &&
+    typeof window.goat2Desktop?.revealInFinder === "function" &&
+    Boolean(detail?.memoryRootPath);
+
+  const forgetPurgeScope =
+    forgetTarget && status ? estimateForgetPurgeScope(forgetTarget, files, status) : null;
 
   return (
     <V1Boundary
@@ -540,213 +736,211 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
           gap: 18,
         }}
       >
-        <header
-          style={{
-            display: "flex",
-            alignItems: "flex-start",
-            justifyContent: "space-between",
-            gap: 16,
-            flexWrap: "wrap",
-          }}
-        >
-          <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
-            <h1 style={{ ...text(20, INK, 600), margin: 0 }}>{webT("settings.memory.title")}</h1>
-            <p style={{ ...text(13, MUTED), margin: 0 }}>
-              {webT("settings.memory.subtitle")}
-            </p>
-          </div>
-          {status ? (
-            <div style={{ display: "flex", alignItems: "center", gap: 10, flexShrink: 0 }}>
-              <span style={text(13, INK, 500)}>{webT("settings.memory.useInConversations")}</span>
-              <Toggle
-                label={webT("settings.memory.useInConversations")}
-                on={status.enabled}
-                disabled={headerSaving || feed.state !== "ready"}
-                onChange={handleToggleMemoryEnabled}
-              />
-            </div>
-          ) : null}
-        </header>
+        <MemorySettingsHeader
+          feed={feed}
+          status={status}
+          activeTab={activeTab}
+          desktopRevealAvailable={desktopRevealAvailable}
+          folderFeedback={folderFeedback}
+          headerSaving={headerSaving}
+          headerError={headerError}
+          onOpenFolder={handleOpenFolder}
+          onToggleMemoryEnabled={handleToggleMemoryEnabled}
+          onSelectTab={setActiveTab}
+        />
 
-        {headerError ? (
-          <div role="alert" style={text(12, "var(--goat2-danger, #D83A3A)")}>
-            {headerError}
-          </div>
-        ) : null}
-
-        {feed.state === "disconnected" ? (
-          <div
-            role="status"
-            data-memory-disconnected=""
-            style={{
-              backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-              border: "1px solid var(--goat2-status-warn, #C27A0E)",
-              borderRadius: 10,
-              padding: "10px 14px",
-              ...text(12, "var(--goat2-status-warn, #C27A0E)", 500),
-            }}
-          >
-            {feed.message ?? webT("settings.memory.disconnected")}
-          </div>
-        ) : null}
-
-        {feed.state === "loading" && !status ? (
-          <section
-            aria-label={webT("settings.memory.statusAria")}
-            data-memory-loading=""
-            style={{
-              backgroundColor: "var(--goat2-surface, #FFFFFF)",
-              border: "1px solid var(--goat2-border, #ECECEC)",
-              borderRadius: 12,
-              padding: "20px 18px",
-              ...text(13, MUTED),
-            }}
-          >
-            {webT("settings.memory.loading")}
-          </section>
-        ) : null}
-
-        {feed.state === "unavailable" && !status ? (
-          <section
-            aria-label={webT("settings.memory.unavailableAria")}
-            data-memory-unavailable=""
-            style={{
-              backgroundColor: "var(--goat2-surface, #FFFFFF)",
-              border: "1px solid var(--goat2-border, #ECECEC)",
-              borderRadius: 12,
-              padding: "20px 18px",
-              display: "flex",
-              flexDirection: "column",
-              gap: 6,
-            }}
-          >
-            <div style={text(14, INK, 600)}>{webT("settings.memory.unavailable")}</div>
-            {feed.message && feed.message !== "Memory is not available on this host yet." ? (
-              <p style={{ ...text(12, MUTED), margin: 0 }}>{feed.message}</p>
-            ) : null}
-          </section>
-        ) : null}
-
-        {status ? (
+        {status && detail ? (
           <>
-            <MemorySearchPanel
-              query={searchQuery}
-              activeQuery={activeSearchQuery}
-              scope={searchScope}
-              loading={searchLoading}
-              error={searchError}
-              result={searchResult}
-              nowMs={nowMs}
-              onQueryChange={setSearchQuery}
-              onScopeChange={setSearchScope}
-              onSubmit={handleSearchSubmit}
-              onClear={handleSearchClear}
-              onSelectFile={handleSelectFile}
-              onOpenThread={onOpenThread}
-            />
-
-            <section
-              aria-label={webT("settings.memory.browserAria")}
-              data-memory-browser=""
-              style={{
-                backgroundColor: "var(--goat2-surface, #FFFFFF)",
-                border: "1px solid var(--goat2-border, #ECECEC)",
-                borderRadius: 12,
-                display: "grid",
-                gridTemplateColumns: "minmax(210px, 250px) minmax(0, 1fr)",
-                minHeight: 380,
-                overflow: "hidden",
-              }}
-            >
-              <div
-                style={{
-                  borderRight: "1px solid var(--goat2-border, #ECECEC)",
-                  backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-                  padding: "14px 10px",
-                  overflowY: "auto",
-                  minWidth: 0,
+            {activeTab === "overview" ? (
+              <MemoryOverviewTab
+                status={status}
+                dreamStage={detail.dreamStage}
+                bots={botsList.map((b) => ({ botId: b.botId, name: b.name }))}
+                overviewScope={overviewScope}
+                searchQuery={searchQuery}
+                activeSearchQuery={activeSearchQuery}
+                searchScope={searchScope}
+                searchLoading={searchLoading}
+                searchError={searchError}
+                searchResult={searchResult}
+                files={files}
+                filesLoading={filesLoading}
+                filesError={filesError}
+                creatingPage={creatingPage}
+                expandedFolders={expandedFolders}
+                selectedPath={selectedPath}
+                activeFile={activeFile}
+                fileLoading={fileLoading}
+                fileError={fileError}
+                showHistory={showHistory}
+                removingFile={removingFile}
+                editing={editing}
+                editBaseContent={editBaseContent}
+                savingEdit={savingEdit}
+                editError={editError}
+                editConflict={editConflict}
+                requireShrinkConfirm={requireShrinkConfirm}
+                pendingDiscardPath={pendingDiscardPath}
+                nowMs={nowMs}
+                nowIso={nowIso}
+                onOverviewScopeChange={setOverviewScope}
+                onSearchQueryChange={setSearchQuery}
+                onSearchScopeChange={setSearchScope}
+                onSearchSubmit={handleSearchSubmit}
+                onSearchClear={() => {
+                  searchReqSeq.current += 1;
+                  setSearchQuery("");
+                  setActiveSearchQuery("");
+                  setSearchLoading(false);
+                  setSearchError(null);
+                  setSearchResult(null);
                 }}
+                onToggleFolder={handleToggleFolder}
+                onSelectFile={handleSelectFile}
+                onCreatePage={handleCreatePage}
+                onOpenConflicts={handleOpenConflicts}
+                onOpenThread={onOpenThread}
+                onToggleHistory={() => setShowHistory((open) => !open)}
+                onStartEdit={() => {
+                  if (!activeFile) return;
+                  setEditBaseRevision(activeFile.revision);
+                  setEditBaseContent(activeFile.content);
+                  setEditorDirty(false);
+                  setPendingDiscardPath(null);
+                  setEditing(true);
+                  setEditError(null);
+                  setEditConflict(null);
+                  setRequireShrinkConfirm(false);
+                }}
+                onRemoveFile={handleRemoveActiveFile}
+                onOpenEffectivePrompt={() => {
+                  setPromptBotId(null);
+                  setPromptDrawerOpen(true);
+                  loadEffectivePrompt(null);
+                }}
+                onForgetFile={() => {
+                  if (!activeFile) return;
+                  setForgetError(null);
+                  setForgetTarget({ kind: "file", path: activeFile.path });
+                }}
+                onForgetHistoryLine={(sentence) => {
+                  if (!activeFile) return;
+                  setForgetError(null);
+                  setForgetTarget({ kind: "sentence", path: activeFile.path, sentence });
+                }}
+                onEditorDirtyChange={setEditorDirty}
+                onConfirmDiscard={() => {
+                  if (pendingDiscardPath) openFileNow(pendingDiscardPath);
+                }}
+                onCancelDiscard={() => setPendingDiscardPath(null)}
+                onCancelEdit={() => {
+                  setEditing(false);
+                  setEditBaseRevision(null);
+                  setEditBaseContent("");
+                  setEditorDirty(false);
+                  setPendingDiscardPath(null);
+                  setEditError(null);
+                  setEditConflict(null);
+                  setRequireShrinkConfirm(false);
+                  setFileReloadNonce((n) => n + 1);
+                }}
+                onSaveEdit={(content, options) => {
+                  if (!activeFile) return;
+                  submitFileWrite(
+                    activeFile.path,
+                    editBaseRevision ?? activeFile.revision,
+                    content,
+                    options?.allowShrink,
+                  );
+                }}
+                onLoadTheirs={() => {
+                  if (!activeFile || !editConflict) return;
+                  setEditBaseRevision(editConflict.currentRevision);
+                  setEditBaseContent(editConflict.currentContent);
+                  setEditorDirty(false);
+                  setPendingDiscardPath(null);
+                  setEditConflict(null);
+                  setEditError(null);
+                  setRequireShrinkConfirm(false);
+                }}
+                onKeepMine={(content) => {
+                  if (!activeFile || !editConflict) return;
+                  const nextBase =
+                    editConflict.currentRevision.length > 0 ? editConflict.currentRevision : undefined;
+                  setEditBaseRevision(nextBase ?? null);
+                  submitFileWrite(activeFile.path, nextBase, content);
+                }}
+                onDismissShrinkPrompt={() => setRequireShrinkConfirm(false)}
+              />
+            ) : null}
+
+            {activeTab === "history" ? (
+              <div
+                role="tabpanel"
+                id="memory-panel-history"
+                aria-labelledby="memory-tab-history"
+                data-memory-panel="history"
               >
-                {filesError ? (
-                  <div role="alert" style={{ padding: "0 8px 8px", ...text(12, "var(--goat2-danger, #D83A3A)") }}>
-                    {filesError}
-                  </div>
-                ) : null}
-                <MemoryFileTree
-                  files={files}
-                  selectedPath={selectedPath}
-                  loading={filesLoading}
-                  expandedFolders={expandedFolders}
-                  onToggleFolder={handleToggleFolder}
-                  onSelectFile={handleSelectFile}
+                <MemoryHistoryTab
+                  runs={historyRuns}
+                  loading={historyLoading}
+                  unavailable={historyUnavailable}
+                  error={historyError}
+                  filter={historyFilter}
+                  revertingRunId={revertingRunId}
+                  lastRevertResult={lastRevertResult}
+                  nowMs={nowMs}
+                  onFilterChange={setHistoryFilter}
+                  onRevertRun={handleRevertRun}
+                  onDismissRevertNotice={() => setLastRevertResult(null)}
                 />
               </div>
+            ) : null}
 
+            {activeTab === "configure" ? (
               <div
-                style={{
-                  padding: "16px 20px",
-                  minWidth: 0,
-                  display: "flex",
-                  flexDirection: "column",
-                }}
+                role="tabpanel"
+                id="memory-panel-configure"
+                aria-labelledby="memory-tab-configure"
+                data-memory-panel="configure"
               >
-                {editing && activeFile ? (
-                  <MemoryEditor
-                    key={activeFile.path}
-                    path={activeFile.path}
-                    kind={activeFile.kind}
-                    initialContent={editBaseContent}
-                    saving={savingEdit}
-                    error={editError}
-                    conflict={editConflict}
-                    requireShrinkConfirm={requireShrinkConfirm}
-                    pendingDiscardPath={pendingDiscardPath}
-                    onDirtyChange={setEditorDirty}
-                    onConfirmDiscard={handleConfirmDiscardAndSwitch}
-                    onCancelDiscard={() => setPendingDiscardPath(null)}
-                    onCancel={handleCancelEdit}
-                    onSave={handleSaveEdit}
-                    onLoadTheirs={handleLoadTheirs}
-                    onKeepMine={handleKeepMine}
-                    onDismissShrinkPrompt={() => setRequireShrinkConfirm(false)}
-                  />
-                ) : (
-                  <MemoryFileView
-                    file={activeFile}
-                    loading={fileLoading}
-                    loadingHistory={fileLoading && showHistory}
-                    error={fileError}
-                    showHistory={showHistory}
-                    nowMs={nowMs}
-                    onToggleHistory={() => setShowHistory((open) => !open)}
-                    onEdit={handleStartEdit}
-                    onForgetFile={handleOpenForgetFile}
-                    onForgetHistoryLine={handleOpenForgetHistoryLine}
-                    onSelectFile={handleSelectFile}
-                  />
-                )}
+                <MemoryConfigureTab
+                  status={status}
+                  detail={detail}
+                  bots={botsList}
+                  nowMs={nowMs}
+                  disconnected={feed.state !== "ready"}
+                  savingSettings={savingSettings}
+                  dreaming={dreaming}
+                  dreamNotice={dreamNotice}
+                  semanticBusy={semanticBusy}
+                  semanticNotice={semanticNotice}
+                  togglingBotId={togglingBotId}
+                  syncToggleSaving={syncToggleSaving}
+                  syncing={syncingNow}
+                  compacting={compacting}
+                  rebuildingIndex={rebuildingIndex}
+                  syncNotice={syncNotice}
+                  compactMessage={compactMessage}
+                  actionError={syncActionError}
+                  onUpdateSettings={handleUpdateV2Settings}
+                  onDreamNow={handleDreamNow}
+                  onCancelDream={handleCancelDream}
+                  onSemanticAction={handleSemanticAction}
+                  onToggleBotExcludeShared={handleToggleBotExcludeShared}
+                  onPreviewBotPrompt={(botId) => {
+                    setPromptBotId(botId);
+                    setPromptDrawerOpen(true);
+                    loadEffectivePrompt(botId);
+                  }}
+                  onToggleSync={handleToggleSync}
+                  onSyncNow={handleSyncNow}
+                  onCompact={handleCompact}
+                  onRebuildIndex={handleRebuildIndex}
+                  onOpenConflicts={handleOpenConflicts}
+                />
               </div>
-            </section>
-
-            <MemoryStorageMeter status={status} />
-
-            <MemorySyncPanel
-              status={status}
-              nowMs={nowMs}
-              disconnected={feed.state !== "ready"}
-              toggleSaving={syncToggleSaving}
-              syncing={syncingNow}
-              compacting={compacting}
-              rebuildingIndex={rebuildingIndex}
-              syncNotice={syncNotice}
-              compactMessage={compactMessage}
-              actionError={syncActionError}
-              onToggleSync={handleToggleSync}
-              onSyncNow={handleSyncNow}
-              onCompact={handleCompact}
-              onRebuildIndex={handleRebuildIndex}
-              onOpenConflicts={handleOpenConflicts}
-            />
+            ) : null}
           </>
         ) : null}
 
@@ -754,12 +948,28 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
           target={forgetTarget}
           busy={forgetting}
           error={forgetError}
+          purgeScope={forgetPurgeScope}
+          hasGitDir={detail?.hasGitDir}
           onCancel={() => {
             if (forgetting) return;
             setForgetTarget(null);
             setForgetError(null);
           }}
           onConfirm={handleConfirmForget}
+        />
+
+        <MemoryEffectivePromptDrawer
+          open={promptDrawerOpen}
+          loading={promptLoading}
+          error={promptError}
+          preview={promptPreview}
+          selectedBotId={promptBotId}
+          bots={botsList}
+          onSelectBot={(botId) => {
+            setPromptBotId(botId);
+            loadEffectivePrompt(botId);
+          }}
+          onClose={() => setPromptDrawerOpen(false)}
         />
       </div>
     </V1Boundary>

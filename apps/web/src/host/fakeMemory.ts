@@ -3,31 +3,37 @@
 import {
   MEMORY_FILES_HARD_BYTES,
   MEMORY_FILES_TARGET_BYTES,
-  MEMORY_SEARCH_DEFAULT_LIMIT,
-  MEMORY_SEARCH_MAX_LIMIT,
   MEMORY_SHRINK_GATE_MAX_DROP_PERCENT,
   MEMORY_SHRINK_GATE_MIN_BYTES,
   MEMORY_SYNC_JOURNAL_HARD_BYTES,
   MEMORY_SYNC_JOURNAL_TARGET_BYTES,
   type MemoryBudgetSnapshot,
   type MemoryCompactResult,
+  type MemoryEpisodicRetention,
   type MemoryFileDocument,
   type MemoryFileEntry,
   type MemoryForgetResult,
-  type MemoryIncompleteReason,
+  type MemoryHistoryRun,
+  type MemoryHistoryRunKind,
   type MemoryIndexState,
-  type MemorySearchHit,
-  type MemorySearchResult,
-  type MemoryStatusSnapshot,
+  type MemorySemanticActionKind,
+  type MemorySemanticStatus,
+  type MemoryStatusSnapshotV2,
   type MemorySyncPeerStatus,
 } from "./memory.ts";
 import {
+  buildBaseHistoryRuns,
   buildBaseMemoryFiles,
+  buildBaseRunPreImages,
+  buildFakeEffectivePromptPreview,
+  buildInitialSemanticStatus,
+  buildSceneConflictFiles,
+  buildScenePeers,
+  buildSimpleUnifiedDiff,
   capBytesForKind,
   classifyMemoryFileKind,
   makeFakeMemoryFile,
-  makeFakePeer,
-  seedFakeMemoryFile,
+  searchFakeMemoryFiles,
   slugifyPath,
   utf8Bytes,
   type FakeMemoryFile,
@@ -53,6 +59,43 @@ export type MemoryCommandFrame = FrameOf<
   | "memory_compact"
   | "memory_rebuild_index"
 >;
+
+export type MemoryV2CommandFrame =
+  | { readonly type: "memory_dream_now"; readonly reqId: string; readonly clientRequestId: string; readonly dryRun?: boolean }
+  | { readonly type: "memory_cancel_dream"; readonly reqId: string; readonly clientRequestId: string }
+  | {
+      readonly type: "memory_list_history_runs";
+      readonly reqId: string;
+      readonly clientRequestId: string;
+      readonly limit?: number;
+      readonly kind?: MemoryHistoryRunKind;
+    }
+  | {
+      readonly type: "memory_revert_run";
+      readonly reqId: string;
+      readonly clientRequestId: string;
+      readonly runId: string;
+      readonly path?: string;
+    }
+  | {
+      readonly type: "memory_semantic_action";
+      readonly reqId: string;
+      readonly clientRequestId: string;
+      readonly action: MemorySemanticActionKind;
+    }
+  | {
+      readonly type: "memory_effective_prompt";
+      readonly reqId: string;
+      readonly clientRequestId: string;
+      readonly botId?: string | null;
+    }
+  | {
+      readonly type: "memory_remove_file";
+      readonly reqId: string;
+      readonly clientRequestId: string;
+      readonly path: string;
+      readonly baseRevision?: string;
+    };
 
 interface FakeMemoryHooks {
   readonly emit: (frame: HostFrame) => void;
@@ -92,52 +135,29 @@ export class FakeMemory {
   private tombstoneCount = 0;
   private peers: MemorySyncPeerStatus[] = [];
   private forgetSeq = 0;
+  private runSeq = 0;
+  private readonly historyRuns: MemoryHistoryRun[] = [];
+  private readonly runPreImages = new Map<string, Map<string, string | null>>();
+  private readonly tombstonedPaths = new Set<string>();
+  private readonly botExclusions = new Map<string, boolean>();
+  private semantic: MemorySemanticStatus;
+  private episodicRetention: MemoryEpisodicRetention = "90d";
+  private dreamEnabled = true;
+  private dreamRequireL1Approval = true;
+  private dreamLeaderDevice: string | null = "Mac Studio";
+  private dreamPendingSessions = 7;
+  private dreamLastRunAt: string | null = "2026-12-02T04:00:00Z";
+  private dreamStage: string | null = null;
+  private hasGitDir = false;
 
   constructor(kind: MemorySceneKind, hooks: FakeMemoryHooks) {
     this.hooks = hooks;
     for (const file of buildBaseMemoryFiles()) this.files.set(file.path, file);
-
-    if (kind === "memory-conflict") {
-      this.files.set(
-        "conflicts/user-md/1764598080000-0-mac-studio-desk.md",
-        seedFakeMemoryFile(
-          "conflicts/user-md/1764598080000-0-mac-studio-desk.md",
-          "2026-12-01T14:08:00Z",
-          "sync:mac-studio-desk",
-          [
-            "# Conflicting copy of USER.md (from Mac Studio)",
-            "",
-            "- Prefers concise, direct summaries with exact file paths.",
-            "- Uses dark mode on external display.",
-            "",
-            "## History",
-            "- 2026-12-01: Saved conflicting edit from Mac Studio.",
-          ],
-          [{ at: "2026-12-01T14:08:00Z", content: "2026-12-01: Saved conflicting edit from Mac Studio." }],
-        ),
-      );
-      this.pendingSimulatedConflict.add("USER.md");
-    }
-
-    if (kind === "memory-sync-degraded") {
-      this.files.set(
-        "conflicts/memory-md/1764596700000-0-mac-mini-lab.md",
-        seedFakeMemoryFile(
-          "conflicts/memory-md/1764596700000-0-mac-mini-lab.md",
-          "2026-12-01T13:45:00Z",
-          "sync:mac-mini-lab",
-          [
-            "# Conflicting copy of MEMORY.md (from Mac Mini)",
-            "",
-            "- Offline edits made while Mac Mini was disconnected.",
-            "",
-            "## History",
-            "- 2026-12-01: Saved conflicting edit from Mac Mini.",
-          ],
-          [{ at: "2026-12-01T13:45:00Z", content: "2026-12-01: Saved conflicting edit from Mac Mini." }],
-        ),
-      );
-    }
+    for (const file of buildSceneConflictFiles(kind)) this.files.set(file.path, file);
+    if (kind === "memory-conflict") this.pendingSimulatedConflict.add("USER.md");
+    this.historyRuns.push(...buildBaseHistoryRuns());
+    for (const [id, map] of buildBaseRunPreImages()) this.runPreImages.set(id, map);
+    this.semantic = buildInitialSemanticStatus(kind, this.files.size);
 
     const actualInitialBytes = this.actualFileBytes();
     const targetInitialBytes =
@@ -149,6 +169,7 @@ export class FakeMemory {
     this.fileBytesOverhead = Math.max(0, targetInitialBytes - actualInitialBytes);
 
     if (kind === "memory-sync-degraded") {
+      this.dreamPendingSessions = 12;
       this.indexState = "building";
       this.indexBytes = Math.round(1.9 * 1024 * 1024);
       this.syncJournalBytes = 24 * 1024 * 1024;
@@ -156,39 +177,8 @@ export class FakeMemory {
       this.inboxOps = 3;
       this.inboxBytes = 18 * 1024;
       this.snapshotNeeded = true;
-      this.peers = [
-        makeFakePeer("mac-studio-desk", "node-mac-studio", "Mac Studio", "caught_up", "2026-12-01T14:12:00Z", 0, false),
-        makeFakePeer("mac-pro-office", "node-mac-pro", "Mac Pro", "idle", "2026-12-01T14:05:00Z", 0, false),
-        makeFakePeer("ipad-pro", "node-ipad-pro", "iPad Pro", "connecting", "2026-12-01T14:00:00Z", 4, false),
-        makeFakePeer("macbook-air-travel", "node-macbook-air", "MacBook Air", "syncing", "2026-12-01T13:55:00Z", 12, false),
-        makeFakePeer(
-          "mac-mini-lab",
-          "node-mac-mini",
-          "Mac Mini",
-          "snapshot_required",
-          "2026-11-28T21:10:00Z",
-          48,
-          true,
-          "Needs a fresh copy of memory before syncing again.",
-        ),
-        makeFakePeer(
-          "work-laptop-corp",
-          "node-work-laptop",
-          "Work Laptop",
-          "error",
-          "2026-11-27T15:00:00Z",
-          4,
-          false,
-          "Sync was declined by this device.",
-        ),
-        makeFakePeer("old-macbook-2022", "node-old-macbook", "Old MacBook", "disabled", "2026-10-15T09:00:00Z", 0, false),
-      ];
-    } else {
-      this.peers = [
-        makeFakePeer("mac-studio-desk", "node-mac-studio", "Mac Studio", "caught_up", "2026-12-01T14:12:00Z", 0, false),
-        makeFakePeer("iphone-17-pro", "node-iphone-17", "iPhone 17 Pro", "caught_up", "2026-12-01T14:09:00Z", 0, false),
-      ];
     }
+    this.peers = buildScenePeers(kind);
   }
 
   private actualFileBytes(): number {
@@ -255,6 +245,10 @@ export class FakeMemory {
   applySettingsPatch(patch: {
     readonly memoryEnabled?: boolean;
     readonly memorySyncEnabled?: boolean;
+    readonly memoryEpisodicRetention?: MemoryEpisodicRetention;
+    readonly memoryDreamEnabled?: boolean;
+    readonly memoryDreamRequireL1Approval?: boolean;
+    readonly memorySemanticEnabled?: boolean;
   }): void {
     let changed = false;
     if (patch.memoryEnabled !== undefined && patch.memoryEnabled !== this.enabled) {
@@ -265,10 +259,48 @@ export class FakeMemory {
       this.syncEnabled = patch.memorySyncEnabled;
       changed = true;
     }
+    if (patch.memoryEpisodicRetention !== undefined && patch.memoryEpisodicRetention !== this.episodicRetention) {
+      this.episodicRetention = patch.memoryEpisodicRetention;
+      changed = true;
+    }
+    if (patch.memoryDreamEnabled !== undefined && patch.memoryDreamEnabled !== this.dreamEnabled) {
+      this.dreamEnabled = patch.memoryDreamEnabled;
+      changed = true;
+    }
+    if (
+      patch.memoryDreamRequireL1Approval !== undefined &&
+      patch.memoryDreamRequireL1Approval !== this.dreamRequireL1Approval
+    ) {
+      this.dreamRequireL1Approval = patch.memoryDreamRequireL1Approval;
+      changed = true;
+    }
+    if (patch.memorySemanticEnabled !== undefined && patch.memorySemanticEnabled !== this.semantic.enabled) {
+      this.semantic = {
+        ...this.semantic,
+        enabled: patch.memorySemanticEnabled,
+        state: patch.memorySemanticEnabled ? "ready_warm" : "disabled",
+        ramBytes: patch.memorySemanticEnabled ? 89 * 1024 * 1024 : 0,
+      };
+      changed = true;
+    }
     if (changed) this.broadcastStatus();
   }
 
-  getStatus(): MemoryStatusSnapshot {
+  setDreamStageForTest(stage: string | null): void {
+    this.dreamStage = stage;
+    this.broadcastStatus();
+  }
+
+  setHasGitDirForTest(hasGitDir: boolean): void {
+    this.hasGitDir = hasGitDir;
+    this.broadcastStatus();
+  }
+
+  setBotExclusionForTest(botId: string, excludeSharedMemory: boolean): void {
+    this.botExclusions.set(botId, excludeSharedMemory);
+  }
+
+  getStatus(): MemoryStatusSnapshotV2 {
     return {
       enabled: this.enabled,
       syncEnabled: this.syncEnabled,
@@ -290,27 +322,45 @@ export class FakeMemory {
         peers: this.peers.map((peer) => ({ ...peer })),
       },
       updatedAt: this.hooks.now(),
+      memoryRootPath: "/Users/demo/.goat/memory",
+      semantic: { ...this.semantic },
+      episodicRetention: this.episodicRetention,
+      dreamEnabled: this.dreamEnabled,
+      dreamRequireL1Approval: this.dreamRequireL1Approval,
+      dreamLeaderDevice: this.dreamLeaderDevice,
+      dreamPendingSessions: this.dreamPendingSessions,
+      dreamLastRunAt: this.dreamLastRunAt,
+      dreamStage: this.dreamStage,
+      hasGitDir: this.hasGitDir,
     };
   }
 
-  handleCommand(frame: MemoryCommandFrame): Omit<CommandResult, "reqId"> {
+  handleCommand(frame: MemoryCommandFrame | MemoryV2CommandFrame): Omit<CommandResult, "reqId"> {
     switch (frame.type) {
-      case "memory_list_files":
-        return this.handleListFiles(frame);
-      case "memory_read_file":
-        return this.handleReadFile(frame);
-      case "memory_write_file":
-        return this.handleWriteFile(frame);
-      case "memory_search":
-        return this.handleSearch(frame);
-      case "memory_forget":
-        return this.handleForget(frame);
-      case "memory_sync_now":
-        return this.handleSyncNow(frame);
-      case "memory_compact":
-        return this.handleCompact();
-      case "memory_rebuild_index":
-        return this.handleRebuildIndex();
+      case "memory_list_files": return this.handleListFiles(frame);
+      case "memory_read_file": return this.handleReadFile(frame);
+      case "memory_write_file": return this.handleWriteFile(frame);
+      case "memory_search": return this.handleSearch(frame);
+      case "memory_forget": return this.handleForget(frame);
+      case "memory_sync_now": return this.handleSyncNow(frame);
+      case "memory_compact": return this.handleCompact();
+      case "memory_rebuild_index": return this.handleRebuildIndex();
+      default: return this.handleExtendedCommand(frame);
+    }
+  }
+
+  handleExtendedCommand(frame: MemoryV2CommandFrame): Omit<CommandResult, "reqId"> {
+    switch (frame.type) {
+      case "memory_dream_now": return this.handleDreamNow(frame.dryRun === true);
+      case "memory_cancel_dream":
+        this.dreamStage = null;
+        this.broadcastStatus();
+        return commandOk({});
+      case "memory_list_history_runs": return this.handleListHistoryRuns(frame.limit, frame.kind);
+      case "memory_revert_run": return this.handleRevertRun(frame.runId, frame.path);
+      case "memory_semantic_action": return this.handleSemanticAction(frame.action);
+      case "memory_effective_prompt": return this.handleEffectivePrompt(frame.botId ?? null);
+      case "memory_remove_file": return this.handleRemoveFile(frame.path, frame.baseRevision);
     }
   }
 
@@ -531,94 +581,13 @@ export class FakeMemory {
   private handleSearch(
     frame: FrameOf<ClientFrame, "memory_search">,
   ): Omit<CommandResult, "reqId"> {
-    const query = frame.query.trim();
-    const needle = query.toLowerCase();
-    const rawLimit =
-      typeof frame.limit === "number" && Number.isFinite(frame.limit)
-        ? frame.limit
-        : MEMORY_SEARCH_DEFAULT_LIMIT;
-    const limit = Math.max(1, Math.min(MEMORY_SEARCH_MAX_LIMIT, Math.floor(rawLimit)));
-
-    const eligibleFiles = [...this.files.values()]
-      .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
-      .filter((file) => {
-        if (frame.scope === "project" && file.kind !== "project") return false;
-        if (frame.scope === "thread" && file.kind !== "thread") return false;
-        if (frame.scope === "user" && (file.kind === "project" || file.kind === "thread")) return false;
-        if (frame.projectKey && file.path !== `projects/${frame.projectKey}.md`) return false;
-        if (frame.threadId && file.path !== `threads/${frame.threadId}.md`) return false;
-        return true;
-      });
-
-    const allHits: MemorySearchHit[] = [];
-    for (const file of eligibleFiles) {
-      const lines = file.content.split(/\r?\n/);
-      const firstLine = (lines[0] ?? file.path).trim();
-
-      if (needle.length === 0) {
-        allHits.push({
-          path: file.path,
-          kind: file.kind,
-          line: 1,
-          endLine: 1,
-          excerpt: firstLine,
-          matchKind: "fts",
-          score: 50,
-          revision: file.revision,
-          updatedAt: file.updatedAt,
-        });
-        continue;
-      }
-
-      let matchedLine: { line: number; text: string } | null = null;
-      for (let i = 0; i < lines.length; i++) {
-        const lineText = lines[i] ?? "";
-        if (lineText.toLowerCase().includes(needle)) {
-          matchedLine = { line: i + 1, text: lineText.trim() };
-          break;
-        }
-      }
-
-      if (matchedLine) {
-        allHits.push({
-          path: file.path,
-          kind: file.kind,
-          line: matchedLine.line,
-          endLine: matchedLine.line,
-          excerpt: matchedLine.text,
-          matchKind: "exact",
-          score: 420,
-          revision: file.revision,
-          updatedAt: file.updatedAt,
-        });
-      } else if (file.path.toLowerCase().includes(needle)) {
-        allHits.push({
-          path: file.path,
-          kind: file.kind,
-          line: 1,
-          endLine: 1,
-          excerpt: firstLine,
-          matchKind: "fts",
-          score: 210,
-          revision: file.revision,
-          updatedAt: file.updatedAt,
-        });
-      }
-    }
-
-    const hits = allHits.slice(0, limit);
-    const incompleteReasons: MemoryIncompleteReason[] = [];
-    if (this.indexState === "building") incompleteReasons.push("index_building");
-    else if (this.indexState === "error") incompleteReasons.push("index_unavailable");
-    if (allHits.length > limit) incompleteReasons.push("result_cap");
-
-    const result: MemorySearchResult = {
-      query,
-      hits,
-      incomplete: incompleteReasons.length > 0,
-      incompleteReasons,
-      scannedFiles: eligibleFiles.length,
-    };
+    const result = searchFakeMemoryFiles(this.files, this.indexState, {
+      query: frame.query,
+      ...(frame.scope !== undefined ? { scope: frame.scope } : {}),
+      ...(frame.projectKey !== undefined ? { projectKey: frame.projectKey } : {}),
+      ...(frame.threadId !== undefined ? { threadId: frame.threadId } : {}),
+      ...(frame.limit !== undefined ? { limit: frame.limit } : {}),
+    });
     return commandOk({ memorySearch: result });
   }
 
@@ -666,6 +635,7 @@ export class FakeMemory {
       if (existing) {
         scrubbedHistoryEntries += existing.history.length;
         this.removeFileWithOverhead(targetPath);
+        this.tombstonedPaths.add(targetPath);
         removedFiles.push(targetPath);
       }
     } else {
@@ -817,6 +787,188 @@ export class FakeMemory {
         indexState: this.indexState,
       },
     });
+  }
+
+  private handleDreamNow(dryRun: boolean): Omit<CommandResult, "reqId"> {
+    const pending = this.dreamPendingSessions;
+    if (dryRun) {
+      const status = this.getStatus();
+      return commandOk({
+        memoryDreamRun: {
+          runId: null,
+          stage: "gate",
+          dryRun: true,
+          summary: `Dry run checked ${pending} pending sessions with 0 conflicts.`,
+          status,
+        },
+      } as unknown as CommandValue);
+    }
+    const now = this.hooks.now();
+    const runId = `run-dream-${++this.runSeq}`;
+    const summary = `Consolidated ${pending} pending sessions across memory pages.`;
+    this.dreamLastRunAt = now;
+    this.dreamPendingSessions = 0;
+    this.dreamStage = null;
+    this.historyRuns.unshift({
+      runId,
+      kind: "dreaming",
+      at: now,
+      actor: "dream",
+      deviceId: this.deviceId,
+      summary,
+      revertible: true,
+      revertedBy: null,
+      files: [],
+    });
+    const status = this.getStatus();
+    this.broadcastStatus();
+    return commandOk({
+      memoryDreamRun: { runId, stage: "commit", dryRun: false, summary, status },
+      memoryStatus: status,
+    } as unknown as CommandValue);
+  }
+
+  private handleListHistoryRuns(
+    limit?: number,
+    kind?: MemoryHistoryRunKind,
+  ): Omit<CommandResult, "reqId"> {
+    const filtered = kind ? this.historyRuns.filter((run) => run.kind === kind) : this.historyRuns;
+    const capped = typeof limit === "number" && limit > 0 ? filtered.slice(0, Math.floor(limit)) : filtered;
+    return commandOk({ memoryHistoryRuns: capped.map((run) => ({ ...run, files: [...run.files] })) } as unknown as CommandValue);
+  }
+
+  private handleRevertRun(runId: string, pathFilter?: string): Omit<CommandResult, "reqId"> {
+    const idx = this.historyRuns.findIndex((run) => run.runId === runId);
+    if (idx < 0) {
+      return commandError({
+        code: "not_found",
+        reason: "memory_not_found",
+        message: `History run not found: ${runId}`,
+        retryable: false,
+      });
+    }
+    const target = this.historyRuns[idx];
+    if (!target) {
+      return commandError({ code: "not_found", reason: "memory_not_found", message: "Run not found.", retryable: false });
+    }
+    const now = this.hooks.now();
+    const revertRunId = `run-revert-${++this.runSeq}`;
+    const preImages = this.runPreImages.get(runId);
+    const paths = pathFilter ? [pathFilter] : target.files.map((f) => f.path);
+    const restoredFiles: string[] = [];
+    let skippedTombstoned = 0;
+    for (const filePath of paths) {
+      if (this.tombstonedPaths.has(filePath)) {
+        skippedTombstoned += 1;
+        continue;
+      }
+      if (preImages?.has(filePath)) {
+        const before = preImages.get(filePath) ?? null;
+        if (before === null) {
+          this.files.delete(filePath);
+        } else {
+          const cur = this.files.get(filePath);
+          const nextNum = (cur?.revisionNumber ?? 0) + 1;
+          this.files.set(
+            filePath,
+            makeFakeMemoryFile(filePath, nextNum, now, before, [
+              { revision: `rev-${slugifyPath(filePath)}-${nextNum}`, at: now, actor: "revert", content: before },
+              ...(cur?.history ?? []),
+            ]),
+          );
+        }
+      }
+      restoredFiles.push(filePath);
+    }
+    this.historyRuns[idx] = { ...target, revertedBy: revertRunId };
+    this.historyRuns.unshift({
+      runId: revertRunId,
+      kind: "revert",
+      at: now,
+      actor: "ui",
+      deviceId: this.deviceId,
+      summary: `Reverted ${runId} (${restoredFiles.length} ${restoredFiles.length === 1 ? "file" : "files"}).`,
+      revertible: false,
+      revertedBy: null,
+      files: [],
+    });
+    this.broadcastStatus();
+    return commandOk({
+      memoryRevert: { revertRunId, targetRunId: runId, restoredFiles, skippedTombstoned, mergedWithLaterEdits: [] },
+    } as unknown as CommandValue);
+  }
+
+  private handleSemanticAction(action: MemorySemanticActionKind): Omit<CommandResult, "reqId"> {
+    if (action === "download" || action === "prewarm") {
+      this.semantic = { ...this.semantic, enabled: true, state: "ready_warm", downloadPercent: 100, ramBytes: 89 * 1024 * 1024, error: null };
+    } else if (action === "unload") {
+      this.semantic = { ...this.semantic, state: "ready_unloaded", ramBytes: 0 };
+    } else if (action === "rebuild") {
+      this.semantic = {
+        ...this.semantic,
+        state: this.semantic.enabled ? "ready_warm" : "disabled",
+        indexedChunks: this.files.size * 3,
+        staleFiles: 0,
+        error: null,
+      };
+    }
+    this.broadcastStatus();
+    return commandOk({ memorySemantic: { ...this.semantic } } as unknown as CommandValue);
+  }
+
+  private handleEffectivePrompt(botId: string | null): Omit<CommandResult, "reqId"> {
+    const excludeSharedMemory = botId !== null ? (this.botExclusions.get(botId) ?? false) : false;
+    const preview = buildFakeEffectivePromptPreview(this.files, botId, excludeSharedMemory);
+    return commandOk({ memoryEffectivePrompt: preview } as unknown as CommandValue);
+  }
+
+  private handleRemoveFile(path: string, baseRevision?: string): Omit<CommandResult, "reqId"> {
+    const existing = this.files.get(path);
+    if (!existing) {
+      return commandError({
+        code: "not_found",
+        reason: "memory_not_found",
+        message: `Memory file not found: ${path}`,
+        retryable: false,
+      });
+    }
+    if (baseRevision !== undefined && baseRevision !== existing.revision) {
+      return commandError({
+        code: "conflict",
+        reason: "memory_conflict",
+        message: "Memory file revision mismatch; reload current content and retry.",
+        retryable: false,
+        details: { currentRevision: existing.revision, currentContent: existing.content },
+      });
+    }
+    const now = this.hooks.now();
+    const runId = `run-remove-${++this.runSeq}`;
+    this.runPreImages.set(runId, new Map([[path, existing.content]]));
+    this.removeFileWithOverhead(path);
+    this.historyRuns.unshift({
+      runId,
+      kind: "remove",
+      at: now,
+      actor: "ui",
+      deviceId: this.deviceId,
+      summary: `Removed ${path} (can be reverted from History).`,
+      revertible: true,
+      revertedBy: null,
+      files: [
+        {
+          pageId: path,
+          path,
+          beforeRevision: existing.revision,
+          afterRevision: null,
+          unifiedDiff: buildSimpleUnifiedDiff(path, existing.content, null),
+          factsAdded: 0,
+          factsMovedToHistory: 0,
+          factsRemoved: existing.content.split(/\r?\n/).filter((l) => l.trim().startsWith("-")).length,
+        },
+      ],
+    });
+    this.broadcastStatus();
+    return commandOk({ memoryRemove: { path, runId, removed: true } } as unknown as CommandValue);
   }
 
   /** Simulates a remote device updating a file while this client is editing or offline (tests). */

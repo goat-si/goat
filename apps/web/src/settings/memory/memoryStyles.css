@@ -1,0 +1,72 @@
+/* Scoped focus, hover, pressed, and skeleton styles for Settings > Memory (v2).
+   Calm achromatic productivity chrome: zero gradients, zero one-sided accent bars. */
+
+:is([data-settings-page="memory"], [data-memory-modal], [data-memory-drawer])
+  :is(button, input, select, textarea, [role="switch"], [role="tab"], a):focus-visible {
+  outline: 2px solid var(--goat2-focus-ring, #2F6FED);
+  outline-offset: 2px;
+}
+
+:is([data-settings-page="memory"], [data-memory-modal], [data-memory-drawer])
+  :is(.memory-tab, .memory-tree-btn, .memory-chip-btn, .memory-icon-btn) {
+  transition: background-color 150ms ease, transform 120ms ease;
+}
+
+:is([data-settings-page="memory"], [data-memory-modal], [data-memory-drawer])
+  :is(.memory-tab, .memory-tree-btn, .memory-chip-btn, .memory-icon-btn):hover:not(:disabled) {
+  background-color: var(--goat2-surface-muted, #F3F3F3);
+}
+
+:is([data-settings-page="memory"], [data-memory-modal], [data-memory-drawer])
+  :is(.memory-tab, .memory-tree-btn, .memory-chip-btn, .memory-icon-btn):active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+:is([data-settings-page="memory"], [data-memory-modal], [data-memory-drawer])
+  .memory-danger-btn {
+  transition: background-color 150ms ease, transform 120ms ease;
+}
+
+:is([data-settings-page="memory"], [data-memory-modal], [data-memory-drawer])
+  .memory-danger-btn:hover:not(:disabled) {
+  background-color: color-mix(in srgb, var(--goat2-danger, #D83A3A) 8%, transparent);
+}
+
+:is([data-settings-page="memory"], [data-memory-modal], [data-memory-drawer])
+  .memory-danger-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+@keyframes memory-skeleton-pulse {
+  0%, 100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.9;
+  }
+}
+
+:is([data-settings-page="memory"], [data-memory-modal], [data-memory-drawer])
+  .memory-skeleton {
+  background-color: var(--goat2-surface-muted, #F3F3F3);
+  border-radius: 6px;
+  animation: memory-skeleton-pulse 1.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :is([data-settings-page="memory"], [data-memory-modal], [data-memory-drawer])
+    :is(.memory-tab, .memory-tree-btn, .memory-chip-btn, .memory-icon-btn, .memory-danger-btn) {
+    transition: none;
+  }
+
+  :is([data-settings-page="memory"], [data-memory-modal], [data-memory-drawer])
+    :is(.memory-tab, .memory-tree-btn, .memory-chip-btn, .memory-icon-btn, .memory-danger-btn):active:not(:disabled) {
+    transform: none;
+  }
+
+  :is([data-settings-page="memory"], [data-memory-modal], [data-memory-drawer])
+    .memory-skeleton {
+    animation: none;
+    opacity: 0.65;
+  }
+}

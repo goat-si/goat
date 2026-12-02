@@ -1,5 +1,9 @@
 import { useEffect, useId } from "react";
+import { useWebT } from "../../i18n/index.ts";
 import { Button, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
+import { AlertTriangleIcon, BanIcon } from "./memoryIcons.tsx";
+import type { MemoryForgetPurgeScope } from "./memoryViewModel.ts";
+import "./memoryStyles.css";
 
 export type MemoryForgetDialogTarget =
   | { readonly kind: "file"; readonly path: string }
@@ -13,6 +17,8 @@ export interface MemoryForgetDialogProps {
   readonly target: MemoryForgetDialogTarget | null;
   readonly busy: boolean;
   readonly error: string | null;
+  readonly purgeScope?: MemoryForgetPurgeScope | null | undefined;
+  readonly hasGitDir?: boolean | undefined;
   readonly onCancel: () => void;
   readonly onConfirm: (target: MemoryForgetDialogTarget) => void;
 }
@@ -21,9 +27,12 @@ export function MemoryForgetDialog({
   target,
   busy,
   error,
+  purgeScope,
+  hasGitDir,
   onCancel,
   onConfirm,
 }: MemoryForgetDialogProps) {
+  const webT = useWebT();
   const titleId = useId();
   const isOpen = target !== null;
 
@@ -43,9 +52,11 @@ export function MemoryForgetDialog({
   if (!target) return null;
 
   const isFile = target.kind === "file";
+  const showGitWarning = Boolean(hasGitDir || purgeScope?.hasGitDir);
 
   return (
     <div
+      data-memory-modal=""
       data-memory-forget-backdrop=""
       onClick={(event) => {
         if (event.target === event.currentTarget && !busy) onCancel();
@@ -68,7 +79,7 @@ export function MemoryForgetDialog({
         data-memory-forget-dialog=""
         style={{
           width: "100%",
-          maxWidth: 440,
+          maxWidth: 460,
           backgroundColor: "var(--goat2-surface, #FFFFFF)",
           border: "1px solid var(--goat2-border, #ECECEC)",
           borderRadius: 12,
@@ -79,9 +90,14 @@ export function MemoryForgetDialog({
           gap: 14,
         }}
       >
-        <h2 id={titleId} style={{ ...text(15, INK, 600), lineHeight: 1.35, textWrap: "balance", margin: 0 }}>
-          {isFile ? "Forget this memory file?" : "Forget this history line?"}
-        </h2>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, color: "var(--goat2-danger, #D83A3A)" }}>
+          <BanIcon size={16} />
+          <h2 id={titleId} style={{ ...text(15, INK, 600), lineHeight: 1.35, textWrap: "balance", margin: 0 }}>
+            {isFile
+              ? webT("settings.memory.forget.fileTitle")
+              : webT("settings.memory.forget.lineTitle")}
+          </h2>
+        </div>
 
         <div
           style={{
@@ -129,16 +145,60 @@ export function MemoryForgetDialog({
 
         <p style={{ ...text(13, INK), lineHeight: 1.55, maxWidth: "65ch", margin: 0 }}>
           {isFile
-            ? "This removes the file and its saved history from memory. This cannot be undone."
-            : "This removes this line from the page and its saved history. This cannot be undone."}
+            ? webT("settings.memory.forget.fileBody")
+            : webT("settings.memory.forget.lineBody")}
         </p>
 
+        {purgeScope ? (
+          <div
+            data-memory-forget-scope=""
+            style={{
+              backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+              border: "1px solid var(--goat2-border, #ECECEC)",
+              borderRadius: 8,
+              padding: "8px 10px",
+              ...text(12, INK, 500),
+              lineHeight: 1.5,
+              fontVariantNumeric: "tabular-nums",
+            }}
+          >
+            {webT("settings.memory.forget.scopeSummary", {
+              files: purgeScope.fileCount,
+              versions: purgeScope.historyVersionCount,
+              synced: purgeScope.syncedDeviceCount,
+              total: purgeScope.totalDeviceCount,
+            })}
+          </div>
+        ) : null}
+
+        {showGitWarning ? (
+          <div
+            role="status"
+            data-memory-forget-git-warning=""
+            style={{
+              backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+              border: "1px solid var(--goat2-status-warn, #C27A0E)",
+              borderRadius: 8,
+              padding: "9px 11px",
+              display: "flex",
+              alignItems: "flex-start",
+              gap: 8,
+              color: "var(--goat2-status-warn, #C27A0E)",
+            }}
+          >
+            <AlertTriangleIcon size={15} style={{ marginTop: 1 }} />
+            <span style={{ ...text(12, "var(--goat2-status-warn, #C27A0E)", 500), lineHeight: 1.5 }}>
+              {webT("settings.memory.forget.gitWarning")}
+            </span>
+          </div>
+        ) : null}
+
         <p style={{ ...text(12, MUTED), lineHeight: 1.55, maxWidth: "65ch", margin: 0 }}>
-          Forgetting always works, even when memory storage is full.
+          {webT("settings.memory.forget.alwaysWorks")}
         </p>
 
         {error ? (
-          <div role="alert" style={{ ...text(12, "var(--goat2-danger, #D83A3A)") }}>
+          <div role="alert" style={text(12, "var(--goat2-danger, #D83A3A)")}>
             {error}
           </div>
         ) : null}
@@ -153,7 +213,7 @@ export function MemoryForgetDialog({
           }}
         >
           <Button disabled={busy} onClick={onCancel}>
-            Cancel
+            {webT("settings.memory.editor.cancel")}
           </Button>
           <button
             type="button"
@@ -174,7 +234,9 @@ export function MemoryForgetDialog({
             }}
           >
             <span style={{ ...text(13, "#FFFFFF", 500), lineHeight: "16px", whiteSpace: "nowrap" }}>
-              {busy ? "Forgetting…" : "Forget"}
+              {busy
+                ? webT("settings.memory.forget.busy")
+                : webT("settings.memory.forget.confirm")}
             </span>
           </button>
         </div>

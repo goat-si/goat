@@ -4,18 +4,33 @@ import type { ClientFrame, CommandBody, CommandResult, HostFrame } from "./wire.
 import { HostClient } from "./client.ts";
 import { memoryStorage } from "./outbox.ts";
 import {
+  MEMORY_BOT_L1_MAX_CHARS,
+  MEMORY_DEFAULT_SEMANTIC_MODEL_ID,
   MEMORY_FILES_HARD_BYTES,
   MEMORY_FILES_TARGET_BYTES,
+  MEMORY_FOLDERS,
+  MEMORY_HISTORY_GLOBAL_MAX_BYTES,
+  MEMORY_RULES_L1_MAX_CHARS,
   MEMORY_SYNC_JOURNAL_HARD_BYTES,
   MEMORY_SYNC_JOURNAL_TARGET_BYTES,
+  MEMORY_USER_L1_MAX_CHARS,
+  memoryCancelDream,
   memoryCompact,
+  memoryDreamNow,
+  memoryEffectivePrompt,
   memoryForget,
   memoryListFiles,
+  memoryListHistoryRuns,
   memoryReadFile,
   memoryRebuildIndex,
+  memoryRemoveFile,
+  memoryRevertRun,
   memorySearch,
+  memorySemanticAction,
   memorySyncNow,
   memoryWriteFile,
+  readMemoryStatusDetail,
+  updateBotMemoryIsolation,
   updateMemorySettings,
   watchMemoryStatus,
   type MemoryClientLike,
@@ -23,6 +38,7 @@ import {
   type MemoryFileEntry,
   type MemoryStatusFeed,
   type MemoryStatusSnapshot,
+  type MemoryStatusSnapshotV2,
 } from "./memory.ts";
 
 class StubTransport implements Transport {
@@ -620,5 +636,271 @@ describe("memory command wrappers (1:1 @goat2/contracts-rs payloads)", () => {
       memoryEnabled: false,
       memorySyncEnabled: true,
     });
+  });
+});
+
+describe("Memory v2 constants, readMemoryStatusDetail, and v2 command wrappers", () => {
+  it("exports §8.1 constants, extended folders, and fills graceful defaults for older hosts", () => {
+    expect(MEMORY_USER_L1_MAX_CHARS).toBe(2_000);
+    expect(MEMORY_RULES_L1_MAX_CHARS).toBe(2_500);
+    expect(MEMORY_BOT_L1_MAX_CHARS).toBe(2_000);
+    expect(MEMORY_HISTORY_GLOBAL_MAX_BYTES).toBe(16 * 1024 * 1024);
+    expect(MEMORY_FOLDERS).toContain("machines/");
+    expect(MEMORY_FOLDERS).toContain("companies/");
+    expect(MEMORY_FOLDERS).toContain("bots/");
+
+    // Older host omitting all v2 fields gets graceful defaults
+    const legacyDetail = readMemoryStatusDetail(sampleStatus());
+    expect(legacyDetail).toEqual({
+      memoryRootPath: null,
+      semantic: {
+        enabled: true,
+        state: "fallback_fts_only",
+        modelId: MEMORY_DEFAULT_SEMANTIC_MODEL_ID,
+        downloadPercent: null,
+        indexedChunks: 0,
+        staleFiles: 0,
+        ramBytes: 0,
+        error: null,
+      },
+      episodicRetention: "90d",
+      dreamEnabled: true,
+      dreamRequireL1Approval: true,
+      dreamLeaderDevice: null,
+      dreamPendingSessions: 0,
+      dreamLastRunAt: null,
+      dreamStage: null,
+      hasGitDir: false,
+    });
+
+    // Supports camelCase v2 status fields
+    const v2Camel: MemoryStatusSnapshotV2 = {
+      ...sampleStatus(),
+      memoryRootPath: "/Users/demo/.goat/memory",
+      episodicRetention: "30d",
+      dreamEnabled: false,
+      dreamRequireL1Approval: false,
+      dreamLeaderDevice: "Home Mac",
+      dreamPendingSessions: 9,
+      dreamLastRunAt: "2026-12-02T04:00:00Z",
+      dreamStage: "consolidate",
+      hasGitDir: true,
+      semantic: {
+        enabled: true,
+        state: "ready_warm",
+        modelId: "hotchpotch/bekko-embedding-v1-a8m",
+        downloadPercent: 100,
+        indexedChunks: 48,
+        staleFiles: 2,
+        ramBytes: 93_000_000,
+        error: null,
+      },
+    };
+    const camelDetail = readMemoryStatusDetail(v2Camel);
+    expect(camelDetail.memoryRootPath).toBe("/Users/demo/.goat/memory");
+    expect(camelDetail.episodicRetention).toBe("30d");
+    expect(camelDetail.dreamEnabled).toBe(false);
+    expect(camelDetail.dreamPendingSessions).toBe(9);
+    expect(camelDetail.dreamStage).toBe("consolidate");
+    expect(camelDetail.hasGitDir).toBe(true);
+    expect(camelDetail.semantic.state).toBe("ready_warm");
+    expect(camelDetail.semantic.indexedChunks).toBe(48);
+
+    // Supports snake_case wire payloads defensively
+    const snakeRaw = {
+      ...sampleStatus(),
+      memory_root_path: "/srv/memory",
+      episodic_retention: "never",
+      dream_enabled: true,
+      dream_require_l1_approval: false,
+      dream_leader_device: "studio-1",
+      dream_pending_sessions: 4,
+      dream_last_run_at: "2026-12-01T23:00:00Z",
+      dream_stage: "gate",
+      has_git_dir: true,
+      semantic: {
+        enabled: true,
+        state: "downloading",
+        model_id: "hotchpotch/bekko-embedding-v1-a8m",
+        download_percent: 64,
+        indexed_chunks: 12,
+        stale_files: 1,
+        ram_bytes: 0,
+        error: null,
+      },
+    } as unknown as MemoryStatusSnapshot;
+    const snakeDetail = readMemoryStatusDetail(snakeRaw);
+    expect(snakeDetail.memoryRootPath).toBe("/srv/memory");
+    expect(snakeDetail.episodicRetention).toBe("never");
+    expect(snakeDetail.dreamRequireL1Approval).toBe(false);
+    expect(snakeDetail.dreamLeaderDevice).toBe("studio-1");
+    expect(snakeDetail.dreamStage).toBe("gate");
+    expect(snakeDetail.hasGitDir).toBe(true);
+    expect(snakeDetail.semantic.state).toBe("downloading");
+    expect(snakeDetail.semantic.downloadPercent).toBe(64);
+  });
+
+  it("sends v2 commands and parses camelCase/snake_case responses cleanly", async () => {
+    const status = sampleStatus();
+    const { client, sent } = makeStubClient((body) => {
+      const rec = body as unknown as Record<string, unknown>;
+      switch (rec.type) {
+        case "memory_dream_now":
+          return okResult({
+            memory_dream_run: {
+              run_id: "run-dream-1",
+              stage: "commit",
+              dry_run: rec.dryRun === true,
+              summary: "Dream finished",
+              status,
+            },
+          } as unknown as NonNullable<CommandResult["value"]>);
+        case "memory_cancel_dream":
+          return okResult({});
+        case "memory_list_history_runs":
+          return okResult({
+            memory_history_runs: [
+              {
+                run_id: "run-1",
+                kind: "dreaming",
+                at: "2026-12-02T04:00:00Z",
+                actor: "dream",
+                device_id: "mac-studio",
+                summary: "Consolidated",
+                revertible: true,
+                reverted_by: null,
+                files: [
+                  {
+                    page_id: "p1",
+                    path: "machines/mac-studio.md",
+                    before_revision: "rev-1",
+                    after_revision: "rev-2",
+                    unified_diff: "@@ -1 +1 @@\n-old\n+new",
+                    facts_added: 2,
+                    facts_moved_to_history: 1,
+                    facts_removed: 0,
+                  },
+                ],
+              },
+            ],
+          } as unknown as NonNullable<CommandResult["value"]>);
+        case "memory_revert_run":
+          return okResult({
+            memory_revert: {
+              revert_run_id: "run-rev-1",
+              target_run_id: "run-1",
+              restored_files: ["machines/mac-studio.md"],
+              skipped_tombstoned: 1,
+              merged_with_later_edits: ["USER.md"],
+            },
+          } as unknown as NonNullable<CommandResult["value"]>);
+        case "memory_semantic_action":
+          return okResult({
+            memory_semantic: {
+              enabled: true,
+              state: "ready_warm",
+              model_id: MEMORY_DEFAULT_SEMANTIC_MODEL_ID,
+              download_percent: 100,
+              indexed_chunks: 30,
+              stale_files: 0,
+              ram_bytes: 93_323_264,
+              error: null,
+            },
+          } as unknown as NonNullable<CommandResult["value"]>);
+        case "memory_effective_prompt":
+          return okResult({
+            memory_effective_prompt: {
+              bot_id: "ops-bot",
+              exclude_shared_memory: true,
+              l1_hash: "abc12345",
+              slots: [
+                {
+                  slot: "bot_memory",
+                  path: "bots/ops-bot/MEMORY.md",
+                  chars_used: 420,
+                  chars_budget: 2000,
+                  truncated_chars: 0,
+                  included: true,
+                  reason: null,
+                },
+              ],
+              rendered: "<goat_memory l1_hash=\"abc12345\"></goat_memory>",
+            },
+          } as unknown as NonNullable<CommandResult["value"]>);
+        case "memory_remove_file":
+          return okResult({
+            memory_remove: { path: "projects/old.md", run_id: "run-rm-1", removed: true },
+          } as unknown as NonNullable<CommandResult["value"]>);
+        case "update_settings":
+        case "update_bot":
+          return okResult({});
+        default:
+          return errResult("unavailable", "not_available", "unsupported");
+      }
+    });
+
+    const dream = await memoryDreamNow(client, { dryRun: true });
+    expect(dream.ok).toBe(true);
+    if (dream.ok) {
+      expect(dream.value.runId).toBe("run-dream-1");
+      expect(dream.value.dryRun).toBe(true);
+      expect(dream.value.status?.deviceId).toBe("dev-mac-studio");
+    }
+
+    expect(await memoryCancelDream(client)).toEqual({ ok: true, value: undefined });
+
+    const runs = await memoryListHistoryRuns(client, { limit: 10, kind: "dreaming" });
+    expect(runs.ok).toBe(true);
+    if (runs.ok) {
+      expect(runs.value).toHaveLength(1);
+      expect(runs.value[0]?.files[0]?.factsAdded).toBe(2);
+    }
+
+    const revert = await memoryRevertRun(client, { runId: "run-1", path: "machines/mac-studio.md" });
+    expect(revert.ok).toBe(true);
+    if (revert.ok) {
+      expect(revert.value.revertRunId).toBe("run-rev-1");
+      expect(revert.value.skippedTombstoned).toBe(1);
+      expect(revert.value.mergedWithLaterEdits).toEqual(["USER.md"]);
+    }
+
+    const sem = await memorySemanticAction(client, { action: "prewarm" });
+    expect(sem.ok).toBe(true);
+    if (sem.ok) expect(sem.value.state).toBe("ready_warm");
+
+    const prompt = await memoryEffectivePrompt(client, { botId: "ops-bot" });
+    expect(prompt.ok).toBe(true);
+    if (prompt.ok) {
+      expect(prompt.value.botId).toBe("ops-bot");
+      expect(prompt.value.excludeSharedMemory).toBe(true);
+      expect(prompt.value.slots[0]?.charsUsed).toBe(420);
+    }
+
+    const removed = await memoryRemoveFile(client, { path: "projects/old.md", baseRevision: "rev-1" });
+    expect(removed).toEqual({ ok: true, value: { path: "projects/old.md", runId: "run-rm-1", removed: true } });
+
+    const v2Settings = await updateMemorySettings(client, {
+      memoryEpisodicRetention: "30d",
+      memoryDreamEnabled: false,
+      memoryDreamRequireL1Approval: true,
+      memorySemanticEnabled: false,
+    });
+    expect(v2Settings).toEqual({ ok: true, value: undefined });
+
+    const botIso = await updateBotMemoryIsolation(client, { botId: "ops-bot", excludeSharedMemory: true });
+    expect(botIso).toEqual({ ok: true, value: undefined });
+
+    expect(sent.map((frame) => (frame as unknown as { type: string }).type)).toEqual([
+      "memory_dream_now",
+      "memory_cancel_dream",
+      "memory_list_history_runs",
+      "memory_revert_run",
+      "memory_semantic_action",
+      "memory_effective_prompt",
+      "memory_remove_file",
+      "update_settings",
+      "update_bot",
+    ]);
+    expect(sent[8]).toEqual({ type: "update_bot", botId: "ops-bot", excludeSharedMemory: true });
   });
 });

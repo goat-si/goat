@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MemoryFileDocument } from "../../host/memory.ts";
 import { MemoryFileView } from "./MemoryFileView.tsx";
+import { containsForbiddenJargon } from "./memoryViewModel.ts";
 
 const cleanups: Array<() => void> = [];
 
@@ -28,7 +29,7 @@ function makeDoc(content: string): MemoryFileDocument {
   };
 }
 
-describe("MemoryFileView anti-slop blockquote and typography polish", () => {
+describe("MemoryFileView anti-slop blockquote, sections, and v2 actions", () => {
   it("renders blockquotes with a full neutral 1px perimeter and zero one-sided left accent bar", () => {
     Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
     const container = document.createElement("div");
@@ -39,17 +40,22 @@ describe("MemoryFileView anti-slop blockquote and typography polish", () => {
     const onToggleHistory = vi.fn();
     const onForgetHistoryLine = vi.fn();
 
-    const doc = makeDoc([
-      "# User Preferences",
-      "",
-      "Prefers concise explanations with clear examples.",
-      "",
-      "> Always verify tests before reporting completion.",
-      "",
-      "## History",
-      "",
-      "- 2026-12-01: Switched default editor to Neovim.",
-    ].join("\n"));
+    const doc = makeDoc(
+      [
+        "# User Preferences",
+        "",
+        "Prefers concise explanations with clear examples.",
+        "",
+        "> Always verify tests before reporting completion.",
+        "",
+        "## Current",
+        "- Prefers Rust and folder-first Markdown.",
+        "",
+        "## History",
+        "",
+        "- 2026-12-01: Switched default editor to Neovim.",
+      ].join("\n"),
+    );
 
     act(() => {
       root.render(
@@ -94,9 +100,87 @@ describe("MemoryFileView anti-slop blockquote and typography polish", () => {
     });
     expect(onForgetFile).toHaveBeenCalledTimes(1);
 
+    // Current section line forget + History section line forget both invoke onForgetHistoryLine.
+    act(() => {
+      container.querySelector<HTMLButtonElement>("[data-memory-forget-current-line]")?.click();
+    });
+    expect(onForgetHistoryLine).toHaveBeenCalledWith("Prefers Rust and folder-first Markdown.");
+
     act(() => {
       container.querySelector<HTMLButtonElement>("[data-memory-forget-history-line]")?.click();
     });
-    expect(onForgetHistoryLine).toHaveBeenCalledTimes(1);
+    expect(onForgetHistoryLine).toHaveBeenCalledWith("2026-12-01: Switched default editor to Neovim.");
+    expect(onForgetHistoryLine).toHaveBeenCalledTimes(2);
+    expect(containsForbiddenJargon(container.textContent ?? "")).toBe(false);
+    expect(container.textContent).not.toContain("—");
+  });
+
+  it("renders Dream in progress banner, Effective Prompt button, and inline Remove confirmation", () => {
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const onRemoveFile = vi.fn();
+    const onOpenEffectivePrompt = vi.fn();
+
+    const doc = makeDoc("# User Preferences\n\n## Current\n- Keep answers concise.\n");
+
+    act(() => {
+      root.render(
+        <MemoryFileView
+          file={doc}
+          loading={false}
+          loadingHistory={false}
+          error={null}
+          showHistory={false}
+          dreamStage="consolidate"
+          removing={false}
+          nowMs={Date.parse("2026-12-01T12:05:00.000Z")}
+          onToggleHistory={vi.fn()}
+          onEdit={vi.fn()}
+          onRemoveFile={onRemoveFile}
+          onOpenEffectivePrompt={onOpenEffectivePrompt}
+          onForgetFile={vi.fn()}
+          onForgetHistoryLine={vi.fn()}
+        />,
+      );
+    });
+    cleanups.push(() => {
+      act(() => root.unmount());
+      container.remove();
+    });
+
+    const dreamBanner = container.querySelector<HTMLElement>("[data-memory-dream-banner]");
+    expect(dreamBanner).not.toBeNull();
+    expect(dreamBanner?.textContent).toContain("Dream in progress (consolidate)");
+    expect(dreamBanner?.style.border).toContain("1px solid");
+
+    const promptBtn = container.querySelector<HTMLButtonElement>("[data-memory-effective-prompt-btn]");
+    expect(promptBtn).not.toBeNull();
+    expect(promptBtn?.textContent).toContain("Effective Prompt");
+    act(() => {
+      promptBtn?.click();
+    });
+    expect(onOpenEffectivePrompt).toHaveBeenCalledTimes(1);
+
+    // Remove shows inline confirmation bar before calling onRemoveFile.
+    expect(container.querySelector("[data-memory-remove-confirm]")).toBeNull();
+    act(() => {
+      container.querySelector<HTMLButtonElement>("[data-memory-remove-file]")?.click();
+    });
+    const confirmBar = container.querySelector("[data-memory-remove-confirm]");
+    expect(confirmBar).not.toBeNull();
+    expect(confirmBar?.textContent).toContain(
+      "Remove this file from memory? You can restore it from History.",
+    );
+    expect(onRemoveFile).not.toHaveBeenCalled();
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>("[data-memory-confirm-remove]")?.click();
+    });
+    expect(onRemoveFile).toHaveBeenCalledTimes(1);
+    expect(container.querySelector("[data-memory-remove-confirm]")).toBeNull();
+    expect(containsForbiddenJargon(container.textContent ?? "")).toBe(false);
+    expect(container.textContent).not.toContain("—");
   });
 });
