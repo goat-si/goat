@@ -4067,9 +4067,34 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 return Err(command_error(Reason::ThreadNotFound, "thread not found").into());
             };
 
+            let card_worktree = card
+                .workspace
+                .as_ref()
+                .and_then(|w| w.worktree_path.clone());
             let cwd = card.engine.cwd.clone();
             let canonical_cwd =
                 std::fs::canonicalize(&cwd).unwrap_or_else(|_| std::path::PathBuf::from(&cwd));
+            // Interim fail-closed guard (P0 data loss): checkpoints are captured and restored in
+            // card.engine.cwd, which for a managed-worktree thread can be the project's main
+            // checkout. Never write files for such a thread until the effective-cwd fix lands.
+            if restore_files
+                && let Some(worktree) = card
+                    .workspace
+                    .as_ref()
+                    .and_then(|w| w.worktree_path.as_deref())
+                    .filter(|p| !p.trim().is_empty())
+                && std::fs::canonicalize(worktree)
+                    .unwrap_or_else(|_| std::path::PathBuf::from(worktree))
+                    != canonical_cwd
+            {
+                return Err(Refused::passing_error(CommandError {
+                    code: Code::Unavailable,
+                    reason: "worktree_rollback_unavailable".to_string(),
+                    message: "Rolling back files is temporarily unavailable for threads that run in a worktree.".to_string(),
+                    retryable: false,
+                    details: None,
+                }));
+            }
             let check_idle = || -> Result<(), RestoreCheckpointError> {
                 let Some(fresh) = host.inner.store.card(&thread_id) else {
                     return Err(RestoreCheckpointError::Busy(
@@ -4151,7 +4176,7 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             let restored = if is_undo {
                 host.inner
                     .checkpoints
-                    .undo_restore_checked(&thread_id, &cwd, check_idle)
+                    .undo_restore_checked(&thread_id, &cwd, card_worktree.as_deref(), check_idle)
                     .await
             } else {
                 host.inner
@@ -4159,6 +4184,7 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     .restore_checkpoint_checked(
                         &thread_id,
                         &cwd,
+                        card_worktree.as_deref(),
                         turn.expect("validated above"),
                         check_idle,
                     )
@@ -7157,6 +7183,16 @@ impl WsHost for Host {
         request: crate::mcp::remote_dispatch::PeerRpcRequest,
     ) -> crate::mcp::remote_dispatch::PeerRpcResponse {
         crate::mcp::remote_dispatch::handle_peer_rpc(self, peer, request).await
+    }
+
+    async fn handle_peer_rpc_with_access(
+        &self,
+        peer: &crate::ws::peer::Peer,
+        request: crate::mcp::remote_dispatch::PeerRpcRequest,
+        access: &crate::ws::peer::PeerAccess,
+    ) -> crate::mcp::remote_dispatch::PeerRpcResponse {
+        crate::mcp::remote_dispatch::handle_peer_rpc_with_access(self, peer, request, Some(access))
+            .await
     }
 
     fn remote_cards(&self) -> Option<Arc<goat2_mesh::remote::RemoteCards>> {

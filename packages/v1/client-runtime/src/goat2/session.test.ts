@@ -1,9 +1,37 @@
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import { EnvironmentId } from "@goat/contracts";
+import { CommandId, EnvironmentId, MessageId, ORCHESTRATION_V2_WS_METHODS, ProjectId, ProviderInstanceId, ThreadId } from "@goat/contracts";
 import { Goat2PenConnectionTarget } from "../connection/model.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
 import { makeGoat2RpcSession } from "./session.ts";
+
+it("carries the side-chat host id through the phone RPC session to the first message", async () => {
+  const target = new Goat2PenConnectionTarget({ environmentId: EnvironmentId.make("machine"), label: "Machine", connectionId: "pen", nodeId: "node", noisePub: "key", relays: [], phoneKeyRef: "ref" });
+  const prepared = { environmentId: target.environmentId, label: target.label, target, httpBaseUrl: "http://pen.invalid", socketUrl: "ws://pen.invalid/ws", httpAuthorization: null };
+  const host = makeHostDouble({ command: (frame) => frame.type === "start_thread"
+    ? { type: "command_result", ok: true, value: { threadId: "host-side" } }
+    : { type: "command_result", ok: true } });
+  const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const session = yield* makeGoat2RpcSession(prepared, host.socket, { recordIdentity: false });
+    const created = yield* session.client[ORCHESTRATION_V2_WS_METHODS.dispatchCommand]({
+      type: "thread.create", commandId: CommandId.make("create-side"), createdBy: "user", creationSource: "mobile",
+      threadId: ThreadId.make("client-uuid"), sideChatOf: ThreadId.make("parent"), projectId: ProjectId.make("project"),
+      title: "Side chat: Parent", modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+      runtimeMode: "full-access", interactionMode: "default", branch: null, worktreePath: null,
+    });
+    expect(created.threadId).toBe("host-side");
+    yield* session.client[ORCHESTRATION_V2_WS_METHODS.dispatchCommand]({
+      type: "message.dispatch", commandId: CommandId.make("send-side"), createdBy: "user", creationSource: "mobile",
+      threadId: created.threadId!, messageId: MessageId.make("message"), text: "question", attachments: [],
+      dispatchMode: { type: "start_immediately" },
+    });
+    return host.sent;
+  })));
+  expect(result).toEqual([
+    expect.objectContaining({ type: "start_thread", sideChatOf: "parent" }),
+    expect.objectContaining({ type: "send_input", threadId: "host-side", text: "question" }),
+  ]);
+});
 
 it("treats malformed hello as transient", async () => {
   const target = new Goat2PenConnectionTarget({ environmentId: EnvironmentId.make("machine"), label: "Machine", connectionId: "pen", nodeId: "node", noisePub: "key", relays: [], phoneKeyRef: "ref" });

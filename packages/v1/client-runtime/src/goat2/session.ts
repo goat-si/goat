@@ -49,6 +49,7 @@ import { registerGoat2TerminalMethods } from "./terminalMethods.ts";
 import { registerGoat2UsageMethods } from "./usageMethods.ts";
 import { registerGoat2WorkspaceMethods } from "./workspaceMethods.ts";
 import { Goat2MachineIdentity } from "./machineIdentity.ts";
+import { FleetInterestSession } from "./fleetInterest.ts";
 import type { HostFrame } from "./frames.ts";
 import {
   makeGoat2Wire,
@@ -471,6 +472,32 @@ export const makeGoat2RpcSession = (
     );
     const sessionScope = yield* Scope.Scope;
     const ready = getHello.pipe(Effect.asVoid);
+    if (options.recordIdentity !== false) {
+      yield* getHello.pipe(
+        Effect.flatMap((hello) =>
+          Effect.scoped(Effect.gen(function* () {
+            const send = (operation: Effect.Effect<unknown, unknown>) => {
+              Effect.runFork(operation.pipe(
+                Effect.catch((error) => Effect.logWarning("GOAT 2 machine interest failed", error)),
+              ));
+            };
+            const fleet = new FleetInterestSession(hello.environmentId, hello.environmentId, {
+              openMachine: (machine) => send(openGoat2Machine(wire, { machine })),
+              setMachineInterest: (machine, level) =>
+                send(setGoat2MachineInterest(wire, { machine, level })),
+            });
+            yield* Effect.addFinalizer(() => Effect.sync(() => fleet.close()));
+            yield* wire.subscribe({ type: "subscribe_fleet" }).pipe(
+              Stream.runForEach((frame) => Effect.sync(() => {
+                if (frame.type === "fleet") fleet.update(frame.snapshot.machines);
+              })),
+            );
+          })),
+        ),
+        Effect.catch((error) => Effect.logWarning("GOAT 2 fleet subscription failed", error)),
+        Effect.forkIn(sessionScope),
+      );
+    }
     const liveProvidersRef = yield* Ref.make<{
       readonly revision: number;
       readonly providers: ReadonlyArray<ServerProvider>;

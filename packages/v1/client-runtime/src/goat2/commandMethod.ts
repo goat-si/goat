@@ -30,6 +30,7 @@ import type {
 } from "@goat2/contracts-rs";
 import { DateTime, Effect, Schema } from "effect";
 import type { CommandBody } from "./frames.ts";
+import { decodeRemoteMachineThreadId, wireThread } from "./remoteThreadIdentity.ts";
 import { isGoat2FolderProjectId } from "./shellProjection.ts";
 import {
   decodeScopedTurnItemId,
@@ -438,6 +439,24 @@ function buildCommandBody(
         });
       }
       if (input.answers !== undefined) {
+        // The GOAT 2 wire has no field for files attached to an answer (ResolveRequest in
+        // crates/goat2-contracts/src/subscribe.rs), and desktop GOAT 2 has no answer-attachment path.
+        // Refuse visibly instead of resolving the question with the text alone, which would silently
+        // drop the attachment. GOAT 1 parity (backlog): the server claims the uploads
+        // (apps/server/src/orchestration-v2/ThreadMessageIntake.ts, runtime-request.respond branch)
+        // and appendUserInputAttachmentPaths (apps/server/src/provider/userInputAttachments.ts) appends
+        // quoted file references to each answer before it reaches the provider.
+        if (
+          input.attachmentsByQuestionId !== undefined &&
+          Object.values(input.attachmentsByQuestionId).some((items) => items.length > 0)
+        ) {
+          return Effect.fail(
+            dispatchError(
+              input,
+              "Files can't be attached to an answer yet. Answer without the file, then send the file as a normal message in this thread.",
+            ),
+          );
+        }
         const answerEntries = Object.entries(input.answers);
         if (answerEntries.length === 1 && answerEntries[0]?.[0] === GOAT2_DECISION_QUESTION_ID) {
           const rawChoice = answerEntries[0][1];
@@ -582,6 +601,24 @@ export function dispatchGoat2Command(
   wire: Wire,
   input: OrchestrationV2Command,
 ): Effect.Effect<OrchestrationV2DispatchCommandResult, unknown> {
+  const threadId = "threadId" in input ? input.threadId : undefined;
+  const remote = threadId === undefined ? null : decodeRemoteMachineThreadId(threadId);
+  if (remote && threadId !== undefined) {
+    if (!["message.dispatch", "thread.stop", "run.interrupt", "runtime-request.respond", "thread.user-input.dismiss"].includes(input.type)) {
+      return Effect.fail(dispatchError(input, "This action is unavailable on a remote thread.", "unsupported"));
+    }
+    return buildCommandBody(wire, input).pipe(
+      Effect.flatMap((body) => {
+        if (body.type !== "send_input" && body.type !== "stop_thread" && body.type !== "resolve_request") {
+          return Effect.fail(dispatchError(input, "This action is unavailable on a remote thread.", "unsupported"));
+        }
+        return wire.command({ ...body, ...wireThread(threadId, wire) }, { clientRequestId: input.commandId }).pipe(
+          Effect.map((): OrchestrationV2DispatchCommandResult => ({ sequence: nextSequence() })),
+          Effect.mapError((error) => mapDispatchError(input, error)),
+        );
+      }),
+    );
+  }
   if (
     input.type === "thread.metadata.update" &&
     input.regenerateTitle !== true &&
@@ -624,8 +661,18 @@ export function dispatchGoat2Command(
   return buildCommandBody(wire, input).pipe(
     Effect.flatMap((body) =>
       wire.command(body, { clientRequestId: input.commandId }).pipe(
-        Effect.map((): OrchestrationV2DispatchCommandResult => ({ sequence: nextSequence() })),
         Effect.mapError((error) => mapDispatchError(input, error)),
+        Effect.flatMap((value) => {
+          if (input.type === "thread.create" && input.sideChatOf !== undefined && !value?.threadId) {
+            return Effect.fail(dispatchError(input, "Host did not return a created threadId"));
+          }
+          return Effect.succeed<OrchestrationV2DispatchCommandResult>({
+            sequence: nextSequence(),
+            ...(input.type === "thread.create" && value?.threadId
+              ? { threadId: ThreadId.make(value.threadId) }
+              : {}),
+          });
+        }),
       ),
     ),
   );

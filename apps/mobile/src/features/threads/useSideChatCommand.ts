@@ -225,6 +225,7 @@ export function useSideChatCommand() {
             return true;
           }
           sequence = created.value.sequence;
+          targetId = created.value.threadId ?? targetId;
         } else sequence = forked.value.sequence;
         rememberPendingSideChat(thread.environmentId, thread.id, targetId, sequence);
       }

@@ -828,6 +828,10 @@
           "type": "boolean",
           "description": "When true, list visible threads across all projects. Defaults to true for Bot and unbound/scratch threads when projectId is omitted; cannot be combined with projectId."
         },
+        "allHosts": {
+          "type": "boolean",
+          "description": "List threads across bound mesh hosts, including unavailable host reports."
+        },
         "projectId": {
           "type": "string",
           "description": "Restrict listing to one projectId. Cannot be combined with allProjects: true."

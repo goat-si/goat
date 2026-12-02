@@ -1,4 +1,5 @@
 import { Goat2MachineIdentity } from "@goat/client-runtime/goat2/machine-identity";
+import { setMobileFleetHidden } from "@goat/client-runtime/goat2/fleet-interest";
 import { mobileGoat2MachineIdentity } from "./goat2Session";
 import { makeMobileCloudSession } from "./cloud-session";
 import { ClientCapabilities, PlatformConnectionSource } from "@goat/client-runtime/platform";
@@ -176,9 +177,11 @@ const layerWakeups = Wakeups.layer({
       Stream.callback<"application-active-probe" | "application-active-long">((queue) =>
         Effect.acquireRelease(
           Effect.sync(() => {
+            setMobileFleetHidden(AppState.currentState !== "active");
             let backgroundedAtMs = AppState.currentState === "background" ? Date.now() : null;
             let foregroundHandoff = isForegroundHandoffActive();
             return AppState.addEventListener("change", (state) => {
+              setMobileFleetHidden(state !== "active");
               if (MOBILE_HYBRID_SOCKET_CAP_ENABLED) {
                 mobileSocketGovernor.onAppStateChange(state === "active" ? "active" : "background");
               }

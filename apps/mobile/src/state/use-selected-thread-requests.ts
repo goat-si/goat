@@ -23,6 +23,7 @@ import {
   composerAttachmentsStillUploading,
 } from "./composer-attachment-uploads";
 import { useAtomValue } from "@effect/atom-react";
+import { isAtomCommandInterrupted, squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
@@ -420,6 +421,12 @@ export function useSelectedThreadRequests() {
       setRespondingUserInputId((current) =>
         current === activePendingUserInput.requestId ? null : current,
       );
+      // The card discards the submit result, so show why the answer was not sent (for example,
+      // a file attached to an answer that this host cannot carry).
+      if (!isAtomCommandInterrupted(result)) {
+        const error = squashAtomCommandFailure(result);
+        Dialog.alert("Could not send answer", error instanceof Error ? error.message : "Try again.");
+      }
     }
     return result;
   }, [

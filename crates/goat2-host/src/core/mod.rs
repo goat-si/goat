@@ -5051,6 +5051,147 @@ mod tool_output_seal_tests {
     }
 
     #[tokio::test]
+    async fn revert_checkpoint_refuses_worktree_thread_and_leaves_main_checkout_untouched() {
+        use crate::api::WsHost;
+        use goat2_contracts::{FollowUpMode, ThreadCard, ThreadCreated};
+
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        let worktree = dir.path().join("wt");
+        std::fs::create_dir(&repo).unwrap();
+        std::fs::create_dir(&worktree).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.email", "test@example.com"][..],
+            &["config", "user.name", "Test"][..],
+        ] {
+            assert!(
+                std::process::Command::new("git")
+                    .current_dir(&repo)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        std::fs::write(repo.join("a.txt"), "v0\n").unwrap();
+        for args in [&["add", "."][..], &["commit", "-q", "-m", "init"][..]] {
+            assert!(
+                std::process::Command::new("git")
+                    .current_dir(&repo)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+
+        let fake = FakeEngine::new(FakeScript::default());
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let store = Arc::new(store);
+        let make_created = |title: &str, workspace: Option<goat2_contracts::ThreadWorkspace>| {
+            let mut card: ThreadCard = serde_json::from_str(include_str!(
+                "../../../goat2-contracts/tests/fixtures/thread_card/example.json"
+            ))
+            .unwrap();
+            // The bug being guarded: a worktree thread whose engine cwd is the main checkout.
+            card.engine.cwd = repo.to_string_lossy().into_owned();
+            ThreadCreated {
+                kind: ThreadKind::User,
+                title: title.into(),
+                project_id: None,
+                bot_id: None,
+                parent: None,
+                launched_by: None,
+                side_chat_of: None,
+                forked_from: None,
+                engine_ref: None,
+                workspace,
+                client_request_id: None,
+                request_hash: None,
+                engine: card.engine,
+                follow_up_mode: FollowUpMode::Steer,
+            }
+        };
+        let wt_workspace: goat2_contracts::ThreadWorkspace =
+            serde_json::from_value(serde_json::json!({
+                "mode": "worktree",
+                "root": repo.to_string_lossy(),
+                "worktreePath": worktree.to_string_lossy(),
+                "branch": "goat2/wt",
+                "baseRef": "main",
+                "managed": true,
+                "preparation": null
+            }))
+            .unwrap();
+        let t_wt = ThreadId::new("thr-wt-guard");
+        let t_main = ThreadId::new("thr-main-ok");
+        store
+            .create(&t_wt, make_created("wt", Some(wt_workspace)))
+            .unwrap();
+        store.create(&t_main, make_created("main", None)).unwrap();
+
+        let opts = HostOptions {
+            idle_stop: Duration::from_secs(30),
+            ..HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into())
+        };
+        let stall = StallRecorder::open(dir.path()).unwrap();
+        let host = Host::open(opts, store.clone(), Arc::new(fake.clone()), stall).unwrap();
+        host.start(&[]).await.unwrap();
+
+        // Both threads get a real turn-1 checkpoint in the main checkout (v1), then it is dirtied to v2.
+        let cwd = repo.to_string_lossy().into_owned();
+        for (tid, run) in [(&t_wt, "run-wt-1"), (&t_main, "run-main-1")] {
+            let run = RunId::new(run);
+            std::fs::write(repo.join("a.txt"), "v0\n").unwrap();
+            host.inner
+                .checkpoints
+                .before_run_with(tid, &cwd, &run, crate::checkpoint::PreviousRun::None)
+                .await;
+            std::fs::write(repo.join("a.txt"), "v1\n").unwrap();
+            host.inner.checkpoints.after_run(tid, &cwd, &run);
+            for _ in 0..200 {
+                if host.inner.checkpoints.has_checkpoint(tid, &cwd, 1).await {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert!(host.inner.checkpoints.has_checkpoint(tid, &cwd, 1).await);
+        }
+        std::fs::write(repo.join("a.txt"), "v2-owner-edit\n").unwrap();
+        let before = std::fs::read(repo.join("a.txt")).unwrap();
+
+        let revert = |tid: &ThreadId, key: &str| -> goat2_contracts::ClientFrame {
+            serde_json::from_value(serde_json::json!({
+                "type": "revert_checkpoint",
+                "reqId": format!("r-{key}"),
+                "clientRequestId": key,
+                "threadId": tid,
+                "turn": 1,
+                "restoreFiles": true
+            }))
+            .unwrap()
+        };
+        let refused = host.command(revert(&t_wt, "rev-wt")).await;
+        let err = refused.expect_err("worktree thread revert must be refused");
+        let text = format!("{err:?}");
+        assert!(text.contains("worktree_rollback_unavailable"), "{text}");
+        assert!(text.contains("temporarily unavailable"), "{text}");
+        assert_eq!(
+            std::fs::read(repo.join("a.txt")).unwrap(),
+            before,
+            "main checkout must be byte-identical after a refused worktree revert"
+        );
+
+        let ok = host
+            .command(revert(&t_main, "rev-main"))
+            .await
+            .expect("project-folder thread still reverts");
+        assert!(ok.checkpoint_revert.unwrap().restored_files);
+        assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "v1\n");
+    }
+
+    #[tokio::test]
     async fn revert_checkpoint_blocks_same_and_sibling_thread_engine_starts_past_baseline_budget() {
         use crate::api::WsHost;
         use goat2_contracts::{FollowUpMode, ThreadCard, ThreadCreated};

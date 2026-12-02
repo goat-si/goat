@@ -1961,6 +1961,53 @@ async fn branch_scope_finds_the_base_when_a_tag_shares_the_branch_name() {
 }
 
 #[tokio::test]
+async fn restore_refuses_a_folder_that_is_not_the_threads_worktree_and_deletes_nothing() {
+    let fx = Fixture::new();
+    fx.run_turn("run-1", |repo| write(repo, "a.txt", "turn1\n"))
+        .await;
+    write(&fx.repo, "a.txt", "owner-edit\n");
+    write(&fx.repo, "untracked-owner.txt", "keep me\n");
+    let other = tempfile::tempdir().unwrap();
+    let wt = other.path().to_string_lossy().into_owned();
+
+    let refused = fx
+        .svc
+        .restore_checkpoint_checked(&fx.thread, fx.cwd(), Some(&wt), 1, || Ok(()))
+        .await;
+    assert!(
+        matches!(refused, Err(RestoreCheckpointError::Unsupported(_))),
+        "{refused:?}"
+    );
+    let undo = fx
+        .svc
+        .undo_restore_checked(&fx.thread, fx.cwd(), Some(&wt), || Ok(()))
+        .await;
+    assert!(
+        matches!(undo, Err(RestoreCheckpointError::Unsupported(_))),
+        "{undo:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(fx.repo.join("a.txt")).unwrap(),
+        "owner-edit\n"
+    );
+    assert!(
+        fx.repo.join("untracked-owner.txt").exists(),
+        "restore must not delete files"
+    );
+
+    // The thread's own worktree folder still restores.
+    let own = fx.cwd().to_owned();
+    fx.svc
+        .restore_checkpoint_checked(&fx.thread, fx.cwd(), Some(&own), 1, || Ok(()))
+        .await
+        .expect("restore in the thread's own worktree");
+    assert_eq!(
+        std::fs::read_to_string(fx.repo.join("a.txt")).unwrap(),
+        "turn1\n"
+    );
+}
+
+#[tokio::test]
 async fn restore_checkpoint_reverts_files_saves_undo_and_supports_undo_of_undo() {
     let fx = Fixture::new();
     // Turn 1: modify a.txt, delete b.txt, create new1.txt.
