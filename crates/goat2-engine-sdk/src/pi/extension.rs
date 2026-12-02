@@ -217,6 +217,7 @@ mod tests {
             "goat_channel_list",
             "goat_channel_status",
             "goat_environment_settings_schema",
+            "goat_machine_placement",
             "goat_machine_status",
             "goat_mcp_server_list",
             "goat_mcp_server_status",
@@ -226,6 +227,7 @@ mod tests {
             "goat_secret_list",
             "goat_skill_list",
             "goat_task_read",
+            "machine.placement",
             "machine.status",
             "mcp_server.list",
             "mcp_server.status",
@@ -252,6 +254,14 @@ mod tests {
             "goat_bot_update",
             "skill.set_enabled",
             "goat_skill_set_enabled",
+            "machine.cordon",
+            "goat_machine_cordon",
+            "machine.uncordon",
+            "goat_machine_uncordon",
+            "machine.drain",
+            "goat_machine_drain",
+            "machine.complete_drain",
+            "goat_machine_complete_drain",
         ];
         for target in forbidden {
             assert!(

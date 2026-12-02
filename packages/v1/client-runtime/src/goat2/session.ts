@@ -80,28 +80,28 @@ const resolveRetryAfterMillis = (
   socket: Goat2PenSocketLike,
   error: { readonly code?: number; readonly reason?: string; readonly message?: string },
 ): number | undefined => {
-  let retryAfterMillis: number | undefined;
+  if (!isOverCapSocketFailure(socket, error)) {
+    return undefined;
+  }
+  let retryAfterMillis = PEN_OVER_CAP_BACKOFF_MS;
   if (typeof socket.peekReconnectDelayMs === "function") {
     try {
       const delay = socket.peekReconnectDelayMs();
       if (typeof delay === "number" && Number.isFinite(delay) && delay > 0) {
-        retryAfterMillis = delay;
+        retryAfterMillis = Math.max(retryAfterMillis, delay);
       }
     } catch {
-      // Fall back to close code / native failure inspection below.
+      // Fall back to the default OverCap backoff floor below.
     }
   } else if (typeof socket.getReconnectDelayMs === "function" && socket.readyState === 3) {
     try {
       const delay = socket.getReconnectDelayMs();
       if (typeof delay === "number" && Number.isFinite(delay) && delay > 0) {
-        retryAfterMillis = delay;
+        retryAfterMillis = Math.max(retryAfterMillis, delay);
       }
     } catch {
-      // Fall back to close code / native failure inspection below.
+      // Fall back to the default OverCap backoff floor below.
     }
-  }
-  if (isOverCapSocketFailure(socket, error)) {
-    retryAfterMillis = Math.max(retryAfterMillis ?? 0, PEN_OVER_CAP_BACKOFF_MS);
   }
   return retryAfterMillis;
 };
@@ -488,9 +488,7 @@ export const makeGoat2RpcSession = (
           Effect.suspend(() => {
             if (!wire.responsive || socket.readyState >= 2) {
               const retryAfterMillis =
-                socket.readyState >= 2 && isOverCapSocketFailure(penSocket, {})
-                  ? resolveRetryAfterMillis(penSocket, {})
-                  : undefined;
+                socket.readyState >= 2 ? resolveRetryAfterMillis(penSocket, {}) : undefined;
               return Effect.fail(
                 new ConnectionTransientError({
                   reason: "transport",

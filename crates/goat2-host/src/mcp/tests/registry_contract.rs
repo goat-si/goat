@@ -728,3 +728,201 @@ fn docs_and_environment_read_entries_are_registered_as_read_tools() {
         );
     }
 }
+
+#[test]
+fn engine_allowlists_match_live_mcp_catalog_parity() {
+    use goat2_engine_acp::agents::antigravity_goat_tools::{GOAT_MCP_TOOL_NAMES, is_goat_mcp_tool};
+    use goat2_engine_claude::items::{GOAT_READ_ONLY_TARGETS, is_read_only_goat_target};
+    use goat2_engine_sdk::pi::PI_GOAT_MCP_EXTENSION_SOURCE;
+
+    // 1. Verify Antigravity, Claude, and Pi allowlists are strictly sorted and unique.
+    for pair in GOAT_MCP_TOOL_NAMES.windows(2) {
+        assert!(
+            pair[0] < pair[1],
+            "Antigravity GOAT_MCP_TOOL_NAMES not strictly sorted: {:?} >= {:?}",
+            pair[0],
+            pair[1]
+        );
+    }
+    for pair in GOAT_READ_ONLY_TARGETS.windows(2) {
+        assert!(
+            pair[0] < pair[1],
+            "Claude GOAT_READ_ONLY_TARGETS not strictly sorted: {:?} >= {:?}",
+            pair[0],
+            pair[1]
+        );
+    }
+
+    let pi_prefix = "const GOAT_CALL_READ_TARGETS = new Set(";
+    let pi_line = PI_GOAT_MCP_EXTENSION_SOURCE
+        .lines()
+        .find(|line| line.starts_with(pi_prefix))
+        .expect("Pi extension must declare GOAT_CALL_READ_TARGETS");
+    let pi_json = pi_line
+        .strip_prefix(pi_prefix)
+        .and_then(|rest| rest.strip_suffix(");"))
+        .expect("Pi GOAT_CALL_READ_TARGETS must end with ');'");
+    let pi_read_targets: Vec<String> =
+        serde_json::from_str(pi_json).expect("Pi GOAT_CALL_READ_TARGETS must be valid JSON array");
+    for pair in pi_read_targets.windows(2) {
+        assert!(
+            pair[0] < pair[1],
+            "Pi GOAT_CALL_READ_TARGETS not strictly sorted: {:?} >= {:?}",
+            pair[0],
+            pair[1]
+        );
+    }
+
+    let claude_set: HashSet<&str> = GOAT_READ_ONLY_TARGETS.iter().copied().collect();
+    let pi_set: HashSet<&str> = pi_read_targets.iter().map(String::as_str).collect();
+    assert_eq!(
+        claude_set, pi_set,
+        "Claude GOAT_READ_ONLY_TARGETS and Pi GOAT_CALL_READ_TARGETS must stay identical"
+    );
+
+    // 2. Verify 100% parity against every entry in the live MCP catalog (registry.json + catalog/*.json).
+    let entries = registry();
+    assert!(
+        entries.len() >= 143,
+        "expected full live MCP catalog (>= 143 entries), got {}",
+        entries.len()
+    );
+
+    let mut missing_antigravity = Vec::new();
+    let mut missing_claude_ro = Vec::new();
+    let mut missing_pi_ro = Vec::new();
+    let mut leaked_claude_mutating = Vec::new();
+    let mut leaked_pi_mutating = Vec::new();
+    let mut read_count = 0usize;
+    let mut mutating_count = 0usize;
+
+    for record in entries {
+        let path = record["path"]
+            .as_str()
+            .expect("catalog entry must have string path");
+        let name = record["name"]
+            .as_str()
+            .expect("catalog entry must have string name");
+        let effect = record["effect"]
+            .as_str()
+            .expect("catalog entry must have string effect");
+        let goat_path = format!("goat_{}", path.replace('.', "_"));
+        let aliases: Vec<&str> = record
+            .get("aliases")
+            .and_then(Value::as_array)
+            .map(|items| items.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+
+        // Antigravity MCP tool inventory: name, goat_<path>, and every MCP tool alias.
+        let mut antigravity_names = vec![name.to_owned(), goat_path.clone()];
+        for alias in &aliases {
+            if alias.contains('.') {
+                antigravity_names.push(format!("goat_{}", alias.replace('.', "_")));
+            } else {
+                antigravity_names.push((*alias).to_owned());
+            }
+        }
+        antigravity_names.sort();
+        antigravity_names.dedup();
+        for tool_name in antigravity_names {
+            if !is_goat_mcp_tool(&tool_name) {
+                missing_antigravity.push(format!("{path} -> {tool_name}"));
+            }
+        }
+
+        // Claude & Pi read-only allowlists: every spelling of effect=="read" must be present,
+        // and no spelling of write/destructive entries may ever appear.
+        let mut all_spellings = vec![path.to_owned(), name.to_owned(), goat_path];
+        all_spellings.extend(aliases.iter().map(|alias| (*alias).to_owned()));
+        all_spellings.sort();
+        all_spellings.dedup();
+
+        if effect == "read" {
+            read_count += 1;
+            for spelling in all_spellings {
+                if !is_read_only_goat_target(&spelling) {
+                    missing_claude_ro.push(format!("{path} -> {spelling}"));
+                }
+                if !pi_set.contains(spelling.as_str()) {
+                    missing_pi_ro.push(format!("{path} -> {spelling}"));
+                }
+            }
+        } else {
+            mutating_count += 1;
+            for spelling in all_spellings {
+                if is_read_only_goat_target(&spelling) {
+                    leaked_claude_mutating.push(format!("{path} ({effect}) -> {spelling}"));
+                }
+                if pi_set.contains(spelling.as_str()) {
+                    leaked_pi_mutating.push(format!("{path} ({effect}) -> {spelling}"));
+                }
+            }
+        }
+    }
+
+    assert!(
+        missing_antigravity.is_empty(),
+        "Antigravity GOAT_MCP_TOOL_NAMES missing catalog tools ({}/{} entries): {:?}",
+        missing_antigravity.len(),
+        entries.len(),
+        missing_antigravity
+    );
+    assert!(
+        missing_claude_ro.is_empty(),
+        "Claude GOAT_READ_ONLY_TARGETS missing read-only catalog targets: {:?}",
+        missing_claude_ro
+    );
+    assert!(
+        missing_pi_ro.is_empty(),
+        "Pi GOAT_CALL_READ_TARGETS missing read-only catalog targets: {:?}",
+        missing_pi_ro
+    );
+    assert!(
+        leaked_claude_mutating.is_empty(),
+        "Claude GOAT_READ_ONLY_TARGETS leaked mutating catalog targets: {:?}",
+        leaked_claude_mutating
+    );
+    assert!(
+        leaked_pi_mutating.is_empty(),
+        "Pi GOAT_CALL_READ_TARGETS leaked mutating catalog targets: {:?}",
+        leaked_pi_mutating
+    );
+    assert!(read_count > 0 && mutating_count > 0);
+
+    // Explicit regression assertions for the 5 machine.* tools added in fleet cordon/drain/placement.
+    for tool in [
+        "goat_machine_cordon",
+        "goat_machine_uncordon",
+        "goat_machine_drain",
+        "goat_machine_complete_drain",
+        "goat_machine_placement",
+    ] {
+        assert!(
+            is_goat_mcp_tool(tool),
+            "Antigravity missing machine tool {tool}"
+        );
+    }
+    for ro in ["machine.placement", "goat_machine_placement"] {
+        assert!(is_read_only_goat_target(ro), "Claude missing {ro}");
+        assert!(pi_set.contains(ro), "Pi missing {ro}");
+    }
+    for mutating in [
+        "machine.cordon",
+        "goat_machine_cordon",
+        "machine.uncordon",
+        "goat_machine_uncordon",
+        "machine.drain",
+        "goat_machine_drain",
+        "machine.complete_drain",
+        "goat_machine_complete_drain",
+    ] {
+        assert!(
+            !is_read_only_goat_target(mutating),
+            "Claude must exclude mutating {mutating}"
+        );
+        assert!(
+            !pi_set.contains(mutating),
+            "Pi must exclude mutating {mutating}"
+        );
+    }
+}

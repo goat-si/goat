@@ -397,4 +397,147 @@ it("keeps the native error that failed the dial, so a 4401 refusal stays recogni
     expect(delayObservedOnCloseEvent).toBeGreaterThanOrEqual(60_000);
     expect(liveSocket.getReconnectDelayMs()).toBeGreaterThanOrEqual(60_000);
   });
+
+  it("returns null from peekReconnectDelayMs() on non-OverCap disconnects without advancing backoff (governed and ungoverned)", async () => {
+    let nowMs = 10_000;
+    const gov = createMobileSocketGovernor({ now: () => nowMs, random: () => 1 });
+    const closes: Array<(event: { socketId: string; code: number; reason: string; clean: boolean; error?: string }) => void> = [];
+    native.openSocket.mockReset().mockResolvedValueOnce("noncap-gov-sock");
+    native.onSocketMessage.mockImplementation(() => ({ remove() {} }));
+    native.onSocketClose.mockImplementation((_id: string, cb: (event: { socketId: string; code: number; reason: string; clean: boolean; error?: string }) => void) => {
+      closes.push(cb);
+      return { remove() {} };
+    });
+
+    // 1. Governed non-OverCap unclean 1006 close
+    const opened = deferred<void>();
+    const govCloseSock = new PenSocket({
+      nodeId: "noncap-gov-close",
+      noisePub: "pub",
+      relays: ["wss://relay.example"],
+      loadNoiseKey: async () => "key",
+      governor: gov,
+      now: () => nowMs,
+    });
+    govCloseSock.addEventListener("open", () => opened.resolve());
+    await opened.promise;
+    closes[0]!({ socketId: "noncap-gov-sock", code: 1006, reason: "", clean: false, error: "drop" });
+    expect(govCloseSock.isOverCap).toBe(false);
+    expect(govCloseSock.peekReconnectDelayMs()).toBeNull();
+    expect(govCloseSock.getBackoffAttempt()).toBe(1);
+    // Repeated peeks must stay null and never advance backoff.
+    expect(govCloseSock.peekReconnectDelayMs()).toBeNull();
+    expect(govCloseSock.peekReconnectDelayMs()).toBeNull();
+    expect(govCloseSock.getBackoffAttempt()).toBe(1);
+    expect(govCloseSock.getReconnectDelayMs()).toBe(300);
+    expect(govCloseSock.getBackoffAttempt()).toBe(1);
+
+    // 2. Governed non-OverCap dial failure
+    native.openSocket.mockReset().mockRejectedValueOnce(new Error("dial failed"));
+    const dialClosed = deferred<void>();
+    const govDialSock = new PenSocket({
+      nodeId: "noncap-gov-dial",
+      noisePub: "pub",
+      relays: ["wss://relay.example"],
+      loadNoiseKey: async () => "key",
+      governor: gov,
+      now: () => nowMs,
+    });
+    govDialSock.addEventListener("close", () => dialClosed.resolve());
+    await dialClosed.promise;
+    expect(govDialSock.isOverCap).toBe(false);
+    expect(govDialSock.peekReconnectDelayMs()).toBeNull();
+    expect(govDialSock.getBackoffAttempt()).toBe(1);
+    expect(govDialSock.peekReconnectDelayMs()).toBeNull();
+    expect(govDialSock.getBackoffAttempt()).toBe(1);
+
+    // 3. Ungoverned non-OverCap 1006 close and dial failure
+    const ungovernedNode = "noncap-ungoverned-node";
+    resetPenSocketBackoffOnNetworkChange(ungovernedNode);
+    native.openSocket.mockReset().mockRejectedValueOnce(new Error("offline"));
+    const ungovernedClosed = deferred<void>();
+    const ungovernedSock = new PenSocket({
+      nodeId: ungovernedNode,
+      noisePub: "pub",
+      relays: ["wss://relay.example"],
+      loadNoiseKey: async () => "key",
+      now: () => nowMs,
+    });
+    ungovernedSock.addEventListener("close", () => ungovernedClosed.resolve());
+    await ungovernedClosed.promise;
+    expect(ungovernedSock.isOverCap).toBe(false);
+    expect(ungovernedSock.peekReconnectDelayMs()).toBeNull();
+    expect(ungovernedSock.getBackoffAttempt()).toBe(1);
+    expect(ungovernedSock.peekReconnectDelayMs()).toBeNull();
+    expect(ungovernedSock.getBackoffAttempt()).toBe(1);
+
+    gov.dispose();
+  });
+
+  it("returns remaining OverCap delay from peekReconnectDelayMs() and clears to null once expired (governed and ungoverned)", async () => {
+    let nowMs = 20_000;
+    const gov = createMobileSocketGovernor({ now: () => nowMs, random: () => 0.5 });
+
+    // 1. Governed OverCap 4430 close (even without passing `now` to PenSocket)
+    const closes: Array<(event: { socketId: string; code: number; reason: string; clean: boolean; error?: string }) => void> = [];
+    native.openSocket.mockReset().mockResolvedValueOnce("peek-cap-gov-sock");
+    native.onSocketMessage.mockImplementation(() => ({ remove() {} }));
+    native.onSocketClose.mockImplementation((_id: string, cb: (event: { socketId: string; code: number; reason: string; clean: boolean; error?: string }) => void) => {
+      closes.push(cb);
+      return { remove() {} };
+    });
+    const openedGov = deferred<void>();
+    const govCapSock = new PenSocket({
+      nodeId: "peek-cap-gov-close",
+      noisePub: "pub",
+      relays: ["wss://relay.example"],
+      loadNoiseKey: async () => "key",
+      governor: gov,
+    });
+    govCapSock.addEventListener("open", () => openedGov.resolve());
+    await openedGov.promise;
+    closes[0]!({ socketId: "peek-cap-gov-sock", code: 4430, reason: "ERR_PEN_OVER_CAP", clean: true });
+    expect(govCapSock.isOverCap).toBe(true);
+    expect(govCapSock.peekReconnectDelayMs()).toBeGreaterThanOrEqual(60_000);
+    const attemptAfterCap = govCapSock.getBackoffAttempt();
+    expect(govCapSock.peekReconnectDelayMs()).toBeGreaterThanOrEqual(60_000);
+    expect(govCapSock.getBackoffAttempt()).toBe(attemptAfterCap);
+
+    // Network path change resets backoff attempt to 0 while keeping active OverCap window enforced until expiry.
+    govCapSock.resetOnNetworkChange();
+    expect(govCapSock.getBackoffAttempt()).toBe(0);
+    expect(govCapSock.peekReconnectDelayMs()).toBeGreaterThanOrEqual(60_000);
+
+    // Once the 60s OverCap window expires, peekReconnectDelayMs() drops cleanly to null.
+    nowMs = 80_000;
+    expect(govCapSock.peekReconnectDelayMs()).toBeNull();
+
+    // 2. Ungoverned OverCap ERR_PEN_OVER_CAP dial failure counts down and expires to null
+    let ungovernedNow = 30_000;
+    const dialErr = Object.assign(
+      new Error("ERR_PEN_OVER_CAP: relay metered allowance reached (4430)"),
+      { code: "ERR_PEN_OVER_CAP" },
+    );
+    native.openSocket.mockReset().mockRejectedValueOnce(dialErr);
+    const dialClosed = deferred<void>();
+    const ungovernedCapSock = new PenSocket({
+      nodeId: "peek-cap-ungoverned-dial",
+      noisePub: "pub",
+      relays: ["wss://relay.example"],
+      loadNoiseKey: async () => "key",
+      now: () => ungovernedNow,
+    });
+    ungovernedCapSock.addEventListener("close", () => dialClosed.resolve());
+    await dialClosed.promise;
+    expect(ungovernedCapSock.isOverCap).toBe(true);
+    expect(ungovernedCapSock.peekReconnectDelayMs()).toBe(60_000);
+    const ungovernedAttempt = ungovernedCapSock.getBackoffAttempt();
+    ungovernedNow = 55_000;
+    expect(ungovernedCapSock.peekReconnectDelayMs()).toBe(35_000);
+    expect(ungovernedCapSock.getBackoffAttempt()).toBe(ungovernedAttempt);
+    ungovernedNow = 90_000;
+    expect(ungovernedCapSock.peekReconnectDelayMs()).toBeNull();
+
+    gov.dispose();
+  });
 });

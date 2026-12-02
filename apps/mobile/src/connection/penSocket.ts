@@ -148,9 +148,33 @@ export class PenSocket implements Socket.WebSocketLike {
     return delay;
   }
 
-  /** Returns the already-computed reconnect delay without advancing backoff state. */
+  /**
+   * Returns the remaining OverCap reconnect backoff delay without advancing backoff state,
+   * or `null` when no OverCap backoff window is active.
+   */
   peekReconnectDelayMs(): number | null {
-    return this.lastReconnectDelayMs;
+    const nowMs = this.options.now?.() ?? Date.now();
+    if (this.options.governor !== undefined) {
+      const governorUntil = this.options.governor.getOverCapUntilMs(this.options.nodeId);
+      if (governorUntil === null) {
+        return null;
+      }
+      const remaining = governorUntil - nowMs;
+      if (remaining > 0) {
+        return remaining;
+      }
+      // Governor confirmed an active OverCap window under its own clock, which can differ
+      // from Date.now() when a custom governor clock is injected without `options.now`.
+      return this.lastReconnectDelayMs !== null && this.lastReconnectDelayMs >= PEN_OVER_CAP_BACKOFF_MS
+        ? this.lastReconnectDelayMs
+        : PEN_OVER_CAP_BACKOFF_MS;
+    }
+    const ungovernedUntil = getUngovernedOverCapUntilMs(this.options.nodeId, nowMs);
+    if (ungovernedUntil === null) {
+      return null;
+    }
+    const remaining = ungovernedUntil - nowMs;
+    return remaining > 0 ? remaining : null;
   }
 
   private recordOverCap(): void {

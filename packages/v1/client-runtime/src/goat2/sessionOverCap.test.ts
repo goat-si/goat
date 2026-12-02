@@ -1,15 +1,18 @@
 import { expect, it } from "@effect/vitest";
 import { EnvironmentId } from "@goat/contracts";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
+import { vi } from "vite-plus/test";
 import { Connectivity } from "../connection/connectivity.ts";
 import { ConnectionDriver } from "../connection/driver.ts";
 import { Goat2PenConnectionTarget, type PreparedConnection } from "../connection/model.ts";
 import { make as makeEnvironmentSupervisor } from "../connection/supervisor.ts";
-import { ConnectionWakeups } from "../connection/wakeups.ts";
+import { ConnectionWakeups, type ConnectionWakeup } from "../connection/wakeups.ts";
 import { makeGoat2RpcSession } from "./session.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
 
@@ -152,6 +155,370 @@ it.effect("wires 4430 OverCap backoff floor into the live EnvironmentSupervisor 
         yield* Effect.yieldNow;
       }
       expect(attempts).toBe(2);
+    }),
+  ),
+);
+
+it("does not attach retryAfterMillis or inspect socket backoff on non-OverCap close, dial failure, or probe failure", async () => {
+  const prepared = makePrepared();
+
+  // 1. Non-OverCap closes (1006, 1001, 1000) never attach retryAfterMillis or call socket backoff getters.
+  for (const [code, reason] of [
+    [1006, ""],
+    [1001, "going away"],
+    [1000, "normal"],
+  ] as const) {
+    const host = makeHostDouble();
+    const peekReconnectDelayMs = vi.fn(() => 25_000);
+    const getReconnectDelayMs = vi.fn(() => 25_000);
+    const penLikeSocket = Object.assign(host.socket, {
+      isOverCap: false,
+      peekReconnectDelayMs,
+      getReconnectDelayMs,
+    });
+    const error = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const session = yield* makeGoat2RpcSession(prepared, penLikeSocket, {
+            recordIdentity: false,
+            subscribeProvidersOnConnect: false,
+          });
+          yield* session.ready;
+          host.drop(code, reason);
+          return yield* Effect.flip(session.closed);
+        }),
+      ),
+    );
+    expect(error).toMatchObject({
+      _tag: "ConnectionTransientError",
+      reason: "transport",
+    });
+    expect(error._tag === "ConnectionTransientError" ? error.retryAfterMillis : "wrong").toBeUndefined();
+    expect(peekReconnectDelayMs).not.toHaveBeenCalled();
+    expect(getReconnectDelayMs).not.toHaveBeenCalled();
+  }
+
+  // 2. Non-OverCap dial failure never attaches retryAfterMillis or calls socket backoff getters.
+  const dialHost = makeHostDouble({ hello: undefined });
+  const dialPeek = vi.fn(() => 25_000);
+  const dialGet = vi.fn(() => 25_000);
+  const dialSocket = Object.assign(dialHost.socket, {
+    isOverCap: false,
+    failure: Object.assign(new Error("ERR_PEN_UNREACHABLE: dial failed"), {
+      code: "ERR_PEN_UNREACHABLE",
+    }),
+    peekReconnectDelayMs: dialPeek,
+    getReconnectDelayMs: dialGet,
+  });
+  const dialError = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const session = yield* makeGoat2RpcSession(prepared, dialSocket, {
+          recordIdentity: false,
+          subscribeProvidersOnConnect: false,
+        });
+        dialHost.drop(1006, "");
+        return yield* Effect.flip(session.ready);
+      }),
+    ),
+  );
+  expect(dialError).toMatchObject({
+    _tag: "ConnectionTransientError",
+    reason: "transport",
+  });
+  expect(dialError._tag === "ConnectionTransientError" ? dialError.retryAfterMillis : "wrong").toBeUndefined();
+  expect(dialPeek).not.toHaveBeenCalled();
+  expect(dialGet).not.toHaveBeenCalled();
+
+  // 3. Probe after a non-OverCap close carries no retryAfterMillis; probe after 4430 OverCap carries >= 60_000.
+  const nonCapProbeHost = makeHostDouble();
+  const probePeek = vi.fn(() => 25_000);
+  const probeGet = vi.fn(() => 25_000);
+  const nonCapProbeSocket = Object.assign(nonCapProbeHost.socket, {
+    isOverCap: false,
+    peekReconnectDelayMs: probePeek,
+    getReconnectDelayMs: probeGet,
+  });
+  const nonCapProbeError = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const session = yield* makeGoat2RpcSession(prepared, nonCapProbeSocket, {
+          recordIdentity: false,
+          subscribeProvidersOnConnect: false,
+        });
+        yield* session.ready;
+        nonCapProbeHost.drop(1006, "");
+        return yield* Effect.flip(session.probe);
+      }),
+    ),
+  );
+  expect(nonCapProbeError).toMatchObject({
+    _tag: "ConnectionTransientError",
+    reason: "transport",
+  });
+  expect(
+    nonCapProbeError._tag === "ConnectionTransientError" ? nonCapProbeError.retryAfterMillis : "wrong",
+  ).toBeUndefined();
+  expect(probePeek).not.toHaveBeenCalled();
+  expect(probeGet).not.toHaveBeenCalled();
+
+  const overCapProbeHost = makeHostDouble();
+  const overCapProbeSocket = Object.assign(overCapProbeHost.socket, {
+    isOverCap: true,
+    peekReconnectDelayMs: () => 62_500,
+  });
+  const overCapProbeError = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const session = yield* makeGoat2RpcSession(prepared, overCapProbeSocket, {
+          recordIdentity: false,
+          subscribeProvidersOnConnect: false,
+        });
+        yield* session.ready;
+        overCapProbeHost.drop(4430, "ERR_PEN_OVER_CAP");
+        return yield* Effect.flip(session.probe);
+      }),
+    ),
+  );
+  expect(overCapProbeError).toMatchObject({
+    _tag: "ConnectionTransientError",
+    reason: "transport",
+    retryAfterMillis: 62_500,
+  });
+});
+
+it.effect("reconnects immediately on non-OverCap failedProbe while still backing off 60s on OverCap 4430 failedProbe", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const prepared = makePrepared();
+      const wakeupsQueue = yield* Queue.unbounded<ConnectionWakeup>();
+      const peekSpy = vi.fn(() => 25_000);
+      const getSpy = vi.fn(() => 25_000);
+      let attempts = 0;
+      const hosts: Array<{
+        readonly host: ReturnType<typeof makeHostDouble>;
+        markClosing: () => void;
+      }> = [];
+      const phases: Array<string> = [];
+
+      const driver = ConnectionDriver.of({
+        connect: () =>
+          Effect.gen(function* () {
+            attempts += 1;
+            const host = makeHostDouble();
+            let closing = false;
+            hosts.push({ host, markClosing: () => { closing = true; } });
+            const penSocket = Object.create(host.socket, {
+              readyState: {
+                get: () => (closing ? 2 : host.socket.readyState),
+                enumerable: true,
+              },
+              isOverCap: { value: false, enumerable: true },
+              peekReconnectDelayMs: { value: peekSpy, enumerable: true },
+              getReconnectDelayMs: { value: getSpy, enumerable: true },
+            });
+            const session = yield* makeGoat2RpcSession(prepared, penSocket, {
+              recordIdentity: false,
+              subscribeProvidersOnConnect: false,
+            });
+            yield* session.ready;
+            return {
+              prepared,
+              session,
+              refusedRouteIds: [],
+              openProbeSocket: Effect.succeed({ probe: Effect.void, drainIo: Effect.void }),
+            };
+          }),
+        checkRoute: () => Effect.succeed("unchecked"),
+        checkHost: () => Effect.succeed("unchecked"),
+        preflight: () => Effect.succeed("ready"),
+      });
+
+      const supervisor = yield* makeEnvironmentSupervisor(
+        { target: prepared.target, profile: Option.none(), enabled: true },
+        { useFullJitterReconnectBackoff: true },
+      ).pipe(
+        Effect.provideService(ConnectionDriver, driver),
+        Effect.provideService(Connectivity, {
+          status: Effect.succeed("online" as const),
+          changes: Stream.empty,
+        }),
+        Effect.provideService(ConnectionWakeups, {
+          changes: Stream.fromQueue(wakeupsQueue),
+        }),
+      );
+
+      yield* SubscriptionRef.changes(supervisor.state).pipe(
+        Stream.runForEach((s) => Effect.sync(() => phases.push(s.phase))),
+        Effect.forkScoped,
+      );
+
+      yield* supervisor.connect;
+      for (let i = 0; i < 40; i++) {
+        if ((yield* SubscriptionRef.get(supervisor.state)).phase === "connected") break;
+        yield* Effect.yieldNow;
+      }
+      expect((yield* SubscriptionRef.get(supervisor.state)).phase).toBe("connected");
+      expect(attempts).toBe(1);
+
+      // Simulate a half-closed socket discovered during wakeup probe so session.probe fails and leaves probeUnanswered = true.
+      hosts[0]!.markClosing();
+      yield* Queue.offer(wakeupsQueue, "application-active-probe");
+      for (let i = 0; i < 20; i++) {
+        yield* Effect.yieldNow;
+      }
+
+      // Drop socket with non-OverCap 1006: must reconnect IMMEDIATELY without entering backoff or advancing TestClock.
+      phases.length = 0;
+      hosts[0]!.host.drop(1006, "");
+      for (let i = 0; i < 60; i++) {
+        if (attempts >= 2 && (yield* SubscriptionRef.get(supervisor.state)).phase === "connected") {
+          break;
+        }
+        yield* Effect.yieldNow;
+      }
+      expect(attempts).toBe(2);
+      expect((yield* SubscriptionRef.get(supervisor.state)).phase).toBe("connected");
+      expect(phases).not.toContain("backoff");
+      expect(peekSpy).not.toHaveBeenCalled();
+      expect(getSpy).not.toHaveBeenCalled();
+
+      // Now verify the exact same failedProbe path with OverCap 4430 still enforces >= 60s backoff.
+      hosts[1]!.markClosing();
+      yield* Queue.offer(wakeupsQueue, "application-active-probe");
+      for (let i = 0; i < 20; i++) {
+        yield* Effect.yieldNow;
+      }
+      const nowBeforeOverCap = yield* Clock.currentTimeMillis;
+      hosts[1]!.host.drop(4430, "ERR_PEN_OVER_CAP");
+      for (let i = 0; i < 60; i++) {
+        if ((yield* SubscriptionRef.get(supervisor.state)).phase === "backoff") break;
+        yield* Effect.yieldNow;
+      }
+      const overCapState = yield* SubscriptionRef.get(supervisor.state);
+      expect(overCapState.phase).toBe("backoff");
+      expect((overCapState.retryAt ?? 0) - nowBeforeOverCap).toBeGreaterThanOrEqual(60_000);
+      expect(attempts).toBe(2);
+    }),
+  ),
+);
+
+it.effect("preserves 2s wake-window retry, single supervisor Full-Jitter backoff, and immediate retryNow on non-OverCap disconnects", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const prepared = makePrepared();
+      const wakeupsQueue = yield* Queue.unbounded<ConnectionWakeup>();
+      const peekSpy = vi.fn(() => 25_000);
+      const getSpy = vi.fn(() => 25_000);
+      let attempts = 0;
+      let latestHost: ReturnType<typeof makeHostDouble> | undefined;
+
+      const driver = ConnectionDriver.of({
+        connect: () =>
+          Effect.gen(function* () {
+            attempts += 1;
+            const host = makeHostDouble();
+            latestHost = host;
+            const penSocket = Object.assign(host.socket, {
+              isOverCap: false,
+              peekReconnectDelayMs: peekSpy,
+              getReconnectDelayMs: getSpy,
+            });
+            const session = yield* makeGoat2RpcSession(prepared, penSocket, {
+              recordIdentity: false,
+              subscribeProvidersOnConnect: false,
+            });
+            yield* session.ready;
+            return {
+              prepared,
+              session,
+              refusedRouteIds: [],
+              openProbeSocket: Effect.succeed({ probe: Effect.void, drainIo: Effect.void }),
+            };
+          }),
+        checkRoute: () => Effect.succeed("unchecked"),
+        checkHost: () => Effect.succeed("unchecked"),
+        preflight: () => Effect.succeed("ready"),
+      });
+
+      const supervisor = yield* makeEnvironmentSupervisor(
+        { target: prepared.target, profile: Option.none(), enabled: true },
+        { useFullJitterReconnectBackoff: true },
+      ).pipe(
+        Effect.provideService(ConnectionDriver, driver),
+        Effect.provideService(Connectivity, {
+          status: Effect.succeed("online" as const),
+          changes: Stream.empty,
+        }),
+        Effect.provideService(ConnectionWakeups, {
+          changes: Stream.fromQueue(wakeupsQueue),
+        }),
+      );
+
+      yield* supervisor.connect;
+      for (let i = 0; i < 40; i++) {
+        if ((yield* SubscriptionRef.get(supervisor.state)).phase === "connected") break;
+        yield* Effect.yieldNow;
+      }
+      expect(attempts).toBe(1);
+
+      // 1. Trigger application-active-long wake window; dropping attempt 1 with non-OverCap 1006 must retry in 2,000ms (not 25,000ms).
+      yield* Queue.offer(wakeupsQueue, "application-active-long");
+      for (let i = 0; i < 20; i++) {
+        yield* Effect.yieldNow;
+      }
+      const wakeDropNow = yield* Clock.currentTimeMillis;
+      latestHost?.drop(1006, "");
+      for (let i = 0; i < 60; i++) {
+        if ((yield* SubscriptionRef.get(supervisor.state)).phase === "backoff") {
+          break;
+        }
+        yield* Effect.yieldNow;
+      }
+      const wakeBackoffState = yield* SubscriptionRef.get(supervisor.state);
+      expect(attempts).toBe(1);
+      expect(wakeBackoffState.phase).toBe("backoff");
+      expect((wakeBackoffState.retryAt ?? 0) - wakeDropNow).toBe(2_000);
+      expect(peekSpy).not.toHaveBeenCalled();
+      expect(getSpy).not.toHaveBeenCalled();
+
+      // Advancing 2 seconds connects attempt 2 cleanly (and clears the wake window).
+      yield* TestClock.adjust("2 seconds");
+      for (let i = 0; i < 60; i++) {
+        if (attempts >= 2 && (yield* SubscriptionRef.get(supervisor.state)).phase === "connected") {
+          break;
+        }
+        yield* Effect.yieldNow;
+      }
+      expect(attempts).toBe(2);
+      expect((yield* SubscriptionRef.get(supervisor.state)).phase).toBe("connected");
+
+      // 2. Normal non-OverCap disconnect uses ONLY supervisor's single Full-Jitter sample (<= 300ms ceiling at attempt 0),
+      //    NOT socket's 25,000ms delay, and retryNow reconnects immediately.
+      const normalDropNow = yield* Clock.currentTimeMillis;
+      latestHost!.drop(1006, "");
+      for (let i = 0; i < 60; i++) {
+        if ((yield* SubscriptionRef.get(supervisor.state)).phase === "backoff") break;
+        yield* Effect.yieldNow;
+      }
+      const normalBackoffState = yield* SubscriptionRef.get(supervisor.state);
+      expect(normalBackoffState.phase).toBe("backoff");
+      const delayMs = (normalBackoffState.retryAt ?? 0) - normalDropNow;
+      expect(delayMs).toBeGreaterThanOrEqual(0);
+      expect(delayMs).toBeLessThanOrEqual(300);
+      expect(peekSpy).not.toHaveBeenCalled();
+      expect(getSpy).not.toHaveBeenCalled();
+
+      // retryNow reconnects immediately without waiting out backoff.
+      yield* supervisor.retryNow;
+      for (let i = 0; i < 60; i++) {
+        if (attempts >= 3 && (yield* SubscriptionRef.get(supervisor.state)).phase === "connected") {
+          break;
+        }
+        yield* Effect.yieldNow;
+      }
+      expect(attempts).toBe(3);
+      expect((yield* SubscriptionRef.get(supervisor.state)).phase).toBe("connected");
     }),
   ),
 );

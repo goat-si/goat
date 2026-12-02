@@ -8,6 +8,7 @@ mod probe;
 mod session;
 mod text_generation;
 
+pub use extension::PI_GOAT_MCP_EXTENSION_SOURCE;
 pub use session::{PiFactory, PiProfile};
 
 pub(super) const LAUNCH_VALUE_OPTIONS: &[&str] = &[
