@@ -18,9 +18,16 @@ pub mod transport;
 pub mod types;
 pub mod wire;
 
-pub use node::{ControlNode, ControlTimings, NodeConfig};
-pub use state::{Command, ControlEntry, ControlState, MachineId, Response};
+pub use node::{ControlAccess, ControlAuthorizer, ControlNode, ControlTimings, NodeConfig};
+pub use state::{
+    Command, ControlEntry, ControlState, MAX_ENTRY_BYTES, MAX_INLINE_PAYLOAD_BYTES,
+    MAX_METADATA_STRING_BYTES, MAX_SNAPSHOT_CHUNKS, MAX_SNAPSHOT_COMPRESSED_BYTES,
+    MAX_SNAPSHOT_UNCOMPRESSED_BYTES, MAX_STATE_BUDGET_BYTES, MachineId, Response,
+    SNAPSHOT_CHUNK_BYTES,
+};
 pub use transport::{
-    ControlTransport, RaftReply, RaftRequest, RaftResponse, RaftRpc, TransportError,
+    ControlClient, ControlProposeReply, ControlTransport, ControlWatchReply, ForwardError,
+    RaftReply, RaftRequest, RaftResponse, RaftRpc, SnapshotChunkReply, SnapshotReceiver,
+    TransportError, WatchError, WatchUpdate,
 };
 pub use types::{NodeId, TypeConfig};

@@ -432,7 +432,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	d.startDirect(ctx)
 	d.spawn(func() { d.addrsLoop(ctx) })
 	if d.opt.SyncEvery > 0 {
-		d.spawn(func() { d.everyJittered(ctx, d.opt.SyncEvery, func() { d.pushAll(ctx) }) })
+		d.spawn(func() { d.everyJittered(ctx, d.opt.SyncEvery, func() { d.pushPeriodic(ctx) }) })
 	}
 	d.spawn(func() {
 		d.every(ctx, logCapEvery, func() {

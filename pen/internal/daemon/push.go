@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	randv2 "math/rand/v2"
 	"slices"
 	"sort"
 	"sync"
@@ -21,6 +22,12 @@ const (
 	pushTimeout = 30 * time.Second
 	// DefaultPushConcurrency caps how many member pushes run concurrently in pushWithin.
 	DefaultPushConcurrency = 8
+	// DefaultGossipThreshold is the peer count above which periodic background sync uses bounded
+	// gossip fan-out instead of pushing to every peer on every tick.
+	DefaultGossipThreshold = 32
+	// DefaultGossipFanout caps the random peer sample per periodic background sync tick on meshes
+	// larger than DefaultGossipThreshold peers.
+	DefaultGossipFanout = 16
 )
 
 // PushResult is one member's answer to a push.
@@ -34,6 +41,30 @@ type PushResult struct {
 // pushAll syncs with every other member with bounded concurrency.
 func (d *Daemon) pushAll(ctx context.Context) []PushResult {
 	return d.pushTo(ctx, d.view().SortedMembers())
+}
+
+// pushPeriodic runs one periodic background sync tick: deterministic full push for small meshes
+// (<= DefaultGossipThreshold peers) and bounded random gossip fan-out for larger meshes.
+func (d *Daemon) pushPeriodic(ctx context.Context) []PushResult {
+	return d.pushTo(ctx, selectPeriodicTargets(d.nodeID, d.view().SortedMembers()))
+}
+
+func selectPeriodicTargets(selfID string, members []mesh.Member) []mesh.Member {
+	peers := make([]mesh.Member, 0, len(members))
+	for _, m := range members {
+		if m.NodeID != selfID {
+			peers = append(peers, m)
+		}
+	}
+	if len(peers) <= DefaultGossipThreshold {
+		return peers
+	}
+	fanout := min(DefaultGossipFanout, len(peers))
+	for i := range fanout {
+		j := i + randv2.IntN(len(peers)-i)
+		peers[i], peers[j] = peers[j], peers[i]
+	}
+	return peers[:fanout]
 }
 
 func (d *Daemon) pushTo(ctx context.Context, members []mesh.Member) []PushResult {

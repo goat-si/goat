@@ -469,12 +469,40 @@ fn snapshots_are_versioned() {
             },
         ),
     );
+    // Binary zstd v2 format round-trips and carries SNAPSHOT_VERSION == 2.
+    assert_eq!(SNAPSHOT_VERSION, 2);
     let bytes = encode_snapshot(&s);
-    assert!(bytes.starts_with(br#"{"state":"#) || bytes.starts_with(br#"{"v":1"#));
-    assert_eq!(decode_snapshot(&bytes).expect("decodes"), s);
-    let newer = br#"{"v":2,"state":{"whatever":true}}"#;
-    let err = decode_snapshot(newer).expect_err("newer format refused");
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(&bytes[..4], &SNAPSHOT_MAGIC);
+    assert_eq!(u16::from_le_bytes([bytes[4], bytes[5]]), SNAPSHOT_VERSION);
+    assert_eq!(decode_snapshot(&bytes).expect("decodes v2"), s);
+
+    // Legacy JSON v1 snapshot still decodes cleanly.
+    let legacy_v1 = serde_json::to_vec(&serde_json::json!({ "v": 1, "state": &s })).expect("json");
+    assert_eq!(decode_snapshot(&legacy_v1).expect("decodes legacy v1"), s);
+
+    // Newer binary v3, invalid binary v1, and newer JSON v3 are all refused.
+    let mut newer_bin = bytes.clone();
+    newer_bin[4..6].copy_from_slice(&(SNAPSHOT_VERSION + 1).to_le_bytes());
+    assert_eq!(
+        decode_snapshot(&newer_bin).expect_err("v3 bin").kind(),
+        std::io::ErrorKind::InvalidData
+    );
+    let mut old_bin_v1 = bytes.clone();
+    old_bin_v1[4..6].copy_from_slice(&1u16.to_le_bytes());
+    assert_eq!(
+        decode_snapshot(&old_bin_v1).expect_err("v1 bin").kind(),
+        std::io::ErrorKind::InvalidData
+    );
+    let newer_json = br#"{"v":3,"state":{"whatever":true}}"#;
+    assert_eq!(
+        decode_snapshot(newer_json).expect_err("v3 json").kind(),
+        std::io::ErrorKind::InvalidData
+    );
+    let json_v2 = serde_json::to_vec(&serde_json::json!({ "v": 2, "state": &s })).expect("json");
+    assert_eq!(
+        decode_snapshot(&json_v2).expect_err("v2 json").kind(),
+        std::io::ErrorKind::InvalidData
+    );
 }
 
 #[test]
@@ -993,4 +1021,518 @@ fn lineages_order_by_number_then_promotion_id() {
         "same number: the promotion id breaks the tie"
     );
     assert!(b < a.next("x"));
+}
+
+#[test]
+fn inline_payload_cap_rejects_oversized_placement_and_desired_without_mutating() {
+    let mut s = ControlState::default();
+    let at_cap = "a".repeat(MAX_INLINE_PAYLOAD_BYTES);
+    let over_cap = "b".repeat(MAX_INLINE_PAYLOAD_BYTES + 1);
+
+    // Exactly at 64 KiB succeeds.
+    assert!(matches!(
+        s.apply(
+            1,
+            &entry(
+                10,
+                Command::PlacementResolve {
+                    owner_key: "ok-owner".into(),
+                    target: "m1".into(),
+                    payload_json: at_cap.clone(),
+                },
+            ),
+        ),
+        Response::Placement(Resolved::Created { .. })
+    ));
+    assert_eq!(
+        s.apply(
+            2,
+            &entry(
+                11,
+                Command::DesiredSet {
+                    key: "ok-desired".into(),
+                    spec_json: at_cap,
+                    expected: None,
+                },
+            ),
+        ),
+        Response::Desired { generation: 2 }
+    );
+
+    let placements_before = s.placements.clone();
+    let desired_before = s.desired.clone();
+
+    // 64 KiB + 1 byte is rejected without mutating placement or desired maps.
+    assert_eq!(
+        s.apply(
+            3,
+            &entry(
+                12,
+                Command::PlacementResolve {
+                    owner_key: "too-big-owner".into(),
+                    target: "m1".into(),
+                    payload_json: over_cap.clone(),
+                },
+            ),
+        ),
+        Response::PayloadTooLarge {
+            max_bytes: MAX_INLINE_PAYLOAD_BYTES,
+            actual_bytes: MAX_INLINE_PAYLOAD_BYTES + 1,
+        }
+    );
+    assert_eq!(
+        s.apply(
+            4,
+            &entry(
+                13,
+                Command::DesiredSet {
+                    key: "too-big-desired".into(),
+                    spec_json: over_cap,
+                    expected: None,
+                },
+            ),
+        ),
+        Response::PayloadTooLarge {
+            max_bytes: MAX_INLINE_PAYLOAD_BYTES,
+            actual_bytes: MAX_INLINE_PAYLOAD_BYTES + 1,
+        }
+    );
+    assert_eq!(s.placements, placements_before);
+    assert_eq!(s.desired, desired_before);
+}
+
+#[test]
+fn binary_zstd_snapshot_compresses_state_and_defends_against_corrupt_and_zip_bombs() {
+    let mut s = ControlState::default();
+    let spec = "x".repeat(4096);
+    for i in 0..64u64 {
+        s.apply(
+            i + 1,
+            &entry(
+                100 + i,
+                Command::DesiredSet {
+                    key: format!("k-{i}"),
+                    spec_json: spec.clone(),
+                    expected: None,
+                },
+            ),
+        );
+    }
+    let raw_json_len = serde_json::to_vec(&s).expect("json").len();
+    let encoded = encode_snapshot(&s);
+    assert!(
+        encoded.len() < raw_json_len / 10,
+        "expected strong zstd compression: encoded={} raw={}",
+        encoded.len(),
+        raw_json_len
+    );
+    assert_eq!(decode_snapshot(&encoded).expect("decode"), s);
+
+    // Reject truncated header, bad magic, version 0, corrupt zstd body.
+    assert_eq!(
+        decode_snapshot(b"G2C").expect_err("truncated").kind(),
+        std::io::ErrorKind::InvalidData
+    );
+    let mut bad_magic = encoded.clone();
+    bad_magic[0] = b'X';
+    assert_eq!(
+        decode_snapshot(&bad_magic).expect_err("magic").kind(),
+        std::io::ErrorKind::InvalidData
+    );
+    let mut v0 = encoded.clone();
+    v0[4..6].copy_from_slice(&0u16.to_le_bytes());
+    assert_eq!(
+        decode_snapshot(&v0).expect_err("v0").kind(),
+        std::io::ErrorKind::InvalidData
+    );
+    let mut corrupt = Vec::new();
+    corrupt.extend_from_slice(&SNAPSHOT_MAGIC);
+    corrupt.extend_from_slice(&SNAPSHOT_VERSION.to_le_bytes());
+    corrupt.extend_from_slice(&[0xff, 0x00, 0xab, 0xcd]);
+    assert_eq!(
+        decode_snapshot(&corrupt).expect_err("corrupt").kind(),
+        std::io::ErrorKind::InvalidData
+    );
+
+    // Reject oversized compressed payload directly.
+    let too_big_compressed = vec![0u8; MAX_SNAPSHOT_COMPRESSED_BYTES + 1];
+    assert_eq!(
+        decode_snapshot(&too_big_compressed)
+            .expect_err("oversized compressed")
+            .kind(),
+        std::io::ErrorKind::InvalidData
+    );
+
+    // Zip-bomb defense: small compressed payload expanding past MAX_SNAPSHOT_UNCOMPRESSED_BYTES.
+    let bomb_plain = vec![b' '; MAX_SNAPSHOT_UNCOMPRESSED_BYTES + 4096];
+    let bomb_zstd = zstd::encode_all(&bomb_plain[..], 3).expect("compress bomb");
+    assert!(
+        bomb_zstd.len() < 64 * 1024,
+        "bomb must fit well below compressed cap"
+    );
+    let mut bomb = Vec::with_capacity(6 + bomb_zstd.len());
+    bomb.extend_from_slice(&SNAPSHOT_MAGIC);
+    bomb.extend_from_slice(&SNAPSHOT_VERSION.to_le_bytes());
+    bomb.extend_from_slice(&bomb_zstd);
+    let err = decode_snapshot(&bomb).expect_err("zip bomb rejected");
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+}
+
+fn pseudo_random_ascii(seed: u64, len: usize) -> String {
+    let mut x = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut out = String::with_capacity(len);
+    for _ in 0..len {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        let ch = b'!' + ((x % 93) as u8);
+        out.push(ch as char);
+    }
+    out
+}
+
+#[test]
+fn state_budget_caps_incompressible_growth_below_snapshot_limits_and_frees_on_remove() {
+    let mut s = ControlState::default();
+    let mut inserted = Vec::new();
+    let mut hit_full = false;
+
+    for i in 0..200u64 {
+        let key = format!("blob-{i:03}");
+        let spec = pseudo_random_ascii(500 + i, MAX_INLINE_PAYLOAD_BYTES);
+        match s.apply(
+            i + 1,
+            &entry(
+                1000 + i,
+                Command::DesiredSet {
+                    key: key.clone(),
+                    spec_json: spec,
+                    expected: None,
+                },
+            ),
+        ) {
+            Response::Desired { generation } => inserted.push((key, generation)),
+            Response::StateFull {
+                max_bytes,
+                estimated_bytes,
+            } => {
+                assert_eq!(max_bytes, MAX_STATE_BUDGET_BYTES);
+                assert!(estimated_bytes <= MAX_STATE_BUDGET_BYTES);
+                hit_full = true;
+                break;
+            }
+            other => panic!("unexpected response: {other:?}"),
+        }
+    }
+    assert!(hit_full, "expected StateFull before 200 x 64 KiB entries");
+    assert!(
+        !inserted.is_empty(),
+        "must accept entries up to state budget"
+    );
+
+    // Even at full budget with incompressible 64 KiB blobs, snapshot encoding stays well inside
+    // both uncompressed (16 MiB) and compressed (8 MiB) caps.
+    let raw_json = serde_json::to_vec(&s).expect("json");
+    assert!(
+        raw_json.len() < MAX_SNAPSHOT_UNCOMPRESSED_BYTES,
+        "raw json {} >= uncompressed cap",
+        raw_json.len()
+    );
+    let encoded = try_encode_snapshot(&s).expect("snapshot encodes cleanly at full budget");
+    assert!(
+        encoded.len() < MAX_SNAPSHOT_COMPRESSED_BYTES,
+        "compressed {} >= compressed cap",
+        encoded.len()
+    );
+    assert_eq!(decode_snapshot(&encoded).expect("decode"), s);
+
+    // State-freeing command (DesiredRemove) is always allowed at full budget, and frees space
+    // so subsequent writes succeed again.
+    let (freed_key, freed_gen) = inserted.pop().expect("at least one entry");
+    assert_eq!(
+        s.apply(
+            500,
+            &entry(
+                2000,
+                Command::DesiredRemove {
+                    key: freed_key,
+                    expected: freed_gen,
+                },
+            ),
+        ),
+        Response::Desired {
+            generation: freed_gen
+        }
+    );
+    let new_spec = pseudo_random_ascii(999, MAX_INLINE_PAYLOAD_BYTES);
+    assert_eq!(
+        s.apply(
+            501,
+            &entry(
+                2001,
+                Command::DesiredSet {
+                    key: "after-free".into(),
+                    spec_json: new_spec,
+                    expected: None,
+                },
+            ),
+        ),
+        Response::Desired { generation: 501 }
+    );
+}
+
+#[test]
+fn json_str_len_matches_serde_json_byte_for_byte() {
+    for b in 0u8..=0x7f {
+        let s = String::from(b as char);
+        let actual = serde_json::to_string(&s).expect("json").len();
+        assert_eq!(
+            json_str_len(&s),
+            actual,
+            "mismatch for ASCII byte 0x{b:02x}"
+        );
+    }
+    for sample in [
+        "",
+        "plain-ascii-123",
+        "\"quoted\"\\backslash\n\r\t\x08\x0c",
+        "\u{0000}\u{0001}\u{001f}",
+        "unicode-한글-🚀-é",
+    ] {
+        let actual = serde_json::to_string(sample).expect("json").len();
+        assert_eq!(json_str_len(sample), actual, "mismatch for {sample:?}");
+    }
+}
+
+#[test]
+fn control_character_payloads_cannot_exceed_snapshot_caps() {
+    let mut s = ControlState::default();
+    let ctrl_payload = "\u{0001}".repeat(15 * 1024);
+    let mut accepted = 0u64;
+    let mut hit_full = false;
+
+    for i in 0..500u64 {
+        match s.apply(
+            i + 1,
+            &entry(
+                1000 + i,
+                Command::PlacementResolve {
+                    owner_key: format!("owner-{i:04}"),
+                    target: "m1".into(),
+                    payload_json: ctrl_payload.clone(),
+                },
+            ),
+        ) {
+            Response::Placement(Resolved::Created { .. }) => accepted += 1,
+            Response::StateFull {
+                max_bytes,
+                estimated_bytes,
+            } => {
+                assert_eq!(max_bytes, MAX_STATE_BUDGET_BYTES);
+                assert!(estimated_bytes <= MAX_STATE_BUDGET_BYTES);
+                hit_full = true;
+                break;
+            }
+            other => panic!("unexpected response: {other:?}"),
+        }
+    }
+    assert!(hit_full, "control-character payloads must hit StateFull");
+    assert!(accepted > 0 && accepted < 100, "accepted={accepted}");
+
+    let raw_json = serde_json::to_vec(&s).expect("json");
+    assert!(
+        raw_json.len() <= s.estimated_bytes(),
+        "raw json {} exceeded estimated_bytes {}",
+        raw_json.len(),
+        s.estimated_bytes()
+    );
+    assert!(
+        raw_json.len() <= MAX_STATE_BUDGET_BYTES,
+        "raw json {} exceeded state budget {}",
+        raw_json.len(),
+        MAX_STATE_BUDGET_BYTES
+    );
+    let encoded = try_encode_snapshot(&s).expect("snapshot must encode cleanly");
+    assert!(encoded.len() < MAX_SNAPSHOT_COMPRESSED_BYTES);
+    assert_eq!(decode_snapshot(&encoded).expect("decode"), s);
+}
+
+#[test]
+fn placement_metadata_commands_enforce_field_caps_and_state_budget() {
+    let mut s = ControlState::default();
+    let create = s.apply(
+        1,
+        &entry(
+            100,
+            Command::PlacementResolve {
+                owner_key: "o1".into(),
+                target: "m1".into(),
+                payload_json: "{}".into(),
+            },
+        ),
+    );
+    assert!(matches!(
+        create,
+        Response::Placement(Resolved::Created { .. })
+    ));
+
+    // Oversized thread_id, run_id, and decided_by are refused without mutating state.
+    let huge = "x".repeat(MAX_METADATA_STRING_BYTES + 1);
+    assert_eq!(
+        s.apply(
+            2,
+            &entry(
+                101,
+                Command::PlacementStarted {
+                    owner_key: "o1".into(),
+                    attempt: 1,
+                    thread_id: huge.clone(),
+                    run_id: None,
+                },
+            ),
+        ),
+        Response::PayloadTooLarge {
+            max_bytes: MAX_METADATA_STRING_BYTES,
+            actual_bytes: MAX_METADATA_STRING_BYTES + 1,
+        }
+    );
+    assert_eq!(
+        s.apply(
+            3,
+            &entry(
+                102,
+                Command::PlacementStarted {
+                    owner_key: "o1".into(),
+                    attempt: 1,
+                    thread_id: "ok".into(),
+                    run_id: Some(huge.clone()),
+                },
+            ),
+        ),
+        Response::PayloadTooLarge {
+            max_bytes: MAX_METADATA_STRING_BYTES,
+            actual_bytes: MAX_METADATA_STRING_BYTES + 1,
+        }
+    );
+    assert_eq!(
+        s.apply(
+            4,
+            &entry(
+                103,
+                Command::PlacementNotStarted {
+                    owner_key: "o1".into(),
+                    attempt: 1,
+                    thread_id: Some(huge.clone()),
+                },
+            ),
+        ),
+        Response::PayloadTooLarge {
+            max_bytes: MAX_METADATA_STRING_BYTES,
+            actual_bytes: MAX_METADATA_STRING_BYTES + 1,
+        }
+    );
+    assert_eq!(
+        s.apply(
+            5,
+            &entry(
+                104,
+                Command::PlacementRunAgain {
+                    owner_key: "o1".into(),
+                    attempt: 1,
+                    decided_by: huge,
+                },
+            ),
+        ),
+        Response::PayloadTooLarge {
+            max_bytes: MAX_METADATA_STRING_BYTES,
+            actual_bytes: MAX_METADATA_STRING_BYTES + 1,
+        }
+    );
+    assert_eq!(s.placements["o1"].attempts[0].state, AttemptState::Unknown);
+
+    // Fill state near the budget, then verify PlacementStarted/NotStarted/RunAgain obey StateFull.
+    let mut seq = 10u64;
+    let filler = "a".repeat(MAX_INLINE_PAYLOAD_BYTES);
+    loop {
+        match s.apply(
+            seq,
+            &entry(
+                1000 + seq,
+                Command::DesiredSet {
+                    key: format!("fill-{seq:04}"),
+                    spec_json: filler.clone(),
+                    expected: None,
+                },
+            ),
+        ) {
+            Response::Desired { .. } => seq += 1,
+            Response::StateFull { .. } => break,
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
+    // Top off the remaining slack with smaller entries so less than 4 KiB remains.
+    let small = "b".repeat(1024);
+    loop {
+        match s.apply(
+            seq,
+            &entry(
+                1000 + seq,
+                Command::DesiredSet {
+                    key: format!("pad-{seq:04}"),
+                    spec_json: small.clone(),
+                    expected: None,
+                },
+            ),
+        ) {
+            Response::Desired { .. } => seq += 1,
+            Response::StateFull { .. } => break,
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
+    let big_valid_meta = "z".repeat(MAX_METADATA_STRING_BYTES);
+    assert!(matches!(
+        s.apply(
+            seq + 1,
+            &entry(
+                5000,
+                Command::PlacementStarted {
+                    owner_key: "o1".into(),
+                    attempt: 1,
+                    thread_id: big_valid_meta.clone(),
+                    run_id: Some(big_valid_meta.clone()),
+                },
+            ),
+        ),
+        Response::StateFull { .. }
+    ));
+    assert!(matches!(
+        s.apply(
+            seq + 2,
+            &entry(
+                5001,
+                Command::PlacementNotStarted {
+                    owner_key: "o1".into(),
+                    attempt: 1,
+                    thread_id: Some(big_valid_meta.clone()),
+                },
+            ),
+        ),
+        Response::StateFull { .. }
+    ));
+    assert!(matches!(
+        s.apply(
+            seq + 3,
+            &entry(
+                5002,
+                Command::PlacementRunAgain {
+                    owner_key: "o1".into(),
+                    attempt: 1,
+                    decided_by: big_valid_meta,
+                },
+            ),
+        ),
+        Response::StateFull { .. }
+    ));
+    let encoded = try_encode_snapshot(&s).expect("snapshot encodes cleanly");
+    assert!(encoded.len() < MAX_SNAPSHOT_COMPRESSED_BYTES);
 }

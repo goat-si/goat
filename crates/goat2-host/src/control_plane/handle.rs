@@ -333,6 +333,7 @@ impl ControlPlaneHandle {
                 lineage: info.lineage.clone(),
                 timings: config.timings,
                 campaign: config.campaign,
+                authorizer: None,
             },
             transport,
             log,

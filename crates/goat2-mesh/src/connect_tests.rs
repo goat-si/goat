@@ -306,3 +306,27 @@ async fn a_freed_slot_always_shows_its_release() {
         assert_eq!(gate.in_flight(), 0);
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn dial_gate_for_mesh_size_scales_slots_for_100_to_1000_peers() {
+    assert_eq!(slots_for_mesh_size(4), DIAL_SLOTS);
+    assert_eq!(slots_for_mesh_size(32), DIAL_SLOTS);
+    assert_eq!(slots_for_mesh_size(100), 7);
+    assert_eq!(slots_for_mesh_size(512), MAX_DIAL_SLOTS);
+    assert_eq!(slots_for_mesh_size(1_000), MAX_DIAL_SLOTS);
+
+    let gate = DialGate::for_mesh_size(1_000);
+    let mut held = Vec::new();
+    for _ in 0..MAX_DIAL_SLOTS {
+        held.push(gate.admit(DialRank::Direct).await);
+    }
+    assert_eq!(gate.in_flight(), MAX_DIAL_SLOTS);
+    assert!(
+        tokio::time::timeout(MS(1), gate.admit(DialRank::Direct))
+            .await
+            .is_err(),
+        "capped at MAX_DIAL_SLOTS"
+    );
+    drop(held);
+    assert_eq!(gate.in_flight(), 0);
+}

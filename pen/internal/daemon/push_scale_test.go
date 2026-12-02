@@ -172,3 +172,50 @@ func TestDefaultSyncEveryIsDisabledAndExplicitSyncEveryRunsWithJitter(t *testing
 		t.Fatal("everyJittered did not stop after ctx cancel")
 	}
 }
+
+func TestSelectPeriodicTargetsUsesFullPushForSmallMeshAndGossipFanoutForLargeMesh(t *testing.T) {
+	// Small mesh (<= DefaultGossipThreshold): deterministic full peer list excluding self.
+	small := make([]mesh.Member, 0, DefaultGossipThreshold+1)
+	small = append(small, mesh.Member{NodeID: "self", Name: "self"})
+	for i := range DefaultGossipThreshold {
+		small = append(small, mesh.Member{NodeID: fmt.Sprintf("n-%03d", i), Name: fmt.Sprintf("m-%03d", i)})
+	}
+	gotSmall := selectPeriodicTargets("self", small)
+	if len(gotSmall) != DefaultGossipThreshold {
+		t.Fatalf("small mesh periodic targets = %d, want %d", len(gotSmall), DefaultGossipThreshold)
+	}
+	for _, m := range gotSmall {
+		if m.NodeID == "self" {
+			t.Fatal("small mesh periodic targets included self")
+		}
+	}
+
+	// Large mesh (> DefaultGossipThreshold): bounded gossip fan-out of DefaultGossipFanout distinct peers.
+	const total = 100
+	large := make([]mesh.Member, 0, total+1)
+	large = append(large, mesh.Member{NodeID: "self", Name: "self"})
+	for i := range total {
+		large = append(large, mesh.Member{NodeID: fmt.Sprintf("n-%03d", i), Name: fmt.Sprintf("m-%03d", i)})
+	}
+	seenAcrossTicks := map[string]bool{}
+	for range 20 {
+		got := selectPeriodicTargets("self", large)
+		if len(got) != DefaultGossipFanout {
+			t.Fatalf("large mesh periodic targets = %d, want %d", len(got), DefaultGossipFanout)
+		}
+		perTick := map[string]bool{}
+		for _, m := range got {
+			if m.NodeID == "self" {
+				t.Fatal("large mesh periodic targets included self")
+			}
+			if perTick[m.NodeID] {
+				t.Fatalf("duplicate peer %s in single gossip sample", m.NodeID)
+			}
+			perTick[m.NodeID] = true
+			seenAcrossTicks[m.NodeID] = true
+		}
+	}
+	if len(seenAcrossTicks) <= DefaultGossipFanout {
+		t.Fatalf("gossip sample did not vary across 20 ticks (only saw %d distinct peers)", len(seenAcrossTicks))
+	}
+}

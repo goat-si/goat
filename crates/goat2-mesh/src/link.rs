@@ -33,7 +33,7 @@ pub const OPEN_TIMEOUT: Duration = Duration::from_secs(25);
 pub const FIRST_DIAL_JITTER: Duration = Duration::from_millis(250);
 
 /// Dial attempts kept per link for `/debug/mesh`.
-pub const DIAL_HISTORY: usize = 32;
+pub const DIAL_HISTORY: usize = 128;
 
 /// A card frame of the remote host's own cards (its `subscribe_cards` without `includeRemote`).
 #[derive(Debug, Clone, PartialEq)]

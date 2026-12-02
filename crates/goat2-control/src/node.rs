@@ -2,6 +2,7 @@
 //! timings, with the leader's clock stamped on every proposal.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -11,10 +12,15 @@ use openraft::impls::ChangeMembers;
 use openraft::storage::RaftLogStorage;
 use openraft::{BasicNode, Config, Instant, ServerState};
 
-use crate::state::{Command, ControlEntry, ControlState, LineageId, Response};
+use crate::state::{
+    Command, ControlEntry, ControlState, LineageId, MAX_ENTRY_BYTES, MAX_INLINE_PAYLOAD_BYTES,
+    MAX_METADATA_STRING_BYTES, Response,
+};
 use crate::store::StateMachineStore;
 use crate::transport::{
-    self, ControlNetworkFactory, ControlTransport, RaftRequest, RaftResponse, mark_superseded,
+    self, ControlNetworkFactory, ControlProposeReply, ControlTransport, ControlWatchReply,
+    DynTransport, ForwardError, RaftReply, RaftRequest, RaftResponse, RaftRpc, SnapshotReceiver,
+    WatchError, WatchUpdate, mark_superseded,
 };
 use crate::types::{NodeId, Raft, TypeConfig};
 
@@ -106,6 +112,9 @@ impl ControlTimings {
             // round trip every send timed out and was sent again, and a joining member never
             // caught up. 10 x election max (18 s direct, 60 s relay) leaves room for a few MB.
             install_snapshot_timeout: 10 * self.election_max_ms,
+            // Cap AppendEntries batch size: 128 x 96 KiB (MAX_ENTRY_BYTES) = 12 MiB, safely
+            // below wire::MAX_FRAME (24 MiB) including JSON envelope overhead.
+            max_payload_entries: 128,
             ..Default::default()
         }
     }
@@ -125,19 +134,38 @@ pub enum ProposeError {
     /// A new Home could not put its carried state into a snapshot yet; retry.
     #[error("carried state not yet in a snapshot: {0}")]
     SeedNotSealed(String),
+    /// Proposal payload or serialized log entry exceeded pre-commit bounds before Raft append.
+    #[error("entry size ({actual_bytes} bytes) exceeds maximum ({max_bytes} bytes)")]
+    EntryTooLarge {
+        max_bytes: usize,
+        actual_bytes: usize,
+    },
+    /// Forwarding a proposal from a follower or non-voter failed.
+    #[error(transparent)]
+    Forward(#[from] ForwardError),
 }
+
+/// Control-plane operation requested by a peer via `ControlPropose` or `ControlWatch`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlAccess {
+    Propose,
+    Watch,
+}
+
+/// Authorization predicate for non-member callers invoking `ControlPropose` or `ControlWatch`.
+pub type ControlAuthorizer = Arc<dyn Fn(NodeId, ControlAccess) -> bool + Send + Sync>;
 
 /// How two voters reach each other (the mesh's path for the pair).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VoterPath {
-    /// LAN or Tailscale.
+    /// Direct peer path.
     Direct,
     /// Only through a Pen relay.
     Relay,
 }
 
 /// Who this node is in the record.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct NodeConfig {
     pub id: NodeId,
     /// The record's lineage (`cluster.json`); [`LineageId::first`] for a record formed the
@@ -146,6 +174,22 @@ pub struct NodeConfig {
     pub timings: ControlTimings,
     /// False for a witness: it votes but never starts an election itself.
     pub campaign: bool,
+    /// Optional authorizer permitting non-member peers (e.g. non-voter mesh nodes) to invoke
+    /// `ControlPropose` and/or `ControlWatch`. Members present in the Raft membership are always
+    /// authorized.
+    pub authorizer: Option<ControlAuthorizer>,
+}
+
+impl fmt::Debug for NodeConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NodeConfig")
+            .field("id", &self.id)
+            .field("lineage", &self.lineage)
+            .field("timings", &self.timings)
+            .field("campaign", &self.campaign)
+            .field("authorizer", &self.authorizer.is_some())
+            .finish()
+    }
 }
 
 impl NodeConfig {
@@ -155,6 +199,7 @@ impl NodeConfig {
             lineage,
             timings,
             campaign: true,
+            authorizer: None,
         }
     }
 }
@@ -182,6 +227,12 @@ pub struct ControlNode {
     raft: Raft,
     state: StateMachineStore,
     clock: Clock,
+    /// Transport handle kept for forwarding proposals and watching state from peers.
+    transport: Arc<dyn DynTransport>,
+    /// Bounded reassembly state for incoming streamed snapshot chunks.
+    snapshots: SnapshotReceiver,
+    /// Optional authorizer for non-member `ControlPropose` / `ControlWatch` callers.
+    authorizer: Option<ControlAuthorizer>,
     /// Set when a peer of a newer lineage is seen: this node's record was replaced by a new Home
     /// and it must rejoin (PRD home.md: the old Home "follows" the changed lineage).
     superseded: Arc<tokio::sync::watch::Sender<Option<LineageId>>>,
@@ -222,6 +273,7 @@ impl ControlNode {
             lineage,
             timings,
             campaign,
+            authorizer,
         } = node;
         let mut config = timings.config();
         // A witness votes and stores the log but never starts an election on its own (PRD
@@ -229,12 +281,9 @@ impl ControlNode {
         config.enable_elect = campaign;
         let config = Arc::new(config.validate().expect("control timings are valid"));
         let superseded = Arc::new(tokio::sync::watch::channel(None).0);
-        let network = ControlNetworkFactory {
-            from: id,
-            lineage: lineage.clone(),
-            superseded: superseded.clone(),
-            transport,
-        };
+        let dyn_transport: Arc<dyn DynTransport> = transport.clone();
+        let network =
+            ControlNetworkFactory::new(id, lineage.clone(), superseded.clone(), transport);
         let raft = Raft::new(id, config, network, log, state.clone()).await?;
         // Fail closed: once a newer lineage is seen, this record stops (the host persists the
         // signal in cluster.json and rejoins the new one; see ClusterInfo::superseded_by).
@@ -276,6 +325,9 @@ impl ControlNode {
             raft,
             state,
             clock,
+            transport: dyn_transport,
+            snapshots: SnapshotReceiver::new(),
+            authorizer,
             superseded,
             term_started,
             term_writer,
@@ -525,6 +577,69 @@ impl ControlNode {
         cmd: Command,
     ) -> Result<(u64, Response), ProposeError> {
         self.writable()?;
+        // Pre-commit size validation: reject oversized inline payloads and oversized serialized
+        // entries BEFORE appending anything to the Raft log.
+        match &cmd {
+            Command::PlacementResolve { payload_json, .. }
+                if payload_json.len() > MAX_INLINE_PAYLOAD_BYTES =>
+            {
+                return Err(ProposeError::EntryTooLarge {
+                    max_bytes: MAX_INLINE_PAYLOAD_BYTES,
+                    actual_bytes: payload_json.len(),
+                });
+            }
+            Command::DesiredSet { spec_json, .. } if spec_json.len() > MAX_INLINE_PAYLOAD_BYTES => {
+                return Err(ProposeError::EntryTooLarge {
+                    max_bytes: MAX_INLINE_PAYLOAD_BYTES,
+                    actual_bytes: spec_json.len(),
+                });
+            }
+            Command::PlacementStarted {
+                thread_id, run_id, ..
+            } => {
+                if thread_id.len() > MAX_METADATA_STRING_BYTES {
+                    return Err(ProposeError::EntryTooLarge {
+                        max_bytes: MAX_METADATA_STRING_BYTES,
+                        actual_bytes: thread_id.len(),
+                    });
+                }
+                if let Some(rid) = run_id
+                    && rid.len() > MAX_METADATA_STRING_BYTES
+                {
+                    return Err(ProposeError::EntryTooLarge {
+                        max_bytes: MAX_METADATA_STRING_BYTES,
+                        actual_bytes: rid.len(),
+                    });
+                }
+            }
+            Command::PlacementNotStarted {
+                thread_id: Some(tid),
+                ..
+            } if tid.len() > MAX_METADATA_STRING_BYTES => {
+                return Err(ProposeError::EntryTooLarge {
+                    max_bytes: MAX_METADATA_STRING_BYTES,
+                    actual_bytes: tid.len(),
+                });
+            }
+            Command::PlacementRunAgain { decided_by, .. }
+                if decided_by.len() > MAX_METADATA_STRING_BYTES =>
+            {
+                return Err(ProposeError::EntryTooLarge {
+                    max_bytes: MAX_METADATA_STRING_BYTES,
+                    actual_bytes: decided_by.len(),
+                });
+            }
+            _ => {}
+        }
+        let entry = ControlEntry::new((self.clock)(), &cmd).from_lineage(origin);
+        let entry_bytes = serde_json::to_vec(&entry).map_or(usize::MAX, |b| b.len());
+        if entry_bytes > MAX_ENTRY_BYTES {
+            return Err(ProposeError::EntryTooLarge {
+                max_bytes: MAX_ENTRY_BYTES,
+                actual_bytes: entry_bytes,
+            });
+        }
+
         let m = self.raft.metrics().borrow_watched().clone();
         if m.state == ServerState::Leader {
             let term = m.current_term;
@@ -538,10 +653,7 @@ impl ControlNode {
                 return Err(RaftError::APIError(ClientWriteError::ForwardToLeader(retry)).into());
             }
         }
-        let reply = self
-            .raft
-            .client_write(ControlEntry::new((self.clock)(), &cmd).from_lineage(origin))
-            .await?;
+        let reply = self.raft.client_write(entry).await?;
         Ok((reply.log_id.index(), reply.data))
     }
 
@@ -571,6 +683,116 @@ impl ControlNode {
         }
     }
 
+    /// Proposes `cmd` locally when this node is leader, or forwards it via [`RaftRpc::ControlPropose`]
+    /// to the current leader (following bounded redirects) when this node is a follower or learner.
+    pub async fn propose_or_forward(&self, cmd: Command) -> Result<(u64, Response), ProposeError> {
+        self.propose_from_or_forward(self.lineage.clone(), cmd)
+            .await
+    }
+
+    /// Like [`Self::propose_or_forward`], explicitly naming the token `origin` lineage.
+    pub async fn propose_from_or_forward(
+        &self,
+        origin: LineageId,
+        cmd: Command,
+    ) -> Result<(u64, Response), ProposeError> {
+        self.writable()?;
+        match self.propose_from(origin.clone(), cmd.clone()).await {
+            Ok(committed) => Ok(committed),
+            Err(ProposeError::Raft(RaftError::APIError(ClientWriteError::ForwardToLeader(
+                fwd,
+            )))) => {
+                let (leader_id, leader_addr) = match (fwd.leader_id, fwd.leader_node) {
+                    (Some(id), Some(node)) => (id, node.addr),
+                    _ => self
+                        .current_leader_endpoint()
+                        .ok_or(ForwardError::NoLeader { peer: self.id })?,
+                };
+                if leader_id == self.id {
+                    return Err(ForwardError::NoLeader { peer: self.id }.into());
+                }
+                transport::forward_propose_via(
+                    self.transport.as_ref(),
+                    self.id,
+                    &self.lineage,
+                    Some(&self.superseded),
+                    leader_id,
+                    &leader_addr,
+                    origin,
+                    cmd,
+                )
+                .await
+                .map_err(ProposeError::from)
+            }
+            Err(other) => Err(other),
+        }
+    }
+
+    /// Forwards a command starting at `peer_id` / `peer_addr`, following bounded leader redirects.
+    pub async fn propose_via_peer(
+        &self,
+        peer_id: NodeId,
+        peer_addr: &str,
+        cmd: Command,
+    ) -> Result<(u64, Response), ForwardError> {
+        transport::forward_propose_via(
+            self.transport.as_ref(),
+            self.id,
+            &self.lineage,
+            Some(&self.superseded),
+            peer_id,
+            peer_addr,
+            self.lineage.clone(),
+            cmd,
+        )
+        .await
+    }
+
+    /// Watches control state changes from `peer_id` / `peer_addr`, decoding a bounded compressed
+    /// snapshot only when the peer's applied index exceeds `since_index`.
+    pub async fn watch_from_peer(
+        &self,
+        peer_id: NodeId,
+        peer_addr: &str,
+        since_index: u64,
+    ) -> Result<WatchUpdate, WatchError> {
+        transport::watch_peer_via(
+            self.transport.as_ref(),
+            self.id,
+            &self.lineage,
+            Some(&self.superseded),
+            peer_id,
+            peer_addr,
+            since_index,
+        )
+        .await
+    }
+
+    fn current_leader_endpoint(&self) -> Option<(NodeId, String)> {
+        let m = self.raft.metrics().borrow_watched().clone();
+        let leader_id = m.current_leader?;
+        let leader_addr = m
+            .membership_config
+            .membership()
+            .get_node(&leader_id)
+            .map(|n| n.addr.clone())?;
+        Some((leader_id, leader_addr))
+    }
+
+    fn is_authorized(&self, from: NodeId, access: ControlAccess) -> bool {
+        let m = self.raft.metrics().borrow_watched().clone();
+        if m.membership_config
+            .membership()
+            .nodes()
+            .any(|(id, _)| *id == from)
+        {
+            return true;
+        }
+        self.authorizer
+            .as_ref()
+            .is_some_and(|auth| auth(from, access))
+    }
+
     /// A request from a peer, as delivered by the transport. A peer of another lineage is
     /// refused; a newer one also marks this node superseded.
     pub async fn handle(&self, request: RaftRequest) -> RaftResponse {
@@ -582,7 +804,96 @@ impl ControlNode {
                 current: self.lineage.clone(),
             };
         }
-        RaftResponse::Reply(transport::serve(&self.raft, request.rpc).await)
+        let reply = match request.rpc {
+            RaftRpc::ControlPropose { from, origin, cmd } => {
+                RaftReply::ControlPropose(self.handle_control_propose(from, origin, cmd).await)
+            }
+            RaftRpc::ControlWatch { from, since_index } => {
+                RaftReply::ControlWatch(self.handle_control_watch(from, since_index).await)
+            }
+            rpc => transport::serve(&self.raft, &self.snapshots, rpc).await,
+        };
+        RaftResponse::Reply(reply)
+    }
+
+    async fn handle_control_propose(
+        &self,
+        from: NodeId,
+        origin: LineageId,
+        cmd: Command,
+    ) -> ControlProposeReply {
+        if !self.is_authorized(from, ControlAccess::Propose) {
+            return ControlProposeReply::Rejected {
+                reason: "unauthorized".to_owned(),
+            };
+        }
+        if let Err(err) = self.writable() {
+            return ControlProposeReply::Rejected {
+                reason: err.to_string(),
+            };
+        }
+        let m = self.raft.metrics().borrow_watched().clone();
+        if m.state != ServerState::Leader {
+            let leader_id = m.current_leader;
+            let leader_addr = leader_id.and_then(|id| {
+                m.membership_config
+                    .membership()
+                    .get_node(&id)
+                    .map(|n| n.addr.clone())
+            });
+            return ControlProposeReply::ForwardToLeader {
+                leader_id,
+                leader_addr,
+            };
+        }
+        match self.propose_from(origin, cmd).await {
+            Ok((index, response)) => ControlProposeReply::Committed { index, response },
+            Err(ProposeError::Raft(RaftError::APIError(ClientWriteError::ForwardToLeader(
+                fwd,
+            )))) => ControlProposeReply::ForwardToLeader {
+                leader_id: fwd.leader_id,
+                leader_addr: fwd.leader_node.map(|n| n.addr),
+            },
+            Err(err) => ControlProposeReply::Rejected {
+                reason: err.to_string(),
+            },
+        }
+    }
+
+    async fn handle_control_watch(&self, from: NodeId, since_index: u64) -> ControlWatchReply {
+        if !self.is_authorized(from, ControlAccess::Watch) {
+            return ControlWatchReply {
+                applied_index: 0,
+                leader_id: None,
+                leader_addr: None,
+                snapshot: None,
+                error: Some("unauthorized".to_owned()),
+            };
+        }
+        let m = self.raft.metrics().borrow_watched().clone();
+        let leader_id = m.current_leader;
+        let leader_addr = leader_id.and_then(|id| {
+            m.membership_config
+                .membership()
+                .get_node(&id)
+                .map(|n| n.addr.clone())
+        });
+        match self.state.snapshot_since(since_index).await {
+            Ok((applied_index, snapshot)) => ControlWatchReply {
+                applied_index,
+                leader_id,
+                leader_addr,
+                snapshot,
+                error: None,
+            },
+            Err(err) => ControlWatchReply {
+                applied_index: m.last_applied.map_or(0, |id| id.index()),
+                leader_id,
+                leader_addr,
+                snapshot: None,
+                error: Some(err.to_string()),
+            },
+        }
     }
 
     /// This node's view of the record, for Settings › Home (see [`crate::status`]); None while the

@@ -16,7 +16,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::ops::RangeBounds;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -28,7 +28,7 @@ use openraft::{LogState, OptionalSend, RaftLogReader};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::state::LineageId;
+use crate::state::{LineageId, MAX_SNAPSHOT_COMPRESSED_BYTES, MAX_SNAPSHOT_UNCOMPRESSED_BYTES};
 use crate::types::{NodeId, TypeConfig};
 
 type C = TypeConfig;
@@ -42,6 +42,49 @@ fn invalid(e: impl std::error::Error + Send + Sync + 'static) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, e)
 }
 
+/// Flushes file data and metadata to persistent storage.
+///
+/// On macOS, explicitly invokes `fcntl(F_FULLFSYNC)` in an `EINTR` retry loop so durable writes
+/// always issue a full hardware flush barrier regardless of stdlib implementation details.
+#[cfg(target_os = "macos")]
+pub(crate) fn durable_sync(file: &File) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    let fd = file.as_raw_fd();
+    loop {
+        // SAFETY: `fd` is a valid open file descriptor borrowed from `file`, and `F_FULLFSYNC`
+        // takes no extra arguments.
+        let rc = unsafe { libc::fcntl(fd, libc::F_FULLFSYNC) };
+        if rc == 0 {
+            return Ok(());
+        }
+        let err = io::Error::last_os_error();
+        if err.kind() == io::ErrorKind::Interrupted {
+            continue;
+        }
+        return Err(err);
+    }
+}
+
+/// Flushes file data and metadata to persistent storage on non-macOS platforms.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn durable_sync(file: &File) -> io::Result<()> {
+    file.sync_all()
+}
+
+/// Flushes appended log data to persistent storage: explicit `F_FULLFSYNC` on macOS,
+/// `sync_data()` on other platforms.
+pub(crate) fn durable_sync_data(file: &File) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        durable_sync(file)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        file.sync_data()
+    }
+}
+
 /// Writes `bytes` to `path` so a crash leaves either the old file or the new one.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let dir = path
@@ -50,7 +93,7 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let tmp = path.with_extension("tmp");
     let mut f = File::create(&tmp)?;
     f.write_all(bytes)?;
-    f.sync_all()?;
+    durable_sync(&f)?;
     rename_durable(&tmp, path)?;
     sync_dir(dir)
 }
@@ -115,7 +158,8 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
     if cfg!(windows) {
         Ok(())
     } else {
-        File::open(dir)?.sync_all()
+        let f = File::open(dir)?;
+        durable_sync(&f)
     }
 }
 
@@ -395,7 +439,7 @@ impl RaftLogStorage<C> for DiskLogStore {
             .blocking(move |d, mem| {
                 let file = d.file()?;
                 file.write_all(&encode_lines(&entries)?)?;
-                file.sync_data()?;
+                durable_sync_data(file)?;
                 let mut m = lock(mem)?;
                 for e in entries {
                     m.log.insert(e.index(), e);
@@ -453,19 +497,42 @@ impl RaftLogStorage<C> for DiskLogStore {
     }
 }
 
+/// Headroom for snapshot metadata JSON alongside the state bytes in on-disk snapshot files.
+const MAX_SNAPSHOT_META_BYTES: usize = 256 * 1024;
+
+/// Maximum on-disk snapshot envelope size accepted before reading or after decompression.
+const MAX_SNAPSHOT_DISK_ENVELOPE_BYTES: usize =
+    MAX_SNAPSHOT_UNCOMPRESSED_BYTES + MAX_SNAPSHOT_META_BYTES;
+
 /// Writes a snapshot file and drops all but the newest [`SNAPSHOTS_KEPT`].
 pub(crate) fn save_snapshot(
     folder: &Path,
     meta: &SnapshotMetaOf<C>,
     data: &[u8],
 ) -> io::Result<()> {
+    if data.len() > MAX_SNAPSHOT_COMPRESSED_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "snapshot data ({} bytes) exceeds limit ({MAX_SNAPSHOT_COMPRESSED_BYTES})",
+                data.len()
+            ),
+        ));
+    }
     let (index, term) = meta
         .last_log_id
         .map_or((0, 0), |id| (id.index(), id.committed_leader_id().term));
     let mut plain = serde_json::to_vec(meta).map_err(invalid)?;
+    if plain.len() > MAX_SNAPSHOT_META_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "snapshot metadata exceeds limit",
+        ));
+    }
     plain.push(b'\n');
     plain.extend_from_slice(data);
-    let packed = zstd::encode_all(&plain[..], 3)?;
+    // State bytes are already zstd-compressed; level 1 keeps metadata compact without re-burning CPU.
+    let packed = zstd::encode_all(&plain[..], 1)?;
     write_atomic(&folder.join(format!("{index:020}-{term:020}.bin")), &packed)?;
     let mut files = snapshot_files(folder)?;
     let extra = files.len().saturating_sub(SNAPSHOTS_KEPT);
@@ -478,18 +545,47 @@ pub(crate) fn save_snapshot(
     Ok(())
 }
 
-/// The newest snapshot, if any: its meta and the state bytes.
+/// The newest snapshot, if any: its meta and the bounded state bytes.
 pub(crate) fn load_snapshot(folder: &Path) -> io::Result<Option<(SnapshotMetaOf<C>, Vec<u8>)>> {
     let Some(newest) = snapshot_files(folder)?.pop() else {
         return Ok(None);
     };
-    let plain = zstd::decode_all(&fs::read(&newest)?[..])?;
+    let file = File::open(&newest)?;
+    let file_len = file.metadata()?.len();
+    if file_len > MAX_SNAPSHOT_DISK_ENVELOPE_BYTES as u64 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "snapshot file ({file_len} bytes) exceeds limit ({MAX_SNAPSHOT_DISK_ENVELOPE_BYTES})"
+            ),
+        ));
+    }
+    let decoder = zstd::stream::read::Decoder::new(file)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let mut plain = Vec::new();
+    decoder
+        .take((MAX_SNAPSHOT_DISK_ENVELOPE_BYTES + 1) as u64)
+        .read_to_end(&mut plain)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    if plain.len() > MAX_SNAPSHOT_DISK_ENVELOPE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "snapshot disk envelope exceeds maximum size",
+        ));
+    }
     let split = plain
         .iter()
         .position(|&b| b == b'\n')
-        .ok_or_else(|| io::Error::other("snapshot without meta"))?;
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "snapshot without meta"))?;
     let meta = serde_json::from_slice(&plain[..split]).map_err(invalid)?;
-    Ok(Some((meta, plain[split + 1..].to_vec())))
+    let data = plain[split + 1..].to_vec();
+    if data.len() > MAX_SNAPSHOT_COMPRESSED_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "snapshot payload exceeds compressed size limit",
+        ));
+    }
+    Ok(Some((meta, data)))
 }
 
 /// Snapshot files, oldest first (names sort by index, then term).

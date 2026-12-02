@@ -63,7 +63,11 @@ impl ControlTransport for SimTransport {
     ) -> Result<RaftResponse, TransportError> {
         let lose_reply = matches!(rpc.rpc, goat2_control::transport::RaftRpc::Vote(_))
             && LOSE_VOTE_REPLIES_FROM.with(|l| l.get()) == Some(target);
-        if matches!(rpc.rpc, goat2_control::transport::RaftRpc::Snapshot { .. }) {
+        if matches!(
+            rpc.rpc,
+            goat2_control::transport::RaftRpc::Snapshot { .. }
+                | goat2_control::transport::RaftRpc::SnapshotChunk { chunk_index: 0, .. }
+        ) {
             SNAPSHOT_SENDS.with(|m| *m.borrow_mut().entry(target).or_default() += 1);
         }
         let reply = self.0.call(target, addr, rpc).await?;

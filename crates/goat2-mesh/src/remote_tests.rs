@@ -188,14 +188,34 @@ fn synced_and_reachable_are_reported_once_per_change() {
 }
 
 #[test]
-fn a_machine_attaches_once_and_at_most_256_do() {
+fn a_machine_attaches_once_and_at_most_max_remote_machines_do() {
+    assert_eq!(MAX_REMOTE_MACHINES, goat2_contracts::MAX_CURSOR_REMOTES);
     let hub = hub();
     let _a = hub.attach(machine("a")).unwrap();
     assert_eq!(hub.attach(machine("a")).err(), Some(AttachError::Attached));
     let more: Vec<Feed> = (1..MAX_REMOTE_MACHINES)
-        .map(|i| hub.attach(machine(&format!("m{i}"))).unwrap())
+        .map(|i| hub.attach(machine(&format!("m{i:03}"))).unwrap())
         .collect();
     assert_eq!(hub.attach(machine("full")).err(), Some(AttachError::Full));
+
+    // A full 256-machine CardCursor serializes and deserializes cleanly under goat2-contracts.
+    let remotes: Vec<RemoteCardCursor> = hub
+        .answer(None)
+        .machines
+        .into_iter()
+        .map(|m| m.cursor)
+        .collect();
+    assert_eq!(remotes.len(), MAX_REMOTE_MACHINES);
+    let cursor = goat2_contracts::CardCursor {
+        epoch: Epoch::new("local-epoch"),
+        card_seq: 1,
+        remotes,
+    };
+    let wire = serde_json::to_vec(&cursor).expect("256-machine CardCursor serializes");
+    let decoded: goat2_contracts::CardCursor =
+        serde_json::from_slice(&wire).expect("256-machine CardCursor deserializes");
+    assert_eq!(decoded, cursor);
+
     drop(more);
     assert!(hub.attach(machine("full")).is_ok());
 }
@@ -230,4 +250,80 @@ fn a_change_in_left_out_cards_alone_is_published() {
     assert!(
         matches!(rx.try_recv(), Ok(RemoteEvent::Changes { omitted: 0, ref changes, .. }) if changes.is_empty())
     );
+}
+
+#[test]
+fn thousand_machines_2000_hot_card_cap_and_o1_gone_churn() {
+    assert_eq!(MAX_HOT_CARDS, 2_000);
+    assert_eq!(MAX_FLEET_MACHINES, 1_024);
+    let hub = RemoteCards::with_machine_cap(
+        NonZeroUsize::new(MAX_HOT_CARDS).unwrap(),
+        MAX_FLEET_MACHINES,
+    );
+    assert_eq!(hub.machine_cap(), MAX_FLEET_MACHINES);
+
+    // Attach 1,000 remote machines cleanly.
+    let mut feeds: Vec<Feed> = (0..1_000usize)
+        .map(|i| {
+            hub.attach(MachineRef {
+                node_id: format!("node-{i:04}"),
+                name: format!("Host {i:04}"),
+            })
+            .expect("attach")
+        })
+        .collect();
+
+    // Push 2,100 cards into machine 0: cap enforces MAX_HOT_CARDS (2,000) held and 100 omitted.
+    feeds[0].apply(|p| {
+        let mut out = Vec::new();
+        for i in 0..2_100u64 {
+            let mut c = card(&format!("t-{i:04}"), i + 1);
+            c.updated_at = format!(
+                "2026-11-30T{:02}:{:02}:{:02}Z",
+                (i / 3600) % 24,
+                (i / 60) % 60,
+                i % 60
+            );
+            out.extend(p.changed(c));
+        }
+        out.extend(p.caught_up(Epoch::new("remote-e1"), 2_100));
+        (out, ())
+    });
+    let first_counter = hub.counters().into_iter().next().unwrap();
+    assert_eq!(first_counter.held, MAX_HOT_CARDS);
+    assert_eq!(first_counter.omitted, 100);
+
+    // Snapshot cursors across all 1,000 machines (sorted by node_id).
+    let initial = hub.answer(None);
+    assert_eq!(initial.machines.len(), 1_000);
+    let cursors: Vec<RemoteCardCursor> =
+        initial.machines.iter().map(|m| m.cursor.clone()).collect();
+
+    // Detach all 1,000 machines (exercises O(1) LeftHistory::record), then resolve all 1,000 gone
+    // cursors in O(N) instead of O(N^2), verifying every departed machine preserves its display name.
+    drop(feeds);
+    let after_churn = hub.answer(Some(&cursors));
+    assert!(after_churn.machines.is_empty());
+    assert_eq!(after_churn.gone.len(), 1_000);
+    assert_eq!(after_churn.gone[0].0.name, "Host 0000");
+    assert_eq!(after_churn.gone[999].0.name, "Host 0999");
+
+    // Repeated detach churn on the same node stays bounded and keeps latest display name.
+    for round in 0..20usize {
+        let f = hub
+            .attach(MachineRef {
+                node_id: "flapper".into(),
+                name: format!("Flapper v{round}"),
+            })
+            .expect("attach flapper");
+        drop(f);
+    }
+    let flapper_cursor = vec![RemoteCardCursor {
+        node_id: "flapper".into(),
+        epoch: Epoch::new("e"),
+        card_seq: 1,
+    }];
+    let resolved = hub.answer(Some(&flapper_cursor));
+    assert_eq!(resolved.gone.len(), 1);
+    assert_eq!(resolved.gone[0].0.name, "Flapper v19");
 }

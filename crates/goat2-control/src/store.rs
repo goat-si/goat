@@ -23,7 +23,7 @@ use openraft::{EntryPayload, LogState, OptionalSend, RaftLogReader, RaftSnapshot
 use tokio::sync::Mutex;
 
 use crate::disk::{ControlDir, load_snapshot, save_snapshot};
-use crate::state::{ControlState, Response, decode_snapshot, encode_snapshot};
+use crate::state::{ControlState, Response, decode_snapshot, try_encode_snapshot};
 use crate::types::{SnapshotData, TypeConfig};
 
 type C = TypeConfig;
@@ -121,6 +121,9 @@ struct SmInner {
     membership: StoredMembershipOf<C>,
     state: ControlState,
     snapshot: Option<(SnapshotMetaOf<C>, Vec<u8>)>,
+    /// Cached encoded watch snapshot `(applied_index, compressed_bytes)` so repeated watchers
+    /// avoid re-compressing or holding the state-machine lock during zstd work.
+    watch_cache: Option<(u64, Vec<u8>)>,
     /// Where snapshots are written; None keeps them in memory only.
     folder: Option<PathBuf>,
 }
@@ -163,19 +166,48 @@ impl StateMachineStore {
         f(&self.inner.lock().await.state)
     }
 
+    /// Reads the applied log index and, when strictly greater than `since_index`, returns a
+    /// bounded binary zstd snapshot of the state. Reuses cached bytes for the same `applied_index`
+    /// and performs serialization/compression outside the state-machine lock so `apply` is never
+    /// stalled by watchers.
+    pub async fn snapshot_since(&self, since_index: u64) -> io::Result<(u64, Option<Vec<u8>>)> {
+        let (applied, state_clone) = {
+            let inner = self.inner.lock().await;
+            let applied = inner.last_applied.map_or(0, |id| id.index());
+            if applied <= since_index {
+                return Ok((applied, None));
+            }
+            if let Some((cached_index, cached_bytes)) = &inner.watch_cache
+                && *cached_index == applied
+            {
+                return Ok((applied, Some(cached_bytes.clone())));
+            }
+            (applied, inner.state.clone())
+        };
+        let bytes = tokio::task::spawn_blocking(move || try_encode_snapshot(&state_clone))
+            .await
+            .map_err(io::Error::other)??;
+        let mut inner = self.inner.lock().await;
+        if inner.last_applied.map_or(0, |id| id.index()) == applied {
+            inner.watch_cache = Some((applied, bytes.clone()));
+        }
+        Ok((applied, Some(bytes)))
+    }
+
     /// Replaces the state of an empty store (a new lineage's first state); nothing is applied yet.
     pub async fn seed(&self, state: ControlState) {
         let mut inner = self.inner.lock().await;
         inner.state = state;
         inner.last_applied = None;
         inner.snapshot = None;
+        inner.watch_cache = None;
     }
 
     /// [`Self::seed`], and on a control folder also writes the state as a seed snapshot file (no
     /// log position), so it survives a crash before the new record's first real snapshot.
     pub async fn seed_durable(&self, state: ControlState) -> io::Result<()> {
         let _publishing = self.publish.lock().await;
-        let data = encode_snapshot(&state);
+        let data = try_encode_snapshot(&state)?;
         let folder = self.inner.lock().await.folder.clone();
         persist(folder, SnapshotMetaOf::<C>::default(), data).await?;
         self.seed(state).await;
@@ -206,7 +238,11 @@ impl RaftSnapshotBuilder<C> for StateMachineStore {
                 last_log_id: inner.last_applied,
                 last_membership: inner.membership.clone(),
             };
-            (meta, encode_snapshot(&inner.state), inner.folder.clone())
+            (
+                meta,
+                try_encode_snapshot(&inner.state)?,
+                inner.folder.clone(),
+            )
         };
         // An install may have published a newer snapshot already: never go back to an older one.
         let newer_exists = self
@@ -280,6 +316,7 @@ impl RaftStateMachine<C> for StateMachineStore {
         inner.membership = meta.last_membership.clone();
         inner.state = state;
         inner.snapshot = Some((meta.clone(), data));
+        inner.watch_cache = None;
         Ok(())
     }
 

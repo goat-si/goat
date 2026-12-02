@@ -23,6 +23,9 @@ use rand::RngCore as _;
 /// Removal records kept for catch-up; a cursor older than the oldest one dropped is unservable.
 pub const MAX_REMOVALS: usize = 4096;
 
+/// Default per-machine hot card cap for 100-1,000 machine fleet scale.
+pub const MAX_HOT_CARDS: usize = 2_000;
+
 /// A change to forward to clients, numbered in this projection.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CardChange {
@@ -154,6 +157,14 @@ fn same(a: &ThreadCard, b: &ThreadCard) -> bool {
 }
 
 impl MachineCards {
+    /// An empty projection of `machine` holding at most [`MAX_HOT_CARDS`] cards.
+    pub fn with_default_cap(machine: MachineRef) -> Self {
+        Self::new(
+            machine,
+            NonZeroUsize::new(MAX_HOT_CARDS).expect("MAX_HOT_CARDS is non-zero"),
+        )
+    }
+
     /// An empty projection of `machine` holding at most `cap` cards (the most recently active ones).
     pub fn new(machine: MachineRef, cap: NonZeroUsize) -> Self {
         MachineCards {

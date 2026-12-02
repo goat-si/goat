@@ -13,8 +13,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
+	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/goat-si/goat/apps/pen/internal/ident"
@@ -88,11 +91,27 @@ func AllowedRelays() string { return strings.Join(relays.List(), "\n") }
 // -X for a symbol that does not exist, so a Dev bind checks this after binding instead of trusting its flag.
 func Channel() string { return state.Channel }
 
-// Node is the node a phone talks to: its id, its Noise public key (base64url) and its relays.
+const maxDirectCandidates = 16
+
+var (
+	// Shared overlay / CGNAT IPv4 (RFC 6598) and overlay IPv6 ULA prefixes.
+	overlayV4 = netip.MustParsePrefix("100.64.0.0/10")
+	overlayV6 = netip.MustParsePrefix("fd7a:115c:a1e0::/48")
+	// allowLoopbackDirect lets tests exercise direct path racing on loopback.
+	allowLoopbackDirect atomic.Bool
+	// afterHandshakeHook, when non-nil (tests only), runs after InitiateHandshake before Confirm.
+	afterHandshakeHook atomic.Pointer[func(relay.Conn)]
+)
+
+// Node is the node a phone talks to: its id, its Noise public key (base64url), its optional direct
+// LAN/overlay listener candidates, and its relays.
 type Node struct {
 	nodeID   string
 	noisePub []byte
 	relays   []string
+
+	mu     sync.RWMutex
+	direct []string
 }
 
 // NewNode describes a node; relays holds one relay URL per line.
@@ -104,16 +123,146 @@ func NewNode(nodeID, noisePub, relays string) (*Node, error) {
 	if err != nil {
 		return nil, fmt.Errorf("mobile: bad noise key: %v", err)
 	}
-	var urls []string
-	for _, u := range strings.Split(relays, "\n") {
-		if u = strings.TrimSpace(u); u != "" {
-			urls = append(urls, u)
-		}
-	}
+	urls := parseLines(relays)
 	if len(urls) == 0 {
 		return nil, errors.New("mobile: a node needs at least one relay")
 	}
 	return &Node{nodeID: nodeID, noisePub: key, relays: urls}, nil
+}
+
+// NewNodeWithDirect describes a node with newline-separated direct LAN/overlay candidates
+// ("host:port", "[ipv6]:port", "ws://host:port", or "wss://host:port") and newline-separated relay
+// URLs. At least one direct candidate or relay URL is required. Direct candidates are raced with a
+// short head start ahead of metered relays.
+func NewNodeWithDirect(nodeID, noisePub, directAddrs, relays string) (*Node, error) {
+	if !ident.ValidNodeID(nodeID) {
+		return nil, fmt.Errorf("mobile: bad node id %q", nodeID)
+	}
+	key, err := ident.DecodeKey(noisePub)
+	if err != nil {
+		return nil, fmt.Errorf("mobile: bad noise key: %v", err)
+	}
+	direct, err := parseDirectAddrs(directAddrs)
+	if err != nil {
+		return nil, err
+	}
+	urls := parseLines(relays)
+	if len(direct) == 0 && len(urls) == 0 {
+		return nil, errors.New("mobile: a node needs at least one direct address or relay")
+	}
+	return &Node{nodeID: nodeID, noisePub: key, relays: urls, direct: direct}, nil
+}
+
+func parseLines(raw string) []string {
+	var out []string
+	for _, u := range strings.Split(raw, "\n") {
+		if u = strings.TrimSpace(u); u != "" {
+			out = append(out, u)
+		}
+	}
+	return out
+}
+
+func isDialableDirectIP(ip netip.Addr) bool {
+	if ip.IsLoopback() {
+		return allowLoopbackDirect.Load()
+	}
+	if ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
+		ip.IsInterfaceLocalMulticast() || ip.IsMulticast() {
+		return false
+	}
+	// Strictly allow private LAN (RFC 1918 and IPv6 ULA fc00::/7, including fd7a:115c:a1e0::/48)
+	// and shared CGNAT overlay (100.64.0.0/10); reject public unicast direct candidates.
+	return ip.IsPrivate() || overlayV4.Contains(ip) || overlayV6.Contains(ip)
+}
+
+func parseDirectCandidate(raw string) (string, error) {
+	scheme := "ws"
+	hostPort := raw
+	if strings.Contains(raw, "://") {
+		u, err := url.Parse(raw)
+		if err != nil {
+			return "", fmt.Errorf("mobile: bad direct address %q: %v", raw, err)
+		}
+		switch strings.ToLower(u.Scheme) {
+		case "ws", "wss":
+			scheme = strings.ToLower(u.Scheme)
+		default:
+			return "", fmt.Errorf("mobile: unsupported direct address scheme %q", u.Scheme)
+		}
+		if u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+			return "", fmt.Errorf("mobile: direct address %q must be scheme://host:port only", raw)
+		}
+		hostPort = u.Host
+	}
+	ap, err := netip.ParseAddrPort(hostPort)
+	if err != nil || ap.Port() == 0 {
+		return "", fmt.Errorf("mobile: bad direct address %q", raw)
+	}
+	if ap.Addr().Zone() != "" {
+		return "", fmt.Errorf("mobile: direct address %q must not include a zone", raw)
+	}
+	ip := ap.Addr().Unmap()
+	if !isDialableDirectIP(ip) {
+		return "", fmt.Errorf("mobile: direct address %q is not a dialable unicast endpoint", raw)
+	}
+	return scheme + "://" + netip.AddrPortFrom(ip, ap.Port()).String(), nil
+}
+
+func parseDirectAddrs(raw string) ([]string, error) {
+	seen := map[string]bool{}
+	var out []string
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		canon, err := parseDirectCandidate(line)
+		if err != nil {
+			return nil, err
+		}
+		if !seen[canon] {
+			seen[canon] = true
+			if len(out) < maxDirectCandidates {
+				out = append(out, canon)
+			}
+		}
+	}
+	return out, nil
+}
+
+// SetDirectAddrs validates and replaces the node's direct LAN/overlay candidate endpoints.
+func (n *Node) SetDirectAddrs(directAddrs string) error {
+	direct, err := parseDirectAddrs(directAddrs)
+	if err != nil {
+		return err
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if len(direct) == 0 && len(n.relays) == 0 {
+		return errors.New("mobile: cannot clear direct addresses when no relays are configured")
+	}
+	n.direct = direct
+	return nil
+}
+
+// DirectAddrs returns the node's canonical direct candidate URLs, one per line.
+func (n *Node) DirectAddrs() string {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	return strings.Join(n.direct, "\n")
+}
+
+func (n *Node) paths() (direct, relayURLs []string) {
+	n.mu.RLock()
+	if len(n.direct) > 0 {
+		direct = append([]string(nil), n.direct...)
+	}
+	if len(n.relays) > 0 {
+		relayURLs = append([]string(nil), n.relays...)
+	}
+	n.mu.RUnlock()
+	return direct, relayURLs
 }
 
 // NodeID is the node's id.
@@ -155,13 +304,27 @@ func open(id *Identity, node *Node, kind byte, psk []byte, p session.Payload, ti
 	if pathrace.ControlStream(p) {
 		ctx = relay.WithControl(ctx)
 	}
-	sec, err := pathrace.Open(ctx, node.relays, node.nodeID, func(ctx context.Context, conn relay.Conn) (*session.Pending, error) {
-		return session.InitiateHandshake(ctx, conn, kind, node.nodeID, node.noisePub, id.id, psk, p)
-	})
+	direct, relayURLs := node.paths()
+	start := func(ctx context.Context, conn relay.Conn) (*session.Pending, error) {
+		pending, err := session.InitiateHandshake(ctx, conn, kind, node.nodeID, node.noisePub, id.id, psk, p)
+		if err == nil {
+			if hook := afterHandshakeHook.Load(); hook != nil && *hook != nil {
+				(*hook)(conn)
+			}
+		}
+		return pending, err
+	}
+	sec, used, err := pathrace.OpenPaths(ctx, direct, relayURLs, node.nodeID, start)
+	if err != nil {
+		var dpe *pathrace.DirectPathError
+		if errors.As(err, &dpe) && len(relayURLs) > 0 && ctx.Err() == nil {
+			sec, used, err = pathrace.OpenVia(ctx, relayURLs, node.nodeID, start)
+		}
+	}
 	if err != nil {
 		return nil, explain(err)
 	}
-	return newStream(sec), nil
+	return newStream(sec, used), nil
 }
 
 // explain words a failed open for a person.
@@ -178,6 +341,7 @@ func explain(err error) error {
 // Stream is one session's byte stream with the node's program (tcp framing, contract "Streams").
 type Stream struct {
 	sec       *session.Secure
+	path      string
 	code, sas string
 	in        *io.PipeWriter // what Send writes; the splice reads it
 	out       chan []byte
@@ -220,10 +384,10 @@ func (w chanWriter) Write(p []byte) (int, error) {
 	}
 }
 
-func newStream(sec *session.Secure) *Stream {
+func newStream(sec *session.Secure, path string) *Stream {
 	ctx, cancel := context.WithCancel(context.Background())
 	r, w := io.Pipe()
-	s := &Stream{sec: sec, in: w, out: make(chan []byte, 64), cancel: cancel, done: make(chan struct{}), ended: make(chan struct{})}
+	s := &Stream{sec: sec, path: path, in: w, out: make(chan []byte, 64), cancel: cancel, done: make(chan struct{}), ended: make(chan struct{})}
 	go func() {
 		w := chanWriter{ch: s.out, ctx: ctx, mu: &s.wmu, stopped: &s.wstopped}
 		err := stream.Splice(ctx, sec, r, w, func() error { s.endOut(true); return nil })
@@ -252,6 +416,9 @@ func (s *Stream) endOut(fin bool) {
 		close(s.ended)
 	})
 }
+
+// Path returns "direct" when a direct LAN/overlay candidate won the race, or the winning relay URL.
+func (s *Stream) Path() string { return s.path }
 
 // Code is a pairing's six-digit code ("" for a Dial).
 func (s *Stream) Code() string { return s.code }

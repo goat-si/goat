@@ -489,9 +489,7 @@ func (rm *room) forwarded(c *sock, n int, toNode bool) {
 // overCap ends every metered session in the room wire.CodeOverCap, after what they have queued.
 // rm.mu held.
 func (rm *room) overCap() {
-	for _, o := range rm.clients {
-		if !o.control {
-			rm.endSession(o, wire.CodeOverCap)
-		}
+	for _, o := range rm.meteredClients {
+		rm.endSession(o, wire.CodeOverCap)
 	}
 }

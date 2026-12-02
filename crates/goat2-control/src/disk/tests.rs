@@ -373,3 +373,41 @@ fn a_committed_none_reads_back() {
     let mut log = DiskLogStore::open(&dir).expect("reopen");
     assert_eq!(rt().block_on(log.read_committed()).expect("read"), None);
 }
+
+#[test]
+fn durable_sync_succeeds_on_files_directories_and_persists_log_appends() {
+    let tmp = TempDir::new().expect("tmp");
+    let file_path = tmp.path().join("probe.dat");
+    let mut f = File::create(&file_path).expect("create");
+    f.write_all(b"durable-payload").expect("write");
+    durable_sync(&f).expect("durable_sync file");
+    sync_dir(tmp.path()).expect("sync_dir");
+
+    let atomic_path = tmp.path().join("atomic.json");
+    write_atomic(&atomic_path, br#"{"ok":true}"#).expect("write_atomic");
+    assert_eq!(fs::read(&atomic_path).expect("read"), br#"{"ok":true}"#);
+
+    let dir = ControlDir::open(tmp.path()).expect("dir");
+    rt().block_on(async {
+        let mut log = DiskLogStore::open(&dir).expect("open");
+        log.blocking_append([entry(1, 1), entry(1, 2)])
+            .await
+            .expect("append");
+    });
+    let reopened = DiskLogStore::open(&dir).expect("reopen");
+    assert_eq!(indexes(&reopened), vec![1, 2]);
+}
+
+#[test]
+fn load_snapshot_rejects_decompression_bomb_on_disk() {
+    let tmp = TempDir::new().expect("tmp");
+    let dir = ControlDir::open(tmp.path()).expect("dir");
+    let bomb_plain = vec![b'0'; MAX_SNAPSHOT_DISK_ENVELOPE_BYTES + 4096];
+    let bomb_packed = zstd::encode_all(&bomb_plain[..], 3).expect("compress");
+    let path = dir
+        .snapshots()
+        .join("00000000000000000001-00000000000000000001.bin");
+    fs::write(&path, &bomb_packed).expect("write bomb");
+    let err = load_snapshot(&dir.snapshots()).expect_err("bomb rejected");
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+}

@@ -12,7 +12,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -111,6 +110,20 @@ type Server struct {
 	MaxSockets       int
 	MaxPerIP         int
 	MaxUnauthPerNode int
+	// MaxActivePerNode overrides ActiveMax per node when > 0.
+	MaxActivePerNode int
+	// EnableV2Tunnel enables the multiplexed /v2/tunnel/<nodeId> endpoint. Default false (returns 404).
+	EnableV2Tunnel bool
+	// MaxTunnelStreams caps concurrent logical streams per /v2/tunnel/<nodeId> socket (0 defaults
+	// to max(DefaultMaxTunnelStreams, MaxActivePerNode)).
+	MaxTunnelStreams int
+	// MaxTunnelRejectedOpens caps rejected/evicted stream opens per /v2/tunnel/<nodeId> socket
+	// before the tunnel closes 4429 (0 defaults to DefaultMaxTunnelRejectedOpens).
+	MaxTunnelRejectedOpens int
+	// TunnelOpensPerSec and TunnelOpenBurst rate-limit logical stream OPEN frames per tunnel
+	// socket (0 uses DefaultTunnelOpensPerSec / DefaultTunnelOpenBurst).
+	TunnelOpensPerSec float64
+	TunnelOpenBurst   float64
 	// MaxQueued caps the memory all sockets' queued and partly read messages hold together, so
 	// slow readers on many sockets cannot grow the process past its memory limit (0 means
 	// DefaultMaxQueued). MaxQueuedPerSource caps one source address's part of it, so the
@@ -139,6 +152,9 @@ type Server struct {
 	// AllowAnonymousUplink, when true with Entitlements != nil (and RequireEntitlement == false),
 	// permits uplinks without an entitlement to fall back to per-nodeID billing.
 	AllowAnonymousUplink bool
+	// Quota enforces post-auth per-account / per-node byte, frame and session rate limits (quota.go);
+	// the zero value disables quota enforcement. Set it before the relay serves.
+	Quota Quota
 
 	queued, reading atomic.Int64
 	traffic         traffic
@@ -172,6 +188,11 @@ type Server struct {
 	maxAccounts int
 	// meterDirty is set whenever an account is charged; MeterSnapshot clears it.
 	meterDirty atomic.Bool
+
+	// quotaMu guards quotaBuckets and quotaPruned; taken under s.mu, never the reverse.
+	quotaMu      sync.Mutex
+	quotaBuckets map[string]*quotaAccount
+	quotaPruned  time.Time
 }
 
 // Default caps.
@@ -229,7 +250,20 @@ func sourceKey(remoteAddr string) string {
 	return ip.Mask(net.CIDRMask(64, 128)).String() + "/64"
 }
 
-var route = regexp.MustCompile(`^/v1/(node|client)/([^/]*)$`)
+func parseRoute(path string) (role, nodeID string, ok bool) {
+	if id, found := strings.CutPrefix(path, "/v1/node/"); found && !strings.Contains(id, "/") {
+		return "node", id, true
+	}
+	if id, found := strings.CutPrefix(path, "/v1/client/"); found && !strings.Contains(id, "/") {
+		return "client", id, true
+	}
+	if id, found := strings.CutPrefix(path, "/v2/tunnel/"); found && !strings.Contains(id, "/") {
+		return "tunnel", id, true
+	}
+	return "", "", false
+}
+
+func (s *Server) maxActivePerNode() int { return orDefault(s.MaxActivePerNode, ActiveMax) }
 
 // Queued is the memory every socket's queued and partly read messages hold now.
 func (s *Server) Queued() int64 { return s.queued.Load() }
@@ -273,12 +307,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.serveAccountRoom(w, r, am[1])
 		return
 	}
-	m := route.FindStringSubmatch(r.URL.Path)
-	if m == nil {
+	role, nodeID, ok := parseRoute(r.URL.Path)
+	if !ok || (role == "tunnel" && !s.EnableV2Tunnel) {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
-	role, nodeID := m[1], m[2]
 	if !ident.ValidNodeID(nodeID) {
 		http.Error(w, "bad node id", http.StatusBadRequest)
 		return
@@ -298,7 +331,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	k := &sock{srv: s, nodeID: nodeID, ip: sourceKey(r.RemoteAddr), ent: ent}
-	k.control = role == "client" && r.URL.Query().Get(wire.ChannelParam) == wire.ChannelControl
+	k.control = (role == "client" || role == "tunnel") && r.URL.Query().Get(wire.ChannelParam) == wire.ChannelControl
 	ok, victim := s.reserve(k, role == "node")
 	if !ok {
 		http.Error(w, "too many sockets", http.StatusTooManyRequests)
@@ -334,18 +367,32 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	abort := s.closing
 	rm := s.rooms[nodeID]
 	if rm == nil {
-		rm = &room{srv: s, nodeID: nodeID, accountID: nodeBillingKey(nodeID), clients: map[uint32]*sock{}}
+		rm = &room{
+			srv:            s,
+			nodeID:         nodeID,
+			accountID:      nodeBillingKey(nodeID),
+			clients:        map[uint32]*sock{},
+			pendingClients: map[uint32]*sock{},
+			meteredClients: map[uint32]*sock{},
+		}
 		if s.metering() {
 			rm.acct = s.accountLocked(rm.accountID, rm)
+		}
+		if s.quotaEnabled() {
+			rm.quota = s.acquireQuotaKeyLocked(s.quotaKeyForRoomLocked(rm))
 		}
 		s.rooms[nodeID] = rm
 	}
 	rm.refs++
 	// role is set with room under s.mu: evict reads room under s.mu and then role, so it never
 	// sees a node socket without its role.
-	k.role = roleClient
-	if role == "node" {
+	switch role {
+	case "node":
 		k.role = roleNode
+	case "tunnel":
+		k.role = roleTunnel
+	default:
+		k.role = roleClient
 	}
 	k.room = rm
 	evicted := k.evicted
@@ -360,11 +407,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if f := s.Hooks.OnSocketDone; f != nil {
 		// Deferred first so it runs last, once release has given back the socket's room and share.
 		defer func() {
-			role := "client"
-			if k.role == roleNode {
-				role = "node"
-			}
-			f(nodeID, role)
+			f(nodeID, k.roleName())
 		}()
 	}
 	if role == "client" {
@@ -376,7 +419,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}()
 	}
 	defer s.release(k)
-	if role == "node" {
+	switch role {
+	case "node":
 		rm.acceptUplink(k, origin)
 		if evicted {
 			// A newer uplink for this node took its place while this one was upgrading.
@@ -384,7 +428,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			rm.fail(k, wire.CodeCaps)
 			rm.mu.Unlock()
 		}
-	} else {
+	case "tunnel":
+		if !rm.acceptTunnel(k) {
+			k.out.wait()
+			return
+		}
+	default:
 		if !rm.acceptClient(k) {
 			k.out.wait()
 			return
@@ -482,6 +531,7 @@ func (s *Server) release(k *sock) {
 			acctID = nodeBillingKey(k.nodeID)
 		}
 		s.dropAccountLocked(acctID, k.room, k.room.acct)
+		s.releaseQuotaLocked(k.room.quota)
 	}
 }
 
@@ -586,10 +636,14 @@ func (s *Server) hostMatches(host string) bool {
 }
 
 func (k *sock) roleName() string {
-	if k.role == roleNode {
+	switch k.role {
+	case roleNode:
 		return "node"
+	case roleTunnel:
+		return "tunnel"
+	default:
+		return "client"
 	}
-	return "client"
 }
 
 func (s *Server) ended(k *sock, code uint16) {
@@ -614,12 +668,22 @@ func (s *Server) close() {
 	s.mu.Unlock()
 	// Marked before any abort: an uplink's abort ends its sessions too, and the shutdown ended them.
 	for _, k := range all {
-		if k.role == roleClient && s.TrafficLog != nil {
-			k.room.mu.Lock()
-			if !k.closed && k.endedBy == "" {
-				k.endedBy, k.endCode = "relay", uint16(websocket.StatusGoingAway)
+		if s.TrafficLog != nil {
+			if k.role == roleClient {
+				k.room.mu.Lock()
+				if !k.closed && k.endedBy == "" {
+					k.endedBy, k.endCode = "relay", uint16(websocket.StatusGoingAway)
+				}
+				k.room.mu.Unlock()
+			} else if k.role == roleTunnel {
+				k.room.mu.Lock()
+				for _, st := range k.streams {
+					if !st.closed && st.endedBy == "" {
+						st.endedBy, st.endCode = "relay", uint16(websocket.StatusGoingAway)
+					}
+				}
+				k.room.mu.Unlock()
 			}
-			k.room.mu.Unlock()
 		}
 	}
 	for _, k := range all {
@@ -671,9 +735,11 @@ func (s *Server) Online(nodeID string) bool {
 const (
 	roleNode = iota + 1
 	roleClient
+	roleTunnel
 )
 
-// sock is one accepted WebSocket. Fields below the line are guarded by room.mu.
+// sock is one accepted WebSocket (or, when tunnel != nil, one logical stream multiplexed over a
+// /v2/tunnel/<nodeId> WebSocket). Fields below the line are guarded by room.mu.
 type sock struct {
 	srv    *Server
 	ws     *websocket.Conn
@@ -697,10 +763,22 @@ type sock struct {
 	origin    string
 	challenge []byte
 	ent       *Entitlement
+	// tunnel (roleTunnel: active clientSID -> stream map, open rate bucket & rejected open count;
+	// logical stream: parent tunnel, clientSID, and whether a CLOSE reservation is held on tunnel.out)
+	tunnel        *sock
+	clientSID     uint32
+	streams       map[uint32]*sock
+	tunnelHeld    bool
+	openBucket    tokenBucket
+	rejectedOpens int
 	// client
 	sid     uint32
 	order   uint64
 	pending bool
+	// O(1) room index membership flags.
+	inPending bool
+	inActive  bool
+	inMetered bool
 	// pendingSent counts the messages the client sent before the node answered.
 	pendingSent int
 	// held is the uplink whose queue holds this client's CLOSE reservation (nil once it is sent);
@@ -732,6 +810,8 @@ type room struct {
 	accountID string
 	// acct is the account its sessions are charged to; nil when metering is off.
 	acct *account
+	// quota is the account's post-auth quota bucket; nil when quotas are off.
+	quota *quotaAccount
 
 	mu      sync.Mutex
 	uplink  *sock
@@ -739,10 +819,79 @@ type room struct {
 	// pendingOverCap records an account that hit its cap during handle, so sibling rooms are
 	// closed inline right after rm.mu is released (avoiding lock inversion or goroutine spawns).
 	pendingOverCap *account
+	// O(1) secondary indices maintained with clients so hot paths never scan all sessions.
+	activeCount    int
+	pendingClients map[uint32]*sock
+	meteredClients map[uint32]*sock
+	tunnels        map[*sock]struct{}
 	// sid is the last session id this room handed out. The room outlives its uplink only while
 	// clients remain, so a node never sees ids from before its uplink connection's room.
 	sid   uint32
 	order uint64
+}
+
+// addPending inserts a newly admitted pending client session into clients and O(1) indices. rm.mu held.
+func (rm *room) addPending(c *sock) {
+	c.pending = true
+	rm.clients[c.sid] = c
+	if rm.pendingClients == nil {
+		rm.pendingClients = map[uint32]*sock{}
+	}
+	rm.pendingClients[c.sid] = c
+	c.inPending = true
+	if !c.control {
+		if rm.meteredClients == nil {
+			rm.meteredClients = map[uint32]*sock{}
+		}
+		rm.meteredClients[c.sid] = c
+		c.inMetered = true
+	}
+}
+
+// promoteClient transitions a pending client session to active in O(1) time. rm.mu held.
+func (rm *room) promoteClient(c *sock) {
+	if c.inPending {
+		delete(rm.pendingClients, c.sid)
+		c.inPending = false
+	}
+	c.pending = false
+	c.answered = true
+	if !c.inActive {
+		rm.activeCount++
+		c.inActive = true
+	}
+	if c.deadline != nil {
+		c.deadline.Stop()
+	}
+}
+
+// removeClient deletes a client session from clients and all O(1) secondary indices. rm.mu held.
+func (rm *room) removeClient(c *sock) {
+	if rm.clients[c.sid] == c {
+		delete(rm.clients, c.sid)
+	}
+	if c.inPending {
+		delete(rm.pendingClients, c.sid)
+		c.inPending = false
+	}
+	if c.inActive {
+		rm.activeCount--
+		c.inActive = false
+	}
+	if c.inMetered {
+		delete(rm.meteredClients, c.sid)
+		c.inMetered = false
+	}
+}
+
+func (rm *room) afterPending(c *sock) *time.Timer {
+	return time.AfterFunc(rm.srv.Limits.PendingTimeout, func() {
+		rm.mu.Lock()
+		defer rm.mu.Unlock()
+		if !c.closed && c.pending {
+			rm.endSession(c, wire.CodeTimeout)
+		}
+	})
 }
 
 // nextSid hands out the next session id that is not 0 and not live in this room; past
@@ -821,16 +970,9 @@ func (rm *room) acceptClient(k *sock) bool {
 	rm.srv.trackSession(k, up)
 	rm.order++
 	k.order = rm.order
-	k.pending = true
 	rm.makePendingRoom(k.ip)
-	rm.clients[k.sid] = k
-	k.deadline = time.AfterFunc(rm.srv.Limits.PendingTimeout, func() {
-		rm.mu.Lock()
-		defer rm.mu.Unlock()
-		if !k.closed && k.pending {
-			rm.fail(k, wire.CodeTimeout)
-		}
-	})
+	rm.addPending(k)
+	k.deadline = rm.afterPending(k)
 	rm.armIdle(k)
 	open := wire.Frame{Type: wire.FrameOpen, SID: k.sid}.Encode()
 	up.out.pushReserved(open, sessionFrameCost)
@@ -848,18 +990,12 @@ const (
 // pending session of the address holding the most ends 4429 (ip's own on a tie), so one address
 // opening many sessions cannot displace another's, while one machine may still open several at
 // once (an SSH client or several forwarded connections).
+// Scans only rm.pendingClients (size <= PendingMax), never active sessions in rm.clients.
 func (rm *room) makePendingRoom(ip string) {
-	for {
-		bySource := map[string][]*sock{}
-		total := 0
-		for _, c := range rm.clients {
-			if c.pending {
-				bySource[c.ip] = append(bySource[c.ip], c)
-				total++
-			}
-		}
-		if total < PendingMax {
-			return
+	for len(rm.pendingClients) >= PendingMax {
+		bySource := make(map[string][]*sock, len(rm.pendingClients))
+		for _, c := range rm.pendingClients {
+			bySource[c.ip] = append(bySource[c.ip], c)
 		}
 		victims := bySource[ip]
 		for _, list := range bySource {
@@ -916,11 +1052,7 @@ func (k *sock) readLoop() {
 // handle passes one message to the room; it reports whether the socket is done.
 func (k *sock) handle(typ websocket.MessageType, data []byte, preAuth bool) bool {
 	if f := k.srv.Hooks.OnMessage; f != nil {
-		role := "client"
-		if k.role == roleNode {
-			role = "node"
-		}
-		f(k.nodeID, role, typ == websocket.MessageText)
+		f(k.nodeID, k.roleName(), typ == websocket.MessageText)
 	}
 	rm := k.room
 	rm.mu.Lock()
@@ -949,6 +1081,8 @@ func (k *sock) handle(typ websocket.MessageType, data []byte, preAuth bool) bool
 			rm.onText(k, string(data))
 		} else if k.role == roleClient {
 			rm.onClientData(k, data)
+		} else if k.role == roleTunnel {
+			rm.onTunnelFrame(k, data)
 		} else if !k.authed {
 			rm.authenticate(k, data)
 		} else {
@@ -1002,6 +1136,7 @@ func (rm *room) authenticate(k *sock, answer []byte) {
 	rm.srv.mu.Lock()
 	rm.srv.authedLocked(k)
 	rm.srv.bindRoomAccountLocked(rm, k.ent)
+	rm.srv.bindRoomQuotaLocked(rm)
 	rm.srv.mu.Unlock()
 	rm.uplink = k
 	if f := rm.srv.Hooks.OnUplink; f != nil {
@@ -1060,19 +1195,39 @@ func (rm *room) onUplinkFrame(k *sock, b []byte) {
 
 func (rm *room) toClient(c *sock, payload []byte) {
 	if c.pending {
-		active := 0
-		for _, o := range rm.clients {
-			if !o.pending {
-				active++
-			}
-		}
-		if active >= ActiveMax {
+		if rm.activeCount >= rm.srv.maxActivePerNode() {
 			rm.endSession(c, wire.CodeCaps)
 			return
 		}
-		c.pending = false
-		c.answered = true
-		c.deadline.Stop()
+		// Charge post-auth session quota on active promotion (when the node answers), never on
+		// anonymous pending OPENs, so unaccepted callers cannot exhaust a node's session quota.
+		if !rm.allowQuotaSession() {
+			rm.endSession(c, wire.CodeCaps)
+			return
+		}
+		rm.promoteClient(c)
+	}
+	if !rm.allowQuotaFrame(len(payload)) {
+		rm.endSession(c, wire.CodeCaps)
+		return
+	}
+	if c.tunnel != nil {
+		t := c.tunnel
+		wireLen := uint64(wire.HeaderLen + len(payload))
+		if t.sent-t.acked+wireLen > SocketWindow {
+			rm.endSession(c, wire.CodeTimeout)
+			return
+		}
+		if !rm.mayForward(c, len(payload)) {
+			return
+		}
+		if !t.out.offerTunnelFrame(c.clientSID, c.sid, payload) {
+			rm.endSession(c, wire.CodeTimeout)
+			return
+		}
+		t.sent += wireLen
+		rm.forwarded(c, len(payload), false)
+		return
 	}
 	if c.sent-c.acked+uint64(len(payload)) > SocketWindow {
 		rm.endSession(c, wire.CodeTimeout)
@@ -1135,9 +1290,15 @@ func (rm *room) onClientData(c *sock, payload []byte) {
 			return
 		}
 	}
-	// The node has answered, so the session's bytes count from here on.
-	if !c.pending && !rm.mayForward(c, len(payload)) {
-		return
+	// The node has answered, so the session's bytes count from here on (post-auth quotas & metering).
+	if !c.pending {
+		if !rm.allowQuotaFrame(len(payload)) {
+			rm.endSession(c, wire.CodeCaps)
+			return
+		}
+		if !rm.mayForward(c, len(payload)) {
+			return
+		}
 	}
 	// Data toward an uplink never ends another queue: when it does not fit, only its session ends.
 	if up.sent-up.acked+uint64(frameLen) > limit || qTotal+cost > qLimit || !up.out.offerFrame(c.sid, payload) {
@@ -1181,20 +1342,34 @@ func (rm *room) dropUplink(k *sock, code uint16) {
 		return
 	}
 	rm.uplink = nil
+	for t := range rm.tunnels {
+		rm.closeTunnel(t, wire.CodeOffline, "uplink", false)
+	}
 	for _, c := range rm.clients {
 		rm.closeAs(c, wire.CodeOffline, "uplink")
 	}
 }
 
 func (rm *room) fail(k *sock, code uint16) {
-	if k.role == roleNode {
+	switch k.role {
+	case roleNode:
 		rm.dropUplink(k, code)
-	} else {
+	case roleTunnel:
+		rm.closeTunnel(k, code, "relay", true)
+	default:
 		rm.endSession(k, code)
 	}
 }
 
 func (rm *room) closeSock(k *sock, code uint16) {
+	if k.tunnel != nil {
+		rm.closeTunnelStream(k, code, true)
+		return
+	}
+	if k.role == roleTunnel {
+		rm.closeTunnel(k, code, "relay", false)
+		return
+	}
 	if k.closed {
 		return
 	}
@@ -1208,10 +1383,8 @@ func (rm *room) closeSock(k *sock, code uint16) {
 	if k.entExpiry != nil {
 		k.entExpiry.Stop()
 	}
-	if k.role == roleClient && rm.clients[k.sid] == k {
-		delete(rm.clients, k.sid)
-	}
 	if k.role == roleClient {
+		rm.removeClient(k)
 		k.endedAt = rm.srv.traffic.clock()
 		if k.endedBy == "" {
 			k.endedBy, k.endCode = "relay", code
@@ -1243,6 +1416,14 @@ func (rm *room) peerGone(k *sock, code uint16) {
 		rm.dropUplink(k, wire.CodeOffline)
 		return
 	}
+	if k.role == roleTunnel {
+		upCode := code
+		if upCode < 1000 || upCode > 4999 {
+			upCode = 1000
+		}
+		rm.closeTunnelWithUplinkCode(k, sendable(code), upCode, "client", true)
+		return
+	}
 	// The line keeps the client's own code (1006 for an abort), not the one a close frame may carry.
 	if k.endedBy == "" {
 		k.endedBy, k.endCode = "client", code
@@ -1267,7 +1448,7 @@ func sendable(code uint16) uint16 {
 // reportRead tells OnRead about one message k sent; the caller holds k's room lock (a client's sid is set under it).
 func (k *sock) reportRead(f func(nodeID, role string, text bool, n int, sid uint32, kind string), typ websocket.MessageType, data []byte) {
 	text := typ == websocket.MessageText
-	if k.role != roleNode {
+	if k.role == roleClient {
 		kind := "data"
 		if text {
 			kind = "text"
@@ -1279,7 +1460,7 @@ func (k *sock) reportRead(f func(nodeID, role string, text bool, n int, sid uint
 	kind := "text"
 	switch {
 	case text:
-	case !k.authed:
+	case k.role == roleNode && !k.authed:
 		kind = "auth"
 	case len(data) < wire.HeaderLen:
 		kind = "frame"
@@ -1296,5 +1477,5 @@ func (k *sock) reportRead(f func(nodeID, role string, text bool, n int, sid uint
 			kind = "frame" + strconv.Itoa(int(data[0]))
 		}
 	}
-	f(k.nodeID, "node", text, len(data), sid, kind)
+	f(k.nodeID, k.roleName(), text, len(data), sid, kind)
 }

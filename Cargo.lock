@@ -1007,6 +1007,7 @@ name = "goat2-control"
 version = "0.0.0"
 dependencies = [
  "futures-util",
+ "libc",
  "openraft",
  "serde",
  "serde_json",

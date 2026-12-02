@@ -45,9 +45,20 @@ pub enum DialRank {
     Relayed,
 }
 
-/// v1 ENVIRONMENT_SLOTS (establishmentGate.ts:107): 4 setups at a time, each slot held at most 5 s.
+/// Default concurrent dial slots for small meshes; each slot is held at most [`DIAL_HOLD`].
 pub const DIAL_SLOTS: usize = 4;
+/// Upper bound on concurrent dial slots when scaling for 100-1,000 machine fleets.
+pub const MAX_DIAL_SLOTS: usize = 32;
 pub const DIAL_HOLD: Duration = Duration::from_secs(5);
+
+/// Computes the scale-aware concurrent dial slot count for a mesh with `peers` remote machines.
+pub fn slots_for_mesh_size(peers: usize) -> usize {
+    if peers <= 32 {
+        DIAL_SLOTS
+    } else {
+        peers.div_ceil(16).clamp(DIAL_SLOTS, MAX_DIAL_SLOTS)
+    }
+}
 
 /// Grants dial slots in rank order, first come first served within a rank.
 #[derive(Clone)]
@@ -75,6 +86,12 @@ impl Default for DialGate {
 }
 
 impl DialGate {
+    /// Creates a gate scaled for `peers` remote machines (from [`DIAL_SLOTS`] up to
+    /// [`MAX_DIAL_SLOTS`]) while preserving [`DIAL_HOLD`].
+    pub fn for_mesh_size(peers: usize) -> Self {
+        Self::new(slots_for_mesh_size(peers), DIAL_HOLD)
+    }
+
     pub fn new(slots: usize, hold: Duration) -> Self {
         DialGate {
             state: Arc::new(Mutex::new(GateState {

@@ -26,8 +26,9 @@ pub const MAX_IN_FLIGHT: usize = 64;
 /// Pen service name of the control line.
 pub const SERVICE: &str = "goat2-raft";
 
-/// Largest frame accepted (a snapshot travels in one frame).
-pub const MAX_FRAME: usize = 256 << 20;
+/// Largest frame accepted (24 MiB: bounds wire memory now that snapshots stream in 256 KiB chunks
+/// and compressed snapshots are capped at 8 MiB).
+pub const MAX_FRAME: usize = 24 << 20;
 
 /// One frame: a request (`req`) or the answer to request `id` (`res`). A plain struct: an
 /// internally tagged enum would buffer the body, and buffered JSON cannot give openraft's

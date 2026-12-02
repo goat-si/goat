@@ -6,7 +6,11 @@
 
 pub mod cards;
 pub mod connect;
+pub mod fleet_delta;
 pub mod link;
 pub mod memory_sync;
 pub mod pen;
 pub mod remote;
+
+pub use cards::MAX_HOT_CARDS;
+pub use remote::MAX_FLEET_MACHINES;

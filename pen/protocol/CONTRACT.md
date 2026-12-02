@@ -73,8 +73,9 @@ A relay is a WebSocket rendezvous. Each node keeps one authenticated **uplink** 
 | `GET /v1/node/<nodeId>` (WebSocket) | the uplink of node `<nodeId>` |
 | `GET /v1/client/<nodeId>` (WebSocket) | a client session to node `<nodeId>` |
 | `GET /v1/client/<nodeId>?channel=control` | a client session declared as control (section "Relay metering") |
+| `GET /v2/tunnel/<nodeId>` (WebSocket, feature-gated) | a multiplexed client tunnel carrying multiple logical sessions to node `<nodeId>` (optional `?channel=control`; returns HTTP 404 when disabled) |
 
-The path must match `^/v1/(node|client)/([^/]*)$` exactly. Answers before the upgrade:
+The path must match `^/v1/(node|client)/([^/]*)$` (or `^/v2/tunnel/([^/]*)$` when v2 tunnels are enabled) exactly. Answers before the upgrade:
 
 | Condition | HTTP status |
 |---|---|
@@ -157,6 +158,16 @@ While a session is pending, the client may send exactly one message of at most 4
 Per node, at most 8 sessions may be pending. When a ninth arrives, the relay ends one pending session with 4429: the oldest of the source address holding the most pending sessions (the new client's own address on a tie). At most 256 sessions may be active per node; when the node answers a pending session while 256 are active, the relay ends that session with 4429.
 
 When the relay itself ends a session (a timeout, a window, a cap), it closes the client with that code and sends CLOSE with the same code to the node. When the node's uplink goes away, every client session of the node closes with 4404.
+
+### Multiplexed tunnel (v2)
+
+When enabled by the relay's feature switch, `GET /v2/tunnel/<nodeId>` (with optional `?channel=control`) upgrades a single client WebSocket that multiplexes multiple logical sessions to `<nodeId>` using the same 5-byte `type || sid || payload` frame format as the uplink (`OPEN`, `DATA`, `CLOSE`). When the feature switch is off, `/v2/tunnel/<nodeId>` answers HTTP 404.
+
+- **Framing and SIDs.** The client chooses a non-zero 32-bit `clientSID` for each logical stream and opens it with `OPEN(clientSID)` (empty payload). The relay allocates a unique room `sid` on the node's uplink, translates `clientSID <-> sid` in both directions, and forwards `OPEN`/`DATA`/`CLOSE`. A `clientSID` of `0`, a duplicate `OPEN` for a live `clientSID`, a reserved/unknown frame type, or a malformed frame closes the tunnel with `4402` and sends `CLOSE` for every open stream to the node.
+- **Text control.** `ping` resets the tunnel's idle timer and is answered with `pong`. `a:<total>` acknowledges cumulative binary bytes received on the tunnel socket (including 5-byte frame headers and `CLOSE` frames); a bad ack closes the tunnel with `4402`.
+- **Per-stream rules.** Each logical stream obeys the same pending/active lifecycle, first-message limit (one message of at most 4096 bytes while pending), pending timeout (10 s), uplink fair-share window, monthly metering (`4430`), and post-auth per-account/per-node rate and byte quotas (`4429`, with session quota charged on active promotion when the node answers, not on anonymous pending opens). Ending one logical stream sends `CLOSE(clientSID, code)` on the tunnel and keeps the tunnel and its other streams alive.
+- **Reservations and DoS bounds.** Admitting a logical stream reserves `OPEN`+`CLOSE` space on the uplink's outbound queue AND `CLOSE` space on the tunnel's own outbound queue against the global and per-source memory budgets and socket window headroom. Every tunnel `CLOSE` frame is emitted from its reservation (or unreserved when the client closes the stream). Each tunnel is bounded by a concurrent stream cap (default `max(256, active cap)`), a per-tunnel `OPEN` rate bucket (default 64/s, burst 128), and a per-tunnel rejected/evicted `OPEN` cap (default 16); exceeding these or exhausting tunnel queue budget closes the tunnel cleanly with `4429`.
+- **Teardown.** When the node is offline or its uplink drops, the tunnel closes with `4404` and tears down all logical streams. When the tunnel disconnects or closes with a protocol or cap error (`4402`, `4408`, `4429`), the relay sends `CLOSE` to the node for every open logical stream and releases all timers, mappings, and reservations.
 
 ### Acknowledgements and windows
 
@@ -912,7 +923,7 @@ The code marks what each protocol version added in its comments, vectors and mes
 | v1.3 | Service clients and service invites: ops on the registration (`service.clients`, `service.invite`, `service.invite.cancel`), the client and pairing identity lines, the `service-pair` handshake, phone slots. |
 | v1.4 | The direct listener and the `addrs` record; relay metering with the `channel=control` declaration and close code 4430. |
 
-Not tied to a version number in the code: the shared epoch (record body version 2, sync announcement `"2.0"`, close code 4509), version 2 invite tokens with several relays, and bound invites (advertised by the `features` list of `status`).
+Not tied to a version number in the code: the shared epoch (record body version 2, sync announcement `"2.0"`, close code 4509), version 2 invite tokens with several relays, bound invites (advertised by the `features` list of `status`), and the feature-gated `/v2/tunnel/<nodeId>` multiplexed client endpoint.
 
 ## Implementation notes
 

@@ -97,8 +97,10 @@ func OpenPaths(ctx context.Context, direct, relays []string, nodeID string, star
 	relays = paths
 	emit := relay.Tracer(relay.TraceOf(ctx))
 	// Losers finish their dial (an aborted WebSocket handshake would reach the node as 1006)
-	// within the race's bound, then close 1000.
+	// within the race's bound, then close 1000. Direct dials use a child context cancelled as
+	// soon as the race decides so unreachable or blackholed LAN/overlay candidates abort at once.
 	dctx, dcancel := context.WithTimeout(ctx, relay.DialRaceTimeout)
+	directCtx, directCancel := context.WithCancel(dctx)
 	type result struct {
 		url     string
 		pending *session.Pending
@@ -111,6 +113,7 @@ func OpenPaths(ctx context.Context, direct, relays []string, nodeID string, star
 	results := make(chan result, len(relays))
 	var mu sync.Mutex
 	decided := false
+	decidedCh := make(chan struct{})
 	conns := map[string]relay.Conn{}
 	// decideLocked ends the race for every link but keep's (none for ""); it reports false when
 	// the race already ended. The caller holds mu, so one winner or one refusal ends it, never both.
@@ -119,6 +122,8 @@ func OpenPaths(ctx context.Context, direct, relays []string, nodeID string, star
 			return false
 		}
 		decided = true
+		close(decidedCh)
+		directCancel()
 		for u, c := range conns {
 			if u != keep {
 				go func() {
@@ -137,6 +142,7 @@ func OpenPaths(ctx context.Context, direct, relays []string, nodeID string, star
 				select {
 				case <-wait.C:
 				case <-directFailed:
+				case <-decidedCh:
 				case <-dctx.Done():
 				}
 				wait.Stop()
@@ -149,14 +155,20 @@ func OpenPaths(ctx context.Context, direct, relays []string, nodeID string, star
 					return
 				}
 			}
-			dialer := relay.Dial
+			var c relay.Conn
+			var err error
 			if isDirect[u] {
-				dialer = relay.DialDirect
+				c, err = relay.DialDirect(directCtx, u, nodeID)
+			} else {
+				c, err = relay.Dial(dctx, u, nodeID)
 			}
-			c, err := dialer(dctx, u, nodeID)
 			if err != nil {
 				failed(u)
-				emit(relay.DialEvent(dctx), u)
+				if isDirect[u] {
+					emit(relay.DialEvent(directCtx), u)
+				} else {
+					emit(relay.DialEvent(dctx), u)
+				}
 				results <- result{url: u, err: err}
 				return
 			}
@@ -218,6 +230,7 @@ func OpenPaths(ctx context.Context, direct, relays []string, nodeID string, star
 				r.pending.Abort(wire.CodeNormal)
 			}
 		}
+		directCancel()
 		dcancel()
 	}
 	var handshakeErr, offline, last error
@@ -259,6 +272,7 @@ func OpenPaths(ctx context.Context, direct, relays []string, nodeID string, star
 		}
 		last = r.err
 	}
+	directCancel()
 	dcancel()
 	for _, err := range []error{handshakeErr, offline, last} {
 		if err != nil {

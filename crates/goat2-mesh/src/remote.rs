@@ -8,20 +8,26 @@
 //! each machine's changes in that machine's seq order. [RemoteCards::answer] copies, under the lock, what a
 //! subscription needs for its cursor: per machine one seq-range read from the projection, never a scan.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
 use goat2_contracts::{Epoch, MachineRef, RemoteCardCursor, RemoteCardsTruncated, ResetReason};
 use tokio::sync::broadcast;
 
+pub use crate::cards::MAX_HOT_CARDS;
 use crate::cards::{CardChange, MachineCards};
 
 /// Remote events a subscriber may fall behind by before it lags (and catches up in place from its cursor).
-pub const REMOTE_EVENTS_CAPACITY: usize = 1024;
+pub const REMOTE_EVENTS_CAPACITY: usize = 4096;
 
-/// Machines one host holds cards of (the contract's bound on one cursor's remotes list).
+/// Default machine cap for `RemoteCards` (aligned with `goat2_contracts::MAX_CURSOR_REMOTES` so
+/// `CardCursor.remotes` always serializes cleanly).
 pub const MAX_REMOTE_MACHINES: usize = goat2_contracts::MAX_CURSOR_REMOTES;
+
+/// Scale-opt-in machine cap for 100-1,000+ machine fleets (used with [`RemoteCards::with_machine_cap`]
+/// and [`crate::fleet_delta::FleetDeltaHub`]).
+pub const MAX_FLEET_MACHINES: usize = 1_024;
 
 /// One machine's changes, published after its feed applied them.
 #[derive(Debug, Clone)]
@@ -77,7 +83,7 @@ pub struct RemoteAnswer {
 pub enum AttachError {
     #[error("this machine is already attached")]
     Attached,
-    #[error("this host holds the cards of at most 256 machines")]
+    #[error("this host reached its remote machine cap")]
     Full,
 }
 
@@ -100,23 +106,89 @@ pub struct MachineCounters {
     pub reachable: bool,
 }
 
+/// Bounded O(1) lookup table for recently departed machines (eliminates linear scans during
+/// detach churn and gone-machine resolution in [`RemoteCards::answer`]).
+struct LeftHistory {
+    max_entries: usize,
+    next_seq: u64,
+    order: VecDeque<(u64, String)>,
+    by_id: HashMap<String, (u64, Arc<MachineRef>)>,
+}
+
+impl LeftHistory {
+    fn new(max_entries: usize) -> Self {
+        Self {
+            max_entries: max_entries.max(1),
+            next_seq: 0,
+            order: VecDeque::new(),
+            by_id: HashMap::new(),
+        }
+    }
+
+    fn record(&mut self, machine: Arc<MachineRef>) {
+        self.next_seq += 1;
+        let seq = self.next_seq;
+        let id = machine.node_id.clone();
+        self.by_id.insert(id.clone(), (seq, machine));
+        self.order.push_back((seq, id));
+        while self.by_id.len() > self.max_entries {
+            let Some((old_seq, old_id)) = self.order.pop_front() else {
+                break;
+            };
+            if self.by_id.get(&old_id).is_some_and(|(s, _)| *s == old_seq) {
+                self.by_id.remove(&old_id);
+            }
+        }
+        // Compact superseded duplicate entries in `order` if repeated churn on a few ids grew it.
+        if self.order.len() > self.max_entries * 2 {
+            self.order
+                .retain(|(s, id)| self.by_id.get(id).is_some_and(|(cur, _)| cur == s));
+        }
+    }
+
+    fn get(&self, node_id: &str) -> Option<Arc<MachineRef>> {
+        self.by_id.get(node_id).map(|(_, m)| m.clone())
+    }
+}
+
 pub struct RemoteCards {
     machines: Mutex<BTreeMap<String, Entry>>,
-    /// The machines that left most recently, newest last (names for [RemoteAnswer::gone]).
-    left: Mutex<VecDeque<Arc<MachineRef>>>,
+    /// The machines that left most recently, indexed in O(1) for [RemoteAnswer::gone].
+    left: Mutex<LeftHistory>,
     events: broadcast::Sender<RemoteEvent>,
     cap: NonZeroUsize,
+    machine_cap: usize,
 }
 
 impl RemoteCards {
-    /// A hub whose machine projections hold at most `cap` cards each.
+    /// A hub whose machine projections hold at most [`MAX_HOT_CARDS`] cards each, capped at
+    /// [`MAX_REMOTE_MACHINES`] remote machines.
+    pub fn with_default_cap() -> Arc<Self> {
+        Self::new(NonZeroUsize::new(MAX_HOT_CARDS).expect("MAX_HOT_CARDS is non-zero"))
+    }
+
+    /// A hub whose machine projections hold at most `cap` cards each, capped at
+    /// [`MAX_REMOTE_MACHINES`] remote machines (guaranteed compatible with `CardCursor.remotes`).
     pub fn new(cap: NonZeroUsize) -> Arc<Self> {
+        Self::with_machine_cap(cap, MAX_REMOTE_MACHINES)
+    }
+
+    /// A hub with explicit per-machine card cap and remote machine cap (clamped to
+    /// `1..=MAX_FLEET_MACHINES`) for scale-opt-in callers that paginate via `FleetDeltaHub`.
+    pub fn with_machine_cap(card_cap: NonZeroUsize, machine_cap: usize) -> Arc<Self> {
+        let machine_cap = machine_cap.clamp(1, MAX_FLEET_MACHINES);
         Arc::new(RemoteCards {
             machines: Mutex::new(BTreeMap::new()),
-            left: Mutex::new(VecDeque::new()),
+            left: Mutex::new(LeftHistory::new(machine_cap)),
             events: broadcast::channel(REMOTE_EVENTS_CAPACITY).0,
-            cap,
+            cap: card_cap,
+            machine_cap,
         })
+    }
+
+    /// Maximum remote machines this hub will attach concurrently.
+    pub fn machine_cap(&self) -> usize {
+        self.machine_cap
     }
 
     /// Subscribe before [Self::answer] so no change is missed; dedupe by each machine's seq.
@@ -132,7 +204,7 @@ impl RemoteCards {
         if machines.contains_key(&machine.node_id) {
             return Err(AttachError::Attached);
         }
-        if machines.len() >= MAX_REMOTE_MACHINES {
+        if machines.len() >= self.machine_cap {
             return Err(AttachError::Full);
         }
         let cards = MachineCards::new((*machine).clone(), self.cap);
@@ -168,11 +240,7 @@ impl RemoteCards {
     fn finish_detach(&self, machine: Arc<MachineRef>, generation: Epoch) {
         {
             let mut left = self.left.lock().unwrap_or_else(|p| p.into_inner());
-            left.retain(|m| m.node_id != machine.node_id);
-            if left.len() >= MAX_REMOTE_MACHINES {
-                left.pop_front();
-            }
-            left.push_back(machine.clone());
+            left.record(machine.clone());
         }
         self.publish(RemoteEvent::Left {
             machine,
@@ -232,17 +300,12 @@ impl RemoteCards {
                 .iter()
                 .filter(|c| !machines.contains_key(&c.node_id))
                 .map(|c| {
-                    let machine = left
-                        .iter()
-                        .rev()
-                        .find(|m| m.node_id == c.node_id)
-                        .cloned()
-                        .unwrap_or_else(|| {
-                            Arc::new(MachineRef {
-                                node_id: c.node_id.clone(),
-                                name: c.node_id.clone(),
-                            })
-                        });
+                    let machine = left.get(&c.node_id).unwrap_or_else(|| {
+                        Arc::new(MachineRef {
+                            node_id: c.node_id.clone(),
+                            name: c.node_id.clone(),
+                        })
+                    });
                     (machine, c.epoch.clone())
                 })
                 .collect();

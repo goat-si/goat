@@ -24,9 +24,40 @@ pub type MachineId = String;
 /// version, with the old version's rules kept for replay.
 pub const ENTRY_VERSION: u16 = 1;
 
-/// Snapshot format written by this build; a node reads snapshots up to this version and refuses
-/// newer ones (they can only come from a leader updated before its followers).
-pub const SNAPSHOT_VERSION: u16 = 1;
+/// Snapshot format written by this build (v2 = `G2CS` binary zstd); a node reads snapshots up to
+/// this version (including legacy JSON v1) and refuses newer ones.
+pub const SNAPSHOT_VERSION: u16 = 2;
+
+/// Four-byte magic prefix for versioned binary zstd-compressed control snapshots (v2+).
+pub const SNAPSHOT_MAGIC: [u8; 4] = *b"G2CS";
+
+/// Strict inline JSON payload cap for placement and desired state commands (64 KiB).
+pub const MAX_INLINE_PAYLOAD_BYTES: usize = 64 * 1024;
+
+/// Maximum raw byte length of metadata string fields (`thread_id`, `run_id`, `decided_by`)
+/// written into placement attempts (4 KiB).
+pub const MAX_METADATA_STRING_BYTES: usize = 4 * 1024;
+
+/// Maximum serialized byte size of a single `ControlEntry` accepted for Raft proposal (96 KiB).
+pub const MAX_ENTRY_BYTES: usize = 96 * 1024;
+
+/// Maximum total estimated state size allowed in `ControlState` (6 MiB), keeping snapshots
+/// safely inside both `MAX_SNAPSHOT_UNCOMPRESSED_BYTES` and `MAX_SNAPSHOT_COMPRESSED_BYTES`
+/// even for incompressible payloads.
+pub const MAX_STATE_BUDGET_BYTES: usize = 6 * 1024 * 1024;
+
+/// Maximum uncompressed JSON payload bytes accepted in a control snapshot (16 MiB).
+pub const MAX_SNAPSHOT_UNCOMPRESSED_BYTES: usize = 16 * 1024 * 1024;
+
+/// Maximum compressed binary snapshot bytes accepted on disk or over the wire (8 MiB).
+pub const MAX_SNAPSHOT_COMPRESSED_BYTES: usize = 8 * 1024 * 1024;
+
+/// Chunk size for streaming binary snapshots across peers (256 KiB).
+pub const SNAPSHOT_CHUNK_BYTES: usize = 256 * 1024;
+
+/// Maximum chunk count allowed for a single streamed snapshot transfer.
+pub const MAX_SNAPSHOT_CHUNKS: u32 =
+    MAX_SNAPSHOT_COMPRESSED_BYTES.div_ceil(SNAPSHOT_CHUNK_BYTES) as u32;
 
 /// How long a settled placement attempt is kept (v1 RETAIN_MS, PlacementReservations.ts:14 @
 /// 916b5ccc1b2). Only the latest attempt decides (PlacementAttempts.ts:201-235). As v1's prune
@@ -265,6 +296,17 @@ pub enum Response {
         origin: LineageId,
         current: LineageId,
     },
+    /// Refused, nothing applied: an inline payload exceeded [`MAX_INLINE_PAYLOAD_BYTES`].
+    PayloadTooLarge {
+        max_bytes: usize,
+        actual_bytes: usize,
+    },
+    /// Refused, nothing applied: applying this state-growing command would exceed
+    /// [`MAX_STATE_BUDGET_BYTES`].
+    StateFull {
+        max_bytes: usize,
+        estimated_bytes: usize,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -364,6 +406,114 @@ pub struct InboxEntry {
     pub thread_id: Option<String>,
 }
 
+/// Atomic O(1) cache of [`ControlState::estimated_bytes`]. Excluded from serialization and
+/// equality so snapshots and state comparisons depend only on replicated data.
+pub(crate) struct BudgetCache(std::sync::atomic::AtomicUsize);
+
+impl BudgetCache {
+    const UNSET: usize = usize::MAX;
+
+    pub(crate) const fn new() -> Self {
+        Self(std::sync::atomic::AtomicUsize::new(Self::UNSET))
+    }
+
+    fn get(&self) -> Option<usize> {
+        let v = self.0.load(std::sync::atomic::Ordering::Relaxed);
+        (v != Self::UNSET).then_some(v)
+    }
+
+    fn set(&self, v: usize) {
+        self.0
+            .store(v.min(Self::UNSET - 1), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn clear(&self) {
+        self.0
+            .store(Self::UNSET, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+impl Default for BudgetCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Clone for BudgetCache {
+    fn clone(&self) -> Self {
+        Self(std::sync::atomic::AtomicUsize::new(
+            self.0.load(std::sync::atomic::Ordering::Relaxed),
+        ))
+    }
+}
+
+impl PartialEq for BudgetCache {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for BudgetCache {}
+
+impl fmt::Debug for BudgetCache {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("BudgetCache").field(&self.get()).finish()
+    }
+}
+
+/// Exact byte length of `s` when serialized as a JSON string by `serde_json` (including quotes
+/// and `\u00XX` / two-byte escapes for control characters, quotes, and backslashes).
+pub(crate) fn json_str_len(s: &str) -> usize {
+    let mut len = 2usize; // opening and closing quotes
+    for &b in s.as_bytes() {
+        len = len.saturating_add(match b {
+            b'"' | b'\\' | 0x08 | 0x0c | b'\n' | b'\r' | b'\t' => 2,
+            0x00..=0x1f => 6,
+            _ => 1,
+        });
+    }
+    len
+}
+
+fn opt_json_str_len(s: &Option<String>) -> usize {
+    s.as_deref().map_or(4, json_str_len)
+}
+
+fn lease_bytes(key: &str, holder: &str) -> usize {
+    json_str_len(key)
+        .saturating_add(json_str_len(holder))
+        .saturating_add(128)
+}
+
+fn attempt_bytes(a: &Attempt) -> usize {
+    224usize
+        .saturating_add(json_str_len(&a.target))
+        .saturating_add(json_str_len(&a.payload_json))
+        .saturating_add(opt_json_str_len(&a.thread_id))
+        .saturating_add(opt_json_str_len(&a.run_id))
+        .saturating_add(opt_json_str_len(&a.rerun_by))
+}
+
+fn desired_bytes(key: &str, spec_json: &str) -> usize {
+    json_str_len(key)
+        .saturating_add(json_str_len(spec_json))
+        .saturating_add(64)
+}
+
+fn firing_bytes(firing_id: &str, occurrence: &str) -> usize {
+    json_str_len(firing_id)
+        .saturating_add(json_str_len(occurrence))
+        .saturating_add(144)
+}
+
+fn inbox_bytes(item_id: &str, kind: &str, machine: &str, thread_id: &Option<String>) -> usize {
+    json_str_len(item_id)
+        .saturating_add(json_str_len(kind))
+        .saturating_add(json_str_len(machine))
+        .saturating_add(opt_json_str_len(thread_id))
+        .saturating_add(88)
+}
+
 /// Everything the record holds. Kept small (snapshots of a few MB at most).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -394,6 +544,8 @@ pub struct ControlState {
     /// (the person confirmed the old Home is gone); the host shows it.
     #[serde(default)]
     pub recovered_from: Option<RecoveredFrom>,
+    #[serde(skip)]
+    pub(crate) cached_bytes: BudgetCache,
 }
 
 /// A record's lineage: `n` grows with each new Home started on a broken record, and `id` (unique
@@ -480,6 +632,7 @@ impl ControlState {
         });
         self.lineage = lineage;
         self.term_start_pending = false;
+        self.cached_bytes.clear();
         self
     }
 
@@ -498,6 +651,77 @@ impl ControlState {
         }
     }
 
+    /// Deterministic escape-aware upper bound on the JSON-serialized size of the replicated
+    /// control state. Maintained incrementally in O(1) across `apply` mutations and enforced
+    /// against [`MAX_STATE_BUDGET_BYTES`] so the state machine can never grow past snapshot
+    /// encoding limits even under adversarial control-character escaping.
+    pub fn estimated_bytes(&self) -> usize {
+        if let Some(cached) = self.cached_bytes.get() {
+            return cached;
+        }
+        let total = self.recompute_estimated_bytes();
+        self.cached_bytes.set(total);
+        total
+    }
+
+    fn recompute_estimated_bytes(&self) -> usize {
+        let mut total = 320usize;
+        if let Some(home) = &self.home {
+            total = total.saturating_add(json_str_len(home));
+        }
+        for (k, l) in &self.leases {
+            total = total.saturating_add(lease_bytes(k, &l.holder));
+        }
+        for (k, p) in &self.placements {
+            total = total.saturating_add(json_str_len(k).saturating_add(64));
+            for a in &p.attempts {
+                total = total.saturating_add(attempt_bytes(a));
+            }
+        }
+        for (k, d) in &self.desired {
+            total = total.saturating_add(desired_bytes(k, &d.spec_json));
+        }
+        for (k, firings) in &self.schedules {
+            total = total.saturating_add(json_str_len(k).saturating_add(16));
+            for f in firings {
+                total = total.saturating_add(firing_bytes(&f.firing_id, &f.occurrence));
+            }
+        }
+        for (k, through) in &self.fired_through {
+            total = total.saturating_add(
+                json_str_len(k)
+                    .saturating_add(json_str_len(through))
+                    .saturating_add(16),
+            );
+        }
+        for (k, e) in &self.inbox {
+            total = total.saturating_add(inbox_bytes(k, &e.kind, &e.machine, &e.thread_id));
+        }
+        total = total.saturating_add(json_str_len(&self.lineage.id));
+        if let Some(rec) = &self.recovered_from {
+            total = total.saturating_add(json_str_len(&rec.lineage.id).saturating_add(64));
+        }
+        total
+    }
+
+    fn adjust_budget(&mut self, added: usize, removed: usize) {
+        let cur = self.estimated_bytes();
+        let next = cur.saturating_add(added).saturating_sub(removed);
+        self.cached_bytes.set(next);
+    }
+
+    fn check_budget(&self, added_bytes: usize) -> Option<Response> {
+        let estimated_bytes = self.estimated_bytes();
+        if estimated_bytes.saturating_add(added_bytes) > MAX_STATE_BUDGET_BYTES {
+            Some(Response::StateFull {
+                max_bytes: MAX_STATE_BUDGET_BYTES,
+                estimated_bytes,
+            })
+        } else {
+            None
+        }
+    }
+
     /// A new leader's blank entry: lease grace restarts at its first stamped entry, the
     /// [`Command::TermStart`] it writes as soon as it leads.
     pub fn apply_blank(&mut self) {
@@ -506,6 +730,16 @@ impl ControlState {
 
     /// Applies one committed entry at log `index`.
     pub fn apply(&mut self, index: u64, entry: &ControlEntry) -> Response {
+        let resp = self.apply_inner(index, entry);
+        debug_assert_eq!(
+            self.estimated_bytes(),
+            self.recompute_estimated_bytes(),
+            "running state budget cache drifted"
+        );
+        resp
+    }
+
+    fn apply_inner(&mut self, index: u64, entry: &ControlEntry) -> Response {
         if let Some(origin) = entry.origin.as_ref().filter(|o| **o != self.lineage) {
             return Response::OtherLineage {
                 origin: origin.clone(),
@@ -547,7 +781,9 @@ impl ControlState {
             } => self.lease_renew(now, key, holder, *fence, *ttl_ms),
             Command::LeaseRelease { key, holder, fence } => match self.leases.get(key) {
                 Some(l) if l.fence == *fence && &l.holder == holder => {
-                    self.leases.remove(key);
+                    if let Some(removed) = self.leases.remove(key) {
+                        self.adjust_budget(0, lease_bytes(key, &removed.holder));
+                    }
                     Response::LeaseReleased
                 }
                 other => Response::StaleFence {
@@ -558,18 +794,61 @@ impl ControlState {
                 owner_key,
                 target,
                 payload_json,
-            } => self.placement_resolve(index, now, owner_key, target, payload_json),
+            } => {
+                if payload_json.len() > MAX_INLINE_PAYLOAD_BYTES {
+                    return Response::PayloadTooLarge {
+                        max_bytes: MAX_INLINE_PAYLOAD_BYTES,
+                        actual_bytes: payload_json.len(),
+                    };
+                }
+                self.placement_resolve(index, now, owner_key, target, payload_json)
+            }
             Command::PlacementStarted {
                 owner_key,
                 attempt,
                 thread_id,
                 run_id,
             } => {
+                if thread_id.len() > MAX_METADATA_STRING_BYTES {
+                    return Response::PayloadTooLarge {
+                        max_bytes: MAX_METADATA_STRING_BYTES,
+                        actual_bytes: thread_id.len(),
+                    };
+                }
+                if let Some(rid) = run_id
+                    && rid.len() > MAX_METADATA_STRING_BYTES
+                {
+                    return Response::PayloadTooLarge {
+                        max_bytes: MAX_METADATA_STRING_BYTES,
+                        actual_bytes: rid.len(),
+                    };
+                }
+                let Some(a) = self
+                    .attempt_ref(owner_key, *attempt)
+                    .filter(|a| a.state == AttemptState::Unknown)
+                else {
+                    return Response::PlacementRecorded { changed: false };
+                };
+                let old_bytes = attempt_bytes(a);
+                let new_thread = Some(thread_id.clone());
+                let new_bytes = 224usize
+                    .saturating_add(json_str_len(&a.target))
+                    .saturating_add(json_str_len(&a.payload_json))
+                    .saturating_add(opt_json_str_len(&new_thread))
+                    .saturating_add(opt_json_str_len(run_id))
+                    .saturating_add(opt_json_str_len(&a.rerun_by));
+                let net_added = new_bytes.saturating_sub(old_bytes);
+                if let Some(full) = self.check_budget(net_added) {
+                    return full;
+                }
                 let changed = self.with_unknown(owner_key, *attempt, |a| {
                     a.state = AttemptState::Started;
-                    a.thread_id = Some(thread_id.clone());
+                    a.thread_id = new_thread;
                     a.run_id = run_id.clone();
                 });
+                if changed {
+                    self.adjust_budget(new_bytes, old_bytes);
+                }
                 Response::PlacementRecorded { changed }
             }
             Command::PlacementNotStarted {
@@ -577,10 +856,38 @@ impl ControlState {
                 attempt,
                 thread_id,
             } => {
+                if let Some(tid) = thread_id
+                    && tid.len() > MAX_METADATA_STRING_BYTES
+                {
+                    return Response::PayloadTooLarge {
+                        max_bytes: MAX_METADATA_STRING_BYTES,
+                        actual_bytes: tid.len(),
+                    };
+                }
+                let Some(a) = self
+                    .attempt_ref(owner_key, *attempt)
+                    .filter(|a| a.state == AttemptState::Unknown)
+                else {
+                    return Response::PlacementRecorded { changed: false };
+                };
+                let old_bytes = attempt_bytes(a);
+                let new_bytes = 224usize
+                    .saturating_add(json_str_len(&a.target))
+                    .saturating_add(json_str_len(&a.payload_json))
+                    .saturating_add(opt_json_str_len(thread_id))
+                    .saturating_add(opt_json_str_len(&a.run_id))
+                    .saturating_add(opt_json_str_len(&a.rerun_by));
+                let net_added = new_bytes.saturating_sub(old_bytes);
+                if let Some(full) = self.check_budget(net_added) {
+                    return full;
+                }
                 let changed = self.with_unknown(owner_key, *attempt, |a| {
                     a.state = AttemptState::NotStarted;
                     a.thread_id = thread_id.clone();
                 });
+                if changed {
+                    self.adjust_budget(new_bytes, old_bytes);
+                }
                 Response::PlacementRecorded { changed }
             }
             Command::PlacementRunAgain {
@@ -588,13 +895,40 @@ impl ControlState {
                 attempt,
                 decided_by,
             } => {
+                if decided_by.len() > MAX_METADATA_STRING_BYTES {
+                    return Response::PayloadTooLarge {
+                        max_bytes: MAX_METADATA_STRING_BYTES,
+                        actual_bytes: decided_by.len(),
+                    };
+                }
+                let Some(a) = self
+                    .attempt_ref(owner_key, *attempt)
+                    .filter(|a| a.state == AttemptState::Unknown && a.rerun_by.is_none())
+                else {
+                    return Response::PlacementRecorded { changed: false };
+                };
+                let old_bytes = attempt_bytes(a);
+                let new_rerun = Some(decided_by.clone());
+                let new_bytes = 224usize
+                    .saturating_add(json_str_len(&a.target))
+                    .saturating_add(json_str_len(&a.payload_json))
+                    .saturating_add(opt_json_str_len(&a.thread_id))
+                    .saturating_add(opt_json_str_len(&a.run_id))
+                    .saturating_add(opt_json_str_len(&new_rerun));
+                let net_added = new_bytes.saturating_sub(old_bytes);
+                if let Some(full) = self.check_budget(net_added) {
+                    return full;
+                }
                 let changed = self.attempt_mut(owner_key, *attempt).is_some_and(|a| {
                     let open = a.state == AttemptState::Unknown && a.rerun_by.is_none();
                     if open {
-                        a.rerun_by = Some(decided_by.clone());
+                        a.rerun_by = new_rerun;
                     }
                     open
                 });
+                if changed {
+                    self.adjust_budget(new_bytes, old_bytes);
+                }
                 Response::PlacementRecorded { changed }
             }
             Command::DesiredSet {
@@ -602,11 +936,26 @@ impl ControlState {
                 spec_json,
                 expected,
             } => {
+                if spec_json.len() > MAX_INLINE_PAYLOAD_BYTES {
+                    return Response::PayloadTooLarge {
+                        max_bytes: MAX_INLINE_PAYLOAD_BYTES,
+                        actual_bytes: spec_json.len(),
+                    };
+                }
                 let current = self.desired.get(key).map(|d| d.generation);
                 if current != *expected {
                     return Response::DesiredConflict {
                         generation: current,
                     };
+                }
+                let new_entry_bytes = desired_bytes(key, spec_json);
+                let old_entry_bytes = self
+                    .desired
+                    .get(key)
+                    .map_or(0, |old| desired_bytes(key, &old.spec_json));
+                let net_added = new_entry_bytes.saturating_sub(old_entry_bytes);
+                if let Some(full) = self.check_budget(net_added) {
+                    return full;
                 }
                 let generation = index;
                 let spec_json = spec_json.clone();
@@ -617,6 +966,7 @@ impl ControlState {
                         generation,
                     },
                 );
+                self.adjust_budget(new_entry_bytes, old_entry_bytes);
                 Response::Desired { generation }
             }
             Command::DesiredRemove { key, expected } => {
@@ -626,7 +976,9 @@ impl ControlState {
                         generation: current,
                     };
                 }
-                self.desired.remove(key);
+                if let Some(removed) = self.desired.remove(key) {
+                    self.adjust_budget(0, desired_bytes(key, &removed.spec_json));
+                }
                 Response::Desired {
                     generation: *expected,
                 }
@@ -652,11 +1004,13 @@ impl ControlState {
                         dispatch: f.dispatch,
                     };
                 }
-                let firings = self.schedules.entry(task_id.clone()).or_default();
-                if let Some(f) = firings.iter().find(|f| &f.occurrence == occurrence) {
-                    let firing_id = f.firing_id.clone();
+                if let Some(f) = self
+                    .schedules
+                    .get(task_id)
+                    .and_then(|firings| firings.iter().find(|f| &f.occurrence == occurrence))
+                {
                     return Response::AlreadyFired {
-                        firing_id,
+                        firing_id: f.firing_id.clone(),
                         dispatch: f.dispatch,
                     };
                 }
@@ -667,6 +1021,27 @@ impl ControlState {
                         through: through.clone(),
                     };
                 }
+                let new_task_bytes = if !self.schedules.contains_key(task_id) {
+                    json_str_len(task_id).saturating_add(16)
+                } else {
+                    0
+                };
+                let added_firing = firing_bytes(firing_id, occurrence);
+                // Conservative: account for a potential new fired_through entry on prune as well.
+                let watermark_headroom = if !self.fired_through.contains_key(task_id) {
+                    json_str_len(task_id)
+                        .saturating_add(json_str_len(occurrence))
+                        .saturating_add(16)
+                } else {
+                    0
+                };
+                let check_added = new_task_bytes
+                    .saturating_add(added_firing)
+                    .saturating_add(watermark_headroom);
+                if let Some(full) = self.check_budget(check_added) {
+                    return full;
+                }
+                let firings = self.schedules.entry(task_id.clone()).or_default();
                 firings.insert(
                     0,
                     Firing {
@@ -677,12 +1052,29 @@ impl ControlState {
                         dispatch: Dispatch::Dispatching,
                     },
                 );
-                if let Some(dropped) = prune_firings(firings) {
-                    let through = self.fired_through.entry(task_id.clone()).or_default();
-                    if *through < dropped {
-                        *through = dropped;
+                let (dropped, pruned_bytes) = prune_firings(firings);
+                let mut total_added = new_task_bytes.saturating_add(added_firing);
+                let mut total_removed = pruned_bytes;
+                if let Some(dropped) = dropped {
+                    match self.fired_through.get_mut(task_id) {
+                        Some(through) => {
+                            if *through < dropped {
+                                total_removed = total_removed.saturating_add(json_str_len(through));
+                                total_added = total_added.saturating_add(json_str_len(&dropped));
+                                *through = dropped;
+                            }
+                        }
+                        None => {
+                            total_added = total_added.saturating_add(
+                                json_str_len(task_id)
+                                    .saturating_add(json_str_len(&dropped))
+                                    .saturating_add(16),
+                            );
+                            self.fired_through.insert(task_id.clone(), dropped);
+                        }
                     }
                 }
+                self.adjust_budget(total_added, total_removed);
                 Response::Fired { fence: index }
             }
             Command::ScheduleReceipt {
@@ -715,6 +1107,10 @@ impl ControlState {
                 if let Some(e) = self.inbox.get(item_id) {
                     return Response::InboxSeq { seq: e.seq };
                 }
+                let added = inbox_bytes(item_id, kind, machine, thread_id);
+                if let Some(full) = self.check_budget(added) {
+                    return full;
+                }
                 self.inbox_next_seq += 1;
                 let seq = self.inbox_next_seq;
                 self.inbox.insert(
@@ -726,14 +1122,25 @@ impl ControlState {
                         thread_id: thread_id.clone(),
                     },
                 );
+                self.adjust_budget(added, 0);
                 Response::InboxSeq { seq }
             }
             Command::InboxRemove { item_id } => match self.inbox.remove(item_id) {
-                Some(e) => Response::InboxSeq { seq: e.seq },
+                Some(e) => {
+                    self.adjust_budget(0, inbox_bytes(item_id, &e.kind, &e.machine, &e.thread_id));
+                    Response::InboxSeq { seq: e.seq }
+                }
                 None => Response::NotFound,
             },
             Command::SetHome { machine } => {
+                let new_len = json_str_len(machine);
+                let old_len = self.home.as_deref().map_or(0, json_str_len);
+                let net_added = new_len.saturating_sub(old_len);
+                if let Some(full) = self.check_budget(net_added) {
+                    return full;
+                }
                 self.home = Some(machine.clone());
+                self.adjust_budget(new_len, old_len);
                 Response::HomeSet
             }
             Command::Unknown => Response::Unsupported,
@@ -780,33 +1187,43 @@ impl ControlState {
         ttl_ms: u64,
     ) -> Response {
         let expires_at_ms = now.saturating_add(ttl_ms);
-        match self.leases.get_mut(key) {
-            Some(l) if now < l.expires_at_ms && l.holder != holder => Response::LeaseHeld {
-                holder: l.holder.clone(),
-                fence: l.fence,
-                expires_at_ms: l.expires_at_ms,
-            },
-            Some(l) if now < l.expires_at_ms => {
+        if let Some(l) = self.leases.get_mut(key) {
+            if now < l.expires_at_ms && l.holder != holder {
+                return Response::LeaseHeld {
+                    holder: l.holder.clone(),
+                    fence: l.fence,
+                    expires_at_ms: l.expires_at_ms,
+                };
+            }
+            if now < l.expires_at_ms {
                 l.ttl_ms = ttl_ms;
                 l.expires_at_ms = expires_at_ms;
-                Response::LeaseGranted {
+                return Response::LeaseGranted {
                     fence: l.fence,
                     expires_at_ms,
-                }
-            }
-            _ => {
-                let lease = Lease {
-                    holder: holder.to_owned(),
-                    fence: index,
-                    ttl_ms,
-                    expires_at_ms,
                 };
-                self.leases.insert(key.to_owned(), lease);
-                Response::LeaseGranted {
-                    fence: index,
-                    expires_at_ms,
-                }
             }
+        }
+        let new_bytes = lease_bytes(key, holder);
+        let old_bytes = self
+            .leases
+            .get(key)
+            .map_or(0, |old| lease_bytes(key, &old.holder));
+        let net_added = new_bytes.saturating_sub(old_bytes);
+        if let Some(full) = self.check_budget(net_added) {
+            return full;
+        }
+        let lease = Lease {
+            holder: holder.to_owned(),
+            fence: index,
+            ttl_ms,
+            expires_at_ms,
+        };
+        self.leases.insert(key.to_owned(), lease);
+        self.adjust_budget(new_bytes, old_bytes);
+        Response::LeaseGranted {
+            fence: index,
+            expires_at_ms,
         }
     }
 
@@ -847,8 +1264,11 @@ impl ControlState {
         target: &str,
         payload_json: &str,
     ) -> Response {
-        let placement = self.placements.entry(owner_key.to_owned()).or_default();
-        if let Some(latest) = placement.attempts.last() {
+        if let Some(latest) = self
+            .placements
+            .get(owner_key)
+            .and_then(|p| p.attempts.last())
+        {
             if latest.state == AttemptState::Started {
                 return Response::Placement(Resolved::Started {
                     attempt: latest.clone(),
@@ -863,10 +1283,13 @@ impl ControlState {
                 });
             }
         }
-        // A new attempt only after a fenced "not started" or a person's choice on the latest.
-        placement.next_attempt += 1;
+        let new_owner_bytes = if !self.placements.contains_key(owner_key) {
+            json_str_len(owner_key).saturating_add(64)
+        } else {
+            0
+        };
         let attempt = Attempt {
-            attempt: placement.next_attempt,
+            attempt: self.placements.get(owner_key).map_or(0, |p| p.next_attempt) + 1,
             fence: index,
             issued_at_ms: now,
             target: target.to_owned(),
@@ -876,9 +1299,22 @@ impl ControlState {
             run_id: None,
             rerun_by: None,
         };
+        let added = new_owner_bytes.saturating_add(attempt_bytes(&attempt));
+        if let Some(full) = self.check_budget(added) {
+            return full;
+        }
+        let placement = self.placements.entry(owner_key.to_owned()).or_default();
+        // A new attempt only after a fenced "not started" or a person's choice on the latest.
+        placement.next_attempt = attempt.attempt;
         placement.attempts.push(attempt.clone());
-        prune_attempts(&mut placement.attempts, now);
+        let pruned_bytes = prune_attempts(&mut placement.attempts, now);
+        self.adjust_budget(added, pruned_bytes);
         Response::Placement(Resolved::Created { attempt })
+    }
+
+    fn attempt_ref(&self, owner_key: &str, attempt: u64) -> Option<&Attempt> {
+        let placement = self.placements.get(owner_key)?;
+        placement.attempts.iter().find(|a| a.attempt == attempt)
     }
 
     fn attempt_mut(&mut self, owner_key: &str, attempt: u64) -> Option<&mut Attempt> {
@@ -916,8 +1352,10 @@ fn receipt_moves(from: Dispatch, to: Dispatch) -> bool {
 
 /// v1 PlacementAttempts.ts:366-381: drops settled attempts older than [`ATTEMPT_RETAIN_MS`] that
 /// are not the latest and left nothing to clean up; the latest and every unknown attempt stay.
-fn prune_attempts(attempts: &mut Vec<Attempt>, now: u64) {
+/// Returns the total estimated bytes freed by pruned attempts.
+fn prune_attempts(attempts: &mut Vec<Attempt>, now: u64) -> usize {
     let latest = attempts.last().map(|a| a.attempt);
+    let mut removed = 0usize;
     attempts.retain(|a| {
         let settled = match a.state {
             AttemptState::Started => true,
@@ -925,16 +1363,22 @@ fn prune_attempts(attempts: &mut Vec<Attempt>, now: u64) {
             AttemptState::Unknown => false,
         };
         let old = a.issued_at_ms.saturating_add(ATTEMPT_RETAIN_MS) < now;
-        !(settled && old && Some(a.attempt) != latest)
+        let keep = !(settled && old && Some(a.attempt) != latest);
+        if !keep {
+            removed = removed.saturating_add(attempt_bytes(a));
+        }
+        keep
     });
+    removed
 }
 
 /// v1 ScheduledTaskRuns.ts:322-345 on a newest-first list: past the newest [`RECEIPTS_KEPT`],
 /// accepted and failed firings go and unknown ones beyond the newest [`UNKNOWN_RECEIPTS_KEPT`]
-/// go; dispatching ones stay. Returns the latest occurrence that left, if any.
-fn prune_firings(firings: &mut Vec<Firing>) -> Option<String> {
+/// go; dispatching ones stay. Returns the latest occurrence that left and total bytes freed.
+fn prune_firings(firings: &mut Vec<Firing>) -> (Option<String>, usize) {
     let mut unknown_seen = 0;
     let mut dropped: Option<String> = None;
+    let mut removed = 0usize;
     let mut position = 0;
     firings.retain(|f| {
         position += 1;
@@ -947,12 +1391,15 @@ fn prune_firings(firings: &mut Vec<Firing>) -> Option<String> {
                 Dispatch::Unknown => unknown_seen <= UNKNOWN_RECEIPTS_KEPT,
                 Dispatch::Accepted | Dispatch::Failed => false,
             };
-        if !keep && dropped.as_ref().is_none_or(|d| *d < f.occurrence) {
-            dropped = Some(f.occurrence.clone());
+        if !keep {
+            removed = removed.saturating_add(firing_bytes(&f.firing_id, &f.occurrence));
+            if dropped.as_ref().is_none_or(|d| *d < f.occurrence) {
+                dropped = Some(f.occurrence.clone());
+            }
         }
         keep
     });
-    dropped
+    (dropped, removed)
 }
 
 /// `YYYY-MM-DDTHH:MM:SS.mmmZ`: the one occurrence format, so text order is time order.
@@ -985,28 +1432,112 @@ fn canonical_occurrence(o: &str) -> bool {
         }
 }
 
-/// A snapshot file's bytes: `{"v":1,"state":{...}}`.
-pub fn encode_snapshot(state: &ControlState) -> Vec<u8> {
-    let doc = serde_json::json!({ "v": SNAPSHOT_VERSION, "state": state });
-    serde_json::to_vec(&doc).expect("state serializes")
-}
-
-/// Reads a snapshot written by this build or an older one; refuses a newer format.
-pub fn decode_snapshot(bytes: &[u8]) -> std::io::Result<ControlState> {
-    #[derive(Deserialize)]
-    struct Doc {
-        v: u16,
-        state: serde_json::Value,
-    }
+/// Encodes `state` into the bounded, versioned binary zstd format:
+/// `SNAPSHOT_MAGIC` (4 bytes) || `SNAPSHOT_VERSION` (2-byte LE) || `zstd(JSON)`.
+///
+/// Fails with [`std::io::ErrorKind::InvalidData`] if the serialized JSON exceeds
+/// [`MAX_SNAPSHOT_UNCOMPRESSED_BYTES`] or the encoded output exceeds
+/// [`MAX_SNAPSHOT_COMPRESSED_BYTES`].
+pub fn try_encode_snapshot(state: &ControlState) -> std::io::Result<Vec<u8>> {
     let bad = |e: String| std::io::Error::new(std::io::ErrorKind::InvalidData, e);
-    let doc: Doc = serde_json::from_slice(bytes).map_err(|e| bad(e.to_string()))?;
-    if doc.v > SNAPSHOT_VERSION {
+    let json = serde_json::to_vec(state).map_err(|e| bad(e.to_string()))?;
+    if json.len() > MAX_SNAPSHOT_UNCOMPRESSED_BYTES {
         return Err(bad(format!(
-            "snapshot format {} is newer than this build ({SNAPSHOT_VERSION})",
-            doc.v
+            "snapshot uncompressed payload ({} bytes) exceeds limit ({MAX_SNAPSHOT_UNCOMPRESSED_BYTES})",
+            json.len()
         )));
     }
-    serde_json::from_value(doc.state).map_err(|e| bad(e.to_string()))
+    let compressed = zstd::encode_all(&json[..], 3)?;
+    let total = SNAPSHOT_MAGIC.len() + 2 + compressed.len();
+    if total > MAX_SNAPSHOT_COMPRESSED_BYTES {
+        return Err(bad(format!(
+            "snapshot compressed size ({total} bytes) exceeds limit ({MAX_SNAPSHOT_COMPRESSED_BYTES})"
+        )));
+    }
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(&SNAPSHOT_MAGIC);
+    out.extend_from_slice(&SNAPSHOT_VERSION.to_le_bytes());
+    out.extend_from_slice(&compressed);
+    Ok(out)
+}
+
+/// Encodes `state` into the versioned binary zstd snapshot format.
+/// Panics only if `state` exceeds the snapshot size caps; prefer [`try_encode_snapshot`] on
+/// fallible paths.
+pub fn encode_snapshot(state: &ControlState) -> Vec<u8> {
+    try_encode_snapshot(state).expect("control snapshot encodes within bounds")
+}
+
+/// Decodes a bounded snapshot written by this build (binary zstd v2) or an earlier JSON v1
+/// snapshot; refuses newer format versions, invalid headers, oversized inputs, and oversized
+/// decompressed payloads (defending against decompression bombs).
+pub fn decode_snapshot(bytes: &[u8]) -> std::io::Result<ControlState> {
+    use std::io::Read;
+
+    let bad = |e: String| std::io::Error::new(std::io::ErrorKind::InvalidData, e);
+    if bytes.is_empty() {
+        return Err(bad("snapshot is empty".to_owned()));
+    }
+    if bytes[0] == b'{' {
+        if bytes.len() > MAX_SNAPSHOT_UNCOMPRESSED_BYTES {
+            return Err(bad(format!(
+                "JSON snapshot size ({} bytes) exceeds limit ({MAX_SNAPSHOT_UNCOMPRESSED_BYTES})",
+                bytes.len()
+            )));
+        }
+        #[derive(Deserialize)]
+        struct JsonDoc {
+            v: u16,
+            state: serde_json::Value,
+        }
+        let doc: JsonDoc = serde_json::from_slice(bytes).map_err(|e| bad(e.to_string()))?;
+        if doc.v > SNAPSHOT_VERSION {
+            return Err(bad(format!(
+                "snapshot format {} is newer than this build ({SNAPSHOT_VERSION})",
+                doc.v
+            )));
+        }
+        if doc.v != 1 {
+            return Err(bad(format!(
+                "JSON snapshot format {} is not supported (expected 1)",
+                doc.v
+            )));
+        }
+        return serde_json::from_value(doc.state).map_err(|e| bad(e.to_string()));
+    }
+
+    if bytes.len() > MAX_SNAPSHOT_COMPRESSED_BYTES {
+        return Err(bad(format!(
+            "snapshot compressed size ({} bytes) exceeds limit ({MAX_SNAPSHOT_COMPRESSED_BYTES})",
+            bytes.len()
+        )));
+    }
+    let header_len = SNAPSHOT_MAGIC.len() + 2;
+    if bytes.len() < header_len {
+        return Err(bad("snapshot header truncated".to_owned()));
+    }
+    if bytes[..SNAPSHOT_MAGIC.len()] != SNAPSHOT_MAGIC {
+        return Err(bad("invalid snapshot header magic".to_owned()));
+    }
+    let version = u16::from_le_bytes([bytes[4], bytes[5]]);
+    if version < 2 || version > SNAPSHOT_VERSION {
+        return Err(bad(format!(
+            "binary snapshot format {version} is not supported by this build (supported: 2..={SNAPSHOT_VERSION})"
+        )));
+    }
+    let decoder = zstd::stream::read::Decoder::new(&bytes[header_len..])
+        .map_err(|e| bad(format!("invalid snapshot compression stream: {e}")))?;
+    let mut limited = decoder.take((MAX_SNAPSHOT_UNCOMPRESSED_BYTES + 1) as u64);
+    let mut json = Vec::new();
+    limited
+        .read_to_end(&mut json)
+        .map_err(|e| bad(format!("snapshot decompression failed: {e}")))?;
+    if json.len() > MAX_SNAPSHOT_UNCOMPRESSED_BYTES {
+        return Err(bad(format!(
+            "snapshot decompressed payload exceeds limit ({MAX_SNAPSHOT_UNCOMPRESSED_BYTES} bytes)"
+        )));
+    }
+    serde_json::from_slice(&json).map_err(|e| bad(e.to_string()))
 }
 
 #[cfg(test)]
