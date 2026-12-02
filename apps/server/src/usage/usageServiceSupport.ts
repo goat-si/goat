@@ -491,10 +491,7 @@ export function collectScanReaderDirs(input: {
   readonly retentionCutoffMs: number;
   readonly awaitRefresh: boolean;
   readonly fromMemory: boolean;
-  readonly usageInstances: (
-    driver: ProviderDriver,
-    settings: ServerSettingsValue,
-  ) => Effect.Effect<readonly ProviderUsageInstance[]>;
+  readonly usageInstances: ReturnType<typeof makeUsageInstances>;
   readonly withHistoryPruneGuard: UsageHistoryPruneGuard;
   readonly physicalSourceIdentity: (
     dir: string,

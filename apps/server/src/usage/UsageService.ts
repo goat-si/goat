@@ -595,7 +595,9 @@ export const make = Effect.gen(function* () {
       const provisionalRates = loadSavedRates.pipe(
         Effect.andThen(
           Effect.suspend(() =>
-            rates.size > 0 ? Effect.forkIn(serviceScope)(ensureRates(false)) : ensureRates(false),
+            rates.size > 0
+              ? Effect.forkIn(serviceScope)(ensureRates(false)).pipe(Effect.asVoid)
+              : ensureRates(false).pipe(Effect.asVoid),
           ),
         ),
       );
