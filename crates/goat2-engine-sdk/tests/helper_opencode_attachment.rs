@@ -34,6 +34,7 @@ async fn resolved_and_missing_attachment_paths_reach_opencode() {
     let spec = SessionSpec {
         thread_id: ThreadId::from("opencode-attachments"),
         engine: EngineConfig {
+            interaction_mode: None,
             provider_instance_id: ProviderInstanceId::from("opencode"),
             model_selection: model.clone(),
             runtime_mode: RuntimeMode::FullAccess,

@@ -52,6 +52,7 @@ async fn person_run(
     let id = host
         .command(ClientFrame::StartThread {
             context_records: None,
+            interaction_mode: None,
             attachments: None,
             machine: None,
             req_id: "r".into(),
@@ -457,6 +458,7 @@ async fn always_allow_persists_for_person_runs_and_respects_mode_downgrade() {
     codex.finish_turn(&id, "done 2");
     wait_for_idle(&host, &id).await;
     host.command(ClientFrame::ChangeThread {
+        interaction_mode: None,
         req_id: "r".into(),
         client_request_id: "mode-auto".into(),
         thread_id: id.clone(),
@@ -856,6 +858,7 @@ async fn blocking_require_grant_wakes_immediately_on_stop_mode_downgrade_and_arc
     });
     let _req2 = wait_for_open_request(&host, &id2).await;
     host.command(ClientFrame::ChangeThread {
+        interaction_mode: None,
         req_id: "r".into(),
         client_request_id: "downgrade-alone".into(),
         thread_id: id2.clone(),

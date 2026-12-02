@@ -7,7 +7,7 @@ use ts_rs::TS;
 use crate::ids::{BotId, Epoch, ItemId, ProjectId, ProviderInstanceId, RunId, ThreadId};
 use crate::limits::{CARD_EXCERPT_MAX_CHARS, CARD_TITLE_MAX_CHARS, NEEDS_YOU_SUMMARY_MAX_CHARS};
 use crate::log::Fold;
-use crate::model::{ModelSelection, RuntimeMode};
+use crate::model::{ModelSelection, ProviderInteractionMode, RuntimeMode};
 
 crate::open_enum! {
     pub enum TitleRegenerationOutcome {
@@ -168,6 +168,14 @@ pub struct EngineConfig {
     pub provider_instance_id: ProviderInstanceId,
     pub model_selection: ModelSelection,
     pub runtime_mode: RuntimeMode,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ProviderInteractionMode")]
+    pub interaction_mode: Option<ProviderInteractionMode>,
     pub cwd: String,
 }
 
@@ -417,6 +425,15 @@ pub struct HandoffPending {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadCard {
+    /// Effective host-projected mode; not a durable thread setting.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(as = "ProviderInteractionMode")]
+    #[schemars(with = "ProviderInteractionMode")]
+    pub interaction_mode: Option<ProviderInteractionMode>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

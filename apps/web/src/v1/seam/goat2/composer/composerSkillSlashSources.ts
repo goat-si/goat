@@ -39,7 +39,7 @@ import {
   slashCommandItemsForPromptPosition,
 } from "./composerTriggerSearch.ts";
 
-export type ComposerSlashCommandName = "side" | "model" | "fork" | "status";
+export type ComposerSlashCommandName = "side" | "model" | "fork" | "status" | "plan" | "default";
 
 export type ComposerSkillCategory =
   | "Skills"
@@ -487,8 +487,13 @@ export function buildSlashCommandItems(input: {
   readonly query: string;
   readonly sideChatAvailable: boolean;
   readonly canFork: boolean;
+  readonly interactionModeEnabled?: boolean | undefined;
 }): ReadonlyArray<ComposerSlashCommandTriggerItem> {
   const all: ComposerSlashCommandTriggerItem[] = [];
+  if (input.interactionModeEnabled) {
+    all.push({ id: "slash:plan", kind: "slash-command", category: "Commands", command: "plan", label: "/plan", description: "Switch to plan mode" });
+    all.push({ id: "slash:default", kind: "slash-command", category: "Commands", command: "default", label: "/default", description: "Switch to build mode" });
+  }
   if (input.sideChatAvailable) {
     all.push({
       id: "slash:side",
@@ -647,6 +652,7 @@ export function buildSlashMenuItems(input: {
   readonly isAtPromptStart?: boolean | undefined;
   readonly sideChatAvailable: boolean;
   readonly canFork: boolean;
+  readonly interactionModeEnabled?: boolean | undefined;
   readonly showSkillsInSlashMenu: boolean;
   readonly globalSkills: ReadonlyArray<GlobalSkillEntry>;
   readonly catalogSkills?: ReadonlyArray<ComposerSkillEntry> | null | undefined;
@@ -668,6 +674,7 @@ export function buildSlashMenuItems(input: {
     query: normalizedQuery,
     sideChatAvailable: input.sideChatAvailable,
     canFork: input.canFork,
+    interactionModeEnabled: input.interactionModeEnabled,
   });
 
   const allSkills: ComposerSkillTriggerItem[] = input.showSkillsInSlashMenu

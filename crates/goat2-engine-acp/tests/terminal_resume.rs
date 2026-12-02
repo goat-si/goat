@@ -27,6 +27,7 @@ fn target(launch: Option<LaunchSpec>) -> ProviderTarget {
 
 fn engine(mode: RuntimeMode) -> EngineConfig {
     EngineConfig {
+        interaction_mode: None,
         provider_instance_id: "grok-2".into(),
         model_selection: ModelSelection {
             instance_id: "grok-2".into(),

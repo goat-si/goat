@@ -65,6 +65,7 @@ fn selection(instance: &str) -> ModelSelection {
 
 fn change(id: &ThreadId, key: &str, instance: &str) -> ClientFrame {
     ClientFrame::ChangeThread {
+        interaction_mode: None,
         req_id: "r".into(),
         client_request_id: key.into(),
         thread_id: id.clone(),
@@ -102,6 +103,7 @@ async fn eventually(what: &str, f: impl Fn() -> bool) {
 async fn started_thread(host: &Host) -> ThreadId {
     host.command(ClientFrame::StartThread {
         context_records: None,
+        interaction_mode: None,
         attachments: None,
         machine: None,
         project_id: None,
@@ -382,6 +384,7 @@ fn send_text(id: &ThreadId, key: &str, text: &str) -> ClientFrame {
 
 fn change_model(id: &ThreadId, key: &str, instance: &str, model: &str) -> ClientFrame {
     ClientFrame::ChangeThread {
+        interaction_mode: None,
         req_id: "r".into(),
         client_request_id: key.into(),
         thread_id: id.clone(),
@@ -428,7 +431,9 @@ async fn h2_delivers_redacted_handoff_across_drivers_clears_pending_and_allows_n
 
     // Run 1 + Run 2 on codex (including both a live secret and a Bearer credential).
     let id = host
-        .command(ClientFrame::StartThread { context_records: None,
+        .command(ClientFrame::StartThread {
+            interaction_mode: None,
+            context_records: None,
             attachments: None,
             machine: None,
             project_id: None,

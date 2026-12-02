@@ -1234,6 +1234,9 @@ fn probe_inspection(inspection: Inspection) -> Option<ProbeInspection> {
 
 #[async_trait]
 impl EngineFactory for RegistryAgentEngine {
+    fn supports_plan_mode(&self, _: &ProviderProbeResult) -> bool {
+        true
+    }
     async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError> {
         let source = self.source()?;
         let instance_id = spec
@@ -2334,6 +2337,7 @@ mod tests {
         let make_spec = |id: &str| SessionSpec {
             thread_id: "t".into(),
             engine: goat2_contracts::EngineConfig {
+                interaction_mode: None,
                 provider_instance_id: id.into(),
                 model_selection: goat2_contracts::ModelSelection {
                     instance_id: id.into(),

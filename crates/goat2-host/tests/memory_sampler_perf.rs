@@ -161,6 +161,7 @@ async fn memory_sampler_does_not_stall_tokio_event_loop() {
     let created = host
         .command(ClientFrame::StartThread {
             context_records: None,
+            interaction_mode: None,
             attachments: None,
             machine: None,
             req_id: "r1".into(),
@@ -333,6 +334,7 @@ async fn sample_memory_batches_os_sessions_into_single_snapshot() {
         let created = host
             .command(ClientFrame::StartThread {
                 context_records: None,
+                interaction_mode: None,
                 attachments: None,
                 machine: None,
                 req_id: format!("r-{i}"),

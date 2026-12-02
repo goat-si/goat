@@ -9017,6 +9017,7 @@ mod switch_blocker_tests {
         let thread_id = host
             .command(ClientFrame::StartThread {
                 context_records: None,
+                interaction_mode: None,
                 attachments: None,
                 machine: None,
                 req_id: "r".into(),
@@ -9127,7 +9128,7 @@ mod switch_blocker_tests {
     }
 
     #[tokio::test]
-    async fn deferred_bot_switch_dropped_for_disabled_provider_reconciles_profile_to_thread() {
+    async fn deferred_bot_switch_interaction_mode_survives_provider_disable() {
         use std::collections::BTreeMap;
         use std::time::Duration;
 
@@ -9171,6 +9172,7 @@ mod switch_blocker_tests {
         });
         codex.set_probe(Ok(probe("gpt-6.1-terra")));
         let claude = FakeEngine::new(FakeScript::default());
+        claude.set_supports_plan_mode(true);
         claude.set_probe(Ok(probe("claude-sonnet-4-6")));
         let factories: BTreeMap<String, Arc<dyn EngineFactory>> = [
             (
@@ -9185,6 +9187,7 @@ mod switch_blocker_tests {
         .into_iter()
         .collect();
         let opts = HostOptions {
+            plan_mode_enabled: true,
             memory_sample: Duration::from_secs(3600),
             ..HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into())
         };
@@ -9253,6 +9256,26 @@ mod switch_blocker_tests {
         .await
         .unwrap();
 
+        host.command(ClientFrame::ChangeThread {
+            req_id: "r".into(),
+            client_request_id: "deferred-plan-change".into(),
+            thread_id: tid.clone(),
+            model_selection: Some(ModelSelection {
+                instance_id: ProviderInstanceId::new("claudeAgent"),
+                model: "claude-sonnet-4-6".into(),
+                options: None,
+            }),
+            runtime_mode: None,
+            interaction_mode: Some(goat2_contracts::ProviderInteractionMode::Plan),
+            follow_up_mode: None,
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            host.store().card(&tid).unwrap().engine.interaction_mode,
+            Some(goat2_contracts::ProviderInteractionMode::Plan)
+        );
+
         // Disable claudeAgent before the active turn finishes.
         host.command(ClientFrame::SetProviderInstance {
             req_id: "r".into(),
@@ -9288,6 +9311,10 @@ mod switch_blocker_tests {
 
         let card = host.store().card(&tid).unwrap();
         assert_eq!(card.engine.provider_instance_id.as_str(), "codex");
+        assert_eq!(
+            card.engine.interaction_mode,
+            Some(goat2_contracts::ProviderInteractionMode::Plan)
+        );
         assert_eq!(
             crate::bot::registry::persisted_pending_deferred_switch(&host, &card),
             None
@@ -9352,6 +9379,7 @@ mod switch_blocker_tests {
                 client_request_id: None,
                 request_hash: None,
                 engine: goat2_contracts::EngineConfig {
+                    interaction_mode: None,
                     provider_instance_id: "codex".into(),
                     model_selection: goat2_contracts::ModelSelection {
                         instance_id: "codex".into(),
@@ -9478,6 +9506,7 @@ mod switch_blocker_tests {
         let created = host
             .command(ClientFrame::StartThread {
                 context_records: None,
+                interaction_mode: None,
                 attachments: None,
                 machine: None,
                 req_id: "r".into(),
@@ -9920,6 +9949,7 @@ mod switch_blocker_tests {
         let worker_tid = host
             .command(ClientFrame::StartThread {
                 context_records: None,
+                interaction_mode: None,
                 attachments: None,
                 machine: None,
                 req_id: "r".into(),
@@ -10018,6 +10048,7 @@ mod switch_blocker_tests {
         let tid = host
             .command(ClientFrame::StartThread {
                 context_records: None,
+                interaction_mode: None,
                 attachments: None,
                 machine: None,
                 req_id: "r".into(),
@@ -10201,6 +10232,7 @@ mod switch_blocker_tests {
 
         let resp = host
             .command(ClientFrame::StartThread {
+                interaction_mode: None,
                 attachments: None,
                 context_records: None,
                 machine: None,
@@ -10509,6 +10541,7 @@ mod switch_blocker_tests {
 
         let _resp = host
             .command(ClientFrame::StartThread {
+                interaction_mode: None,
                 attachments: None,
                 context_records: None,
                 machine: None,
@@ -10631,6 +10664,7 @@ mod switch_blocker_tests {
                 machine: None,
                 req_id: "r".into(),
                 client_request_id: "iso-worker-launch-1".into(),
+                interaction_mode: None,
                 kind: ThreadKind::Worker,
                 title: Some("Bot worker".into()),
                 bot_id: None,
@@ -10662,6 +10696,7 @@ mod switch_blocker_tests {
                 machine: None,
                 req_id: "r2".into(),
                 client_request_id: "iso-launched-1".into(),
+                interaction_mode: None,
                 kind: ThreadKind::User,
                 title: Some("Launched by bot worker".into()),
                 bot_id: None,
@@ -10806,6 +10841,7 @@ mod switch_blocker_tests {
                 machine: None,
                 req_id: "r-up".into(),
                 client_request_id: "user-parent-1".into(),
+                interaction_mode: None,
                 kind: ThreadKind::User,
                 title: Some("User parent".into()),
                 bot_id: None,
@@ -10835,6 +10871,7 @@ mod switch_blocker_tests {
                 machine: None,
                 req_id: "r-uw".into(),
                 client_request_id: "user-worker-1".into(),
+                interaction_mode: None,
                 kind: ThreadKind::Worker,
                 title: Some("User worker".into()),
                 bot_id: None,
@@ -10897,6 +10934,7 @@ mod switch_blocker_tests {
                 machine: None,
                 req_id: "r-obw".into(),
                 client_request_id: "orphan-bot-worker-1".into(),
+                interaction_mode: None,
                 kind: ThreadKind::Worker,
                 title: Some("Orphaned bot worker".into()),
                 bot_id: Some(goat2_contracts::BotId::new("bot_deleted_ghost")),

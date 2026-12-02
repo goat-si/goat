@@ -155,7 +155,13 @@ fn checkpoint(c: &Checkpoint) -> Option<&'static str> {
     require_known!(c.card.kind, "card.kind");
     require_known!(c.card.status, "card.status");
     require_known!(c.card.follow_up_mode, "card.followUpMode");
+    if let Some(v) = &c.card.interaction_mode {
+        require_known!(v, "card.interactionMode");
+    }
     require_known!(c.card.engine.runtime_mode, "card.engine.runtimeMode");
+    if let Some(v) = &c.card.engine.interaction_mode {
+        require_known!(v, "card.engine.interactionMode");
+    }
     if let Some(n) = &c.card.needs_you {
         require_known!(n.kind, "card.needsYou.kind");
     }
@@ -187,8 +193,14 @@ pub(crate) fn event(e: &LogEvent) -> Option<&'static str> {
             require_known!(e.kind, "kind");
             require_known!(e.follow_up_mode, "followUpMode");
             require_known!(e.engine.runtime_mode, "engine.runtimeMode");
+            if let Some(v) = &e.engine.interaction_mode {
+                require_known!(v, "engine.interactionMode");
+            }
         }
         LogEvent::ThreadChanged(e) => {
+            if let Some(v) = &e.interaction_mode {
+                require_known!(v, "interactionMode");
+            }
             if let Some(v) = &e.runtime_mode {
                 require_known!(v, "runtimeMode");
             }
@@ -246,4 +258,23 @@ pub(crate) fn event(e: &LogEvent) -> Option<&'static str> {
         _ => {}
     }
     None
+}
+
+#[cfg(test)]
+mod interaction_mode_tests {
+    use super::*;
+
+    #[test]
+    fn checkpoint_rejects_unknown_interaction_mode() {
+        let mut file: CardFile = serde_json::from_str(include_str!(
+            "../../goat2-contracts/tests/fixtures/card_file/example.json"
+        ))
+        .unwrap();
+        file.card.engine.interaction_mode = Some(ProviderInteractionMode::Unknown("future".into()));
+        let checkpoint = LogEvent::Checkpoint(Box::new(Checkpoint {
+            card: file.card,
+            fold: file.fold,
+        }));
+        assert_eq!(event(&checkpoint), Some("card.engine.interactionMode"));
+    }
 }

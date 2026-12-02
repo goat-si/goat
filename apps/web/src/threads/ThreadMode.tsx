@@ -63,8 +63,12 @@ import { shortcutActionToast } from "@v1/surfaces";
 import { isDesktopComputerUseCursor } from "../host/agentCursor.ts";
 import { pushSidebarUndo } from "../v1/seam/components/sidebar/sidebarUndoStore.ts";
 import { ChildThreadApprovals } from "../v1/seam/goat2/composer/ChildThreadApprovals.tsx";
+import { parseStandaloneComposerSlashCommand } from "../v1/seam/composer-logic.ts";
+import { interactionModeAvailable } from "./planMode.ts";
 import { ComposerTasksBadge } from "../v1/seam/goat2/composer/ComposerTasksBadge.tsx";
 import { forkOperation } from "@v1/surfaces";
+
+const PLAN_MODE_UI_ENABLED: boolean = false;
 
 function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevision, onOpenThread, onOpenAgent }: {
   threadId: string; client: HostClient; selectedAgentKey: string | undefined;
@@ -1013,6 +1017,32 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
       if (!r.ok) setModePending((p) => (p?.threadId === threadId && p.mode === mode ? null : p));
     });
   };
+  const [newInteractionMode, setNewInteractionMode] = useState<"default" | "plan">("default");
+  const [interactionPending, setInteractionPending] = useState<{ threadId: string; mode: "default" | "plan" } | null>(null);
+  const effectiveCardMode = card?.interactionMode === "plan" ? "plan" : "default";
+  // ratchet-allow react-effect-hooks -- Clear optimistic state when the host acknowledges the mode or the thread changes.
+  useEffect(() => {
+    if (interactionPending && (interactionPending.threadId !== card?.id || interactionPending.mode === effectiveCardMode)) setInteractionPending(null);
+  }, [interactionPending, card?.id, effectiveCardMode]);
+  const planModeEnabled = interactionModeAvailable({
+    enabled: PLAN_MODE_UI_ENABLED,
+    bot: card?.kind === "bot",
+    remote: Boolean(card ? card.machine : newTarget.machine),
+    supported: providerEntries?.find((p) => p.instanceId === displayedSelection.instanceId)?.showInteractionModeToggle === true,
+  });
+  const interactionMode = !planModeEnabled ? "default" : card
+    ? (interactionPending?.threadId === card.id ? interactionPending.mode : effectiveCardMode)
+    : newInteractionMode;
+  const changeInteractionMode = (mode: "default" | "plan") => {
+    if (!planModeEnabled) return;
+    if (!card) { setNewInteractionMode(mode); return; }
+    if (mode === interactionMode) return;
+    const threadId = card.id;
+    setInteractionPending({ threadId, mode });
+    void run({ type: "change_thread", threadId, interactionMode: mode }).then((r) => {
+      if (!r.ok) setInteractionPending((p) => p?.threadId === threadId && p.mode === mode ? null : p);
+    });
+  };
   const busy = useRef(false);
   const [submitting, setSubmitting] = useState(false);
   // P3-D + S2-15: a main thread's diff line comments and browser annotations wait above its input and go out with the next message.
@@ -1103,6 +1133,10 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
       const command = onSideCommand ? sideChat.sideChatCommand(snapshot.text) : null;
       if (command) { if (onSideCommand?.(command.prompt)) composer.clearAfterSend(snapshot.text); return; }
     }
+    if (!editing && planModeEnabled && dock.active !== "question" && uploads.items.length === 0 && composer.largePastes.length === 0 && reviewComments.length === 0 && browserAnnotations.length === 0) {
+      const command = parseStandaloneComposerSlashCommand(snapshot.text);
+      if (command) { changeInteractionMode(command); composer.clearAfterSend(snapshot.text); return; }
+    }
     // A question in the dock: Enter answers it (Next question / Submit). Editing a queued message never touches the dock.
     if (!editing && dock.active === "question") { await dock.beforeSend(snapshot.text); return; }
     if (!editing && (uploads.pending || uploads.hasFailed)) return;
@@ -1155,7 +1189,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
     if (!startable.ok) { setError(startable.reason); return; }
     const outgoingText = appendSnapShotContextToMessage(text, uploads.items);
     const title = (text || sentAttachments[0]?.name || "Attachment").slice(0, 80);
-    const body = { type: "start_thread" as const, kind: "user" as const, title, modelSelection: selectionToSend(startable.selection, providerEntries ?? []), runtimeMode: newRuntimeMode, text: outgoingText, ...(sentAttachments.length > 0 ? { attachments: [...sentAttachments] } : {}), ...(snapshot.contextRecords.length > 0 ? { contextRecords: [...snapshot.contextRecords] } : {}), ...(newTarget.machine ? { machine: newTarget.machine } : {}), ...(newTarget.cwd ? { cwd: newTarget.cwd } : {}), ...(newTarget.projectId ? { projectId: newTarget.projectId } : {}), ...(newTarget.workspaceStrategy ? { workspaceStrategy: newTarget.workspaceStrategy } : {}) };
+    const body = { type: "start_thread" as const, kind: "user" as const, title, modelSelection: selectionToSend(startable.selection, providerEntries ?? []), runtimeMode: newRuntimeMode, ...(planModeEnabled ? { interactionMode: newInteractionMode } : {}), text: outgoingText, ...(sentAttachments.length > 0 ? { attachments: [...sentAttachments] } : {}), ...(snapshot.contextRecords.length > 0 ? { contextRecords: [...snapshot.contextRecords] } : {}), ...(newTarget.machine ? { machine: newTarget.machine } : {}), ...(newTarget.cwd ? { cwd: newTarget.cwd } : {}), ...(newTarget.projectId ? { projectId: newTarget.projectId } : {}), ...(newTarget.workspaceStrategy ? { workspaceStrategy: newTarget.workspaceStrategy } : {}) };
     const fingerprint = JSON.stringify(body);
     // Only remote starts need a retained key for an uncertain network outcome. Local failures
     // keep the prior behavior: a person's deliberate retry gets a fresh key and can recover.
@@ -1222,6 +1256,8 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
     providerDriver: activeProviderDriver,
     sideChatAvailable,
     canFork,
+    interactionModeEnabled: planModeEnabled,
+    onInteractionModeChange: changeInteractionMode,
     suspended: editing !== null || dock.active === "question" || dock.inputDisabled,
     editorRef: inputRef,
     onOpenModelPicker: () => setModelPickerNonce((n) => n + 1),
@@ -1491,6 +1527,8 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
           picker={<>{card ? <ContextUsageRing usage={contextUsage} fallbackMaxTokens={contextFallbackMaxTokens} modelName={contextModelName} onCompact={contextUsage ? compaction.onCompact : undefined} compactDisabled={compaction.compactDisabled} compactBusy={compaction.compacting} compactDisabledReason={compaction.compactDisabledReason} compactError={compaction.compactError} /> : null}<ModelChip selection={displayedSelection} onChange={card ? modelChange.change : setNewSelection} label={card?.title ?? "New thread"} error={modelChange.error} applying={card ? modelChange.applying : false} handoffReady={Boolean(card?.handoffPending && !running)} switchingStopsTurn={running} locked={providerLock} openRequestNonce={modelPickerNonce} /></>}
           voice={{ scopeKey: card?.id ?? sideChatOf?.id ?? "thread:new", disabled: dock.inputDisabled || editing !== null, onTranscript: (text) => inputRef.current?.insertTextAtCursor(text) }}
           runtimeMode={runtimeMode} onRuntimeModeChange={changeRuntimeMode}
+          interactionMode={interactionMode} showInteractionModeToggle={planModeEnabled}
+          onToggleInteractionMode={() => changeInteractionMode(interactionMode === "plan" ? "default" : "plan")}
           dropTargetKey={card ? `thread:${card.id}` : sideChatOf ? `side:${sideChatOf.id}` : "thread:new"}
           editorRef={canDropThreadContext ? inputRef : undefined} folderDropRemote={card?.machine !== undefined}
           onDropThreadContext={canDropThreadContext ? handleDropThreadContext : null}

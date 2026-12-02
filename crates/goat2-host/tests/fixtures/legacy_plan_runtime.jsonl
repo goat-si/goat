@@ -1,0 +1,2 @@
+{"v":1,"epoch":"legacy-epoch"}
+{"v":1,"seq":1,"at":"2026-11-28T10:00:00Z","type":"thread.created","kind":"user","title":"Legacy runtime","projectId":null,"botId":null,"parent":null,"engine":{"providerInstanceId":"codex","modelSelection":{"instanceId":"codex","model":"m"},"runtimeMode":"plan","cwd":"/tmp"},"followUpMode":"steer"}

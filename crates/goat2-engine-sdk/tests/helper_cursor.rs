@@ -53,6 +53,7 @@ fn setup(thread: &str) -> (HelperFactory, SessionSpec, TurnSettings) {
     let spec = SessionSpec {
         thread_id: ThreadId::from(thread),
         engine: EngineConfig {
+            interaction_mode: None,
             provider_instance_id: ProviderInstanceId::from("cursor"),
             model_selection: model.clone(),
             runtime_mode: RuntimeMode::FullAccess,

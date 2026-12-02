@@ -67,6 +67,7 @@ async fn a_quiet_thread_settles_at_the_next_host_start_after_the_set_quiet_time(
         .host
         .command(ClientFrame::StartThread {
             context_records: None,
+            interaction_mode: None,
             attachments: None,
             machine: None,
             req_id: "r1".into(),

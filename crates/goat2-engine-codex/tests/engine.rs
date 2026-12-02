@@ -31,6 +31,7 @@ fn spec(mode: RuntimeMode, resume: Option<&str>) -> SessionSpec {
     SessionSpec {
         thread_id: ThreadId::new("goat-thread-1"),
         engine: EngineConfig {
+            interaction_mode: None,
             provider_instance_id: ProviderInstanceId::new("codex"),
             model_selection: selection(),
             runtime_mode: mode,

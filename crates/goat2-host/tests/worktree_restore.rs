@@ -182,6 +182,7 @@ async fn start_with_strategy(
     let reply = host
         .command(ClientFrame::StartThread {
             context_records: None,
+            interaction_mode: None,
             req_id: key.clone(),
             client_request_id: key,
             kind: ThreadKind::User,
@@ -267,6 +268,7 @@ async fn status_covers_none_present_and_missing_worktrees() {
         .host
         .command(ClientFrame::StartThread {
             context_records: None,
+            interaction_mode: None,
             req_id: "local".into(),
             client_request_id: "local".into(),
             kind: ThreadKind::User,

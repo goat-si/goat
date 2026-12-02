@@ -6017,6 +6017,7 @@ mod external_mcp_redaction_tests {
         let mut spec = SessionSpec {
             thread_id: ThreadId::new("th-acp-skills"),
             engine: goat2_contracts::EngineConfig {
+                interaction_mode: None,
                 provider_instance_id: goat2_contracts::ProviderInstanceId::new("antigravity"),
                 model_selection: goat2_contracts::ModelSelection {
                     instance_id: goat2_contracts::ProviderInstanceId::new("antigravity"),

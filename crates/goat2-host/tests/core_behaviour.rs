@@ -862,6 +862,7 @@ async fn start_user_thread(t: &T, key: &str, text: Option<&str>) -> ThreadId {
         .host
         .command(ClientFrame::StartThread {
             context_records: None,
+            interaction_mode: None,
             attachments: None,
             machine: None,
             req_id: format!("r-{key}"),
@@ -1430,6 +1431,7 @@ async fn a_child_start_refused_on_the_budget_runs_again_when_resent() {
     let parent = start_user_thread(&t, "budget-parent", None).await;
     let start = |key: &str| ClientFrame::StartThread {
         context_records: None,
+        interaction_mode: None,
         attachments: None,
         req_id: format!("r-{key}"),
         client_request_id: key.into(),
@@ -3948,6 +3950,7 @@ async fn start_thread_on(t: &T, key: &str, instance: &str) -> ThreadId {
     t.host
         .command(ClientFrame::StartThread {
             context_records: None,
+            interaction_mode: None,
             attachments: None,
             machine: None,
             req_id: format!("r-{key}"),
@@ -4546,6 +4549,7 @@ async fn each_provider_instance_runs_with_its_own_home() {
     t.host
         .command(ClientFrame::StartThread {
             context_records: None,
+            interaction_mode: None,
             attachments: None,
             machine: None,
             req_id: "r-home-thread".into(),
@@ -4640,6 +4644,7 @@ async fn a_linked_provider_home_is_never_used() {
     t.host
         .command(ClientFrame::StartThread {
             context_records: None,
+            interaction_mode: None,
             attachments: None,
             machine: None,
             req_id: "r-link-thread".into(),
@@ -7774,6 +7779,7 @@ fn start_frame(
 ) -> ClientFrame {
     ClientFrame::StartThread {
         context_records: None,
+        interaction_mode: None,
         attachments: None,
         machine: None,
         req_id: format!("r-{key}"),
@@ -7887,6 +7893,7 @@ async fn a_lowered_mode_stays_and_children_never_start_above_it() {
             let bot = main_bot(&t);
             t.host
                 .command(ClientFrame::ChangeThread {
+                    interaction_mode: None,
                     req_id: "r".into(),
                     client_request_id: "lower".into(),
                     thread_id: bot.clone(),

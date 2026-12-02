@@ -4,3 +4,10 @@
 export function isStandaloneForkCommand(text: string): boolean {
   return /^\/fork\s*$/i.test(text.trim());
 }
+
+// GOAT 1 composer-logic.ts:344-352 @ 916b5ccc1b2.
+export function parseStandaloneComposerSlashCommand(text: string): "plan" | "default" | null {
+  const match = /^\/(plan|default)\s*$/i.exec(text.trim());
+  if (!match) return null;
+  return match[1]?.toLowerCase() === "plan" ? "plan" : "default";
+}

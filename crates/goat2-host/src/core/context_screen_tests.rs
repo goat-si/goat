@@ -62,6 +62,7 @@ fn start_frame(
 ) -> ClientFrame {
     ClientFrame::StartThread {
         attachments: None,
+        interaction_mode: None,
         machine: None,
         req_id: req_id.into(),
         client_request_id: client_request_id.into(),

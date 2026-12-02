@@ -188,6 +188,7 @@ impl World {
                     options: None,
                 };
                 cards.push(ThreadCard {
+                    interaction_mode: None,
                     handoff_pending: None,
                     id: thread_id(m, n),
                     kind: ThreadKind::User,
@@ -198,6 +199,7 @@ impl World {
                     launched_by: None,
                     side_chat_of: None,
                     engine: EngineConfig {
+                        interaction_mode: None,
                         provider_instance_id: ProviderInstanceId::new("codex"),
                         model_selection: selection,
                         runtime_mode: RuntimeMode::FullAccess,

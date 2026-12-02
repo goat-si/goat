@@ -72,6 +72,7 @@ async fn start_person_run(
     let id = host
         .command(ClientFrame::StartThread {
             context_records: None,
+            interaction_mode: None,
             attachments: None,
             machine: None,
             req_id: "r".into(),

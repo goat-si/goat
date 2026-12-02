@@ -620,6 +620,7 @@ export interface UseComposerTriggerSourcesInput {
   readonly providers?: ReadonlyArray<ServerProviderEntry> | null | undefined;
   readonly sideChatAvailable: boolean;
   readonly canFork: boolean;
+  readonly interactionModeEnabled?: boolean | undefined;
   /** Optional active provider driver for `BUILTIN_SKILL_PROVIDER_DRIVERS` gating (Web-S2). */
   readonly providerDriver?: string | null | undefined;
   /** Optional provider-discovered skills (Web-S2, forward-compatible before Lane C/E wires `ProviderProbeResult.skills`). */
@@ -692,6 +693,7 @@ export function useComposerTriggerSources(
     providers,
     sideChatAvailable,
     canFork,
+    interactionModeEnabled,
     providerDriver,
     providerSkills,
     providerSlashCommands,
@@ -909,6 +911,7 @@ export function useComposerTriggerSources(
           isAtPromptStart: isTriggerAtPromptStart(trigger),
           sideChatAvailable,
           canFork,
+          interactionModeEnabled,
           showSkillsInSlashMenu,
           catalogSkills: effectiveCatalogSkills,
           getUsage: usageLookup,
@@ -944,6 +947,7 @@ export function useComposerTriggerSources(
     deliveredBuiltInSkills,
     sideChatAvailable,
     canFork,
+    interactionModeEnabled,
     showSkillsInSlashMenu,
     expandedOtherHarnesses,
     pullRequests,

@@ -182,6 +182,7 @@ struct Shared {
     fail_answers: bool,
     /// What [EngineFactory::probe] answers; `None` = Unsupported (the trait default).
     probe: Option<Result<goat2_contracts::ProviderProbeResult, EngineError>>,
+    supports_plan_mode: bool,
     /// How long a probe takes.
     probe_delay: Duration,
     /// While set and not yet opened, probes wait for [ProbeHold::release] after their delay
@@ -259,6 +260,9 @@ impl FakeEngine {
         self.shared.lock().expect("fake").screen_approval_identity = Some(enabled);
     }
 
+    pub fn set_supports_plan_mode(&self, supported: bool) {
+        self.shared.lock().expect("fake").supports_plan_mode = supported;
+    }
     pub fn set_fork_capabilities(&self, capabilities: goat2_contracts::ProviderCapabilities) {
         self.shared.lock().expect("fake").fork_capabilities = Some(capabilities);
     }
@@ -918,6 +922,9 @@ impl FakeSession {
 
 #[async_trait]
 impl EngineFactory for FakeEngine {
+    fn supports_plan_mode(&self, _: &goat2_contracts::ProviderProbeResult) -> bool {
+        self.shared.lock().expect("fake").supports_plan_mode
+    }
     async fn generate_text(
         &self,
         _target: &crate::engine::ProviderTarget,

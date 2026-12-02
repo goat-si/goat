@@ -111,6 +111,7 @@ async fn code_mode_end_to_end_approval_ephemeral_script_purge_resume_and_cli() {
         .host
         .command(ClientFrame::StartThread {
             context_records: None,
+            interaction_mode: None,
             attachments: None,
             machine: None,
             req_id: "r1".into(),
@@ -458,6 +459,7 @@ async fn start_code_mode_thread(
         .host
         .command(ClientFrame::StartThread {
             context_records: None,
+            interaction_mode: None,
             attachments: None,
             machine: None,
             req_id: "r1".into(),
@@ -973,6 +975,7 @@ async fn p1_6_sandbox_probe_failure_gates_exposure_and_surfaces_note() {
     let thread_id = host
         .command(ClientFrame::StartThread {
             context_records: None,
+            interaction_mode: None,
             attachments: None,
             machine: None,
             req_id: "r-p1-6".into(),
@@ -1205,6 +1208,7 @@ async fn s3_02_code_cell_appearance_theme_approval_never_unlocks_provider_drain_
     let thread_id = running
         .host
         .command(ClientFrame::StartThread {
+            interaction_mode: None,
             attachments: None,
             context_records: None,
             machine: None,
@@ -1465,6 +1469,7 @@ return { a, p, m };
     let thread2_id = running
         .host
         .command(ClientFrame::StartThread {
+            interaction_mode: None,
             attachments: None,
             context_records: None,
             machine: None,
@@ -1592,6 +1597,7 @@ async fn s3_02_code_cell_schedule_write_is_strictly_single_call_scoped_and_ignor
     let thread_id = running
         .host
         .command(ClientFrame::StartThread {
+            interaction_mode: None,
             attachments: None,
             context_records: None,
             machine: None,
@@ -1854,6 +1860,7 @@ async fn s3_01_host_plan_mode_blocks_writes_via_goat_run_and_goat_call_end_to_en
     let thread_id = running
         .host
         .command(ClientFrame::StartThread {
+            interaction_mode: None,
             attachments: None,
             context_records: None,
             machine: None,

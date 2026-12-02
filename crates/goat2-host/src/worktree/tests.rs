@@ -6557,6 +6557,7 @@ mod worktree_safety_tests {
         let bot_start = host
             .command(ClientFrame::StartThread {
                 context_records: None,
+                interaction_mode: None,
                 attachments: None,
                 req_id: "r-bot".into(),
                 client_request_id: "bot-start-1".into(),

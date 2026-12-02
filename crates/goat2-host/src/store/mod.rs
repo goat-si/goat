@@ -751,6 +751,7 @@ mod tests {
                     parent: None,
                     launched_by: None,
                     engine: EngineConfig {
+                        interaction_mode: None,
                         provider_instance_id: "codex".into(),
                         model_selection: ModelSelection {
                             instance_id: "codex".into(),
@@ -977,6 +978,7 @@ mod tests {
                     parent: None,
                     launched_by: None,
                     engine: EngineConfig {
+                        interaction_mode: None,
                         provider_instance_id: "codex".into(),
                         model_selection: ModelSelection {
                             instance_id: "codex".into(),

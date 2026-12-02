@@ -53,6 +53,7 @@ async fn start_with(
     let spec = SessionSpec {
         thread_id: "t".into(),
         engine: EngineConfig {
+            interaction_mode: None,
             provider_instance_id: "grok".into(),
             model_selection: selection.clone(),
             runtime_mode: mode.clone(),
@@ -1056,6 +1057,7 @@ async fn initialize_rejects_protocol_version_above_two() {
     let spec = SessionSpec {
         thread_id: "t".into(),
         engine: EngineConfig {
+            interaction_mode: None,
             provider_instance_id: "grok".into(),
             model_selection: selection(None),
             runtime_mode: RuntimeMode::ApprovalRequired,
@@ -1118,6 +1120,7 @@ async fn grok_session_receives_search_tool_and_acp_mcp_call_fallback_hint() {
     let spec = SessionSpec {
         thread_id: "t".into(),
         engine: EngineConfig {
+            interaction_mode: None,
             provider_instance_id: "grok".into(),
             model_selection: selection(None),
             runtime_mode: RuntimeMode::FullAccess,

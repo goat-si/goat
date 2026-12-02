@@ -484,6 +484,9 @@ pub enum ProviderCodeMode {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerProviderEntry {
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_false")]
+    #[ts(optional, as = "Option<bool>")]
+    pub show_interaction_mode_toggle: bool,
     pub instance_id: ProviderInstanceId,
     pub driver: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

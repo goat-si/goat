@@ -40,6 +40,7 @@ async fn launch(stored: Option<&'static str>) -> (Value, Option<String>) {
     let spec = SessionSpec {
         thread_id: "t".into(),
         engine: EngineConfig {
+            interaction_mode: None,
             provider_instance_id: "grok".into(),
             model_selection: ModelSelection {
                 instance_id: "grok".into(),

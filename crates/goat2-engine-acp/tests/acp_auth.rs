@@ -246,6 +246,7 @@ async fn grok_sign_in_verifies_key_stores_0600_injects_into_session_and_logout_r
     let spec = SessionSpec {
         thread_id: "t".into(),
         engine: EngineConfig {
+            interaction_mode: None,
             provider_instance_id: "grok".into(),
             model_selection: ModelSelection {
                 instance_id: "grok".into(),

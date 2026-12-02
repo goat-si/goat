@@ -206,6 +206,9 @@ impl ClaudeEngineFactory {
 
 #[async_trait]
 impl EngineFactory for ClaudeEngineFactory {
+    fn supports_plan_mode(&self, _: &goat2_contracts::ProviderProbeResult) -> bool {
+        true
+    }
     async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError> {
         start_session(
             self.options.clone(),
@@ -4378,6 +4381,7 @@ for line in sys.stdin:
         let spec = SessionSpec {
             thread_id: ThreadId::from("thr-claude-mcp"),
             engine: goat2_contracts::EngineConfig {
+                interaction_mode: None,
                 provider_instance_id: goat2_contracts::ProviderInstanceId::from("claudeAgent"),
                 model_selection: goat2_contracts::ModelSelection {
                     instance_id: goat2_contracts::ProviderInstanceId::from("claudeAgent"),
@@ -4554,6 +4558,7 @@ for line in sys.stdin:
         let spec = SessionSpec {
             thread_id: ThreadId::from("thr-claude-usage"),
             engine: goat2_contracts::EngineConfig {
+                interaction_mode: None,
                 provider_instance_id: ProviderInstanceId::new("claudeAgent"),
                 model_selection: goat2_contracts::ModelSelection {
                     instance_id: ProviderInstanceId::new("claudeAgent"),
@@ -4684,6 +4689,7 @@ for line in sys.stdin:
         let spec = SessionSpec {
             thread_id: ThreadId::from("thr-claude-pre-probe"),
             engine: goat2_contracts::EngineConfig {
+                interaction_mode: None,
                 provider_instance_id: ProviderInstanceId::new("claudeAgent"),
                 model_selection: goat2_contracts::ModelSelection {
                     instance_id: ProviderInstanceId::new("claudeAgent"),
@@ -4859,6 +4865,7 @@ for line in sys.stdin:
         let spec = SessionSpec {
             thread_id: ThreadId::from("thr-claude-bedrock-route"),
             engine: goat2_contracts::EngineConfig {
+                interaction_mode: None,
                 provider_instance_id: ProviderInstanceId::new("claudeAgent-bedrock"),
                 model_selection: goat2_contracts::ModelSelection {
                     instance_id: ProviderInstanceId::new("claudeAgent-bedrock"),
@@ -5153,6 +5160,7 @@ for line in sys.stdin:
         let spec = SessionSpec {
             thread_id: ThreadId::from("thr-claude-p2-1"),
             engine: goat2_contracts::EngineConfig {
+                interaction_mode: None,
                 provider_instance_id: ProviderInstanceId::new("claudeAgent"),
                 model_selection: goat2_contracts::ModelSelection {
                     instance_id: ProviderInstanceId::new("claudeAgent"),

@@ -43,6 +43,7 @@ fn spec(thread: &str, cwd: &Path, read: &Path) -> SessionSpec {
     SessionSpec {
         thread_id: thread.into(),
         engine: EngineConfig {
+            interaction_mode: None,
             provider_instance_id: "antigravity".into(),
             model_selection: model(),
             runtime_mode: RuntimeMode::FullAccess,

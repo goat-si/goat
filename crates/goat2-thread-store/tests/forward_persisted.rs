@@ -4,6 +4,81 @@ use goat2_thread_store::StoreError;
 use goat2_thread_store::contract::*;
 
 #[test]
+fn interaction_mode_replays_and_rejects_unknown_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = tid("mode");
+    {
+        let (store, _) = open(dir.path());
+        let mut invalid_created = created("unknown", "/w");
+        invalid_created.engine.interaction_mode =
+            Some(ProviderInteractionMode::Unknown("future".into()));
+        assert!(
+            matches!(store.create_thread(Some(tid("invalid")), invalid_created), Err(StoreError::InvalidEvent(ref field)) if field.contains("interactionMode"))
+        );
+        let mut initial = created("mode", "/w");
+        initial.engine.interaction_mode = Some(ProviderInteractionMode::Default);
+        store.create_thread(Some(t.clone()), initial).unwrap();
+        store
+            .append(
+                &t,
+                vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
+                    interaction_mode: Some(ProviderInteractionMode::Plan),
+                    ..Default::default()
+                }))],
+            )
+            .unwrap();
+        let bad = LogEvent::ThreadChanged(Box::new(ThreadChanged {
+            interaction_mode: Some(ProviderInteractionMode::Unknown("future".into())),
+            ..Default::default()
+        }));
+        assert!(matches!(
+            store.append(&t, vec![bad]),
+            Err(StoreError::InvalidEvent(_))
+        ));
+        let mut bad_card = store.card(&t).unwrap().unwrap();
+        bad_card.engine.interaction_mode = Some(ProviderInteractionMode::Unknown("future".into()));
+        let bad_checkpoint = LogEvent::Checkpoint(Box::new(Checkpoint {
+            card: bad_card,
+            fold: store.fold(&t).unwrap().unwrap(),
+        }));
+        let bad_checkpoint_result = store.append(&t, vec![bad_checkpoint]);
+        assert!(
+            matches!(bad_checkpoint_result, Err(StoreError::InvalidEvent(ref field)) if field == "checkpoint lines are written by the store"),
+            "{bad_checkpoint_result:?}"
+        );
+        store
+            .append(
+                &t,
+                vec![
+                    input("i", "q"),
+                    started("r", &["i"]),
+                    finished("r", RunOutcome::Completed),
+                ],
+            )
+            .unwrap();
+        let log = log_text(dir.path(), "mode");
+        let checkpoint: serde_json::Value = serde_json::from_str(
+            log.lines()
+                .rev()
+                .find(|line| line.contains("\"type\":\"checkpoint\""))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(checkpoint["card"]["engine"]["interactionMode"], "plan");
+        assert!(checkpoint["card"].get("interactionMode").is_none());
+    }
+    let (store, _) = open(dir.path());
+    assert_eq!(
+        store.card(&t).unwrap().unwrap().engine.interaction_mode,
+        Some(ProviderInteractionMode::Plan)
+    );
+    let cache: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("threads/mode/card.json")).unwrap())
+            .unwrap();
+    assert!(cache["card"].get("interactionMode").is_none());
+}
+
+#[test]
 fn append_refuses_future_item_body() {
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = open(dir.path());

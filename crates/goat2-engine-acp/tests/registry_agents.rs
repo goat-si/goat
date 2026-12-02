@@ -50,6 +50,7 @@ fn spec_with(cwd: &Path, mode: RuntimeMode, model: &str) -> SessionSpec {
     SessionSpec {
         thread_id: ThreadId::new("thread-1"),
         engine: EngineConfig {
+            interaction_mode: None,
             provider_instance_id: ProviderInstanceId::new("registry"),
             model_selection: selection(model),
             runtime_mode: mode,

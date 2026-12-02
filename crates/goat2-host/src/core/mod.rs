@@ -93,7 +93,7 @@ pub(crate) fn is_plan_mode_selection(
     model_selection: &goat2_contracts::ModelSelection,
 ) -> bool {
     if let goat2_contracts::RuntimeMode::Unknown(raw) = runtime_mode
-        && raw.trim().eq_ignore_ascii_case("plan")
+        && mcp_ops::is_plan_mode_key(raw)
     {
         return true;
     }
@@ -102,7 +102,7 @@ pub(crate) fn is_plan_mode_selection(
         .as_deref()
         .unwrap_or(&[])
         .iter()
-        .any(option_selects_plan_mode)
+        .any(|opt| option_selects_plan_mode(opt) || (mcp_ops::is_plan_mode_option_id(&opt.id) && matches!(&opt.value, goat2_contracts::ProviderOptionSelectionValue::Text(value) if mcp_ops::is_plan_mode_key(value))))
 }
 
 /// Returns the Plan-mode option entries present on `card` (if any).
@@ -125,6 +125,9 @@ pub(crate) fn plan_mode_options_of(
 /// `interactionMode: "plan"`, `permissionMode: "plan"`, `agent: "plan"`, `mode: "plan"`, or
 /// `planMode: true`).
 pub(crate) fn is_plan_mode_card(card: &goat2_contracts::ThreadCard) -> bool {
+    if let Some(mode) = &card.engine.interaction_mode {
+        return !matches!(mode, goat2_contracts::ProviderInteractionMode::Default);
+    }
     is_plan_mode_selection(&card.engine.runtime_mode, &card.engine.model_selection)
 }
 
@@ -187,6 +190,8 @@ use sched::Scheduler;
 /// Tunables; [HostOptions::new] uses the Part 1 values, tests shrink the timers.
 #[derive(Clone)]
 pub struct HostOptions {
+    /// Enable explicit interaction-mode commands when provider parity is ready.
+    pub plan_mode_enabled: bool,
     pub data_dir: PathBuf,
     pub clone_allowed_roots: Option<Vec<PathBuf>>,
     pub clone_git_bin: Option<PathBuf>,
@@ -390,6 +395,7 @@ impl HostOptions {
             refresh_busy_within: crate::providers::PROBE_DEADLINE,
             stop_agents_wait: Duration::from_secs(10),
             provider_handoff: true,
+            plan_mode_enabled: false,
             auto_settle_after: Some(Duration::from_millis(
                 (crate::thread_actions::rules::DEFAULT_AUTO_SETTLE_AFTER_DAYS
                     * crate::thread_actions::rules::DAY_MS) as u64,
@@ -2826,7 +2832,9 @@ impl Host {
         let wake_secret = appended.lines.iter().any(|line| match &line.event {
             LogEvent::RunFinished(_) => true,
             LogEvent::RequestResolved(r) => r.outcome != goat2_contracts::RequestOutcome::Saved,
-            LogEvent::ThreadChanged(c) => c.runtime_mode.is_some() || c.archived_at.is_some(),
+            LogEvent::ThreadChanged(c) => {
+                c.runtime_mode.is_some() || c.interaction_mode.is_some() || c.archived_at.is_some()
+            }
             _ => false,
         });
         if wake_secret {

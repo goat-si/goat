@@ -5151,6 +5151,7 @@ mod tests {
         let id = host
             .command(ClientFrame::StartThread {
                 context_records: None,
+                interaction_mode: None,
                 attachments: None,
                 machine: None,
                 req_id: "r".into(),
@@ -5288,6 +5289,7 @@ mod tests {
         let id = host
             .command(ClientFrame::StartThread {
                 context_records: None,
+                interaction_mode: None,
                 attachments: None,
                 machine: None,
                 req_id: "r".into(),
@@ -7637,6 +7639,7 @@ mod tests {
         let (launcher_tid, caller) = start_thread(&host, &codex, "launcher-thread", &cwd).await;
 
         let make_engine = || EngineConfig {
+            interaction_mode: None,
             provider_instance_id: "codex".into(),
             model_selection: ModelSelection {
                 instance_id: "codex".into(),
@@ -9524,6 +9527,7 @@ mod tests {
         let id = host
             .command(ClientFrame::StartThread {
                 context_records: None,
+                interaction_mode: None,
                 attachments: None,
                 machine: None,
                 req_id: "r".into(),
@@ -10078,17 +10082,14 @@ mod tests {
         let (host, codex, dir) = make_host_with_desk(None).await;
         let cwd = dir.path().display().to_string();
 
-        // Start a FullAccess thread in read-only Plan mode.
+        // Start in Default so a non-Plan child predates the parent's change to Plan.
         let (plan_tid, plan_caller) = start_thread_with_options(
             &host,
             &codex,
             "plan-common-dispatch",
             &cwd,
             RuntimeMode::FullAccess,
-            Some(vec![goat2_contracts::ProviderOptionSelection {
-                id: "interactionMode".to_owned(),
-                value: goat2_contracts::ProviderOptionSelectionValue::Text("plan".to_owned()),
-            }]),
+            None,
         )
         .await;
         // Also create a normal (non-Plan) sibling thread as a send/merge target.
@@ -10112,6 +10113,29 @@ mod tests {
             RuntimeMode::FullAccess,
         )
         .await;
+
+        assert!(!crate::core::is_plan_mode_card(
+            &host.store().card(&non_plan_child_tid).unwrap()
+        ));
+        host.command(ClientFrame::ChangeThread {
+            req_id: "r".into(),
+            client_request_id: "legacy-parent-plan".into(),
+            thread_id: plan_tid.clone(),
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "gpt-6.1-terra".into(),
+                options: Some(vec![goat2_contracts::ProviderOptionSelection {
+                    id: "interactionMode".into(),
+                    value: goat2_contracts::ProviderOptionSelectionValue::Text("plan".into()),
+                }]),
+            }),
+            runtime_mode: None,
+            interaction_mode: None,
+            follow_up_mode: None,
+        })
+        .await
+        .unwrap();
+        assert!(host.is_thread_in_plan_mode(&plan_tid));
 
         let service = crate::mcp::Service::for_test(Arc::new(host.clone()));
         let breaker = crate::mcp::circuit_breaker::McpCircuitBreaker::new(

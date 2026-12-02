@@ -44,3 +44,11 @@ crate::open_enum! {
     FullAccess => "full-access",
     }
 }
+
+crate::open_enum! {
+    /// Provider interaction policy; unknown persisted values are retained for newer hosts.
+    pub enum ProviderInteractionMode => ProviderInteractionModeKnown {
+    Default => "default",
+    Plan => "plan",
+    }
+}
