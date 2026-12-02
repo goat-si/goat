@@ -4,6 +4,7 @@
 //! reset, periodic health probing, structured health snapshots over `tokio::sync::watch`, and
 //! graceful stop with guaranteed child reaping.
 
+use std::collections::VecDeque;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -11,9 +12,55 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use goat2_mesh::pen::PenChannel;
+use goat2_mesh::pen::{PenChannel, PenNode};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
+
+/// Maximum bytes retained from a supervised child's stderr tail.
+pub const MAX_STDERR_TAIL_BYTES: usize = 4096;
+
+/// Boxed future alias used by [`HealthProbe`].
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Probes whether the local Pen daemon is responsive (for example via its control socket).
+pub trait HealthProbe: Send + Sync {
+    fn check(&self) -> BoxFuture<'_, Result<(), String>>;
+}
+
+/// Default [`HealthProbe`] that connects to the local Pen node's control socket.
+#[derive(Debug, Clone)]
+pub struct ControlSocketProbe {
+    node: PenNode,
+    timeout: Duration,
+}
+
+impl ControlSocketProbe {
+    pub fn new(node: PenNode, timeout: Duration) -> Self {
+        Self { node, timeout }
+    }
+
+    pub fn from_config(config: &SupervisorConfig) -> Self {
+        Self {
+            node: PenNode {
+                dir: config.pen_home.clone(),
+                channel: config.channel,
+            },
+            timeout: config.health_probe_timeout,
+        }
+    }
+}
+
+impl HealthProbe for ControlSocketProbe {
+    fn check(&self) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            match tokio::time::timeout(self.timeout, goat2_mesh::pen::connect(&self.node)).await {
+                Ok(Ok(_stream)) => Ok(()),
+                Ok(Err(err)) => Err(err.to_string()),
+                Err(_) => Err("control socket probe timed out".to_owned()),
+            }
+        })
+    }
+}
 
 /// Configuration for a host-managed `goat2-pen` supervisor.
 #[derive(Debug, Clone)]
@@ -36,6 +83,10 @@ pub struct SupervisorConfig {
     pub max_consecutive_rapid_crashes: u32,
     /// Interval between liveness/health probes while the child is running.
     pub health_probe_interval: Duration,
+    /// Maximum duration allowed for a single [`HealthProbe::check`] call.
+    pub health_probe_timeout: Duration,
+    /// Number of consecutive failed health probes before transitioning to [`PenHealthState::Degraded`].
+    pub unhealthy_threshold: u32,
     /// Maximum time to wait for graceful termination before force-killing the child.
     pub graceful_stop_timeout: Duration,
 }
@@ -53,6 +104,8 @@ impl SupervisorConfig {
             stable_run_threshold: Duration::from_secs(60),
             max_consecutive_rapid_crashes: 5,
             health_probe_interval: Duration::from_secs(5),
+            health_probe_timeout: Duration::from_secs(2),
+            unhealthy_threshold: 2,
             graceful_stop_timeout: Duration::from_secs(5),
         }
     }
@@ -123,6 +176,8 @@ pub enum PenHealthState {
 pub struct PenExitInfo {
     pub code: Option<i32>,
     pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stderr_tail: Option<String>,
 }
 
 /// Published snapshot of supervisor health and restart telemetry.
@@ -131,6 +186,8 @@ pub struct PenExitInfo {
 pub struct PenHealthSnapshot {
     pub state: PenHealthState,
     pub pid: Option<u32>,
+    #[serde(default)]
+    pub external: bool,
     pub restart_count: u64,
     pub consecutive_failures: u32,
     pub last_exit: Option<PenExitInfo>,
@@ -143,6 +200,7 @@ impl Default for PenHealthSnapshot {
         Self {
             state: PenHealthState::Stopped,
             pid: None,
+            external: false,
             restart_count: 0,
             consecutive_failures: 0,
             last_exit: None,
@@ -203,21 +261,60 @@ impl ProcessSpawner for RealProcessSpawner {
             .env(config.channel.home_env(), &config.pen_home)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true);
-        let child = cmd
+        let mut child = cmd
             .spawn()
             .map_err(|err| format!("failed to spawn {}: {err}", config.binary.display()))?;
+        let stderr_task = spawn_stderr_drain(child.stderr.take());
         Ok(Box::new(RealPenProcess {
             child,
             graceful_stop_timeout: config.graceful_stop_timeout,
+            stderr_task,
         }))
     }
+}
+
+fn spawn_stderr_drain(
+    stderr: Option<tokio::process::ChildStderr>,
+) -> Option<tokio::task::JoinHandle<String>> {
+    let mut stderr = stderr?;
+    Some(tokio::spawn(async move {
+        use tokio::io::AsyncReadExt as _;
+        let mut tail = VecDeque::with_capacity(MAX_STDERR_TAIL_BYTES);
+        let mut chunk = [0u8; 1024];
+        loop {
+            match stderr.read(&mut chunk).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    for &b in &chunk[..n] {
+                        if tail.len() == MAX_STDERR_TAIL_BYTES {
+                            tail.pop_front();
+                        }
+                        tail.push_back(b);
+                    }
+                }
+            }
+        }
+        let bytes: Vec<u8> = tail.into_iter().collect();
+        String::from_utf8_lossy(&bytes).trim().to_owned()
+    }))
 }
 
 struct RealPenProcess {
     child: tokio::process::Child,
     graceful_stop_timeout: Duration,
+    stderr_task: Option<tokio::task::JoinHandle<String>>,
+}
+
+impl RealPenProcess {
+    async fn take_stderr_tail(&mut self) -> Option<String> {
+        let handle = self.stderr_task.take()?;
+        match tokio::time::timeout(Duration::from_millis(500), handle).await {
+            Ok(Ok(s)) if !s.is_empty() => Some(s),
+            _ => None,
+        }
+    }
 }
 
 impl PenProcess for RealPenProcess {
@@ -229,6 +326,7 @@ impl PenProcess for RealPenProcess {
         Box::pin(async move {
             match self.child.wait().await {
                 Ok(status) => {
+                    let stderr_tail = self.take_stderr_tail().await;
                     let code = status.code();
                     let reason = if status.success() {
                         "exited cleanly".to_owned()
@@ -237,12 +335,20 @@ impl PenProcess for RealPenProcess {
                     } else {
                         "terminated by signal".to_owned()
                     };
-                    PenExitInfo { code, reason }
+                    PenExitInfo {
+                        code,
+                        reason,
+                        stderr_tail,
+                    }
                 }
-                Err(err) => PenExitInfo {
-                    code: None,
-                    reason: format!("wait error: {err}"),
-                },
+                Err(err) => {
+                    let stderr_tail = self.take_stderr_tail().await;
+                    PenExitInfo {
+                        code: None,
+                        reason: format!("wait error: {err}"),
+                        stderr_tail,
+                    }
+                }
             }
         })
     }
@@ -266,11 +372,17 @@ impl PenProcess for RealPenProcess {
                     .await
                     .is_ok()
                 {
+                    if let Some(handle) = self.stderr_task.take() {
+                        handle.abort();
+                    }
                     return;
                 }
             }
             let _ = self.child.start_kill();
             let _ = self.child.wait().await;
+            if let Some(handle) = self.stderr_task.take() {
+                handle.abort();
+            }
         })
     }
 }
@@ -283,20 +395,45 @@ pub struct PenSupervisor {
 }
 
 impl PenSupervisor {
-    /// Starts supervising `goat2-pen` using [`RealProcessSpawner::pen`].
+    /// Starts supervising `goat2-pen` using [`RealProcessSpawner::pen`] and [`ControlSocketProbe`].
     pub fn start(config: SupervisorConfig) -> Self {
-        Self::start_with_spawner(config, Arc::new(RealProcessSpawner::pen()))
+        let probe = Arc::new(ControlSocketProbe::from_config(&config));
+        Self::start_internal(config, Arc::new(RealProcessSpawner::pen()), Some(probe))
     }
 
-    /// Starts supervising with an injected [`ProcessSpawner`] (production or mock).
+    /// Starts supervising with an injected [`ProcessSpawner`] (production or mock) and process-only
+    /// liveness checks.
     pub fn start_with_spawner(config: SupervisorConfig, spawner: Arc<dyn ProcessSpawner>) -> Self {
+        Self::start_internal(config, spawner, None)
+    }
+
+    /// Starts supervising with an injected [`ProcessSpawner`] and [`HealthProbe`].
+    pub fn start_with_spawner_and_probe(
+        config: SupervisorConfig,
+        spawner: Arc<dyn ProcessSpawner>,
+        probe: Arc<dyn HealthProbe>,
+    ) -> Self {
+        Self::start_internal(config, spawner, Some(probe))
+    }
+
+    fn start_internal(
+        config: SupervisorConfig,
+        spawner: Arc<dyn ProcessSpawner>,
+        probe: Option<Arc<dyn HealthProbe>>,
+    ) -> Self {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let initial = PenHealthSnapshot {
             state: PenHealthState::Starting,
             ..PenHealthSnapshot::default()
         };
         let (health_tx, health_rx) = watch::channel(initial);
-        let task = tokio::spawn(run_supervisor_loop(config, spawner, shutdown_rx, health_tx));
+        let task = tokio::spawn(run_supervisor_loop(
+            config,
+            spawner,
+            probe,
+            shutdown_rx,
+            health_tx,
+        ));
         Self {
             shutdown_tx,
             health_rx,
@@ -329,9 +466,17 @@ impl Drop for PenSupervisor {
     }
 }
 
+async fn run_probe(probe: &dyn HealthProbe, timeout: Duration) -> Result<(), String> {
+    match tokio::time::timeout(timeout.max(Duration::from_millis(5)), probe.check()).await {
+        Ok(res) => res,
+        Err(_) => Err("health probe timed out".to_owned()),
+    }
+}
+
 async fn run_supervisor_loop(
     config: SupervisorConfig,
     spawner: Arc<dyn ProcessSpawner>,
+    probe: Option<Arc<dyn HealthProbe>>,
     mut shutdown_rx: watch::Receiver<bool>,
     health_tx: watch::Sender<PenHealthSnapshot>,
 ) {
@@ -343,6 +488,8 @@ async fn run_supervisor_loop(
     let mut restart_count: u64 = 0;
     let mut consecutive_failures: u32 = 0;
     let mut last_exit: Option<PenExitInfo> = None;
+    let unhealthy_threshold = config.unhealthy_threshold.max(1);
+    let probe_interval = config.health_probe_interval.max(Duration::from_millis(10));
 
     let publish = |snapshot: PenHealthSnapshot| {
         let _ = health_tx.send(snapshot);
@@ -353,6 +500,7 @@ async fn run_supervisor_loop(
             publish(PenHealthSnapshot {
                 state: PenHealthState::Stopped,
                 pid: None,
+                external: false,
                 restart_count,
                 consecutive_failures,
                 last_exit,
@@ -362,9 +510,109 @@ async fn run_supervisor_loop(
             return;
         }
 
+        // Before spawning a child process, check whether an external Pen daemon is already alive
+        // on the control socket so we attach to it instead of spawning a duplicate daemon.
+        if let Some(ref health_probe) = probe {
+            let external_alive = tokio::select! {
+                _ = shutdown_rx.changed() => {
+                    if *shutdown_rx.borrow() {
+                        publish(PenHealthSnapshot {
+                            state: PenHealthState::Stopped,
+                            pid: None,
+                            external: false,
+                            restart_count,
+                            consecutive_failures,
+                            last_exit,
+                            next_retry_ms: None,
+                            uptime_ms: None,
+                        });
+                        return;
+                    }
+                    false
+                }
+                res = run_probe(health_probe.as_ref(), config.health_probe_timeout) => res.is_ok(),
+            };
+            if external_alive {
+                let attached_at = Instant::now();
+                consecutive_failures = 0;
+                backoff.reset();
+                publish(PenHealthSnapshot {
+                    state: PenHealthState::Healthy,
+                    pid: None,
+                    external: true,
+                    restart_count,
+                    consecutive_failures,
+                    last_exit: last_exit.clone(),
+                    next_retry_ms: None,
+                    uptime_ms: Some(0),
+                });
+
+                let mut ext_timer = tokio::time::interval(probe_interval);
+                ext_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                ext_timer.tick().await;
+                let mut ext_probe_failures: u32 = 0;
+
+                loop {
+                    tokio::select! {
+                        _ = shutdown_rx.changed() => {
+                            if *shutdown_rx.borrow() {
+                                publish(PenHealthSnapshot {
+                                    state: PenHealthState::Stopped,
+                                    pid: None,
+                                    external: false,
+                                    restart_count,
+                                    consecutive_failures,
+                                    last_exit,
+                                    next_retry_ms: None,
+                                    uptime_ms: None,
+                                });
+                                return;
+                            }
+                        }
+                        _ = ext_timer.tick() => {
+                            let ok = run_probe(health_probe.as_ref(), config.health_probe_timeout).await.is_ok();
+                            if ok {
+                                ext_probe_failures = 0;
+                                publish(PenHealthSnapshot {
+                                    state: PenHealthState::Healthy,
+                                    pid: None,
+                                    external: true,
+                                    restart_count,
+                                    consecutive_failures,
+                                    last_exit: last_exit.clone(),
+                                    next_retry_ms: None,
+                                    uptime_ms: Some(attached_at.elapsed().as_millis() as u64),
+                                });
+                            } else {
+                                ext_probe_failures = ext_probe_failures.saturating_add(1);
+                                if ext_probe_failures >= unhealthy_threshold {
+                                    // External daemon disappeared; fall through to spawn managed child.
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                if *shutdown_rx.borrow() {
+                    publish(PenHealthSnapshot {
+                        state: PenHealthState::Stopped,
+                        pid: None,
+                        external: false,
+                        restart_count,
+                        consecutive_failures,
+                        last_exit,
+                        next_retry_ms: None,
+                        uptime_ms: None,
+                    });
+                    return;
+                }
+            }
+        }
+
         publish(PenHealthSnapshot {
             state: PenHealthState::Starting,
             pid: None,
+            external: false,
             restart_count,
             consecutive_failures,
             last_exit: last_exit.clone(),
@@ -381,6 +629,7 @@ async fn run_supervisor_loop(
                 last_exit = Some(PenExitInfo {
                     code: None,
                     reason: err,
+                    stderr_tail: None,
                 });
                 let state = if consecutive_failures >= config.max_consecutive_rapid_crashes {
                     PenHealthState::Degraded
@@ -390,6 +639,7 @@ async fn run_supervisor_loop(
                 publish(PenHealthSnapshot {
                     state,
                     pid: None,
+                    external: false,
                     restart_count,
                     consecutive_failures,
                     last_exit: last_exit.clone(),
@@ -400,6 +650,7 @@ async fn run_supervisor_loop(
                     publish(PenHealthSnapshot {
                         state: PenHealthState::Stopped,
                         pid: None,
+                        external: false,
                         restart_count,
                         consecutive_failures,
                         last_exit,
@@ -414,14 +665,26 @@ async fn run_supervisor_loop(
 
         let started_at = Instant::now();
         let pid = child.pid();
-        let initial_healthy = child.probe_health().await;
+        let initial_child_alive = child.probe_health().await;
+        let initial_probe_ok = match probe {
+            Some(ref p) if initial_child_alive => {
+                run_probe(p.as_ref(), config.health_probe_timeout)
+                    .await
+                    .is_ok()
+            }
+            _ => initial_child_alive,
+        };
+        let mut current_state = if initial_child_alive && initial_probe_ok {
+            PenHealthState::Healthy
+        } else {
+            PenHealthState::Starting
+        };
+        let mut consecutive_probe_failures: u32 = 0;
+
         publish(PenHealthSnapshot {
-            state: if initial_healthy {
-                PenHealthState::Healthy
-            } else {
-                PenHealthState::Starting
-            },
+            state: current_state,
             pid,
+            external: false,
             restart_count,
             consecutive_failures,
             last_exit: last_exit.clone(),
@@ -429,7 +692,6 @@ async fn run_supervisor_loop(
             uptime_ms: Some(started_at.elapsed().as_millis() as u64),
         });
 
-        let probe_interval = config.health_probe_interval.max(Duration::from_millis(10));
         let mut probe_timer = tokio::time::interval(probe_interval);
         probe_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         // Consume immediate first tick; we already probed on start.
@@ -443,6 +705,7 @@ async fn run_supervisor_loop(
                         publish(PenHealthSnapshot {
                             state: PenHealthState::Stopped,
                             pid: None,
+                            external: false,
                             restart_count,
                             consecutive_failures,
                             last_exit,
@@ -456,20 +719,53 @@ async fn run_supervisor_loop(
                     break exit;
                 }
                 _ = probe_timer.tick() => {
-                    let alive = child.probe_health().await;
-                    let ran = started_at.elapsed();
-                    if alive && ran >= config.stable_run_threshold {
-                        consecutive_failures = 0;
-                        backoff.reset();
-                    }
-                    let state = if alive {
-                        PenHealthState::Healthy
+                    let child_alive = child.probe_health().await;
+                    let probe_ok = if !child_alive {
+                        false
+                    } else if let Some(ref p) = probe {
+                        tokio::select! {
+                            _ = shutdown_rx.changed() => {
+                                if *shutdown_rx.borrow() {
+                                    child.terminate().await;
+                                    publish(PenHealthSnapshot {
+                                        state: PenHealthState::Stopped,
+                                        pid: None,
+                                        external: false,
+                                        restart_count,
+                                        consecutive_failures,
+                                        last_exit,
+                                        next_retry_ms: None,
+                                        uptime_ms: None,
+                                    });
+                                    return;
+                                }
+                                false
+                            }
+                            res = run_probe(p.as_ref(), config.health_probe_timeout) => res.is_ok(),
+                        }
                     } else {
-                        PenHealthState::Degraded
+                        true
                     };
+
+                    let ran = started_at.elapsed();
+                    if child_alive && probe_ok {
+                        consecutive_probe_failures = 0;
+                        if ran >= config.stable_run_threshold {
+                            consecutive_failures = 0;
+                            backoff.reset();
+                        }
+                        current_state = PenHealthState::Healthy;
+                    } else {
+                        consecutive_probe_failures = consecutive_probe_failures.saturating_add(1);
+                        if consecutive_probe_failures >= unhealthy_threshold {
+                            current_state = PenHealthState::Degraded;
+                        }
+                    }
+
                     publish(PenHealthSnapshot {
-                        state,
+                        state: current_state,
                         pid,
+                        external: false,
                         restart_count,
                         consecutive_failures,
                         last_exit: last_exit.clone(),
@@ -498,6 +794,7 @@ async fn run_supervisor_loop(
         publish(PenHealthSnapshot {
             state,
             pid: None,
+            external: false,
             restart_count,
             consecutive_failures,
             last_exit: last_exit.clone(),
@@ -509,6 +806,7 @@ async fn run_supervisor_loop(
             publish(PenHealthSnapshot {
                 state: PenHealthState::Stopped,
                 pid: None,
+                external: false,
                 restart_count,
                 consecutive_failures,
                 last_exit,
@@ -586,6 +884,7 @@ mod tests {
                     rx.await.unwrap_or(PenExitInfo {
                         code: None,
                         reason: "channel closed".into(),
+                        stderr_tail: None,
                     })
                 } else {
                     std::future::pending().await
@@ -604,6 +903,7 @@ mod tests {
                 let _ = tx.send(PenExitInfo {
                     code: Some(0),
                     reason: "terminated".into(),
+                    stderr_tail: None,
                 });
             }
             Box::pin(async {})
@@ -701,6 +1001,7 @@ mod tests {
             MockBehavior::ExitImmediately(PenExitInfo {
                 code: Some(1),
                 reason: "crash 1".into(),
+                stderr_tail: None,
             }),
             MockBehavior::RunUntilTerminated {
                 pid: 4242,
@@ -801,5 +1102,189 @@ mod tests {
 
         // Verify the OS process is actually gone (reaped, not a zombie).
         assert_eq!(crate::server::process_gone(child_pid), Some(true));
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum ProbeMode {
+        Healthy,
+        Failing,
+        Hung,
+    }
+
+    struct ToggleProbe {
+        mode: Mutex<ProbeMode>,
+    }
+
+    impl ToggleProbe {
+        fn new(mode: ProbeMode) -> Self {
+            Self {
+                mode: Mutex::new(mode),
+            }
+        }
+
+        fn set(&self, mode: ProbeMode) {
+            *self.mode.lock().unwrap() = mode;
+        }
+    }
+
+    impl HealthProbe for ToggleProbe {
+        fn check(&self) -> BoxFuture<'_, Result<(), String>> {
+            let mode = *self.mode.lock().unwrap();
+            Box::pin(async move {
+                match mode {
+                    ProbeMode::Healthy => Ok(()),
+                    ProbeMode::Failing => Err("control socket refused".into()),
+                    ProbeMode::Hung => {
+                        tokio::time::sleep(Duration::from_secs(10)).await;
+                        Ok(())
+                    }
+                }
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn hung_or_failing_probe_degrades_running_child_and_recovers_to_healthy() {
+        let healthy_proc = Arc::new(AtomicBool::new(true));
+        let terminated = Arc::new(AtomicBool::new(false));
+        let spawner = Arc::new(MockSpawner::new(vec![MockBehavior::RunUntilTerminated {
+            pid: 7777,
+            healthy: healthy_proc.clone(),
+            terminated: terminated.clone(),
+        }]));
+        // Start with Failing so supervisor does not attach to a pre-existing external daemon.
+        let probe = Arc::new(ToggleProbe::new(ProbeMode::Failing));
+
+        let mut cfg = SupervisorConfig::new(
+            PathBuf::from("/nonexistent/goat2-pen"),
+            PathBuf::from("/tmp/pen-probe-test"),
+            PenChannel::Release,
+        );
+        cfg.health_probe_interval = Duration::from_millis(15);
+        cfg.health_probe_timeout = Duration::from_millis(30);
+        cfg.unhealthy_threshold = 2;
+
+        let sup = PenSupervisor::start_with_spawner_and_probe(cfg, spawner.clone(), probe.clone());
+        let mut rx = sup.subscribe();
+
+        // Wait until child is spawned and starts running.
+        wait_for_snapshot(&mut rx, Duration::from_secs(5), |s| s.pid == Some(7777)).await;
+        assert_eq!(spawner.spawns.load(Ordering::SeqCst), 1);
+
+        // Probe succeeds -> Healthy.
+        probe.set(ProbeMode::Healthy);
+        let healthy = wait_for_snapshot(&mut rx, Duration::from_secs(5), |s| {
+            s.state == PenHealthState::Healthy && s.pid == Some(7777)
+        })
+        .await;
+        assert!(!healthy.external);
+
+        // Probe hangs past health_probe_timeout -> transitions to Degraded without restarting child.
+        probe.set(ProbeMode::Hung);
+        let degraded = wait_for_snapshot(&mut rx, Duration::from_secs(5), |s| {
+            s.state == PenHealthState::Degraded && s.pid == Some(7777)
+        })
+        .await;
+        assert_eq!(degraded.restart_count, 0);
+
+        // Probe recovers -> transitions back to Healthy with the same PID.
+        probe.set(ProbeMode::Healthy);
+        let recovered = wait_for_snapshot(&mut rx, Duration::from_secs(5), |s| {
+            s.state == PenHealthState::Healthy && s.pid == Some(7777)
+        })
+        .await;
+        assert_eq!(recovered.restart_count, 0);
+        assert_eq!(spawner.spawns.load(Ordering::SeqCst), 1);
+
+        sup.stop().await;
+        assert!(terminated.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn preexisting_live_daemon_prevents_duplicate_spawn() {
+        let terminated = Arc::new(AtomicBool::new(false));
+        let spawner = Arc::new(MockSpawner::new(vec![MockBehavior::RunUntilTerminated {
+            pid: 8888,
+            healthy: Arc::new(AtomicBool::new(true)),
+            terminated: terminated.clone(),
+        }]));
+        // External Pen daemon is already answering on the control socket before supervisor starts.
+        let probe = Arc::new(ToggleProbe::new(ProbeMode::Healthy));
+
+        let mut cfg = SupervisorConfig::new(
+            PathBuf::from("/nonexistent/goat2-pen"),
+            PathBuf::from("/tmp/pen-external-test"),
+            PenChannel::Release,
+        );
+        cfg.health_probe_interval = Duration::from_millis(15);
+        cfg.health_probe_timeout = Duration::from_millis(50);
+        cfg.unhealthy_threshold = 2;
+
+        let sup = PenSupervisor::start_with_spawner_and_probe(cfg, spawner.clone(), probe.clone());
+        let mut rx = sup.subscribe();
+
+        let attached = wait_for_snapshot(&mut rx, Duration::from_secs(5), |s| {
+            s.state == PenHealthState::Healthy && s.external
+        })
+        .await;
+        assert_eq!(attached.pid, None);
+        assert_eq!(spawner.spawns.load(Ordering::SeqCst), 0);
+
+        // If the external daemon goes down, supervisor spawns its own managed child.
+        probe.set(ProbeMode::Failing);
+        let spawned = wait_for_snapshot(&mut rx, Duration::from_secs(5), |s| {
+            s.pid == Some(8888) && !s.external
+        })
+        .await;
+        assert_eq!(spawned.pid, Some(8888));
+        assert_eq!(spawner.spawns.load(Ordering::SeqCst), 1);
+
+        sup.stop().await;
+        assert!(terminated.load(Ordering::SeqCst));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn child_stderr_tail_is_captured_and_bounded_on_crash() {
+        let dir = tempfile::tempdir().unwrap();
+        // Emit > 4 KiB of stderr noise followed by a sentinel line, then exit 7.
+        let script = "i=0; while [ $i -lt 120 ]; do echo '0123456789abcdef0123456789abcdef0123456789abcdef' >&2; i=$((i+1)); done; echo 'fatal: pen crash sentinel 42' >&2; exit 7";
+
+        let mut cfg = SupervisorConfig::new(
+            PathBuf::from("/bin/sh"),
+            dir.path().join("pen"),
+            PenChannel::Release,
+        );
+        cfg.extra_args = vec!["-c".into(), script.into()];
+        cfg.initial_backoff = Duration::from_secs(5);
+        cfg.max_backoff = Duration::from_secs(5);
+        cfg.health_probe_interval = Duration::from_millis(25);
+
+        let sup = PenSupervisor::start_with_spawner(cfg, Arc::new(RealProcessSpawner::raw()));
+        let mut rx = sup.subscribe();
+
+        // Wait bounded up to 10s for the real child to exit and report its stderr tail.
+        let crashed =
+            wait_for_snapshot(&mut rx, Duration::from_secs(10), |s| s.last_exit.is_some()).await;
+        let exit = crashed.last_exit.as_ref().expect("recorded exit info");
+        assert_eq!(exit.code, Some(7));
+        let tail = exit
+            .stderr_tail
+            .as_deref()
+            .expect("stderr tail captured on crash");
+        assert!(
+            tail.contains("fatal: pen crash sentinel 42"),
+            "unexpected stderr tail: {tail:?}"
+        );
+        assert!(
+            tail.len() <= MAX_STDERR_TAIL_BYTES,
+            "stderr tail len {} exceeded cap {}",
+            tail.len(),
+            MAX_STDERR_TAIL_BYTES
+        );
+
+        tokio::time::timeout(Duration::from_secs(5), sup.stop())
+            .await
+            .expect("supervisor stop completes within deadline");
     }
 }

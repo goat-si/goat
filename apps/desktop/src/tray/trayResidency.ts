@@ -1,4 +1,11 @@
 // Port of apps/desktop/src/tray/trayResidency.ts:1-120 @ 916b5ccc1b2; bus connection supplied by caller.
+import {
+  decideWindowCloseResidency,
+  markFirstCloseNoticeShown,
+  type ResidencyLocale,
+  type ResidencyNoticeState,
+} from "../residencyNotice.ts";
+
 /** What closing the main window does while GOAT has a tray icon. */
 export type CloseOutcome = "close" | "hide" | "probe";
 
@@ -8,13 +15,22 @@ export interface CloseContext {
   readonly quitting: boolean;
   /** Windows committed to logging off or shutting down. */
   readonly sessionEnding: boolean;
+  /**
+   * Optional user preference for menu-bar/tray residency on window close.
+   * When omitted, preserves platform defaults (darwin closes, win32 hides, linux probes).
+   */
+  readonly menuBarResidencyEnabled?: boolean | undefined;
 }
 
-// macOS keeps running windowless already. Linux needs a panel that draws the icon, or the hidden
-// window would have no way back, so it asks the session bus first.
+// macOS keeps running windowless unless menu-bar residency is explicitly enabled to hide the window
+// while keeping goat2-host alive. Linux needs a panel that draws the icon, or the hidden window
+// would have no way back, so it asks the session bus first.
 export function closeOutcome(context: CloseContext): CloseOutcome {
-  if (context.platform === "darwin") return "close";
   if (!context.iconShown || context.quitting || context.sessionEnding) return "close";
+  if (context.menuBarResidencyEnabled === false) return "close";
+  if (context.platform === "darwin") {
+    return context.menuBarResidencyEnabled === true ? "hide" : "close";
+  }
   return context.platform === "linux" ? "probe" : "hide";
 }
 
@@ -25,13 +41,34 @@ export interface ClosableWindow {
   readonly close: () => void;
 }
 
+export interface FirstCloseNoticeEvent {
+  readonly noticeText: string;
+}
+
+export interface TrayResidencyNoticeHook {
+  readonly getState: () => ResidencyNoticeState;
+  readonly setState: (next: ResidencyNoticeState) => void;
+  readonly isHostOwnedLive?: (() => boolean) | undefined;
+  readonly locale?:
+    | (() => ResidencyLocale | string | null | undefined)
+    | ResidencyLocale
+    | string
+    | null
+    | undefined;
+  readonly onFirstCloseNotice: (event: FirstCloseNoticeEvent) => void;
+}
+
+export interface AttachCloseToTrayOptions {
+  readonly context: () => CloseContext;
+  readonly hostAvailable: () => Promise<boolean>;
+  readonly onHideToMenuBar?: (() => void) | undefined;
+  readonly residencyNotice?: TrayResidencyNoticeHook | undefined;
+}
+
 /** Turns closing `window` into hiding it while the tray can bring it back. */
 export function attachCloseToTray(
   window: ClosableWindow,
-  options: {
-    readonly context: () => CloseContext;
-    readonly hostAvailable: () => Promise<boolean>;
-  },
+  options: AttachCloseToTrayOptions,
 ): void {
   let allowOnce = false;
   let probing = false;
@@ -39,16 +76,36 @@ export function attachCloseToTray(
     allowOnce = true;
     window.close();
   };
+  const hideToTray = (context: CloseContext) => {
+    window.hide();
+    options.onHideToMenuBar?.();
+    const noticeHook = options.residencyNotice;
+    if (!noticeHook) return;
+    const state = noticeHook.getState();
+    const locale =
+      typeof noticeHook.locale === "function" ? noticeHook.locale() : noticeHook.locale;
+    const decision = decideWindowCloseResidency({
+      residencyEnabled: context.menuBarResidencyEnabled ?? state.residencyEnabled,
+      firstCloseNoticeShown: state.firstCloseNoticeShown,
+      hostOwnedLive: noticeHook.isHostOwnedLive?.() ?? true,
+      locale,
+    });
+    if (decision.action === "hide_to_menu_bar" && decision.showFirstCloseNotice) {
+      noticeHook.setState(markFirstCloseNoticeShown(state));
+      noticeHook.onFirstCloseNotice({ noticeText: decision.noticeText });
+    }
+  };
   window.on("close", (event) => {
     if (allowOnce) {
       allowOnce = false;
       return;
     }
-    const outcome = closeOutcome(options.context());
+    const currentContext = options.context();
+    const outcome = closeOutcome(currentContext);
     if (outcome === "close") return;
     event.preventDefault();
     if (outcome === "hide") {
-      window.hide();
+      hideToTray(currentContext);
       return;
     }
     if (probing) return;
@@ -57,8 +114,9 @@ export function attachCloseToTray(
       probing = false;
       if (window.isDestroyed()) return;
       // A quit that began while the bus answered closes the window itself.
-      if (closeOutcome(options.context()) === "close") return;
-      if (available) window.hide();
+      const latestContext = options.context();
+      if (closeOutcome(latestContext) === "close") return;
+      if (available) hideToTray(latestContext);
       else closeForReal();
     });
   });

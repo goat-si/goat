@@ -171,7 +171,7 @@ describe("skillsMcpLogic", () => {
   it("reports SDK compatibility badges for stdio vs http including opencode, muse, pi, and omo with localization", () => {
     expect(GOAT_MCP_SERVER_SUPPORT.opencode).toEqual(["stdio", "http"]);
     expect(GOAT_MCP_SERVER_SUPPORT.muse).toEqual(["stdio", "http"]);
-    expect(GOAT_MCP_SERVER_SUPPORT.pi).toEqual(["stdio"]);
+    expect(GOAT_MCP_SERVER_SUPPORT.pi).toEqual(["stdio", "http"]);
     expect(GOAT_MCP_SERVER_SUPPORT.omo).toEqual(["stdio", "http"]);
 
     const stdioEn = supportedSdkBadges("stdio", "en");
@@ -203,6 +203,7 @@ describe("skillsMcpLogic", () => {
       "cursor",
       "opencode",
       "muse",
+      "pi",
       "omo",
     ]);
     expect(httpEn.map((b) => b.label)).toEqual([
@@ -211,13 +212,16 @@ describe("skillsMcpLogic", () => {
       "Cursor",
       "OpenCode",
       "Muse",
+      "Pi",
       "OMO",
     ]);
 
     expect(supportedProviders("stdio", "ko")).toBe(
       "Codex, Agent SDK, Cursor, OpenCode, Muse, Pi, OMO, ACP 에이전트",
     );
-    expect(supportedProviders("http", "ko")).toBe("Codex, Agent SDK, Cursor, OpenCode, Muse, OMO");
+    expect(supportedProviders("http", "ko")).toBe(
+      "Codex, Agent SDK, Cursor, OpenCode, Muse, Pi, OMO",
+    );
 
     expect(validateMcpServerName("goat", "ko")).toBe(
       "'goat' 이름은 GOAT 기본 MCP 서버에 예약돼 있어요.",
@@ -552,7 +556,7 @@ describe("SkillsMcpSettingsScreen", () => {
         await flushMicrotasks();
       });
 
-      // Add an HTTP server to verify Pi & ACP agents are omitted for HTTP transport.
+      // Add an HTTP server to verify Pi is included alongside opencode/muse/omo while ACP agents remain stdio-only.
       const addButton = Array.from(container.querySelectorAll("button")).find(
         (b) => b.textContent?.trim() === "Add server",
       );
@@ -584,7 +588,7 @@ describe("SkillsMcpSettingsScreen", () => {
       const httpBadges = Array.from(
         container.querySelectorAll('[data-mcp-sdk-badges="http"] [data-mcp-sdk-badge]'),
       ).map((el) => el.textContent?.trim());
-      expect(httpBadges).toEqual(["Codex", "Agent SDK", "Cursor", "OpenCode", "Muse", "OMO"]);
+      expect(httpBadges).toEqual(["Codex", "Agent SDK", "Cursor", "OpenCode", "Muse", "Pi", "OMO"]);
 
       // Switch locale to Korean and verify all sections & labels translate cleanly.
       await act(async () => {

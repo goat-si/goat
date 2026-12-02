@@ -12,6 +12,7 @@ import {
   type NotificationSoundKind,
   type NotificationSoundPreset,
 } from "../../../notifications/prefs.ts";
+import { playPresetNotificationSound } from "../../../notifications/soundPresets.ts";
 import { useWebT, type WebTranslationKey } from "../../../i18n/index.ts";
 import {
   hasDesktopNotifications,
@@ -20,7 +21,12 @@ import {
   unlockNotificationAudio,
 } from "../../threadNotifications";
 import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
-import { updateClientSettings, useClientSettings } from "../hooks/useSettings";
+import {
+  getClientSettings,
+  subscribeClientSettings,
+  updateClientSettings,
+  useClientSettings,
+} from "../hooks/useSettings";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "../../components/settings/settingsLayout";
 import { Button } from "../../components/ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../components/ui/select";
@@ -45,6 +51,15 @@ const PRESET_LABEL_KEYS: Readonly<Record<NotificationSoundPreset, WebTranslation
   ping: "settings.notifications.preset.ping",
   none: "settings.notifications.preset.none",
 };
+
+// Keep notificationPrefs.mode() derived from and synced with clientSettings.notificationMode so they never drift.
+notificationPrefs.attachModeSource({
+  get: () => clientModeToDeliveryMode(getClientSettings().notificationMode),
+  set: (mode) => {
+    void updateClientSettings({ notificationMode: deliveryModeToClientMode(mode) });
+  },
+  subscribe: subscribeClientSettings,
+});
 
 export function NotificationSettingsScreen(props: Props) {
   const t = useWebT();
@@ -255,8 +270,14 @@ function SoundPresetRow({ kind }: { readonly kind: NotificationSoundKind }) {
             disabled={preset === "none"}
             data-sound-preview={kind}
             onClick={() => {
+              if (preset === "none") return;
               unlockNotificationAudio();
-              void playNotificationSound(isCompleted ? "completion" : "input", () => true);
+              void playPresetNotificationSound(
+                preset,
+                isCompleted ? "completion" : "input",
+                () => true,
+                playNotificationSound,
+              );
             }}
           >
             {t("settings.notifications.previewSound")}

@@ -152,4 +152,42 @@ describe("NotificationPrefs 4-way delivery mode & sound presets", () => {
     detach();
     expect(prefs.get().botAlertsOnHost).toBe(false);
   });
+
+  it("keeps mode synchronized with an attached external mode source without drift", () => {
+    const storage = createMemoryStorage();
+    const prefs = new NotificationPrefs(storage);
+    let externalMode: "off" | "notification" | "sound" | "both" = "sound";
+    const externalListeners = new Set<() => void>();
+    const setExternal = (next: "off" | "notification" | "sound" | "both") => {
+      externalMode = next;
+      for (const listener of externalListeners) listener();
+    };
+
+    const detach = prefs.attachModeSource({
+      get: () => externalMode,
+      set: setExternal,
+      subscribe: (listener) => {
+        externalListeners.add(listener);
+        return () => externalListeners.delete(listener);
+      },
+    });
+
+    // Immediately reflects external source on attach.
+    expect(prefs.mode()).toBe("sound");
+
+    // External updates propagate into NotificationPrefs and notify listeners.
+    const listener = vi.fn();
+    const unsub = prefs.subscribe(listener);
+    setExternal("both");
+    expect(prefs.mode()).toBe("both");
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    // Writes via prefs.setMode propagate back to the external source.
+    prefs.setMode("off");
+    expect(externalMode).toBe("off");
+    expect(prefs.mode()).toBe("off");
+
+    unsub();
+    detach();
+  });
 });

@@ -90,7 +90,9 @@ pub enum McpTransportKind {
 /// `GOAT_MCP_SERVER_SUPPORT`, `packages/contracts/src/mcpServers.ts:76-86` @ `916b5ccc1b2`).
 pub fn supported_transports_for_driver_kind(driver_kind: &str) -> &'static [McpTransportKind] {
     match driver_kind {
-        "codex" | "claudeAgent" | "cursor" => &[McpTransportKind::Stdio, McpTransportKind::Http],
+        "codex" | "claudeAgent" | "cursor" | "opencode" | "muse" | "pi" | "omo" => {
+            &[McpTransportKind::Stdio, McpTransportKind::Http]
+        }
         "grok" | "antigravity" | "acpRegistry" | "fx" => &[McpTransportKind::Stdio],
         _ => &[],
     }
@@ -1615,7 +1617,7 @@ mod tests {
             assert_eq!(bundle.skipped[0].reason, SkipReason::UnsupportedTransport);
         }
 
-        // opencode, muse, pi, omo -> none
+        // opencode, muse, pi, omo -> stdio + http
         for driver in [
             EngineDriver::Opencode,
             EngineDriver::Muse,
@@ -1625,14 +1627,17 @@ mod tests {
             let bundle = store
                 .resolve_for_session(&driver, &host_settings, None, &approval_values)
                 .await;
-            assert!(bundle.servers.is_empty(), "{driver:?}");
-            assert_eq!(bundle.skipped.len(), 2, "{driver:?}");
-            assert!(
-                bundle
-                    .skipped
-                    .iter()
-                    .all(|s| s.reason == SkipReason::UnsupportedTransport)
+            let names: Vec<(&str, &str)> = bundle
+                .servers
+                .iter()
+                .map(|s| (s.name.as_str(), s.provider_name.as_str()))
+                .collect();
+            assert_eq!(
+                names,
+                vec![("fs", "fs_goat"), ("linear", "linear_goat")],
+                "{driver:?}"
             );
+            assert!(bundle.skipped.is_empty(), "{driver:?}");
         }
 
         // Unknown driver kind -> none

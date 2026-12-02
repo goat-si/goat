@@ -5,7 +5,17 @@ import { blankCard } from "../../../host/fakeHost.ts";
 import type { BotProfile, ThreadCard } from "../../../host/wire.ts";
 import { startThreadNotifications, type NotificationEnv } from "../../../notifications/coordinator.ts";
 import { cardSnoozed, type BotAlerts, type ThreadAlerts } from "../../../notifications/cards.ts";
-import { NotificationPrefs } from "../../../notifications/prefs.ts";
+import {
+  NotificationPrefs,
+  type NotificationSoundPreset,
+  type NotificationSoundPresets,
+} from "../../../notifications/prefs.ts";
+import {
+  SOUND_PRESET_PROFILES,
+  __resetSoundPresetAudioForTests,
+  playPresetNotificationSound,
+  type AudibleNotificationSoundPreset,
+} from "../../../notifications/soundPresets.ts";
 import { openThreadPatch } from "../../../notifications/ThreadNotifications.tsx";
 import { v1Notifications } from "./notifications.ts";
 
@@ -26,7 +36,13 @@ const ask = (kind: string, summary: string, n = 1): Partial<ThreadCard> => ({
   needsYou: { kind, summary } as ThreadCard["needsYou"],
 });
 
-function harness(opts: { mode?: string; threadAlerts?: ThreadAlerts; botAlerts?: BotAlerts; bots?: Record<string, BotProfile> } = {}) {
+function harness(opts: {
+  mode?: string;
+  threadAlerts?: ThreadAlerts;
+  botAlerts?: BotAlerts;
+  bots?: Record<string, BotProfile>;
+  soundPresets?: NotificationSoundPresets;
+} = {}) {
   const listeners = new Set<() => void>();
   let snapshot = {
     connection: "open",
@@ -42,7 +58,11 @@ function harness(opts: { mode?: string; threadAlerts?: ThreadAlerts; botAlerts?:
   const focusListeners = new Set<() => void>();
   const modeListeners = new Set<() => void>();
   const page = { focused: false, open: [] as string[], permission: "granted" as ReturnType<NotificationEnv["permission"]>, mode: opts.mode ?? "notifications-and-sound" };
-  const prefs = { threadAlerts: opts.threadAlerts ?? "needs_you", botAlerts: opts.botAlerts ?? "needs_you" };
+  const prefs = {
+    threadAlerts: opts.threadAlerts ?? "needs_you",
+    botAlerts: opts.botAlerts ?? "needs_you",
+    soundPresets: opts.soundPresets ?? { completed: "chime" as NotificationSoundPreset, needsInput: "bell" as NotificationSoundPreset },
+  };
   const env: NotificationEnv = {
     now: () => Date.parse(at(60)),
     focused: () => page.focused,
@@ -70,6 +90,7 @@ function harness(opts: { mode?: string; threadAlerts?: ThreadAlerts; botAlerts?:
     env,
     threadAlerts: () => prefs.threadAlerts as ThreadAlerts,
     botAlerts: () => prefs.botAlerts as BotAlerts,
+    soundPresets: () => prefs.soundPresets,
     openThreadIds: () => page.open,
     open: (id) => opened.push(id),
     announce: (text) => spoken.push(text),
@@ -566,6 +587,134 @@ describe("thread notifications (P5-N)", () => {
     h.push(card("a", { title: "Fix tests", status: "running", latestRunCompletedAt: at(10) }));
     h.push(card("a", { title: "Fix tests", latestRunCompletedAt: at(11), latestRunOutcome: "unknown" }));
     expect(h.spoken).toHaveLength(before);
+  });
+
+  it("suppresses coordinator sound playback when the active sound preset is 'none' for completed or needs-input", () => {
+    const h = harness({
+      mode: "notifications-and-sound",
+      threadAlerts: "needs_you_and_results",
+      soundPresets: { completed: "none", needsInput: "bell" },
+    });
+    h.push(card("a", { status: "running" }), card("b", { status: "running" }));
+
+    // Completion with completed="none" shows banner but plays zero sound.
+    h.push(card("a", { status: "idle", latestRunCompletedAt: at(1), latestRunOutcome: "completed" }));
+    expect(h.shown.map((n) => n.title)).toEqual(["Thread completed"]);
+    expect(h.sounds).toEqual([]);
+
+    // Needs-input with needsInput="bell" still plays sound.
+    h.push(card("b", ask("approval", "Deploy?")));
+    expect(h.sounds).toEqual(["input"]);
+
+    // Outage result summary with completed="none" stays silent too.
+    h.push(card("a", { status: "running", latestRunCompletedAt: at(1) }));
+    h.connection("closed");
+    h.push(card("a", { status: "idle", latestRunCompletedAt: at(2), latestRunOutcome: "completed" }));
+    h.connection("open");
+    expect(h.sounds).toEqual(["input"]);
+
+    // Switching needsInput to "none" suppresses input sounds while restoring completed plays completion sounds.
+    h.prefs.soundPresets = { completed: "ping", needsInput: "none" };
+    h.push(card("b", ask("question", "Which env?", 2)));
+    expect(h.sounds).toEqual(["input"]);
+    h.push(card("a", { status: "running", latestRunCompletedAt: at(2) }));
+    h.push(card("a", { status: "idle", latestRunCompletedAt: at(3), latestRunOutcome: "completed" }));
+    expect(h.sounds).toEqual(["input", "completion"]);
+    h.stop();
+  });
+
+  it("synthesizes distinct Web Audio oscillator frequencies per audible preset and skips audio for 'none'", async () => {
+    const recorded: Array<{ readonly frequencies: number[]; readonly waveforms: OscillatorType[] }> = [];
+    let currentFrequencies: number[] = [];
+    let currentWaveforms: OscillatorType[] = [];
+
+    class SynthMockAudioContext {
+      state: AudioContextState = "running";
+      currentTime = 1.5;
+      destination = {};
+      resume = vi.fn(async () => {
+        this.state = "running";
+      });
+      createOscillator() {
+        const osc = {
+          type: "sine" as OscillatorType,
+          frequency: {
+            setValueAtTime: (value: number) => {
+              currentFrequencies.push(value);
+            },
+          },
+          connect: vi.fn(),
+          start: vi.fn(() => {
+            currentWaveforms.push(osc.type);
+          }),
+          stop: vi.fn(),
+        };
+        return osc;
+      }
+      createGain() {
+        return {
+          gain: {
+            setValueAtTime: vi.fn(),
+            exponentialRampToValueAtTime: vi.fn(),
+          },
+          connect: vi.fn(),
+        };
+      }
+    }
+
+    vi.stubGlobal("AudioContext", SynthMockAudioContext);
+    __resetSoundPresetAudioForTests();
+    try {
+      const fallback = vi.fn(async () => {});
+      const audiblePresets: readonly AudibleNotificationSoundPreset[] = ["chime", "subtle", "bell", "ping"];
+
+      // "none" never creates oscillators or invokes fallback.
+      currentFrequencies = [];
+      currentWaveforms = [];
+      expect(await playPresetNotificationSound("none", "completion", () => true, fallback)).toBe(false);
+      expect(await playPresetNotificationSound("none", "input", () => true, fallback)).toBe(false);
+      expect(currentFrequencies).toEqual([]);
+      expect(fallback).not.toHaveBeenCalled();
+
+      // Each audible preset schedules its distinct profile frequencies for completion and input.
+      const completionSignatures = new Set<string>();
+      const inputSignatures = new Set<string>();
+      for (const preset of audiblePresets) {
+        for (const kind of ["completion", "input"] as const) {
+          currentFrequencies = [];
+          currentWaveforms = [];
+          const played = await playPresetNotificationSound(preset, kind, () => true, fallback);
+          expect(played).toBe(true);
+          const expectedFreqs = SOUND_PRESET_PROFILES[preset][kind].map((step) => step.frequencyHz);
+          expect(currentFrequencies).toEqual(expectedFreqs);
+          recorded.push({ frequencies: [...currentFrequencies], waveforms: [...currentWaveforms] });
+          const sig = currentFrequencies.join(",");
+          if (kind === "completion") completionSignatures.add(sig);
+          else inputSignatures.add(sig);
+        }
+      }
+
+      expect(completionSignatures.size).toBe(audiblePresets.length);
+      expect(inputSignatures.size).toBe(audiblePresets.length);
+      expect(fallback).not.toHaveBeenCalled();
+
+      // Coordinator drives Web Audio synthesis directly with the chosen preset when AudioContext has oscillators.
+      currentFrequencies = [];
+      currentWaveforms = [];
+      const h = harness({
+        mode: "sound",
+        threadAlerts: "needs_you_and_results",
+        soundPresets: { completed: "ping", needsInput: "subtle" },
+      });
+      h.push(card("x", { status: "running" }));
+      h.push(card("x", { status: "idle", latestRunCompletedAt: at(1), latestRunOutcome: "completed" }));
+      expect(currentFrequencies).toEqual(SOUND_PRESET_PROFILES.ping.completion.map((s) => s.frequencyHz));
+      expect(h.sounds).toEqual([]);
+      h.stop();
+    } finally {
+      __resetSoundPresetAudioForTests();
+      vi.unstubAllGlobals();
+    }
   });
 });
 

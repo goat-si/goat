@@ -24,6 +24,11 @@ import {
   writeMenuBarResidencyEnabled,
   type DiscoveredPeer,
 } from "./index.ts";
+import {
+  isMenuBarResidencySupported,
+  setMenuBarResidencyEnabled,
+  setMenuBarResidencySupportedForTest,
+} from "./residencyStore.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -73,6 +78,7 @@ function setInputValue(input: HTMLInputElement, value: string): void {
 
 beforeEach(() => {
   localStorage.clear();
+  delete (window as { goat2Desktop?: unknown }).goat2Desktop;
   setWebLocaleForTest(null);
   resetResidencyPreferences();
 });
@@ -82,6 +88,7 @@ afterEach(() => {
     cleanup();
   }
   resetResidencyPreferences();
+  delete (window as { goat2Desktop?: unknown }).goat2Desktop;
   setWebLocaleForTest(null);
   localStorage.clear();
   document.body.innerHTML = "";
@@ -103,6 +110,30 @@ describe("residencyStore & formatSasCode", () => {
     resetResidencyPreferences();
     expect(readMenuBarResidencyEnabled()).toBe(true);
     expect(readFirstCloseNoticeDismissed()).toBe(false);
+  });
+
+  it("detects desktop residency capability and forwards setMenuBarResidencyEnabled to desktop bridge", () => {
+    expect(isMenuBarResidencySupported()).toBe(false);
+
+    setMenuBarResidencySupportedForTest(true);
+    expect(isMenuBarResidencySupported()).toBe(true);
+    setMenuBarResidencySupportedForTest(null);
+    expect(isMenuBarResidencySupported()).toBe(false);
+
+    const setMenuBarResidency = vi.fn<(enabled: boolean) => void>();
+    (window as { goat2Desktop?: unknown }).goat2Desktop = {
+      platform: "darwin",
+      setMenuBarResidency,
+    };
+    expect(isMenuBarResidencySupported()).toBe(true);
+
+    setMenuBarResidencyEnabled(false);
+    expect(readMenuBarResidencyEnabled()).toBe(false);
+    expect(setMenuBarResidency).toHaveBeenCalledWith(false);
+
+    setMenuBarResidencyEnabled(true);
+    expect(readMenuBarResidencyEnabled()).toBe(true);
+    expect(setMenuBarResidency).toHaveBeenLastCalledWith(true);
   });
 
   it("formats 6-digit SAS codes into spaced 3-digit groups", () => {
@@ -174,7 +205,7 @@ describe("J2 OnboardingJoinPeer", () => {
   const samplePeers: ReadonlyArray<DiscoveredPeer> = [
     {
       id: "peer-lan-1",
-      name: "Studio Mac",
+      name: "studio-a",
       source: "lan",
       online: true,
       platform: "macOS",
@@ -204,7 +235,7 @@ describe("J2 OnboardingJoinPeer", () => {
     const lanGroup = requireEl<HTMLElement>(container, '[data-peer-group="lan"]');
     const accountGroup = requireEl<HTMLElement>(container, '[data-peer-group="account"]');
     expect(lanGroup.textContent).toContain("On this local network");
-    expect(lanGroup.textContent).toContain("Studio Mac");
+    expect(lanGroup.textContent).toContain("studio-a");
     expect(lanGroup.textContent).toContain("Local network");
 
     expect(accountGroup.textContent).toContain("Your machines");
@@ -289,7 +320,7 @@ describe("J3 OnboardingSasVerify", () => {
     const onMismatch = vi.fn();
     const { container } = mount(
       <OnboardingSasVerify
-        peerName="Studio Mac"
+        peerName="studio-a"
         sasCode="482910"
         stepCurrent={3}
         stepTotal={3}
@@ -300,7 +331,7 @@ describe("J3 OnboardingSasVerify", () => {
 
     const codeOutput = requireEl<HTMLElement>(container, '[data-onboarding-sas-code="true"]');
     expect(codeOutput.textContent).toBe("482 910");
-    expect(container.textContent).toContain("Studio Mac");
+    expect(container.textContent).toContain("studio-a");
     expect(container.textContent).toContain(
       "Stop here and start pairing again if the two codes differ.",
     );
@@ -381,7 +412,7 @@ describe("J5 HomeOfflineDockPrompt", () => {
     const onContinueOffline = vi.fn();
     const { container, rerender } = mount(
       <HomeOfflineDockPrompt
-        homeName="Studio Mac"
+        homeName="studio-a"
         lastSeenLabel="10 minutes ago"
         onRetry={onRetry}
         onPromoteToHome={onPromoteToHome}
@@ -389,9 +420,9 @@ describe("J5 HomeOfflineDockPrompt", () => {
       />,
     );
 
-    expect(container.textContent).toContain("Studio Mac is currently offline");
+    expect(container.textContent).toContain("studio-a is currently offline");
     expect(container.textContent).toContain("Last reachable 10 minutes ago");
-    expect(container.textContent).toContain("Wake Studio Mac");
+    expect(container.textContent).toContain("Wake studio-a");
 
     act(() => {
       requireEl<HTMLButtonElement>(
@@ -413,7 +444,7 @@ describe("J5 HomeOfflineDockPrompt", () => {
 
     rerender(
       <HomeOfflineDockPrompt
-        homeName="Studio Mac"
+        homeName="studio-a"
         checking={true}
         onRetry={onRetry}
         onPromoteToHome={onPromoteToHome}
@@ -541,7 +572,7 @@ describe("MenuBarResidencyPrompts", () => {
 describe("OnboardingFlow J1 -> J2 -> J3 orchestrator", () => {
   it("navigates forward and back across J1, J2, and J3 with step indicators", () => {
     const peers: ReadonlyArray<DiscoveredPeer> = [
-      { id: "home-1", name: "Studio Mac", source: "lan", online: true, platform: "macOS" },
+      { id: "home-1", name: "studio-a", source: "lan", online: true, platform: "macOS" },
     ];
     const onConnectPeer = vi.fn();
     const onConfirmSas = vi.fn();
@@ -550,7 +581,7 @@ describe("OnboardingFlow J1 -> J2 -> J3 orchestrator", () => {
     const { container } = mount(
       <OnboardingFlow
         peers={peers}
-        sasChallenge={{ peerName: "Studio Mac", sasCode: "551290" }}
+        sasChallenge={{ peerName: "studio-a", sasCode: "551290" }}
         onChooseHome={() => {}}
         onConnectPeer={onConnectPeer}
         onConfirmSas={onConfirmSas}

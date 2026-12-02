@@ -49,3 +49,144 @@ it('treats bus errors, rejected probes and non-boolean answers as unavailable', 
   assert.equal(await statusNotifierHostAvailable(async () => ({...bus(false), hostRegistered: async () => {throw new Error('no service');}})), false);
   assert.equal(disconnects, 2);
 });
+
+it('honors menuBarResidencyEnabled across darwin, win32, and linux', () => {
+  const base: CloseContext = { platform: 'darwin', iconShown: true, quitting: false, sessionEnding: false };
+  assert.equal(closeOutcome({ ...base, menuBarResidencyEnabled: true }), 'hide');
+  assert.equal(closeOutcome({ ...base, menuBarResidencyEnabled: false }), 'close');
+  assert.equal(closeOutcome({ ...base, menuBarResidencyEnabled: true, quitting: true }), 'close');
+  assert.equal(closeOutcome({ ...base, menuBarResidencyEnabled: true, iconShown: false }), 'close');
+  assert.equal(closeOutcome({ ...base, menuBarResidencyEnabled: true, sessionEnding: true }), 'close');
+
+  assert.equal(closeOutcome({ ...base, platform: 'win32', menuBarResidencyEnabled: false }), 'close');
+  assert.equal(closeOutcome({ ...base, platform: 'linux', menuBarResidencyEnabled: false }), 'close');
+  assert.equal(closeOutcome({ ...base, platform: 'win32', menuBarResidencyEnabled: true }), 'hide');
+  assert.equal(closeOutcome({ ...base, platform: 'linux', menuBarResidencyEnabled: true }), 'probe');
+});
+
+it('hides darwin to menu bar when enabled and emits the first-close notice exactly once', async () => {
+  const { attachCloseToTray } = await import('./trayResidency.ts');
+  const { DEFAULT_RESIDENCY_NOTICE_STATE, FIRST_CLOSE_NOTICE_TEXT } = await import('../residencyNotice.ts');
+
+  let listener: (event: { preventDefault(): void }) => void = () => {};
+  let hidden = 0;
+  let closed = 0;
+  let hideCallbacks = 0;
+  let menuBarResidencyEnabled = true;
+  let noticeState = DEFAULT_RESIDENCY_NOTICE_STATE;
+  const notices: string[] = [];
+
+  const window = {
+    on: (_event: 'close', fn: typeof listener) => {
+      listener = fn;
+    },
+    isDestroyed: () => false,
+    hide: () => {
+      hidden++;
+    },
+    close: () => {
+      let prevented = false;
+      listener({
+        preventDefault: () => {
+          prevented = true;
+        },
+      });
+      if (!prevented) closed++;
+    },
+  };
+
+  attachCloseToTray(window, {
+    context: () => ({
+      platform: 'darwin',
+      iconShown: true,
+      quitting: false,
+      sessionEnding: false,
+      menuBarResidencyEnabled,
+    }),
+    hostAvailable: async () => true,
+    onHideToMenuBar: () => {
+      hideCallbacks++;
+    },
+    residencyNotice: {
+      getState: () => noticeState,
+      setState: (next) => {
+        noticeState = next;
+      },
+      onFirstCloseNotice: ({ noticeText }) => {
+        notices.push(noticeText);
+      },
+    },
+  });
+
+  // First close hides and emits the one-time notice.
+  window.close();
+  assert.equal(hidden, 1);
+  assert.equal(closed, 0);
+  assert.equal(hideCallbacks, 1);
+  assert.deepEqual(notices, [FIRST_CLOSE_NOTICE_TEXT]);
+  assert.equal(noticeState.firstCloseNoticeShown, true);
+
+  // Second close still hides, without repeating the one-time notice.
+  window.close();
+  assert.equal(hidden, 2);
+  assert.equal(closed, 0);
+  assert.equal(hideCallbacks, 2);
+  assert.deepEqual(notices, [FIRST_CLOSE_NOTICE_TEXT]);
+
+  // Disabling residency closes normally without hiding or emitting another notice.
+  menuBarResidencyEnabled = false;
+  window.close();
+  assert.equal(hidden, 2);
+  assert.equal(closed, 1);
+  assert.equal(hideCallbacks, 2);
+  assert.deepEqual(notices, [FIRST_CLOSE_NOTICE_TEXT]);
+});
+
+it('closes win32 and linux normally without hiding or probing when menuBarResidencyEnabled is false', async () => {
+  const { attachCloseToTray } = await import('./trayResidency.ts');
+
+  for (const platform of ['win32', 'linux'] as const) {
+    let listener: (event: { preventDefault(): void }) => void = () => {};
+    let hidden = 0;
+    let closed = 0;
+    let probed = 0;
+    const window = {
+      on: (_event: 'close', fn: typeof listener) => {
+        listener = fn;
+      },
+      isDestroyed: () => false,
+      hide: () => {
+        hidden++;
+      },
+      close: () => {
+        let prevented = false;
+        listener({
+          preventDefault: () => {
+            prevented = true;
+          },
+        });
+        if (!prevented) closed++;
+      },
+    };
+
+    attachCloseToTray(window, {
+      context: () => ({
+        platform,
+        iconShown: true,
+        quitting: false,
+        sessionEnding: false,
+        menuBarResidencyEnabled: false,
+      }),
+      hostAvailable: async () => {
+        probed++;
+        return true;
+      },
+    });
+
+    window.close();
+    await Promise.resolve();
+    assert.equal(hidden, 0);
+    assert.equal(closed, 1);
+    assert.equal(probed, 0);
+  }
+});

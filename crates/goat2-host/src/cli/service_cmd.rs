@@ -70,9 +70,10 @@ pub fn validate_label(raw: &str) -> Result<String, String> {
     Ok(trimmed.to_owned())
 }
 
-/// Executes a `goat2 service` subcommand against the default platform unit directory.
+/// Executes a `goat2 service` subcommand against the native OS service manager (for live
+/// managed invocations) or renders/validates dry-run and non-colliding custom definitions.
 pub async fn execute(data_dir: &Path, command: &CliCommand) -> CliOutcome {
-    execute_in_dir(data_dir, command, None).await
+    execute_internal(data_dir, command, None).await
 }
 
 /// Executes a `goat2 service` subcommand, optionally overriding the target unit directory
@@ -82,6 +83,116 @@ pub async fn execute_in_dir(
     command: &CliCommand,
     unit_dir_override: Option<&Path>,
 ) -> CliOutcome {
+    execute_internal(data_dir, command, unit_dir_override).await
+}
+
+fn is_native_platform_match(platform: Option<ServicePlatform>) -> bool {
+    match (platform, ServicePlatform::detect_default()) {
+        (None, Some(_)) => true,
+        (Some(explicit), Some(native)) => explicit == native,
+        _ => false,
+    }
+}
+
+fn is_live_managed_label(data_dir: &Path, platform: ServicePlatform, label: &str) -> bool {
+    let abs_dir = std::path::absolute(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
+    match platform {
+        ServicePlatform::Launchd => {
+            let clean = label.strip_suffix(".plist").unwrap_or(label);
+            clean == crate::service::label(data_dir) || clean == crate::service::label(&abs_dir)
+        }
+        ServicePlatform::Systemd => {
+            let clean = label.strip_suffix(".service").unwrap_or(label);
+            clean == crate::service::unit_base(data_dir)
+                || clean == crate::service::unit_base(&abs_dir)
+        }
+    }
+}
+
+async fn dispatch_native_service(
+    command: crate::service::systemd::ServiceCommand,
+    data_dir: &Path,
+) -> CliOutcome {
+    let abs_dir = match std::path::absolute(data_dir) {
+        Ok(dir) => dir,
+        Err(err) => {
+            return CliOutcome::error("invalid_data_dir", format!("invalid data directory: {err}"));
+        }
+    };
+    // Run `crate::service::dispatch` on a clean OS thread inside `spawn_blocking` because
+    // `ProcessRunner` builds its own current-thread Tokio runtime for manager CLI calls.
+    let join_res = tokio::task::spawn_blocking(move || {
+        std::thread::spawn(move || crate::service::dispatch(command, &abs_dir))
+            .join()
+            .map_err(|_| (1, "native service dispatcher panicked".to_owned()))
+    })
+    .await;
+
+    match join_res {
+        Ok(Ok(Ok(payload))) => CliOutcome::Applied(payload),
+        Ok(Ok(Err((code, message)))) => {
+            let err_code = if code == 2 {
+                "unsupported_platform"
+            } else {
+                "service_dispatch_failed"
+            };
+            CliOutcome::error(err_code, message)
+        }
+        Ok(Err((_, message))) => CliOutcome::error("service_dispatch_failed", message),
+        Err(err) => CliOutcome::error(
+            "service_dispatch_failed",
+            format!("service dispatcher task failed: {err}"),
+        ),
+    }
+}
+
+async fn execute_internal(
+    data_dir: &Path,
+    command: &CliCommand,
+    unit_dir_override: Option<&Path>,
+) -> CliOutcome {
+    if unit_dir_override.is_none() {
+        match command {
+            CliCommand::ServiceInstall {
+                dry_run: false,
+                platform,
+                host_bin: None,
+                label: None,
+            } if is_native_platform_match(*platform) => {
+                return dispatch_native_service(
+                    crate::service::systemd::ServiceCommand::Install {
+                        no_start: false,
+                        allow_dev_binary: false,
+                    },
+                    data_dir,
+                )
+                .await;
+            }
+            CliCommand::ServiceUninstall {
+                dry_run: false,
+                platform,
+                label: None,
+            } if is_native_platform_match(*platform) => {
+                return dispatch_native_service(
+                    crate::service::systemd::ServiceCommand::Uninstall,
+                    data_dir,
+                )
+                .await;
+            }
+            CliCommand::ServiceStatus {
+                platform,
+                label: None,
+            } if is_native_platform_match(*platform) => {
+                return dispatch_native_service(
+                    crate::service::systemd::ServiceCommand::Status,
+                    data_dir,
+                )
+                .await;
+            }
+            _ => {}
+        }
+    }
+
     match command {
         CliCommand::ServiceInstall {
             dry_run,
@@ -173,7 +284,19 @@ fn resolve_label_and_filename(
     Ok((label, filename))
 }
 
-fn resolve_host_binary(explicit: Option<&Path>) -> Result<PathBuf, CliOutcome> {
+fn host_bin_filename() -> &'static str {
+    if cfg!(windows) {
+        "goat2-host.exe"
+    } else {
+        "goat2-host"
+    }
+}
+
+fn resolve_host_bin_with(
+    explicit: Option<&Path>,
+    env_override: Option<&Path>,
+    current_exe: Option<&Path>,
+) -> Result<PathBuf, CliOutcome> {
     if let Some(path) = explicit {
         return std::path::absolute(path).map_err(|err| {
             CliOutcome::error(
@@ -182,21 +305,34 @@ fn resolve_host_binary(explicit: Option<&Path>) -> Result<PathBuf, CliOutcome> {
             )
         });
     }
-    if let Ok(current) = std::env::current_exe() {
-        let candidate = current.with_file_name(if cfg!(windows) {
-            "goat2-host.exe"
-        } else {
-            "goat2-host"
+    if let Some(env_path) = env_override
+        && !env_path.as_os_str().is_empty()
+    {
+        return std::path::absolute(env_path).map_err(|err| {
+            CliOutcome::error(
+                "invalid_host_bin",
+                format!("invalid GOAT2_HOST_BIN path: {err}"),
+            )
         });
+    }
+    if let Some(exe) = current_exe {
+        let candidate = exe.with_file_name(host_bin_filename());
         if candidate.is_file() {
             return Ok(candidate);
         }
-        return Ok(current);
     }
     Err(CliOutcome::error(
         "missing_host_bin",
-        "could not locate goat2-host executable; pass --host-bin <path>",
+        "Could not locate the goat2-host binary; pass --host-bin <path> or set GOAT2_HOST_BIN.",
     ))
+}
+
+fn resolve_host_bin(explicit: Option<&Path>) -> Result<PathBuf, CliOutcome> {
+    let env_override = std::env::var_os("GOAT2_HOST_BIN")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let current_exe = std::env::current_exe().ok();
+    resolve_host_bin_with(explicit, env_override.as_deref(), current_exe.as_deref())
 }
 
 fn render_definition(
@@ -302,6 +438,13 @@ fn execute_install(
         Ok(pair) => pair,
         Err(err) => return err,
     };
+    if !dry_run && unit_dir_override.is_none() && is_live_managed_label(data_dir, platform, &label)
+    {
+        return CliOutcome::error(
+            "managed_service_bypass_refused",
+            "Refusing to write the live managed service unit directly; omit --label/--host-bin/--platform to use the native service manager, or pass --dry-run to preview.",
+        );
+    }
     let unit_dir = match unit_dir_override {
         Some(dir) => dir.to_path_buf(),
         None => match default_unit_dir(platform) {
@@ -310,7 +453,7 @@ fn execute_install(
         },
     };
     let unit_path = unit_dir.join(&filename);
-    let host_bin = match resolve_host_binary(host_bin) {
+    let host_bin = match resolve_host_bin(host_bin) {
         Ok(p) => p,
         Err(err) => return err,
     };
@@ -382,6 +525,13 @@ fn execute_uninstall(
         Ok(pair) => pair,
         Err(err) => return err,
     };
+    if !dry_run && unit_dir_override.is_none() && is_live_managed_label(data_dir, platform, &label)
+    {
+        return CliOutcome::error(
+            "managed_service_bypass_refused",
+            "Refusing to remove the live managed service unit directly; omit --label/--platform to use the native service manager, or pass --dry-run to preview.",
+        );
+    }
     let unit_dir = match unit_dir_override {
         Some(dir) => dir.to_path_buf(),
         None => match default_unit_dir(platform) {
@@ -619,5 +769,113 @@ mod tests {
             CliOutcome::Error { ref code, .. } if code == "foreign_service_unit"
         ));
         assert!(unit_dir.join("foreign.service").is_file());
+    }
+
+    #[test]
+    fn resolve_host_bin_returns_missing_host_bin_instead_of_current_exe_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake_cli = dir.path().join("goat2");
+        fs::write(&fake_cli, b"#!/bin/sh\n").unwrap();
+
+        // Missing sibling goat2-host, no --host-bin, no GOAT2_HOST_BIN -> missing_host_bin.
+        let err = resolve_host_bin_with(None, None, Some(&fake_cli)).unwrap_err();
+        assert!(matches!(
+            err,
+            CliOutcome::Error { ref code, ref message }
+                if code == "missing_host_bin" && message.contains("GOAT2_HOST_BIN")
+        ));
+
+        // GOAT2_HOST_BIN env override resolves cleanly.
+        let env_bin = dir.path().join("custom-goat2-host");
+        let resolved_env = resolve_host_bin_with(None, Some(&env_bin), Some(&fake_cli)).unwrap();
+        assert_eq!(resolved_env, std::path::absolute(&env_bin).unwrap());
+
+        // Sibling goat2-host next to current_exe resolves cleanly.
+        let sibling_host = dir.path().join(host_bin_filename());
+        fs::write(&sibling_host, b"#!/bin/sh\n").unwrap();
+        let resolved_sibling = resolve_host_bin_with(None, None, Some(&fake_cli)).unwrap();
+        assert_eq!(resolved_sibling, sibling_host);
+
+        // Explicit --host-bin takes priority over GOAT2_HOST_BIN and sibling.
+        let explicit_bin = dir.path().join("explicit-host");
+        let resolved_explicit =
+            resolve_host_bin_with(Some(&explicit_bin), Some(&env_bin), Some(&fake_cli)).unwrap();
+        assert_eq!(
+            resolved_explicit,
+            std::path::absolute(&explicit_bin).unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn direct_install_and_uninstall_refuse_to_bypass_managed_service_dispatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let fake_bin = dir.path().join("goat2-host");
+        fs::create_dir_all(&data_dir).unwrap();
+        fs::write(&fake_bin, b"#!/bin/sh\n").unwrap();
+
+        let managed_systemd = crate::service::unit_base(&data_dir);
+        let managed_launchd = crate::service::label(&data_dir);
+
+        // Passing --host-bin without --dry-run on default managed label refuses bypass.
+        let install_with_host_bin = CliCommand::ServiceInstall {
+            dry_run: false,
+            platform: Some(ServicePlatform::Systemd),
+            host_bin: Some(fake_bin.clone()),
+            label: None,
+        };
+        let out = execute(&data_dir, &install_with_host_bin).await;
+        assert!(matches!(
+            out,
+            CliOutcome::Error { ref code, .. } if code == "managed_service_bypass_refused"
+        ));
+
+        // Explicitly passing the managed systemd label refuses bypass on install and uninstall.
+        let install_managed_label = CliCommand::ServiceInstall {
+            dry_run: false,
+            platform: Some(ServicePlatform::Systemd),
+            host_bin: Some(fake_bin.clone()),
+            label: Some(managed_systemd.clone()),
+        };
+        let out = execute(&data_dir, &install_managed_label).await;
+        assert!(matches!(
+            out,
+            CliOutcome::Error { ref code, .. } if code == "managed_service_bypass_refused"
+        ));
+
+        let uninstall_managed_systemd = CliCommand::ServiceUninstall {
+            dry_run: false,
+            platform: Some(ServicePlatform::Systemd),
+            label: Some(managed_systemd),
+        };
+        let out = execute(&data_dir, &uninstall_managed_systemd).await;
+        assert!(matches!(
+            out,
+            CliOutcome::Error { ref code, .. } if code == "managed_service_bypass_refused"
+        ));
+
+        // Launchd managed label is also protected from direct file bypass.
+        let uninstall_managed_launchd = CliCommand::ServiceUninstall {
+            dry_run: false,
+            platform: Some(ServicePlatform::Launchd),
+            label: Some(managed_launchd),
+        };
+        let out = execute(&data_dir, &uninstall_managed_launchd).await;
+        assert!(matches!(
+            out,
+            CliOutcome::Error { ref code, .. } if code == "managed_service_bypass_refused"
+        ));
+
+        // Dry-run remains permitted even on the managed label.
+        let dry_install = CliCommand::ServiceInstall {
+            dry_run: true,
+            platform: Some(ServicePlatform::Systemd),
+            host_bin: Some(fake_bin),
+            label: None,
+        };
+        assert!(matches!(
+            execute(&data_dir, &dry_install).await,
+            CliOutcome::Applied(_)
+        ));
     }
 }

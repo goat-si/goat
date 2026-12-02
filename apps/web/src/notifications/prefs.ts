@@ -143,9 +143,18 @@ export interface NotificationPrefsSnapshot {
   readonly soundPresets: NotificationSoundPresets;
 }
 
+/** External delivery-mode source (e.g., client settings) kept in sync with NotificationPrefs.mode(). */
+export interface NotificationModeSource {
+  readonly get: () => NotificationDeliveryMode;
+  readonly set?: (mode: NotificationDeliveryMode) => void;
+  readonly subscribe: (listener: () => void) => () => void;
+}
+
 export class NotificationPrefs {
   private stored: Stored;
   private host: BotAlerts | null = null;
+  private modeSource: NotificationModeSource | null = null;
+  private stopModeSource: (() => void) | null = null;
   private snapshot: NotificationPrefsSnapshot;
   private listeners = new Set<() => void>();
 
@@ -167,8 +176,35 @@ export class NotificationPrefs {
   mode = (): NotificationDeliveryMode => this.snapshot.mode;
   soundPresets = (): NotificationSoundPresets => this.snapshot.soundPresets;
 
+  /** Binds `mode` to an external delivery-mode store so the two never drift apart. */
+  attachModeSource(source: NotificationModeSource): () => void {
+    this.stopModeSource?.();
+    this.modeSource = source;
+    const stop = source.subscribe(() => {
+      this.changed();
+    });
+    this.stopModeSource = stop;
+    this.changed();
+    return () => {
+      if (this.modeSource !== source) return;
+      stop();
+      this.modeSource = null;
+      this.stopModeSource = null;
+      this.changed();
+    };
+  }
+
   setMode(value: NotificationDeliveryMode): void {
     if (!isNotificationDeliveryMode(value)) return;
+    if (this.modeSource) {
+      if (this.modeSource.get() !== value) {
+        this.modeSource.set?.(value);
+        if (this.modeSource.get() !== value) {
+          this.changed();
+          return;
+        }
+      }
+    }
     this.stored = { ...this.stored, mode: value };
     this.persist();
     this.changed();
@@ -227,11 +263,16 @@ export class NotificationPrefs {
   }
 
   private compute(): NotificationPrefsSnapshot {
+    const syncedMode = this.modeSource ? this.modeSource.get() : null;
+    const mode =
+      syncedMode && isNotificationDeliveryMode(syncedMode)
+        ? syncedMode
+        : (this.stored.mode ?? DEFAULT_NOTIFICATION_DELIVERY_MODE);
     return {
       threadAlerts: this.stored.threadAlerts ?? "needs_you",
       botAlerts: this.host ?? this.stored.botAlerts ?? "needs_you",
       botAlertsOnHost: this.host !== null,
-      mode: this.stored.mode ?? DEFAULT_NOTIFICATION_DELIVERY_MODE,
+      mode,
       soundPresets: {
         completed: this.stored.soundPresets?.completed ?? DEFAULT_NOTIFICATION_SOUND_PRESETS.completed,
         needsInput: this.stored.soundPresets?.needsInput ?? DEFAULT_NOTIFICATION_SOUND_PRESETS.needsInput,

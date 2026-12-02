@@ -10,13 +10,64 @@ export interface ResidencyPreferences {
   readonly firstCloseNoticeDismissed: boolean;
 }
 
+export interface DesktopResidencyBridge {
+  readonly platform?: string | undefined;
+  readonly menuBarResidencySupported?: boolean | undefined;
+  readonly setMenuBarResidency?: ((enabled: boolean) => void | Promise<void>) | undefined;
+}
+
 export const DEFAULT_RESIDENCY_PREFERENCES: ResidencyPreferences = {
   menuBarResidencyEnabled: true,
   firstCloseNoticeDismissed: false,
 };
 
 let cachedSnapshot: ResidencyPreferences = DEFAULT_RESIDENCY_PREFERENCES;
+let residencySupportOverride: boolean | null = null;
 const listeners = new Set<() => void>();
+
+function getDesktopResidencyBridge(): DesktopResidencyBridge | undefined {
+  if (typeof window === "undefined") {
+    return undefined;
+  }
+  return (window as { readonly goat2Desktop?: DesktopResidencyBridge }).goat2Desktop;
+}
+
+export function setMenuBarResidencySupportedForTest(supported: boolean | null): void {
+  residencySupportOverride = supported;
+}
+
+export function isMenuBarResidencySupported(): boolean {
+  if (residencySupportOverride !== null) {
+    return residencySupportOverride;
+  }
+  const bridge = getDesktopResidencyBridge();
+  if (!bridge) {
+    return false;
+  }
+  if (typeof bridge.menuBarResidencySupported === "boolean") {
+    return bridge.menuBarResidencySupported;
+  }
+  return (
+    typeof bridge.setMenuBarResidency === "function" ||
+    bridge.platform === "darwin" ||
+    bridge.platform === "win32" ||
+    bridge.platform === "linux"
+  );
+}
+
+function forwardMenuBarResidencyToDesktop(enabled: boolean): void {
+  const forward = getDesktopResidencyBridge()?.setMenuBarResidency;
+  if (typeof forward !== "function") {
+    return;
+  }
+  try {
+    void Promise.resolve(forward(enabled)).catch(() => {
+      // Ignore desktop bridge errors so local preference state stays consistent.
+    });
+  } catch {
+    // Ignore synchronous desktop bridge errors in restricted or mocked contexts.
+  }
+}
 
 function notifyListeners(): void {
   for (const listener of listeners) {
@@ -67,7 +118,7 @@ export function readResidencyPreferences(): ResidencyPreferences {
   return cachedSnapshot;
 }
 
-export function writeMenuBarResidencyEnabled(enabled: boolean): void {
+export function setMenuBarResidencyEnabled(enabled: boolean): void {
   if (typeof window !== "undefined") {
     try {
       window.localStorage.setItem(MENU_BAR_RESIDENCY_STORAGE_KEY, enabled ? "true" : "false");
@@ -81,8 +132,11 @@ export function writeMenuBarResidencyEnabled(enabled: boolean): void {
       menuBarResidencyEnabled: enabled,
     };
   }
+  forwardMenuBarResidencyToDesktop(enabled);
   notifyListeners();
 }
+
+export const writeMenuBarResidencyEnabled = setMenuBarResidencyEnabled;
 
 export function writeFirstCloseNoticeDismissed(dismissed: boolean): void {
   if (typeof window !== "undefined") {
@@ -115,6 +169,7 @@ export function resetResidencyPreferences(): void {
     }
   }
   cachedSnapshot = DEFAULT_RESIDENCY_PREFERENCES;
+  residencySupportOverride = null;
   notifyListeners();
 }
 

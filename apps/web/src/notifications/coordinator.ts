@@ -41,6 +41,8 @@ import {
   type NotificationRoute,
   type ThreadAlerts,
 } from "./cards.ts";
+import { notificationPrefs, type NotificationSoundPresets } from "./prefs.ts";
+import { playPresetNotificationSound } from "./soundPresets.ts";
 
 export type NotificationKit = Pick<
   typeof v1Notifications,
@@ -88,6 +90,8 @@ export interface NotificationDeps {
   readonly env: NotificationEnv;
   readonly threadAlerts: () => ThreadAlerts;
   readonly botAlerts: () => BotAlerts;
+  /** Per-kind sound presets; defaults to the browser's notificationPrefs store. */
+  readonly soundPresets?: () => NotificationSoundPresets;
   /** Threads on screen now: the thread in thread mode, a bot's chat, the worker in the right panel. */
   readonly openThreadIds: () => ReadonlyArray<string>;
   /** Opens a thread where its asks are answered (docs/structure/71: the inbox's rule). */
@@ -211,13 +215,26 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
   // GoatBotAttentionNotifier.tsx:35-43, 71).
   const botBannerOk = () => env.permission() === "granted";
 
+  const readSoundPresets = deps.soundPresets ?? (() => notificationPrefs.soundPresets());
+  const playSound = (kind: "input" | "completion") => {
+    const presets = readSoundPresets();
+    const preset = kind === "completion" ? presets.completed : presets.needsInput;
+    if (preset === "none") return;
+    const shouldPlay = () => {
+      if (stopped || !kit.hasNotificationSound(kit.mode())) return false;
+      const current = readSoundPresets();
+      return (kind === "completion" ? current.completed : current.needsInput) !== "none";
+    };
+    void playPresetNotificationSound(preset, kind, shouldPlay, kit.playSound);
+  };
+
   // v1 present (:396-504), GOAT 2 rules above.
   const presentThread = (state: State, kind: "input" | "completion") => {
     const { card, status } = state;
     if (!allowsThreadAlert(deps.threadAlerts(), kind, status) || viewing(card.id)) return;
     const mode: V1NotificationMode = kit.mode();
     if (kit.hasNotificationSound(mode)) {
-      void kit.playSound(kind, () => !stopped && kit.hasNotificationSound(kit.mode()));
+      playSound(kind);
     }
     if (threadBannerOk()) threadBanner(state, kind);
   };
@@ -278,7 +295,7 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     // Sound: one completion sound for the thread results allowed, as one thread result would play (review P1 on fa50473:
     // sound and banners are decided separately).
     if (allowed.some(({ state }) => state.route.kind !== "bot") && kit.hasNotificationSound(kit.mode())) {
-      void kit.playSound("completion", () => !stopped && kit.hasNotificationSound(kit.mode()));
+      playSound("completion");
     }
     // Banners: each result by its own rule (thread: banners on, window not in front; bot: permission); the summary
     // counts, names and opens only those.

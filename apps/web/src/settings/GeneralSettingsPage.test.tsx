@@ -77,6 +77,7 @@ beforeEach(async () => {
   globalThis.ResizeObserver = StubResizeObserver;
 
   localStorage.clear();
+  delete (window as { goat2Desktop?: unknown }).goat2Desktop;
   setWebLocaleForTest(null);
   resetResidencyPreferences();
   writeConfirmSideChatClose(true);
@@ -90,6 +91,7 @@ afterEach(async () => {
   await updateGeneralClientSettings({ ...DEFAULT_GENERAL_CLIENT_SETTINGS });
   writeConfirmSideChatClose(true);
   resetResidencyPreferences();
+  delete (window as { goat2Desktop?: unknown }).goat2Desktop;
   setWebLocaleForTest(null);
   localStorage.clear();
 
@@ -744,8 +746,23 @@ describe("GeneralSettingsPage integration", () => {
     expect(prStatusRow.querySelector('input[type="checkbox"]')).toBeNull();
   }, 15_000);
 
-  it("mirrors the menu-bar residency toggle ON by default with residencyStore in both EN and KO", async () => {
+  it("hides the menu-bar residency section in plain web browsers without a desktop bridge", async () => {
+    delete (window as { goat2Desktop?: unknown }).goat2Desktop;
     const { container } = await mountGeneralPage();
+
+    expect(container.querySelector("#menu-bar-residency")).toBeNull();
+    expect(container.querySelector("#menu-bar-residency-toggle")).toBeNull();
+    expect(container.textContent).not.toContain("Menu bar & background");
+  }, 15_000);
+
+  it("renders the menu-bar residency toggle on desktop macOS, mirrors residencyStore, forwards to desktop bridge, and localizes in EN and KO", async () => {
+    const setMenuBarResidency = vi.fn<(enabled: boolean) => void>();
+    (window as { goat2Desktop?: unknown }).goat2Desktop = {
+      platform: "darwin",
+      setMenuBarResidency,
+    };
+
+    const { container, rerender } = await mountGeneralPage();
 
     const residencySection = requireElement<HTMLElement>(container, "#menu-bar-residency");
     expect(residencySection.textContent).toContain("Menu bar & background");
@@ -768,8 +785,9 @@ describe("GeneralSettingsPage integration", () => {
     expect(residencySwitch.getAttribute("aria-checked")).toBe("false");
     expect(readMenuBarResidencyEnabled()).toBe(false);
     expect(localStorage.getItem(MENU_BAR_RESIDENCY_STORAGE_KEY)).toBe("false");
+    expect(setMenuBarResidency).toHaveBeenLastCalledWith(false);
 
-    // External update from onboarding J1 mirrors immediately into Settings › General
+    // External update from onboarding J1 mirrors immediately into Settings › General and desktop bridge
     await act(async () => {
       writeMenuBarResidencyEnabled(true);
     });
@@ -777,6 +795,7 @@ describe("GeneralSettingsPage integration", () => {
 
     expect(residencySwitch.getAttribute("aria-checked")).toBe("true");
     expect(localStorage.getItem(MENU_BAR_RESIDENCY_STORAGE_KEY)).toBe("true");
+    expect(setMenuBarResidency).toHaveBeenLastCalledWith(true);
 
     // Korean localization
     await act(async () => {
@@ -790,5 +809,13 @@ describe("GeneralSettingsPage integration", () => {
       '[role="switch"][aria-label="창을 닫아도 메뉴 막대에서 계속 실행"]',
     );
     expect(koSwitch.getAttribute("aria-checked")).toBe("true");
+
+    // Explicit showMenuBarResidency prop can override capability detection
+    delete (window as { goat2Desktop?: unknown }).goat2Desktop;
+    await rerender({ showMenuBarResidency: true });
+    expect(container.querySelector("#menu-bar-residency")).not.toBeNull();
+
+    await rerender({ showMenuBarResidency: false });
+    expect(container.querySelector("#menu-bar-residency")).toBeNull();
   }, 15_000);
 });

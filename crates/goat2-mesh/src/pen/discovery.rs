@@ -137,12 +137,6 @@ impl DiscoveryCache {
             }
             if peer.addrs.is_empty() {
                 peer.addrs = existing.addrs.clone();
-            } else if peer.host == existing.host {
-                for addr in &existing.addrs {
-                    if !peer.addrs.contains(addr) {
-                        peer.addrs.push(*addr);
-                    }
-                }
             }
         }
 
@@ -310,9 +304,8 @@ pub fn decode_dns_name(packet: &[u8], offset: usize) -> Result<(String, usize), 
             return Err(MdnsError::CompressionLoop);
         }
 
-        let label = std::str::from_utf8(&packet[pos + 1..pos + 1 + label_len])
-            .map_err(|_| MdnsError::InvalidName("non-UTF-8 DNS label".into()))?;
-        labels.push(label.to_owned());
+        let label = String::from_utf8_lossy(&packet[pos + 1..pos + 1 + label_len]).into_owned();
+        labels.push(label);
         total_wire_len += 1 + label_len;
         if total_wire_len > MAX_NAME_LEN {
             return Err(MdnsError::NameTooLong);
@@ -757,11 +750,28 @@ pub struct UdpMdnsTransport {
 impl UdpMdnsTransport {
     /// Binds a UDP socket for mDNS queries and joins the IPv4 multicast group `224.0.0.251`.
     pub async fn bind_v4() -> Result<Self, MdnsError> {
-        let socket =
-            match UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, MDNS_PORT)).await {
-                Ok(sock) => sock,
-                Err(_) => UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)).await?,
-            };
+        let bind_with_reuse = |port: u16| -> Result<UdpSocket, std::io::Error> {
+            let sock = socket2::Socket::new(
+                socket2::Domain::IPV4,
+                socket2::Type::DGRAM,
+                Some(socket2::Protocol::UDP),
+            )?;
+            sock.set_reuse_address(true)?;
+            #[cfg(all(
+                unix,
+                not(any(target_os = "solaris", target_os = "illumos", target_os = "cygwin"))
+            ))]
+            let _ = sock.set_reuse_port(true);
+            sock.set_nonblocking(true)?;
+            let addr = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port);
+            sock.bind(&socket2::SockAddr::from(addr))?;
+            let std_sock: std::net::UdpSocket = sock.into();
+            UdpSocket::from_std(std_sock)
+        };
+        let socket = match bind_with_reuse(MDNS_PORT) {
+            Ok(sock) => sock,
+            Err(_) => bind_with_reuse(0)?,
+        };
         socket.set_multicast_loop_v4(true)?;
         // Joining multicast may fail on hosts without multicast routing; unicast/direct replies still work.
         let _ = socket.join_multicast_v4(MDNS_MULTICAST_V4, Ipv4Addr::UNSPECIFIED);
@@ -815,8 +825,10 @@ pub async fn discover_peers_into_cache(
     let query = encode_ptr_query(MDNS_SERVICE_TYPE)?;
     transport.send(&query).await?;
 
+    const MAX_CONSECUTIVE_RECV_ERRORS: usize = 32;
     let deadline = tokio::time::Instant::now() + timeout;
     let mut buf = [0u8; 4096];
+    let mut consecutive_errors = 0usize;
 
     loop {
         let now_tokio = tokio::time::Instant::now();
@@ -826,14 +838,25 @@ pub async fn discover_peers_into_cache(
         let remaining = deadline - now_tokio;
         match tokio::time::timeout(remaining, transport.recv(&mut buf)).await {
             Ok(Ok(n)) if n > 0 => {
+                consecutive_errors = 0;
                 if let Ok(peers) = decode_response(&buf[..n], MDNS_SERVICE_TYPE, Instant::now()) {
                     for peer in peers {
                         cache.upsert(peer);
                     }
                 }
             }
-            Ok(Ok(_)) => continue,
-            Ok(Err(_)) => break,
+            Ok(Ok(_)) => {
+                consecutive_errors = 0;
+                continue;
+            }
+            Ok(Err(_)) => {
+                consecutive_errors += 1;
+                if consecutive_errors >= MAX_CONSECUTIVE_RECV_ERRORS {
+                    break;
+                }
+                tokio::task::yield_now().await;
+                continue;
+            }
             Err(_) => break,
         }
     }
@@ -1047,6 +1070,11 @@ mod tests {
         p1_v6.observed_at = t0 + Duration::from_secs(5);
         p1_v6.ttl = Duration::from_secs(30);
 
+        let mut p1_no_addrs = sample_peer("alpha", "node-1", "mesh-a", 9000);
+        p1_no_addrs.addrs = Vec::new();
+        p1_no_addrs.observed_at = t0 + Duration::from_secs(6);
+        p1_no_addrs.ttl = Duration::from_secs(29);
+
         let mut p2 = sample_peer("beta", "node-2", "mesh-b", 9001);
         p2.observed_at = t0;
         p2.ttl = Duration::from_secs(60);
@@ -1056,9 +1084,22 @@ mod tests {
         assert!(cache.upsert(p2.clone()));
         assert_eq!(cache.len(), 2);
 
+        // Non-empty update replaces stale addresses instead of accumulating them.
         let mesh_a = cache.peers(t0 + Duration::from_secs(10), Some("mesh-a"));
         assert_eq!(mesh_a.len(), 1);
-        assert_eq!(mesh_a[0].addrs.len(), 2);
+        assert_eq!(
+            mesh_a[0].addrs,
+            vec![IpAddr::V6("fd00::1".parse().unwrap())]
+        );
+
+        // An update omitting A/AAAA preserves existing addresses.
+        assert!(cache.upsert(p1_no_addrs));
+        let mesh_a = cache.peers(t0 + Duration::from_secs(10), Some("mesh-a"));
+        assert_eq!(mesh_a.len(), 1);
+        assert_eq!(
+            mesh_a[0].addrs,
+            vec![IpAddr::V6("fd00::1".parse().unwrap())]
+        );
 
         // At t0 + 35s, alpha expires while beta remains
         let after_expiry = cache.peers(t0 + Duration::from_secs(35), None);
@@ -1072,16 +1113,43 @@ mod tests {
         assert!(cache.is_empty());
     }
 
+    #[test]
+    fn decode_dns_name_handles_non_utf8_labels_lossily() {
+        // Label containing invalid UTF-8 bytes (0xFF, 0xFE) followed by "local."
+        let pkt = [
+            5, b'h', 0xFF, 0xFE, b'x', b'1', 5, b'l', b'o', b'c', b'a', b'l', 0,
+        ];
+        let (name, next) = decode_dns_name(&pkt, 0).unwrap();
+        assert_eq!(next, pkt.len());
+        assert!(name.ends_with(".local."), "got {name}");
+        assert!(
+            name.contains('\u{FFFD}'),
+            "expected replacement char in {name}"
+        );
+    }
+
+    enum MockRecv {
+        Packet(Vec<u8>),
+        Error,
+    }
+
     struct MockTransport {
         sent: Mutex<Vec<Vec<u8>>>,
-        incoming: Mutex<VecDeque<Vec<u8>>>,
+        incoming: Mutex<VecDeque<MockRecv>>,
     }
 
     impl MockTransport {
         fn new(packets: Vec<Vec<u8>>) -> Self {
             Self {
                 sent: Mutex::new(Vec::new()),
-                incoming: Mutex::new(packets.into()),
+                incoming: Mutex::new(packets.into_iter().map(MockRecv::Packet).collect()),
+            }
+        }
+
+        fn with_events(events: Vec<MockRecv>) -> Self {
+            Self {
+                sent: Mutex::new(Vec::new()),
+                incoming: Mutex::new(events.into()),
             }
         }
     }
@@ -1102,11 +1170,15 @@ mod tests {
             let next = self.incoming.lock().unwrap().pop_front();
             Box::pin(async move {
                 match next {
-                    Some(pkt) => {
+                    Some(MockRecv::Packet(pkt)) => {
                         let n = pkt.len().min(buf.len());
                         buf[..n].copy_from_slice(&pkt[..n]);
                         Ok(n)
                     }
+                    Some(MockRecv::Error) => Err(MdnsError::Io(std::io::Error::new(
+                        std::io::ErrorKind::Interrupted,
+                        "transient recv error",
+                    ))),
                     None => {
                         tokio::time::sleep(Duration::from_secs(60)).await;
                         Ok(0)
@@ -1118,7 +1190,7 @@ mod tests {
 
     #[tokio::test]
     async fn discover_peers_with_mock_transport_filters_and_handles_goodbye() {
-        let p1 = sample_peer("mac-studio", "node-a", "mesh-1", 51820);
+        let p1 = sample_peer("studio-a", "node-a", "mesh-1", 51820);
         let p2 = sample_peer("linux-box", "node-b", "mesh-2", 51821);
         let p3 = sample_peer("departing", "node-c", "mesh-1", 51822);
 
@@ -1135,8 +1207,25 @@ mod tests {
             .unwrap();
         assert_eq!(transport.sent.lock().unwrap().len(), 1);
         assert_eq!(peers.len(), 1);
-        assert_eq!(peers[0].instance_name, "mac-studio");
+        assert_eq!(peers[0].instance_name, "studio-a");
         assert_eq!(peers[0].node_id, "node-a");
         assert_eq!(peers[0].port, 51820);
+    }
+
+    #[tokio::test]
+    async fn discover_peers_continues_past_transient_recv_errors() {
+        let p1 = sample_peer("studio-a", "node-a", "mesh-1", 51820);
+        let transport = MockTransport::with_events(vec![
+            MockRecv::Error,
+            MockRecv::Error,
+            MockRecv::Packet(encode_announcement(&p1, MDNS_SERVICE_TYPE, 120).unwrap()),
+        ]);
+
+        let peers = discover_peers(&transport, Duration::from_millis(60), Some("mesh-1"))
+            .await
+            .unwrap();
+        assert_eq!(peers.len(), 1);
+        assert_eq!(peers[0].instance_name, "studio-a");
+        assert_eq!(peers[0].node_id, "node-a");
     }
 }

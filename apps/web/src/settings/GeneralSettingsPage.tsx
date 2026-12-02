@@ -12,8 +12,9 @@ import {
 } from "@v1/surfaces";
 import { useWebT } from "../i18n/index.ts";
 import {
+  isMenuBarResidencySupported,
+  setMenuBarResidencyEnabled,
   useMenuBarResidencyEnabled,
-  writeMenuBarResidencyEnabled,
 } from "../onboarding/residencyStore.ts";
 import { SETTINGS_GENERAL_PATH, SETTINGS_PROVIDERS_PATH } from "./SettingsMode.tsx";
 import type { SettingsPagePath } from "./settingsSearch.ts";
@@ -32,6 +33,7 @@ export interface GeneralSettingsMainProps {
   readonly railCustomized?: boolean | undefined;
   readonly onResetRail?: (() => void) | undefined;
   readonly onOpenSettings?: ((path: SettingsPagePath, hash?: string) => void) | undefined;
+  readonly showMenuBarResidency?: boolean | undefined;
   readonly renderModelPicker?: (props: {
     readonly selection: {
       readonly instanceId: string;
@@ -64,7 +66,7 @@ function GeneralMenuBarResidencySection() {
           <V1SettingsSwitch
             checked={residencyEnabled}
             ariaLabel={webT("settings.general.residencyTitle")}
-            onCheckedChange={(checked) => writeMenuBarResidencyEnabled(checked)}
+            onCheckedChange={(checked) => setMenuBarResidencyEnabled(checked)}
           />
         }
       />
@@ -77,6 +79,7 @@ export function GeneralSettingsMain({
   railCustomized = false,
   onResetRail,
   onOpenSettings,
+  showMenuBarResidency = isMenuBarResidencySupported(),
   renderModelPicker,
 }: GeneralSettingsMainProps = {}) {
   // oxlint-disable-next-line goat/react-effect-budget -- sync lifted v1 router location and hash for SettingsPageLead and #hash scroll targets
@@ -104,7 +107,7 @@ export function GeneralSettingsMain({
         topSlot={<GeneralSettingsSearchBar onOpenSettings={onOpenSettings} />}
         afterGeneralSlot={
           <>
-            <GeneralMenuBarResidencySection />
+            {showMenuBarResidency ? <GeneralMenuBarResidencySection /> : null}
             <GeneralDisplayReadingSection />
             <GeneralDiffSection />
             <GeneralSidebarSection railCustomized={railCustomized} onResetRail={onResetRail} />

@@ -8,9 +8,25 @@ import {
   decideActiveRunQuitPrompt,
   decideWindowCloseResidency,
   markFirstCloseNoticeShown,
+  normalizeResidencyLocale,
   resolveQuitChoice,
   setResidencyEnabled,
 } from "./residencyNotice.ts";
+
+describe("normalizeResidencyLocale", () => {
+  test("normalizes Korean locale variants to ko and defaults all others to en", () => {
+    assert.equal(normalizeResidencyLocale(), "en");
+    assert.equal(normalizeResidencyLocale(null), "en");
+    assert.equal(normalizeResidencyLocale(""), "en");
+    assert.equal(normalizeResidencyLocale("en"), "en");
+    assert.equal(normalizeResidencyLocale("en-US"), "en");
+    assert.equal(normalizeResidencyLocale("ja-JP"), "en");
+    assert.equal(normalizeResidencyLocale("ko"), "ko");
+    assert.equal(normalizeResidencyLocale("KO"), "ko");
+    assert.equal(normalizeResidencyLocale("ko-KR"), "ko");
+    assert.equal(normalizeResidencyLocale(" ko_KR "), "ko");
+  });
+});
 
 describe("decideWindowCloseResidency", () => {
   test("hides to menu bar and shows the one-time notice on first close when residency is enabled", () => {
@@ -56,6 +72,42 @@ describe("decideWindowCloseResidency", () => {
       showFirstCloseNotice: false,
       noticeText: null,
     });
+  });
+
+  test("localizes the first-close notice in EN and KO (via input.locale or optional locale arg)", () => {
+    const koFromInput = decideWindowCloseResidency({
+      residencyEnabled: true,
+      firstCloseNoticeShown: false,
+      hostOwnedLive: true,
+      locale: "ko-KR",
+    });
+    assert.deepEqual(koFromInput, {
+      action: "hide_to_menu_bar",
+      keepHostAlive: true,
+      showFirstCloseNotice: true,
+      noticeText: "GOAT가 메뉴 막대에서 계속 실행 중이에요 · 설정에서 변경",
+    });
+
+    const koFromArg = decideWindowCloseResidency(
+      {
+        residencyEnabled: true,
+        firstCloseNoticeShown: false,
+        hostOwnedLive: true,
+      },
+      "ko",
+    );
+    assert.equal(
+      koFromArg.noticeText,
+      "GOAT가 메뉴 막대에서 계속 실행 중이에요 · 설정에서 변경",
+    );
+
+    const enFallback = decideWindowCloseResidency({
+      residencyEnabled: true,
+      firstCloseNoticeShown: false,
+      hostOwnedLive: true,
+      locale: "fr-FR",
+    });
+    assert.equal(enFallback.noticeText, FIRST_CLOSE_NOTICE_TEXT);
   });
 });
 
@@ -174,6 +226,74 @@ describe("decideActiveRunQuitPrompt", () => {
         shouldPrompt: true,
         activeRunCount: null,
         title: "Active runs may stop",
+        primaryAction: QUIT_KEEP_BACKGROUND_ACTION,
+        destructiveAction: QUIT_CONFIRM_ACTION,
+      },
+    );
+  });
+
+  test("localizes active-run quit prompts in EN and KO for 1, many, and unknown counts", () => {
+    assert.deepEqual(
+      decideActiveRunQuitPrompt({
+        activeRunCount: 1,
+        isExplicitQuit: true,
+        hostOwnedLive: true,
+        locale: "ko",
+      }),
+      {
+        shouldPrompt: true,
+        activeRunCount: 1,
+        title: "실행 중인 작업 1개가 중단돼요",
+        primaryAction: "백그라운드에서 계속 실행",
+        destructiveAction: "종료",
+      },
+    );
+
+    assert.deepEqual(
+      decideActiveRunQuitPrompt(
+        {
+          activeRunCount: 3,
+          isExplicitQuit: true,
+          hostOwnedLive: true,
+        },
+        "ko-KR",
+      ),
+      {
+        shouldPrompt: true,
+        activeRunCount: 3,
+        title: "실행 중인 작업 3개가 중단돼요",
+        primaryAction: "백그라운드에서 계속 실행",
+        destructiveAction: "종료",
+      },
+    );
+
+    assert.deepEqual(
+      decideActiveRunQuitPrompt({
+        activeRunCount: null,
+        isExplicitQuit: true,
+        hostOwnedLive: true,
+        locale: "ko",
+      }),
+      {
+        shouldPrompt: true,
+        activeRunCount: null,
+        title: "실행 중인 작업이 중단될 수 있어요",
+        primaryAction: "백그라운드에서 계속 실행",
+        destructiveAction: "종료",
+      },
+    );
+
+    assert.deepEqual(
+      decideActiveRunQuitPrompt({
+        activeRunCount: 2,
+        isExplicitQuit: true,
+        hostOwnedLive: true,
+        locale: "en-US",
+      }),
+      {
+        shouldPrompt: true,
+        activeRunCount: 2,
+        title: "2 runs will stop",
         primaryAction: QUIT_KEEP_BACKGROUND_ACTION,
         destructiveAction: QUIT_CONFIRM_ACTION,
       },

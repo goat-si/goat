@@ -278,12 +278,6 @@ func (c *Cache) Upsert(rec Record, now time.Time) bool {
 		}
 		if len(next.Addresses) == 0 && len(existing.Addresses) > 0 {
 			next.Addresses = append([]netip.Addr(nil), existing.Addresses...)
-		} else if existing.HostName == next.HostName {
-			for _, addr := range existing.Addresses {
-				if !containsAddr(next.Addresses, addr) {
-					next.Addresses = append(next.Addresses, addr)
-				}
-			}
 		}
 	}
 	c.entries[key] = next
@@ -370,11 +364,17 @@ func NewMemoryBus() *MemoryBus {
 	}
 }
 
-// Join attaches a new endpoint to the bus.
+// Join attaches a new endpoint to the bus with a default mDNS label address.
 func (b *MemoryBus) Join(label string) *MemoryTransport {
+	return b.JoinWithAddr(memoryAddr(label))
+}
+
+// JoinWithAddr attaches a new endpoint to the bus with an explicit net.Addr
+// (for example, a *net.UDPAddr with an ephemeral port to test unicast replies).
+func (b *MemoryBus) JoinWithAddr(addr net.Addr) *MemoryTransport {
 	t := &MemoryTransport{
 		bus:   b,
-		addr:  memoryAddr(label),
+		addr:  addr,
 		inbox: make(chan memoryPacket, 64),
 		done:  make(chan struct{}),
 	}
@@ -384,14 +384,32 @@ func (b *MemoryBus) Join(label string) *MemoryTransport {
 	return t
 }
 
-func (b *MemoryBus) broadcast(sender *MemoryTransport, payload []byte) {
+func (b *MemoryBus) sendTo(sender *MemoryTransport, dst net.Addr, payload []byte) {
 	b.mu.Lock()
-	targets := make([]*MemoryTransport, 0, len(b.peers))
-	for peer := range b.peers {
-		if peer == sender {
-			continue
+	var unicastTarget *MemoryTransport
+	if dst != nil {
+		dstKey := dst.Network() + ":" + dst.String()
+		for peer := range b.peers {
+			if peer == sender || peer.addr == nil {
+				continue
+			}
+			if peer.addr.Network()+":"+peer.addr.String() == dstKey {
+				unicastTarget = peer
+				break
+			}
 		}
-		targets = append(targets, peer)
+	}
+	var targets []*MemoryTransport
+	if unicastTarget != nil {
+		targets = []*MemoryTransport{unicastTarget}
+	} else {
+		targets = make([]*MemoryTransport, 0, len(b.peers))
+		for peer := range b.peers {
+			if peer == sender {
+				continue
+			}
+			targets = append(targets, peer)
+		}
 	}
 	b.mu.Unlock()
 
@@ -423,12 +441,17 @@ type memoryPacket struct {
 // MemoryTransport is one participant attached to a MemoryBus.
 type MemoryTransport struct {
 	bus      *MemoryBus
-	addr     memoryAddr
+	addr     net.Addr
 	inbox    chan memoryPacket
 	done     chan struct{}
 	mu       sync.Mutex
 	deadline time.Time
 	closed   bool
+}
+
+// LocalAddr returns this endpoint's configured address on the MemoryBus.
+func (t *MemoryTransport) LocalAddr() net.Addr {
+	return t.addr
 }
 
 // ReadFrom blocks until a packet arrives, the read deadline expires, or the transport closes.
@@ -464,16 +487,22 @@ func (t *MemoryTransport) ReadFrom(p []byte) (int, net.Addr, error) {
 	}
 }
 
-// WriteTo broadcasts the packet to all other participants on the MemoryBus.
-func (t *MemoryTransport) WriteTo(p []byte, _ net.Addr) (int, error) {
+// WriteTo delivers the packet unicast if dst matches another participant's address on the
+// MemoryBus, or broadcasts it to all other participants otherwise.
+func (t *MemoryTransport) WriteTo(p []byte, dst net.Addr) (int, error) {
 	t.mu.Lock()
 	closed := t.closed
 	t.mu.Unlock()
 	if closed {
 		return 0, net.ErrClosed
 	}
-	t.bus.broadcast(t, p)
+	t.bus.sendTo(t, dst, p)
 	return len(p), nil
+}
+
+// SendTo is a convenience wrapper around WriteTo for explicit unicast/multicast sends.
+func (t *MemoryTransport) SendTo(p []byte, dst net.Addr) (int, error) {
+	return t.WriteTo(p, dst)
 }
 
 // SetReadDeadline sets the read deadline for subsequent ReadFrom calls.
@@ -504,20 +533,38 @@ func (osTimeoutErr) Error() string   { return "i/o timeout" }
 func (osTimeoutErr) Timeout() bool   { return true }
 func (osTimeoutErr) Temporary() bool { return true }
 
+// ErrEmptyInstance is returned when an Advertiser is configured without a non-empty Record.Instance.
+var ErrEmptyInstance = errors.New("mdns: advertiser requires non-empty Record.Instance")
+
 // Advertiser announces a local Pen 2 node record and responds to matching mDNS queries.
 type Advertiser struct {
-	Record      Record
-	ServiceType string
-	Transport   Transport
-	TargetAddr  net.Addr
+	Record             Record
+	ServiceType        string
+	Transport          Transport
+	TargetAddr         net.Addr
+	ReannounceInterval time.Duration
 
 	mu      sync.Mutex
 	cancel  context.CancelFunc
 	stopped chan struct{}
 }
 
-// Announce broadcasts a single announcement packet for the configured record.
-func (a *Advertiser) Announce() error {
+// NewAdvertiser validates rec and constructs an Advertiser.
+func NewAdvertiser(rec Record, transport Transport, targetAddr net.Addr) (*Advertiser, error) {
+	if strings.TrimSpace(rec.Instance) == "" {
+		return nil, ErrEmptyInstance
+	}
+	if transport == nil {
+		return nil, errors.New("mdns: advertiser requires a transport")
+	}
+	return &Advertiser{
+		Record:     rec.Clone(),
+		Transport:  transport,
+		TargetAddr: targetAddr,
+	}, nil
+}
+
+func (a *Advertiser) announceTo(dst net.Addr) error {
 	ttl := a.Record.TTL
 	if ttl == 0 {
 		ttl = DefaultTTL
@@ -527,8 +574,13 @@ func (a *Advertiser) Announce() error {
 	if err != nil {
 		return err
 	}
-	_, err = a.Transport.WriteTo(pkt, a.TargetAddr)
+	_, err = a.Transport.WriteTo(pkt, dst)
 	return err
+}
+
+// Announce broadcasts a single announcement packet for the configured record.
+func (a *Advertiser) Announce() error {
+	return a.announceTo(a.TargetAddr)
 }
 
 // Goodbye broadcasts a TTL=0 goodbye packet for the configured record.
@@ -541,8 +593,41 @@ func (a *Advertiser) Goodbye() error {
 	return err
 }
 
+func (a *Advertiser) effectiveReannounceInterval() time.Duration {
+	if a.ReannounceInterval > 0 {
+		return a.ReannounceInterval
+	}
+	ttl := a.Record.TTL
+	if ttl == 0 {
+		ttl = DefaultTTL
+	}
+	interval := time.Duration(ttl) * time.Second / 2
+	if interval < time.Second {
+		interval = time.Second
+	}
+	return interval
+}
+
+func isUnicastQuerySource(src net.Addr) bool {
+	if src == nil {
+		return false
+	}
+	switch addr := src.(type) {
+	case *net.UDPAddr:
+		return addr.Port != 0 && addr.Port != Port
+	case interface{ Port() int }:
+		p := addr.Port()
+		return p != 0 && p != Port
+	default:
+		return false
+	}
+}
+
 // Start sends an initial announcement and responds to incoming PTR queries until ctx or Stop cancels it.
 func (a *Advertiser) Start(ctx context.Context) error {
+	if strings.TrimSpace(a.Record.Instance) == "" {
+		return ErrEmptyInstance
+	}
 	if a.Transport == nil {
 		return errors.New("mdns: advertiser requires a transport")
 	}
@@ -563,44 +648,64 @@ func (a *Advertiser) Start(ctx context.Context) error {
 		return err
 	}
 
-	go func() {
-		defer close(done)
-		buf := make([]byte, 4096)
-		wantSvc := NormalizeName(a.serviceName())
-		fullInst := FullInstanceName(a.Record.Instance, wantSvc)
+	go a.serveLoop(runCtx, done)
+	return nil
+}
 
-		for {
-			select {
-			case <-runCtx.Done():
+func (a *Advertiser) serveLoop(runCtx context.Context, done chan struct{}) {
+	defer close(done)
+	buf := make([]byte, 4096)
+	wantSvc := NormalizeName(a.serviceName())
+	fullInst := FullInstanceName(a.Record.Instance, wantSvc)
+	reannounceInterval := a.effectiveReannounceInterval()
+	nextReannounce := time.Now().Add(reannounceInterval)
+
+	for {
+		select {
+		case <-runCtx.Done():
+			return
+		default:
+		}
+
+		now := time.Now()
+		if !now.Before(nextReannounce) {
+			_ = a.Announce()
+			nextReannounce = now.Add(reannounceInterval)
+		}
+
+		step := 50 * time.Millisecond
+		if until := time.Until(nextReannounce); until > 0 && until < step {
+			step = until
+		}
+		_ = a.Transport.SetReadDeadline(time.Now().Add(step))
+		n, src, err := a.Transport.ReadFrom(buf)
+		if err != nil {
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
+				continue
+			}
+			if errors.Is(err, net.ErrClosed) || errors.Is(err, io.EOF) {
 				return
-			default:
 			}
-			_ = a.Transport.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
-			n, _, err := a.Transport.ReadFrom(buf)
-			if err != nil {
-				var ne net.Error
-				if errors.As(err, &ne) && ne.Timeout() {
-					continue
-				}
-				if errors.Is(err, net.ErrClosed) || errors.Is(err, io.EOF) {
-					return
-				}
-				continue
-			}
-			msg, err := DecodeMessage(buf[:n])
-			if err != nil || msg.IsResponse() {
-				continue
-			}
-			for _, q := range msg.Questions {
-				qName := NormalizeName(q.Name)
-				if (q.Type == TypePTR && qName == wantSvc) || qName == fullInst {
+			continue
+		}
+		msg, err := DecodeMessage(buf[:n])
+		if err != nil || msg.IsResponse() {
+			continue
+		}
+		for _, q := range msg.Questions {
+			qName := NormalizeName(q.Name)
+			if (q.Type == TypePTR && qName == wantSvc) || qName == fullInst {
+				if isUnicastQuerySource(src) {
+					// RFC 6762 §6.7: legacy/ephemeral-port queriers receive a direct unicast reply.
+					_ = a.announceTo(src)
+				} else {
 					_ = a.Announce()
-					break
 				}
+				break
 			}
 		}
-	}()
-	return nil
+	}
 }
 
 // Stop stops the responder loop and broadcasts a goodbye (TTL=0) packet.

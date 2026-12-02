@@ -14,6 +14,10 @@ import { ThreadNotifications } from "../../../notifications/ThreadNotifications.
 import { setNotificationBadge, watchNotificationBadge } from "../../../notifications/badge.ts";
 import type { BotAlerts, ThreadAlerts } from "../../../notifications/cards.ts";
 import { notificationPrefs } from "../../../notifications/prefs.ts";
+import {
+  SOUND_PRESET_PROFILES,
+  __resetSoundPresetAudioForTests,
+} from "../../../notifications/soundPresets.ts";
 import { NotificationSettingsScreen } from "./NotificationSettingsScreen.tsx";
 import { V1I18n } from "./i18n.tsx";
 import { v1Notifications } from "./notifications.ts";
@@ -194,6 +198,7 @@ afterEach(() => {
   localStorage.clear();
   setWebLocaleForTest(null);
   __resetClientSettingsForTests();
+  __resetSoundPresetAudioForTests();
   notificationPrefs.reload();
   delete (window as { goat2Desktop?: unknown }).goat2Desktop;
   document.body.innerHTML = "";
@@ -353,11 +358,95 @@ describe("NotificationSettingsScreen 4-way alert style, sound presets & persiste
     expect(playSpy).toHaveBeenCalledWith("completion", expect.any(Function));
     expect(playSpy).toHaveBeenCalledWith("input", expect.any(Function));
 
-    // Selecting "None" disables its Preview button.
+    // Selecting "None" disables its Preview button and suppresses playback completely.
+    playSpy.mockClear();
     await selectOption(container, "Completed sound preset", "None");
     expect(notificationPrefs.soundPresets().completed).toBe("none");
-    expect(container.querySelector<HTMLButtonElement>('[data-sound-preview="completed"]')?.disabled).toBe(true);
+    const disabledPreview = container.querySelector<HTMLButtonElement>('[data-sound-preview="completed"]');
+    expect(disabledPreview?.disabled).toBe(true);
+    await act(async () => {
+      disabledPreview?.click();
+    });
+    expect(playSpy).not.toHaveBeenCalled();
     playSpy.mockRestore();
+  });
+
+  it("synthesizes distinct Web Audio frequencies when previewing each audible preset and keeps prefs.mode in sync with clientSettings", async () => {
+    let scheduledFrequencies: number[] = [];
+    class OscillatorAudioContext extends FakeAudioContext {
+      createOscillator() {
+        return {
+          type: "sine" as OscillatorType,
+          frequency: {
+            setValueAtTime: (freq: number) => {
+              scheduledFrequencies.push(freq);
+            },
+          },
+          connect: vi.fn(),
+          start: vi.fn(),
+          stop: vi.fn(),
+        };
+      }
+      createGain() {
+        return {
+          gain: {
+            setValueAtTime: vi.fn(),
+            exponentialRampToValueAtTime: vi.fn(),
+          },
+          connect: vi.fn(),
+        };
+      }
+    }
+
+    vi.stubGlobal("AudioContext", OscillatorAudioContext);
+    __resetSoundPresetAudioForTests();
+
+    const { container } = renderSettings();
+    const seenCompleted = new Set<string>();
+    const presetLabels: ReadonlyArray<readonly ["chime" | "subtle" | "bell" | "ping", string]> = [
+      ["chime", "Chime"],
+      ["subtle", "Subtle"],
+      ["bell", "Bell"],
+      ["ping", "Ping"],
+    ];
+
+    for (const [presetId, label] of presetLabels) {
+      await selectOption(container, "Completed sound preset", label);
+      scheduledFrequencies = [];
+      const previewBtn = container.querySelector<HTMLButtonElement>('[data-sound-preview="completed"]');
+      expect(previewBtn?.disabled).toBe(false);
+      await act(async () => {
+        previewBtn?.click();
+      });
+      expect(scheduledFrequencies).toEqual(
+        SOUND_PRESET_PROFILES[presetId].completion.map((step) => step.frequencyHz),
+      );
+      seenCompleted.add(scheduledFrequencies.join(","));
+    }
+    expect(seenCompleted.size).toBe(4);
+
+    // Selecting "None" for needs-input disables Preview and produces zero oscillators.
+    await selectOption(container, "Needs input sound preset", "None");
+    scheduledFrequencies = [];
+    const needsInputPreview = container.querySelector<HTMLButtonElement>('[data-sound-preview="needs-input"]');
+    expect(needsInputPreview?.disabled).toBe(true);
+    await act(async () => {
+      needsInputPreview?.click();
+    });
+    expect(scheduledFrequencies).toEqual([]);
+
+    // External updates to v1Notifications / clientSettings never drift from notificationPrefs.mode().
+    await act(async () => {
+      await v1Notifications.setMode("sound");
+    });
+    expect(notificationPrefs.mode()).toBe("sound");
+    expect(container.querySelector<HTMLElement>('[aria-label="Alert style"]')?.textContent?.trim()).toBe("Sound");
+
+    await act(async () => {
+      notificationPrefs.setMode("off");
+    });
+    expect(v1Notifications.mode()).toBe("off");
+    expect(container.querySelector<HTMLElement>('[aria-label="Alert style"]')?.textContent?.trim()).toBe("Off");
   });
 
   it("renders all NotificationSettingsScreen copy in Korean when locale switches to ko", async () => {

@@ -42,7 +42,7 @@ export const GOAT_MCP_SERVER_SUPPORT: Readonly<
   cursor: ["stdio", "http"],
   opencode: ["stdio", "http"],
   muse: ["stdio", "http"],
-  pi: ["stdio"],
+  pi: ["stdio", "http"],
   omo: ["stdio", "http"],
   grok: ["stdio"],
   antigravity: ["stdio"],

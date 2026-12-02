@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"net"
 	"net/netip"
 	"testing"
 	"time"
@@ -281,9 +282,25 @@ func TestCacheDedupTTLExpiryAndGoodbye(t *testing.T) {
 		t.Fatalf("expected deduplicated cache len 2, got %d", cache.Len())
 	}
 
+	// Non-empty incoming Addresses replace stale addresses instead of accumulating them.
 	mesh1Peers := cache.Peers(t0.Add(10*time.Second), "mesh-1")
-	if len(mesh1Peers) != 1 || len(mesh1Peers[0].Addresses) != 2 {
-		t.Fatalf("expected 1 mesh-1 peer with 2 merged addresses, got %+v", mesh1Peers)
+	if len(mesh1Peers) != 1 || len(mesh1Peers[0].Addresses) != 1 || mesh1Peers[0].Addresses[0] != netip.MustParseAddr("fd00::1") {
+		t.Fatalf("expected 1 mesh-1 peer with replaced address fd00::1, got %+v", mesh1Peers)
+	}
+
+	// An update omitting addresses preserves existing addresses.
+	rec1NoAddr := Record{
+		Instance: "alpha",
+		NodeID:   "node-alpha",
+		MeshID:   "mesh-1",
+		HostName: "alpha.local.",
+		Port:     9000,
+		TTL:      30,
+	}
+	cache.Upsert(rec1NoAddr, t0.Add(5*time.Second))
+	mesh1Preserved := cache.Peers(t0.Add(10*time.Second), "mesh-1")
+	if len(mesh1Preserved) != 1 || len(mesh1Preserved[0].Addresses) != 1 || mesh1Preserved[0].Addresses[0] != netip.MustParseAddr("fd00::1") {
+		t.Fatalf("expected existing address preserved on empty-addr update, got %+v", mesh1Preserved)
 	}
 
 	// At t0 + 35s, alpha (updated at t0+5s with TTL 30s) expires; beta (TTL 60s) remains.
@@ -314,10 +331,10 @@ func TestAdvertiserAndBrowserOverMemoryBus(t *testing.T) {
 
 	adv1 := &Advertiser{
 		Record: Record{
-			Instance:  "mac-studio",
+			Instance:  "studio-a",
 			NodeID:    "aaaaaaaaaaaaaaaaaaaaaaaaaa",
 			MeshID:    "mesh-alpha",
-			HostName:  "mac-studio.local.",
+			HostName:  "studio-a.local.",
 			Port:      51820,
 			Version:   "2.1.0",
 			Caps:      []string{"direct", "quic"},
@@ -377,10 +394,152 @@ func TestAdvertiserAndBrowserOverMemoryBus(t *testing.T) {
 		t.Fatalf("Browse after goodbye: %v", err)
 	}
 	if len(afterGoodbye) != 1 || afterGoodbye[0].Instance != "linux-box" {
-		t.Fatalf("expected only linux-box after mac-studio goodbye, got %+v", afterGoodbye)
+		t.Fatalf("expected only linux-box after studio-a goodbye, got %+v", afterGoodbye)
 	}
 
 	if err := adv2.Stop(); err != nil {
 		t.Fatalf("adv2.Stop: %v", err)
+	}
+}
+
+func TestNewAdvertiserRejectsEmptyInstance(t *testing.T) {
+	bus := NewMemoryBus()
+	tr := bus.Join("adv")
+	defer tr.Close()
+
+	_, err := NewAdvertiser(Record{Instance: "   ", NodeID: "node-1", Port: 51820}, tr, nil)
+	if !errors.Is(err, ErrEmptyInstance) {
+		t.Fatalf("expected ErrEmptyInstance from NewAdvertiser, got %v", err)
+	}
+
+	adv := &Advertiser{
+		Record:    Record{Instance: "", NodeID: "node-1", Port: 51820},
+		Transport: tr,
+	}
+	if err := adv.Start(context.Background()); !errors.Is(err, ErrEmptyInstance) {
+		t.Fatalf("expected ErrEmptyInstance from Start, got %v", err)
+	}
+}
+
+func TestAdvertiserUnicastReplyForNon5353Source(t *testing.T) {
+	bus := NewMemoryBus()
+	advTransport := bus.JoinWithAddr(&net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: Port})
+	querierAddr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 54321}
+	querierTransport := bus.JoinWithAddr(querierAddr)
+	bystanderTransport := bus.JoinWithAddr(&net.UDPAddr{IP: net.IPv4(127, 0, 0, 2), Port: Port})
+	defer advTransport.Close()
+	defer querierTransport.Close()
+	defer bystanderTransport.Close()
+
+	adv, err := NewAdvertiser(Record{
+		Instance:  "studio-a",
+		NodeID:    "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+		MeshID:    "mesh-alpha",
+		HostName:  "studio-a.local.",
+		Port:      51820,
+		Addresses: []netip.Addr{netip.MustParseAddr("192.168.10.20")},
+		TTL:       120,
+	}, advTransport, nil)
+	if err != nil {
+		t.Fatalf("NewAdvertiser: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := adv.Start(ctx); err != nil {
+		t.Fatalf("adv.Start: %v", err)
+	}
+	defer func() { _ = adv.Stop() }()
+
+	// Drain initial startup multicast announcement on both querier and bystander.
+	drain := func(tr *MemoryTransport) {
+		buf := make([]byte, 4096)
+		_ = tr.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+		_, _, _ = tr.ReadFrom(buf)
+	}
+	drain(querierTransport)
+	drain(bystanderTransport)
+
+	// Send query from ephemeral port 54321 to multicast group.
+	query, err := BuildQuery(ServiceType)
+	if err != nil {
+		t.Fatalf("BuildQuery: %v", err)
+	}
+	mcast, _ := net.ResolveUDPAddr("udp4", MulticastAddrV4)
+	if _, err := querierTransport.SendTo(query, mcast); err != nil {
+		t.Fatalf("querier SendTo: %v", err)
+	}
+
+	// Querier must receive the unicast response directly.
+	buf := make([]byte, 4096)
+	_ = querierTransport.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+	n, _, err := querierTransport.ReadFrom(buf)
+	if err != nil {
+		t.Fatalf("expected unicast reply to ephemeral-port querier, got err: %v", err)
+	}
+	recs, err := ParseResponse(buf[:n], ServiceType, time.Now())
+	if err != nil || len(recs) != 1 || recs[0].Instance != "studio-a" {
+		t.Fatalf("unexpected unicast response: recs=%+v err=%v", recs, err)
+	}
+
+	// Bystander should receive the original query broadcast, but NOT a multicast response.
+	_ = bystanderTransport.SetReadDeadline(time.Now().Add(80 * time.Millisecond))
+	for {
+		n, _, err := bystanderTransport.ReadFrom(buf)
+		if err != nil {
+			break
+		}
+		msg, err := DecodeMessage(buf[:n])
+		if err == nil && msg.IsResponse() {
+			t.Fatalf("expected unicast-only reply for non-5353 querier, but bystander saw multicast response")
+		}
+	}
+}
+
+func TestAdvertiserPeriodicReannounce(t *testing.T) {
+	bus := NewMemoryBus()
+	advTransport := bus.Join("adv-reannounce")
+	listenerTransport := bus.Join("listener")
+	defer advTransport.Close()
+	defer listenerTransport.Close()
+
+	adv, err := NewAdvertiser(Record{
+		Instance:  "studio-a",
+		NodeID:    "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+		MeshID:    "mesh-alpha",
+		HostName:  "studio-a.local.",
+		Port:      51820,
+		Addresses: []netip.Addr{netip.MustParseAddr("192.168.10.20")},
+		TTL:       120,
+	}, advTransport, nil)
+	if err != nil {
+		t.Fatalf("NewAdvertiser: %v", err)
+	}
+	adv.ReannounceInterval = 25 * time.Millisecond
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := adv.Start(ctx); err != nil {
+		t.Fatalf("adv.Start: %v", err)
+	}
+	defer func() { _ = adv.Stop() }()
+
+	// Wait for at least 3 announcements (initial + 2 periodic re-announcements) within a bounded deadline.
+	deadline := time.Now().Add(2 * time.Second)
+	seen := 0
+	buf := make([]byte, 4096)
+	for seen < 3 && time.Now().Before(deadline) {
+		_ = listenerTransport.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+		n, _, err := listenerTransport.ReadFrom(buf)
+		if err != nil {
+			continue
+		}
+		recs, err := ParseResponse(buf[:n], ServiceType, time.Now())
+		if err == nil && len(recs) == 1 && recs[0].Instance == "studio-a" && recs[0].TTL > 0 {
+			seen++
+		}
+	}
+	if seen < 3 {
+		t.Fatalf("expected >= 3 announcements (initial + periodic re-announcements), got %d", seen)
 	}
 }

@@ -367,9 +367,10 @@ describe("keybindingsStore", () => {
   });
 
   it("rolls back optimistic local state when host-backed upsert or remove fails", async () => {
+    let hostRules: ReadonlyArray<{ readonly command: KeybindingCommand; readonly key: string; readonly when?: string }> = [];
     const bridge: HostKeybindingsBridge = {
       configPath: DEFAULT_HOST_KEYBINDINGS_CONFIG_PATH,
-      load: vi.fn(async () => ({ rules: [] })),
+      load: vi.fn(async () => ({ rules: hostRules })),
       save: vi.fn(async () => ({ ok: false, error: "Disk full" })),
     };
 
@@ -386,7 +387,10 @@ describe("keybindingsStore", () => {
     expect(localStorage.getItem(KEYBINDINGS_STORAGE_KEY)).toBeNull();
 
     // Also test rejection during remove rollback after an existing rule is present.
-    (bridge.save as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ ok: true });
+    (bridge.save as ReturnType<typeof vi.fn>).mockImplementationOnce(async (rules) => {
+      hostRules = rules;
+      return { ok: true };
+    });
     const added = await upsertKeybindingRuleHostBacked({
       command: "sidebar.toggle",
       key: "mod+shift+s",
@@ -443,16 +447,6 @@ describe("keybindingsStore", () => {
       rules: [{ command: "sidebar.toggle", key: "mod+alt+k" }],
     });
 
-    // Default configPath without options falls back to ~/.goat2/keybindings.json.
-    const defaultBridge = createHostKeybindingsBridge({
-      command: async () => ({ ok: false, error: { code: "unsupported", message: "Not supported" } }),
-    });
-    expect(defaultBridge.configPath).toBe(DEFAULT_HOST_KEYBINDINGS_CONFIG_PATH);
-    expect(await defaultBridge.save([])).toEqual({
-      ok: true,
-      configPath: DEFAULT_HOST_KEYBINDINGS_CONFIG_PATH,
-    });
-
     // Disconnected client falls back to localStorage on load and reports disconnected on save.
     localStorage.setItem(
       KEYBINDINGS_STORAGE_KEY,
@@ -468,5 +462,157 @@ describe("keybindingsStore", () => {
       configPath: "/var/lib/goat2/keybindings.json",
       error: "Host is disconnected.",
     });
+  });
+
+  it("keeps keybindingsConfigPath null and stays strictly local-only when host responds with unsupported", async () => {
+    const command = vi.fn(async () => ({
+      ok: false,
+      error: { code: "unsupported", message: "Not supported" },
+    }));
+    const unsupportedBridge = createHostKeybindingsBridge({ command });
+
+    // Never fabricates ~/.goat2/keybindings.json or claims a successful host save.
+    expect(unsupportedBridge.configPath).toBeNull();
+    expect(await unsupportedBridge.load()).toEqual({
+      supported: false,
+      rules: [],
+    });
+    expect(await unsupportedBridge.save([])).toEqual({
+      ok: false,
+      supported: false,
+      error: "Not supported",
+    });
+
+    // Attaching even with an explicit dataDir clears keybindingsConfigPath back to null on unsupported load.
+    const bridgeWithDataDir = createHostKeybindingsBridge(
+      { command },
+      { dataDir: "/var/lib/goat2" },
+    );
+    const detach = attachHostKeybindingsBridge(bridgeWithDataDir);
+    await syncKeybindingsFromHost();
+    expect(getKeybindingsConfigPath()).toBeNull();
+
+    // Edits after unsupported detection persist strictly locally without claiming host persistence.
+    const callsBeforeEdit = command.mock.calls.length;
+    const localEdit = await upsertKeybindingRuleHostBacked({
+      command: "sidebar.toggle",
+      key: "mod+shift+k",
+      replace: { command: "sidebar.toggle", key: "mod+b" },
+    });
+    expect(localEdit.ok).toBe(true);
+    expect(getKeybindingsConfigPath()).toBeNull();
+    expect(command.mock.calls.length).toBe(callsBeforeEdit);
+    expect(getCustomKeybindingRules()).toEqual([{ command: "sidebar.toggle", key: "mod+shift+k" }]);
+
+    detach();
+  });
+
+  it("serializes rapid host-backed edits and never loses a succeeded edit when an adjacent edit fails", async () => {
+    let hostRules: ReadonlyArray<{ readonly command: KeybindingCommand; readonly key: string; readonly when?: string }> = [];
+    let activeSaves = 0;
+    let maxConcurrentSaves = 0;
+    const saveOrder: string[] = [];
+
+    const createDeferred = <T,>() => {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>((r) => {
+        resolve = r;
+      });
+      return { promise, resolve };
+    };
+
+    const firstGate = createDeferred<{ ok: boolean; error?: string }>();
+    let callCount = 0;
+    const bridge: HostKeybindingsBridge = {
+      configPath: "/Users/dev/.goat2/keybindings.json",
+      load: vi.fn(async () => ({
+        rules: hostRules,
+        configPath: "/Users/dev/.goat2/keybindings.json",
+      })),
+      save: vi.fn(async (rules) => {
+        callCount += 1;
+        activeSaves += 1;
+        maxConcurrentSaves = Math.max(maxConcurrentSaves, activeSaves);
+        saveOrder.push(rules.map((r) => `${r.command}:${r.key}`).join(","));
+        try {
+          if (callCount === 1) {
+            // First edit fails after async delay.
+            return await firstGate.promise;
+          }
+          if (callCount === 2) {
+            // Second edit succeeds.
+            hostRules = rules;
+            return { ok: true, configPath: "/Users/dev/.goat2/keybindings.json" };
+          }
+          if (callCount === 3) {
+            // Third edit succeeds.
+            hostRules = rules;
+            return { ok: true, configPath: "/Users/dev/.goat2/keybindings.json" };
+          }
+          // Fourth edit fails.
+          return { ok: false, error: "Write failed" };
+        } finally {
+          activeSaves -= 1;
+        }
+      }),
+    };
+
+    const detach = attachHostKeybindingsBridge(bridge);
+    await syncKeybindingsFromHost();
+
+    // Case 1: Rapid Edit 1 (fails) followed immediately by Edit 2 (succeeds).
+    const edit1 = upsertKeybindingRuleHostBacked({
+      command: "sidebar.toggle",
+      key: "mod+shift+s",
+      replace: { command: "sidebar.toggle", key: "mod+b" },
+    });
+    const edit2 = upsertKeybindingRuleHostBacked({
+      command: "diff.toggle",
+      key: "mod+shift+d",
+      when: "!terminalFocus",
+      replace: { command: "diff.toggle", key: "mod+d", when: "!terminalFocus" },
+    });
+
+    // While Edit 1 is still pending, Edit 2 must NOT have called bridge.save concurrently.
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(saveOrder).toHaveLength(1);
+    firstGate.resolve({ ok: false, error: "Temporary host error" });
+
+    const [res1, res2] = await Promise.all([edit1, edit2]);
+    expect(res1).toEqual({ ok: false, error: "Temporary host error" });
+    expect(res2.ok).toBe(true);
+    expect(maxConcurrentSaves).toBe(1);
+    expect(getCustomKeybindingRules()).toEqual([
+      { command: "diff.toggle", key: "mod+shift+d", when: "!terminalFocus" },
+    ]);
+    expect(hostRules).toEqual([
+      { command: "diff.toggle", key: "mod+shift+d", when: "!terminalFocus" },
+    ]);
+
+    // Case 2: Rapid Edit 3 (succeeds) followed immediately by Edit 4 (fails).
+    const edit3 = upsertKeybindingRuleHostBacked({
+      command: "sidebar.toggle",
+      key: "mod+alt+s",
+      replace: { command: "sidebar.toggle", key: "mod+b" },
+    });
+    const edit4 = removeKeybindingRuleHostBacked({
+      command: "diff.toggle",
+      key: "mod+shift+d",
+      when: "!terminalFocus",
+    });
+
+    const [res3, res4] = await Promise.all([edit3, edit4]);
+    expect(res3.ok).toBe(true);
+    expect(res4).toEqual({ ok: false, error: "Write failed" });
+    expect(maxConcurrentSaves).toBe(1);
+    // Edit 3 is preserved and local state matches host truth after Edit 4 re-syncs via bridge.load().
+    expect(getCustomKeybindingRules()).toEqual([
+      { command: "diff.toggle", key: "mod+shift+d", when: "!terminalFocus" },
+      { command: "sidebar.toggle", key: "mod+alt+s" },
+    ]);
+    expect(hostRules).toEqual(getCustomKeybindingRules());
+
+    detach();
   });
 });
