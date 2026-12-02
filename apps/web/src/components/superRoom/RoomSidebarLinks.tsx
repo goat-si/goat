@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import { MessagesSquareIcon } from "../solar";
+import { readLocalApi } from "../../localApi";
 import { useProjects } from "../../state/entities";
 import { useSuperRooms } from "./roomDirectory";
 
@@ -24,7 +25,19 @@ export function RoomSidebarLinks({
         to="/super-room/$roomEnvironmentId/$projectId"
         params={{ roomEnvironmentId: environmentId, projectId }}
         activeProps={{ "aria-current": "page", className: "bg-sidebar-row-hover" }}
-        className="mx-1 flex min-h-9 items-center gap-2 rounded-md px-2 text-sm font-medium hover:bg-sidebar-row-hover"
+        onContextMenu={async (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          const link = event.currentTarget;
+          const action = await readLocalApi()
+            ?.contextMenu.show([{ id: "open", label: gt("Open") }], {
+              x: event.clientX,
+              y: event.clientY,
+            })
+            .catch(() => null);
+          if (action === "open" && link.isConnected) link.click();
+        }}
+        className="mx-1 flex select-none min-h-9 items-center gap-2 rounded-md px-2 text-sm font-medium hover:bg-sidebar-row-hover"
       >
         <MessagesSquareIcon className="size-4 shrink-0" aria-hidden="true" />
         <span className="truncate">{name}</span>

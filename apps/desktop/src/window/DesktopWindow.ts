@@ -1,5 +1,6 @@
 import { isSameOriginRendererNavigation } from "./rendererNavigation.ts";
 export { isSameOriginRendererNavigation } from "./rendererNavigation.ts";
+import { contextMenuLabels } from "./contextMenuLabels.ts";
 import { browserContextMenuPrefix } from "./browserContextMenu.ts";
 import * as StackPopout from "../preview/PreviewSessionPopout.ts";
 import * as Clock from "effect/Clock";
@@ -241,6 +242,12 @@ export const make = Effect.gen(function* () {
   const primaryPaste = yield* DesktopPrimaryPaste.DesktopPrimaryPaste;
   const desktopSettings = yield* DesktopAppSettings.DesktopAppSettings;
   const clientSettings = yield* DesktopClientSettings.DesktopClientSettings;
+  let menuLanguage: string | undefined;
+  yield* clientSettings.onCommitted((settings) => {
+    menuLanguage = settings.language;
+  });
+  const initialSettings = yield* clientSettings.get.pipe(Effect.catch(() => Effect.succeedNone));
+  menuLanguage ??= Option.getOrElse(initialSettings, () => DEFAULT_CLIENT_SETTINGS).language;
   const electronApp = yield* ElectronApp.ElectronApp;
   const rendererHistory = yield* DesktopRendererHistory.DesktopRendererHistory;
   const backendReadyRef = yield* Ref.make(false);
@@ -508,7 +515,10 @@ export const make = Effect.gen(function* () {
         // Right-clicking a guest may leave native editing roles targeting the host renderer.
         contents.focus();
 
-        const menuTemplate = browserContextMenuPrefix(contents, isBrowserContents);
+        const labels = contextMenuLabels(menuLanguage ?? DEFAULT_CLIENT_SETTINGS.language, () =>
+          Electron.app.getPreferredSystemLanguages(),
+        );
+        const menuTemplate = browserContextMenuPrefix(contents, isBrowserContents, labels.reload);
 
         if (params.misspelledWord) {
           for (const suggestion of params.dictionarySuggestions.slice(0, 5)) {
@@ -520,7 +530,7 @@ export const make = Effect.gen(function* () {
             });
           }
           if (params.dictionarySuggestions.length === 0) {
-            menuTemplate.push({ label: "No suggestions", enabled: false });
+            menuTemplate.push({ label: labels.noSuggestions, enabled: false });
           }
           menuTemplate.push({ type: "separator" });
         }
@@ -528,7 +538,7 @@ export const make = Effect.gen(function* () {
         if (Option.isSome(ElectronShell.parseSafeExternalUrl(params.linkURL))) {
           menuTemplate.push(
             {
-              label: "Copy Link",
+              label: labels.copyLink,
               click: () => {
                 void runPromise(electronShell.copyText(params.linkURL));
               },
@@ -541,7 +551,7 @@ export const make = Effect.gen(function* () {
         if (Option.isSome(mailtoAddress)) {
           menuTemplate.push(
             {
-              label: "Copy Email Address",
+              label: labels.copyEmail,
               click: () => {
                 void runPromise(electronShell.copyText(mailtoAddress.value));
               },
@@ -552,7 +562,7 @@ export const make = Effect.gen(function* () {
 
         if (params.mediaType === "image") {
           menuTemplate.push({
-            label: "Copy Image",
+            label: labels.copyImage,
             click: () => {
               void runPromise(
                 Effect.tryPromise(() => copyContextMenuImage(contents, params)).pipe(
@@ -565,10 +575,10 @@ export const make = Effect.gen(function* () {
         }
 
         menuTemplate.push(
-          { role: "cut", enabled: params.editFlags.canCut },
-          { role: "copy", enabled: params.editFlags.canCopy },
-          { role: "paste", enabled: params.editFlags.canPaste },
-          { role: "selectAll", enabled: params.editFlags.canSelectAll },
+          { role: "cut", label: labels.cut, enabled: params.editFlags.canCut },
+          { role: "copy", label: labels.copy, enabled: params.editFlags.canCopy },
+          { role: "paste", label: labels.paste, enabled: params.editFlags.canPaste },
+          { role: "selectAll", label: labels.selectAll, enabled: params.editFlags.canSelectAll },
         );
 
         void runPromise(
