@@ -1100,9 +1100,11 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
     if (card) {
       // P3-D + S2-15: the thread's line comments and browser annotations ride after the text (v1 legacy send); only those sent are cleared.
       const sentComments = reviewComments;
-      const outgoingText = appendSnapShotContextToMessage(lineComments.messageWith(text, sentComments), uploads.items);
       const sentAnnotations = browserAnnotations;
-      const outgoingText = lineComments.messageWith(previewAnnotations.messageWith(text, sentAnnotations), sentComments);
+      const outgoingText = appendSnapShotContextToMessage(
+        lineComments.messageWith(previewAnnotations.messageWith(text, sentAnnotations), sentComments),
+        uploads.items,
+      );
       // Text typed while the approval was being declined stays; failed sends preserve draft + largePastes.
       if (await followUp(card, outgoingText, { ...options, ...(sentAttachments.length > 0 ? { attachments: sentAttachments } : {}) })) {
         if (text) composer.recordSent(text);
