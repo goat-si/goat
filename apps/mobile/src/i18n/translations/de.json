@@ -7,6 +7,7 @@
   "9739b2af01240c7a": "Agenten den Zugriff auf das Gedächtnis erlauben",
   "20952a8af6213701": "Agenten in dieser Umgebung dürfen das Gedächtnis im Rahmen ihrer Berechtigungen nutzen. Die Freigabe zwischen Geräten wird separat verwaltet.",
   "2f890e1e55af5ae5": "Gedächtnis",
+  "3cc30b3af2b72eb4": "Erinnerungen durchsuchen",
   "d2d02339e50a2443": "Unterhaltungen speichern",
   "2f46e6da3ef449fa": "GOAT fasst abgeschlossene Unterhaltungen als Erinnerungen zusammen. Deaktivieren stoppt neue Zusammenfassungen. Gespeicherte Erinnerungen bleiben erhalten.",
   "7eed14b9c7fd7661": "Systemstandard",
@@ -90,6 +91,5 @@
   "61ee56caa5880fae": "Rechner des Ausführenden",
   "0158b772ab348c18": "Letzte Aktualisierung",
   "b949b3f1ed6bb373": "Bericht des Ausführenden erhalten",
-  "a7a2c522026264c0": "Bericht des Ausführenden fehlt",
-  "3cc30b3af2b72eb4": "Erinnerungen durchsuchen"
+  "a7a2c522026264c0": "Bericht des Ausführenden fehlt"
 }

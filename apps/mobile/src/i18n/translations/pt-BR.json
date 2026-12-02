@@ -7,6 +7,7 @@
   "9739b2af01240c7a": "Permitir que os agentes acessem a memória",
   "20952a8af6213701": "Permite que os agentes deste ambiente usem a memória dentro das permissões concedidas. O compartilhamento entre dispositivos é configurado separadamente.",
   "2f890e1e55af5ae5": "Memória",
+  "3cc30b3af2b72eb4": "Pesquisar na memória",
   "d2d02339e50a2443": "Lembrar conversas",
   "2f46e6da3ef449fa": "O GOAT resume conversas concluídas na memória. Desativar interrompe os novos resumos e mantém as memórias salvas.",
   "7eed14b9c7fd7661": "Padrão do sistema",
@@ -90,6 +91,5 @@
   "61ee56caa5880fae": "Máquina do agente executor",
   "0158b772ab348c18": "Última atualização",
   "b949b3f1ed6bb373": "Relatório do agente recebido",
-  "a7a2c522026264c0": "Relatório do agente ausente",
-  "3cc30b3af2b72eb4": "Pesquisar na memória"
+  "a7a2c522026264c0": "Relatório do agente ausente"
 }

@@ -7,6 +7,7 @@
   "9739b2af01240c7a": "Allow agent memory access",
   "20952a8af6213701": "Allow agents in this environment to use memory within their granted scope. This is separate from sharing memories between devices.",
   "2f890e1e55af5ae5": "Memory",
+  "3cc30b3af2b72eb4": "Search memory",
   "d2d02339e50a2443": "Remember conversations",
   "2f46e6da3ef449fa": "GOAT summarizes finished conversations into memory. Turning this off stops new summaries and keeps saved memories.",
   "7eed14b9c7fd7661": "System default",
@@ -90,6 +91,5 @@
   "61ee56caa5880fae": "Worker machine",
   "0158b772ab348c18": "Latest update",
   "b949b3f1ed6bb373": "Worker report received",
-  "a7a2c522026264c0": "Worker report missing",
-  "3cc30b3af2b72eb4": "Search memory"
+  "a7a2c522026264c0": "Worker report missing"
 }
