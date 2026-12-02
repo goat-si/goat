@@ -218,6 +218,7 @@ async fn b3_durable_receipts_replay_and_conflict_across_host_restart() {
 
         // Start a second run and stop it with a durable StopThread receipt.
         host.command(ClientFrame::SendInput {
+            machine: None,
             req_id: "s2".into(),
             client_request_id: "b3-run2".into(),
             thread_id: parent_id.clone(),
@@ -233,6 +234,7 @@ async fn b3_durable_receipts_replay_and_conflict_across_host_restart() {
         })
         .await;
         host.command(ClientFrame::StopThread {
+            machine: None,
             req_id: "st1".into(),
             client_request_id: "b3-stop-thread".into(),
             thread_id: parent_id.clone(),
@@ -327,6 +329,7 @@ async fn b3_durable_receipts_replay_and_conflict_across_host_restart() {
     // 3. Start a fresh run on parent, then replay old StopThread receipt: it MUST replay without
     // interrupting the newly active run.
     host.command(ClientFrame::SendInput {
+        machine: None,
         req_id: "s3".into(),
         client_request_id: "b3-run3".into(),
         thread_id: parent_id.clone(),
@@ -347,6 +350,7 @@ async fn b3_durable_receipts_replay_and_conflict_across_host_restart() {
         .filter(|c| matches!(c, FakeCall::Interrupt { .. }))
         .count();
     host.command(ClientFrame::StopThread {
+        machine: None,
         req_id: "st2".into(),
         client_request_id: "b3-stop-thread".into(),
         thread_id: parent_id.clone(),
@@ -432,6 +436,7 @@ async fn b6_merge_back_receipt_recovers_after_crash_across_restart() {
             .unwrap();
 
         host.command(ClientFrame::SendInput {
+            machine: None,
             req_id: "fs1".into(),
             client_request_id: "b6-fork-run".into(),
             thread_id: fork_id.clone(),
@@ -638,6 +643,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
     // Queue two human follow-ups BEFORE any child-completion wakes arrive.
     let human_1 = host
         .command(ClientFrame::SendInput {
+            machine: None,
             req_id: "h1".into(),
             client_request_id: "b5-human-1".into(),
             thread_id: parent_id.clone(),
@@ -652,6 +658,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
         .unwrap();
     let human_2 = host
         .command(ClientFrame::SendInput {
+            machine: None,
             req_id: "h2".into(),
             client_request_id: "b5-human-2".into(),
             thread_id: parent_id.clone(),
@@ -821,6 +828,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
     // Human steer still enters active run immediately even while child wakes are queued.
     let steer_id = host
         .command(ClientFrame::SendInput {
+            machine: None,
             req_id: "st1".into(),
             client_request_id: "b5-human-steer".into(),
             thread_id: parent_id.clone(),
@@ -895,6 +903,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
     .await;
 
     host.command(ClientFrame::StopThread {
+        machine: None,
         req_id: "stop-hold".into(),
         client_request_id: "b5-stop-holds-both".into(),
         thread_id: parent_id.clone(),
@@ -954,6 +963,7 @@ async fn c2_promote_to_steer_fails_closed_after_stop_and_non_steerable_with_zero
 
     let input = host
         .command(ClientFrame::SendInput {
+            machine: None,
             req_id: "r2".into(),
             client_request_id: "c2-send".into(),
             thread_id: id.clone(),
@@ -969,6 +979,7 @@ async fn c2_promote_to_steer_fails_closed_after_stop_and_non_steerable_with_zero
 
     // Stop the active turn (engine holds interrupt so run.stopping == true).
     host.command(ClientFrame::StopThread {
+        machine: None,
         req_id: "r4".into(),
         client_request_id: "c2-stop".into(),
         thread_id: id.clone(),
@@ -1060,6 +1071,7 @@ async fn c2_promote_to_steer_fails_closed_after_stop_and_non_steerable_with_zero
     eventually("thread 2 turn active", || fake.active_turn(&id2).is_some()).await;
     let input2 = host
         .command(ClientFrame::SendInput {
+            machine: None,
             req_id: "r8".into(),
             client_request_id: "c2-send-nosteer".into(),
             thread_id: id2.clone(),
