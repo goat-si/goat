@@ -36,6 +36,11 @@
   "fa19046edd6cfbd4": "Appearance",
   "afda415d2d75a5d3": "Chat",
   "560997ace98edc9f": "Navigation tabs",
+  "ab94a098e562cedc": "Close navigation rail",
+  "f2d004982f8d8538": "Collapse navigation rail",
+  "55d2990daffe13fd": "Expand navigation rail",
+  "4a00305dda1a153e": "New chat",
+  "7e37b307eeb4c94e": "New thread",
   "0bcc63fce8f612b5": "Keyboard",
   "af4b7734da1d5ce7": "Voice",
   "2632f324dc2d9c48": "Agents",
@@ -90,10 +95,5 @@
   "61ee56caa5880fae": "Worker machine",
   "0158b772ab348c18": "Latest update",
   "b949b3f1ed6bb373": "Worker report received",
-  "a7a2c522026264c0": "Worker report missing",
-  "ab94a098e562cedc": "Close navigation rail",
-  "f2d004982f8d8538": "Collapse navigation rail",
-  "55d2990daffe13fd": "Expand navigation rail",
-  "4a00305dda1a153e": "New chat",
-  "7e37b307eeb4c94e": "New thread"
+  "a7a2c522026264c0": "Worker report missing"
 }

@@ -36,6 +36,11 @@
   "fa19046edd6cfbd4": "Aparência",
   "afda415d2d75a5d3": "Chat",
   "560997ace98edc9f": "Abas de navegação",
+  "ab94a098e562cedc": "Fechar barra de navegação",
+  "f2d004982f8d8538": "Recolher barra de navegação",
+  "55d2990daffe13fd": "Expandir barra de navegação",
+  "4a00305dda1a153e": "Nova conversa",
+  "7e37b307eeb4c94e": "Nova conversa",
   "0bcc63fce8f612b5": "Teclado",
   "af4b7734da1d5ce7": "Voz",
   "2632f324dc2d9c48": "Agentes",
@@ -90,10 +95,5 @@
   "61ee56caa5880fae": "Máquina do agente executor",
   "0158b772ab348c18": "Última atualização",
   "b949b3f1ed6bb373": "Relatório do agente recebido",
-  "a7a2c522026264c0": "Relatório do agente ausente",
-  "ab94a098e562cedc": "Fechar barra de navegação",
-  "f2d004982f8d8538": "Recolher barra de navegação",
-  "55d2990daffe13fd": "Expandir barra de navegação",
-  "4a00305dda1a153e": "Nova conversa",
-  "7e37b307eeb4c94e": "Nova conversa"
+  "a7a2c522026264c0": "Relatório do agente ausente"
 }

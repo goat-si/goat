@@ -36,6 +36,11 @@
   "fa19046edd6cfbd4": "Apariencia",
   "afda415d2d75a5d3": "Chat",
   "560997ace98edc9f": "Pestañas de navegación",
+  "ab94a098e562cedc": "Cerrar la barra de navegación",
+  "f2d004982f8d8538": "Contraer la barra de navegación",
+  "55d2990daffe13fd": "Expandir la barra de navegación",
+  "4a00305dda1a153e": "Nuevo chat",
+  "7e37b307eeb4c94e": "Nuevo hilo",
   "0bcc63fce8f612b5": "Teclado",
   "af4b7734da1d5ce7": "Voz",
   "2632f324dc2d9c48": "Agentes",
@@ -90,10 +95,5 @@
   "61ee56caa5880fae": "Equipo del agente de trabajo",
   "0158b772ab348c18": "Última actualización",
   "b949b3f1ed6bb373": "Informe del agente recibido",
-  "a7a2c522026264c0": "Falta el informe del agente",
-  "ab94a098e562cedc": "Cerrar la barra de navegación",
-  "f2d004982f8d8538": "Contraer la barra de navegación",
-  "55d2990daffe13fd": "Expandir la barra de navegación",
-  "4a00305dda1a153e": "Nuevo chat",
-  "7e37b307eeb4c94e": "Nuevo hilo"
+  "a7a2c522026264c0": "Falta el informe del agente"
 }
