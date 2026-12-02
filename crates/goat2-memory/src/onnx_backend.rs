@@ -388,7 +388,7 @@ impl BekkoInferenceBackend for OrtBekkoInferenceBackend {
                             )));
                         }
 
-                        for item_idx in 0..batch_len {
+                        for (item_idx, encoding) in encodings.iter().enumerate() {
                             let mut pooled = vec![0.0f32; BEKKO_EMBEDDING_DIM];
                             let mut mask_sum = 0.0f32;
                             for tok_idx in 0..seq_len {
@@ -407,7 +407,7 @@ impl BekkoInferenceBackend for OrtBekkoInferenceBackend {
                                 *slot /= denom;
                             }
                             l2_normalize(&mut pooled);
-                            combined.add(&encodings[item_idx], &pooled);
+                            combined.add(encoding, &pooled);
                         }
                     }
                     [b_i64, h_i64]
@@ -431,11 +431,11 @@ impl BekkoInferenceBackend for OrtBekkoInferenceBackend {
                             )));
                         }
 
-                        for item_idx in 0..batch_len {
+                        for (item_idx, encoding) in encodings.iter().enumerate() {
                             let base = item_idx * hidden;
                             let mut vec = data[base..base + BEKKO_EMBEDDING_DIM].to_vec();
                             l2_normalize(&mut vec);
-                            combined.add(&encodings[item_idx], &vec);
+                            combined.add(encoding, &vec);
                         }
                     }
                     _ => {
