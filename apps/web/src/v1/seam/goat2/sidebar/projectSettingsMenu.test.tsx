@@ -237,8 +237,11 @@ describe("W8-5b: sidebar thread menu 'project-settings' wired to live Settings â
       settingsSearch: { projectId: "proj-beta" },
     });
 
+    // Settings routes load lazily since the renderer bundle split; wait for the page to mount.
+    await vi.waitFor(() => {
+      expect(container.querySelector('[data-settings-page="projects"]')).not.toBeNull();
+    });
     const projectsPage = container.querySelector('[data-settings-page="projects"]');
-    expect(projectsPage).not.toBeNull();
     const projectSelect = projectsPage!.querySelector<HTMLSelectElement>('select[aria-label="Project"]');
     expect(projectSelect?.value).toBe("proj-beta");
     expect(projectsPage!.querySelector('section[aria-label="Beta Service settings"]')).not.toBeNull();
