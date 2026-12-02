@@ -400,6 +400,7 @@ type SidebarThreadRowProps = {
   launchGroup?: ReactNode;
   launchToggle?: ReactNode;
   relationshipStatus?: string | undefined;
+  relationshipAction?: ReactNode;
   onOpenDelegatedChild: (threadRef: ScopedThreadRef) => void;
   onStopDelegatedChild: (threadRef: ScopedThreadRef) => void;
   onDelegatedChildContextMenu: (
@@ -1359,6 +1360,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                       )
                     ) : null}
                   </span>
+                  {props.relationshipAction}
                   {props.settlementSupported || showSnoozeButton || hasUnsentDraft ? (
                     <span
                       className={cn(

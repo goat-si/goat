@@ -27,7 +27,7 @@ import { foldSearchQuery, rankMessageMatches } from "@goat/shared/paletteSearch"
 import { projectSettledLaunchShelf } from "../../../components/sidebar/settledLaunchShelf.ts";
 import { SidebarSectionHeader } from "../../../components/sidebar/SidebarListMarkers.tsx";
 import { SidebarPriorityHeader } from "../../../components/sidebar/SidebarPriorityHeader.tsx";
-import { buildSidebarSubagentIndex, canStopSidebarDelegatedChild, searchSidebarThreads, sortPriorityThreadsForSidebar, type SidebarSection } from "../../../components/Sidebar.logic.ts";
+import { buildSidebarSubagentIndex, searchSidebarThreads, sortPriorityThreadsForSidebar, type SidebarSection } from "../../../components/Sidebar.logic.ts";
 import { isInSidebarProjectScope } from "../../../components/sidebar/projectScope.ts";
 import { completeSidebarRouteReveal, resolveSidebarRouteReveal } from "../../../components/sidebar/routeReveal.ts";
 import { findForMessageMatch } from "../../../components/chat/threadFindStore.ts";
@@ -41,7 +41,8 @@ import { SIDEBAR_DRAG_DISTANCE, SidebarPointerSensor } from "../../../components
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { cardEnvironmentId, cardShell, projectFolderOf, type Goat2SidebarCard } from "./cardShell.ts";
 import { foldLaunchedThreadsByFamily } from "./launchFoldFamilies.ts";
-import { buildChildNavigation, childRowStatus } from "./childNavigation.ts";
+import { buildChildNavigation, canStopTaskChild, childRowStatus } from "./childNavigation.ts";
+import { ChildStopButton } from "./ChildStopButton.tsx";
 import { InThreadSidebar } from "./inThreadSidebar.ts";
 import { showContextMenuFallback } from "../../../contextMenuFallback.ts";
 import { CustomSnoozeDialogHost } from "../../../components/CustomSnoozeDialog.tsx";
@@ -524,8 +525,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const stopDelegatedChild = (threadRef: ScopedThreadRef) => {
     const childId = threadIdOf(threadRef);
     const childCard = cards[childId];
-    const childShell = childCard ? cardShell(childCard, cards) : null;
-    if (stoppingDelegatedChildKeyRef.current !== null || !childShell || !canStopSidebarDelegatedChild(childShell)) return;
+    if (stoppingDelegatedChildKeyRef.current !== null || !childCard || !canStopTaskChild(childCard)) return;
     const key = scopedThreadKey(threadRef);
     stoppingDelegatedChildKeyRef.current = key;
     setStoppingDelegatedChildKey(key);
@@ -538,8 +538,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     const childId = threadIdOf(threadRef);
     const childCard = cards[childId];
     const childShell = childCard ? cardShell(childCard, cards) : null;
-    if (!childShell) return;
-    const items = delegatedChildMenuItems(childShell, { isStopping: stoppingDelegatedChildKeyRef.current !== null });
+    if (!childShell || !childCard) return;
+    const items = delegatedChildMenuItems(childShell, { isStopping: stoppingDelegatedChildKeyRef.current !== null, canStop: canStopTaskChild(childCard) });
     void showContextMenuFallback(items, position).then((picked) => {
       if (picked === "open") props.onOpenThread(childId);
       else if (picked === "stop") stopDelegatedChild(threadRef);
@@ -650,6 +650,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
           openSubagent={null}
           childAttention={childAttentionOf(key)}
           relationshipStatus={parentKey === undefined ? undefined : childRowStatus(card)}
+          relationshipAction={parentKey !== undefined && canStopTaskChild(card) ? <ChildStopButton threadRef={scopeThreadRef(thread.environmentId, thread.id)} title={card.title} parentTitle={cardByKey.get(parentKey)?.title ?? "parent"} selected={key === selectedKey} stopping={key === stoppingDelegatedChildKey} disabled={stoppingDelegatedChildKey !== null} onStop={delegatedHandlers.stop} /> : undefined}
           launchToggle={children?.length ? <button type="button" aria-label={`${expanded ? "Collapse" : "Expand"} children of ${card.title}`} aria-expanded={expanded}
             onPointerDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); groups.toggle(key); }}
             className="inline-flex size-5 shrink-0 items-center justify-center rounded hover:bg-sidebar-row-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
@@ -661,9 +662,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
           onOpenDelegatedChild={handleOpenThreadRef}
           onStopDelegatedChild={delegatedHandlers.stop}
           onDelegatedChildContextMenu={delegatedHandlers.contextMenu}
-          isStoppingOpenSubagent={
-            false
-          }
+          isStoppingOpenSubagent={false}
           variant="card"
           navigationParent={parentKey ?? (section === "settled" || section === "snoozed" ? `shelf:${section}` : undefined)}
           variantAction={variantAction}
@@ -695,7 +694,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
           onCancelRename={handleCancelRename}
           isRenaming={renaming?.key === key}
           renamingTitle={renaming?.key === key ? renaming.title : ""}
-          onContextMenu={handleRowContextMenu}
+          onContextMenu={parentKey !== undefined && canStopTaskChild(card) ? delegatedHandlers.contextMenu : handleRowContextMenu}
           onSettle={handleSettle}
           onActionSweepStart={noop}
           onUnsettle={handleUnsettle}
