@@ -2,7 +2,7 @@
 // v1-boundary surfaces over the host's fleet feed.
 import type { ReactNode } from "react";
 import * as P from "../paper/parts.tsx";
-import { V1Boundary, V1FleetScreen, V1FleetSidebar } from "@v1/surfaces";
+import { V1Boundary, V1FleetScreen, V1FleetSidebar, targetNewThreadMachine } from "@v1/surfaces";
 import type { UiState, UiStore } from "../ui-state/uiState.ts";
 import { useFleetFeed } from "./useFleetFeed.ts";
 import { useFleetControlSync } from "./fleetControlClient.ts";
@@ -120,6 +120,7 @@ export function FleetMode(props: { readonly ui: UiState; readonly setUi: UiStore
         <V1FleetScreen snapshot={fleetControl.snapshot} unavailable={feed.unavailable} live={feed.live}
           tab={ui.fleetTab ?? "table"} onTab={(tab) => setUi({ fleetTab: tab })}
           selectedMachineId={selected} onSelectMachine={setSelected} onOpenSettings={(machineId) => openSettings(machineId)}
+          onNewThread={(machineId) => { const machine = machines.slice(1).find((m) => m.status.machine.nodeId === machineId)?.status.machine; if (machine) { targetNewThreadMachine(machine); setUi({ mode: "threads", threadId: null }); onDismissOverlay?.(); } }}
           controlPlane={fleetControl.controlPlane}
           onCordonMachine={fleetControl.onCordonMachine}
           onDrainMachine={fleetControl.onDrainMachine}

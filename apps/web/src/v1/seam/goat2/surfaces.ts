@@ -184,7 +184,7 @@ export const NewThreadHero: typeof Api.NewThreadHero = Hero;
 export { NewThreadToolbar } from "./NewThreadToolbar.tsx";
 export { NewThreadCanvas } from "./NewThreadCanvas.tsx";
 export { NewThreadDetailsToggle } from "./NewThreadDetailsToggle.tsx";
-export { resetNewThreadWorkspace } from "./newThreadDraft.ts";
+export { resetNewThreadWorkspace, targetNewThreadMachine } from "./newThreadDraft.ts";
 export { V1CommandPalette } from "./palette/V1CommandPalette.tsx";
 export { resolveHostThreadSearcher } from "./palette/search.ts";
 export const usePublishHostProjects: typeof Api.usePublishHostProjects = usePublishProjects;

@@ -9,7 +9,7 @@ import { OrchestrationProjectShell, type ModelSelection, type ProjectId, type Sc
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { useSyncExternalStore } from "react";
-import type { Project as WireProject, WorkspaceStrategy } from "@goat2/contracts-rs";
+import type { MachineRef, Project as WireProject, WorkspaceStrategy } from "@goat2/contracts-rs";
 import { GOAT2_ENVIRONMENT_ID } from "./environment";
 import { resolveNewDraftStartFromOrigin } from "../../lib/chatThreadActions";
 import { useRightPanelStore } from "../../rightPanelStore";
@@ -50,6 +50,7 @@ export const GOAT2_SCRATCH_PROJECT: EnvironmentProject = {
 };
 
 interface NewThreadDraftState {
+  readonly machine: MachineRef | null;
   /** The chosen project; null = not chosen yet (the newest project, else no project). */
   readonly projectId: ProjectId | null;
   /** v1's logical project key for the chosen project (draft session). */
@@ -122,7 +123,7 @@ function writePersistedLastUsedProjectId(projectId: ProjectId): void {
   }
 }
 
-let state: NewThreadDraftState = { projectId: null, logicalProjectKey: null, hostProjects: [], projectsUnavailable: null, workspace: LOCAL_WORKSPACE };
+let state: NewThreadDraftState = { machine: null, projectId: null, logicalProjectKey: null, hostProjects: [], projectsUnavailable: null, workspace: LOCAL_WORKSPACE };
 const listeners = new Set<() => void>();
 function set(next: NewThreadDraftState) { state = next; for (const l of listeners) l(); }
 const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };
@@ -134,7 +135,12 @@ export function __resetNewThreadDraftForTests(): void {
   workspaceExplicit = false;
   listed = null;
   sessionCache = null;
-  set({ projectId: null, logicalProjectKey: null, hostProjects: [], projectsUnavailable: null, workspace: LOCAL_WORKSPACE });
+  set({ machine: null, projectId: null, logicalProjectKey: null, hostProjects: [], projectsUnavailable: null, workspace: LOCAL_WORKSPACE });
+}
+
+export function targetNewThreadMachine(machine: MachineRef) {
+  workspaceExplicit = false;
+  set({ ...state, machine, projectId: GOAT2_SCRATCH_PROJECT_ID, logicalProjectKey: null, workspace: LOCAL_WORKSPACE });
 }
 
 let listed: { from: ReadonlyArray<WireProject>; projects: ReadonlyArray<EnvironmentProject> } | null = null;
@@ -169,7 +175,7 @@ export function targetNewThread(projectRef: ScopedProjectRef, logicalProjectKey:
   // defaults: GOAT 2's one draft seeds its workspace from defaultThreadEnvMode whenever the effective project changes.
   const before = newThreadProject(state).id;
   writePersistedLastUsedProjectId(projectRef.projectId);
-  const next = { ...state, projectId: projectRef.projectId, logicalProjectKey };
+  const next = { ...state, machine: null, projectId: projectRef.projectId, logicalProjectKey };
   const after = newThreadProject(next);
   if (after.id === before) {
     set(next);
@@ -205,7 +211,7 @@ export function resetNewThreadWorkspace() {
   writePersistedLastUsedProjectId(current.id);
   workspaceExplicit = false;
   const desired = defaultWorkspaceForProject(current);
-  if (!sameWorkspace(state.workspace, desired)) set({ ...state, workspace: desired });
+  if (state.machine !== null || !sameWorkspace(state.workspace, desired)) set({ ...state, machine: null, workspace: desired });
 }
 /** v1 setDraftThreadContext for the new thread's workspace (only the keys given change). */
 export function setNewThreadWorkspace(patch: Partial<NewThreadWorkspace>) {
