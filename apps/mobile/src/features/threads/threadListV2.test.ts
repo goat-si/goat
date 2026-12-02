@@ -30,6 +30,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import type { PendingNewTask } from "../../state/use-pending-new-tasks";
 import { makeRawThreadShell, makeThreadShellFixture } from "../../test-fixtures";
 import { threadJumpTarget } from "../keyboard/threadKeyboardShortcuts";
+import { remoteMachineKey } from "../fleet/threadMachine";
 import {
   buildThreadListV2Items,
   buildThreadListV2ListItems,
@@ -56,6 +57,21 @@ function makeThread(
 }
 
 const NOW = "2026-06-02T00:00:00.000Z";
+
+it("filters remote cards by machine while retaining their paired transport", () => {
+  const threads = ["alpha", "beta"].map((nodeId) =>
+    makeThread({ id: ThreadId.make(`goat2-remote:${nodeId}:shared`), title: nodeId }),
+  );
+  const layout = buildThreadListV2Items({
+    threads,
+    environmentId: remoteMachineKey(environmentId, "beta"),
+    searchQuery: "",
+    now: NOW,
+  });
+  expect(layout.items.map((item) => [item.thread.id, item.thread.environmentId])).toEqual([
+    ["goat2-remote:beta:shared", environmentId],
+  ]);
+});
 
 describe("resolveThreadListV2SnoozeMenuSelection", () => {
   it("recomputes the environment's presets instead of using old timestamps", () => {

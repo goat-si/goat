@@ -180,6 +180,7 @@ const projectCard = (
   );
   return {
     ...projected,
+    remoteMachine: machine,
     id: scopedThreadId,
     projectId: scopedProjectId,
     lineage: {

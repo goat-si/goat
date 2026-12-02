@@ -1,3 +1,4 @@
+import { threadMachineKey } from "../fleet/threadMachine";
 import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@goat/client-runtime/environment";
 import {
@@ -109,10 +110,7 @@ function InboxLoadingSkeleton() {
       className="gap-3"
     >
       {[0, 1, 2].map((index) => (
-        <View
-          key={index}
-          className="gap-3 rounded-[20px] border border-border bg-card p-4"
-        >
+        <View key={index} className="gap-3 rounded-[20px] border border-border bg-card p-4">
           <View className="flex-row items-center gap-2">
             <View className="size-4 rounded-full bg-subtle-strong" />
             <View className="h-3 w-36 rounded-full bg-subtle-strong" />
@@ -193,9 +191,7 @@ function DemoInboxCard(props: {
               onPress={handleAction}
               className="min-h-[44px] items-center justify-center rounded-full bg-grouped-card px-4 py-2 active:opacity-80"
             >
-              <Text className="font-goat-medium text-[14px] text-foreground">
-                {gt("Decline")}
-              </Text>
+              <Text className="font-goat-medium text-[14px] text-foreground">{gt("Decline")}</Text>
             </Pressable>
           </View>
         </>
@@ -372,7 +368,7 @@ function FocusedInboxContent(props: {
 
   const [viewMode, setViewMode] = useState<InboxViewMode>("grouped");
   const [kindFilter, setKindFilter] = useState<InboxKindFilter>("all");
-  const [machineFilterId, setMachineFilterId] = useState<EnvironmentId | null>(null);
+  const machineFilterId = fleetUi.selectedEnvironmentId;
   const [fleetSheetOpen, setFleetSheetOpen] = useState(false);
   const [unreachableExpanded, setUnreachableExpanded] = useState(false);
   const [expandedItemId, setExpandedItemId] = useState<string | null>(null);
@@ -596,7 +592,12 @@ function FocusedInboxContent(props: {
   });
 
   const filteredQueue = queue.filter((item) => {
-    if (machineFilterId !== null && item.ref.environmentId !== machineFilterId) return false;
+    if (
+      machineFilterId !== null &&
+      threadMachineKey({ environmentId: item.ref.environmentId, id: item.ref.threadId }) !==
+        machineFilterId
+    )
+      return false;
     if (kindFilter !== "all" && item.kind !== kindFilter) return false;
     return true;
   });
@@ -611,14 +612,18 @@ function FocusedInboxContent(props: {
     }
   >();
   for (const item of filteredQueue) {
-    const key = String(item.ref.environmentId);
+    const key = String(
+      threadMachineKey({ environmentId: item.ref.environmentId, id: item.ref.threadId }),
+    );
     const existing = groupedMachineMap.get(key);
     if (existing) {
       existing.items.push(item);
     } else {
       groupedMachineMap.set(key, {
-        environmentId: item.ref.environmentId,
-        label: resolveMachineLabel(item.ref.environmentId),
+        environmentId: key as EnvironmentId,
+        label:
+          fleetMachines.find((machine) => machine.environmentId === key)?.label ??
+          resolveMachineLabel(item.ref.environmentId),
         items: [item],
       });
     }
@@ -654,9 +659,8 @@ function FocusedInboxContent(props: {
           ? gt("{count} with agents", { count: queue.length })
           : null;
 
-  const uniqueErrorEnvCount = new Set(
-    state.errors.map((entry) => String(entry.ref.environmentId)),
-  ).size;
+  const uniqueErrorEnvCount = new Set(state.errors.map((entry) => String(entry.ref.environmentId)))
+    .size;
   // Collapse unreachable machines into 1 banner when multiple machines fail or items are waiting;
   // expand automatically only when a single error is the sole item on screen.
   const showUnreachableDetails =
@@ -692,12 +696,17 @@ function FocusedInboxContent(props: {
 
   const currentMatchesFilters =
     current !== null &&
-    (machineFilterId === null || current.ref.environmentId === machineFilterId) &&
+    (machineFilterId === null ||
+      threadMachineKey({ environmentId: current.ref.environmentId, id: current.ref.threadId }) ===
+        machineFilterId) &&
     (kindFilter === "all" || current.kind === kindFilter);
 
   const onlineMachineCount = computeFleetCounts(fleetMachines).online;
   const activeMachineLabel =
-    machineFilterId !== null ? resolveMachineLabel(machineFilterId) : null;
+    machineFilterId !== null
+      ? (fleetMachines.find((machine) => machine.environmentId === machineFilterId)?.label ??
+        resolveMachineLabel(machineFilterId))
+      : null;
 
   const itemTitleOf = (item: DecisionItem): string =>
     item.kind === "approval"
@@ -862,11 +871,7 @@ function FocusedInboxContent(props: {
 
           {props.demo.enabled ? (
             props.demo.inbox.map((item) => (
-              <DemoInboxCard
-                key={item.id}
-                item={item}
-                onAction={dismissMobileDemoInboxItem}
-              />
+              <DemoInboxCard key={item.id} item={item} onAction={dismissMobileDemoInboxItem} />
             ))
           ) : (
             <>
@@ -1075,9 +1080,7 @@ function FocusedInboxContent(props: {
                         )}
                       />
                       <Button
-                        label={
-                          responding ? gt("Waiting for thread update…") : gt("Submit answers")
-                        }
+                        label={responding ? gt("Waiting for thread update…") : gt("Submit answers")}
                         fullWidth
                         tone={answers ? "primary" : "secondary"}
                         disabled={
@@ -1215,9 +1218,7 @@ function FocusedInboxContent(props: {
                         return (
                           <View
                             key={item.id}
-                            className={cn(
-                              index > 0 ? "border-t border-border-subtle" : undefined,
-                            )}
+                            className={cn(index > 0 ? "border-t border-border-subtle" : undefined)}
                           >
                             <Pressable
                               testID={`inbox-group-row-${item.id}`}
@@ -1235,10 +1236,7 @@ function FocusedInboxContent(props: {
                                 >
                                   {title}
                                 </Text>
-                                <Text
-                                  numberOfLines={1}
-                                  className="text-xs text-foreground-muted"
-                                >
+                                <Text numberOfLines={1} className="text-xs text-foreground-muted">
                                   {kindLabel} · {item.routing.threadTitle ?? gt("GOAT")}
                                 </Text>
                               </View>
@@ -1514,7 +1512,6 @@ function FocusedInboxContent(props: {
         allowAllOption
         onClose={() => setFleetSheetOpen(false)}
         onSelectMachine={(environmentId) => {
-          setMachineFilterId(environmentId);
           selectFleetMachine(environmentId);
         }}
         onTogglePin={togglePinFleetMachine}

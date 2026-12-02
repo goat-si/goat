@@ -16,6 +16,7 @@ import {
 import type { ThreadListFilters } from "../../persistence/mobile-preferences";
 import { updateMobilePreferencesAtom } from "../../state/preferences";
 import type { HomeProjectSortOrder } from "./homeThreadList";
+import { selectFleetMachine, useFleetUiState } from "../fleet/fleetModel";
 
 export interface HomeListOptions {
   readonly selectedEnvironmentId: EnvironmentId | null;
@@ -72,14 +73,15 @@ export function HomeListOptionsProvider({
 }
 
 export function useHomeListOptions(availableEnvironmentIds: ReadonlySet<EnvironmentId>) {
+  const fleetUi = useFleetUiState();
   const shared = useContext(HomeListOptionsContext);
   const [localOptions, setLocalOptions] = useState<HomeListOptions>(defaultHomeListOptions);
   const options = shared?.options ?? localOptions;
   const setOptions = shared?.setOptions ?? setLocalOptions;
   const selectedEnvironmentId =
-    options.selectedEnvironmentId !== null &&
-    availableEnvironmentIds.has(options.selectedEnvironmentId)
-      ? options.selectedEnvironmentId
+    fleetUi.selectedEnvironmentId !== null &&
+    availableEnvironmentIds.has(fleetUi.selectedEnvironmentId)
+      ? fleetUi.selectedEnvironmentId
       : null;
   const availableOptions =
     selectedEnvironmentId === options.selectedEnvironmentId
@@ -91,6 +93,7 @@ export function useHomeListOptions(availableEnvironmentIds: ReadonlySet<Environm
   };
 
   const setSelectedEnvironmentId = (value: EnvironmentId | null) => {
+    selectFleetMachine(value);
     setOptions((current) => ({ ...current, selectedEnvironmentId: value }));
   };
   const setSelectedProjectKey = (value: string | null) => {

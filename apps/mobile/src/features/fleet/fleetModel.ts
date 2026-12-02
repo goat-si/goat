@@ -2,6 +2,7 @@ import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
 import { isThreadWorking } from "@goat/client-runtime/state/thread-inbox";
 import type { EnvironmentId } from "@goat/contracts";
 import { useSyncExternalStore } from "react";
+import { machineTransportId, threadMachineKey } from "./threadMachine";
 
 import { defaultHotShellKvStore, type HotShellKvStore } from "../../persistence/hot-shell-store";
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -93,9 +94,7 @@ export function fleetMachineIsOnline(machine: FleetMachineSummary): boolean {
 
 export function fleetMachineIsOffline(machine: FleetMachineSummary): boolean {
   return (
-    machine.status === "offline" ||
-    machine.status === "sleeping" ||
-    machine.status === "error"
+    machine.status === "offline" || machine.status === "sleeping" || machine.status === "error"
   );
 }
 
@@ -316,7 +315,10 @@ export interface FleetThreadActivityLike {
   readonly interactionMode?: EnvironmentThreadShell["interactionMode"];
   readonly latestRun?: EnvironmentThreadShell["latestRun"];
   readonly runtime?: EnvironmentThreadShell["runtime"];
-  readonly source?: EnvironmentThreadShell["source"];
+  readonly source?: Pick<
+    EnvironmentThreadShell["source"],
+    "status" | "pendingRuntimeRequest" | "remoteMachine"
+  >;
 }
 
 export interface FleetActivityInput {
@@ -360,11 +362,12 @@ export function isFleetThreadWorking(thread: FleetThreadActivityLike): boolean {
 
 export function computeFleetActivityCounts(activity: FleetActivityInput): FleetActivityCounts {
   const waitingKeys = new Set<string>();
+  const runningKeys = new Set<string>();
   const waitingByEnv = new Map<string, number>();
   const runningByEnv = new Map<string, number>();
 
   for (const ref of activity.inboxRefs ?? []) {
-    const envKey = String(ref.environmentId);
+    const envKey = String(threadMachineKey({ environmentId: ref.environmentId, id: ref.threadId }));
     const threadKey = `${envKey}:${String(ref.threadId)}`;
     if (waitingKeys.has(threadKey)) continue;
     waitingKeys.add(threadKey);
@@ -373,13 +376,18 @@ export function computeFleetActivityCounts(activity: FleetActivityInput): FleetA
 
   for (const thread of activity.threads ?? []) {
     if (thread.archivedAt !== null || thread.deletedAt !== null) continue;
-    const envKey = String(thread.environmentId);
+    const envKey = String(threadMachineKey(thread));
     const threadKey = `${envKey}:${String(thread.id)}`;
     if (isFleetThreadWaiting(thread)) {
       if (waitingKeys.has(threadKey)) continue;
       waitingKeys.add(threadKey);
       waitingByEnv.set(envKey, (waitingByEnv.get(envKey) ?? 0) + 1);
-    } else if (!waitingKeys.has(threadKey) && isFleetThreadWorking(thread)) {
+    } else if (
+      !waitingKeys.has(threadKey) &&
+      !runningKeys.has(threadKey) &&
+      isFleetThreadWorking(thread)
+    ) {
+      runningKeys.add(threadKey);
       runningByEnv.set(envKey, (runningByEnv.get(envKey) ?? 0) + 1);
     }
   }
@@ -408,11 +416,26 @@ export function buildFleetMachineSummaries(
 ): ReadonlyArray<FleetMachineSummary> {
   const { waitingByEnv, runningByEnv } = computeFleetActivityCounts(activity);
   const offlineSet = activity.offlineEnvironmentIds;
-  return environments.map((env) => {
+  const remoteEnvironments = new Map<string, FleetEnvironmentInput>();
+  for (const thread of activity.threads ?? []) {
+    const machine = thread.source?.remoteMachine;
+    if (!machine) continue;
+    const key = threadMachineKey(thread);
+    const transport = environments.find((env) => env.environmentId === thread.environmentId);
+    if (!transport) continue;
+    remoteEnvironments.set(key, {
+      environmentId: key,
+      label: machine.name,
+      connectionState: transport.connectionState,
+      isEnabled: transport.isEnabled,
+    });
+  }
+  return [...environments, ...remoteEnvironments.values()].map((env) => {
     const id = String(env.environmentId);
-    const status = offlineSet?.has(id)
-      ? "offline"
-      : mapConnectionStateToFleetStatus(env.connectionState, env.isEnabled ?? true);
+    const status =
+      offlineSet?.has(id) || offlineSet?.has(machineTransportId(env.environmentId))
+        ? "offline"
+        : mapConnectionStateToFleetStatus(env.connectionState, env.isEnabled ?? true);
     return {
       environmentId: env.environmentId,
       label: env.label,
@@ -516,8 +539,10 @@ function persistFleetUiState(
 function syncFleetUiToSteadyShells(state: FleetUiState): void {
   syncingSteadyShells = true;
   try {
-    if (appAtomRegistry.get(focusedMachineIdAtom) !== state.selectedEnvironmentId) {
-      appAtomRegistry.set(focusedMachineIdAtom, state.selectedEnvironmentId);
+    const focus =
+      state.selectedEnvironmentId === null ? null : machineTransportId(state.selectedEnvironmentId);
+    if (appAtomRegistry.get(focusedMachineIdAtom) !== focus) {
+      appAtomRegistry.set(focusedMachineIdAtom, focus);
     }
     if (!sameEnvironmentIdList(appAtomRegistry.get(pinnedMachineIdsAtom), state.pinnedIds)) {
       appAtomRegistry.set(pinnedMachineIdsAtom, state.pinnedIds);
@@ -628,14 +653,20 @@ export function useFleetUiState(): FleetUiState {
 export function selectFleetMachine(environmentId: EnvironmentId | null) {
   syncingSteadyShells = true;
   try {
-    setFocusedMachine(appAtomRegistry, environmentId);
+    setFocusedMachine(
+      appAtomRegistry,
+      environmentId === null ? null : machineTransportId(environmentId),
+    );
   } finally {
     syncingSteadyShells = false;
   }
-  const nextRecent = sanitizeEnvironmentIdList(
-    appAtomRegistry.get(recentMachineIdsAtom),
-    MAX_RECENT_MACHINES,
-  );
+  const nextRecent =
+    environmentId === null
+      ? currentFleetUiState.recentIds
+      : [
+          environmentId,
+          ...currentFleetUiState.recentIds.filter((id) => id !== environmentId),
+        ].slice(0, MAX_RECENT_MACHINES);
   emitFleetUiState(
     {
       ...currentFleetUiState,

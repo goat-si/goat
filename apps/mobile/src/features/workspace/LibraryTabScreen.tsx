@@ -59,13 +59,28 @@ const MEMORY_TAXONOMY_ROWS: ReadonlyArray<LibraryRowSpec> = [
 ];
 
 const DEMO_FILES_ROWS: ReadonlyArray<LibraryRowSpec> = [
-  { id: "apps", icon: "folder.fill", title: "apps", subtitle: "desktop, engine-helper, mobile, web" },
+  {
+    id: "apps",
+    icon: "folder.fill",
+    title: "apps",
+    subtitle: "desktop, engine-helper, mobile, web",
+  },
   { id: "crates", icon: "folder.fill", title: "crates", subtitle: "14 folders" },
   { id: "design", icon: "folder.fill", title: "design" },
   { id: "docs", icon: "folder.fill", title: "docs" },
   { id: "pen", icon: "folder.fill", title: "pen" },
-  { id: "scripts", icon: "folder.fill", title: "scripts", subtitle: "lane-merge.sh, build-dev-app.sh" },
-  { id: "AGENTS.md", icon: "doc.text", title: "AGENTS.md", subtitle: "Edited 12 minutes ago · 18 KB" },
+  {
+    id: "scripts",
+    icon: "folder.fill",
+    title: "scripts",
+    subtitle: "lane-merge.sh, build-dev-app.sh",
+  },
+  {
+    id: "AGENTS.md",
+    icon: "doc.text",
+    title: "AGENTS.md",
+    subtitle: "Edited 12 minutes ago · 18 KB",
+  },
   { id: "Cargo.toml", icon: "doc.text", title: "Cargo.toml" },
 ];
 
@@ -87,7 +102,6 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
   const demoEnabled = demo.enabled && isMobilePreviewDemoAllowed();
 
   const [localSegment, setLocalSegment] = useState<LibrarySegment>("memory");
-  const [selectedEnvironmentId, setSelectedEnvironmentId] = useState<EnvironmentId | null>(null);
   const [fleetSheetOpen, setFleetSheetOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
@@ -95,9 +109,11 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
 
   const segment: LibrarySegment = demoEnabled ? demo.librarySegment : localSegment;
   const environments = workspace.environments;
-  const effectiveEnvId = selectedEnvironmentId ?? fleetUi.selectedEnvironmentId;
+  const effectiveEnvId = fleetUi.selectedEnvironmentId;
   const activeEnvironment =
-    environments.find((env) => env.environmentId === effectiveEnvId) ?? environments[0] ?? null;
+    effectiveEnvId === null
+      ? (environments[0] ?? null)
+      : (environments.find((env) => env.environmentId === effectiveEnvId) ?? null);
 
   const fleetMachines = useFleetMachines();
   const fleetCounts = computeFleetCounts(fleetMachines);
@@ -159,7 +175,6 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
   };
 
   const handleSelectMachine = (environmentId: EnvironmentId | null) => {
-    setSelectedEnvironmentId(environmentId);
     selectFleetMachine(environmentId);
   };
 
@@ -233,9 +248,7 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
         <View className="mx-4 mb-3 flex-row items-center gap-2 rounded-xl border border-input-border bg-input px-3 py-2">
           <SymbolView name="magnifyingglass" size={15} tintColorClassName="accent-icon-muted" />
           <TextInput
-            accessibilityLabel={
-              segment === "memory" ? gt("Search memory") : gt("Search projects")
-            }
+            accessibilityLabel={segment === "memory" ? gt("Search memory") : gt("Search projects")}
             placeholder={
               segment === "memory"
                 ? gt("Filter memory files")
@@ -254,7 +267,11 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
               onPress={() => setSearchQuery("")}
               hitSlop={8}
             >
-              <SymbolView name="xmark.circle.fill" size={16} tintColorClassName="accent-icon-muted" />
+              <SymbolView
+                name="xmark.circle.fill"
+                size={16}
+                tintColorClassName="accent-icon-muted"
+              />
             </Pressable>
           ) : null}
         </View>
@@ -304,7 +321,11 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
         <MachinePill
           compact
           testID="library-machine-pill"
-          machineName={activeEnvironment?.environmentLabel ?? null}
+          machineName={
+            fleetMachines.find((machine) => machine.environmentId === effectiveEnvId)?.label ??
+            activeEnvironment?.environmentLabel ??
+            null
+          }
           onlineCount={onlineCount}
           totalCount={environments.length}
           needsYouCount={fleetCounts.needsYou}
@@ -339,11 +360,7 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
                     </Text>
                   ) : null}
                 </View>
-                <SymbolView
-                  name="chevron.right"
-                  size={12}
-                  tintColorClassName="accent-icon-muted"
-                />
+                <SymbolView name="chevron.right" size={12} tintColorClassName="accent-icon-muted" />
               </Pressable>
             ))}
           </View>
@@ -386,7 +403,11 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
                         >
                           {project.title}
                         </Text>
-                        <Text tabular numberOfLines={1} className="text-[12px] text-foreground-muted">
+                        <Text
+                          tabular
+                          numberOfLines={1}
+                          className="text-[12px] text-foreground-muted"
+                        >
                           {project.workspaceRoot} · {threadCountLabel}
                         </Text>
                       </View>
@@ -417,10 +438,16 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
                   Projects opened on {activeEnvironment.environmentLabel} will appear here.
                 </Text>
               </View>
+            ) : effectiveEnvId !== null && environments.length > 0 ? (
+              <Text className="text-sm text-foreground-muted">
+                {gt("Files are not available for this machine.")}
+              </Text>
             ) : (
               renderPairMachineCard(
                 gt("Pair a machine to browse files"),
-                gt("Scan your desktop QR code to inspect workspace folders and files from your phone."),
+                gt(
+                  "Scan your desktop QR code to inspect workspace folders and files from your phone.",
+                ),
               )
             )}
 
@@ -485,6 +512,10 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
                   />
                 ) : null}
               </>
+            ) : effectiveEnvId !== null && environments.length > 0 ? (
+              <Text className="text-sm text-foreground-muted">
+                {gt("Memory is not available for this machine.")}
+              </Text>
             ) : (
               renderPairMachineCard(
                 gt("Memory lives on your machine"),
@@ -498,7 +529,7 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
       <FleetSwitcherSheet
         open={fleetSheetOpen}
         machines={fleetMachines}
-        selectedEnvironmentId={activeEnvironment?.environmentId ?? null}
+        selectedEnvironmentId={effectiveEnvId}
         pinnedIds={fleetUi.pinnedIds}
         recentIds={fleetUi.recentIds}
         onClose={() => setFleetSheetOpen(false)}
