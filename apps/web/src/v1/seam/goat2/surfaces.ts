@@ -1,3 +1,6 @@
+export { DEFAULT_SIDEBAR_ROW_LAYOUT, SIDEBAR_ROW_LAYOUT_STORAGE_KEY, getSidebarRowLayout, setSidebarRowLayout, useSidebarRowLayout, resolveSidebarRowVariant } from "./sidebar/sidebarRowLayout.ts";
+export type { SidebarRowLayout } from "./sidebar/sidebarRowLayout.ts";
+import { DEFAULT_CLIENT_SETTINGS } from "@goat/contracts/settings";
 // @v1/surfaces: every lifted v1 surface GOAT 2 mounts, typed against surfaces.types.ts (see there). Also the typecheck
 // entry of tsconfig.v1.json, so the v1 provider screens are checked even before a GOAT 2 frame mounts them.
 import type * as Api from "./surfaces.types.ts";
@@ -283,8 +286,12 @@ export const onOpenCommandPalette: typeof Api.onOpenCommandPalette = (listener) 
 export const initializeAppearance: typeof Api.initializeAppearance = initializeAppearanceFn;
 export const connectAppearanceHost: typeof Api.connectAppearanceHost = connectAppearanceHostFn;
 export const V1I18n: typeof Api.V1I18n = I18n;
-export const DEFAULT_GENERAL_CLIENT_SETTINGS: typeof Api.DEFAULT_GENERAL_CLIENT_SETTINGS = GENERAL_CLIENT_DEFAULTS;
-export const useGeneralClientSettings: typeof Api.useGeneralClientSettings = useGeneralClientSettingsFn;
+export const DEFAULT_GENERAL_CLIENT_SETTINGS: typeof Api.DEFAULT_GENERAL_CLIENT_SETTINGS = { ...GENERAL_CLIENT_DEFAULTS, projectsSidebarEnabled: DEFAULT_CLIENT_SETTINGS.projectsSidebarEnabled };
+export const useGeneralClientSettings: typeof Api.useGeneralClientSettings = () => {
+  const settings = useGeneralClientSettingsFn();
+  const projectsSidebarEnabled = useClientSettings((value) => value.projectsSidebarEnabled);
+  return { ...settings, projectsSidebarEnabled };
+};
 export const updateGeneralClientSettings: typeof Api.updateGeneralClientSettings = updateGeneralClientSettingsFn;
 export const useV1DiffHideTestFiles: typeof Api.useV1DiffHideTestFiles = useV1DiffHideTestFilesFn;
 export const isValidBrowserSearchUrlTemplate: typeof Api.isValidBrowserSearchUrlTemplate = isValidBrowserSearchUrlTemplateFn;

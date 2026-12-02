@@ -458,6 +458,7 @@ export declare const V1I18n: ComponentType<{ readonly children: ReactNode }>;
 
 /** Subset of live client-local settings read/written by Settings > General modular sections. */
 export interface GeneralClientSettings {
+  readonly projectsSidebarEnabled?: boolean;
   readonly mathRenderingEnabled: boolean;
   readonly screenReaderAnnouncements: "status" | "messages" | "everything";
   readonly panelAnimationDurationMs: number;
@@ -477,8 +478,8 @@ export interface GeneralClientSettings {
   readonly browserRecordingShowMousePresses: boolean;
 }
 
-export declare const DEFAULT_GENERAL_CLIENT_SETTINGS: GeneralClientSettings;
-export declare function useGeneralClientSettings(): GeneralClientSettings;
+export declare const DEFAULT_GENERAL_CLIENT_SETTINGS: GeneralClientSettings & { readonly projectsSidebarEnabled: boolean };
+export declare function useGeneralClientSettings(): GeneralClientSettings & { readonly projectsSidebarEnabled: boolean };
 export declare function updateGeneralClientSettings(patch: Partial<GeneralClientSettings>): Promise<boolean>;
 export declare function useV1DiffHideTestFiles(): readonly [boolean, (next: boolean) => void];
 export declare function isValidBrowserSearchUrlTemplate(template: string): boolean;
@@ -1576,3 +1577,11 @@ export interface UpdateEverythingDialogProps {
 }
 export declare const ProviderUpdatesAction: ComponentType<ProviderUpdatesActionProps>;
 export declare const UpdateEverythingDialog: ComponentType<UpdateEverythingDialogProps>;
+
+export type SidebarRowLayout = "auto" | "two-line" | "one-line";
+export declare const DEFAULT_SIDEBAR_ROW_LAYOUT: SidebarRowLayout;
+export declare const SIDEBAR_ROW_LAYOUT_STORAGE_KEY: string;
+export declare function getSidebarRowLayout(): SidebarRowLayout;
+export declare function setSidebarRowLayout(layout: SidebarRowLayout): void;
+export declare function useSidebarRowLayout(): SidebarRowLayout;
+export declare function resolveSidebarRowVariant(section: "priority" | "pinned" | "active" | "settled" | "snoozed", parentVariant: "card" | "slim" | undefined, layout: SidebarRowLayout): "card" | "slim";

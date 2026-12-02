@@ -308,7 +308,7 @@ describe("U-26: sidebar project scope persistence and approval-first launch unfo
     expect(container.textContent).toContain("Beta settled task");
   });
 
-  it("lists every launched child (7 needing approval, 3 finished) once the parent's chevron is expanded (owner: no +N more cap)", async () => {
+  it("renders all 7 needs_you launched children immediately when expanded without capping at 5, while keeping +3 more for finished children", async () => {
     const parent: ThreadCard = makeSidebarCard("p-launch", "Coordinator");
     const launchedBy = {
       kind: "launch" as const,
@@ -356,13 +356,15 @@ describe("U-26: sidebar project scope persistence and approval-first launch unfo
     };
 
     renderSidebar(root, hostClient, { projects: [], cards });
-    const groupToggle = container.querySelector<HTMLButtonElement>('button[aria-label="Expand children of Coordinator"]')!;
+    const groupToggle = container.querySelector<HTMLButtonElement>('button[aria-label^="Launched threads:"]')!;
     expect(groupToggle).not.toBeNull();
     expect(groupToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(groupToggle.textContent).toContain("10 threads");
+    expect(groupToggle.textContent).toContain("7 need you");
     // Collapsed: no child rows mounted.
     expect(container.textContent).not.toContain("Approval worker 1");
 
-    // Expand: every child is listed, approvals and finished ones alike.
+    // Expand group: all 7 needs_you children are visible immediately, and +3 more hides only the 3 finished workers.
     await act(async () => {
       groupToggle.click();
     });
@@ -370,9 +372,7 @@ describe("U-26: sidebar project scope persistence and approval-first launch unfo
     for (let i = 1; i <= 7; i++) {
       expect(container.textContent).toContain(`Approval worker ${i}`);
     }
-    for (let i = 1; i <= 3; i++) {
-      expect(container.textContent).toContain(`Finished worker ${i}`);
-    }
-    expect(container.textContent).not.toContain("+3 more");
+    expect(container.textContent).not.toContain("Finished worker 1");
+    expect(container.textContent).toContain("+3 more");
   });
 });

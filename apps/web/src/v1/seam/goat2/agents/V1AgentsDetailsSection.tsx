@@ -524,17 +524,21 @@ export function V1AgentsDetailsSection({
 
   const launchedIds = new Set(launchedRows.map((row) => row.threadId));
 
-  const subagentEntries: readonly AgentEntry[] = client
+  const subagentEntries: AgentEntry[] = client
     ? projection.entries.filter(
         (entry) => !(entry.childThreadId !== null && launchedIds.has(entry.childThreadId)),
       )
-    : Object.values(cards)
-        .filter(
-          (child) =>
-            (child.parent?.threadId === threadId || isRemoteDelegatedChildOf(child, threadId)) &&
-            !launchedIds.has(child.id),
-        )
-        .map((child) => cardToFallbackAgentEntry(child, threadId));
+    : [];
+  const projectedChildIds = new Set(subagentEntries.map((entry) => entry.childThreadId));
+  for (const child of Object.values(cards)) {
+    if (
+      (child.parent?.threadId === threadId || isRemoteDelegatedChildOf(child, threadId)) &&
+      !launchedIds.has(child.id) && !projectedChildIds.has(child.id)
+    ) {
+      subagentEntries.push(cardToFallbackAgentEntry(child, threadId));
+      projectedChildIds.add(child.id);
+    }
+  }
 
   const activeAgents = subagentEntries
     .filter((entry) => entry.lifecycle === "running" || entry.lifecycle === "queued")
@@ -581,10 +585,25 @@ export function V1AgentsDetailsSection({
     close();
   };
 
+  if (!delegatedFrom && !showLaunchedBy && !parentRef && activeAgents.length === 0 && previousAgents.length === 0 && launchedRows.length === 0) return null;
+
   return (
     <ThreadDetailsSection
       headingId="thread-details-lineage-heading"
       title={runningCount > 0 ? `Lineage · ${runningCount} running` : "Lineage"}
+      actions={
+        subagentEntries.length > 0 ? (
+          <button
+            type="button"
+            data-lineage-open-agents=""
+            aria-label="Open Agents in right panel"
+            onClick={() => openAgentAndClose()}
+            className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-2xs font-medium text-muted-foreground hover:bg-black/[0.055] hover:text-foreground dark:hover:bg-white/[0.075]"
+          >
+            Agents
+          </button>
+        ) : undefined
+      }
       data-thread-relationships-panel=""
     >
       {delegatedFrom ? (
@@ -595,7 +614,9 @@ export function V1AgentsDetailsSection({
               variant="ghost"
               part="row"
               multiline
-              aria-label={webT("agents.delegatedFromAria", { title: delegatedFromTitle })}
+              disabled={!delegatedFromCard}
+              title={!delegatedFromCard ? "This related thread is unavailable" : undefined}
+              aria-label={`${webT("agents.delegatedFromAria", { title: delegatedFromTitle })}${!delegatedFromCard ? " (unavailable)" : ""}`}
               onClick={() => openThreadAndClose(delegatedFrom.threadId)}
             >
               <StatusBadgedIcon
@@ -630,7 +651,9 @@ export function V1AgentsDetailsSection({
               variant="ghost"
               part="row"
               multiline
-              aria-label={`${launcherLabel}: ${launcherTitle}`}
+              disabled={!launcherCard}
+              title={!launcherCard ? "This related thread is unavailable" : undefined}
+              aria-label={`${launcherLabel}: ${launcherTitle}${!launcherCard ? " (unavailable)" : ""}`}
               onClick={() => openThreadAndClose(launchedBy.threadId)}
             >
               <LauncherIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
@@ -639,9 +662,9 @@ export function V1AgentsDetailsSection({
                 <span className="block truncate text-sm font-medium leading-4 text-foreground/85">
                   {launcherTitle}
                 </span>
-                {launchedBy.environmentLabel ? (
+                {(launchedBy.environmentLabel ?? (launcherCard ? peerLabelOf(launcherCard) : null)) ? (
                   <span className="block truncate text-2xs text-muted-foreground">
-                    {launchedBy.environmentLabel}
+                    {launchedBy.environmentLabel ?? (launcherCard ? peerLabelOf(launcherCard) : null)}
                   </span>
                 ) : null}
               </span>
@@ -661,7 +684,9 @@ export function V1AgentsDetailsSection({
               size="sm"
               variant="ghost"
               part="row"
-              aria-label={`Open parent thread: ${parentCard?.title ?? "Parent thread"}`}
+              disabled={!parentCard}
+              title={!parentCard ? "This related thread is unavailable" : undefined}
+              aria-label={`Open parent thread: ${parentCard?.title ?? "Parent thread"}${!parentCard ? " (unavailable)" : ""}`}
               onClick={() => openThreadAndClose(parentRef.threadId)}
             >
               <StatusBadgedIcon
@@ -708,7 +733,7 @@ export function V1AgentsDetailsSection({
         </div>
       ) : null}
 
-      <div data-lineage-previous-group="">
+      {previousAgents.length > 0 ? <div data-lineage-previous-group="">
         <div
           role="group"
           aria-label="Previous agents"
@@ -813,7 +838,7 @@ export function V1AgentsDetailsSection({
             )}
           </div>
         ) : null}
-      </div>
+      </div> : null}
 
       <LaunchedThreadGroup rows={launchedRows} onOpenThread={openThreadAndClose} />
     </ThreadDetailsSection>
