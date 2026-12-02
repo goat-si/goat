@@ -173,7 +173,7 @@ public class GoatPenModule: Module {
           let method = (options["method"] as? String) ?? "GET"
           let headersJSON = try encodeHeadersJSON(options["headers"])
           let maxBytes = (options["maxBytes"] as? NSNumber)?.int64Value ?? 0
-          let result = try op.fetchToSink(identity, node: target, service: service, method: method, path: path, headersJSON: headersJSON, sinkPath: normalizeFilePath(rawSinkPath), maxBytes: maxBytes, timeoutMs: timeout)
+          let result = try op.fetch(toSink: identity, node: target, service: service, method: method, path: path, headersJSON: headersJSON, sinkPath: normalizeFilePath(rawSinkPath), maxBytes: maxBytes, timeoutMs: timeout)
           self.lock.lock(); if self.opens[requestId] === op { self.opens.removeValue(forKey: requestId) }; self.lock.unlock()
           let response: [String: Any] = [
             "status": result.status(),
