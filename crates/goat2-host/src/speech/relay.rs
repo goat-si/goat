@@ -309,6 +309,22 @@ async fn transcribe_http(
         );
     }
 
+    if service.is_shutting_down() {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "speech_unavailable",
+            "Speech service is shutting down.",
+        );
+    }
+
+    let Some(backend) = service.current_backend() else {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "speech_unavailable",
+            "No local speech transcription engine is attached yet.",
+        );
+    };
+
     let Some(_transcribe_permit) = service.try_acquire_http_transcribe_permit() else {
         return json_error(
             StatusCode::TOO_MANY_REQUESTS,
@@ -418,22 +434,6 @@ async fn transcribe_http(
     let (pcm16, sample_rate_hz) = match extract_pcm16_audio(&raw_audio, sample_rate_opt) {
         Ok(val) => val,
         Err(msg) => return json_error(StatusCode::BAD_REQUEST, "invalid_audio", msg),
-    };
-
-    if service.is_shutting_down() {
-        return json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "speech_unavailable",
-            "Speech service is shutting down.",
-        );
-    }
-
-    let Some(backend) = service.current_backend() else {
-        return json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "speech_unavailable",
-            "No local speech transcription engine is attached yet.",
-        );
     };
 
     let session_id = format!("http-{}", uuid::Uuid::new_v4());

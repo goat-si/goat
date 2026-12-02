@@ -216,7 +216,7 @@ impl Drop for SandboxTempDir {
     }
 }
 
-fn resolve_safe_absolute_dir(base: &Path, raw: &str) -> Option<PathBuf> {
+fn resolve_existing_canonical_dir(base: &Path, raw: &str) -> Option<PathBuf> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.contains('\0') {
         return None;
@@ -227,10 +227,9 @@ fn resolve_safe_absolute_dir(base: &Path, raw: &str) -> Option<PathBuf> {
     } else {
         base.join(raw_path)
     };
-    let resolved = std::fs::canonicalize(&candidate)
-        .ok()
-        .or_else(|| std::path::absolute(&candidate).ok())?;
+    let resolved = std::fs::canonicalize(&candidate).ok()?;
     if !resolved.is_absolute()
+        || !resolved.is_dir()
         || resolved
             .components()
             .any(|c| matches!(c, Component::ParentDir))
@@ -241,31 +240,93 @@ fn resolve_safe_absolute_dir(base: &Path, raw: &str) -> Option<PathBuf> {
     Some(resolved)
 }
 
-/// If `workspace_root/.git` is a regular gitfile (`gitdir: <path>`), resolve the worktree's
-/// backing git directory so git operations inside a GOAT worktree succeed under sandbox enforce
-/// mode. Symlinks and standard `.git` directories return `None`.
-pub fn resolve_worktree_git_dir(workspace_root: &Path) -> Option<PathBuf> {
-    let dot_git = workspace_root.join(".git");
-    let meta = std::fs::symlink_metadata(&dot_git).ok()?;
+fn read_small_regular_file(path: &Path) -> Option<String> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
     if !meta.file_type().is_file() || meta.len() > 8 * 1024 {
         return None;
     }
-    let contents = std::fs::read_to_string(&dot_git).ok()?;
+    std::fs::read_to_string(path).ok()
+}
+
+/// Verified git worktree metadata directories (`worktree_git_dir`, `common_git_dir`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedWorktreeGitDirs {
+    /// Isolated per-worktree metadata directory (`<common>/worktrees/<name>`).
+    pub worktree_git_dir: PathBuf,
+    /// Shared main repository `.git` directory (`<common>`), granted read-only to protect
+    /// `.git/hooks` and `.git/config` from sandboxed scripts.
+    pub common_git_dir: PathBuf,
+}
+
+/// If `workspace_root/.git` is a regular gitfile (`gitdir: <path>`), verify mutual ownership
+/// before trusting the target:
+///
+/// 1. `<gitdir>` MUST exist as a real directory with the `<common>/worktrees/<name>` layout.
+/// 2. `<gitdir>/gitdir` MUST exist as a regular non-symlink file whose canonical path points back
+///    to `<workspace_root>/.git` (preventing a sandboxed script from rewriting `.git` to escalate
+///    write access to `$HOME` or another arbitrary directory on a subsequent run).
+/// 3. `<gitdir>/commondir` MUST exist as a regular non-symlink file whose canonical target equals
+///    `<common>`.
+pub fn resolve_verified_worktree_git_dirs(
+    workspace_root: &Path,
+) -> Option<VerifiedWorktreeGitDirs> {
+    let dot_git = workspace_root.join(".git");
+    let contents = read_small_regular_file(&dot_git)?;
+    let canonical_dot_git = std::fs::canonicalize(&dot_git).ok()?;
+
     let gitdir_line = contents
         .lines()
         .find_map(|line| line.trim().strip_prefix("gitdir:"))?;
-    resolve_safe_absolute_dir(workspace_root, gitdir_line)
-}
+    let worktree_git_dir = resolve_existing_canonical_dir(workspace_root, gitdir_line)?;
 
-fn resolve_git_common_dir(git_dir: &Path) -> Option<PathBuf> {
-    let common_file = git_dir.join("commondir");
-    let meta = std::fs::symlink_metadata(&common_file).ok()?;
-    if !meta.file_type().is_file() || meta.len() > 8 * 1024 {
+    // Must match `<common>/worktrees/<name>`.
+    let worktrees_parent = worktree_git_dir.parent()?;
+    if worktrees_parent.file_name().and_then(|n| n.to_str()) != Some("worktrees") {
         return None;
     }
-    let contents = std::fs::read_to_string(&common_file).ok()?;
-    let first_line = contents.lines().next()?;
-    resolve_safe_absolute_dir(git_dir, first_line)
+    let common_from_layout = worktrees_parent.parent()?.to_path_buf();
+    if common_from_layout == Path::new("/") {
+        return None;
+    }
+
+    // Mutual back-pointer check: `<gitdir>/gitdir` must point back to `<workspace_root>/.git`.
+    let back_pointer_raw = read_small_regular_file(&worktree_git_dir.join("gitdir"))?;
+    let back_pointer_line = back_pointer_raw.lines().next()?.trim();
+    if back_pointer_line.is_empty() || back_pointer_line.contains('\0') {
+        return None;
+    }
+    let back_pointer_candidate = {
+        let p = Path::new(back_pointer_line);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            worktree_git_dir.join(p)
+        }
+    };
+    let canonical_back_pointer = std::fs::canonicalize(&back_pointer_candidate).ok()?;
+    if canonical_back_pointer != canonical_dot_git {
+        return None;
+    }
+
+    // `<gitdir>/commondir` must resolve back to `<common>`.
+    let common_raw = read_small_regular_file(&worktree_git_dir.join("commondir"))?;
+    let common_line = common_raw.lines().next()?;
+    let common_git_dir = resolve_existing_canonical_dir(&worktree_git_dir, common_line)?;
+    if common_git_dir != common_from_layout {
+        return None;
+    }
+
+    Some(VerifiedWorktreeGitDirs {
+        worktree_git_dir,
+        common_git_dir,
+    })
+}
+
+/// If `workspace_root/.git` is a verified git worktree gitfile, return its isolated per-worktree
+/// backing git directory (`<common>/worktrees/<name>`). Untrusted/planted `.git` targets and
+/// standard `.git` directories return `None`.
+pub fn resolve_worktree_git_dir(workspace_root: &Path) -> Option<PathBuf> {
+    resolve_verified_worktree_git_dirs(workspace_root).map(|dirs| dirs.worktree_git_dir)
 }
 
 /// Build and eagerly validate a [`SandboxPolicy`] scoped to `workspace_root` (read/write) plus
@@ -298,14 +359,14 @@ pub fn build_workspace_policy(
     }
 
     let mut write_paths = vec![workspace_root.to_path_buf()];
-    if let Some(git_dir) = resolve_worktree_git_dir(workspace_root) {
-        if !write_paths.contains(&git_dir) {
-            write_paths.push(git_dir.clone());
+    if let Some(git_dirs) = resolve_verified_worktree_git_dirs(workspace_root) {
+        if !write_paths.contains(&git_dirs.worktree_git_dir) {
+            write_paths.push(git_dirs.worktree_git_dir);
         }
-        if let Some(common_dir) = resolve_git_common_dir(&git_dir)
-            && !write_paths.contains(&common_dir)
-        {
-            write_paths.push(common_dir);
+        // Keep shared main repo `.git` read-only so sandboxed scripts cannot tamper with
+        // `.git/hooks` or `.git/config` executed by host-side git.
+        if !read_paths.contains(&git_dirs.common_git_dir) {
+            read_paths.push(git_dirs.common_git_dir);
         }
     }
     for path in extra_write_paths.iter().chain(&config.extra_write_paths) {
@@ -883,19 +944,25 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn build_workspace_policy_includes_worktree_gitdir_and_commondir() {
+    fn build_workspace_policy_includes_verified_worktree_gitdir_and_keeps_commondir_readonly() {
         let dir = tempfile::tempdir().unwrap();
         let repo_git = dir.path().join("repo/.git");
         let worktree_git = repo_git.join("worktrees/wt1");
         let workspace = dir.path().join("wt1");
         std::fs::create_dir_all(&worktree_git).unwrap();
         std::fs::create_dir_all(&workspace).unwrap();
-        std::fs::write(worktree_git.join("commondir"), "../..\n").unwrap();
+        let workspace_dot_git = workspace.join(".git");
         std::fs::write(
-            workspace.join(".git"),
+            &workspace_dot_git,
             format!("gitdir: {}\n", worktree_git.display()),
         )
         .unwrap();
+        std::fs::write(
+            worktree_git.join("gitdir"),
+            format!("{}\n", workspace_dot_git.display()),
+        )
+        .unwrap();
+        std::fs::write(worktree_git.join("commondir"), "../..\n").unwrap();
 
         let expected_git_dir = std::fs::canonicalize(&worktree_git).unwrap();
         let expected_common_dir = std::fs::canonicalize(&repo_git).unwrap();
@@ -910,12 +977,77 @@ mod tests {
         };
         let policy = build_workspace_policy(&workspace, &[], &[], &cfg).unwrap();
         assert!(policy.write_paths.contains(&expected_git_dir));
-        assert!(policy.write_paths.contains(&expected_common_dir));
+        assert!(
+            !policy.write_paths.contains(&expected_common_dir),
+            "shared repo .git commondir must NOT be writable (protects hooks/ and config)"
+        );
+        assert!(
+            policy.read_paths.contains(&expected_common_dir),
+            "shared repo .git commondir should remain readable for git objects/refs"
+        );
 
         // Standard `.git` directory (non-worktree checkout) returns None.
         let normal_repo = dir.path().join("normal");
         std::fs::create_dir_all(normal_repo.join(".git")).unwrap();
         assert_eq!(resolve_worktree_git_dir(&normal_repo), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn planted_worktree_gitdir_pointing_at_home_or_without_backpointer_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+
+        // Attack 1: sandboxed script writes `gitdir: $HOME` (or arbitrary target folder) into `.git`.
+        let fake_home = dir.path().join("fake-home");
+        std::fs::create_dir_all(&fake_home).unwrap();
+        let target_home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir())
+            .unwrap_or_else(|| fake_home.clone());
+        std::fs::write(
+            workspace.join(".git"),
+            format!("gitdir: {}\n", target_home.display()),
+        )
+        .unwrap();
+
+        assert_eq!(resolve_worktree_git_dir(&workspace), None);
+        let cfg = HostSandboxConfig {
+            mode: SandboxExecutionMode::Enforce,
+            ..Default::default()
+        };
+        let policy = build_workspace_policy(&workspace, &[], &[], &cfg).unwrap();
+        let canon_home = std::fs::canonicalize(&target_home).unwrap();
+        assert!(
+            !policy.write_paths.contains(&canon_home),
+            "planted gitdir pointing at HOME must never be added to write_paths"
+        );
+
+        // Attack 2: valid-looking `<common>/worktrees/evil` layout but missing back-pointer
+        // `<gitdir>/gitdir` pointing back to `<workspace>/.git`.
+        let spoof_common = dir.path().join("spoof");
+        let spoof_wt = spoof_common.join("worktrees/evil");
+        std::fs::create_dir_all(&spoof_wt).unwrap();
+        std::fs::write(spoof_wt.join("commondir"), "../..\n").unwrap();
+        std::fs::write(
+            workspace.join(".git"),
+            format!("gitdir: {}\n", spoof_wt.display()),
+        )
+        .unwrap();
+        assert_eq!(resolve_worktree_git_dir(&workspace), None);
+
+        // Attack 3: back-pointer points to a DIFFERENT workspace's `.git`.
+        let other_ws = dir.path().join("other-ws");
+        std::fs::create_dir_all(&other_ws).unwrap();
+        let other_dot_git = other_ws.join(".git");
+        std::fs::write(&other_dot_git, "gitdir: /nonexistent\n").unwrap();
+        std::fs::write(
+            spoof_wt.join("gitdir"),
+            format!("{}\n", other_dot_git.display()),
+        )
+        .unwrap();
+        assert_eq!(resolve_worktree_git_dir(&workspace), None);
     }
 
     #[cfg(unix)]

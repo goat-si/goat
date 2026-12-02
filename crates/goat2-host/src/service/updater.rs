@@ -1196,6 +1196,7 @@ pub fn cleanup_stale_old_binary(target_path: &Path) -> Result<bool, UpdaterError
             });
         }
     };
+    let mut first_unsafe_err: Option<UpdaterError> = None;
     for entry in entries {
         let entry = match entry {
             Ok(e) => e,
@@ -1208,9 +1209,21 @@ pub fn cleanup_stale_old_binary(target_path: &Path) -> Result<bool, UpdaterError
         if !file_name_str.starts_with(&fallback_prefix) {
             continue;
         }
-        if try_remove_stale_old_file(&entry.path())? {
-            removed_any = true;
+        match try_remove_stale_old_file(&entry.path()) {
+            Ok(true) => removed_any = true,
+            Ok(false) => {}
+            Err(err @ UpdaterError::UnsafePath { .. }) => {
+                // Skip unsafe symlink/non-regular sibling and continue sweeping safe regular files.
+                if first_unsafe_err.is_none() {
+                    first_unsafe_err = Some(err);
+                }
+            }
+            Err(err) => return Err(err),
         }
+    }
+
+    if let Some(err) = first_unsafe_err {
+        return Err(err);
     }
 
     Ok(removed_any)
@@ -1616,7 +1629,7 @@ pub fn load_keyring_from_file(path: &Path) -> Result<TrustedKeyring, UpdaterErro
     let file = open_regular_readonly_nofollow(path)?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let fmeta = file.metadata().map_err(|source| UpdaterError::Io {
             action: "fstat signing keyring",
             source,
@@ -1625,6 +1638,15 @@ pub fn load_keyring_from_file(path: &Path) -> Result<TrustedKeyring, UpdaterErro
             return Err(UpdaterError::UnsafePath {
                 path: path.to_path_buf(),
                 reason: "opened keyring descriptor is not a regular file",
+            });
+        }
+        // SAFETY: `geteuid` is an immutable process identity query with no memory side effects.
+        let current_uid = unsafe { libc::geteuid() };
+        let owner_uid = fmeta.uid();
+        if owner_uid != current_uid && owner_uid != 0 {
+            return Err(UpdaterError::UnsafePath {
+                path: path.to_path_buf(),
+                reason: "trusted keyring file must be owned by the current user or root",
             });
         }
         if fmeta.permissions().mode() & 0o022 != 0 {

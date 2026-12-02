@@ -573,15 +573,14 @@ pub(crate) fn circuit_key_for_call(
         ));
     }
 
-    // External cloud machine operations.
+    // External cloud machine operations: guard only when scoped to a specific target.
     if path.starts_with("cloud_machine.") {
         let target = args
             .get("host")
             .or_else(|| args.get("machineId"))
             .or_else(|| args.get("name"))
             .and_then(Value::as_str)
-            .and_then(sanitize_circuit_target)
-            .unwrap_or_else(|| "cloud_machine".to_owned());
+            .and_then(sanitize_circuit_target)?;
         return Some(circuit_breaker::CircuitKey::new(
             format!("cloud:{target}"),
             path,
@@ -600,12 +599,12 @@ pub(crate) fn circuit_key_for_call(
         ));
     }
 
-    // External provider health/catalog check.
+    // External provider health/catalog check: guard only when scoped to a specific instanceId.
     if path == "provider.check" {
-        let target = match args.get("instanceId").and_then(Value::as_str) {
-            Some(raw) => sanitize_circuit_target(raw)?,
-            None => "provider".to_owned(),
-        };
+        let target = args
+            .get("instanceId")
+            .and_then(Value::as_str)
+            .and_then(sanitize_circuit_target)?;
         return Some(circuit_breaker::CircuitKey::new(target, path));
     }
 

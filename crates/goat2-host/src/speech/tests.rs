@@ -1514,7 +1514,7 @@ async fn speech_http_transcribe_enforces_auth_bounds_honest_503_and_gpu_fallback
         .expect("unauth transcribe");
     assert_eq!(resp.status(), reqwest::StatusCode::UNAUTHORIZED);
 
-    // 2. Unattached backend -> honest 503 with structured JSON error
+    // 2. Unattached backend -> honest 503 BEFORE reading/validating large bodies
     let resp = client
         .post(&url)
         .bearer_auth("tok-http")
@@ -1526,6 +1526,9 @@ async fn speech_http_transcribe_enforces_auth_bounds_honest_503_and_gpu_fallback
     let err_json: serde_json::Value = resp.json().await.expect("503 json");
     assert_eq!(err_json["ok"], false);
     assert_eq!(err_json["code"], "speech_unavailable");
+
+    // Attach GPU-crashing mock backend before payload validation & transcription checks.
+    service.attach_backend(MockSpeechBackend::gpu_crashing());
 
     // 3. Invalid payloads -> 400 (bad base64, odd PCM16 length, bad sampleRateHz)
     let bad_b64 = client
@@ -1571,8 +1574,7 @@ async fn speech_http_transcribe_enforces_auth_bounds_honest_503_and_gpu_fallback
     assert_eq!(too_large_json["ok"], false);
     assert_eq!(too_large_json["code"], "payload_too_large");
 
-    // 5. Attach GPU-crashing mock backend -> triggers GPU->CPU fallback and returns 200 transcript
-    service.attach_backend(MockSpeechBackend::gpu_crashing());
+    // 5. Attached GPU-crashing mock backend -> triggers GPU->CPU fallback and returns 200 transcript
     let ok_resp = client
         .post(&url)
         .bearer_auth("tok-http")
