@@ -1152,6 +1152,35 @@ async fn handle_read_command(host: &Host, key: String, frame: Command) -> Comman
     Err(command_error(Reason::InvalidRequest, "not a read command"))
 }
 
+/// A start naming this machine's own device id is a local start (kept out of
+/// [handle_merge_back_inner]'s frame: its tests run close to the debug stack limit).
+async fn local_machine_start(host: &Host, frame: &mut Command) {
+    let local = crate::mcp::remote_dispatch::local_device_id(host).await;
+    if let Command::StartThread { machine, .. } = frame
+        && machine.as_ref().map(|m| m.node_id.as_str()) == local.as_deref()
+        && local.is_some()
+    {
+        *machine = None;
+    }
+}
+
+/// A remote start in flight answers repeats with an unknown outcome until it settles.
+#[inline(never)]
+fn reserve_remote_start(host: &Host, key: &str, args: &serde_json::Value) {
+    host.inner.dedupe.lock().expect("dedupe").insert_if_absent(
+        key.to_owned(),
+        DedupeEntry {
+            args: Some(args.clone()),
+            rebuilt: None,
+            reply: Err(command_error(
+                Reason::UnknownOutcome,
+                "remote launch is in progress",
+            )),
+            rerun: true,
+        },
+    );
+}
+
 async fn handle_merge_back_inner(
     host: &Host,
     mut frame: Command,
@@ -1161,17 +1190,14 @@ async fn handle_merge_back_inner(
 ) -> CommandReply {
     // refresh_providers answers within REFRESH_ANSWER_WITHIN of its arrival.
     let arrived = tokio::time::Instant::now();
-    if let Command::StartThread {
-        machine: Some(machine),
-        ..
-    } = &frame
-        && crate::mcp::remote_dispatch::local_device_id(host)
-            .await
-            .as_deref()
-            == Some(machine.node_id.as_str())
-        && let Command::StartThread { machine, .. } = &mut frame
-    {
-        *machine = None;
+    if matches!(
+        frame,
+        Command::StartThread {
+            machine: Some(_),
+            ..
+        }
+    ) {
+        Box::pin(local_machine_start(host, &mut frame)).await;
     }
     // A secret answer bypasses DedupeCache, in_flight, and command_lock completely (docs/structure/71
     // I-3): values are never serialized into dedupe args, logged, written to goat.jsonl, or echoed
@@ -1541,18 +1567,7 @@ async fn handle_merge_back_inner(
                 ..
             }
         ) {
-            host.inner.dedupe.lock().expect("dedupe").insert_if_absent(
-                key.clone(),
-                DedupeEntry {
-                    args: Some(args.clone()),
-                    rebuilt: None,
-                    reply: Err(command_error(
-                        Reason::UnknownOutcome,
-                        "remote launch is in progress",
-                    )),
-                    rerun: true,
-                },
-            );
+            reserve_remote_start(host, &key, &args);
         }
         let (answered, reply) = tokio::sync::watch::channel(None);
         host.inner.in_flight.lock().expect("in flight").insert(
