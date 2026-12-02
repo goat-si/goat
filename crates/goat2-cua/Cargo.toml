@@ -26,7 +26,7 @@ cua-driver-contract = { git = "https://github.com/goat-si/goat-cu", rev = "47b4f
 regex = "1"
 rmcp = { version = "3.12", features = ["client", "transport-child-process"] }
 serde.workspace = true
-serde_json = { workspace = true, features = ["float_roundtrip"] }
+serde_json.workspace = true
 sha2 = "0.10"
 thiserror.workspace = true
 tokio.workspace = true
@@ -37,4 +37,5 @@ uuid = { version = "1", features = ["v4"] }
 libc = "0.2"
 
 [dev-dependencies]
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 tempfile = "3"

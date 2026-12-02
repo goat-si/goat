@@ -112,6 +112,9 @@ for c in changed:
     if c.startswith("apps/engine-helper/") and "goat2-engine-sdk" in pk: hit.add("goat2-engine-sdk")
     if c.startswith("packages/contracts-rs/") and "goat2-contracts" in pk: hit.add("goat2-contracts")
     if c.startswith("crates/") and not owned: unowned = True
+# goat2-cua and goat2-screen are review-risky host subsystems whose host integration tests (desk, leases,
+# mcp_ops relay/FakeApp, code_mode, screen_child) live in goat2-host: add goat2-host whenever either changes.
+if ("goat2-cua" in hit or "goat2-screen" in hit) and "goat2-host" in pk: hit.add("goat2-host")
 # goat2-parity drives the built goat2-host binary over the wire (no cargo dependency), so anything goat2-host
 # changes can break it without a compile error: add it whenever goat2-host is touched (owner 2026-11-30, b99b3a1).
 if "goat2-host" in hit and "goat2-parity" in pk: hit.add("goat2-parity")
@@ -140,7 +143,7 @@ gates() {
       for c in $crates; do pkgs+=(-p "$c"); done
       # goat2-host's screen supervisor tests spawn target/debug/goat2-screen-cell (another crate's binary), which a
       # scoped `cargo test -p goat2-host` does not build; build it first (owner 2026-11-30, P2-B gate failure).
-      case " $crates " in *" goat2-host "*) cargo build -q -p goat2-screen-cell || return 1 ;; esac
+      case " $crates " in *" goat2-host "*|*" goat2-screen "*) cargo build -q -p goat2-screen-cell || return 1 ;; esac
       # goat2-parity's runner tests spawn target/debug/goat2-host and refuse to run without it (goat2_runner.rs), which a
       # scoped `cargo test -p goat2-parity` does not build; build it first (lane D 2026-12-01, R-G merge gate failure).
       case " $crates " in *" goat2-parity "*) cargo build -q -p goat2-host --bins || return 1 ;; esac

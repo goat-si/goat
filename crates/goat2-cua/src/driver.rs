@@ -988,7 +988,7 @@ impl CuaDriver {
     /// Close the driver's stdin and wait for it to exit (rmcp kills it after a grace period).
     pub async fn shutdown(self) {
         if let Err(e) = self.client.cancel().await {
-            tracing::warn!("cua-driver shutdown: {e}");
+            tracing::warn!(target: "goat2_host::cua::driver", "cua-driver shutdown: {e}");
         }
     }
 }
