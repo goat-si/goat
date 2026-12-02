@@ -5114,16 +5114,21 @@ async fn project_frame(host: &Host, frame: &Command) -> Executed {
         // Only person-authenticated WS project commands may approve/revoke setup-script digests;
         // Bot MCP callers in `core/mcp_ops.rs` call `ProjectFrame::run` directly and never pass
         // through this WS handler.
-        if sync_scripts {
-            match &answer {
-                FrameAnswer::Created(created) => {
-                    projects.sync_setup_script_approval(&created.project);
-                }
-                FrameAnswer::Project(project) => {
-                    projects.sync_setup_script_approval(project);
-                }
-                FrameAnswer::Opened(_) => {}
+        match &answer {
+            // Explicit `scripts` on person WS create/update syncs or revokes approvals.
+            FrameAnswer::Created(created) if sync_scripts => {
+                projects.sync_setup_script_approval(&created.project);
             }
+            FrameAnswer::Project(project) if sync_scripts => {
+                projects.sync_setup_script_approval(project);
+            }
+            // Person WS `create_project` without explicit `scripts` seeds `goat.json` only when
+            // unapproved, so idempotent replays neither revoke nor overwrite prior approvals.
+            FrameAnswer::Created(created) => {
+                projects.seed_setup_script_approval_if_unapproved(&created.project);
+            }
+            // `open_project_folder` already seeds on `created == true` inside `Projects::open_folder`.
+            FrameAnswer::Opened(_) | FrameAnswer::Project(_) => {}
         }
         Ok(answer)
     })

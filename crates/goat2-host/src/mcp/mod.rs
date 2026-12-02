@@ -552,6 +552,7 @@ pub(crate) fn circuit_key_for_call(
             | "task.cancel"
             | "host.status"
             | "host.diagnostics"
+            | "environment.usage"
     ) {
         let remote = extract_remote_host_target(args)?;
         return Some(circuit_breaker::CircuitKey::new(
@@ -583,6 +584,21 @@ pub(crate) fn circuit_key_for_call(
             .and_then(sanitize_circuit_target)?;
         return Some(circuit_breaker::CircuitKey::new(
             format!("cloud:{target}"),
+            path,
+        ));
+    }
+
+    // Remote update operations targeting an external machine: guard only when scoped to a
+    // non-local target (omitted target on `remote_update.status` reads the local snapshot).
+    if path.starts_with("remote_update.") {
+        let target = args
+            .get("target")
+            .or_else(|| args.get("host"))
+            .and_then(Value::as_str)
+            .and_then(sanitize_circuit_target)
+            .filter(|t| !is_local_host_alias(t))?;
+        return Some(circuit_breaker::CircuitKey::new(
+            format!("remote_update:{target}"),
             path,
         ));
     }
@@ -627,8 +643,14 @@ pub(crate) fn should_trip_circuit(result: &SurfaceResult) -> bool {
         "peer_unreachable"
             | "host_unreachable"
             | "host_unavailable"
+            | "remote_host_unreachable"
+            | "remote_hosts_unavailable"
             | "provider_unavailable"
+            | "providers_unavailable"
+            | "fleet_unavailable"
             | "transport_error"
+            | "transfer_failed"
+            | "coordinator_closed"
             | "unreachable"
             | "startup_failed"
             | "ssh_failed"
@@ -2280,7 +2302,7 @@ impl Service {
             }
             let request: goat2_contracts::CodeRunRequest =
                 serde_json::from_value(args).expect("decoded");
-            return code_run::execute_code_run(self, grant, &caller, request).await;
+            return code_run::execute_code_run(self, breaker, grant, &caller, request).await;
         }
         // Bound to the engine when its process started; never taken from the caller's arguments.
         let screen_capable = grant.screen_capable;
@@ -3402,6 +3424,78 @@ mod circuit_breaker_wiring_tests {
             breaker.snapshot(&key).unwrap().state,
             circuit_breaker::CircuitState::Closed
         );
+    }
+
+    #[test]
+    fn circuit_key_for_call_covers_environment_usage_and_remote_update() {
+        // `environment.usage`: remote host is guarded; local, omitted, and fleet rollup are not.
+        let usage_remote =
+            circuit_key_for_call("environment.usage", &json!({ "host": "Peer-East" }))
+                .expect("remote environment.usage must produce a circuit key");
+        assert_eq!(usage_remote.provider, "remote:peer-east");
+        assert_eq!(usage_remote.tool, "environment.usage");
+
+        assert!(circuit_key_for_call("environment.usage", &json!({})).is_none());
+        assert!(circuit_key_for_call("environment.usage", &json!({ "host": "local" })).is_none());
+        assert!(circuit_key_for_call("environment.usage", &json!({ "fleet": true })).is_none());
+
+        // `remote_update.*`: guarded whenever scoped to a non-local target.
+        for path in [
+            "remote_update.status",
+            "remote_update.pre_stage",
+            "remote_update.apply_staged_restart",
+            "remote_update.rollback",
+        ] {
+            let key = circuit_key_for_call(path, &json!({ "target": "Dev-Linux-1" }))
+                .unwrap_or_else(|| panic!("{path} with remote target must produce a circuit key"));
+            assert_eq!(key.provider, "remote_update:dev-linux-1");
+            assert_eq!(key.tool, path);
+        }
+        assert!(circuit_key_for_call("remote_update.status", &json!({})).is_none());
+        assert!(
+            circuit_key_for_call("remote_update.status", &json!({ "target": "localhost" }))
+                .is_none()
+        );
+        assert!(
+            circuit_key_for_call(
+                "remote_update.pre_stage",
+                &json!({ "target": "bad target\n" })
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn should_trip_circuit_recognizes_providers_fleet_usage_and_remote_update_outages() {
+        for reason in [
+            "provider_unavailable",
+            "providers_unavailable",
+            "fleet_unavailable",
+            "remote_host_unreachable",
+            "remote_hosts_unavailable",
+            "transfer_failed",
+            "coordinator_closed",
+        ] {
+            let res = SurfaceResult::err(ErrorCode::Unavailable, reason, "simulated outage", true);
+            assert!(
+                should_trip_circuit(&res),
+                "expected should_trip_circuit to return true for '{reason}'"
+            );
+        }
+
+        for reason in [
+            "permission_denied",
+            "not_supported",
+            "timeout",
+            "storage_failed",
+            "invalid_params",
+        ] {
+            let res = SurfaceResult::err(ErrorCode::Unavailable, reason, "non-outage", false);
+            assert!(
+                !should_trip_circuit(&res),
+                "expected should_trip_circuit to return false for '{reason}'"
+            );
+        }
     }
 }
 

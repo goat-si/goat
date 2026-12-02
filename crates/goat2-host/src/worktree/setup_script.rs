@@ -48,6 +48,90 @@ pub fn setup_project_script(scripts: &[ProjectScriptSpec]) -> Option<&ProjectScr
     scripts.iter().find(|s| s.run_on_worktree_create)
 }
 
+/// Converts persisted contract `ProjectScript` entries to `ProjectScriptSpec` and returns the
+/// first `runOnWorktreeCreate` script, if any.
+pub fn project_scripts_setup_script(
+    scripts: &[goat2_contracts::ProjectScript],
+) -> Option<ProjectScriptSpec> {
+    let specs: Vec<ProjectScriptSpec> = scripts
+        .iter()
+        .map(|s| ProjectScriptSpec {
+            id: s.id.as_str().to_owned(),
+            name: s.name.as_str().to_owned(),
+            command: s.command.as_str().to_owned(),
+            run_on_worktree_create: s.run_on_worktree_create,
+            run_async: s.run_async,
+        })
+        .collect();
+    setup_project_script(&specs).cloned()
+}
+
+/// The first `runOnWorktreeCreate` script from `goat.json` (or legacy `t3.json`, using the
+/// lenient `projects::goat_file` loader) inside `root_or_worktree`.
+pub fn goat_json_setup_script(root_or_worktree: &Path) -> Option<ProjectScriptSpec> {
+    let file = crate::projects::goat_file::load_goat_project_file(root_or_worktree)?;
+    let scripts: Vec<ProjectScriptSpec> = file
+        .scripts
+        .unwrap_or_default()
+        .into_iter()
+        .map(|s| ProjectScriptSpec {
+            id: s.name.as_str().to_owned(),
+            name: s.name.as_str().to_owned(),
+            command: s.command.as_str().to_owned(),
+            run_on_worktree_create: s.run_on_worktree_create.unwrap_or(false),
+            run_async: s.run_async,
+        })
+        .collect();
+    setup_project_script(&scripts).cloned()
+}
+
+/// Unified setup-script resolution shared across worktree preparation, restore, and approval
+/// seeding: prefers the project's explicit `project.scripts` (`runOnWorktreeCreate`), falling
+/// back to `goat.json` (or legacy `t3.json`) inside `root_or_worktree`.
+pub fn resolve_setup_script(
+    project_scripts: &[goat2_contracts::ProjectScript],
+    root_or_worktree: &Path,
+) -> Option<ProjectScriptSpec> {
+    project_scripts_setup_script(project_scripts)
+        .or_else(|| goat_json_setup_script(root_or_worktree))
+}
+
+/// Loads the live project's configured `scripts` from `<data_dir>/projects.json` matching
+/// `project_root` (read-only; returns empty if `projects.json` is absent, unreadable, or has no
+/// matching live project).
+pub fn load_project_scripts_for_root(
+    data_dir: &Path,
+    project_root: &Path,
+) -> Vec<goat2_contracts::ProjectScript> {
+    let path = data_dir.join(crate::projects::PROJECTS_FILE_NAME);
+    let Ok(bytes) = std::fs::read(&path) else {
+        return Vec::new();
+    };
+    let Ok(file) = serde_json::from_slice::<goat2_contracts::ProjectsFile>(&bytes) else {
+        return Vec::new();
+    };
+    let target_key = project_root_key(project_root);
+    file.projects
+        .into_iter()
+        .find(|p| {
+            p.deleted_at.is_none()
+                && project_root_key(Path::new(p.workspace_root.as_str())) == target_key
+        })
+        .map(|p| p.scripts)
+        .unwrap_or_default()
+}
+
+/// Resolves the effective setup script for a worktree using `<data_dir>/projects.json`'s
+/// `project.scripts` for `project_root`, falling back to `worktree/goat.json` (or `t3.json`).
+pub fn resolve_setup_script_for_project(
+    data_dir: &Path,
+    project_root: &Path,
+    worktree: &Path,
+) -> Option<ProjectScriptSpec> {
+    let project_scripts = load_project_scripts_for_root(data_dir, project_root);
+    resolve_setup_script(&project_scripts, worktree)
+}
+
 /// v1 `projectScriptRuntimeEnv` (`projectScripts.ts:96-108`) with its legacy `T3CODE_*` names
 /// (`legacyT3Names.ts:50-55,110-117`): what v1 sets in every project script and drawer terminal.
 pub fn project_script_runtime_env(
@@ -951,6 +1035,17 @@ pub fn approve_project_worktree_hook(
     Ok(digest)
 }
 
+fn has_project_setup_script_approval_in_memory(
+    approved: &ApprovedScriptDigests,
+    project_root: &Path,
+) -> bool {
+    let key = project_root_key(project_root);
+    approved
+        .projects
+        .get(&key)
+        .is_some_and(|entries| entries.keys().any(|name| !is_hook_approval_key(name)))
+}
+
 fn revoke_project_setup_scripts_in_memory(
     approved: &mut ApprovedScriptDigests,
     project_root: &Path,
@@ -968,9 +1063,77 @@ fn revoke_project_setup_scripts_in_memory(
     changed
 }
 
+/// Seeds a setup script approval for a newly created/opened project if no non-hook setup script
+/// approval already exists for `project_root`.
+///
+/// Idempotent under retries/replays: once an approval exists for `project_root`, repeated calls
+/// neither revoke it nor silently overwrite it with a tampered `goat.json`.
+///
+/// Must ONLY be called from person-authenticated UI paths (never from agent/bot MCP paths).
+pub fn seed_project_setup_script_approval_if_unapproved(
+    data_dir: &Path,
+    project_root: &Path,
+    scripts: &[goat2_contracts::ProjectScript],
+) -> Result<Option<String>, ScriptDigestError> {
+    let Some(setup) = resolve_setup_script(scripts, project_root) else {
+        return Ok(None);
+    };
+    let _guard = APPROVAL_STORE_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let mut approved = ApprovedScriptDigests::load_from_data_dir(data_dir)?;
+    if has_project_setup_script_approval_in_memory(&approved, project_root) {
+        return Ok(None);
+    }
+    let digest = approved.approve_project_script(project_root, project_root, &setup)?;
+    approved
+        .save_to_data_dir(data_dir)
+        .map_err(|err| ScriptDigestError::StoreUnreadable {
+            detail: format!(
+                "could not persist {}: {err}",
+                data_dir.join(APPROVED_SETUP_SCRIPTS_FILE).display()
+            ),
+        })?;
+    Ok(Some(digest))
+}
+
+/// Replaces any existing non-hook setup script approvals for `project_root` with the SHA-256
+/// digest of `script` (including any local relative script files in `worktree`) and persists it
+/// to `<data_dir>/approved-setup-scripts.json`.
+pub fn replace_project_setup_script_approval(
+    data_dir: &Path,
+    project_root: &Path,
+    worktree: &Path,
+    script: &ProjectScriptSpec,
+) -> Result<String, ScriptDigestError> {
+    let _guard = APPROVAL_STORE_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let mut approved = ApprovedScriptDigests::load_from_data_dir(data_dir)?;
+    revoke_project_setup_scripts_in_memory(&mut approved, project_root);
+    let digest = approved.approve_project_script(project_root, worktree, script)?;
+    approved
+        .save_to_data_dir(data_dir)
+        .map_err(|err| ScriptDigestError::StoreUnreadable {
+            detail: format!(
+                "could not persist {}: {err}",
+                data_dir.join(APPROVED_SETUP_SCRIPTS_FILE).display()
+            ),
+        })?;
+    Ok(digest)
+}
+
 /// Synchronizes a person-configured project's setup script approval in
-/// `<data_dir>/approved-setup-scripts.json`: revokes stale non-hook setup script approvals for
-/// `project_root` and, if a `runOnWorktreeCreate` script is present, approves its current digest.
+/// `<data_dir>/approved-setup-scripts.json`:
+/// - Revokes stale non-hook setup script approvals for `project_root`.
+/// - If `scripts` defines a `runOnWorktreeCreate` script, approves its current digest.
+/// - Otherwise, if no prior setup script approval was being revoked (e.g. a newly opened or
+///   unapproved project whose setup script lives in `goat.json`), falls back to
+///   [`goat_json_setup_script`] so `goat.json` repos are approved consistently with
+///   [`resolve_setup_script`].
+/// - If a prior setup script approval WAS present and `scripts` no longer contains a
+///   `runOnWorktreeCreate` script (e.g. person explicitly saved `scripts: []`), keeps the
+///   revocation fail-closed rather than re-approving `goat.json`.
 ///
 /// Must ONLY be called from person-authenticated UI paths (never from agent/bot MCP paths).
 pub fn sync_project_setup_script_approval(
@@ -978,23 +1141,19 @@ pub fn sync_project_setup_script_approval(
     project_root: &Path,
     scripts: &[goat2_contracts::ProjectScript],
 ) -> Result<Option<String>, ScriptDigestError> {
-    let specs: Vec<ProjectScriptSpec> = scripts
-        .iter()
-        .map(|s| ProjectScriptSpec {
-            id: s.id.as_str().to_owned(),
-            name: s.name.as_str().to_owned(),
-            command: s.command.as_str().to_owned(),
-            run_on_worktree_create: s.run_on_worktree_create,
-            run_async: s.run_async,
-        })
-        .collect();
+    let explicit_setup = project_scripts_setup_script(scripts);
     let _guard = APPROVAL_STORE_LOCK
         .lock()
         .unwrap_or_else(|p| p.into_inner());
     let mut approved = ApprovedScriptDigests::load_from_data_dir(data_dir)?;
     let revoked = revoke_project_setup_scripts_in_memory(&mut approved, project_root);
-    let digest = match setup_project_script(&specs) {
-        Some(setup) => Some(approved.approve_project_script(project_root, project_root, setup)?),
+    let effective_setup = match explicit_setup {
+        Some(setup) => Some(setup),
+        None if !revoked => goat_json_setup_script(project_root),
+        None => None,
+    };
+    let digest = match effective_setup {
+        Some(setup) => Some(approved.approve_project_script(project_root, project_root, &setup)?),
         None => None,
     };
     if revoked || digest.is_some() {
@@ -1011,8 +1170,8 @@ pub fn sync_project_setup_script_approval(
 }
 
 /// One-time startup migration: if `<data_dir>/approved-setup-scripts.json` does not exist yet,
-/// seeds approvals for already-persisted person-configured projects in `projects.json` (their
-/// explicit `project.scripts` only — never scanning repo `goat.json` files).
+/// seeds approvals for already-persisted live projects in `projects.json` using the unified
+/// [`resolve_setup_script`] resolution (`project.scripts` with `goat.json` fallback).
 pub fn seed_existing_project_approvals_once(
     data_dir: &Path,
     projects: &[goat2_contracts::Project],
@@ -1029,25 +1188,14 @@ pub fn seed_existing_project_approvals_once(
         if project.deleted_at.is_some() || project.archived_at.is_some() {
             continue;
         }
-        let specs: Vec<ProjectScriptSpec> = project
-            .scripts
-            .iter()
-            .map(|s| ProjectScriptSpec {
-                id: s.id.as_str().to_owned(),
-                name: s.name.as_str().to_owned(),
-                command: s.command.as_str().to_owned(),
-                run_on_worktree_create: s.run_on_worktree_create,
-                run_async: s.run_async,
-            })
-            .collect();
-        let Some(setup) = setup_project_script(&specs) else {
-            continue;
-        };
         let root = Path::new(project.workspace_root.as_str());
         if !root.is_dir() {
             continue;
         }
-        if approved.approve_project_script(root, root, setup).is_ok() {
+        let Some(setup) = resolve_setup_script(&project.scripts, root) else {
+            continue;
+        };
+        if approved.approve_project_script(root, root, &setup).is_ok() {
             seeded += 1;
         }
     }

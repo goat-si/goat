@@ -34,7 +34,11 @@ export function isPenOverCapError(error: unknown): boolean {
 }
 
 export function isPenOverCapClose(code: number, reason?: string): boolean {
-  return code === PEN_OVER_CAP_CLOSE_CODE || reason === PEN_OVER_CAP_ERROR_CODE;
+  return (
+    code === PEN_OVER_CAP_CLOSE_CODE ||
+    (typeof reason === "string" &&
+      (reason === PEN_OVER_CAP_ERROR_CODE || reason.startsWith(`${PEN_OVER_CAP_ERROR_CODE}:`)))
+  );
 }
 
 export type MobileSocketRole = "home" | "direct";

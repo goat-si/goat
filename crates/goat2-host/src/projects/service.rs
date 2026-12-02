@@ -992,7 +992,9 @@ impl Projects {
 
     /// Synchronizes SHA-256 setup script approvals for a person-configured project.
     ///
-    /// Must ONLY be called from person-authenticated UI paths (`projects/frames.rs`), never from
+    /// Synchronizes setup-script SHA-256 approvals when a person explicitly saves project scripts.
+    ///
+    /// Must ONLY be called from person-authenticated UI paths (`core/commands.rs`), never from
     /// agent/bot MCP paths (`core/mcp_ops.rs`), so agents cannot self-approve their own scripts.
     pub(crate) fn sync_setup_script_approval(&self, project: &Project) {
         let Some(data_dir) = self.options.path.parent() else {
@@ -1011,13 +1013,41 @@ impl Projects {
         }
     }
 
+    /// Seeds setup-script SHA-256 approval (resolving `project.scripts` or `goat.json`) for a
+    /// newly created/opened project only if no setup-script approval already exists for its root.
+    ///
+    /// Must ONLY be called from person-authenticated UI paths (`core/commands.rs` /
+    /// `Projects::open_folder`), never from agent/bot MCP paths (`core/mcp_ops.rs`).
+    pub(crate) fn seed_setup_script_approval_if_unapproved(&self, project: &Project) {
+        let Some(data_dir) = self.options.path.parent() else {
+            return;
+        };
+        if let Err(err) =
+            crate::worktree::setup_script::seed_project_setup_script_approval_if_unapproved(
+                data_dir,
+                Path::new(project.workspace_root.as_str()),
+                &project.scripts,
+            )
+        {
+            tracing::warn!(
+                project_id = %project.id,
+                %err,
+                "could not seed SHA-256 approval for project setup script"
+            );
+        }
+    }
+
     /// Explicitly approves a setup script for a live project and persists its SHA-256 digest to
     /// `<data_dir>/approved-setup-scripts.json`.
+    ///
+    /// When `script` is `None`, resolves the project's effective setup script via the unified
+    /// [`crate::worktree::setup_script::resolve_setup_script`] helper (`project.scripts` with
+    /// `goat.json` / `t3.json` fallback inside `worktree` or `project.workspace_root`).
     pub fn approve_setup_script(
         &self,
         project_id: &ProjectId,
         worktree: Option<&Path>,
-        script: &crate::worktree::setup_script::ProjectScriptSpec,
+        script: Option<&crate::worktree::setup_script::ProjectScriptSpec>,
     ) -> Result<String, ProjectsError> {
         let _op = self.op_lock();
         let project = self
@@ -1036,11 +1066,25 @@ impl Projects {
             })?;
         let project_root = Path::new(project.workspace_root.as_str());
         let wt = worktree.unwrap_or(project_root);
-        crate::worktree::setup_script::approve_project_setup_script(
+        let resolved;
+        let spec = match script {
+            Some(spec) => spec,
+            None => {
+                resolved =
+                    crate::worktree::setup_script::resolve_setup_script(&project.scripts, wt)
+                        .ok_or_else(|| ProjectsError::Invalid {
+                            project_id: project_id.clone(),
+                            detail: "Project has no runOnWorktreeCreate setup script to approve."
+                                .to_owned(),
+                        })?;
+                &resolved
+            }
+        };
+        crate::worktree::setup_script::replace_project_setup_script_approval(
             data_dir,
             project_root,
             wt,
-            script,
+            spec,
         )
         .map_err(|err| ProjectsError::Operation {
             operation: "approve-setup-script",
@@ -1141,6 +1185,10 @@ impl Projects {
             scripts: None,
             key,
         })?;
+        // `open_folder` is only reachable from person-authenticated UI `open_project_folder`
+        // (never Bot MCP), so newly opened repos with `goat.json` seed their setup-script digest
+        // cleanly without bricking worktree creation or overwriting prior approvals.
+        self.seed_setup_script_approval_if_unapproved(&project);
         Ok((project, true))
     }
 

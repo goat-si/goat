@@ -42,6 +42,58 @@ import { makeGoat2Wire, Goat2WireError } from "./wire.ts";
 
 type Wire = Effect.Success<ReturnType<typeof makeGoat2Wire>>;
 
+const PEN_OVER_CAP_CLOSE_CODE = 4430;
+const PEN_OVER_CAP_ERROR_CODE = "ERR_PEN_OVER_CAP";
+const PEN_OVER_CAP_BACKOFF_MS = 60_000;
+
+interface Goat2PenSocketLike extends Socket.WebSocketLike {
+  readonly getReconnectDelayMs?: () => number;
+  readonly failure?: unknown;
+}
+
+const isOverCapMessage = (value: unknown): boolean =>
+  typeof value === "string" &&
+  (value === PEN_OVER_CAP_ERROR_CODE ||
+    value.startsWith(`${PEN_OVER_CAP_ERROR_CODE}:`) ||
+    value.includes(PEN_OVER_CAP_ERROR_CODE));
+
+const isOverCapSocketFailure = (
+  socket: Goat2PenSocketLike,
+  error: { readonly code?: number; readonly reason?: string; readonly message?: string },
+): boolean => {
+  if (error.code === PEN_OVER_CAP_CLOSE_CODE) return true;
+  if (isOverCapMessage(error.reason) || isOverCapMessage(error.message)) return true;
+  const failure = socket.failure;
+  if (typeof failure === "object" && failure !== null) {
+    const code = (failure as { readonly code?: unknown }).code;
+    if (code === PEN_OVER_CAP_ERROR_CODE) return true;
+    const message = (failure as { readonly message?: unknown }).message;
+    if (isOverCapMessage(message)) return true;
+  }
+  return false;
+};
+
+const resolveRetryAfterMillis = (
+  socket: Goat2PenSocketLike,
+  error: { readonly code?: number; readonly reason?: string; readonly message?: string },
+): number | undefined => {
+  let retryAfterMillis: number | undefined;
+  if (typeof socket.getReconnectDelayMs === "function") {
+    try {
+      const delay = socket.getReconnectDelayMs();
+      if (typeof delay === "number" && Number.isFinite(delay) && delay > 0) {
+        retryAfterMillis = delay;
+      }
+    } catch {
+      // Fall back to close code / native failure inspection below.
+    }
+  }
+  if (isOverCapSocketFailure(socket, error)) {
+    retryAfterMillis = Math.max(retryAfterMillis ?? 0, PEN_OVER_CAP_BACKOFF_MS);
+  }
+  return retryAfterMillis;
+};
+
 export const GOAT2_OPEN_MACHINE_METHOD = "goat2.openMachine" as const;
 export const GOAT2_SET_MACHINE_INTEREST_METHOD = "goat2.setMachineInterest" as const;
 export const GOAT2_COMPUTER_USE_STATES_METHOD = "goat2.computerUseStates" as const;
@@ -169,16 +221,21 @@ export const makeGoat2RpcSession = (
         reason: "configuration",
         detail: "Expected a Pen target.",
       });
-    const mapError = (error: { reason?: string; message?: string }) =>
-      error instanceof Goat2WireError && error.kind === "unsupported_version"
-        ? new ConnectionBlockedError({
-            reason: "unsupported",
-            detail: error.message,
-          })
-        : new ConnectionTransientError({
-            reason: "transport",
-            detail: `${connection.label} disconnected: ${error.reason ?? error.message ?? "socket closed"}`,
-          });
+    const penSocket = socket as Goat2PenSocketLike;
+    const mapError = (error: { code?: number; reason?: string; message?: string }) => {
+      if (error instanceof Goat2WireError && error.kind === "unsupported_version") {
+        return new ConnectionBlockedError({
+          reason: "unsupported",
+          detail: error.message,
+        });
+      }
+      const retryAfterMillis = resolveRetryAfterMillis(penSocket, error);
+      return new ConnectionTransientError({
+        reason: "transport",
+        detail: `${connection.label} disconnected: ${error.reason ?? error.message ?? "socket closed"}`,
+        ...(retryAfterMillis !== undefined ? { retryAfterMillis } : {}),
+      });
+    };
     const getHello = yield* wire.hello.pipe(
       Effect.mapError(mapError),
       Effect.flatMap((h) =>
@@ -414,16 +471,20 @@ export const makeGoat2RpcSession = (
       // M-A P3 item 5: replace this with a cheap host probe when available.
       probe: ready.pipe(
         Effect.andThen(
-          Effect.suspend(() =>
-            !wire.responsive || socket.readyState >= 2
-              ? Effect.fail(
-                  new ConnectionTransientError({
-                    reason: "transport",
-                    detail: `${connection.label} disconnected.`,
-                  }),
-                )
-              : Effect.void,
-          ),
+          Effect.suspend(() => {
+            if (!wire.responsive || socket.readyState >= 2) {
+              const retryAfterMillis =
+                socket.readyState >= 2 ? resolveRetryAfterMillis(penSocket, {}) : undefined;
+              return Effect.fail(
+                new ConnectionTransientError({
+                  reason: "transport",
+                  detail: `${connection.label} disconnected.`,
+                  ...(retryAfterMillis !== undefined ? { retryAfterMillis } : {}),
+                }),
+              );
+            }
+            return Effect.void;
+          }),
         ),
       ),
       inboundFrames: Effect.sync(() => wire.inboundFrames),

@@ -29,8 +29,8 @@ use goat2_contracts::storage_cleanup::{
     WorkspaceSetupScript, WorkspaceStartedFrom, WorktreeSnapshot,
 };
 use goat2_contracts::{
-    GoatProjectFile, IsoDateTime, ProjectScript, ThreadCard, ThreadEnvMode, ThreadId, ThreadStatus,
-    ThreadWorkspace, WorktreePreparation,
+    IsoDateTime, ProjectScript, ThreadCard, ThreadEnvMode, ThreadId, ThreadStatus, ThreadWorkspace,
+    WorktreePreparation,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -41,7 +41,7 @@ use super::directory::{
 };
 use super::git::{Git, GitOptions, QUICK_TIMEOUT, complete};
 use super::setup_script::{
-    ProjectScriptSpec, default_shell, run_setup_script, setup_project_script,
+    ProjectScriptSpec, default_shell, resolve_setup_script, run_setup_script,
 };
 use super::snapshot::{SnapshotRow, now_ms, sync_dir_after_rename};
 use super::wiring::workspace_changed;
@@ -1525,42 +1525,6 @@ async fn archive_incomplete(
 // ---------------------------------------------------------------------------
 // Setup script resolution & execution (project scripts + goat.json fallback)
 // ---------------------------------------------------------------------------
-
-fn resolve_setup_script(
-    project_scripts: &[ProjectScript],
-    worktree_path: &Path,
-) -> Option<ProjectScriptSpec> {
-    let from_project: Vec<ProjectScriptSpec> = project_scripts
-        .iter()
-        .map(|s| ProjectScriptSpec {
-            id: s.id.as_str().to_owned(),
-            name: s.name.as_str().to_owned(),
-            command: s.command.as_str().to_owned(),
-            run_on_worktree_create: s.run_on_worktree_create,
-            run_async: s.run_async,
-        })
-        .collect();
-    if let Some(script) = setup_project_script(&from_project) {
-        return Some(script.clone());
-    }
-    let text = ["goat.json", "t3.json"]
-        .iter()
-        .find_map(|name| std::fs::read_to_string(worktree_path.join(name)).ok())?;
-    let file: GoatProjectFile = serde_json::from_str(&text).ok()?;
-    let from_file: Vec<ProjectScriptSpec> = file
-        .scripts
-        .unwrap_or_default()
-        .into_iter()
-        .map(|s| ProjectScriptSpec {
-            id: s.name.as_str().to_owned(),
-            name: s.name.as_str().to_owned(),
-            command: s.command.as_str().to_owned(),
-            run_on_worktree_create: s.run_on_worktree_create.unwrap_or(false),
-            run_async: s.run_async,
-        })
-        .collect();
-    setup_project_script(&from_file).cloned()
-}
 
 /// Verifies a restore setup script against the host's SHA-256 setup-script approval store
 /// using the same fail-closed activation policy as worktree preparation (`prepare.rs`).

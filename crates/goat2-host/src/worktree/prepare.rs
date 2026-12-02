@@ -7,15 +7,16 @@
 //! send is accepted first; preparation runs before `run.started`, so a failure is "not sent yet"
 //! (an `item.completed` of kind `workspace_preparation` with Retry), never "maybe sent".
 //!
-//! The setup script comes from the new worktree's `goat.json` (`runOnWorktreeCreate`) until the
-//! projects module (lane P5-P) supplies stored project scripts.
+//! The setup script uses the unified resolution shared with restore and approval seeding:
+//! stored `project.scripts` (`runOnWorktreeCreate`) in `<data_dir>/projects.json`, falling back
+//! to the new worktree's `goat.json` (or legacy `t3.json`).
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use goat2_contracts::{
-    GoatProjectFile, PreparationFailureReason, ThreadEnvMode, ThreadWorkspace, WorkspaceNote,
-    WorkspaceStrategy, WorktreePreparation, WorktreeSubmodulesKnown,
+    PreparationFailureReason, ThreadEnvMode, ThreadWorkspace, WorkspaceNote, WorkspaceStrategy,
+    WorktreePreparation, WorktreeSubmodulesKnown,
 };
 
 use super::attach::check_worktree_path;
@@ -28,8 +29,8 @@ use super::git::{Git, GitFailureReason};
 use super::preflight::{PreflightError, WorktreeLaunch, check_worktree_base};
 use super::prep_log::PreparationLog;
 use super::setup_script::{
-    ApprovedScriptDigests, ProjectScriptSpec, SetupScriptApproval, SetupScriptEnvOptions,
-    run_setup_script_with_options, setup_project_script,
+    ApprovedScriptDigests, SetupScriptApproval, SetupScriptEnvOptions,
+    resolve_setup_script_for_project, run_setup_script_with_options,
     setup_script_digest_enforcement_env_enabled, verify_setup_script_digest_for_project,
 };
 
@@ -744,7 +745,9 @@ async fn run_setup(
     approval: &SetupScriptApproval,
     log: &Log,
 ) -> Result<(), PreparationFailure> {
-    let Some(script) = goat_json_setup_script(worktree) else {
+    let data_dir = req.default_dir.parent().unwrap_or(&req.default_dir);
+    let Some(script) = resolve_setup_script_for_project(data_dir, &req.project_root, worktree)
+    else {
         return Ok(());
     };
     let gate_err = |err| {
@@ -755,7 +758,6 @@ async fn run_setup(
             format!("Setup script refused by SHA-256 verification gate: {err}"),
         )
     };
-    let data_dir = req.default_dir.parent().unwrap_or(&req.default_dir);
     let verified_digest = match approval {
         SetupScriptApproval::FromDataDir => {
             if !setup_script_digest_enforcement_env_enabled() {
@@ -888,27 +890,6 @@ async fn run_setup(
             format!("Setup script did not start: {e}"),
         )),
     }
-}
-
-/// The first `runOnWorktreeCreate` script of `goat.json` (or legacy `t3.json`) in the worktree.
-fn goat_json_setup_script(worktree: &Path) -> Option<ProjectScriptSpec> {
-    let text = ["goat.json", "t3.json"]
-        .iter()
-        .find_map(|n| std::fs::read_to_string(worktree.join(n)).ok())?;
-    let file: GoatProjectFile = serde_json::from_str(&text).ok()?;
-    let scripts: Vec<ProjectScriptSpec> = file
-        .scripts
-        .unwrap_or_default()
-        .into_iter()
-        .map(|s| ProjectScriptSpec {
-            id: s.name.as_str().to_owned(),
-            name: s.name.as_str().to_owned(),
-            command: s.command.as_str().to_owned(),
-            run_on_worktree_create: s.run_on_worktree_create.unwrap_or(false),
-            run_async: s.run_async,
-        })
-        .collect();
-    setup_project_script(&scripts).cloned()
 }
 
 #[cfg(test)]

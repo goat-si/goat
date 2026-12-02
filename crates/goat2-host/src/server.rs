@@ -1234,9 +1234,10 @@ async fn start_inner(
             Arc::new(host.clone()),
             ws_tickets.clone(),
         ))
-        .merge(crate::speech::router_with_tickets(
+        .merge(crate::speech::router_with_tickets_and_guard(
             speech.clone(),
             ws_tickets,
+            http_guard.clone(),
         ))
         .merge(crate::mcp::router_with_challenge_store(
             Arc::new(host.clone()),

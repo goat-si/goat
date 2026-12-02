@@ -36,6 +36,25 @@ export interface PenSocketOptions {
 let nextRequest = 0;
 const requestPrefix = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 const ungovernedNodeBackoffs = new Map<string, ReconnectBackoffController>();
+const ungovernedOverCapUntilByNode = new Map<string, number>();
+
+function recordUngovernedOverCap(nodeId: string, nowMs: number): number {
+  const until = nowMs + PEN_OVER_CAP_BACKOFF_MS;
+  const existing = ungovernedOverCapUntilByNode.get(nodeId) ?? 0;
+  const nextUntil = Math.max(existing, until);
+  ungovernedOverCapUntilByNode.set(nodeId, nextUntil);
+  return nextUntil;
+}
+
+function getUngovernedOverCapUntilMs(nodeId: string, nowMs: number): number | null {
+  const until = ungovernedOverCapUntilByNode.get(nodeId);
+  if (until === undefined) return null;
+  if (until <= nowMs) {
+    ungovernedOverCapUntilByNode.delete(nodeId);
+    return null;
+  }
+  return until;
+}
 
 function getUngovernedBackoff(nodeId: string): ReconnectBackoffController {
   let controller = ungovernedNodeBackoffs.get(nodeId);
@@ -57,7 +76,13 @@ export function getPenSocketReconnectDelayMs(
   nodeId: string,
   governor?: MobileSocketGovernor,
 ): number {
-  return getPenSocketBackoff(nodeId, governor).nextDelayMs();
+  if (governor !== undefined) {
+    return governor.getReconnectDelayMs(nodeId);
+  }
+  const jitterDelay = getUngovernedBackoff(nodeId).nextDelayMs();
+  const nowMs = Date.now();
+  const until = getUngovernedOverCapUntilMs(nodeId, nowMs);
+  return until !== null ? Math.max(jitterDelay, until - nowMs) : jitterDelay;
 }
 
 export function resetPenSocketBackoffOnNetworkChange(
@@ -112,14 +137,37 @@ export class PenSocket implements Socket.WebSocketLike {
     void this.open();
   }
 
-  /** Returns the Full Jitter reconnect delay for this node (reusing the delay recorded on failure when available). */
+  /** Returns the reconnect delay for this node, including any 60s OverCap backoff floor. */
   getReconnectDelayMs(): number {
     if (this.lastReconnectDelayMs !== null) {
       return this.lastReconnectDelayMs;
     }
-    const delay = this.backoff.nextDelayMs();
+    const delay = this.computeReconnectDelayMs();
     this.lastReconnectDelayMs = delay;
     return delay;
+  }
+
+  private recordOverCap(): void {
+    if (this.options.governor !== undefined) {
+      this.options.governor.recordOverCap(this.options.nodeId, PEN_OVER_CAP_BACKOFF_MS);
+    } else {
+      recordUngovernedOverCap(this.options.nodeId, this.options.now?.() ?? Date.now());
+    }
+  }
+
+  private computeReconnectDelayMs(): number {
+    if (this.options.governor !== undefined && this.options.backoff === undefined) {
+      return this.options.governor.getReconnectDelayMs(this.options.nodeId);
+    }
+    const jitterDelay = this.backoff.nextDelayMs();
+    const nowMs = this.options.now?.() ?? Date.now();
+    const governorUntil = this.options.governor?.getOverCapUntilMs(this.options.nodeId) ?? null;
+    const ungovernedUntil =
+      this.options.governor === undefined
+        ? getUngovernedOverCapUntilMs(this.options.nodeId, nowMs)
+        : null;
+    const until = Math.max(governorUntil ?? 0, ungovernedUntil ?? 0);
+    return until > nowMs ? Math.max(jitterDelay, until - nowMs) : jitterDelay;
   }
 
   /** Resets this node's reconnect backoff immediately on an OS network path change. */
@@ -223,7 +271,12 @@ export class PenSocket implements Socket.WebSocketLike {
     if (this.readyState === 3) return;
     this.failure ??= error;
     if (isPenOverCapError(error)) {
-      this.options.governor?.recordOverCap(this.options.nodeId, PEN_OVER_CAP_BACKOFF_MS);
+      this.recordOverCap();
+    }
+    if (!this.backoffDisconnected) {
+      this.backoffDisconnected = true;
+      this.backoff.onDisconnected(this.options.now?.());
+      this.lastReconnectDelayMs = this.computeReconnectDelayMs();
     }
     this.dispatch("error", Object.assign(new Error(String(error)), { type: "error" }));
     this.finish(1006, "", false);
@@ -231,15 +284,16 @@ export class PenSocket implements Socket.WebSocketLike {
 
   private finish(code: number, reason: string, clean = true, error?: string): void {
     if (this.readyState === 3) return;
-    if (isPenOverCapClose(code, reason)) {
-      this.options.governor?.recordOverCap(this.options.nodeId, PEN_OVER_CAP_BACKOFF_MS);
+    const overCap = isPenOverCapClose(code, reason) || isPenOverCapError(this.failure);
+    if (overCap) {
+      this.recordOverCap();
     }
     this.readyState = 3;
     if (!this.backoffDisconnected) {
       this.backoffDisconnected = true;
       this.backoff.onDisconnected(this.options.now?.());
-      if (!clean || code !== 1000 || this.failure !== undefined) {
-        this.lastReconnectDelayMs = this.backoff.nextDelayMs();
+      if (!clean || code !== 1000 || this.failure !== undefined || overCap) {
+        this.lastReconnectDelayMs = this.computeReconnectDelayMs();
       }
     }
     this.governorLease?.release();

@@ -4,8 +4,10 @@ import {
   RuntimeRequestId,
   ThreadId,
 } from "@goat/contracts";
+import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
 import { describe, expect, it } from "vite-plus/test";
+import { Goat2PenConnectionTarget } from "../connection/model.ts";
 import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
 import {
   createDecisionInboxAtoms,
@@ -720,6 +722,198 @@ describe("decision inbox", () => {
         reason: "Chose Production.",
         host: "node-mac-studio",
       });
+    } finally {
+      stopItems();
+      stopSummary();
+      h.registry.dispose();
+    }
+  });
+
+  it("never subscribes Home to forwarded remote pending threads (CORE-P9-REMOTE-DECISIONS-FIX)", () => {
+    const h = harness();
+    // Clear provisional thread shells so only feed-driven refs are subscribed.
+    h.registry.set(h.shells, []);
+    const stopSummary = h.registry.mount(h.inbox.summaryAtom);
+    const stopItems = h.registry.mount(h.inbox.itemsAtom);
+    try {
+      const localThreadId = ThreadId.make("t-local-pending");
+      const remoteThreadId = ThreadId.make("t-remote-pending");
+      const base = {
+        source: "pending_request",
+        options: [],
+        recommended: null,
+        requiredProfile: "person",
+        expiresAt: null,
+        status: "open",
+        answer: null,
+        answeredBy: null,
+        createdAt: "2026-10-13T00:05:00.000Z",
+        updatedAt: "2026-10-13T00:05:00.000Z",
+        humanRequired: true,
+        routedTo: "person",
+      } as const;
+      const localPending: DurableDecision = {
+        ...base,
+        id: "pending:t-local-pending:req-local",
+        from: { environmentId: a, threadId: localThreadId, threadTitle: "Local Thread" },
+        title: "Approve local command",
+        context: "Run tests locally",
+        pending: {
+          threadId: localThreadId,
+          requestId: RuntimeRequestId.make("req-local"),
+          questions: [],
+          approval: { kind: "command", prompt: "pnpm test" },
+        },
+      };
+      const forwardedRemotePending: DurableDecision = {
+        ...base,
+        id: "pending:t-remote-pending:req-remote",
+        from: {
+          environmentId: a,
+          host: "node-unconnected-peer",
+          threadId: remoteThreadId,
+          threadTitle: "Remote Peer Thread",
+        },
+        title: "Approve remote command",
+        context: "Run deploy on peer",
+        pending: {
+          threadId: remoteThreadId,
+          requestId: RuntimeRequestId.make("req-remote"),
+          questions: [],
+          approval: { kind: "command", prompt: "deploy.sh" },
+        },
+      };
+
+      // Simulate Home returning not_found if anything ever tried to subscribe to remoteThreadId on Home.
+      h.set(ref(a, localThreadId), [request("req-local", "2026-10-13T00:05:00Z")]);
+      h.set(ref(a, remoteThreadId), [], "live", "not_found");
+      h.registry.set(h.feeds(a), { items: [localPending, forwardedRemotePending] });
+      h.registry.set(h.feeds(b), { items: [] });
+
+      const summary = h.registry.get(h.inbox.summaryAtom);
+      expect(summary.count).toBe(2);
+      expect(summary.total).toBe(2);
+      // Only the local thread is subscribed on Home; the forwarded remote thread is NEVER subscribed on Home.
+      expect(summary.refs).toEqual([ref(a, localThreadId)]);
+
+      const snapshot = h.registry.get(h.inbox.itemsAtom);
+      expect(snapshot.errors).toEqual([]);
+      expect(snapshot.loadingRefs).toEqual([]);
+      expect(h.sourceReads.has(threadKey(ref(a, remoteThreadId)))).toBe(false);
+      expect(h.activeSources.has(threadKey(ref(a, remoteThreadId)))).toBe(false);
+      expect(snapshot.items.map((entry) => [entry.kind, entry.ref.threadId])).toEqual([
+        ["approval", localThreadId],
+        ["decision", remoteThreadId],
+      ]);
+
+      // Removing the forwarded item from Home's feed marks it removed via feedEnvironments.
+      const remoteItemId = snapshot.items[1]!.id;
+      h.registry.set(h.feeds(a), { items: [localPending] });
+      expect(isDecisionItemRemoved(h.registry.get(h.inbox.itemsAtom), remoteItemId)).toBe(true);
+    } finally {
+      stopItems();
+      stopSummary();
+      h.registry.dispose();
+    }
+  });
+
+  it("routes forwarded remote pending items to a connected remote Pen environment and deduplicates loaded remote feeds", () => {
+    const h = harness();
+    h.registry.set(h.shells, []);
+    const catalog = h.registry.get(h.catalog);
+    const remoteNodeId = "node-mac-studio";
+    const remoteEntry = {
+      target: new Goat2PenConnectionTarget({
+        environmentId: b,
+        label: "Mac Studio",
+        connectionId: "pen-b",
+        nodeId: remoteNodeId,
+        noisePub: "pub",
+        relays: [],
+        phoneKeyRef: "ref",
+      }),
+      profile: Option.none(),
+      enabled: true,
+    };
+    h.registry.set(h.catalog, {
+      ...catalog,
+      entries: new Map([...catalog.entries, [b, remoteEntry]]),
+    });
+    const stopSummary = h.registry.mount(h.inbox.summaryAtom);
+    const stopItems = h.registry.mount(h.inbox.itemsAtom);
+    try {
+      const remoteThreadId = ThreadId.make("t-mac-studio");
+      const base = {
+        id: "pending:t-mac-studio:req-mac",
+        source: "pending_request",
+        title: "Approve on Mac Studio",
+        context: "Run build",
+        options: [],
+        recommended: null,
+        requiredProfile: "person",
+        expiresAt: null,
+        status: "open",
+        answer: null,
+        answeredBy: null,
+        createdAt: "2026-10-13T00:05:00.000Z",
+        updatedAt: "2026-10-13T00:05:00.000Z",
+        humanRequired: true,
+        routedTo: "person",
+        pending: {
+          threadId: remoteThreadId,
+          requestId: RuntimeRequestId.make("req-mac"),
+          questions: [],
+          approval: { kind: "command", prompt: "cargo build" },
+        },
+      } as const;
+      const forwardedFromHome: DurableDecision = {
+        ...base,
+        from: {
+          environmentId: a,
+          host: remoteNodeId,
+          threadId: remoteThreadId,
+          threadTitle: "Mac Studio Thread",
+        },
+      };
+      const directFromRemote: DurableDecision = {
+        ...base,
+        from: {
+          environmentId: b,
+          threadId: remoteThreadId,
+          threadTitle: "Mac Studio Thread",
+        },
+      };
+
+      // Home would error if subscribed; remote owns the live request.
+      h.set(ref(a, remoteThreadId), [], "live", "not_found");
+      h.set(ref(b, remoteThreadId), [request("req-mac", "2026-10-13T00:05:00Z")]);
+      // First: remote is connected but its own feed has not loaded yet.
+      h.registry.set(h.feeds(a), { items: [forwardedFromHome] });
+      h.registry.set(h.feeds(b), null);
+
+      expect(h.registry.get(h.inbox.summaryAtom)).toMatchObject({
+        count: 1,
+        total: 1,
+        refs: [ref(b, remoteThreadId)],
+      });
+      let snapshot = h.registry.get(h.inbox.itemsAtom);
+      expect(snapshot.errors).toEqual([]);
+      expect(h.sourceReads.has(threadKey(ref(a, remoteThreadId)))).toBe(false);
+      expect(snapshot.items.map((entry) => [entry.kind, entry.ref.environmentId, entry.ref.threadId])).toEqual([
+        ["approval", b, remoteThreadId],
+      ]);
+
+      // Once remote's own feed loads with the same item, it is not double-counted or duplicated.
+      h.registry.set(h.feeds(b), { items: [directFromRemote] });
+      expect(h.registry.get(h.inbox.summaryAtom)).toMatchObject({
+        count: 1,
+        total: 1,
+        refs: [ref(b, remoteThreadId)],
+      });
+      snapshot = h.registry.get(h.inbox.itemsAtom);
+      expect(snapshot.errors).toEqual([]);
+      expect(snapshot.items).toHaveLength(1);
+      expect(snapshot.items[0]?.ref).toEqual(ref(b, remoteThreadId));
     } finally {
       stopItems();
       stopSummary();

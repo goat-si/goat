@@ -11,7 +11,7 @@ use axum::body::Body;
 use axum::extract::DefaultBodyLimit;
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use axum::extract::{Path, Query, State, WebSocketUpgrade};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use base64::Engine as _;
@@ -19,7 +19,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, mpsc, watch};
 
-use crate::http_guard::constant_time_token_eq;
+use crate::http_guard::{HttpGuard, HttpGuardConfig, constant_time_token_eq};
 use crate::speech::{
     SPEECH_HTTP_TRANSCRIBE_MAX_AUDIO_BYTES, SPEECH_HTTP_TRANSCRIBE_MAX_BODY_BYTES,
     SPEECH_MODELS_PATH, SPEECH_PCM_BACKPRESSURE_MAX_BYTES, SPEECH_STATUS_PATH,
@@ -52,6 +52,7 @@ impl axum::extract::FromRef<SpeechRouteState> for Arc<SpeechService> {
 struct SpeechRouteState {
     service: Arc<SpeechService>,
     ws_tickets: Option<crate::auth::ws_ticket::WsTicketStore>,
+    http_guard: HttpGuard,
 }
 
 #[derive(Deserialize)]
@@ -120,7 +121,11 @@ pub fn is_valid_session_id(session_id: &str) -> bool {
 
 /// Builds the Axum router mounting `/ws/speech/{session_id}` and `/api/speech/*` endpoints.
 pub fn router(service: Arc<SpeechService>) -> Router {
-    router_inner(service, None)
+    router_inner(
+        service,
+        None,
+        HttpGuard::new(HttpGuardConfig::for_server(None)),
+    )
 }
 
 /// Builds the Axum router mounting `/ws/speech/{session_id}` with single-use WebSocket ticket
@@ -129,48 +134,129 @@ pub fn router_with_tickets(
     service: Arc<SpeechService>,
     tickets: crate::auth::ws_ticket::WsTicketStore,
 ) -> Router {
-    router_inner(service, Some(tickets))
+    router_inner(
+        service,
+        Some(tickets),
+        HttpGuard::new(HttpGuardConfig::for_server(None)),
+    )
+}
+
+/// Builds the Axum router mounting `/ws/speech/{session_id}` and `/api/speech/*` with single-use
+/// WebSocket ticket authentication backed by `tickets` and CORS origin validation backed by
+/// `http_guard`.
+pub fn router_with_tickets_and_guard(
+    service: Arc<SpeechService>,
+    tickets: crate::auth::ws_ticket::WsTicketStore,
+    http_guard: HttpGuard,
+) -> Router {
+    router_inner(service, Some(tickets), http_guard)
 }
 
 fn router_inner(
     service: Arc<SpeechService>,
     ws_tickets: Option<crate::auth::ws_ticket::WsTicketStore>,
+    http_guard: HttpGuard,
 ) -> Router {
     let transcribe_route = Router::new()
-        .route(SPEECH_TRANSCRIBE_PATH, post(transcribe_http))
+        .route(
+            SPEECH_TRANSCRIBE_PATH,
+            post(transcribe_http).options(preflight_post_http),
+        )
         .layer(DefaultBodyLimit::disable());
 
     Router::new()
         .route(SPEECH_WS_PATH, get(upgrade))
-        .route(SPEECH_STATUS_PATH, get(status_http))
-        .route(SPEECH_MODELS_PATH, get(models_http))
+        .route(
+            SPEECH_STATUS_PATH,
+            get(status_http).options(preflight_get_http),
+        )
+        .route(
+            SPEECH_MODELS_PATH,
+            get(models_http).options(preflight_get_http),
+        )
         .merge(transcribe_route)
         .with_state(SpeechRouteState {
             service,
             ws_tickets,
+            http_guard,
         })
 }
 
-async fn status_http(State(service): State<Arc<SpeechService>>, headers: HeaderMap) -> Response {
-    if !is_bearer_authorized(&service, &headers) {
-        return json_error(
-            StatusCode::UNAUTHORIZED,
-            "unauthorized",
-            "valid bearer token is required",
-        );
+fn attach_origin_cors(guard: &HttpGuard, headers: &HeaderMap, response: &mut Response) {
+    // Validate `Origin` against the exact local/desktop allowlist before echoing CORS headers.
+    if let Some(origin) = guard.allowed_origin_header(headers) {
+        response
+            .headers_mut()
+            .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+        response
+            .headers_mut()
+            .insert(header::VARY, HeaderValue::from_static("Origin"));
     }
-    Json(service.capability_status()).into_response()
 }
 
-async fn models_http(State(service): State<Arc<SpeechService>>, headers: HeaderMap) -> Response {
-    if !is_bearer_authorized(&service, &headers) {
-        return json_error(
+fn preflight_response(
+    guard: &HttpGuard,
+    headers: &HeaderMap,
+    allow_methods: &'static str,
+) -> Response {
+    if headers.contains_key(header::ORIGIN) && guard.allowed_origin_header(headers).is_none() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    attach_origin_cors(guard, headers, &mut response);
+    let h = response.headers_mut();
+    h.insert(
+        header::ACCESS_CONTROL_ALLOW_METHODS,
+        HeaderValue::from_static(allow_methods),
+    );
+    h.insert(
+        header::ACCESS_CONTROL_ALLOW_HEADERS,
+        HeaderValue::from_static("authorization, content-type"),
+    );
+    h.insert(
+        header::ACCESS_CONTROL_MAX_AGE,
+        HeaderValue::from_static("600"),
+    );
+    response
+}
+
+async fn preflight_get_http(State(state): State<SpeechRouteState>, headers: HeaderMap) -> Response {
+    preflight_response(&state.http_guard, &headers, "GET, OPTIONS")
+}
+
+async fn preflight_post_http(
+    State(state): State<SpeechRouteState>,
+    headers: HeaderMap,
+) -> Response {
+    preflight_response(&state.http_guard, &headers, "POST, OPTIONS")
+}
+
+async fn status_http(State(state): State<SpeechRouteState>, headers: HeaderMap) -> Response {
+    let mut response = if !is_bearer_authorized(&state.service, &headers) {
+        json_error(
             StatusCode::UNAUTHORIZED,
             "unauthorized",
             "valid bearer token is required",
-        );
-    }
-    Json(service.models_snapshot()).into_response()
+        )
+    } else {
+        Json(state.service.capability_status()).into_response()
+    };
+    attach_origin_cors(&state.http_guard, &headers, &mut response);
+    response
+}
+
+async fn models_http(State(state): State<SpeechRouteState>, headers: HeaderMap) -> Response {
+    let mut response = if !is_bearer_authorized(&state.service, &headers) {
+        json_error(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "valid bearer token is required",
+        )
+    } else {
+        Json(state.service.models_snapshot()).into_response()
+    };
+    attach_origin_cors(&state.http_guard, &headers, &mut response);
+    response
 }
 
 fn validate_locale(locale: Option<String>) -> Result<Option<String>, &'static str> {
@@ -296,12 +382,40 @@ fn extract_pcm16_audio<'a>(
 }
 
 async fn transcribe_http(
-    State(service): State<Arc<SpeechService>>,
-    Query(query): Query<TranscribeQuery>,
+    State(state): State<SpeechRouteState>,
+    query: Result<Query<TranscribeQuery>, axum::extract::rejection::QueryRejection>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    if !is_bearer_authorized(&service, &headers) {
+    let mut response = match query {
+        Ok(Query(query)) => transcribe_http_inner(&state.service, query, &headers, body).await,
+        Err(_) => {
+            if !is_bearer_authorized(&state.service, &headers) {
+                json_error(
+                    StatusCode::UNAUTHORIZED,
+                    "unauthorized",
+                    "valid bearer token is required",
+                )
+            } else {
+                json_error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "invalid transcription query parameters",
+                )
+            }
+        }
+    };
+    attach_origin_cors(&state.http_guard, &headers, &mut response);
+    response
+}
+
+async fn transcribe_http_inner(
+    service: &Arc<SpeechService>,
+    query: TranscribeQuery,
+    headers: &HeaderMap,
+    body: Body,
+) -> Response {
+    if !is_bearer_authorized(service, headers) {
         return json_error(
             StatusCode::UNAUTHORIZED,
             "unauthorized",
@@ -454,7 +568,7 @@ async fn transcribe_http(
 
     for chunk in pcm16.chunks(SPEECH_PCM_BACKPRESSURE_MAX_BYTES) {
         match http_transcribe_chunk_with_fallback(
-            &service,
+            service,
             backend.as_ref(),
             &session_id,
             &cfg,
@@ -484,7 +598,7 @@ async fn transcribe_http(
     }
 
     match http_finish_with_fallback(
-        &service,
+        service,
         backend.as_ref(),
         &session_id,
         &cfg,

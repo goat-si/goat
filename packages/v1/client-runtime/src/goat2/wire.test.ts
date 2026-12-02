@@ -1,7 +1,7 @@
 import { describe, it, expect } from "@effect/vitest";
 import { Effect, Fiber, Stream } from "effect";
 import { makeHostDouble } from "./testing/hostDouble.ts";
-import { makeGoat2Wire, Goat2WireError, Goat2ResultUnknownError, Goat2CommandError, Goat2ReadError, Goat2SubscriptionError } from "./wire.ts";
+import { HOST_TYPES, makeGoat2Wire, Goat2WireError, Goat2ResultUnknownError, Goat2CommandError, Goat2ReadError, Goat2SubscriptionError } from "./wire.ts";
 
 const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect);
 const scoped = <A, E>(f: (host: ReturnType<typeof makeHostDouble>, wire: Effect.Success<ReturnType<typeof makeGoat2Wire>>) => Effect.Effect<A, E>, host = makeHostDouble()) => Effect.scoped(Effect.gen(function*() { const wire = yield* makeGoat2Wire(host.socket); return yield* f(host, wire); }));
@@ -107,6 +107,29 @@ describe("phone wire", () => {
   it("answers ping, ignores unknown frames and counts inbound", async () => {
     const result = await run(scoped((h, w) => Effect.gen(function*() { yield* w.hello; h.push({ type: "future" }); h.push({ type: "ping", at: "now" }); return { count: w.inboundFrames, sent: h.sent }; })));
     expect(result.count).toBe(3); expect(result.sent).toContainEqual({ type: "pong", at: "now" });
+  });
+  it("recognizes appearance_updated in HOST_TYPES and does not drop it on the wire", async () => {
+    expect(HOST_TYPES.has("appearance_updated")).toBe(true);
+    const result = await run(scoped((h, w) => Effect.gen(function*() {
+      yield* w.hello;
+      const fiber = yield* Effect.forkChild(Stream.runCollect(w.subscribe({ type: "subscribe_settings" }).pipe(Stream.take(1))));
+      yield* Effect.yieldNow;
+      const sub = h.sent.find(x => x.type === "subscribe_settings");
+      if (!sub || !("subId" in sub)) throw new Error("missing subscribe_settings");
+      // Unknown frame types are still dropped even with a matching subId.
+      h.push({ type: "future_unknown_frame", subId: sub.subId });
+      h.push({
+        type: "appearance_updated",
+        subId: sub.subId,
+        appearance: { themeMode: "dark", customThemes: [] },
+      });
+      return Array.from(yield* Fiber.join(fiber));
+    })));
+    expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject({
+      type: "appearance_updated",
+      appearance: { themeMode: "dark", customThemes: [] },
+    });
   });
   it("rejects oversized and malformed input and oversized output", async () => {
     for (const input of ["not json", "[]", "x".repeat(8 * 1024 * 1024 + 1)]) {

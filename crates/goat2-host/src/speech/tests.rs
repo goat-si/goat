@@ -1883,3 +1883,348 @@ async fn speech_ws_works_end_to_end_after_dynamic_attach_and_fails_closed_after_
 
     server.abort();
 }
+
+#[tokio::test]
+async fn speech_http_cors_preflight_and_response_headers_enforce_origin_allowlist() {
+    use base64::Engine as _;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let service = SpeechService::with_components(
+        tmp.path().to_path_buf(),
+        "tok-cors".to_owned(),
+        MockSpeechBackend::simple(),
+        AccelerationStateMachine::new(AccelerationPreference::Cpu, false, "cpu"),
+    );
+    let (port, server) = spawn_speech_server(service.clone()).await;
+    let client = reqwest::Client::new();
+    let allowed_origin = "goat2://app";
+    let evil_origin = "https://evil.example";
+
+    // 1. OPTIONS preflight with allowed desktop origin -> 204 No Content with exact CORS headers (never 405).
+    for (path, expected_methods) in [
+        (SPEECH_STATUS_PATH, "GET, OPTIONS"),
+        (SPEECH_MODELS_PATH, "GET, OPTIONS"),
+        (SPEECH_TRANSCRIBE_PATH, "POST, OPTIONS"),
+    ] {
+        let url = format!("http://127.0.0.1:{port}{path}");
+        let resp = client
+            .request(reqwest::Method::OPTIONS, &url)
+            .header("Origin", allowed_origin)
+            .header("Access-Control-Request-Method", "GET")
+            .header(
+                "Access-Control-Request-Headers",
+                "authorization, content-type",
+            )
+            .send()
+            .await
+            .expect("allowed preflight");
+        assert_eq!(
+            resp.status(),
+            reqwest::StatusCode::NO_CONTENT,
+            "OPTIONS {path} with allowed origin must return 204, not 405"
+        );
+        assert_eq!(
+            resp.headers()
+                .get("access-control-allow-origin")
+                .and_then(|v| v.to_str().ok()),
+            Some(allowed_origin),
+            "OPTIONS {path} must echo allowed origin"
+        );
+        assert_eq!(
+            resp.headers().get("vary").and_then(|v| v.to_str().ok()),
+            Some("Origin"),
+            "OPTIONS {path} must set Vary: Origin"
+        );
+        assert_eq!(
+            resp.headers()
+                .get("access-control-allow-methods")
+                .and_then(|v| v.to_str().ok()),
+            Some(expected_methods),
+            "OPTIONS {path} allow-methods mismatch"
+        );
+        let allow_headers = resp
+            .headers()
+            .get("access-control-allow-headers")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        assert!(
+            allow_headers.contains("authorization") && allow_headers.contains("content-type"),
+            "OPTIONS {path} allow-headers missing authorization/content-type: {allow_headers}"
+        );
+        assert_eq!(
+            resp.headers()
+                .get("access-control-max-age")
+                .and_then(|v| v.to_str().ok()),
+            Some("600"),
+            "OPTIONS {path} max-age mismatch"
+        );
+
+        // 2. OPTIONS preflight with untrusted origin -> 403 Forbidden without Access-Control-Allow-Origin.
+        let evil_resp = client
+            .request(reqwest::Method::OPTIONS, &url)
+            .header("Origin", evil_origin)
+            .send()
+            .await
+            .expect("evil preflight");
+        assert_eq!(
+            evil_resp.status(),
+            reqwest::StatusCode::FORBIDDEN,
+            "OPTIONS {path} with untrusted origin must return 403"
+        );
+        assert!(
+            evil_resp
+                .headers()
+                .get("access-control-allow-origin")
+                .is_none(),
+            "OPTIONS {path} with untrusted origin must omit Access-Control-Allow-Origin"
+        );
+    }
+
+    // 3. GET /api/speech/status and GET /api/speech/models: authorized (200) & unauthorized (401)
+    //    echo allowed Origin + Vary: Origin, and omit Access-Control-Allow-Origin for disallowed Origin.
+    for path in [SPEECH_STATUS_PATH, SPEECH_MODELS_PATH] {
+        let url = format!("http://127.0.0.1:{port}{path}");
+
+        let ok_resp = client
+            .get(&url)
+            .bearer_auth("tok-cors")
+            .header("Origin", allowed_origin)
+            .send()
+            .await
+            .expect("authed get");
+        assert_eq!(ok_resp.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            ok_resp
+                .headers()
+                .get("access-control-allow-origin")
+                .and_then(|v| v.to_str().ok()),
+            Some(allowed_origin)
+        );
+        assert_eq!(
+            ok_resp.headers().get("vary").and_then(|v| v.to_str().ok()),
+            Some("Origin")
+        );
+
+        let unauth_resp = client
+            .get(&url)
+            .header("Origin", allowed_origin)
+            .send()
+            .await
+            .expect("unauth get");
+        assert_eq!(unauth_resp.status(), reqwest::StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            unauth_resp
+                .headers()
+                .get("access-control-allow-origin")
+                .and_then(|v| v.to_str().ok()),
+            Some(allowed_origin)
+        );
+        assert_eq!(
+            unauth_resp
+                .headers()
+                .get("vary")
+                .and_then(|v| v.to_str().ok()),
+            Some("Origin")
+        );
+
+        let evil_get = client
+            .get(&url)
+            .bearer_auth("tok-cors")
+            .header("Origin", evil_origin)
+            .send()
+            .await
+            .expect("evil get");
+        assert_eq!(evil_get.status(), reqwest::StatusCode::OK);
+        assert!(
+            evil_get
+                .headers()
+                .get("access-control-allow-origin")
+                .is_none()
+        );
+    }
+
+    // 4. POST /api/speech/transcribe: authorized (200), unauthorized (401), invalid (400), and disallowed Origin.
+    let transcribe_url = format!("http://127.0.0.1:{port}{SPEECH_TRANSCRIBE_PATH}");
+    let audio_b64 = base64::engine::general_purpose::STANDARD.encode(vec![0x11u8; 640]);
+
+    let ok_post = client
+        .post(&transcribe_url)
+        .bearer_auth("tok-cors")
+        .header("Origin", allowed_origin)
+        .json(&json!({ "audioBase64": audio_b64, "sampleRateHz": 16000, "locale": "en" }))
+        .send()
+        .await
+        .expect("authed transcribe");
+    assert_eq!(ok_post.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        ok_post
+            .headers()
+            .get("access-control-allow-origin")
+            .and_then(|v| v.to_str().ok()),
+        Some(allowed_origin)
+    );
+    assert_eq!(
+        ok_post.headers().get("vary").and_then(|v| v.to_str().ok()),
+        Some("Origin")
+    );
+
+    let unauth_post = client
+        .post(&transcribe_url)
+        .header("Origin", allowed_origin)
+        .json(&json!({ "audioBase64": audio_b64 }))
+        .send()
+        .await
+        .expect("unauth transcribe");
+    assert_eq!(unauth_post.status(), reqwest::StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        unauth_post
+            .headers()
+            .get("access-control-allow-origin")
+            .and_then(|v| v.to_str().ok()),
+        Some(allowed_origin)
+    );
+    assert_eq!(
+        unauth_post
+            .headers()
+            .get("vary")
+            .and_then(|v| v.to_str().ok()),
+        Some("Origin")
+    );
+
+    let bad_post = client
+        .post(&transcribe_url)
+        .bearer_auth("tok-cors")
+        .header("Origin", allowed_origin)
+        .json(&json!({ "audioBase64": "!!!invalid!!!" }))
+        .send()
+        .await
+        .expect("bad transcribe");
+    assert_eq!(bad_post.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert_eq!(
+        bad_post
+            .headers()
+            .get("access-control-allow-origin")
+            .and_then(|v| v.to_str().ok()),
+        Some(allowed_origin)
+    );
+    assert_eq!(
+        bad_post.headers().get("vary").and_then(|v| v.to_str().ok()),
+        Some("Origin")
+    );
+
+    let evil_post = client
+        .post(&transcribe_url)
+        .bearer_auth("tok-cors")
+        .header("Origin", evil_origin)
+        .json(&json!({ "audioBase64": audio_b64 }))
+        .send()
+        .await
+        .expect("evil transcribe");
+    assert_eq!(evil_post.status(), reqwest::StatusCode::OK);
+    assert!(
+        evil_post
+            .headers()
+            .get("access-control-allow-origin")
+            .is_none()
+    );
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn speech_router_with_tickets_and_guard_allows_bound_port_and_dev_origins_through_middleware()
+{
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let service = SpeechService::new(tmp.path().to_path_buf(), "tok-guarded".to_owned());
+    service.detach_backend();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback");
+    let port = listener.local_addr().expect("local_addr").port();
+    let http_guard = crate::http_guard::HttpGuard::new(crate::http_guard::HttpGuardConfig::base(
+        Some(port),
+        true,
+    ));
+    let tickets = crate::auth::ws_ticket::WsTicketStore::default();
+    let app = router_with_tickets_and_guard(service.clone(), tickets, http_guard.clone()).layer(
+        axum::middleware::from_fn_with_state(http_guard, crate::http_guard::middleware),
+    );
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let client = reqwest::Client::new();
+    let bound_origin = format!("http://127.0.0.1:{port}");
+    let dev_origin = "http://localhost:5733";
+    let evil_origin = "https://evil.example";
+
+    // Bound-port loopback origin and Vite dev origin pass middleware + OPTIONS preflight -> 204.
+    for origin in [bound_origin.as_str(), dev_origin] {
+        let resp = client
+            .request(
+                reqwest::Method::OPTIONS,
+                format!("http://127.0.0.1:{port}{SPEECH_MODELS_PATH}"),
+            )
+            .header("Origin", origin)
+            .header("Sec-Fetch-Site", "cross-site")
+            .send()
+            .await
+            .expect("preflight");
+        assert_eq!(resp.status(), reqwest::StatusCode::NO_CONTENT);
+        assert_eq!(
+            resp.headers()
+                .get("access-control-allow-origin")
+                .and_then(|v| v.to_str().ok()),
+            Some(origin)
+        );
+        assert_eq!(
+            resp.headers().get("vary").and_then(|v| v.to_str().ok()),
+            Some("Origin")
+        );
+    }
+
+    // Untrusted origin is rejected with 403 Forbidden without Access-Control-Allow-Origin.
+    let evil_resp = client
+        .request(
+            reqwest::Method::OPTIONS,
+            format!("http://127.0.0.1:{port}{SPEECH_STATUS_PATH}"),
+        )
+        .header("Origin", evil_origin)
+        .send()
+        .await
+        .expect("evil preflight");
+    assert_eq!(evil_resp.status(), reqwest::StatusCode::FORBIDDEN);
+    assert!(
+        evil_resp
+            .headers()
+            .get("access-control-allow-origin")
+            .is_none()
+    );
+
+    // Detached backend 503 error response on POST /api/speech/transcribe still includes CORS headers.
+    let err_503 = client
+        .post(format!("http://127.0.0.1:{port}{SPEECH_TRANSCRIBE_PATH}"))
+        .bearer_auth("tok-guarded")
+        .header("Origin", dev_origin)
+        .header("Sec-Fetch-Site", "cross-site")
+        .json(&json!({ "audioBase64": "AAAA" }))
+        .send()
+        .await
+        .expect("503 transcribe");
+    assert_eq!(err_503.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        err_503
+            .headers()
+            .get("access-control-allow-origin")
+            .and_then(|v| v.to_str().ok()),
+        Some(dev_origin)
+    );
+    assert_eq!(
+        err_503.headers().get("vary").and_then(|v| v.to_str().ok()),
+        Some("Origin")
+    );
+
+    server.abort();
+}

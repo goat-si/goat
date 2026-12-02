@@ -1369,9 +1369,25 @@ pub fn current_target_triple() -> String {
     format!("{arch}-{os_abi}")
 }
 
-/// Returns `true` when any `goat2-host update` CLI argument invokes the Ed25519-signed binary
-/// updater pipeline rather than archive staging.
-pub fn has_signed_update_args(args: &[String]) -> bool {
+/// Returns `true` when any `goat2-host update` CLI argument is exclusive to the archive-based
+/// release staging pipeline (`crate::update::Options::parse`).
+pub fn has_archive_update_args(args: &[String]) -> bool {
+    args.iter().any(|arg| {
+        matches!(
+            arg.as_str(),
+            "--archive"
+                | "--base-url"
+                | "--sha256"
+                | "--signature"
+                | "--version"
+                | "--prefix"
+                | "--yes"
+                | "--stage-only"
+        )
+    })
+}
+
+fn has_exclusive_signed_update_args(args: &[String]) -> bool {
     args.iter().any(|arg| {
         matches!(
             arg.as_str(),
@@ -1379,12 +1395,28 @@ pub fn has_signed_update_args(args: &[String]) -> bool {
                 | "--candidate"
                 | "--target"
                 | "--keyring"
-                | "--public-key"
                 | "--current-version"
                 | "--target-triple"
                 | "--skip-health-check"
         )
     })
+}
+
+/// Returns `true` when any `goat2-host update` CLI argument invokes the Ed25519-signed binary
+/// updater pipeline rather than archive staging.
+///
+/// `--public-key` is shared between both pipelines: when combined with archive-update flags
+/// (such as `--archive` or `--base-url`) without signed-only flags, it routes to archive staging;
+/// when passed with signed-only flags or without archive flags, it routes to the signed updater
+/// pipeline (which fails closed by default unless `GOAT2_ALLOW_UNTRUSTED_UPDATE_KEYS=1`).
+pub fn has_signed_update_args(args: &[String]) -> bool {
+    if has_exclusive_signed_update_args(args) {
+        return true;
+    }
+    if has_archive_update_args(args) {
+        return false;
+    }
+    args.iter().any(|arg| arg == "--public-key")
 }
 
 fn allow_untrusted_update_keys_from_env() -> bool {
@@ -2776,5 +2808,50 @@ mod tests {
         .unwrap();
         let receipt = run_signed_cli_update_with_health_check(&dev_opts, |_| Ok(())).unwrap();
         assert_eq!(receipt.version, "2.1.0");
+    }
+
+    #[test]
+    fn signed_and_archive_update_arg_classification_disambiguates_public_key() {
+        let s = |items: &[&str]| -> Vec<String> { items.iter().map(|i| (*i).to_owned()).collect() };
+
+        // Archive update with --public-key classifies as archive, not signed.
+        let archive_with_pub = s(&[
+            "--archive",
+            "/tmp/pkg.tar.gz",
+            "--public-key",
+            "/tmp/pub.key",
+        ]);
+        assert!(has_archive_update_args(&archive_with_pub));
+        assert!(!has_signed_update_args(&archive_with_pub));
+
+        // Base-url archive update with --public-key classifies as archive, not signed.
+        let base_url_with_pub = s(&[
+            "--base-url",
+            "https://releases.example.com",
+            "--public-key",
+            "/tmp/pub.key",
+        ]);
+        assert!(has_archive_update_args(&base_url_with_pub));
+        assert!(!has_signed_update_args(&base_url_with_pub));
+
+        // Signed update with --manifest and --public-key classifies as signed.
+        let signed_with_pub = s(&[
+            "--manifest",
+            "/tmp/m.json",
+            "--public-key",
+            "release-2026=AAAA",
+        ]);
+        assert!(!has_archive_update_args(&signed_with_pub));
+        assert!(has_signed_update_args(&signed_with_pub));
+
+        // Standalone --public-key without archive flags still classifies as signed (fails closed).
+        let pub_only = s(&["--public-key", "release-2026=AAAA"]);
+        assert!(!has_archive_update_args(&pub_only));
+        assert!(has_signed_update_args(&pub_only));
+
+        // Mixing --archive and --manifest triggers both detectors so dispatch rejects it.
+        let mixed = s(&["--archive", "/tmp/pkg.tar.gz", "--manifest", "/tmp/m.json"]);
+        assert!(has_archive_update_args(&mixed));
+        assert!(has_signed_update_args(&mixed));
     }
 }

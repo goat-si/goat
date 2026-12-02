@@ -299,6 +299,8 @@ it("keeps the native error that failed the dial, so a 4401 refusal stays recogni
     await dialClosed.promise;
     expect(dialSocket.readyState).toBe(3);
     expect(gov.getOverCapUntilMs("capped-dial-node")).toBe(70_000);
+    expect(dialSocket.getReconnectDelayMs()).toBeGreaterThanOrEqual(60_000);
+    expect(getPenSocketReconnectDelayMs("capped-dial-node", gov)).toBeGreaterThanOrEqual(60_000);
     expect(gov.getReconnectDelayMs("capped-dial-node")).toBeGreaterThanOrEqual(60_000);
 
     // 2. Live socket closed with relay code 4430 (OverCap)
@@ -324,6 +326,7 @@ it("keeps the native error that failed the dial, so a 4401 refusal stays recogni
     closes[0]!({ socketId: "live-cap-sock", code: 4430, reason: "ERR_PEN_OVER_CAP", clean: true });
     expect(liveSocket.readyState).toBe(3);
     expect(gov.getOverCapUntilMs("capped-close-node")).toBe(70_000);
+    expect(liveSocket.getReconnectDelayMs()).toBeGreaterThanOrEqual(60_000);
     expect(gov.getReconnectDelayMs("capped-close-node")).toBeGreaterThanOrEqual(60_000);
 
     // After 60s elapses, OverCap floor clears cleanly.
@@ -331,5 +334,67 @@ it("keeps the native error that failed the dial, so a 4401 refusal stays recogni
     expect(gov.getOverCapUntilMs("capped-close-node")).toBeNull();
     expect(gov.getReconnectDelayMs("capped-close-node")).toBeLessThan(60_000);
     gov.dispose();
+  });
+
+  it("enforces the 60s OverCap backoff floor on PenSocket.getReconnectDelayMs() even when ungoverned and before error listeners return", async () => {
+    let nowMs = 50_000;
+    const dialNode = "ungoverned-overcap-dial";
+    const closeNode = "ungoverned-overcap-close";
+    resetPenSocketBackoffOnNetworkChange(dialNode);
+    resetPenSocketBackoffOnNetworkChange(closeNode);
+
+    // 1. Dial refusal with ERR_PEN_OVER_CAP while ungoverned (default cap-disabled mobile build)
+    const dialErr = Object.assign(
+      new Error("ERR_PEN_OVER_CAP: relay metered allowance reached (4430)"),
+      { code: "ERR_PEN_OVER_CAP" },
+    );
+    native.openSocket.mockReset().mockRejectedValueOnce(dialErr);
+    let delayObservedOnErrorEvent = -1;
+    const dialClosed = deferred<void>();
+    const dialSocket = new PenSocket({
+      nodeId: dialNode,
+      noisePub: "pub",
+      relays: ["wss://relay.example"],
+      loadNoiseKey: async () => "key",
+      now: () => nowMs,
+    });
+    dialSocket.addEventListener("error", () => {
+      delayObservedOnErrorEvent = dialSocket.getReconnectDelayMs();
+    });
+    dialSocket.addEventListener("close", () => dialClosed.resolve());
+    await dialClosed.promise;
+    expect(delayObservedOnErrorEvent).toBeGreaterThanOrEqual(60_000);
+    expect(dialSocket.getReconnectDelayMs()).toBeGreaterThanOrEqual(60_000);
+
+    // 2. Live socket closed with 4430 while ungoverned
+    const closes: Array<(event: { socketId: string; code: number; reason: string; clean: boolean; error?: string }) => void> = [];
+    native.openSocket.mockReset().mockResolvedValueOnce("ungoverned-cap-sock");
+    native.onSocketMessage.mockImplementation(() => ({ remove() {} }));
+    native.onSocketClose.mockImplementation((_id: string, cb: (event: { socketId: string; code: number; reason: string; clean: boolean; error?: string }) => void) => {
+      closes.push(cb);
+      return { remove() {} };
+    });
+    const opened = deferred<void>();
+    let delayObservedOnCloseEvent = -1;
+    const liveSocket = new PenSocket({
+      nodeId: closeNode,
+      noisePub: "pub",
+      relays: ["wss://relay.example"],
+      loadNoiseKey: async () => "key",
+      now: () => nowMs,
+    });
+    liveSocket.addEventListener("open", () => opened.resolve());
+    liveSocket.addEventListener("close", () => {
+      delayObservedOnCloseEvent = liveSocket.getReconnectDelayMs();
+    });
+    await opened.promise;
+    closes[0]!({
+      socketId: "ungoverned-cap-sock",
+      code: 4430,
+      reason: "ERR_PEN_OVER_CAP: relay metered allowance reached",
+      clean: true,
+    });
+    expect(delayObservedOnCloseEvent).toBeGreaterThanOrEqual(60_000);
+    expect(liveSocket.getReconnectDelayMs()).toBeGreaterThanOrEqual(60_000);
   });
 });

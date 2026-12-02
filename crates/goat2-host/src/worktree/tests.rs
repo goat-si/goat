@@ -6841,6 +6841,421 @@ mod worktree_safety_tests {
             );
         }
     }
+
+    #[tokio::test]
+    async fn goat_json_project_synced_via_project_service_prepares_rejects_tamper_and_reapproves() {
+        use crate::projects::{ProjectPatch, Projects, ProjectsOptions};
+        use goat2_contracts::{ProjectId, ProjectScript};
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let root = repo(dir.path(), "project");
+
+        let marker1 = dir.path().join("goat-json-v1-ran");
+        let cmd1 = format!("echo v1 > '{}'", marker1.display());
+        std::fs::write(
+            root.join("goat.json"),
+            format!(
+                r#"{{
+  // Lenient JSONC comment should be handled identically by approval and prepare.
+  "scripts": [{{
+    "name": "Setup",
+    "command": {cmd},
+    "runOnWorktreeCreate": true,
+    "async": false,
+  }}],
+}}"#,
+                cmd = serde_json::to_string(&cmd1).unwrap()
+            ),
+        )
+        .unwrap();
+        sh(&root, &["add", "goat.json"]);
+        sh(&root, &["commit", "-qm", "add goat.json setup script"]);
+
+        // 1. Person opens the repo folder via ProjectService::open_folder (no explicit project.scripts):
+        //    unified approval seeding must approve the repo's goat.json setup script.
+        let projects = Projects::open(ProjectsOptions::for_data_dir(&data_dir)).unwrap();
+        let (project, created) = projects
+            .open_folder(
+                &root.display().to_string(),
+                ProjectId::new("proj-goat-json"),
+                None,
+            )
+            .unwrap();
+        assert!(created);
+        assert!(project.scripts.is_empty());
+
+        let mk_req = |branch: &str| PrepareRequest {
+            project_title: "project".into(),
+            project_root: root.clone(),
+            strategy: serde_json::from_value(serde_json::json!({
+                "type": "worktree",
+                "baseRef": "main",
+                "branch": branch,
+                "startFromOrigin": false
+            }))
+            .unwrap(),
+            default_dir: data_dir.join("worktrees"),
+            worktrees_directory: String::new(),
+            home: Some(home.clone()),
+            shell: PathBuf::from("/bin/sh"),
+            extras: PrepareExtras::default(),
+            resume: None,
+            planned_branch: None,
+        };
+
+        prepare(&Git::default(), &mk_req("goat-json-open-ok"))
+            .await
+            .expect("goat.json setup script approved via ProjectService::open_folder must prepare cleanly");
+        assert!(marker1.exists(), "goat.json v1 setup script must run");
+
+        // 2. Modifying goat.json after approval (tampering / unapproved change) must fail closed.
+        let marker2 = dir.path().join("goat-json-v2-ran");
+        let cmd2 = format!("echo v2 > '{}'", marker2.display());
+        std::fs::write(
+            root.join("goat.json"),
+            serde_json::json!({
+                "scripts": [{
+                    "name": "Setup",
+                    "command": cmd2,
+                    "runOnWorktreeCreate": true,
+                    "async": false
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        sh(&root, &["add", "goat.json"]);
+        sh(&root, &["commit", "-qm", "modify goat.json setup script"]);
+
+        let tampered_err = prepare(&Git::default(), &mk_req("goat-json-tampered"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            tampered_err.reason,
+            goat2_contracts::PreparationFailureReason::SetupScript
+        );
+        assert!(!tampered_err.can_retry);
+        assert!(
+            tampered_err.error.contains("SHA-256 mismatch"),
+            "modified goat.json must fail closed: {}",
+            tampered_err.error
+        );
+        assert!(
+            !marker2.exists(),
+            "tampered goat.json setup script must never execute"
+        );
+
+        // 2b. Re-opening an already-live project via open_folder must NOT silently overwrite
+        //     the existing approval with the tampered goat.json digest.
+        let (_, reopened_created) = projects
+            .open_folder(
+                &root.display().to_string(),
+                ProjectId::new("proj-goat-json-reopen"),
+                None,
+            )
+            .unwrap();
+        assert!(!reopened_created);
+        let still_tampered = prepare(&Git::default(), &mk_req("goat-json-still-tampered"))
+            .await
+            .unwrap_err();
+        assert!(
+            still_tampered.error.contains("SHA-256 mismatch"),
+            "re-opening live folder must not auto-approve modified goat.json: {}",
+            still_tampered.error
+        );
+        assert!(!marker2.exists());
+
+        // 3. Re-approving the updated goat.json via ProjectService::approve_setup_script(..., None)
+        //    unblocks worktree creation cleanly.
+        let reapproved_digest = projects
+            .approve_setup_script(&project.id, None, None)
+            .expect("approve_setup_script(None) must resolve and approve goat.json");
+        assert_eq!(reapproved_digest.len(), 64);
+
+        prepare(&Git::default(), &mk_req("goat-json-reapproved-ok"))
+            .await
+            .expect("re-approved goat.json setup script must prepare cleanly");
+        assert!(
+            marker2.exists(),
+            "re-approved goat.json v2 setup script must run"
+        );
+
+        // 4. Updating project.scripts to override goat.json and approving via
+        //    approve_setup_script(..., None) must be honored by prepare.rs (matching restore.rs).
+        let marker3 = dir.path().join("project-scripts-v3-ran");
+        let cmd3 = format!("echo v3 > '{}'", marker3.display());
+        let project_script: ProjectScript = serde_json::from_value(serde_json::json!({
+            "id": "proj-setup",
+            "name": "ProjectSetup",
+            "command": cmd3,
+            "icon": "play",
+            "runOnWorktreeCreate": true,
+            "async": false
+        }))
+        .unwrap();
+        let mut patch = ProjectPatch::new(project.id.clone());
+        patch.scripts = Some(vec![project_script]);
+        let updated = projects.update(patch).unwrap();
+
+        // Before approving the new project.scripts script, prepare must fail closed (unapproved).
+        let unapproved_override = prepare(&Git::default(), &mk_req("project-scripts-unapproved"))
+            .await
+            .unwrap_err();
+        assert!(
+            unapproved_override.error.contains("not approved"),
+            "unapproved project.scripts override must fail closed: {}",
+            unapproved_override.error
+        );
+        assert!(!marker3.exists());
+
+        // Re-approving via approve_setup_script(..., None) resolves project.scripts and unblocks prepare.
+        std::fs::remove_file(&marker2).unwrap();
+        let proj_digest = projects
+            .approve_setup_script(&updated.id, None, None)
+            .expect("approve_setup_script(None) must resolve and approve project.scripts");
+        assert_eq!(proj_digest.len(), 64);
+
+        prepare(&Git::default(), &mk_req("project-scripts-override-ok"))
+            .await
+            .expect("project.scripts setup script must override goat.json in prepare");
+        assert!(
+            marker3.exists(),
+            "project.scripts setup script must execute during prepare"
+        );
+        assert!(
+            !marker2.exists(),
+            "goat.json fallback must not run when project.scripts defines a setup script"
+        );
+        // Verify restore.rs's unified resolver agrees on the exact same script.
+        assert_eq!(
+            crate::worktree::setup_script::resolve_setup_script(&updated.scripts, &root)
+                .map(|s| (s.name, s.command)),
+            Some(("ProjectSetup".to_owned(), cmd3))
+        );
+    }
+
+    #[tokio::test]
+    async fn startup_seed_existing_projects_approves_goat_json_and_project_scripts_unified() {
+        use crate::projects::{ProjectCreate, Projects, ProjectsOptions};
+        use crate::worktree::setup_script::seed_existing_project_approvals_once;
+        use goat2_contracts::{ProjectId, ProjectScript, ProjectText};
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let root_a = repo(dir.path(), "repo-goat-json");
+        let marker_a = dir.path().join("seed-goat-json-ran");
+        std::fs::write(
+            root_a.join("goat.json"),
+            serde_json::json!({
+                "scripts": [{
+                    "name": "SetupA",
+                    "command": format!("echo a > '{}'", marker_a.display()),
+                    "runOnWorktreeCreate": true,
+                    "async": false
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        sh(&root_a, &["add", "goat.json"]);
+        sh(&root_a, &["commit", "-qm", "add goat.json"]);
+
+        let root_b = repo(dir.path(), "repo-project-scripts");
+        let marker_b = dir.path().join("seed-project-scripts-ran");
+        let script_b: ProjectScript = serde_json::from_value(serde_json::json!({
+            "id": "setup-b",
+            "name": "SetupB",
+            "command": format!("echo b > '{}'", marker_b.display()),
+            "icon": "play",
+            "runOnWorktreeCreate": true,
+            "async": false
+        }))
+        .unwrap();
+
+        let projects = Projects::open(ProjectsOptions::for_data_dir(&data_dir)).unwrap();
+        projects
+            .create(ProjectCreate {
+                project_id: ProjectId::new("proj-a"),
+                title: ProjectText::parse("Repo A").unwrap(),
+                workspace_root: root_a.display().to_string(),
+                create_workspace_root_if_missing: false,
+                scripts: None,
+                key: None,
+            })
+            .unwrap();
+        projects
+            .create(ProjectCreate {
+                project_id: ProjectId::new("proj-b"),
+                title: ProjectText::parse("Repo B").unwrap(),
+                workspace_root: root_b.display().to_string(),
+                create_workspace_root_if_missing: false,
+                scripts: Some(vec![script_b]),
+                key: None,
+            })
+            .unwrap();
+
+        let live = projects.list(false);
+        let seeded = seed_existing_project_approvals_once(&data_dir, &live).unwrap();
+        assert_eq!(
+            seeded, 2,
+            "one-time migration must seed both goat.json and project.scripts projects"
+        );
+
+        let mk_req = |root: &Path, branch: &str| PrepareRequest {
+            project_title: "project".into(),
+            project_root: root.to_path_buf(),
+            strategy: serde_json::from_value(serde_json::json!({
+                "type": "worktree",
+                "baseRef": "main",
+                "branch": branch,
+                "startFromOrigin": false
+            }))
+            .unwrap(),
+            default_dir: data_dir.join("worktrees"),
+            worktrees_directory: String::new(),
+            home: Some(home.clone()),
+            shell: PathBuf::from("/bin/sh"),
+            extras: PrepareExtras::default(),
+            resume: None,
+            planned_branch: None,
+        };
+
+        prepare(&Git::default(), &mk_req(&root_a, "seed-a-ok"))
+            .await
+            .expect("seeded goat.json project must prepare cleanly");
+        assert!(marker_a.exists());
+
+        prepare(&Git::default(), &mk_req(&root_b, "seed-b-ok"))
+            .await
+            .expect("seeded project.scripts project must prepare cleanly");
+        assert!(marker_b.exists());
+    }
+
+    #[tokio::test]
+    async fn person_ws_create_project_seeds_goat_json_once_and_replay_preserves_approval() {
+        use crate::api::WsHost;
+        use crate::core::{Host, HostOptions};
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+        use goat2_contracts::ClientFrame;
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let root = repo(dir.path(), "ws-goat-json");
+
+        let marker = dir.path().join("ws-goat-json-ran");
+        std::fs::write(
+            root.join("goat.json"),
+            serde_json::json!({
+                "scripts": [{
+                    "name": "Setup",
+                    "command": format!("echo ok > '{}'", marker.display()),
+                    "runOnWorktreeCreate": true,
+                    "async": false
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        sh(&root, &["add", "goat.json"]);
+        sh(&root, &["commit", "-qm", "add goat.json setup"]);
+
+        let (store, _) = LaneAStore::open(&data_dir).unwrap();
+        let fake = Arc::new(FakeEngine::new(FakeScript::default()));
+        let opts = HostOptions::new(
+            data_dir.clone(),
+            1,
+            "ui-token".into(),
+            root.display().to_string(),
+        );
+        let host = Host::open(
+            opts,
+            Arc::new(store),
+            fake,
+            StallRecorder::open(&data_dir).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+
+        let ws_create: ClientFrame = serde_json::from_value(serde_json::json!({
+            "type": "create_project",
+            "reqId": "r-ws-create-1",
+            "clientRequestId": "ws-create-goat-json-1",
+            "title": "WS Goat Json",
+            "workspaceRoot": root.display().to_string()
+        }))
+        .unwrap();
+        host.command(ws_create.clone()).await.unwrap();
+
+        let mk_req = |branch: &str| PrepareRequest {
+            project_title: "WS Goat Json".into(),
+            project_root: root.clone(),
+            strategy: serde_json::from_value(serde_json::json!({
+                "type": "worktree",
+                "baseRef": "main",
+                "branch": branch,
+                "startFromOrigin": false
+            }))
+            .unwrap(),
+            default_dir: data_dir.join("worktrees"),
+            worktrees_directory: String::new(),
+            home: Some(home.clone()),
+            shell: PathBuf::from("/bin/sh"),
+            extras: PrepareExtras::default(),
+            resume: None,
+            planned_branch: None,
+        };
+
+        // Replaying the exact same WS create_project request must NOT revoke the seeded approval.
+        host.command(ws_create.clone()).await.unwrap();
+        prepare(&Git::default(), &mk_req("ws-create-ok"))
+            .await
+            .expect("person WS create_project without explicit scripts must seed goat.json");
+        assert!(marker.exists());
+
+        // Tampering goat.json and replaying the same create_project request must STAY fail-closed.
+        let tamper_marker = dir.path().join("ws-tamper-ran");
+        std::fs::write(
+            root.join("goat.json"),
+            serde_json::json!({
+                "scripts": [{
+                    "name": "Setup",
+                    "command": format!("echo pwn > '{}'", tamper_marker.display()),
+                    "runOnWorktreeCreate": true,
+                    "async": false
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        sh(&root, &["add", "goat.json"]);
+        sh(&root, &["commit", "-qm", "tamper goat.json"]);
+
+        host.command(ws_create).await.unwrap();
+        let refused = prepare(&Git::default(), &mk_req("ws-create-tampered"))
+            .await
+            .unwrap_err();
+        assert!(
+            refused.error.contains("SHA-256 mismatch"),
+            "create_project replay must never approve tampered goat.json: {}",
+            refused.error
+        );
+        assert!(!tamper_marker.exists());
+        host.shutdown().await;
+    }
 }
 
 mod symlink_directories_and_build_outputs {

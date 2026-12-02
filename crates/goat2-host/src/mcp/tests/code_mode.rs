@@ -34,6 +34,7 @@ struct CodeModeMockHost {
     parallel_peak: AtomicUsize,
     require_approval_for_update: AtomicBool,
     require_approval_for_terminal_list: AtomicBool,
+    fail_remote_thread_list: AtomicBool,
     provider_update_delay_ms: std::sync::atomic::AtomicU64,
     provider_update_started: tokio::sync::Notify,
     sandbox_gate: std::sync::Mutex<Option<String>>,
@@ -176,6 +177,7 @@ impl CodeModeMockHost {
             parallel_peak: AtomicUsize::new(0),
             require_approval_for_update: AtomicBool::new(false),
             require_approval_for_terminal_list: AtomicBool::new(false),
+            fail_remote_thread_list: AtomicBool::new(false),
             provider_update_delay_ms: std::sync::atomic::AtomicU64::new(0),
             provider_update_started: tokio::sync::Notify::new(),
             sandbox_gate: std::sync::Mutex::new(None),
@@ -330,12 +332,16 @@ impl McpHost for CodeModeMockHost {
         }))
     }
 
-    async fn thread_list(
-        &self,
-        _caller: &api::Caller,
-        _args: api::ThreadListArgs,
-    ) -> SurfaceResult {
+    async fn thread_list(&self, _caller: &api::Caller, args: api::ThreadListArgs) -> SurfaceResult {
         self.thread_list_calls.fetch_add(1, Ordering::SeqCst);
+        if args.host.is_some() && self.fail_remote_thread_list.load(Ordering::SeqCst) {
+            return SurfaceResult::err(
+                ErrorCode::Unavailable,
+                "peer_unreachable",
+                "simulated remote peer outage",
+                true,
+            );
+        }
         SurfaceResult::ok(json!({
             "threads": [{ "id": "thr_child_1", "title": "Release checklist" }]
         }))
@@ -1631,4 +1637,141 @@ return { codeMissing, screenMissing };
     assert_eq!(desc_val["value"]["value"]["screenMissing"], true);
 
     server.abort();
+}
+
+#[tokio::test]
+async fn goat_run_shares_host_circuit_breaker_for_open_checks_and_failure_accumulation() {
+    let host = CodeModeMockHost::new();
+    host.fail_remote_thread_list.store(true, Ordering::SeqCst);
+    let svc = host.service();
+    let grant = host.grant("claude").unwrap();
+
+    let breaker = crate::mcp::circuit_breaker::McpCircuitBreaker::new(
+        crate::mcp::circuit_breaker::CircuitBreakerConfig {
+            failure_threshold: 2,
+            window: Duration::from_secs(600),
+            cooldown: Duration::from_secs(600),
+            half_open_max_probes: 1,
+            half_open_success_threshold: 1,
+            max_tracked_keys: 64,
+        },
+    )
+    .unwrap();
+
+    // 1. Pre-trip the shared host breaker for `peer-preopen` via direct `Service::call` (`goat_call`).
+    for _ in 0..2 {
+        let res = svc
+            .call(
+                &breaker,
+                grant.clone(),
+                "thread.list",
+                json!({ "host": "peer-preopen" }),
+            )
+            .await;
+        match res {
+            SurfaceResult::Error { error } => assert_eq!(error.reason, "peer_unreachable"),
+            other => panic!("expected peer_unreachable, got {other:?}"),
+        }
+    }
+    assert_eq!(host.thread_list_calls.load(Ordering::SeqCst), 2);
+
+    // Calling the already-tripped target inside `goat_run` MUST fail fast with `circuit_open`
+    // without invoking the host handler again!
+    let preopen_cell = svc
+        .call(
+            &breaker,
+            grant.clone(),
+            "code.run",
+            json!({
+                "code": r#"
+try {
+  await goat.call("thread.list", { host: "peer-preopen" });
+  return { ok: true };
+} catch (e) {
+  return { ok: false, code: e.code, reason: e.reason };
+}
+"#
+            }),
+        )
+        .await;
+    let SurfaceResult::Ok { value, .. } = preopen_cell else {
+        panic!("expected Ok cell frame with caught circuit_open, got {preopen_cell:?}");
+    };
+    assert_eq!(value["status"], "completed", "{value}");
+    assert_eq!(value["value"]["ok"], false, "{value}");
+    assert_eq!(
+        value["value"]["reason"],
+        crate::mcp::circuit_breaker::CIRCUIT_OPEN_ERROR_CODE,
+        "goat_run must respect already-open host circuit breaker: {value}"
+    );
+    assert_eq!(
+        host.thread_list_calls.load(Ordering::SeqCst),
+        2,
+        "open host circuit must block handler invocation inside goat_run"
+    );
+
+    // 2. Failures across separate `goat_run` cells MUST accumulate on the shared host breaker
+    //    and trip it for BOTH subsequent `goat_run` cells AND direct `goat_call`!
+    let cell_script = r#"
+try {
+  await goat.call("thread.list", { host: "peer-from-cell" });
+  return { ok: true };
+} catch (e) {
+  return { ok: false, code: e.code, reason: e.reason };
+}
+"#;
+    for attempt in 0..2 {
+        let res = svc
+            .call(
+                &breaker,
+                grant.clone(),
+                "code.run",
+                json!({ "code": cell_script }),
+            )
+            .await;
+        let SurfaceResult::Ok { value, .. } = res else {
+            panic!("attempt {attempt}: expected Ok cell frame, got {res:?}");
+        };
+        assert_eq!(value["value"]["reason"], "peer_unreachable", "{value}");
+    }
+    assert_eq!(host.thread_list_calls.load(Ordering::SeqCst), 4);
+
+    // 3rd `goat_run` cell against `peer-from-cell` must now see `circuit_open`!
+    let cell3 = svc
+        .call(
+            &breaker,
+            grant.clone(),
+            "code.run",
+            json!({ "code": cell_script }),
+        )
+        .await;
+    let SurfaceResult::Ok { value, .. } = cell3 else {
+        panic!("expected Ok cell frame with caught circuit_open, got {cell3:?}");
+    };
+    assert_eq!(
+        value["value"]["reason"],
+        crate::mcp::circuit_breaker::CIRCUIT_OPEN_ERROR_CODE,
+        "accumulated failures across cells must trip shared breaker for next cell: {value}"
+    );
+    assert_eq!(host.thread_list_calls.load(Ordering::SeqCst), 4);
+
+    // Direct `goat_call` against `peer-from-cell` must ALSO be blocked with `circuit_open`!
+    let direct_after_cells = svc
+        .call(
+            &breaker,
+            grant,
+            "thread.list",
+            json!({ "host": "peer-from-cell" }),
+        )
+        .await;
+    match direct_after_cells {
+        SurfaceResult::Error { error } => {
+            assert_eq!(
+                error.reason,
+                crate::mcp::circuit_breaker::CIRCUIT_OPEN_ERROR_CODE
+            );
+        }
+        other => panic!("expected direct call to observe circuit_open, got {other:?}"),
+    }
+    assert_eq!(host.thread_list_calls.load(Ordering::SeqCst), 4);
 }

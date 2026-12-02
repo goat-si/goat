@@ -436,3 +436,14 @@ pub fn router_with_tickets(
 ) -> Router {
     relay::router_with_tickets(service, tickets)
 }
+
+/// Builds the Axum router serving `/ws/speech/{session_id}` and `/api/speech/*` for `service`,
+/// authenticating WebSocket tickets via `tickets` and validating CORS `Origin` headers against
+/// `http_guard`.
+pub fn router_with_tickets_and_guard(
+    service: Arc<SpeechService>,
+    tickets: crate::auth::ws_ticket::WsTicketStore,
+    http_guard: crate::http_guard::HttpGuard,
+) -> Router {
+    relay::router_with_tickets_and_guard(service, tickets, http_guard)
+}

@@ -122,7 +122,16 @@ impl Command {
         };
         match verb.as_deref() {
             Some("update") => {
-                if crate::service::updater::has_signed_update_args(&args) {
+                let has_signed = crate::service::updater::has_signed_update_args(&args);
+                let has_archive = crate::service::updater::has_archive_update_args(&args);
+                if has_signed && has_archive {
+                    return Err(
+                        "cannot combine archive update flags (such as --archive or --base-url) \
+                         with signed update flags (such as --manifest or --candidate)"
+                            .to_owned(),
+                    );
+                }
+                if has_signed {
                     Ok(Self::Update(UpdateCommand::Signed(
                         crate::service::updater::parse_signed_update_args(args)?,
                     )))
@@ -495,5 +504,81 @@ mod tests {
         assert_eq!(receipt.version, "2.1.0");
         assert_eq!(receipt.key_id, "release-2026");
         assert_eq!(std::fs::read(&target).unwrap(), new_bytes);
+    }
+
+    #[test]
+    fn update_command_routes_archive_with_public_key_to_archive_and_rejects_mixed_flags() {
+        use std::path::PathBuf;
+
+        use super::{Command, UpdateCommand};
+
+        // Archive update with --public-key must route to UpdateCommand::Archive, not Signed.
+        let Command::Update(UpdateCommand::Archive(opts)) = Command::from_env_and_args([
+            "update".to_owned(),
+            "--archive".to_owned(),
+            "/tmp/pkg.tar.gz".to_owned(),
+            "--public-key".to_owned(),
+            "/tmp/pub.key".to_owned(),
+        ])
+        .expect("archive update with --public-key must parse") else {
+            panic!("expected Command::Update(UpdateCommand::Archive(..))");
+        };
+        assert_eq!(opts.archive, Some(PathBuf::from("/tmp/pkg.tar.gz")));
+        assert_eq!(opts.public_key, Some(PathBuf::from("/tmp/pub.key")));
+
+        // Base-url archive update with --public-key also routes to UpdateCommand::Archive.
+        let Command::Update(UpdateCommand::Archive(base_opts)) = Command::from_env_and_args([
+            "update".to_owned(),
+            "--base-url".to_owned(),
+            "https://releases.example.com/goat2".to_owned(),
+            "--public-key".to_owned(),
+            "/tmp/pub.key".to_owned(),
+        ])
+        .expect("base-url archive update with --public-key must parse") else {
+            panic!("expected Command::Update(UpdateCommand::Archive(..))");
+        };
+        assert_eq!(
+            base_opts.base_url.as_deref(),
+            Some("https://releases.example.com/goat2")
+        );
+        assert_eq!(base_opts.public_key, Some(PathBuf::from("/tmp/pub.key")));
+
+        // Standalone --public-key without archive flags still routes to Signed and fails closed.
+        let err = Command::from_env_and_args([
+            "update".to_owned(),
+            "--public-key".to_owned(),
+            "release-2026=AAAA".to_owned(),
+        ])
+        .expect_err("standalone --public-key without --archive must fail closed");
+        assert!(
+            err.contains("--manifest"),
+            "expected signed update error requiring --manifest, got: {err}"
+        );
+
+        // Mixing --archive with --manifest fails closed with a clear error.
+        let mixed_err = Command::from_env_and_args([
+            "update".to_owned(),
+            "--archive".to_owned(),
+            "/tmp/pkg.tar.gz".to_owned(),
+            "--manifest".to_owned(),
+            "/tmp/manifest.json".to_owned(),
+        ])
+        .expect_err("mixing --archive and --manifest must fail closed");
+        assert!(
+            mixed_err.contains("cannot combine") || mixed_err.contains("unknown argument"),
+            "unexpected mixed-flag error: {mixed_err}"
+        );
+
+        // Mixing --archive with --manifest-url also fails closed.
+        assert!(
+            Command::from_env_and_args([
+                "update".to_owned(),
+                "--archive".to_owned(),
+                "/tmp/pkg.tar.gz".to_owned(),
+                "--manifest-url".to_owned(),
+                "https://releases.example.com/manifest.json".to_owned(),
+            ])
+            .is_err()
+        );
     }
 }

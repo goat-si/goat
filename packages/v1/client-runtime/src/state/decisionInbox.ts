@@ -217,6 +217,37 @@ function listedFeedItems(feed: DecisionFeed) {
   );
 }
 
+const forwardedRemoteHost = (
+  item: DurableDecision,
+  environmentId: EnvironmentId,
+): string | undefined => {
+  const host = item.from.host?.trim();
+  return host !== undefined && host.length > 0 && host !== environmentId ? host : undefined;
+};
+
+function resolveConnectedRemoteEnvironment(
+  catalog: EnvironmentCatalogState,
+  connected: ReadonlyArray<EnvironmentId>,
+  host: string,
+): EnvironmentId | undefined {
+  for (const candidate of connected) {
+    if (candidate === host) return candidate;
+    const entry = catalog.entries.get(candidate);
+    if (entry === undefined) continue;
+    if (entry.target._tag === "Goat2PenConnectionTarget" && entry.target.nodeId === host) {
+      return candidate;
+    }
+    if (
+      entry.profile._tag === "Some" &&
+      entry.profile.value._tag === "HubProxyConnectionProfile" &&
+      entry.profile.value.nodeId === host
+    ) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
 export function isDecisionItemRemoved(
   snapshot: {
     readonly items: ReadonlyArray<DecisionItem>;
@@ -372,6 +403,7 @@ export function createDecisionInboxAtoms(input: {
 
   let previousSummary: Summary = { count: 0, total: 0, refs: [] };
   const summaryAtom = Atom.make((get) => {
+    const catalog = get(input.catalogValueAtom);
     const connected = get(connectedAtom);
     const unique = new Map<string, ScopedThreadRef>();
     const flagged = new Map<EnvironmentId, ScopedThreadRef[]>();
@@ -393,10 +425,17 @@ export function createDecisionInboxAtoms(input: {
       unique.set(threadKey(ref), ref);
     }
     const known = get(knownHandoffsAtom);
+    const feedsByEnvironment = new Map<EnvironmentId, DecisionFeed | null>();
+    const hasLoadedFeed = new Set<EnvironmentId>();
+    for (const environmentId of connected) {
+      const feed = input.feedAtom === undefined ? null : get(input.feedAtom(environmentId));
+      feedsByEnvironment.set(environmentId, feed);
+      if (feed !== null) hasLoadedFeed.add(environmentId);
+    }
     let count = 0;
     let total = 0;
     for (const environmentId of connected) {
-      const feed = input.feedAtom === undefined ? null : get(input.feedAtom(environmentId));
+      const feed = feedsByEnvironment.get(environmentId) ?? null;
       if (feed === null) {
         const handoffThreads = new Set(
           (known.get(environmentId)?.handoffs ?? []).map((entry) =>
@@ -412,12 +451,31 @@ export function createDecisionInboxAtoms(input: {
       }
       // A loaded feed is complete, so it alone decides what is counted.
       for (const item of listedFeedItems(feed)) {
-        total += 1;
-        if ((item.routedTo ?? "person") === "person") count += 1;
+        const remoteHost = forwardedRemoteHost(item, environmentId);
+        const remoteEnvId =
+          remoteHost === undefined
+            ? undefined
+            : resolveConnectedRemoteEnvironment(catalog, connected, remoteHost);
+        if (remoteEnvId !== undefined && hasLoadedFeed.has(remoteEnvId)) {
+          continue;
+        }
         const threadId = item.pending?.threadId;
+        const alreadyFlaggedOnRemote =
+          remoteEnvId !== undefined &&
+          threadId !== undefined &&
+          (flagged.get(remoteEnvId) ?? []).some((ref) => ref.threadId === threadId);
+        if (!alreadyFlaggedOnRemote) {
+          total += 1;
+          if ((item.routedTo ?? "person") === "person") count += 1;
+        }
         if (threadId !== undefined) {
-          const ref = { environmentId, threadId };
-          unique.set(threadKey(ref), ref);
+          if (remoteHost === undefined) {
+            const ref = { environmentId, threadId };
+            unique.set(threadKey(ref), ref);
+          } else if (remoteEnvId !== undefined) {
+            const ref = { environmentId: remoteEnvId, threadId };
+            unique.set(threadKey(ref), ref);
+          }
         }
       }
     }
@@ -446,23 +504,49 @@ export function createDecisionInboxAtoms(input: {
     const errors: { readonly ref: ScopedThreadRef; readonly message: string }[] = [];
     const feedEnvironments: EnvironmentId[] = [];
     const catalogEnvironments: EnvironmentId[] = [];
-    for (const [id, entry] of get(input.catalogValueAtom).entries) {
+    const catalog = get(input.catalogValueAtom);
+    const connected = get(connectedAtom);
+    for (const [id, entry] of catalog.entries) {
       if (entry.enabled) catalogEnvironments.push(id);
     }
-    const pendingRouting = new Map<string, DecisionRouting>();
-    for (const environmentId of get(connectedAtom)) {
+    const feedsByEnvironment = new Map<EnvironmentId, DecisionFeed | null>();
+    const hasLoadedFeed = new Set<EnvironmentId>();
+    for (const environmentId of connected) {
       const feed = input.feedAtom === undefined ? null : get(input.feedAtom(environmentId));
+      feedsByEnvironment.set(environmentId, feed);
+      if (feed !== null) hasLoadedFeed.add(environmentId);
+    }
+    const pendingRouting = new Map<string, DecisionRouting>();
+    for (const environmentId of connected) {
+      const feed = feedsByEnvironment.get(environmentId) ?? null;
       if (feed === null) continue;
       feedEnvironments.push(environmentId);
       for (const item of listedFeedItems(feed)) {
-        if (item.pending !== undefined) {
-          pendingRouting.set(
-            pendingKey(environmentId, item.pending.threadId, item.pending.requestId),
-            routingOf(environmentId, item),
-          );
+        const remoteHost = forwardedRemoteHost(item, environmentId);
+        const remoteEnvId =
+          remoteHost === undefined
+            ? undefined
+            : resolveConnectedRemoteEnvironment(catalog, connected, remoteHost);
+        if (remoteEnvId !== undefined && hasLoadedFeed.has(remoteEnvId)) {
           continue;
         }
-        const threadId = item.from.threadId;
+        if (item.pending !== undefined) {
+          if (remoteHost === undefined) {
+            pendingRouting.set(
+              pendingKey(environmentId, item.pending.threadId, item.pending.requestId),
+              routingOf(environmentId, item),
+            );
+            continue;
+          }
+          if (remoteEnvId !== undefined) {
+            pendingRouting.set(
+              pendingKey(remoteEnvId, item.pending.threadId, item.pending.requestId),
+              routingOf(remoteEnvId, item),
+            );
+            continue;
+          }
+        }
+        const threadId = item.from.threadId ?? item.pending?.threadId;
         if (threadId === undefined) continue;
         items.push({
           id: decisionKey(environmentId, item.id, item.from.host),
