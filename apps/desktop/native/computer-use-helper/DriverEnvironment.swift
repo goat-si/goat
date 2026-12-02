@@ -9,7 +9,7 @@ enum DriverEnvironment {
   /// Driver tuning the host may set at launch. No tool argument can change these.
   static let hostSettableNames: Set<String> = [
     "CUA_DRIVER_WINDOW_CHANGE_TIMEOUT_MS", "CUA_DRIVER_WINDOW_CHANGE_POLL_MS",
-    "CUA_DRIVER_KEY_GAP_MS", "CUA_LOG",
+    "CUA_DRIVER_KEY_GAP_MS", "CUA_LOG", "CUA_DRIVER_ALLOWED_PIDS", "CUA_DRIVER_EXCLUDED_BUNDLES",
   ]
   /// Telemetry, update checks and the screencapture subprocess stay off whatever the host sets.
   private static let privacyEnvironment = [

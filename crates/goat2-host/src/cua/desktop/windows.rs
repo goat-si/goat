@@ -44,6 +44,30 @@ pub struct WindowEntry {
     pub panel_candidate: bool,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct WindowStabilitySignature {
+    pub window_id: u64,
+    pub title: String,
+    pub bounds: Option<Rect>,
+    pub is_on_screen: bool,
+    pub sheet_of: Option<u64>,
+}
+pub fn window_stability_signature(
+    windows: &[WindowEntry],
+    window_id: u64,
+) -> Option<WindowStabilitySignature> {
+    windows
+        .iter()
+        .find(|w| w.window_id == window_id)
+        .map(|w| WindowStabilitySignature {
+            window_id: w.window_id,
+            title: w.title.clone(),
+            bounds: w.bounds,
+            is_on_screen: w.is_on_screen,
+            sheet_of: w.sheet_of,
+        })
+}
+
 /// v1 ScreenWindowSummary.
 pub fn to_summary(entry: &WindowEntry) -> Value {
     let mut out = Map::new();
@@ -815,5 +839,23 @@ mod input_window_tests {
             diff_input_windows(Some(&list(&[9])), Some(&list(&[9])), 7, Some("closed")).0["bound"],
             "not_listed"
         );
+    }
+}
+
+#[cfg(test)]
+mod stability_tests {
+    use super::*;
+    #[test]
+    fn signature_tracks_window_properties() {
+        let raw = json!({"windows":[{"pid":42,"window_id":7,"title":"first","is_on_screen":true,"sheet_of_window_id":9,"bounds":{"x":1,"y":2,"width":30,"height":40}}]});
+        let windows = parse_window_list(Some(&raw), 42, None).unwrap();
+        let first = window_stability_signature(&windows, 7).unwrap();
+        assert_eq!(first.title, "first");
+        assert_eq!(first.sheet_of, Some(9));
+        assert!(first.bounds.is_some());
+        assert!(window_stability_signature(&windows, 8).is_none());
+        let mut changed = windows.clone();
+        changed[0].is_on_screen = false;
+        assert_ne!(Some(first), window_stability_signature(&changed, 7));
     }
 }

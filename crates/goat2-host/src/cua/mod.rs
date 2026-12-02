@@ -27,6 +27,8 @@ pub mod leases;
 pub mod manifest;
 pub mod permissions;
 pub mod pin;
+pub mod private_mode;
+pub mod refusal_routing;
 pub mod screen_error;
 pub mod status;
 pub mod terminal;

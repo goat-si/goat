@@ -16,6 +16,8 @@ pub const ALLOWED_TOOLS: &[&str] = &[
     "get_window_state",
     "get_screen_size",
     "get_cursor_position",
+    // The host permits only read-only system/list operations; it never exposes nested scripts or mutating status-item operations.
+    "menu_bar_extras",
     "verify_state",
     "zoom",
     "click",
@@ -98,10 +100,6 @@ pub const EXCLUDED_TOOLS: &[(&str, &str)] = &[
     ("get_recording_state", "recording is not offered"),
     ("install_extension", "installs software on the host"),
     ("install_ffmpeg", "installs software on the host"),
-    (
-        "menu_bar_extras",
-        "one tool both lists and presses status items and the manifest cannot allow only the list; a press reaches items other apps own under SystemUIServer, runs nested in run_script where GOAT cannot read the operation, and leaves a menu open on the shared screen outside GOAT's reservations",
-    ),
     ("page", "deprecated browser compatibility tool"),
     (
         "parse_visual_regions",
@@ -602,7 +600,7 @@ mod tests {
         let v1_tools: Vec<&str> = ALLOWED_TOOLS
             .iter()
             .copied()
-            .filter(|t| *t != "set_agent_cursor_badge")
+            .filter(|t| !matches!(*t, "set_agent_cursor_badge" | "menu_bar_extras"))
             .collect();
         assert_eq!(
             capability_manifest(&admitted, Some(&v1_tools)),

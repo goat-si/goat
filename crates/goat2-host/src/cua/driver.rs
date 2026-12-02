@@ -344,6 +344,16 @@ impl DriverLaunch {
         &self,
         host_env: impl IntoIterator<Item = (String, String)>,
     ) -> Vec<(String, String)> {
+        self.environment_with_extra(host_env, &[])
+    }
+
+    /// The exact environment the driver gets, from `host_env`, plus allowlisted display-mask
+    /// environment entries (`CUA_DRIVER_ALLOWED_PIDS`, `CUA_DRIVER_EXCLUDED_BUNDLES`).
+    pub fn environment_with_extra(
+        &self,
+        host_env: impl IntoIterator<Item = (String, String)>,
+        extra_env: &[(String, String)],
+    ) -> Vec<(String, String)> {
         let mut env: Vec<(String, String)> = host_env
             .into_iter()
             .filter(|(name, _)| PASSED_ENV.iter().any(|p| p.eq_ignore_ascii_case(name)))
@@ -363,6 +373,15 @@ impl DriverLaunch {
             ("CUA_DRIVER_CAPABILITY_MANIFEST_APPROVED", "1".into()),
         ] {
             env.push((name.into(), value));
+        }
+        for (name, value) in extra_env {
+            if matches!(
+                name.as_str(),
+                super::private_mode::DRIVER_ALLOWED_PIDS_ENV
+                    | super::private_mode::DRIVER_EXCLUDED_BUNDLES_ENV
+            ) {
+                env.push((name.clone(), value.clone()));
+            }
         }
         env
     }
@@ -904,12 +923,43 @@ impl CuaDriver {
         .await
     }
 
+    /// Start the driver with an optional emergency-stop callback and allowlisted display-mask
+    /// environment entries (`CUA_DRIVER_ALLOWED_PIDS`, `CUA_DRIVER_EXCLUDED_BUNDLES`).
+    pub async fn start_with_options(
+        launch: &DriverLaunch,
+        manifest_text: &str,
+        on_emergency_stop: Option<EmergencyStopCallback>,
+        extra_env: &[(String, String)],
+    ) -> Result<Self, CuaError> {
+        Self::start_with_driver_callbacks_and_options(
+            launch,
+            manifest_text,
+            DriverCallbacks {
+                on_emergency_stop,
+                on_human_input: None,
+            },
+            extra_env,
+        )
+        .await
+    }
+
     /// Start the driver with fd 3 overlay/safety callbacks (`personStop`, `humanInput`, and
     /// overlay command `ack` tracking).
     pub async fn start_with_driver_callbacks(
         launch: &DriverLaunch,
         manifest_text: &str,
         callbacks: DriverCallbacks,
+    ) -> Result<Self, CuaError> {
+        Self::start_with_driver_callbacks_and_options(launch, manifest_text, callbacks, &[]).await
+    }
+
+    /// Start the driver with fd 3 overlay/safety callbacks and allowlisted display-mask
+    /// environment entries (`CUA_DRIVER_ALLOWED_PIDS`, `CUA_DRIVER_EXCLUDED_BUNDLES`).
+    pub async fn start_with_driver_callbacks_and_options(
+        launch: &DriverLaunch,
+        manifest_text: &str,
+        callbacks: DriverCallbacks,
+        extra_env: &[(String, String)],
     ) -> Result<Self, CuaError> {
         let DriverCallbacks {
             on_emergency_stop,
@@ -928,7 +978,7 @@ impl CuaDriver {
         }
         command
             .env_clear()
-            .envs(launch.environment(std::env::vars()))
+            .envs(launch.environment_with_extra(std::env::vars(), extra_env))
             .current_dir(&launch.state_dir)
             .kill_on_drop(true);
 
@@ -1257,6 +1307,9 @@ impl CuaDriver {
         if !manifest::manifest_allows_tool(&self.manifest, tool) {
             return Err(CuaError::NotAllowed { tool: tool.into() });
         }
+        if tool == "menu_bar_extras" && !is_menu_bar_extras_read_only(&args) {
+            return Err(CuaError::NotAllowed { tool: tool.into() });
+        }
         let Value::Object(arguments) = args else {
             return Err(CuaError::Invalid {
                 tool: tool.into(),
@@ -1359,6 +1412,22 @@ pub struct EnvelopeReply {
     pub images: Vec<SizedImage>,
 }
 
+/// Host-enforced read-only boundary for `menu_bar_extras` (S1-12): GOAT 2 only ever allows
+/// `operation: "system"` or `operation: "list"` and refuses mutating keys (`item`, `menu_item`,
+/// `open_handle`) or operations (`open`, `click`, `close`).
+pub fn is_menu_bar_extras_read_only(args: &Value) -> bool {
+    let Some(map) = args.as_object() else {
+        return false;
+    };
+    let op = map.get("operation").and_then(Value::as_str);
+    if !matches!(op, Some("system" | "list")) {
+        return false;
+    }
+    !["item", "menu_item", "open_handle"]
+        .iter()
+        .any(|forbidden| map.contains_key(*forbidden))
+}
+
 /// True when an `unknown_outcome` envelope came from an actual driver transport/process loss
 /// rather than a single slow call timing out on a still-healthy live driver.
 pub fn is_driver_connection_lost(envelope: &Value) -> bool {
@@ -1395,6 +1464,13 @@ impl CuaDriver {
             return refused(
                 "outside_manifest",
                 format!("{tool} is not in GOAT's capability manifest; nothing was sent."),
+            );
+        }
+        if tool == "menu_bar_extras" && !is_menu_bar_extras_read_only(&args) {
+            return refused(
+                "outside_manifest",
+                "menu_bar_extras is restricted to read-only system/list operations; nothing was sent."
+                    .to_owned(),
             );
         }
         let sent_args = args.clone();
@@ -1981,6 +2057,40 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(names, [std::ffi::OsString::from(MANIFEST_FILE)]);
+    }
+
+    #[test]
+    fn display_mask_env_plumbing_and_menu_bar_extras_read_only_guard() {
+        // Forward-compatible DisplayMaskPolicy env allowlist plumbing + strict read-only guard.
+        let policy = crate::cua::private_mode::DisplayMaskPolicy::default_security(true)
+            .with_allowed_pids([101, 202]);
+        let mut extra = policy.to_driver_env();
+        extra.push(("UNRELATED_SECRET".into(), "never-pass".into()));
+        let env = launch().environment_with_extra(Vec::<(String, String)>::new(), &extra);
+        let get = |name: &str| env.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
+        assert_eq!(get("CUA_DRIVER_ALLOWED_PIDS"), Some("101,202"));
+        assert!(
+            get("CUA_DRIVER_EXCLUDED_BUNDLES")
+                .is_some_and(|v| v.contains("com.apple.securityagent"))
+        );
+        assert_eq!(get("UNRELATED_SECRET"), None);
+
+        assert!(is_menu_bar_extras_read_only(
+            &json!({"operation": "system"})
+        ));
+        assert!(is_menu_bar_extras_read_only(
+            &json!({"operation": "list", "pid": 42})
+        ));
+        for forbidden in [
+            json!({"operation": "open", "pid": 42, "item": "Wi-Fi"}),
+            json!({"operation": "click", "pid": 42, "open_handle": "h1", "menu_item": "Quit"}),
+            json!({"operation": "close", "pid": 42, "open_handle": "h1"}),
+            json!({"operation": "list", "pid": 42, "item": "Wi-Fi"}),
+            json!({"operation": "list", "pid": 42, "open_handle": "h1"}),
+            json!({"pid": 42}),
+        ] {
+            assert!(!is_menu_bar_extras_read_only(&forbidden), "{forbidden}");
+        }
     }
 
     #[cfg(unix)]
