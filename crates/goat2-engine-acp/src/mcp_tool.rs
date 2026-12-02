@@ -461,10 +461,22 @@ pub fn goat_call_target(call: &McpCall) -> Value {
         html_render_keys(&mut target, &call.arguments);
         return target;
     }
+    if matches!(
+        call.tool.as_str(),
+        "goat_run" | "goat_code_run" | "code.run"
+    ) {
+        return goat2_contracts::sanitize_code_run_input(&call.arguments);
+    }
     if call.tool != "goat_call" {
         return Value::Null;
     }
     let mut target = goat2_contracts::goat_call_target(&call.arguments);
+    if matches!(
+        target.get("path").and_then(Value::as_str),
+        Some("code.run" | "goat_run" | "goat_code_run")
+    ) {
+        return goat2_contracts::sanitize_code_run_input(&call.arguments);
+    }
     if target.get("path").and_then(Value::as_str) == Some(HTML_RENDER_PATH)
         && let Some(args) = innermost_args(&call.arguments)
     {

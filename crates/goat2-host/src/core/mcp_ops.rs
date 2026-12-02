@@ -1286,6 +1286,13 @@ impl Host {
         let held_images = ticket.images();
         let cell_actions = ticket.actions();
         let cell_id = new_id("cell");
+        let safe_title = args.title.as_deref().and_then(|raw| {
+            let scrubbed = McpHost::redact_text(self, raw);
+            if scrubbed != raw {
+                return None;
+            }
+            goat2_contracts::validate_safe_cell_title_str(Some(raw))
+        });
         let started = std::time::Instant::now();
         let started_at = crate::util::now_rfc3339();
         let wall = args
@@ -1369,6 +1376,80 @@ impl Host {
         let thumbnails =
             keep_screen_thumbnails(&self.inner.assets, &caller.thread_id, &cell_id, &images);
         let completed_at = crate::util::now_rfc3339();
+        let (action_kind, action_count, steps, raw_targets) = {
+            let actions = cell_actions.lock().unwrap();
+            let kind = match actions.kind() {
+                goat2_contracts::ScreenCellActionKind::Observe if !possibly_landed.is_empty() => {
+                    goat2_contracts::ScreenCellActionKind::Input
+                }
+                kind => kind,
+            };
+            (
+                kind,
+                actions.action_count,
+                actions.steps.clone(),
+                actions.targets.clone(),
+            )
+        };
+        let duration_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+        let error_code = if status != goat2_contracts::ScreenRunStatus::Completed {
+            let code = match status {
+                goat2_contracts::ScreenRunStatus::Stopped => "stopped",
+                goat2_contracts::ScreenRunStatus::Deadline => "deadline",
+                goat2_contracts::ScreenRunStatus::ResourceExhausted => "resource_exhausted",
+                _ => frame["error"]["code"]
+                    .as_str()
+                    .unwrap_or("downstream_failure"),
+            };
+            Some(code.to_owned())
+        } else {
+            None
+        };
+        let status_str = match status {
+            goat2_contracts::ScreenRunStatus::Completed => "completed",
+            goat2_contracts::ScreenRunStatus::Stopped => "stopped",
+            goat2_contracts::ScreenRunStatus::Deadline => "deadline",
+            goat2_contracts::ScreenRunStatus::ResourceExhausted => "resource_exhausted",
+            goat2_contracts::ScreenRunStatus::Failed
+            | goat2_contracts::ScreenRunStatus::Unknown(_) => "failed",
+        };
+        let action_str = match action_kind {
+            goat2_contracts::ScreenCellActionKind::Observe => "observe",
+            goat2_contracts::ScreenCellActionKind::Open => "open",
+            goat2_contracts::ScreenCellActionKind::Launch => "launch",
+            goat2_contracts::ScreenCellActionKind::Input => "input",
+            goat2_contracts::ScreenCellActionKind::Mixed
+            | goat2_contracts::ScreenCellActionKind::Unknown(_) => "mixed",
+        };
+        let scrubbed_targets: Vec<goat2_contracts::ScreenTargetLabel> = raw_targets
+            .into_iter()
+            .filter(|t| {
+                McpHost::redact_text(self, &t.label) == t.label
+                    && t.bundle_id
+                        .as_deref()
+                        .is_none_or(|b| McpHost::redact_text(self, b) == b)
+            })
+            .collect();
+        let screen_run_meta =
+            goat2_contracts::sanitize_screen_run_meta(&goat2_contracts::ScreenRunMeta {
+                cell_id: Some(cell_id.clone()),
+                title: safe_title,
+                status: Some(status_str.to_owned()),
+                action: Some(action_str.to_owned()),
+                action_count: (action_count > 0).then(|| serde_json::Number::from(action_count)),
+                duration_ms: Some(serde_json::Number::from(duration_ms)),
+                steps: (!steps.is_empty()).then_some(steps),
+                targets: (!scrubbed_targets.is_empty()).then_some(scrubbed_targets),
+                error_code: error_code.clone(),
+                extra: std::collections::BTreeMap::new(),
+            });
+        if let Some(ref meta) = screen_run_meta {
+            self.inner.cell_recovery.record_completed_screen(
+                &caller.thread_id,
+                &caller.run_id,
+                meta.clone(),
+            );
+        }
         let item = goat2_contracts::TurnItem {
             id: ItemId::from(cell_id.as_str()),
             thread_id: caller.thread_id.clone(),
@@ -1387,16 +1468,9 @@ impl Host {
                 cell_status: status.clone(),
                 // From the calls the cell made (v1 ScreenCellRow verbs): an effect the label
                 // cannot name still never reads as observe-only.
-                action: match cell_actions.lock().unwrap().kind() {
-                    goat2_contracts::ScreenCellActionKind::Observe
-                        if !possibly_landed.is_empty() =>
-                    {
-                        goat2_contracts::ScreenCellActionKind::Input
-                    }
-                    kind => kind,
-                },
+                action: action_kind,
                 engine: None,
-                duration_ms: started.elapsed().as_millis().min(u64::MAX as u128) as u64,
+                duration_ms,
                 images: thumbnails,
             },
         };
@@ -1463,18 +1537,13 @@ impl Host {
         if !truncated.is_empty() {
             value["truncated"] = json!(truncated);
         }
-        if status != goat2_contracts::ScreenRunStatus::Completed {
-            let code = match status {
-                goat2_contracts::ScreenRunStatus::Stopped => "stopped",
-                goat2_contracts::ScreenRunStatus::Deadline => "deadline",
-                goat2_contracts::ScreenRunStatus::ResourceExhausted => "resource_exhausted",
-                _ => frame["error"]["code"]
-                    .as_str()
-                    .unwrap_or("downstream_failure"),
-            };
+        if let Some(ref code) = error_code {
             value["error"] = json!({"code":code, "message":frame["error"]["message"],
                 "effectStarted":frame["error"]["effectStarted"].as_bool().unwrap_or(false) || !possibly_landed.is_empty(),
                 "nextStep":frame["error"]["nextStep"].as_str().unwrap_or("Inspect the cell and retry if appropriate."), "cellId":cell_id});
+        }
+        if let Some(ref meta) = screen_run_meta {
+            value["screenRun"] = json!(meta);
         }
         // G36 (owner order; envelope agreed with P3-U): an app call refused because computer-use
         // permission waits for the person answers needs_human with the engine's needs-you request,
@@ -6935,6 +7004,55 @@ impl McpHost for Host {
                 },
             ))],
         );
+    }
+
+    async fn update_code_run_progress(
+        &self,
+        caller: &Caller,
+        title: Option<String>,
+        inner_calls: Vec<goat2_contracts::CodeRunInnerCall>,
+        total: u32,
+    ) {
+        let tool_summary =
+            goat2_contracts::format_code_run_summary(&inner_calls, Some(total), title.as_deref());
+        let snapshot = crate::mcp::cell_recover::CodeRunSnapshot {
+            title,
+            inner_calls,
+            inner_calls_total: total,
+            tool_summary,
+        };
+        self.inner.cell_recovery.set_active_code(
+            &caller.thread_id,
+            &caller.run_id,
+            snapshot.clone(),
+        );
+        self.rebroadcast_code_run_progress(&caller.thread_id, &caller.run_id, &snapshot);
+    }
+
+    async fn finish_code_run_progress(
+        &self,
+        caller: &Caller,
+        title: Option<String>,
+        inner_calls: Vec<goat2_contracts::CodeRunInnerCall>,
+        total: u32,
+    ) {
+        let tool_summary =
+            goat2_contracts::format_code_run_summary(&inner_calls, Some(total), title.as_deref());
+        let snapshot = crate::mcp::cell_recover::CodeRunSnapshot {
+            title,
+            inner_calls,
+            inner_calls_total: total,
+            tool_summary,
+        };
+        self.inner
+            .cell_recovery
+            .clear_active_code(&caller.thread_id, &caller.run_id);
+        self.inner.cell_recovery.record_completed_code(
+            &caller.thread_id,
+            &caller.run_id,
+            snapshot.clone(),
+        );
+        self.rebroadcast_code_run_progress(&caller.thread_id, &caller.run_id, &snapshot);
     }
 
     async fn provider_set_default(

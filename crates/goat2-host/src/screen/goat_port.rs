@@ -54,6 +54,7 @@ pub struct CodeCellCallMeta {
     pub step_index: Option<u32>,
     pub fingerprint: Option<String>,
     pub call_line: Option<u32>,
+    pub parallel: bool,
 }
 
 /// Host port invoked by `ScreenChild::run_with_engine` when a Code Mode cell calls `goat.*`.

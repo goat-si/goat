@@ -343,10 +343,42 @@ pub fn compact_dynamic_tool_output(value: Option<&Value>) -> Option<Value> {
                 output.remove("status");
             }
         }
+        if let Some(inner_calls) = read_inner_calls(data.get("innerCalls")) {
+            let total = safe_integer(data.get("innerCallsTotal"))
+                .or_else(|| Some(Value::from(inner_calls.len() as u64)));
+            output.insert("innerCalls".into(), Value::Array(inner_calls));
+            if let Some(total) = total {
+                output.insert("innerCallsTotal".into(), total);
+            }
+        }
+        if let Some(screen_run) = read_screen_run_meta(data.get("screenRun")) {
+            output.insert("screenRun".into(), screen_run);
+        }
     }
     let oversized = |output: &Map<String, Value>| {
         serde_json::to_vec(output).map_or(true, |bytes| bytes.len() > MAX_METADATA_BYTES)
     };
+    if oversized(&output) && output.contains_key("innerCalls") {
+        // First shed verbose per-call summaries, then truncate trailing rows while keeping total.
+        if let Some(Value::Array(calls)) = output.get_mut("innerCalls") {
+            for call in calls.iter_mut() {
+                if let Some(obj) = call.as_object_mut() {
+                    obj.remove("argsSummary");
+                    obj.remove("summary");
+                }
+            }
+        }
+        while oversized(&output) {
+            let Some(Value::Array(calls)) = output.get_mut("innerCalls") else {
+                break;
+            };
+            if calls.is_empty() {
+                output.remove("innerCalls");
+                break;
+            }
+            calls.pop();
+        }
+    }
     if oversized(&output) {
         output.remove("threads");
         output.remove("threadId");
@@ -380,6 +412,150 @@ pub fn compact_tool_output(value: Option<&Value>) -> Option<Box<CompactToolOutpu
     serde_json::from_value(compact_dynamic_tool_output(value)?)
         .ok()
         .map(Box::new)
+}
+
+fn single_line_bounded(value: Option<&Value>, max_chars: usize) -> Option<String> {
+    let raw = as_str(value)?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains([
+            '\r', '\n', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
+        ])
+    {
+        return None;
+    }
+    let clipped: String = trimmed.chars().take(max_chars).collect();
+    (!clipped.is_empty()).then_some(clipped)
+}
+
+fn ascii_token(value: Option<&Value>, max_len: usize) -> Option<String> {
+    let raw = as_str(value)?.trim();
+    if raw.is_empty()
+        || raw.len() > max_len
+        || !raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':'))
+    {
+        return None;
+    }
+    Some(raw.to_owned())
+}
+
+fn non_negative_integer(value: Option<&Value>) -> Option<Value> {
+    let n = integer(value?)?;
+    (0.0..=9_007_199_254_740_991.0)
+        .contains(&n)
+        .then(|| Value::from(n as u64))
+}
+
+fn read_inner_calls(value: Option<&Value>) -> Option<Vec<Value>> {
+    let entries = value?.as_array()?;
+    let mut out = Vec::new();
+    for entry in entries.iter().take(64) {
+        let Some(obj) = entry.as_object() else {
+            continue;
+        };
+        let Some(path) = single_line_bounded(obj.get("path"), 128) else {
+            continue;
+        };
+        let Some(status) = as_str(obj.get("status")).filter(|s| {
+            matches!(
+                *s,
+                "running" | "completed" | "failed" | "needs_human" | "stopped"
+            )
+        }) else {
+            continue;
+        };
+        let mut row = Map::new();
+        row.insert("path".into(), Value::String(path));
+        row.insert("status".into(), Value::String(status.to_owned()));
+        if let Some(args) = single_line_bounded(obj.get("argsSummary"), 160) {
+            row.insert("argsSummary".into(), Value::String(args));
+        }
+        if let Some(duration) = non_negative_integer(obj.get("durationMs")) {
+            row.insert("durationMs".into(), duration);
+        }
+        if let Some(summary) = single_line_bounded(obj.get("summary"), 160) {
+            row.insert("summary".into(), Value::String(summary));
+        }
+        if let Some(code) = ascii_token(obj.get("errorCode"), 64) {
+            row.insert("errorCode".into(), Value::String(code));
+        }
+        if let Some(Value::Bool(parallel)) = obj.get("parallel") {
+            row.insert("parallel".into(), Value::Bool(*parallel));
+        }
+        out.push(Value::Object(row));
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+fn read_screen_run_meta(value: Option<&Value>) -> Option<Value> {
+    let obj = value?.as_object()?;
+    let mut out = Map::new();
+    if let Some(cell_id) = bounded_id(obj.get("cellId")) {
+        out.insert("cellId".into(), Value::String(cell_id));
+    }
+    if let Some(title) = crate::turn_item::validate_safe_cell_title_str(as_str(obj.get("title"))) {
+        out.insert("title".into(), Value::String(title));
+    }
+    if let Some(status) = as_str(obj.get("status")).filter(|s| {
+        matches!(
+            *s,
+            "running" | "completed" | "failed" | "stopped" | "deadline" | "resource_exhausted"
+        )
+    }) {
+        out.insert("status".into(), Value::String(status.to_owned()));
+    }
+    if let Some(action) = as_str(obj.get("action"))
+        .filter(|a| matches!(*a, "observe" | "open" | "launch" | "input" | "mixed"))
+    {
+        out.insert("action".into(), Value::String(action.to_owned()));
+    }
+    if let Some(count) = non_negative_integer(obj.get("actionCount")) {
+        out.insert("actionCount".into(), count);
+    }
+    if let Some(duration) = non_negative_integer(obj.get("durationMs")) {
+        out.insert("durationMs".into(), duration);
+    }
+    if let Some(Value::Array(steps)) = obj.get("steps") {
+        let kept: Vec<Value> = steps
+            .iter()
+            .filter_map(|s| ascii_token(Some(s), 40).map(Value::String))
+            .take(16)
+            .collect();
+        if !kept.is_empty() {
+            out.insert("steps".into(), Value::Array(kept));
+        }
+    }
+    if let Some(Value::Array(targets)) = obj.get("targets") {
+        let mut kept = Vec::new();
+        for target in targets.iter().take(4) {
+            let Some(t_obj) = target.as_object() else {
+                continue;
+            };
+            let Some(kind) = as_str(t_obj.get("kind")).filter(|k| matches!(*k, "app" | "tab"))
+            else {
+                continue;
+            };
+            let Some(label) = single_line_bounded(t_obj.get("label"), 80) else {
+                continue;
+            };
+            let mut row = Map::new();
+            row.insert("kind".into(), Value::String(kind.to_owned()));
+            row.insert("label".into(), Value::String(label));
+            if let Some(bundle_id) = ascii_token(t_obj.get("bundleId"), 128) {
+                row.insert("bundleId".into(), Value::String(bundle_id));
+            }
+            kept.push(Value::Object(row));
+        }
+        if !kept.is_empty() {
+            out.insert("targets".into(), Value::Array(kept));
+        }
+    }
+    if let Some(code) = ascii_token(obj.get("errorCode"), 64) {
+        out.insert("errorCode".into(), Value::String(code));
+    }
+    (!out.is_empty()).then_some(Value::Object(out))
 }
 
 /// v1 settleRecord (toolOutput.ts:69-87).

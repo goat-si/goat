@@ -391,6 +391,7 @@ struct PendingWrite {
     key: String,
     fingerprint: String,
     line: Option<u32>,
+    parallel: bool,
 }
 
 struct GoatDone {
@@ -462,6 +463,7 @@ fn spawn_write_task(
             step_index: Some(write.step_index),
             fingerprint: Some(write.fingerprint.clone()),
             call_line: write.line,
+            parallel: write.parallel,
         };
         let outcome = port
             .call(
@@ -1001,12 +1003,14 @@ impl ScreenChild {
                                         let path = parsed.path;
                                         let args = parsed.args;
                                         let line = parsed.line;
+                                        let parallel = parsed.parallel;
                                         read_set.spawn(async move {
                                             let _permit = sem.acquire_owned().await;
                                             let meta = super::goat_port::CodeCellCallMeta {
                                                 step_index: None,
                                                 fingerprint: None,
                                                 call_line: line,
+                                                parallel,
                                             };
                                             let outcome =
                                                 port.call(&path, args.clone(), None, meta).await;
@@ -1135,6 +1139,7 @@ impl ScreenChild {
                                                 let path = parsed.path;
                                                 let args = parsed.args;
                                                 let line = parsed.line;
+                                                let parallel = parsed.parallel;
                                                 let fp_for_meta = fingerprint.clone();
                                                 read_set.spawn(async move {
                                                     let _permit = sem.acquire_owned().await;
@@ -1142,6 +1147,7 @@ impl ScreenChild {
                                                         step_index: Some(step_index),
                                                         fingerprint: Some(fp_for_meta),
                                                         call_line: line,
+                                                        parallel,
                                                     };
                                                     let outcome = port
                                                         .call(
@@ -1172,6 +1178,7 @@ impl ScreenChild {
                                                     key,
                                                     fingerprint,
                                                     line: parsed.line,
+                                                    parallel: parsed.parallel,
                                                 };
                                                 if write_inflight.is_none() {
                                                     write_inflight = Some(spawn_write_task(
@@ -1272,6 +1279,23 @@ impl ScreenChild {
                                     .await;
                                     if !may_have_landed {
                                         landed.lock().unwrap().remove(&call_id);
+                                    }
+                                    let tab_url = body
+                                        .get("result")
+                                        .and_then(|r| r.get("v"))
+                                        .and_then(|v| v.get("url"))
+                                        .and_then(Value::as_str)
+                                        .or_else(|| body.get("url").and_then(Value::as_str))
+                                        .or_else(|| {
+                                            frame
+                                                .get("args")
+                                                .and_then(Value::as_array)
+                                                .and_then(|a| a.first())
+                                                .and_then(|a| a.get("url"))
+                                                .and_then(Value::as_str)
+                                        });
+                                    if let Some(url) = tab_url {
+                                        actions.lock().unwrap().note_tab_url(url);
                                     }
                                     let mut reply = json!({"t":"reply", "cellId":cell_id, "callId":frame["callId"]});
                                     reply
@@ -1385,6 +1409,24 @@ impl ScreenChild {
                                                 target_ref: accepted.clone(),
                                                 limits: app_limits,
                                             };
+                                            let (req_app_name, req_bundle_id) = if matches!(
+                                                method,
+                                                super::app_port::AppMethod::BindApp
+                                                    | super::app_port::AppMethod::LaunchApp
+                                            ) {
+                                                (
+                                                    args.get("name")
+                                                        .or_else(|| args.get("appName"))
+                                                        .and_then(Value::as_str)
+                                                        .map(str::to_owned),
+                                                    args.get("bundle_id")
+                                                        .or_else(|| args.get("bundleId"))
+                                                        .and_then(Value::as_str)
+                                                        .map(str::to_owned),
+                                                )
+                                            } else {
+                                                (None, None)
+                                            };
                                             let call_id = ctx.call_id;
                                             landed.lock().unwrap().insert(call_id);
                                             let result = engine.call(ctx, method, args).await;
@@ -1401,6 +1443,52 @@ impl ScreenChild {
                                                         .lock()
                                                         .unwrap()
                                                         .learn(accepted.as_ref(), &reply.value);
+                                                    let reply_app_name = reply
+                                                        .value
+                                                        .get("appName")
+                                                        .or_else(|| reply.value.get("name"))
+                                                        .or_else(|| {
+                                                            reply
+                                                                .value
+                                                                .get("app")
+                                                                .and_then(|a| a.get("name"))
+                                                        })
+                                                        .or_else(|| {
+                                                            reply
+                                                                .value
+                                                                .get("app")
+                                                                .and_then(|a| a.get("appName"))
+                                                        })
+                                                        .and_then(Value::as_str);
+                                                    let reply_bundle_id = reply
+                                                        .value
+                                                        .get("bundleId")
+                                                        .or_else(|| reply.value.get("bundle_id"))
+                                                        .or_else(|| {
+                                                            reply
+                                                                .value
+                                                                .get("app")
+                                                                .and_then(|a| a.get("bundleId"))
+                                                        })
+                                                        .or_else(|| {
+                                                            reply
+                                                                .value
+                                                                .get("app")
+                                                                .and_then(|a| a.get("bundle_id"))
+                                                        })
+                                                        .and_then(Value::as_str);
+                                                    let target_name =
+                                                        reply_app_name.or(req_app_name.as_deref());
+                                                    let target_bundle = reply_bundle_id
+                                                        .or(req_bundle_id.as_deref());
+                                                    if target_name.is_some()
+                                                        || target_bundle.is_some()
+                                                    {
+                                                        actions.lock().unwrap().note_app_target(
+                                                            target_name,
+                                                            target_bundle,
+                                                        );
+                                                    }
                                                     if needs_binding {
                                                         let parsed = serde_json::from_value::<
                                                             super::app_port::AppBinding,
@@ -1483,6 +1571,14 @@ impl ScreenChild {
                                                     }
                                                 }
                                                 Err(error) => {
+                                                    if req_app_name.is_some()
+                                                        || req_bundle_id.is_some()
+                                                    {
+                                                        actions.lock().unwrap().note_app_target(
+                                                            req_app_name.as_deref(),
+                                                            req_bundle_id.as_deref(),
+                                                        );
+                                                    }
                                                     if error.code() == PERMISSION_PENDING {
                                                         actions
                                                             .lock()

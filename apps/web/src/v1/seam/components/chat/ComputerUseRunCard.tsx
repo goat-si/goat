@@ -90,6 +90,38 @@ function toEpochMs(value: unknown): number {
   return Number.NaN;
 }
 
+function extractScreenRunRecord(output: unknown): Record<string, unknown> | null {
+  return asRecord(asRecord(output)?.screenRun);
+}
+
+function isGenericScreenSummary(value: string): boolean {
+  const lower = value.trim().toLowerCase();
+  return lower.length === 0 || lower === "screen tool" || lower === "goat_screen_run";
+}
+
+function screenRunSummary(screenRun: Record<string, unknown> | null): string | null {
+  if (!screenRun || typeof screenRun.title !== "string") return null;
+  const trimmed = screenRun.title.trim();
+  return isGenericScreenSummary(trimmed) ? null : trimmed;
+}
+
+function screenRunTarget(screenRun: Record<string, unknown> | null): string | null {
+  if (!screenRun || !Array.isArray(screenRun.targets)) return null;
+  const labels: string[] = [];
+  for (const entry of screenRun.targets) {
+    const target = asRecord(entry);
+    if (!target) continue;
+    const label =
+      (typeof target.label === "string" && target.label.trim()) ||
+      (typeof target.bundleId === "string" && target.bundleId.trim()) ||
+      "";
+    if (label && !labels.includes(label)) {
+      labels.push(label);
+    }
+  }
+  return labels.length > 0 ? labels.join(", ") : null;
+}
+
 function parseDurationMs(item: OrchestrationV2ProjectedTurnItem["item"]): number | null {
   const rawItem = asRecord(item);
   const direct = rawItem?.durationMs;
@@ -97,7 +129,8 @@ function parseDurationMs(item: OrchestrationV2ProjectedTurnItem["item"]): number
     return direct;
   }
   const output = item.type === "dynamic_tool" ? asRecord(item.output) : null;
-  const outputDuration = output?.durationMs ?? output?.duration_ms;
+  const screenRun = extractScreenRunRecord(output);
+  const outputDuration = output?.durationMs ?? output?.duration_ms ?? screenRun?.durationMs;
   if (typeof outputDuration === "number" && Number.isFinite(outputDuration) && outputDuration >= 0) {
     return outputDuration;
   }
@@ -129,10 +162,12 @@ function extractActionSteps(
     const input = asRecord(item.input);
     const output = asRecord(item.output);
     const structured = asRecord(output?.structuredContent);
+    const screenRun = extractScreenRunRecord(output);
     if (Array.isArray(input?.steps)) candidates.push(...input.steps);
     if (Array.isArray(output?.steps)) candidates.push(...output.steps);
     if (Array.isArray(output?.actions)) candidates.push(...output.actions);
     if (Array.isArray(structured?.steps)) candidates.push(...structured.steps);
+    if (Array.isArray(screenRun?.steps)) candidates.push(...screenRun.steps);
   }
   const steps: ActionStepView[] = [];
   for (let index = 0; index < candidates.length; index += 1) {
@@ -166,18 +201,23 @@ export function ComputerUseRunCard(props: ComputerUseRunCardProps) {
   const [stepsOpen, setStepsOpen] = useState(false);
   const wireItem = props.projectedItem.item;
   const wireOutput = wireItem.type === "dynamic_tool" ? wireItem.output : undefined;
+  const screenRun = extractScreenRunRecord(wireOutput);
   const target =
     (wireItem.type === "dynamic_tool" ? computerUseObservedTarget(wireOutput) : null) ??
     props.run.target ??
     props.run.app?.name ??
     props.run.app?.bundleId ??
+    screenRunTarget(screenRun) ??
     null;
 
   const baseStatus = normalizeStatus(props.status) ?? normalizeStatus(wireItem.status);
   const { status, note } = computerUseItemResult(props.run, baseStatus, wireOutput, undefined);
   const durationMs = parseDurationMs(wireItem);
   const steps = extractActionSteps(props.run, wireItem);
-  const summaryText = props.run.summary.trim();
+  const rawSummary = props.run.summary.trim();
+  const summaryText = isGenericScreenSummary(rawSummary)
+    ? (screenRunSummary(screenRun) ?? rawSummary)
+    : rawSummary;
 
   if (status === null && target === null && !summaryText && steps.length === 0) {
     return null;

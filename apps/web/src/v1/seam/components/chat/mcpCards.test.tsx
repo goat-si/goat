@@ -466,6 +466,54 @@ describe("ComputerUseRunCard", () => {
     expect(ids[1]).toBeTruthy();
     expect(new Set(ids).size).toBe(2);
   });
+
+  it("extracts title, targets, steps, and durationMs from output.screenRun metadata", () => {
+    const { container } = mount(
+      <ComputerUseRunCard
+        environmentId={ENV_ID}
+        run={{
+          tool: "goat_screen_run",
+          summary: "Screen tool",
+          target: null,
+          app: null,
+        }}
+        status="succeeded"
+        projectedItem={makeProjectedToolItem({
+          toolName: "mcp__goat__goat_screen_run",
+          startedAt: null,
+          completedAt: null,
+          input: {},
+          output: {
+            screenRun: {
+              title: "Inspect billing dashboard",
+              durationMs: 850,
+              steps: ["bindApp", "observe", "click"],
+              targets: [
+                { kind: "app", label: "Safari", bundleId: "com.apple.Safari" },
+                { kind: "tab", label: "billing.example.com" },
+              ],
+            },
+          },
+        })}
+      />,
+    );
+
+    expect(container.textContent).toContain("Inspect billing dashboard");
+    expect(container.querySelector("[data-computer-use-target]")?.textContent).toBe(
+      "Safari, billing.example.com",
+    );
+    expect(container.querySelector("[data-computer-use-duration]")?.textContent).toContain("850ms");
+
+    const toggle = container.querySelector<HTMLButtonElement>("[data-computer-use-steps-toggle]");
+    expect(toggle).not.toBeNull();
+    act(() => {
+      toggle?.click();
+    });
+    const stepsText = container.querySelector("[data-computer-use-steps]")?.textContent ?? "";
+    expect(stepsText).toContain("bindApp");
+    expect(stepsText).toContain("observe");
+    expect(stepsText).toContain("click");
+  });
 });
 
 describe("ComputerUseHistorySection", () => {

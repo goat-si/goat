@@ -2689,13 +2689,35 @@ impl Inner {
                     .map(|text| self.tool_redaction.scrub_output_text(&text));
             }
             TurnItemBody::DynamicTool {
+                tool_name,
+                input,
                 output,
                 output_meta,
+                tool_summary,
                 ..
             } => {
                 let stored = items::stored_output(content, structured);
                 *output_meta = self.output_meta(stored);
                 *output = stored.cloned().map(|value| self.redact_value(value));
+                if goat2_contracts::is_code_run_tool_call(tool_name.as_deref(), input)
+                    && let Some(meta) = output_meta.as_deref()
+                    && let Some(calls) = meta.inner_calls.as_deref()
+                {
+                    let total = meta
+                        .inner_calls_total
+                        .as_ref()
+                        .and_then(|n| n.as_u64())
+                        .and_then(|n| u32::try_from(n).ok());
+                    let safe_title = self
+                        .tool_redaction
+                        .scrub_safe_cell_title(input.get("title").and_then(Value::as_str));
+                    *tool_summary = goat2_contracts::format_code_run_summary(
+                        calls,
+                        total,
+                        safe_title.as_deref(),
+                    )
+                    .map(|s| self.tool_redaction.scrub_text(&s));
+                }
             }
             _ => {}
         }
@@ -2731,7 +2753,8 @@ impl Inner {
             input,
             ..
         } = body
-            && name == items::GOAT_CALL_TOOL
+            && (name == items::GOAT_CALL_TOOL
+                || goat2_contracts::is_code_run_tool_call(Some(name), input))
         {
             self.tool_redaction.scrub_target(input);
         }
@@ -3148,6 +3171,8 @@ impl Inner {
                     .map(str::to_owned);
                 let prompt = if goat2_contracts::is_screen_tool_call(Some(&tool_name), &input) {
                     "Screen tool".to_string()
+                } else if goat2_contracts::is_code_run_tool_call(Some(&tool_name), &input) {
+                    "Code mode".to_string()
                 } else if tool_name == items::GOAT_CALL_TOOL {
                     protocol::str_field(request, "title")
                         .or_else(|| protocol::str_field(request, "description"))

@@ -240,6 +240,39 @@
       "description": "The scope a checkpoint chain belongs to (v1 `CheckpointScopeId`).",
       "type": "string"
     },
+    "CodeRunInnerCall": {
+      "additionalProperties": true,
+      "description": "One inner GOAT tool invocation recorded inside a Universal Code Mode (`goat_run`) cell.",
+      "properties": {
+        "argsSummary": {
+          "type": "string"
+        },
+        "durationMs": {
+          "format": "double",
+          "type": "number"
+        },
+        "errorCode": {
+          "type": "string"
+        },
+        "parallel": {
+          "type": "boolean"
+        },
+        "path": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "status"
+      ],
+      "type": "object"
+    },
     "CommandAction": {
       "description": "v1 `OrchestrationV2CommandAction`: what a read-only shell command does.",
       "oneOf": [
@@ -340,6 +373,18 @@
         "htmlRender": {
           "$ref": "#/$defs/HtmlRenderReference"
         },
+        "innerCalls": {
+          "description": "Decomposed inner GOAT tool calls executed inside a Universal Code Mode (`goat_run`) cell.",
+          "items": {
+            "$ref": "#/$defs/CodeRunInnerCall"
+          },
+          "type": "array"
+        },
+        "innerCallsTotal": {
+          "description": "Total inner calls executed in a `goat_run` cell when `innerCalls` was truncated to fit\n[COMPACT_TOOL_OUTPUT_MAX_BYTES].",
+          "format": "double",
+          "type": "number"
+        },
         "isError": {
           "type": "boolean"
         },
@@ -352,6 +397,10 @@
         },
         "scheduledTaskId": {
           "type": "string"
+        },
+        "screenRun": {
+          "$ref": "#/$defs/ScreenRunMeta",
+          "description": "Safe whitelisted metadata for a `goat_screen_run` cell (never raw code/DOM/secrets)."
         },
         "settle": {
           "$ref": "#/$defs/ToolOutputSettle"
@@ -1063,6 +1112,48 @@
       ],
       "type": "object"
     },
+    "ScreenRunMeta": {
+      "additionalProperties": true,
+      "description": "Safe whitelisted metadata preserved on a `goat_screen_run` row (GOAT 1 parity: one-line cell\ntitle, bound app/tab target labels, fixed-vocabulary step verbs, action count, status and\nduration; never raw JS source, DOM text, typed values, or secrets).",
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "actionCount": {
+          "format": "double",
+          "type": "number"
+        },
+        "cellId": {
+          "type": "string"
+        },
+        "durationMs": {
+          "format": "double",
+          "type": "number"
+        },
+        "errorCode": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "steps": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "targets": {
+          "items": {
+            "$ref": "#/$defs/ScreenTargetLabel"
+          },
+          "type": "array"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
     "ScreenRunStatus": {
       "anyOf": [
         {
@@ -1079,6 +1170,26 @@
           "type": "string"
         }
       ]
+    },
+    "ScreenTargetLabel": {
+      "additionalProperties": true,
+      "description": "Safe bound target display label for a `goat_screen_run` cell (GOAT 1 `ScreenTargetLabel`\nparity): desktop app name + optional bundle id, or browser tab hostname only.",
+      "properties": {
+        "bundleId": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "label"
+      ],
+      "type": "object"
     },
     "SubagentOrigin": {
       "anyOf": [

@@ -193,6 +193,14 @@ fn child_tool_label(tool: &ToolState) -> String {
     if tool.is_screen {
         return "Screen tool".into();
     }
+    if tool.is_code_run
+        || tool.raw_input.as_ref().is_some_and(|input| {
+            goat2_contracts::is_code_run_tool_call(tool.name.as_deref(), input)
+                || goat2_contracts::is_code_run_tool_call(tool.title.as_deref(), input)
+        })
+    {
+        return "Code mode".into();
+    }
     let command = tool
         .raw_input
         .as_ref()
@@ -269,6 +277,14 @@ impl SubagentTracker {
             let mut projected = update.clone();
             if let Some(projected) = projected.as_object_mut() {
                 projected.insert("name".into(), json!("goat_screen_run"));
+            }
+            return ToolRoute::Project(projected);
+        }
+        if merged.is_code_run {
+            self.held_tools.remove(&id);
+            let mut projected = update.clone();
+            if let Some(projected) = projected.as_object_mut() {
+                projected.insert("name".into(), json!("goat_run"));
             }
             return ToolRoute::Project(projected);
         }
@@ -785,6 +801,7 @@ impl SubagentTracker {
                 let normalized = flavor.normalize_tool_call(tool.clone());
                 let native = subagent.native_task_id.clone();
                 if !normalized.is_screen
+                    && !normalized.is_code_run
                     && extraction
                     && let Some(report) = flavor.extract_subagent(&normalized)
                 {

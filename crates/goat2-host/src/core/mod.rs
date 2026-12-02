@@ -763,6 +763,8 @@ pub(crate) struct Inner {
     /// html.render references kept per thread so a row whose engine lost the result still gets
     /// its page (html_render/recover.rs; v1 recordHtmlRender / takeHtmlRender).
     pub html_renders: crate::html_render::recover::Recorded,
+    /// Live hydration and FIFO recovery for `goat_run` and `goat_screen_run` timeline rows.
+    pub cell_recovery: crate::mcp::cell_recover::CellRecovery,
     /// Sign-in links of open `signin` requests, by request. Memory only (see [SigninLink]).
     /// With the order each link was set in (a refreshed link counts as new).
     signin_links: Mutex<SigninLinks>,
@@ -1242,6 +1244,7 @@ impl Host {
                 assets,
                 uploads,
                 html_renders: Default::default(),
+                cell_recovery: Default::default(),
                 signin_links: Mutex::new((0, HashMap::new())),
                 providers,
                 projects,
@@ -2321,6 +2324,7 @@ impl Host {
                 // output was sealed before the lock ([Self::seal_tool_outputs]), so this reads at
                 // most the kept size.
                 LogEvent::ItemCompleted(done) => {
+                    actor::redact_approval_item(self, &mut done.item);
                     actor::redact_tool_output_values(self, &mut done.item.body);
                 }
                 _ => {}
@@ -2535,6 +2539,7 @@ impl Host {
         for line in &appended.lines {
             if let LogEvent::RunFinished(done) = &line.event {
                 self.inner.html_renders.end_run(id, &done.run_id);
+                self.inner.cell_recovery.end_run(id, &done.run_id);
                 self.inner
                     .turn_code_task_counts
                     .lock()
@@ -2606,6 +2611,46 @@ impl Host {
             .running_items
             .insert(item.id.clone(), Arc::clone(&item));
         let _ = entry.tx.send(ThreadLive::ItemStarted(item));
+    }
+
+    /// Rebroadcast any currently running `goat_run` row for `(thread_id, run_id)` with updated
+    /// live inner-call progress.
+    pub(crate) fn rebroadcast_code_run_progress(
+        &self,
+        thread_id: &ThreadId,
+        run_id: &RunId,
+        snapshot: &crate::mcp::cell_recover::CodeRunSnapshot,
+    ) {
+        let matching: Vec<goat2_contracts::TurnItem> = {
+            let live = self.inner.live.lock().expect("live");
+            live.get(thread_id)
+                .map(|entry| {
+                    entry
+                        .running_items
+                        .values()
+                        .filter(|item| {
+                            item.run_id.as_ref() == Some(run_id)
+                                && matches!(
+                                    &item.body,
+                                    goat2_contracts::TurnItemBody::DynamicTool {
+                                        tool_name,
+                                        input,
+                                        ..
+                                    } if goat2_contracts::is_code_run_tool_call(
+                                        tool_name.as_deref(),
+                                        input,
+                                    )
+                                )
+                        })
+                        .map(|item| (**item).clone())
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        for mut item in matching {
+            crate::mcp::cell_recover::apply_code_run_snapshot(&mut item, snapshot, true);
+            self.item_started(thread_id, Box::new(item));
+        }
     }
 
     /// Streaming text for an unfinished item (never stored).

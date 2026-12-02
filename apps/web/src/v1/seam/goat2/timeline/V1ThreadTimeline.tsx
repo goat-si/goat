@@ -32,6 +32,7 @@ import { ExpandedImageDialog } from "../../components/chat/ExpandedImageDialog.t
 import type { ExpandedImagePreview } from "../../components/chat/ExpandedImagePreview.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { ScreenCellImagesContext, screenCellImagesByToolItem } from "./screenCellThumbnails.tsx";
+import { ToolRowDecorationsContext, cachedToolRowDecorations } from "./toolRowDecorations.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { useMainComposer } from "../../../../threads/mainComposer.ts";
 import { useWebT } from "../../../../i18n/index.ts";
@@ -419,6 +420,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   // 60fps, no task over 50 ms).
   const projectedLines = useMemo(() => projectGoat2Lines(threadId, lines, childCards), [threadId, lines, childCards]);
   const screenCellImages = cachedScreenCellImagesByToolItem(lines);
+  const toolRowDecorations = cachedToolRowDecorations(lines, running);
   let latestEscStopAttachmentId: string | null = null;
   for (const [attachmentId, entry] of projectedLines.computerUseHistoryByAttachmentId) {
     if (entry.kind === "esc_stop") {
@@ -795,6 +797,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
         <TimelineProjectedItemsContext.Provider value={projectedItemsById}>
         <TimelineConversationLinkContext.Provider value={conversationLinkContext}>
         <ScreenCellImagesContext value={screenCellImages}>
+        <ToolRowDecorationsContext value={toolRowDecorations}>
         <ComposerHandleContext.Provider value={composerHandleRef}>
         <div
           ref={rootRef}
@@ -946,6 +949,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
           />
         </div>
         </ComposerHandleContext.Provider>
+        </ToolRowDecorationsContext>
         </ScreenCellImagesContext>
         </TimelineConversationLinkContext.Provider>
         </TimelineProjectedItemsContext.Provider>

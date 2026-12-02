@@ -55,31 +55,174 @@ fn screen_capable_driver(driver: &str) -> bool {
     matches!(driver, "codex" | "claudeAgent")
 }
 
-pub(super) fn redact_approval_item(host: &Host, item: &mut goat2_contracts::TurnItem) {
-    let TurnItemBody::ApprovalRequest {
-        prompt,
-        reason,
-        options,
-        ..
-    } = &mut item.body
-    else {
+fn ensure_compact_output_writable(meta: &mut goat2_contracts::CompactToolOutput) {
+    use goat2_contracts::tool_output_meta::compact_tool_output_is_writable;
+    if compact_tool_output_is_writable(meta) {
         return;
-    };
+    }
+    if let Some(calls) = meta.inner_calls.as_mut() {
+        for call in calls.iter_mut() {
+            call.args_summary = None;
+            call.summary = None;
+        }
+    }
+    while !compact_tool_output_is_writable(meta) {
+        let Some(calls) = meta.inner_calls.as_mut() else {
+            break;
+        };
+        if calls.pop().is_none() {
+            meta.inner_calls = None;
+            break;
+        }
+        if calls.is_empty() {
+            meta.inner_calls = None;
+        }
+    }
+    if !compact_tool_output_is_writable(meta) {
+        meta.inner_calls = None;
+        meta.inner_calls_total = None;
+    }
+    if !compact_tool_output_is_writable(meta) {
+        meta.screen_run = None;
+    }
+}
+
+pub(super) fn redact_approval_item(host: &Host, item: &mut goat2_contracts::TurnItem) {
     let values = &host.inner.approval_values;
-    if let Some(title) = &mut item.title {
-        *title = values.redact(title);
-    }
-    if let Some(prompt) = prompt {
-        *prompt = values.redact(prompt);
-    }
-    if let Some(reason) = reason {
-        *reason = values.redact(reason);
-    }
-    if let Some(options) = options {
-        for option in options {
-            option.label = values.redact(&option.label);
-            if let Some(warning) = &mut option.warning {
-                *warning = values.redact(warning);
+    let scrub_live_and_pattern = |text: &str| -> String {
+        let without_live = values.redact(text);
+        crate::secrets::redact::redact_text(&without_live)
+    };
+    match &mut item.body {
+        TurnItemBody::ApprovalRequest {
+            prompt,
+            reason,
+            options,
+            ..
+        } => {
+            if let Some(title) = &mut item.title {
+                *title = values.redact(title);
+            }
+            if let Some(prompt) = prompt {
+                *prompt = values.redact(prompt);
+            }
+            if let Some(reason) = reason {
+                *reason = values.redact(reason);
+            }
+            if let Some(options) = options {
+                for option in options {
+                    option.label = values.redact(&option.label);
+                    if let Some(warning) = &mut option.warning {
+                        *warning = values.redact(warning);
+                    }
+                }
+            }
+        }
+        TurnItemBody::DynamicTool {
+            tool_name,
+            input,
+            tool_summary,
+            output_meta,
+            ..
+        } => {
+            let is_screen = goat2_contracts::is_screen_tool_call(tool_name.as_deref(), input);
+            if is_screen {
+                if let Some(title) = item.title.as_deref()
+                    && scrub_live_and_pattern(title) != title
+                {
+                    item.title = Some("Screen tool".to_owned());
+                }
+                let mut drop_empty_meta = false;
+                if let Some(meta) = output_meta.as_deref_mut() {
+                    if let Some(sr) = meta.screen_run.as_mut() {
+                        if let Some(title) = sr.title.as_deref()
+                            && scrub_live_and_pattern(title) != title
+                        {
+                            sr.title = None;
+                            item.title = Some("Screen tool".to_owned());
+                        }
+                        if let Some(targets) = sr.targets.as_mut() {
+                            targets.retain(|t| {
+                                scrub_live_and_pattern(&t.label) == t.label
+                                    && t.bundle_id
+                                        .as_deref()
+                                        .is_none_or(|b| scrub_live_and_pattern(b) == b)
+                            });
+                            if targets.is_empty() {
+                                sr.targets = None;
+                            }
+                        }
+                        meta.screen_run = goat2_contracts::sanitize_screen_run_meta(sr);
+                        *tool_summary = meta
+                            .screen_run
+                            .as_ref()
+                            .and_then(goat2_contracts::format_screen_run_summary);
+                        if meta.screen_run.is_none() {
+                            drop_empty_meta = true;
+                        }
+                    } else if let Some(summary) = tool_summary.as_deref()
+                        && scrub_live_and_pattern(summary) != summary
+                    {
+                        *tool_summary = None;
+                    }
+                    ensure_compact_output_writable(meta);
+                } else if let Some(summary) = tool_summary.as_deref()
+                    && scrub_live_and_pattern(summary) != summary
+                {
+                    *tool_summary = None;
+                }
+                if drop_empty_meta {
+                    *output_meta = None;
+                }
+                if let Some(summary) = tool_summary.as_deref()
+                    && scrub_live_and_pattern(summary) != summary
+                {
+                    *tool_summary = None;
+                }
+            } else {
+                if let Some(title) = item.title.as_mut() {
+                    *title = scrub_live_and_pattern(title);
+                }
+                if let Some(summary) = tool_summary.as_mut() {
+                    *summary = scrub_live_and_pattern(summary);
+                }
+                if let Some(meta) = output_meta.as_deref_mut() {
+                    if let Some(calls) = meta.inner_calls.as_mut() {
+                        for call in calls.iter_mut() {
+                            if let Some(args) = call.args_summary.as_mut() {
+                                *args = scrub_live_and_pattern(args);
+                            }
+                            if let Some(sum) = call.summary.as_mut() {
+                                *sum = scrub_live_and_pattern(sum);
+                            }
+                        }
+                    }
+                    if let Some(sr) = meta.screen_run.as_mut() {
+                        if let Some(title) = sr.title.as_deref()
+                            && scrub_live_and_pattern(title) != title
+                        {
+                            sr.title = None;
+                        }
+                        if let Some(targets) = sr.targets.as_mut() {
+                            targets.retain(|t| {
+                                scrub_live_and_pattern(&t.label) == t.label
+                                    && t.bundle_id
+                                        .as_deref()
+                                        .is_none_or(|b| scrub_live_and_pattern(b) == b)
+                            });
+                            if targets.is_empty() {
+                                sr.targets = None;
+                            }
+                        }
+                        meta.screen_run = goat2_contracts::sanitize_screen_run_meta(sr);
+                    }
+                    ensure_compact_output_writable(meta);
+                }
+            }
+        }
+        _ => {
+            if let Some(title) = &mut item.title {
+                *title = values.redact(title);
             }
         }
     }
@@ -4796,6 +4939,11 @@ impl Actor {
                     item.run_id = Some(run.run_id.clone());
                     item.thread_id = self.id.clone();
                     item.redact_screen_tool();
+                    self.host.inner.cell_recovery.hydrate_started_code(
+                        &self.id,
+                        &run.run_id,
+                        &mut item,
+                    );
                     redact_approval_item(&self.host, &mut item);
                     self.host.item_started(&self.id, item);
                 }
@@ -4841,7 +4989,6 @@ impl Actor {
                 item.run_id = Some(run_id.clone());
                 item.thread_id = self.id.clone();
                 item.redact_screen_tool();
-                redact_approval_item(&self.host, &mut item);
                 let item_id = item.id.clone();
                 // An html.render row whose engine lost the page (Antigravity's summary results)
                 // gets it back from the host's own record of this run (html_render/recover.rs).
@@ -4849,6 +4996,16 @@ impl Actor {
                     .inner
                     .html_renders
                     .recover(&self.id, &run_id, &mut item);
+                self.host
+                    .inner
+                    .cell_recovery
+                    .recover_code_run(&self.id, &run_id, &mut item);
+                self.host
+                    .inner
+                    .cell_recovery
+                    .recover_screen_run(&self.id, &run_id, &mut item);
+                item.redact_screen_tool();
+                redact_approval_item(&self.host, &mut item);
                 if active
                     && let TurnItemBody::AssistantMessage { phase, text, .. } = &item.body
                     && !matches!(phase, Some(AssistantMessagePhase::Commentary))

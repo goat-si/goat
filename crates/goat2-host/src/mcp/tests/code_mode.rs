@@ -41,7 +41,11 @@ struct CodeModeMockHost {
     live_disabled: AtomicBool,
     attached_approvals: std::sync::Mutex<Vec<(String, goat2_contracts::CodeCellApprovalMeta)>>,
     recorded_items: std::sync::Mutex<Vec<(String, goat2_contracts::ScreenRunStatus)>>,
+    progress_updates: std::sync::Mutex<Vec<RecordedProgress>>,
+    finished_progress: std::sync::Mutex<Vec<RecordedProgress>>,
 }
+
+type RecordedProgress = (Option<String>, Vec<goat2_contracts::CodeRunInnerCall>, u32);
 
 impl CodeModeMockHost {
     fn new() -> Arc<Self> {
@@ -184,6 +188,8 @@ impl CodeModeMockHost {
             live_disabled: AtomicBool::new(false),
             attached_approvals: std::sync::Mutex::new(Vec::new()),
             recorded_items: std::sync::Mutex::new(Vec::new()),
+            progress_updates: std::sync::Mutex::new(Vec::new()),
+            finished_progress: std::sync::Mutex::new(Vec::new()),
         })
     }
 
@@ -284,6 +290,32 @@ impl McpHost for CodeModeMockHost {
             .lock()
             .unwrap()
             .push((request_id.to_owned(), meta));
+    }
+
+    async fn update_code_run_progress(
+        &self,
+        _caller: &api::Caller,
+        title: Option<String>,
+        inner_calls: Vec<goat2_contracts::CodeRunInnerCall>,
+        total: u32,
+    ) {
+        self.progress_updates
+            .lock()
+            .unwrap()
+            .push((title, inner_calls, total));
+    }
+
+    async fn finish_code_run_progress(
+        &self,
+        _caller: &api::Caller,
+        title: Option<String>,
+        inner_calls: Vec<goat2_contracts::CodeRunInnerCall>,
+        total: u32,
+    ) {
+        self.finished_progress
+            .lock()
+            .unwrap()
+            .push((title, inner_calls, total));
     }
 
     async fn authorize_control_write(
@@ -1774,4 +1806,119 @@ try {
         other => panic!("expected direct call to observe circuit_open, got {other:?}"),
     }
     assert_eq!(host.thread_list_calls.load(Ordering::SeqCst), 4);
+}
+
+#[tokio::test]
+async fn code_run_records_inner_calls_emits_progress_and_redacts_secrets() {
+    let host = CodeModeMockHost::new();
+    let svc = host.service();
+    let breaker = crate::mcp::circuit_breaker::McpCircuitBreaker::with_default_config();
+    let grant = host.grant("claude").unwrap();
+
+    let script = r#"
+const desc = await goat.describe("thread");
+const list = await goat.call("thread.list", {});
+const [readRes, searchRes] = await goat.parallel([
+  { path: "thread.read", args: { threadId: "thr_alpha" } },
+  { path: "memory.search", args: { query: "Authorization: Bearer abcdefgh12345678" } }
+]);
+const taskRes = await goat.task({ task: "Check Authorization: Bearer abcdefgh12345678" });
+return {
+  described: Boolean(desc),
+  listed: list.threads.length,
+  readTitle: readRes.title,
+  hits: searchRes.hits.length,
+  taskId: taskRes.taskId
+};
+"#;
+
+    let res = svc
+        .call(
+            &breaker,
+            grant,
+            "code.run",
+            json!({
+                "title": "Inspect workspace",
+                "code": script
+            }),
+        )
+        .await;
+    let SurfaceResult::Ok { value, .. } = res else {
+        panic!("expected Ok result, got {res:?}");
+    };
+    assert_eq!(value["status"], "completed", "{value}");
+    assert_eq!(value["title"], "Inspect workspace", "{value}");
+    assert_eq!(value["innerCallsTotal"], 5, "{value}");
+
+    let calls = value["innerCalls"]
+        .as_array()
+        .expect("innerCalls array in SurfaceResult::Ok");
+    assert_eq!(calls.len(), 5, "{value}");
+    let paths: Vec<&str> = calls.iter().filter_map(|c| c["path"].as_str()).collect();
+    assert!(paths.contains(&"goat.describe"), "{paths:?}");
+    assert!(paths.contains(&"thread.list"), "{paths:?}");
+    assert!(paths.contains(&"thread.read"), "{paths:?}");
+    assert!(paths.contains(&"memory.search"), "{paths:?}");
+    assert!(paths.contains(&"task.create"), "{paths:?}");
+
+    for call in calls {
+        assert_eq!(call["status"], "completed", "{call}");
+        assert!(call["durationMs"].as_u64().is_some(), "{call}");
+        if matches!(call["path"].as_str(), Some("thread.read" | "memory.search")) {
+            assert_eq!(call["parallel"], true, "parallel flag missing: {call}");
+        }
+        if let Some(args_sum) = call.get("argsSummary").and_then(Value::as_str) {
+            assert!(
+                !args_sum.contains("abcdefgh12345678"),
+                "secret leaked in argsSummary: {args_sum}"
+            );
+        }
+        if let Some(sum) = call.get("summary").and_then(Value::as_str) {
+            assert!(
+                !sum.contains("abcdefgh12345678"),
+                "secret leaked in summary: {sum}"
+            );
+        }
+    }
+
+    let progress = host.progress_updates.lock().unwrap();
+    assert!(
+        progress.len() >= 10,
+        "expected start + completion progress updates for 5 inner calls, got {}",
+        progress.len()
+    );
+    assert!(
+        progress
+            .iter()
+            .any(|(_, cs, _)| cs.iter().any(|c| c.status == "running")),
+        "expected at least one live running progress snapshot"
+    );
+    assert!(
+        progress.iter().all(|(title, cs, _)| {
+            title.as_deref() == Some("Inspect workspace")
+                && cs.iter().all(|c| {
+                    c.args_summary
+                        .as_deref()
+                        .is_none_or(|s| !s.contains("abcdefgh12345678"))
+                        && c.summary
+                            .as_deref()
+                            .is_none_or(|s| !s.contains("abcdefgh12345678"))
+                })
+        }),
+        "all live progress updates must preserve title and redact secrets"
+    );
+
+    let finished = host.finished_progress.lock().unwrap();
+    assert_eq!(finished.len(), 1);
+    assert_eq!(finished[0].0.as_deref(), Some("Inspect workspace"));
+    assert_eq!(finished[0].1.len(), 5);
+    assert_eq!(finished[0].2, 5);
+
+    let compact = goat2_contracts::tool_output::compact_tool_output(Some(&value))
+        .expect("compact_tool_output parses innerCalls from code.run result");
+    assert_eq!(compact.inner_calls.as_ref().map(Vec::len), Some(5));
+    assert_eq!(
+        compact.inner_calls_total.as_ref().and_then(|n| n.as_u64()),
+        Some(5)
+    );
 }

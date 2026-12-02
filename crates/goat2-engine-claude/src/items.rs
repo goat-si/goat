@@ -113,6 +113,9 @@ pub fn summarize_tool_request(tool_name: &str, input: &Value) -> String {
     if goat2_contracts::is_screen_tool_call(Some(tool_name), input) {
         return "Screen tool".to_string();
     }
+    if goat2_contracts::is_code_run_tool_call(Some(tool_name), input) {
+        return "Code mode".to_string();
+    }
     if tool_name == GOAT_CALL_TOOL {
         let target = goat_call_target(input);
         if let Some(path) = target.get("path").and_then(Value::as_str) {
@@ -199,8 +202,11 @@ pub fn tool_body(
         ToolItemType::DynamicTool => TurnItemBody::DynamicTool {
             tool_name: Some(tool_name.to_string()),
             // A goat_call to GOAT's own server keeps only the target it names (its args are
-            // never kept), as the Codex driver does.
-            input: if tool_name == GOAT_CALL_TOOL {
+            // never kept), as the Codex driver does. Universal Code Mode (`goat_run`) strips raw
+            // JS `code` while keeping safe structural fields (`path`, `title`, `lineageId`, `reset`).
+            input: if goat2_contracts::is_code_run_tool_call(Some(tool_name), input) {
+                goat2_contracts::sanitize_code_run_input(input)
+            } else if tool_name == GOAT_CALL_TOOL {
                 goat_call_target(input)
             } else {
                 input.clone()
@@ -2683,5 +2689,18 @@ mod goat_mcp_read_only_tests {
         );
         assert_eq!(ambiguous, "Screen tool");
         assert!(!ambiguous.contains("secret-val"));
+
+        // Universal Code Mode (`goat_run` / `code.run`) summarizes as "Code mode" and never leaks raw JS.
+        let code_direct =
+            summarize_tool_request("mcp__goat__goat_run", &json!({"code": "secret_js()"}));
+        assert_eq!(code_direct, "Code mode");
+        assert!(!code_direct.contains("secret_js"));
+
+        let code_dispatched = summarize_tool_request(
+            GOAT_CALL_TOOL,
+            &json!({"path": "code.run", "args": {"code": "secret_js()"}}),
+        );
+        assert_eq!(code_dispatched, "Code mode");
+        assert!(!code_dispatched.contains("secret_js"));
     }
 }

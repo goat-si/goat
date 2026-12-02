@@ -2162,6 +2162,26 @@ pub trait McpHost: Send + Sync + 'static {
         _meta: goat2_contracts::CodeCellApprovalMeta,
     ) {
     }
+    /// Record live inner-call progress for an in-flight `goat_run` cell and rebroadcast any
+    /// matching running timeline row.
+    async fn update_code_run_progress(
+        &self,
+        _caller: &Caller,
+        _title: Option<String>,
+        _inner_calls: Vec<goat2_contracts::CodeRunInnerCall>,
+        _total: u32,
+    ) {
+    }
+    /// Finalize inner-call progress for a finished `goat_run` cell and store a FIFO recovery
+    /// snapshot for engines that strip MCP tool results.
+    async fn finish_code_run_progress(
+        &self,
+        _caller: &Caller,
+        _title: Option<String>,
+        _inner_calls: Vec<goat2_contracts::CodeRunInnerCall>,
+        _total: u32,
+    ) {
+    }
     /// `provider.set_default`: set the default provider/model via `SetProviderInstance` + `UpdateSettings`.
     async fn provider_set_default(
         &self,

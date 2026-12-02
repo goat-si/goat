@@ -97,7 +97,7 @@ impl ToolIdentity {
     }
 
     /// True when this identity is either GOAT's screen runner or GOAT's Code Mode runner (both
-    /// carry code payloads redacted by `goat2_contracts::is_screen_tool_call`).
+    /// carry code payloads gated by `goat2_contracts::is_cell_tool_call`).
     pub fn is_redacted_code_tool(&self) -> bool {
         self.is_screen() || self.is_code_run()
     }
@@ -181,7 +181,7 @@ fn text<'a>(object: Option<&'a Map<String, Value>>, key: &str) -> Option<&'a str
 /// What a (merged, normalized) tool state says about its identity.
 pub fn claim_of(state: &ToolState) -> Claim {
     let mut claim = Claim {
-        screen: state.is_screen,
+        screen: state.is_screen || state.is_code_run,
         ..Claim::default()
     };
     if let Some(call) = mcp_call(state) {
@@ -199,7 +199,7 @@ pub fn claim_of(state: &ToolState) -> Claim {
         } else {
             &call.arguments
         };
-        claim.screen |= goat2_contracts::is_screen_tool_call(Some(&call.tool_name()), classified)
+        claim.screen |= goat2_contracts::is_cell_tool_call(Some(&call.tool_name()), classified)
             || matches!(
                 call.tool.as_str(),
                 "goat_screen_run" | "goat_run" | "goat_code_run"
@@ -221,7 +221,7 @@ pub fn claim_of(state: &ToolState) -> Claim {
     if let Some(input) = state.raw_input.as_ref() {
         claim.screen |= [state.name.as_deref(), state.title.as_deref()]
             .into_iter()
-            .any(|name| goat2_contracts::is_screen_tool_call(name, input));
+            .any(|name| goat2_contracts::is_cell_tool_call(name, input));
     }
     claim
 }
