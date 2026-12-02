@@ -38,6 +38,13 @@ fn base_interval_request(project_id: &str, title: &str) -> CreateTaskRequest {
 }
 
 #[test]
+fn webhook_firing_ids_remain_scheduled_origins_after_restart() {
+    assert!(super::is_scheduled_firing_id("fire_interval"));
+    assert!(super::is_scheduled_firing_id("whdel-delivery"));
+    assert!(!super::is_scheduled_firing_id("user-input"));
+}
+
+#[test]
 fn parse_time_of_day_validates_strict_hh_mm() {
     assert_eq!(parse_time_of_day("00:00"), Ok((0, 0)));
     assert_eq!(parse_time_of_day("09:30"), Ok((9, 30)));

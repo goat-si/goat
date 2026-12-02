@@ -25,9 +25,9 @@ use super::store::ScheduleStore;
 use super::time::{compute_next_run_ms, format_rfc3339_ms};
 use super::{
     CreateTaskRequest, DEFAULT_DELIVERIES_LIMIT, LastRunRecord, LastRunStatus, NewWebhookDelivery,
-    RunNowOutcome, SCHEDULED_FIRING_PREFIX, ScheduleClock, ScheduleError, StoredNotificationPolicy,
-    StoredSchedule, TaskRecord, TaskView, UpdateTaskRequest, WebhookDeliveryRecord,
-    WebhookDeliveryView, digest_webhook_secret, system_clock,
+    RunNowOutcome, ScheduleClock, ScheduleError, StoredNotificationPolicy, StoredSchedule,
+    TaskRecord, TaskView, UpdateTaskRequest, WebhookDeliveryRecord, WebhookDeliveryView,
+    digest_webhook_secret, is_scheduled_firing_id, system_clock,
 };
 
 /// Upper bound on ticker sleep duration so injected clocks or external wakeups never stall long.
@@ -188,7 +188,7 @@ impl ScheduledTaskService {
                     match &line.event {
                         LogEvent::InputAccepted(input) => {
                             let is_sched = input.from == InputSource::System
-                                && input.client_request_id.starts_with(SCHEDULED_FIRING_PREFIX);
+                                && is_scheduled_firing_id(&input.client_request_id);
                             if first_input_is_scheduled.is_none() {
                                 first_input_is_scheduled = Some(is_sched);
                             }
