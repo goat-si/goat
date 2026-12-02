@@ -14,6 +14,8 @@ import { demoProviderEntries } from "../../../../host/fakeProviders.ts";
 import { V1StartedThreadCanvas, V1StartedThreadDetailsProvider, V1ThreadDetailsPopover } from "./V1ThreadDetailsPopover";
 import { installForgePort } from "../forge/forgePort";
 import { createTestForgePort } from "../forge/forgeUi.fixtures";
+import { V1GitActionsControl } from "../forge/V1GitActionsControl";
+import { V1Boundary } from "../../V1Boundary";
 
 const fixture = thread_card__example as unknown as ThreadCard;
 const cleanups: Array<() => void> = [];
@@ -197,6 +199,77 @@ it.each(["nonrepo", "disabled", "retry"])("keeps resolved Workspace in %s state"
     await expect.poll(() => version().querySelector('[data-thread-panel-run-context]')).not.toBeNull();
     expect(calls).toBeGreaterThanOrEqual(2);
   }
+});
+
+it("reads draft Git status by project cwd without sending its nonexistent thread id", async () => {
+  const base = createTestForgePort({ enabled: true });
+  const calls: Array<{ cwd: string; threadId?: string }> = [];
+  installForgePort({ ...base, getGitStatus: async (input) => {
+    calls.push(input);
+    if (input.threadId) throw new Error("no such thread");
+    return base.getGitStatus(input);
+  } });
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  let statusReady = false;
+  cleanups.push(() => { root.unmount(); container.remove(); });
+  root.render(<V1Boundary><V1GitActionsControl draftId="goat2-new-thread" activeThreadRef={{ threadId: "goat2-new-thread" }} gitCwd="/project" displayMode="panel" onStatusChange={(snapshot) => { statusReady = snapshot.status?.isRepo === true; }} /></V1Boundary>);
+  await expect.poll(() => calls.length).toBeGreaterThan(0);
+  expect(calls[0]).toMatchObject({ cwd: "/project" });
+  expect(calls[0]?.threadId).toBeUndefined();
+  await expect.poll(() => statusReady).toBe(true);
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+});
+
+it("wraps a long workspace error at full and compact density through remount and Retry", async () => {
+  const project = project__example as unknown as WireProject;
+  setGoat2HostProjects([project]);
+  const base = createTestForgePort({ enabled: true });
+  const error = "cwd is outside known workspaces because the original project folder has been moved elsewhere";
+  let calls = 0;
+  let recovered = false;
+  installForgePort({ ...base, getGitStatus: async (input) => {
+    calls++;
+    if (!recovered) throw new Error(error);
+    return base.getGitStatus(input);
+  } });
+  const button = await mount(project.id, 1280, project.workspaceRoot, undefined, <div style={{ height: 250 }}>Agents slot</div>);
+  await userEvent.click(button);
+  const panel = () => document.querySelector<HTMLElement>('[data-thread-details-panel="inline"]')!;
+  const section = () => panel().querySelector<HTMLElement>('[aria-label="Version Control"]')!;
+  const checkLayout = async (density: string) => {
+    await expect.poll(() => panel()?.getAttribute("data-density")).toBe(density);
+    await expect.poll(() => section()?.querySelector('[role="alert"]')?.textContent).toContain(error);
+    const alert = section().querySelector<HTMLElement>('[role="alert"]')!;
+    const message = alert.querySelector<HTMLElement>("span")!;
+    const retry = alert.querySelector<HTMLButtonElement>("button")!;
+    const s = section().getBoundingClientRect();
+    const m = message.getBoundingClientRect();
+    const b = retry.getBoundingClientRect();
+    const style = getComputedStyle(alert);
+    console.log(`${density} boxes: section=${s.width}, message=${m.width}x${m.height}, retry=${b.width}x${b.height}, margins=${style.marginLeft}/${style.marginRight}`);
+    expect(m.width).toBeGreaterThan(100);
+    expect(b.width).toBeGreaterThan(20);
+    expect(m.height).toBeLessThan(100);
+    expect(m.left).toBeGreaterThanOrEqual(s.left + parseFloat(style.marginLeft) - 1);
+    expect(b.right).toBeLessThanOrEqual(s.right - parseFloat(style.marginRight) + 1);
+  };
+  await checkLayout("full");
+  await page.viewport(1280, 420);
+  await checkLayout("compact");
+  await userEvent.click(button);
+  await expect.poll(() => document.querySelector('[data-thread-details-panel="inline"]')).toBeNull();
+  const beforeRemount = calls;
+  await userEvent.click(button);
+  await expect.poll(() => calls).toBeGreaterThan(beforeRemount);
+  await checkLayout("compact");
+  const beforeRetry = calls;
+  recovered = true;
+  await userEvent.click(section().querySelector<HTMLButtonElement>('[role="alert"] button')!);
+  await expect.poll(() => calls).toBeGreaterThan(beforeRetry);
+  await expect.poll(() => section().querySelector('[data-thread-panel-run-context]')).not.toBeNull();
+  expect(section().querySelector('[role="alert"]')).toBeNull();
 });
 
 it("invalidates the previous thread and cwd while ignoring a late Git response", async () => {
