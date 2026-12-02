@@ -509,6 +509,7 @@ describe("BotsTabScreen live production data", () => {
     const text = host.textContent ?? "";
 
     expect(text).toContain("Pair your GOAT machine");
+    expect(text).toContain("Settings → Machines → Devices, select Pair a device");
     const scanButton = host.querySelector(
       'button[aria-label="Scan pairing QR code"]',
     ) as HTMLButtonElement | null;

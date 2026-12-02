@@ -13,6 +13,20 @@ const oldHub = EnvironmentId.make("hub-a");
 const newHub = EnvironmentId.make("hub-c");
 
 describe("resolveConnectHubIntent", () => {
+  it("directs each machine pairing flow to the desktop QR code", () => {
+    const hint =
+      "In GOAT Desktop, open Settings → Machines → Devices, select Pair a device, then scan the QR code.";
+    expect(CONNECT_HUB_COPY.hub).toEqual({ title: "Pair a machine", scanHint: hint });
+    expect(CONNECT_HUB_COPY["add-server"]).toEqual({
+      title: "Pair another machine",
+      scanHint: hint,
+    });
+    expect(CONNECT_HUB_COPY["change-hub"]).toEqual({
+      title: "Change machine",
+      scanHint: `${hint} Your current machine is removed from this phone after the new one connects.`,
+    });
+  });
+
   it("connects the first hub on a phone without saved local environments", () => {
     expect(resolveConnectHubIntent({ savedEnvironmentCount: 0 })).toBe("hub");
   });
