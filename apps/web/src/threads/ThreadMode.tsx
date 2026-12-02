@@ -10,7 +10,7 @@ import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
 import { RAIL_WIDTH, SharedTitlebarControls, TITLEBAR_CONTROLS_LEFT, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
 import { useClient, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
-import { collapseV1CapabilityContextForDraft, confirmDialog, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, getThreadConfirmations, hasActiveComputerUseStrip, isConfirmDialogActive, previewAnnotations, reviewComments as lineComments, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, openCommandPalette, openThreadPullRequest, ProviderUpdatesAction, resetNewThreadWorkspace, sideChat, SidebarResizeHandle, ThreadComputerUseStrip, ThreadSidebarHeader, ThreadHeaderBreadcrumb, ThreadSidebarList, toggleThreadDiffPanel, useComposerAttachmentUploads, useFollowUpBehavior, useNewThreadTarget, prepareThreadShells, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, useV1ComposerTriggers, useV1ThreadComposerState, V1AgentsDetailsSection, V1Boundary, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1GitActionsControl, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadDetailsPopover, V1ThreadPrChip, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
+import { collapseV1CapabilityContextForDraft, confirmDialog, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, getThreadConfirmations, hasActiveComputerUseStrip, isConfirmDialogActive, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, openCommandPalette, openThreadPullRequest, prepareThreadShells, previewAnnotations, ProviderUpdatesAction, resetNewThreadWorkspace, reviewComments as lineComments, SidebarResizeHandle, sideChat, ThreadComputerUseStrip, ThreadHeaderBreadcrumb, ThreadSidebarHeader, ThreadSidebarList, toggleThreadDiffPanel, useComposerAttachmentUploads, useFollowUpBehavior, useNewThreadTarget, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, useV1ComposerTriggers, useV1ThreadComposerState, V1AgentsDetailsSection, V1Boundary, V1ComposerEditor, type V1ComposerEditorHandle, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, type V1DroppedThreadContextRef, V1GitActionsControl, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1StartedThreadCanvas, V1StartedThreadDetailsProvider, V1ThreadComposer, V1ThreadDetailsPopover, V1ThreadPrChip, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline } from "@v1/surfaces";
 import type { AgentCursorPhase, ChatAttachmentInput, RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
@@ -585,6 +585,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   ) : null;
   const inlineSidebarOpen = effectiveSidebarOpen && !sidebarOverlay;
   return (
+    <V1StartedThreadDetailsProvider key={selected?.id ?? "new-thread"}>
     <ThreadFrame rail={rail} lights={lights} sidebar={sidebar} stamp={stamp}
       sidebarWidth={effectiveSidebarOpen ? sidebarWidth.width : 0}
       sidebarOverlay={sidebarOverlay && effectiveSidebarOpen}
@@ -638,8 +639,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       })}
       panel={btn("Toggle right panel", rightPanel.toggle, { "aria-pressed": rightPanel.open, "data-right-panel-toggle": "", title: "Toggle right panel" })}
       sideChat={sideChatAvailable ? <V1SideChatToggle pressed={sideChatShown} onToggle={sideChats.toggleSideChat} shortcutLabel={sideChatShortcutLabel} /> : null}
-      threadPanel={selected ? <V1ThreadDetailsPopover key={selected.id} threadId={selected.id} card={selected} cards={snap.cards}
-        agents={<V1AgentsDetailsSection threadId={selected.id} card={selected} cards={snap.cards} onOpenThread={open} />} /> : !opening ? <NewThreadDetailsToggle /> : undefined}
+      threadPanel={selected ? <V1ThreadDetailsPopover key={selected.id} threadId={selected.id} card={selected} cards={snap.cards} /> : !opening ? <NewThreadDetailsToggle /> : undefined}
       header={selected ? <ThreadHeaderBreadcrumb project={threadProjectLabel(selected, hostProjects.projects)} title={nativePlace ? (nativeAgent ? agentName(nativeAgent) : "Agent") : selected.title} parent={nativePlace ? { threadId: selected.id, title: selected.title } : selected.parent ? { threadId: selected.parent.threadId, title: snap.cards[selected.parent.threadId]?.title ?? "Parent thread" } : null} onOpenThread={open} /> : null}
       headerActions={selected ? (
         <>
@@ -679,16 +679,20 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
             </div>
           : selected === null
           ? <NewThreadCanvas key="new"><ThreadColumn card={null} cards={snap.cards} onStarted={open} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} /></NewThreadCanvas>
-          : <ThreadColumn key={selected.id} card={selected} cards={snap.cards} onStarted={open} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} hidden={nativePlace !== null} composerAreaRef={setComposerArea}
-          {...(sideChatAvailable ? { onSideCommand: (prompt: string) => {
-            // "/side <question>" asks in a new Side tab; plain "/side" goes to the last one (PRD part3/side-chat.md section 5).
-            if (prompt === "") { sideChats.showSideChat(); return true; }
-            return sideChats.newSideChat({ prompt });
-          }, notice: sideChats.notice === null ? null : { text: sideChats.notice, dismiss: sideChats.dismissNotice } } : {})} />}
+          : <V1StartedThreadCanvas key={selected.id} threadId={selected.id} card={selected} cards={snap.cards}
+              agents={<V1AgentsDetailsSection threadId={selected.id} card={selected} cards={snap.cards} onOpenThread={open} />}>
+            <ThreadColumn card={selected} cards={snap.cards} onStarted={open} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} hidden={nativePlace !== null} composerAreaRef={setComposerArea}
+            {...(sideChatAvailable ? { onSideCommand: (prompt: string) => {
+              // "/side <question>" asks in a new Side tab; plain "/side" goes to the last one (PRD part3/side-chat.md section 5).
+              if (prompt === "") { sideChats.showSideChat(); return true; }
+              return sideChats.newSideChat({ prompt });
+            }, notice: sideChats.notice === null ? null : { text: sideChats.notice, dismiss: sideChats.dismissNotice } } : {})} />
+          </V1StartedThreadCanvas>}
         </div>
         {nativePlace && <div style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column" }}>{nativeAgent ? <NativeAgentView key={nativeAgent.key} initial={nativeAgent} client={client} providers={providers ?? []} onParent={() => setUi({ nativeAgent: null })} /> : <div role="status">{nativeHistoryError ?? (panelAgents.complete ? "Agent activity is unavailable" : "Loading agent activity…")}</div>}</div>}
         <V1ThreadTerminal threadId={selected?.id ?? null} cwd={selected?.engine.cwd ?? null} composerArea={composerArea} />
       </div>} />
+    </V1StartedThreadDetailsProvider>
   );
 }
 
@@ -1372,7 +1376,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
           <NewThreadHero />
         </div>
       )}
-      <div ref={composerAreaRef} data-chat-composer-area="" style={{ display: "flex", flexDirection: "column", flexShrink: 0 }}>
+      <div ref={composerAreaRef} data-chat-composer-area="" style={{ display: "flex", flexDirection: "column", flexShrink: 0, paddingInlineStart: "var(--chat-lane-inset-start, 0px)", paddingInlineEnd: "var(--chat-lane-inset-end, 0px)" }}>
         <StatusBanners items={statusBanners} maxWidth={672} paddingInline="clamp(16px, 4.5cqi, 48px)" workspace={card?.workspace?.worktreePath ? <WorkspaceRestoreBanner key={card.id} threadId={card.id} worktreePath={card.workspace.worktreePath} runKey={`${thread.activeRunId ?? ""}:${card.status}`} /> : null} />
         {notice && <div role="alert" data-side-chat-notice="" style={{ boxSizing: "border-box", maxWidth: 672, margin: "0 auto 6px", paddingInline: "clamp(16px, 4.5cqi, 48px)", width: "100%", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
           {notice.text} · <button type="button" aria-label="Dismiss" onClick={notice.dismiss} className="cursor-pointer rounded-xs hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ background: "transparent", border: "none", color: "inherit", font: "inherit", padding: 0, textDecoration: "underline" }}>Dismiss</button>

@@ -11,7 +11,7 @@ import { HostProvider } from "../../../../host/HostProvider.tsx";
 import { memoryStorage } from "../../../../host/outbox.ts";
 import type { CommandBody, CommandResult } from "../../../../host/wire.ts";
 import { ComputerUseAppsSection } from "./ComputerUseAppsSection.tsx";
-import { V1ThreadDetailsPopover } from "./V1ThreadDetailsPopover.tsx";
+import { V1StartedThreadCanvas, V1StartedThreadDetailsProvider, V1ThreadDetailsPopover } from "./V1ThreadDetailsPopover.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -413,11 +413,11 @@ describe("ComputerUseAppsSection", () => {
 
     const { container } = renderWithClient(
       client,
-      createElement(V1ThreadDetailsPopover, {
-        threadId,
-        card,
-        cards: { [threadId]: card },
-      }),
+      createElement(V1StartedThreadDetailsProvider, null,
+        createElement(V1ThreadDetailsPopover, { threadId, card, cards: { [threadId]: card } }),
+        createElement(V1StartedThreadCanvas, { threadId, card, cards: { [threadId]: card } },
+          createElement("div", null, "Started thread body")),
+      ),
     );
 
     const toggle = container.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]')!;

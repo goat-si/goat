@@ -26,12 +26,20 @@ vi.mock("../../../components/chat/PanelLayoutControls", () => ({
   },
 }));
 
-import { V1ThreadDetailsPopover, useCloseThreadDetails } from "./V1ThreadDetailsPopover.tsx";
+import { V1StartedThreadCanvas, V1StartedThreadDetailsProvider, V1ThreadDetailsPopover, useCloseThreadDetails } from "./V1ThreadDetailsPopover.tsx";
 import { NewThreadDetailsToggle } from "../NewThreadDetailsToggle.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 let cleanup: (() => void) | null = null;
+
+function startedDetails(card: ThreadCard, agents?: React.ReactNode) {
+  return createElement(V1StartedThreadDetailsProvider, null,
+    createElement(V1ThreadDetailsPopover, { threadId: card.id, card, cards: { [card.id]: card } }),
+    createElement(V1StartedThreadCanvas, { threadId: card.id, card, cards: { [card.id]: card }, agents },
+      createElement("div", null, "Started thread body")),
+  );
+}
 
 beforeEach(() => {
   capturedControls.length = 0;
@@ -69,13 +77,7 @@ describe("V1ThreadDetailsPopover and NewThreadDetailsToggle live panel controls"
     const root = createRoot(container);
 
     act(() => {
-      root.render(
-        createElement(V1ThreadDetailsPopover, {
-          threadId: card.id,
-          card,
-          cards: { [card.id]: card },
-        }),
-      );
+      root.render(startedDetails(card));
     });
     cleanup = () => {
       act(() => root.unmount());
@@ -152,14 +154,7 @@ describe("V1ThreadDetailsPopover and NewThreadDetailsToggle live panel controls"
     }
 
     act(() => {
-      root.render(
-        createElement(V1ThreadDetailsPopover, {
-          threadId: card.id,
-          card,
-          cards: { [card.id]: card },
-          agents: createElement(ActionButton),
-        }),
-      );
+      root.render(startedDetails(card, createElement(ActionButton)));
     });
     cleanup = () => {
       act(() => root.unmount());

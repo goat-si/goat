@@ -14,20 +14,21 @@ import { useRightPanelStore } from '../../../rightPanelStore'
 import { rightPanelThreadRef } from './V1ThreadRightPanel'
 
 async function openAgentsFromDetails(host: HTMLElement) {
+  const details = () => document.querySelector<HTMLElement>('[data-thread-details-panel="inline"], [data-thread-details-panel="popover"]')
   const toggle = await vi.waitFor(() => {
     const button = host.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]')
     expect(button).not.toBeNull()
     return button!
   })
-  toggle.click()
+  if (details() === null) toggle.click()
   const previous = await vi.waitFor(() => {
-    const dialog = document.querySelector('[role="dialog"][aria-label="Thread details"]')
-    const button = [...(dialog?.querySelectorAll('button') ?? [])].find(node => node.textContent?.includes('Previous agents'))
+    const button = [...(details()?.querySelectorAll('button') ?? [])].find(node => node.textContent?.includes('Previous agents'))
     expect(button).toBeDefined()
     return button!
   })
   previous.click()
   await vi.waitFor(() => expect(document.querySelector('[aria-label="Agents"]')).not.toBeNull())
+  expect(document.querySelector('[data-thread-details-panel="popover"]')).toBeNull()
 }
 
 it('opens the Agents tab from thread details in the real thread frame', async () => {
@@ -52,18 +53,27 @@ it('opens the Agents tab from thread details in the real thread frame', async ()
   try {
     root.render(<App />)
     await vi.waitFor(() => expect(host.querySelector('[aria-label="Toggle thread details panel"]')).not.toBeNull())
-    host.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]')!.click()
-    await vi.waitFor(() => expect(document.querySelector('[role="dialog"][aria-label="Thread details"]')).not.toBeNull())
-    const dialog = document.querySelector<HTMLElement>('[role="dialog"][aria-label="Thread details"]')!
+    if (document.querySelector('[data-thread-details-panel="inline"]') === null) host.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]')!.click()
+    await vi.waitFor(() => expect(document.querySelector('[data-thread-details-panel="inline"]')).not.toBeNull())
+    const dialog = document.querySelector<HTMLElement>('[data-thread-details-panel="inline"]')!
     await vi.waitFor(() => expect(dialog.textContent).toContain('Lineage · 2 running'))
     expect(dialog.textContent).toContain('Details agent 0')
     expect(dialog.textContent).toContain('Details agent 1')
     expect(dialog.querySelector<HTMLButtonElement>('[data-lineage-previous-toggle]')?.textContent).toBe('0')
     expect(dialog.textContent).not.toMatch(/usage/i)
+    await vi.waitFor(() => {
+      const card = dialog.getBoundingClientRect()
+      const composer = document.querySelector<HTMLElement>('[data-chat-composer-surface="true"]')!.getBoundingClientRect()
+      const scroller = document.querySelector<HTMLElement>('.messages-timeline-scroll')!
+      const lane = [...scroller.querySelectorAll<HTMLElement>('.chat-content-lane')].find(element => element.getBoundingClientRect().width > 0)!
+      expect(composer.right).toBeLessThanOrEqual(card.left)
+      expect(lane.getBoundingClientRect().right).toBeLessThanOrEqual(card.left)
+    })
     const previous = dialog.querySelector<HTMLButtonElement>('[aria-label="Open Previous agents in right panel"]')!
     expect(previous).not.toBeNull()
     previous.click()
     await vi.waitFor(() => expect(document.querySelector('[role="tab"][aria-label="Agents 2"]')).not.toBeNull())
+    expect(document.querySelector('[data-thread-details-panel="popover"]')).toBeNull()
     await vi.waitFor(() => expect(document.querySelector('[aria-label="Agents"]')?.textContent).toContain('Details agent 0'))
     const list = document.querySelector<HTMLElement>('[aria-label="Agents"]')!
     expect(list.textContent).toContain('Details agent 1')

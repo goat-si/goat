@@ -1,11 +1,17 @@
 import { createRoot } from "react-dom/client";
+import type { ReactNode } from "react";
 import { afterEach, expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
-import type { ThreadCard } from "@goat2/contracts-rs";
+import type { ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
 import type { Project as WireProject } from "@goat2/contracts-rs";
 import { project__example, thread_card__example } from "../../../../../../../packages/contracts-rs/test/fixtures.gen.ts";
 import { setGoat2HostProjects } from "../newThreadDraft";
-import { V1ThreadDetailsPopover } from "./V1ThreadDetailsPopover";
+import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel";
+import { useRightPanelStore } from "../../../rightPanelStore";
+import { ProvidersProvider } from "../../../../providers/context.tsx";
+import type { HostProviderPort, PortProviderState } from "../../../../providers/hostProviderPort.ts";
+import { demoProviderEntries } from "../../../../host/fakeProviders.ts";
+import { V1StartedThreadCanvas, V1StartedThreadDetailsProvider, V1ThreadDetailsPopover } from "./V1ThreadDetailsPopover";
 
 const fixture = thread_card__example as unknown as ThreadCard;
 const cleanups: Array<() => void> = [];
@@ -14,22 +20,76 @@ afterEach(() => {
   setGoat2HostProjects([]);
 });
 
-async function mount(projectId: string | null, width: number, cwd?: string) {
+function providerPort(entries: ServerProviderEntry[]) {
+  let feed: PortProviderState = { generation: 1, status: "live", providers: entries, refusal: null, providerHandoff: false };
+  const stateListeners = new Set<(state: PortProviderState) => void>();
+  const refusalListeners = new Set<(message: string) => void>();
+  const port = {
+    subscribe: (listener: (list: ReadonlyArray<ServerProviderEntry>) => void) => { listener(entries); return () => {}; },
+    onRefused: (listener: (message: string) => void) => { refusalListeners.add(listener); return () => { refusalListeners.delete(listener); }; },
+    watchState: (listener: (state: PortProviderState) => void) => { stateListeners.add(listener); listener(feed); return () => { stateListeners.delete(listener); }; },
+    call: async () => { throw new Error("No provider command expected in this test."); },
+    dispose: () => {},
+  } as unknown as HostProviderPort;
+  return {
+    port,
+    publish(status: "live" | "disconnected" | "refused") {
+      feed = { ...feed, status, refusal: status === "refused" ? "Providers refused" : null };
+      for (const listener of stateListeners) listener(feed);
+      if (status === "refused") for (const listener of refusalListeners) listener("Providers refused");
+    },
+  };
+}
+
+function providerWithUsage(status?: "stale" | "unavailable", override?: Partial<NonNullable<ServerProviderEntry["usage"]>>) {
+  const entry = demoProviderEntries("2026-12-02T12:00:00.000Z").find((item) => item.instanceId === "codex")!;
+  return {
+    ...entry,
+    usage: {
+      providerInstanceId: "codex",
+      checkedAt: "2026-12-02T12:00:00.000Z",
+      windows: [
+        { id: "session", kind: "session" as const, label: "5-hour", usedPercent: 42 },
+        { id: "weekly", kind: "weekly" as const, label: "Weekly", usedPercent: 25 },
+      ],
+      ...(status ? { status } : {}),
+      ...override,
+    },
+  };
+}
+
+async function mount(projectId: string | null, width: number, cwd?: string, providers?: HostProviderPort, agents: ReactNode = <div>Agents slot</div>) {
   await page.viewport(width, 700);
   const container = document.createElement("div");
-  container.style.cssText = "display:flex;justify-content:flex-end;height:40px;padding-right:30px";
+  container.style.cssText = "display:flex;flex-direction:column;height:100dvh;width:100%;position:relative";
   document.body.append(container);
   const root = createRoot(container);
-  cleanups.push(() => { root.unmount(); container.remove(); });
   const card = { ...fixture, projectId, ...(cwd === undefined ? {} : { engine: { ...fixture.engine, cwd } }) } as ThreadCard;
-  root.render(<V1ThreadDetailsPopover threadId={card.id} card={card} cards={{ [card.id]: card }} agents={<div>Agents slot</div>} />);
+  const ref = rightPanelThreadRef(card.id);
+  useRightPanelStore.getState().setThreadPanelOpen(ref, "inline", false);
+  useRightPanelStore.getState().setThreadPanelOpen(ref, "popover", false);
+  cleanups.push(() => { root.unmount(); useRightPanelStore.getState().removeThread(ref); container.remove(); });
+  const details = <V1StartedThreadDetailsProvider>
+    <div data-chat-header="" style={{ alignItems: "center", display: "flex", flexShrink: 0, height: 40, justifyContent: "flex-end", paddingRight: 13 }}>
+      <button type="button" data-testid="header-outside">Header</button>
+      <V1ThreadDetailsPopover threadId={card.id} card={card} cards={{ [card.id]: card }} />
+    </div>
+    <V1StartedThreadCanvas threadId={card.id} card={card} cards={{ [card.id]: card }} agents={agents}>
+      <div style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0 }}>
+        <button type="button" data-testid="timeline-outside" style={{ flex: 1 }}>Timeline</button>
+        <button type="button" data-testid="composer-outside" style={{ height: 80 }}>Composer</button>
+      </div>
+    </V1StartedThreadCanvas>
+    <button type="button" data-testid="sidebar-outside" style={{ left: 0, position: "absolute", top: 100 }}>Sidebar</button>
+  </V1StartedThreadDetailsProvider>;
+  root.render(providers ? <ProvidersProvider port={providers}>{details}</ProvidersProvider> : details);
   const button = () => container.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]');
   await expect.poll(button).not.toBeNull();
   return button()!;
 }
 
-it("opens a 320px popover under the button without usage or git for No project, and closes on Escape", async () => {
-  const button = await mount(null, 1280);
+it("opens GOAT 1's 280px panel popover under the button without usage or git for No project, and closes on Escape", async () => {
+  const button = await mount(null, 600);
   // PRD part3/sidebar.md 8 perf budget: the popover opens within 100 ms. Measured in the page from the click event to the
   // first frame that shows it (the test driver's own latency excluded). The first open is logged; the budget is checked
   // on the best of three opens, so a scheduler spike from parallel test files on a loaded machine does not fail it.
@@ -61,15 +121,106 @@ it("opens a 320px popover under the button without usage or git for No project, 
   console.log("thread details click to visible (ms): " + times.map((time) => time.toFixed(1)).join(", "));
   expect(Math.min(...times)).toBeLessThan(100);
   const popup = document.querySelector<HTMLElement>('[data-thread-details-panel="popover"]')!;
-  await expect.poll(() => Math.round(popup.getBoundingClientRect().width)).toBe(320);
+  await expect.poll(() => Math.round(popup.getBoundingClientRect().width)).toBe(280);
   const box = popup.getBoundingClientRect();
   expect(box.top).toBeGreaterThanOrEqual(button.getBoundingClientRect().bottom);
   expect(button.getAttribute("aria-pressed")).toBe("true");
   expect(popup.textContent).not.toMatch(/usage|limits/i);
   expect(popup.querySelector('[aria-label="Version Control"]')).toBeNull();
   expect(popup.textContent).toContain("Agents slot");
+  const shell = popup.closest<HTMLElement>('[data-slot="popover-popup"]')!;
+  const positioner = popup.closest<HTMLElement>('[data-slot="popover-positioner"]')!;
+  expect(getComputedStyle(shell).transitionProperty).toContain("scale");
+  expect(getComputedStyle(shell).transitionProperty).toContain("opacity");
+  expect(positioner.className).toContain("z-sheet");
+  expect(positioner.className).toContain("transition-[top]");
+  expect(positioner.className).toContain("duration-150");
+  expect(positioner.className).toContain("motion-reduce:transition-none");
   await userEvent.keyboard("{Escape}");
   await expect.poll(() => button.getAttribute("aria-pressed")).toBe("false");
+});
+
+it("keeps wide inline details open for outside and right-panel actions, and closes only from its toggle", async () => {
+  const button = await mount(null, 1280);
+  await userEvent.click(button);
+  const inline = () => document.querySelector<HTMLElement>('[data-thread-details-panel="inline"]');
+  await expect.poll(inline).not.toBeNull();
+  expect(document.querySelector('[data-thread-details-panel="popover"]')).toBeNull();
+  for (const id of ["timeline-outside", "composer-outside", "sidebar-outside", "header-outside"]) {
+    await userEvent.click(document.querySelector<HTMLElement>(`[data-testid="${id}"]`)!);
+    expect(inline()).not.toBeNull();
+    expect(button.getAttribute("aria-pressed")).toBe("true");
+  }
+  useRightPanelStore.getState().openAgents(rightPanelThreadRef(fixture.id));
+  await expect.poll(inline).not.toBeNull();
+  expect(button.getAttribute("aria-pressed")).toBe("true");
+  await userEvent.click(button);
+  await expect.poll(inline).toBeNull();
+});
+
+it("moves between wide inline and narrow popup without duplicating or stranding the card", async () => {
+  const button = await mount(null, 1280);
+  await userEvent.click(button);
+  await expect.poll(() => document.querySelector('[data-thread-details-panel="inline"]')).not.toBeNull();
+  await page.viewport(600, 700);
+  await expect.poll(() => document.querySelector('[data-thread-details-panel="inline"]')).toBeNull();
+  expect(document.querySelector('[data-thread-details-panel="popover"]')).toBeNull();
+  await userEvent.click(document.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]')!);
+  await expect.poll(() => document.querySelector('[data-thread-details-panel="popover"]')).not.toBeNull();
+  await page.viewport(1280, 700);
+  await expect.poll(() => document.querySelector('[data-thread-details-panel="inline"]')).not.toBeNull();
+  expect(document.querySelector('[data-thread-details-panel="popover"]')).toBeNull();
+  expect(document.querySelectorAll("[data-thread-details-panel]")).toHaveLength(1);
+});
+
+it("uses full, compact and essential density from the real canvas height", async () => {
+  const project = project__example as unknown as WireProject;
+  setGoat2HostProjects([project]);
+  const providers = providerPort([providerWithUsage()]);
+  const button = await mount(project.id, 1280, undefined, providers.port, <div style={{ height: 250 }}>Agents slot</div>);
+  await userEvent.click(button);
+  const panel = () => document.querySelector<HTMLElement>('[data-thread-details-panel="inline"]');
+  await expect.poll(() => panel()?.getAttribute("data-density")).toBe("full");
+  expect(panel()?.textContent).toContain("Agents slot");
+  await page.viewport(1280, 420);
+  await expect.poll(() => panel()?.getAttribute("data-density")).toBe("compact");
+  expect(panel()?.textContent).not.toContain("Agents slot");
+  expect(panel()?.querySelector('[aria-label="Version Control"]')).not.toBeNull();
+  await page.viewport(1280, 230);
+  await expect.poll(() => panel()?.getAttribute("data-density")).toBe("essential");
+  expect(panel()?.querySelector('[aria-label="Version Control"]')).not.toBeNull();
+  expect(panel()?.querySelector('[aria-label="Usage limits"]')).toBeNull();
+});
+
+it("shows live provider usage and hides it whenever the real feed is disconnected or refused", async () => {
+  const providers = providerPort([providerWithUsage()]);
+  const button = await mount(null, 600, undefined, providers.port);
+  await userEvent.click(button);
+  const limits = () => document.querySelector<HTMLElement>('[data-thread-details-panel="popover"] [aria-label="Usage limits"]');
+  await expect.poll(limits).not.toBeNull();
+  expect(limits()?.textContent).toContain("5-hour");
+  expect(limits()?.textContent).toContain("58% left");
+  expect(limits()?.textContent).toContain("Weekly");
+  providers.publish("disconnected");
+  await expect.poll(limits).toBeNull();
+  providers.publish("refused");
+  await expect.poll(limits).toBeNull();
+  providers.publish("live");
+  await expect.poll(limits).not.toBeNull();
+});
+
+it.each([
+  ["stale", providerWithUsage("stale")],
+  ["unavailable", providerWithUsage("unavailable")],
+  ["mismatched", providerWithUsage(undefined, { providerInstanceId: "other" })],
+  ["windowless", providerWithUsage(undefined, { windows: [] })],
+])("omits %s usage instead of presenting it as current", async (_label, entry) => {
+  const providers = providerPort([entry]);
+  const button = await mount(null, 600, undefined, providers.port);
+  await userEvent.click(button);
+  const popup = () => document.querySelector<HTMLElement>('[data-thread-details-panel="popover"]');
+  await expect.poll(popup).not.toBeNull();
+  await expect.poll(() => popup()?.querySelector('[aria-label="Usage limits"]')).toBeNull();
 });
 
 it("offers Version Control for a project even at narrow widths and closes on outside click", async () => {
@@ -86,7 +237,7 @@ it("finds a started thread's project by its folder, as cards carry no projectId 
   const goat = project__example as unknown as WireProject;
   const inner = { ...goat, id: "prj_inner", title: "inner", workspaceRoot: goat.workspaceRoot + "/apps" } as WireProject;
   setGoat2HostProjects([goat, inner]);
-  const button = await mount(null, 1280, goat.workspaceRoot + "/apps/web");
+  const button = await mount(null, 600, goat.workspaceRoot + "/apps/web");
   await userEvent.click(button);
   const section = () => document.querySelector<HTMLElement>('[data-thread-details-panel="popover"] [aria-label="Version Control"]');
   await expect.poll(section).not.toBeNull();
@@ -104,7 +255,7 @@ it("finds a started thread's project by its folder, as cards carry no projectId 
 
 it("keeps Version Control hidden for a thread whose folder is in no host project", async () => {
   setGoat2HostProjects([project__example as unknown as WireProject]);
-  const button = await mount(null, 1280, "/Users/me/elsewhere");
+  const button = await mount(null, 600, "/Users/me/elsewhere");
   await userEvent.click(button);
   await expect.poll(() => document.querySelector('[data-thread-details-panel="popover"]')).not.toBeNull();
   expect(document.querySelector('[data-thread-details-panel="popover"] [aria-label="Version Control"]')).toBeNull();
@@ -112,23 +263,9 @@ it("keeps Version Control hidden for a thread whose folder is in no host project
 });
 
 it("right-aligns flush inside [data-chat-header] and auto-closes when the right panel opens", async () => {
-  await page.viewport(1280, 700);
-  const header = document.createElement("div");
-  header.setAttribute("data-chat-header", "");
-  header.style.cssText = "display:flex;justify-content:flex-end;align-items:center;gap:4px;height:40px;width:100%;padding-right:13px;box-sizing:border-box";
-  document.body.append(header);
-  const root = createRoot(header);
-  cleanups.push(() => { root.unmount(); header.remove(); });
-  const card = { ...fixture, id: "t-align-header", projectId: null } as ThreadCard;
-  root.render(
-    <>
-      <V1ThreadDetailsPopover threadId={card.id} card={card} cards={{ [card.id]: card }} agents={<div>Agents slot</div>} />
-      <div style={{ width: 64, height: 28, flexShrink: 0 }} />
-    </>,
-  );
-  const button = () => header.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]');
-  await expect.poll(button).not.toBeNull();
-  await userEvent.click(button()!);
+  const button = await mount(null, 600);
+  const header = button.closest<HTMLElement>("[data-chat-header]")!;
+  await userEvent.click(button);
   const popup = () => document.querySelector<HTMLElement>('[data-thread-details-panel="popover"]');
   await expect.poll(popup).not.toBeNull();
   const headerRect = header.getBoundingClientRect();
@@ -136,9 +273,6 @@ it("right-aligns flush inside [data-chat-header] and auto-closes when the right 
   // Anchored to [data-chat-header] with align="end" and alignOffset=12: right edge sits ~12px inside header right.
   expect(headerRect.right - popupRect.right).toBeGreaterThanOrEqual(8);
   expect(headerRect.right - popupRect.right).toBeLessThanOrEqual(18);
-  const { useRightPanelStore } = await import("../../../rightPanelStore");
-  const { rightPanelThreadRef } = await import("../rightPanel/V1ThreadRightPanel");
-  useRightPanelStore.getState().openAgents(rightPanelThreadRef(card.id));
+  useRightPanelStore.getState().openAgents(rightPanelThreadRef(fixture.id));
   await expect.poll(popup).toBeNull();
-  useRightPanelStore.getState().removeThread(rightPanelThreadRef(card.id));
 });
