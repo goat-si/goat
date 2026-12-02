@@ -11,12 +11,7 @@ import { useSafeGT } from "../../i18n/safeGT";
 import { cn } from "../../lib/cn";
 import { MOBILE_CHROME_MAX_FONT_SCALE } from "../../lib/typography";
 import { useWorkspaceState } from "../../state/workspace";
-import {
-  computeFleetCounts,
-  selectFleetMachine,
-  togglePinFleetMachine,
-  useFleetUiState,
-} from "../fleet/fleetModel";
+import { computeFleetCounts, togglePinFleetMachine, useFleetUiState } from "../fleet/fleetModel";
 import { FleetSwitcherSheet } from "../fleet/FleetSwitcherSheet";
 import { MachinePill } from "../fleet/MachinePill";
 import { useFleetMachines } from "../fleet/useFleetMachines";
@@ -383,7 +378,6 @@ export function ThreadListFilters(
         allowAllOption
         onClose={() => setFleetSheetOpen(false)}
         onSelectMachine={(environmentId) => {
-          selectFleetMachine(environmentId);
           props.onEnvironmentChange(environmentId);
         }}
         onTogglePin={togglePinFleetMachine}

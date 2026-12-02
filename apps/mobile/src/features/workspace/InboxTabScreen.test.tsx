@@ -30,6 +30,27 @@ const mocks = vi.hoisted(() => ({
   savedConnectionsById: {} as Record<string, { readonly environmentLabel: string }>,
 }));
 
+vi.mock("../../components/ui/Chip", () => ({
+  Chip: (props: {
+    label: string;
+    leadingContent?: ReactNode;
+    selected?: boolean;
+    glass?: boolean;
+    trailingIcon?: string;
+    maxFontSizeMultiplier?: number;
+  }) => (
+    <span
+      data-chip-glass={String(props.glass)}
+      data-chip-selected={String(props.selected)}
+      data-font-scale={props.maxFontSizeMultiplier}
+    >
+      {props.leadingContent}
+      {props.label}
+      <span data-symbol={props.trailingIcon} />
+    </span>
+  ),
+}));
+
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
   Modal: (props: { visible?: boolean; children?: ReactNode }) =>
@@ -147,10 +168,7 @@ vi.mock("../../state/use-remote-environment-registry", () => ({
   }),
 }));
 vi.mock("../decisions/DecisionDurableCard", () => ({
-  DecisionDurableCard: (props: {
-    item: { decision: { title: string } };
-    disabled?: boolean;
-  }) => (
+  DecisionDurableCard: (props: { item: { decision: { title: string } }; disabled?: boolean }) => (
     <div data-testid="decision-card" data-disabled={String(Boolean(props.disabled))}>
       {props.item.decision.title}
     </div>
@@ -215,10 +233,12 @@ vi.mock("./WorkspaceMuseDock", () => ({
 }));
 
 const { InboxTabScreen, INLINE_APPROVAL_UNDO_MS } = await import("./InboxTabScreen");
+const { resetFleetUiState, selectFleetMachine } = await import("../fleet/fleetModel");
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 describe("InboxTabScreen 30-machine Grouped Inbox", () => {
   beforeEach(() => {
+    resetFleetUiState();
     vi.useRealTimers();
     mocks.navigate.mockReset();
     mocks.selectDetail.mockReset();
@@ -268,6 +288,16 @@ describe("InboxTabScreen 30-machine Grouped Inbox", () => {
     expect(host.querySelector('[data-testid="inbox-group-env-linux"]')?.textContent).toContain(
       "Linux Box",
     );
+    expect(host.querySelector('[data-testid="inbox-machine-pill"]')?.textContent).toContain(
+      "All machines",
+    );
+    act(() => selectFleetMachine(EnvironmentId.make("env-linux")));
+    expect(host.querySelector('[data-testid="inbox-machine-pill"]')?.textContent).toContain(
+      "Linux Box",
+    );
+    expect(host.querySelector('[data-testid="inbox-group-env-mac"]')).toBeNull();
+    expect(host.querySelector('[data-testid="inbox-group-env-linux"]')).not.toBeNull();
+    act(() => selectFleetMachine(null));
 
     // Kind filter narrows grouped queue
     const decisionFilter = host.querySelector(
@@ -569,7 +599,9 @@ describe("InboxTabScreen 30-machine Grouped Inbox", () => {
       (host.querySelector('[data-testid="inbox-group-row-item-1"]') as HTMLButtonElement).click();
     });
     act(() => {
-      (host.querySelector('[data-testid="inbox-inline-approve-item-1"]') as HTMLButtonElement).click();
+      (
+        host.querySelector('[data-testid="inbox-inline-approve-item-1"]') as HTMLButtonElement
+      ).click();
     });
     const nextDecisionCard = host.querySelector('[data-testid="decision-card"]');
     expect(nextDecisionCard).not.toBeNull();
