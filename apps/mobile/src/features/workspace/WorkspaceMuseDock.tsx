@@ -207,7 +207,10 @@ export function WorkspaceMuseDock(props: {
                     accessibilityRole="tab"
                     accessibilityLabel={
                       showAttentionDot
-                        ? `${tabLabel}, ${needsYouCount} waiting`
+                        ? gt("{label}, {count} waiting", {
+                            label: tabLabel,
+                            count: needsYouCount,
+                          })
                         : tabLabel
                     }
                     accessibilityState={{ selected }}

@@ -7,8 +7,14 @@ const native = vi.hoisted(() => ({
 }));
 vi.mock("@goat/mobile-pen-native", () => native);
 import { readPhoneHello } from "@goat/client-runtime/goat2/phone-hello";
+import { RECONNECT_HEALTHY_RESET_MS } from "@goat/client-runtime/connection";
 import { createMobileSocketGovernor } from "./mobile-socket-governor";
-import { PenSocket } from "./penSocket";
+import {
+  PenSocket,
+  getPenSocketBackoff,
+  getPenSocketReconnectDelayMs,
+  resetPenSocketBackoffOnNetworkChange,
+} from "./penSocket";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -171,5 +177,101 @@ it("keeps the native error that failed the dial, so a 4401 refusal stays recogni
       expect.objectContaining({ nodeId: "pair-node", purpose: "pairing" }),
     );
     socket.close();
+  });
+
+  it("wires reconnectBackoff through MobileSocketGovernor across open, flapping, healthy uptime, and network change", async () => {
+    let clock = 10_000;
+    const gov = createMobileSocketGovernor({ random: () => 1, now: () => clock });
+    gov.setHomeMachine("backoff-node");
+    const closes: Array<(event: { socketId: string; code: number; reason: string; clean: boolean; error?: string }) => void> = [];
+    native.openSocket.mockReset().mockResolvedValue("sock-1");
+    native.onSocketMessage.mockImplementation(() => ({ remove() {} }));
+    native.onSocketClose.mockImplementation((_id, callback) => {
+      closes.push(callback);
+      return { remove() {} };
+    });
+
+    const opened1 = deferred<void>();
+    const sock1 = new PenSocket({
+      nodeId: "backoff-node",
+      noisePub: "pub",
+      relays: ["wss://relay.example"],
+      loadNoiseKey: async () => "key",
+      governor: gov,
+      now: () => clock,
+    });
+    sock1.addEventListener("open", () => opened1.resolve());
+    await opened1.promise;
+
+    // Flapping disconnect (< 30s healthy) advances attempt 0 -> 1 with base ceiling 300ms.
+    clock += 5_000;
+    closes[0]!({ socketId: "sock-1", code: 1006, reason: "", clean: false, error: "drop" });
+    expect(sock1.getBackoffAttempt()).toBe(1);
+    expect(sock1.getReconnectDelayMs()).toBe(300);
+    expect(gov.getBackoff("backoff-node").getAttempt()).toBe(1);
+
+    // Second failure without healthy uptime escalates backoff ceiling 300 -> 600ms.
+    native.openSocket.mockReset().mockRejectedValueOnce(new Error("dial failed"));
+    const closed2 = deferred<void>();
+    const sock2 = new PenSocket({
+      nodeId: "backoff-node",
+      noisePub: "pub",
+      relays: ["wss://relay.example"],
+      loadNoiseKey: async () => "key",
+      governor: gov,
+      now: () => clock,
+    });
+    sock2.addEventListener("close", () => closed2.resolve());
+    await closed2.promise;
+    expect(sock2.getBackoffAttempt()).toBe(2);
+    expect(sock2.getReconnectDelayMs()).toBe(600);
+
+    // Healthy connection >= 30s resets backoff attempt back to 0 on disconnect.
+    native.openSocket.mockReset().mockResolvedValueOnce("sock-3");
+    const opened3 = deferred<void>();
+    const sock3 = new PenSocket({
+      nodeId: "backoff-node",
+      noisePub: "pub",
+      relays: ["wss://relay.example"],
+      loadNoiseKey: async () => "key",
+      governor: gov,
+      now: () => clock,
+    });
+    sock3.addEventListener("open", () => opened3.resolve());
+    await opened3.promise;
+    clock += RECONNECT_HEALTHY_RESET_MS;
+    closes.at(-1)!({ socketId: "sock-3", code: 1006, reason: "", clean: false, error: "reset" });
+    expect(sock3.getReconnectDelayMs()).toBe(300);
+    expect(sock3.getBackoffAttempt()).toBe(1);
+
+    // Network change resets backoff immediately.
+    sock3.resetOnNetworkChange();
+    expect(sock3.getBackoffAttempt()).toBe(0);
+    expect(gov.getBackoff("backoff-node").getAttempt()).toBe(0);
+    gov.dispose();
+  });
+
+  it("tracks per-node reconnectBackoff when PenSocket runs ungoverned", async () => {
+    const nodeId = "ungoverned-backoff-node";
+    resetPenSocketBackoffOnNetworkChange(nodeId);
+    native.openSocket.mockReset().mockRejectedValueOnce(new Error("offline"));
+    const closed = deferred<void>();
+    const socket = new PenSocket({
+      nodeId,
+      noisePub: "pub",
+      relays: ["wss://relay.example"],
+      loadNoiseKey: async () => "key",
+    });
+    socket.addEventListener("close", () => closed.resolve());
+    await closed.promise;
+
+    expect(getPenSocketBackoff(nodeId).getAttempt()).toBe(1);
+    const nextDelay = getPenSocketReconnectDelayMs(nodeId);
+    expect(nextDelay).toBeGreaterThanOrEqual(0);
+    expect(nextDelay).toBeLessThanOrEqual(600);
+    expect(getPenSocketBackoff(nodeId).getAttempt()).toBe(2);
+
+    resetPenSocketBackoffOnNetworkChange(nodeId);
+    expect(getPenSocketBackoff(nodeId).getAttempt()).toBe(0);
   });
 });

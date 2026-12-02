@@ -208,13 +208,17 @@ vi.mock("./WorkspaceMuseDock", () => ({
   museDockBottomClearance: () => 96,
 }));
 
-const { InboxTabScreen } = await import("./InboxTabScreen");
+const { InboxTabScreen, INLINE_APPROVAL_UNDO_MS } = await import("./InboxTabScreen");
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 describe("InboxTabScreen 30-machine Grouped Inbox", () => {
   beforeEach(() => {
+    vi.useRealTimers();
     mocks.navigate.mockReset();
     mocks.selectDetail.mockReset();
+    mocks.onRespond.mockReset();
+    mocks.onSubmit.mockReset();
+    mocks.onAnswerDecision.mockReset();
     mocks.summaryCount = 0;
     mocks.inboxState = { loadingRefs: [], errors: [], unlistedApprovals: 0 };
     mocks.queue = [];
@@ -346,5 +350,170 @@ describe("InboxTabScreen 30-machine Grouped Inbox", () => {
     expect(host.textContent).toContain("Loading requests…");
 
     act(() => root.unmount());
+  });
+
+  it("expands grouped rows in place as a single-open accordion with secondary Open thread link", () => {
+    mocks.summaryCount = 2;
+    mocks.queue = [
+      {
+        id: "item-1",
+        kind: "approval",
+        ref: { environmentId: EnvironmentId.make("env-mac"), threadId: ThreadId.make("t-1") },
+        routing: { routedTo: "person", threadTitle: "Release bot" },
+        request: {
+          requestId: "req-1",
+          appName: "Allow deploy",
+          detail: "pnpm release --dry-run",
+          requestKind: "command",
+        },
+      },
+      {
+        id: "item-2",
+        kind: "decision",
+        ref: { environmentId: EnvironmentId.make("env-mac"), threadId: ThreadId.make("t-2") },
+        routing: { routedTo: "person", threadTitle: "DB bot" },
+        decision: { title: "Pick queue backend" },
+      },
+    ];
+
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    act(() => {
+      root.render(<InboxTabScreen onOpenAccountMenu={() => {}} />);
+    });
+
+    // Collapsed by default: no expanded card and no primary "Open" button on collapsed rows
+    expect(host.querySelector('[data-testid="inbox-group-expanded-item-1"]')).toBeNull();
+    expect(host.querySelector('[data-testid="inbox-group-expanded-item-2"]')).toBeNull();
+
+    // Tap row 1 -> expands row 1 in place with command preview + secondary Open thread link
+    const row1 = host.querySelector('[data-testid="inbox-group-row-item-1"]') as HTMLButtonElement;
+    act(() => {
+      row1.click();
+    });
+    const expanded1 = host.querySelector('[data-testid="inbox-group-expanded-item-1"]');
+    expect(expanded1).not.toBeNull();
+    expect(expanded1?.textContent).toContain("pnpm release --dry-run");
+    expect(expanded1?.textContent).toContain("Allow once");
+    expect(expanded1?.textContent).toContain("Decline");
+
+    // Secondary Open thread link navigates to thread
+    const openLink = host.querySelector(
+      '[data-testid="inbox-inline-open-thread-item-1"]',
+    ) as HTMLButtonElement;
+    expect(openLink).not.toBeNull();
+    act(() => {
+      openLink.click();
+    });
+    expect(mocks.selectDetail).toHaveBeenCalledWith({
+      name: "Thread",
+      params: { environmentId: "env-mac", threadId: "t-1" },
+    });
+
+    // Single-open accordion: tapping row 2 collapses row 1 and expands row 2
+    const row2 = host.querySelector('[data-testid="inbox-group-row-item-2"]') as HTMLButtonElement;
+    act(() => {
+      row2.click();
+    });
+    expect(host.querySelector('[data-testid="inbox-group-expanded-item-1"]')).toBeNull();
+    expect(host.querySelector('[data-testid="inbox-group-expanded-item-2"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="decision-card"]')?.textContent).toContain(
+      "Pick queue backend",
+    );
+
+    // Tapping already-expanded row 2 collapses it
+    act(() => {
+      row2.click();
+    });
+    expect(host.querySelector('[data-testid="inbox-group-expanded-item-2"]')).toBeNull();
+
+    act(() => root.unmount());
+  });
+
+  it("stages inline Approve/Decline with a real Undo window, auto-expands the next item, and commits on expiry", () => {
+    vi.useFakeTimers();
+    mocks.summaryCount = 2;
+    mocks.queue = [
+      {
+        id: "item-1",
+        kind: "approval",
+        ref: { environmentId: EnvironmentId.make("env-mac"), threadId: ThreadId.make("t-1") },
+        routing: { routedTo: "person", threadTitle: "Release bot" },
+        request: {
+          requestId: "req-1",
+          appName: "Allow deploy",
+          detail: "git push origin main",
+          requestKind: "command",
+        },
+      },
+      {
+        id: "item-2",
+        kind: "approval",
+        ref: { environmentId: EnvironmentId.make("env-mac"), threadId: ThreadId.make("t-2") },
+        routing: { routedTo: "person", threadTitle: "Build bot" },
+        request: {
+          requestId: "req-2",
+          appName: "Allow test run",
+          detail: "pnpm test",
+          requestKind: "command",
+        },
+      },
+    ];
+
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    act(() => {
+      root.render(<InboxTabScreen onOpenAccountMenu={() => {}} />);
+    });
+
+    // Expand row 1 and tap Approve -> collapses into "Approved · Undo" and auto-expands row 2
+    const row1 = host.querySelector('[data-testid="inbox-group-row-item-1"]') as HTMLButtonElement;
+    act(() => {
+      row1.click();
+    });
+    const approveBtn = host.querySelector(
+      '[data-testid="inbox-inline-approve-item-1"]',
+    ) as HTMLButtonElement;
+    act(() => {
+      approveBtn.click();
+    });
+
+    expect(host.querySelector('[data-testid="inbox-inline-undo-item-1"]')?.textContent).toContain(
+      "Approved · Undo",
+    );
+    expect(host.querySelector('[data-testid="inbox-group-expanded-item-2"]')).not.toBeNull();
+    expect(mocks.onRespond).not.toHaveBeenCalled();
+
+    // Tap Undo within the window -> cancels dispatch and re-expands row 1
+    const undoBtn = host.querySelector(
+      '[data-testid="inbox-inline-undo-button-item-1"]',
+    ) as HTMLButtonElement;
+    act(() => {
+      undoBtn.click();
+    });
+    act(() => {
+      vi.advanceTimersByTime(INLINE_APPROVAL_UNDO_MS + 100);
+    });
+    expect(mocks.onRespond).not.toHaveBeenCalled();
+    expect(host.querySelector('[data-testid="inbox-group-expanded-item-1"]')).not.toBeNull();
+
+    // Now tap Decline and let the undo window elapse -> dispatches real onRespond("req-1", "decline")
+    const declineBtn = host.querySelector(
+      '[data-testid="inbox-inline-decline-item-1"]',
+    ) as HTMLButtonElement;
+    act(() => {
+      declineBtn.click();
+    });
+    expect(host.querySelector('[data-testid="inbox-inline-undo-item-1"]')?.textContent).toContain(
+      "Declined · Undo",
+    );
+    act(() => {
+      vi.advanceTimersByTime(INLINE_APPROVAL_UNDO_MS);
+    });
+    expect(mocks.onRespond).toHaveBeenCalledOnce();
+    expect(mocks.onRespond).toHaveBeenCalledWith("req-1", "decline");
+
+    act(() => root.unmount());
+    vi.useRealTimers();
   });
 });

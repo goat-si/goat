@@ -1,7 +1,7 @@
 import { StackActions, useNavigation } from "@react-navigation/native";
-import type { EnvironmentId, ThreadId } from "@goat/contracts";
+import { CommandId, MessageId, type EnvironmentId, type ThreadId } from "@goat/contracts";
 import { useEffect, useEffectEvent, useState, type ReactNode } from "react";
-import { Platform, TextInput, View } from "react-native";
+import { Platform, Pressable, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppBar } from "../../components/ui/AppBar";
@@ -10,6 +10,7 @@ import { EmptyState } from "../../components/ui/EmptyState";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { NonBlockingSyncStrip, ThreadDetailSkeleton } from "../../components/ui/ShimmerSkeleton";
 import { useSafeGT } from "../../i18n/safeGT";
+import { cn } from "../../lib/cn";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { uuidv4 } from "../../lib/uuid";
 import {
@@ -17,6 +18,7 @@ import {
   updateHotShellComposerDraftSync,
 } from "../../persistence/hot-shell-store";
 import { useProjects } from "../../state/entities";
+import { enqueueThreadOutboxMessage } from "../../state/thread-outbox";
 import { setComposerDraftText, useComposerDraft } from "../../state/use-composer-drafts";
 import { useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
@@ -55,7 +57,8 @@ function initialHotShellDraft(draftKey: string): string {
 /**
  * Progressive non-blocking thread shell rendered immediately on tap while tail history
  * hydrates lazily: shows header, 3 layout-matched message skeletons, and an active composer
- * bound directly to the real thread composer draft store so typed text survives handoff.
+ * bound directly to the real thread composer draft store + durable thread outbox so typed
+ * messages can be queued immediately or handed off cleanly once hydrated.
  */
 export function ThreadHydratingShell(props: {
   readonly title?: string;
@@ -72,6 +75,9 @@ export function ThreadHydratingShell(props: {
   const composerDraft = useComposerDraft(draftKey);
   const [editedDraftKey, setEditedDraftKey] = useState<string | null>(null);
   const [localFallbackDraft, setLocalFallbackDraft] = useState("");
+  const [queueing, setQueueing] = useState(false);
+  const [queuedCount, setQueuedCount] = useState(0);
+  const [queueError, setQueueError] = useState<string | null>(null);
   const hasEdited = draftKey !== null && editedDraftKey === draftKey;
   const hotShellDraft =
     draftKey !== null && !hasEdited && composerDraft.text.length === 0
@@ -84,13 +90,55 @@ export function ThreadHydratingShell(props: {
         : hotShellDraft
       : localFallbackDraft;
 
+  const canQueue =
+    props.environmentId != null &&
+    props.threadId != null &&
+    draftValue.trim().length > 0 &&
+    !queueing;
+
   const handleChangeText = (nextText: string) => {
+    if (queueError !== null) {
+      setQueueError(null);
+    }
     if (draftKey !== null) {
       setEditedDraftKey(draftKey);
       setComposerDraftText(draftKey, nextText);
       updateHotShellComposerDraftSync(draftKey, nextText);
     } else {
       setLocalFallbackDraft(nextText);
+    }
+  };
+
+  const handleQueueMessage = async () => {
+    const trimmed = draftValue.trim();
+    if (!props.environmentId || !props.threadId || trimmed.length === 0 || queueing) {
+      return;
+    }
+    setQueueing(true);
+    setQueueError(null);
+    try {
+      await enqueueThreadOutboxMessage({
+        environmentId: props.environmentId,
+        threadId: props.threadId as ThreadId,
+        messageId: MessageId.make(uuidv4()),
+        commandId: CommandId.make(uuidv4()),
+        text: trimmed,
+        attachments: [],
+        dispatchMode: "queue",
+        createdAt: new Date().toISOString(),
+      });
+      if (draftKey !== null) {
+        setEditedDraftKey(draftKey);
+        setComposerDraftText(draftKey, "");
+        updateHotShellComposerDraftSync(draftKey, "");
+      } else {
+        setLocalFallbackDraft("");
+      }
+      setQueuedCount((count) => count + 1);
+    } catch {
+      setQueueError(gt("Could not queue message. Try again."));
+    } finally {
+      setQueueing(false);
     }
   };
 
@@ -114,16 +162,57 @@ export function ThreadHydratingShell(props: {
         </View>
         <ThreadDetailSkeleton count={3} />
         <View className="px-4 pt-2">
-          <View className="rounded-card border border-composer-border bg-composer-surface px-3.5 py-2.5">
+          {queuedCount > 0 ? (
+            <View
+              testID="hydrating-composer-queued-notice"
+              accessibilityLiveRegion="polite"
+              className="mb-2 self-start rounded-full border border-border bg-grouped-card px-3 py-1"
+            >
+              <Text className="font-goat-medium text-xs text-foreground-muted">
+                {queuedCount === 1
+                  ? gt("Message queued — sends once synced")
+                  : gt("{count} messages queued — sends once synced", { count: queuedCount })}
+              </Text>
+            </View>
+          ) : null}
+          {queueError !== null ? (
+            <Text accessibilityRole="alert" className="px-1 pb-1.5 text-xs text-danger-foreground">
+              {queueError}
+            </Text>
+          ) : null}
+          <View className="flex-row items-end gap-2 rounded-card border border-composer-border bg-composer-surface px-3.5 py-2">
             <TextInput
               accessibilityLabel={gt("Message composer")}
-              className="font-sans text-sm text-foreground"
+              className="min-h-[36px] flex-1 font-sans text-sm text-foreground"
               multiline
               onChangeText={handleChangeText}
               placeholder={gt("Message…")}
               placeholderTextColor={themeVariables["--color-placeholder"]}
               value={draftValue}
             />
+            {props.environmentId != null && props.threadId != null ? (
+              <Pressable
+                testID="hydrating-composer-send"
+                accessibilityRole="button"
+                accessibilityLabel={gt("Queue message")}
+                accessibilityState={{ disabled: !canQueue }}
+                disabled={!canQueue}
+                onPress={() => void handleQueueMessage()}
+                className={cn(
+                  "min-h-[36px] items-center justify-center rounded-full px-3.5 py-1.5 active:opacity-80",
+                  canQueue ? "bg-primary" : "bg-grouped-card opacity-50",
+                )}
+              >
+                <Text
+                  className={cn(
+                    "font-goat-semibold text-xs",
+                    canQueue ? "text-primary-foreground" : "text-foreground-muted",
+                  )}
+                >
+                  {gt("Queue")}
+                </Text>
+              </Pressable>
+            ) : null}
           </View>
         </View>
       </View>

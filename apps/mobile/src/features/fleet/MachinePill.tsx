@@ -37,7 +37,11 @@ export function MachinePill(props: MachinePillProps) {
         : "bg-icon-muted";
 
   const accessibilityLabel = countText
-    ? `${label}, ${props.onlineCount} of ${props.totalCount} online`
+    ? gt("{label}, {online} of {total} online", {
+        label,
+        online: props.onlineCount,
+        total: props.totalCount,
+      })
     : label;
 
   return (

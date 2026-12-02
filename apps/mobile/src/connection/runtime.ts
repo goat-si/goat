@@ -4,6 +4,7 @@ import {
   EnvironmentSupervisor,
   setDefaultGoat2ShellCursorPersistence,
   setDefaultGoat2ThreadCursorPersistence,
+  type ConnectionCatalogEntry,
   type Goat2ShellCursorPersistence,
   type Goat2ThreadCursorPersistence,
 } from "@goat/client-runtime/connection";
@@ -29,23 +30,30 @@ import {
 } from "../persistence/hot-shell-store";
 import { appAtomRegistry } from "../state/atom-registry";
 import * as BackgroundActivity from "./background-activity";
-import { mobileSocketGovernor, setMobileGovernorCommandSink } from "./governor-instance";
+import {
+  MOBILE_HYBRID_SOCKET_CAP_ENABLED,
+  isMobileHybridSocketCapEnabled,
+  mobileSocketGovernor,
+  resolveMobileMaxConcurrentConnections,
+  setMobileGovernorCommandSink,
+} from "./governor-instance";
 import {
   MAX_ACTIVE_MOBILE_SOCKETS,
   type GovernedMachineRef,
   type MobileMachineInterestLevel,
+  type MobileSocketGovernor,
+  type MobileSocketRole,
 } from "./mobile-socket-governor";
 import * as ConnectionPlatform from "./platform";
 
 export const MOBILE_PING_INTERVAL = "45 seconds" as const;
-/**
- * Feature switch for bounded `<= 2` active connections on mobile (AGENTS.md cross-lane switch):
- * stays off by default until the host fleet-summary + machine-routed remote inbox channel lands
- * so 3+ machine approvals and decision feeds remain live in the meantime.
- */
-export const MOBILE_HYBRID_SOCKET_CAP_ENABLED =
-  process.env.EXPO_PUBLIC_GOAT_MOBILE_HYBRID_SOCKET_CAP === "1";
-export { MAX_ACTIVE_MOBILE_SOCKETS, mobileSocketGovernor };
+export {
+  MAX_ACTIVE_MOBILE_SOCKETS,
+  MOBILE_HYBRID_SOCKET_CAP_ENABLED,
+  isMobileHybridSocketCapEnabled,
+  mobileSocketGovernor,
+  resolveMobileMaxConcurrentConnections,
+};
 
 const GOAT2_OPEN_MACHINE_METHOD = "goat2.openMachine";
 const GOAT2_SET_MACHINE_INTEREST_METHOD = "goat2.setMachineInterest";
@@ -165,9 +173,121 @@ function dispatchGoat2MachineCommand(
   });
 }
 
-let homeEnvironmentId: EnvironmentId | null = readStoredHubEnvironmentIdSync();
-let focusedEnvironmentId: EnvironmentId | null = null;
-let focusedNodeId: string | null = null;
+export interface MobileDemandState {
+  homeEnvironmentId: EnvironmentId | null;
+  focusedEnvironmentId: EnvironmentId | null;
+  focusedNodeId: string | null;
+}
+
+export interface MobileDemandSyncInput {
+  readonly homeEnvironmentId: EnvironmentId | null;
+  readonly focusedEnvironmentId: EnvironmentId | null;
+  readonly focusedNodeId: string | null;
+  readonly evictedDirectNodeId?: string;
+}
+
+export interface MobileSocketEvictionInfo {
+  readonly slot: MobileSocketRole;
+  readonly socketId: string;
+  readonly nodeId: string;
+  readonly reason: "replaced" | "idle" | "switch-grace" | "background";
+}
+
+function findEnvironmentIdForPenNode(
+  entries: ReadonlyMap<EnvironmentId, ConnectionCatalogEntry>,
+  nodeId: string,
+): EnvironmentId | null {
+  for (const [envId, entry] of entries) {
+    if (
+      entry.target._tag === "Goat2PenConnectionTarget" &&
+      entry.target.nodeId === nodeId
+    ) {
+      return envId;
+    }
+  }
+  return null;
+}
+
+export function syncMobileRegistryDemandEffect(
+  args: MobileDemandSyncInput,
+  options?: {
+    readonly governor?: MobileSocketGovernor;
+    readonly state?: MobileDemandState;
+  },
+): Effect.Effect<void, never, EnvironmentRegistry.EnvironmentRegistry> {
+  return Effect.gen(function* () {
+    const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+    if (registry.setActiveDemand === undefined) return;
+    const entries = yield* SubscriptionRef.get(registry.entries);
+    const governor = options?.governor ?? mobileSocketGovernor;
+
+    if (args.homeEnvironmentId !== null) {
+      const homeEntry = entries.get(args.homeEnvironmentId);
+      if (
+        homeEntry?.target._tag === "Goat2PenConnectionTarget" &&
+        governor.getSnapshot().homeNodeId !== homeEntry.target.nodeId
+      ) {
+        governor.setHomeMachine(homeEntry.target.nodeId);
+      }
+    }
+
+    let resolvedFocus = args.focusedEnvironmentId;
+    if (resolvedFocus === null && args.focusedNodeId !== null) {
+      resolvedFocus = findEnvironmentIdForPenNode(entries, args.focusedNodeId);
+    }
+
+    if (args.evictedDirectNodeId !== undefined) {
+      const evictedEnvId = findEnvironmentIdForPenNode(entries, args.evictedDirectNodeId);
+      const focusMatchesEvictedNode =
+        (resolvedFocus !== null && evictedEnvId !== null && resolvedFocus === evictedEnvId) ||
+        (args.focusedNodeId !== null && args.focusedNodeId === args.evictedDirectNodeId);
+      if (focusMatchesEvictedNode) {
+        resolvedFocus = null;
+        if (
+          options?.state !== undefined &&
+          (options.state.focusedEnvironmentId === args.focusedEnvironmentId ||
+            options.state.focusedNodeId === args.focusedNodeId)
+        ) {
+          options.state.focusedEnvironmentId = null;
+          options.state.focusedNodeId = null;
+        }
+      }
+    }
+
+    yield* registry.setActiveDemand({
+      homeEnvironmentId: args.homeEnvironmentId,
+      focusedEnvironmentId: resolvedFocus,
+    });
+  }).pipe(Effect.ignoreCause);
+}
+
+export function handleMobileSocketEviction(
+  info: MobileSocketEvictionInfo,
+  state: MobileDemandState,
+  onSync: (input: MobileDemandSyncInput) => void,
+): void {
+  // When the governor closes Socket #2 for idle / switch-grace / background,
+  // also release demand on EnvironmentRegistry so the supervisor does not redial.
+  if (info.slot !== "direct" || info.reason === "replaced") {
+    return;
+  }
+  if (state.focusedNodeId === info.nodeId || state.focusedNodeId === null) {
+    state.focusedEnvironmentId = null;
+    state.focusedNodeId = null;
+  }
+  onSync({
+    homeEnvironmentId: state.homeEnvironmentId,
+    focusedEnvironmentId: state.focusedEnvironmentId,
+    focusedNodeId: state.focusedNodeId,
+    evictedDirectNodeId: info.nodeId,
+  });
+}
+
+const demandState: MobileDemandState = {
+  homeEnvironmentId: readStoredHubEnvironmentIdSync(),
+  focusedEnvironmentId: null,
+  focusedNodeId: null,
+};
 
 const layerProvidedConnectionPlatform = ConnectionPlatform.layer.pipe(Layer.provide(Runtime.layer));
 
@@ -206,9 +326,9 @@ const layerProvidedClientConnection = layerSnapshotLoader.pipe(
       // Keep cellular RRC radio idle: 1 keepalive @ 45s on Socket #1 (<= 2 frames/min).
       pingInterval: MOBILE_PING_INTERVAL,
       // Gate <= 2 active connections behind the hybrid socket switch until host fleet-summary mux lands.
-      maxConcurrentConnections: MOBILE_HYBRID_SOCKET_CAP_ENABLED
-        ? MAX_ACTIVE_MOBILE_SOCKETS
-        : undefined,
+      maxConcurrentConnections: resolveMobileMaxConcurrentConnections(
+        MOBILE_HYBRID_SOCKET_CAP_ENABLED,
+      ),
     }),
   ),
   Layer.provideMerge(
@@ -240,44 +360,26 @@ const dispatchMachineCommandFn = connectionAtomRuntime.fn<{
   readonly payload: unknown;
 }>()((args) => dispatchGoat2MachineCommand(args.environmentId, args.method, args.payload));
 
-const syncActiveDemandFn = connectionAtomRuntime.fn<{
-  readonly homeEnvironmentId: EnvironmentId | null;
-  readonly focusedEnvironmentId: EnvironmentId | null;
-  readonly focusedNodeId: string | null;
-}>()((args) =>
-  Effect.gen(function* () {
-    const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
-    if (registry.setActiveDemand === undefined) return;
-    let resolvedFocus = args.focusedEnvironmentId;
-    if (resolvedFocus === null && args.focusedNodeId !== null) {
-      const entries = yield* SubscriptionRef.get(registry.entries);
-      for (const [envId, entry] of entries) {
-        if (
-          entry.target._tag === "Goat2PenConnectionTarget" &&
-          entry.target.nodeId === args.focusedNodeId
-        ) {
-          resolvedFocus = envId;
-          break;
-        }
-      }
-    }
-    yield* registry.setActiveDemand({
-      homeEnvironmentId: args.homeEnvironmentId,
-      focusedEnvironmentId: resolvedFocus,
-    });
-  }).pipe(Effect.ignoreCause),
+const syncActiveDemandFn = connectionAtomRuntime.fn<MobileDemandSyncInput>()((args) =>
+  syncMobileRegistryDemandEffect(args, {
+    governor: mobileSocketGovernor,
+    state: demandState,
+  }),
 );
 
-function syncActiveRegistryDemand(): void {
-  appAtomRegistry.set(syncActiveDemandFn, {
-    homeEnvironmentId,
-    focusedEnvironmentId,
-    focusedNodeId,
-  });
+function syncActiveRegistryDemand(input?: MobileDemandSyncInput): void {
+  appAtomRegistry.set(
+    syncActiveDemandFn,
+    input ?? {
+      homeEnvironmentId: demandState.homeEnvironmentId,
+      focusedEnvironmentId: demandState.focusedEnvironmentId,
+      focusedNodeId: demandState.focusedNodeId,
+    },
+  );
 }
 
 function dispatchOnHomeSocket(method: string, payload: unknown): void {
-  const targetEnvId = homeEnvironmentId;
+  const targetEnvId = demandState.homeEnvironmentId;
   if (targetEnvId === null) return;
   appAtomRegistry.set(dispatchMachineCommandFn, {
     environmentId: targetEnvId,
@@ -294,15 +396,7 @@ setMobileGovernorCommandSink({
     dispatchOnHomeSocket(GOAT2_SET_MACHINE_INTEREST_METHOD, { machine, level });
   },
   onSocketEvicted: (info) => {
-    // When the governor closes Socket #2 for idle / switch-grace / background,
-    // also release demand on EnvironmentRegistry so the supervisor does not redial.
-    if (info.slot === "direct" && info.reason !== "replaced") {
-      if (focusedNodeId === info.nodeId || focusedNodeId === null) {
-        focusedEnvironmentId = null;
-        focusedNodeId = null;
-        syncActiveRegistryDemand();
-      }
-    }
+    handleMobileSocketEviction(info, demandState, syncActiveRegistryDemand);
   },
 });
 
@@ -310,8 +404,12 @@ export function setMobileHomeEnvironment(
   environmentId: EnvironmentId | null,
   nodeId?: string | null,
 ): void {
-  homeEnvironmentId = environmentId;
-  mobileSocketGovernor.setHomeMachine(nodeId ?? null);
+  demandState.homeEnvironmentId = environmentId;
+  if (environmentId === null) {
+    mobileSocketGovernor.setHomeMachine(null);
+  } else if (nodeId !== undefined) {
+    mobileSocketGovernor.setHomeMachine(nodeId);
+  }
   syncActiveRegistryDemand();
 }
 
@@ -319,8 +417,8 @@ export function focusMobileMachine(
   machine: GovernedMachineRef | null,
   environmentId?: EnvironmentId | null,
 ): void {
-  focusedNodeId = machine?.nodeId ?? null;
-  focusedEnvironmentId = environmentId ?? null;
+  demandState.focusedNodeId = machine?.nodeId ?? null;
+  demandState.focusedEnvironmentId = environmentId ?? null;
   mobileSocketGovernor.focusMachine(machine);
   syncActiveRegistryDemand();
 }

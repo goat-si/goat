@@ -264,7 +264,8 @@ export function FleetSwitcherSheet(props: FleetSwitcherSheetProps) {
     <Modal
       visible={props.open}
       transparent={Platform.OS !== "ios"}
-      presentationStyle={Platform.OS === "ios" ? "pageSheet" : "overFullScreen"}
+      presentationStyle={Platform.OS === "ios" ? "formSheet" : "overFullScreen"}
+      allowSwipeDismissal={Platform.OS === "ios"}
       animationType="slide"
       onRequestClose={handleClose}
     >
@@ -284,8 +285,13 @@ export function FleetSwitcherSheet(props: FleetSwitcherSheetProps) {
           )}
           style={{ paddingBottom: Math.max(insets.bottom, 16) }}
         >
+          {/* Sheet grabber */}
+          <View className="items-center pt-2.5">
+            <View className="h-1 w-9 rounded-full bg-border" />
+          </View>
+
           {/* Sheet header */}
-          <View className="flex-row items-center justify-between border-b border-border px-4 pt-4 pb-3">
+          <View className="flex-row items-center justify-between border-b border-border px-4 pt-3 pb-3">
             <View className="flex-row items-center gap-2">
               <Text className="font-goat-semibold text-lg text-foreground">{gt("Machines")}</Text>
               <Text tabular className="text-xs text-foreground-muted">

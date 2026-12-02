@@ -1,4 +1,4 @@
-import { EnvironmentRegistry } from "@goat/client-runtime/connection";
+import { EnvironmentRegistry, EnvironmentSupervisor } from "@goat/client-runtime/connection";
 import { EnvironmentRpcSubscriptionObserver, request } from "@goat/client-runtime/rpc";
 import {
   type BackgroundScope,
@@ -10,6 +10,7 @@ import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
@@ -38,23 +39,46 @@ function isForeground(state: string | null | undefined): boolean {
   return state === "active" || state === "inactive";
 }
 
+export interface PresenceCandidateEntry {
+  readonly enabled?: boolean;
+  readonly target?: { readonly _tag?: string };
+  readonly supportsClientActivityReport?: boolean;
+}
+
+/**
+ * Pen sessions do not implement `server.reportClientActivity` and reject it on the wire;
+ * skip them unless explicitly marked supported.
+ */
+export function supportsClientActivityReport(entry: PresenceCandidateEntry | undefined): boolean {
+  if (entry === undefined) return false;
+  if (entry.supportsClientActivityReport !== undefined) {
+    return entry.supportsClientActivityReport;
+  }
+  return entry.target?._tag !== "Goat2PenConnectionTarget";
+}
+
 /**
  * Selects Socket #1 (primary/home active environment) for presence reporting so
- * mobile never broadcasts N-way presence RPCs across 30 registered environments.
+ * mobile never broadcasts N-way presence RPCs across 30 registered environments
+ * and skips transports that do not support `server.reportClientActivity`.
  */
 export function selectPrimaryPresenceEnvironmentId(
-  entries: ReadonlyMap<EnvironmentId, { readonly enabled?: boolean }>,
+  entries: ReadonlyMap<EnvironmentId, PresenceCandidateEntry>,
   preferredEnvironmentId?: EnvironmentId | null,
 ): EnvironmentId | null {
   if (preferredEnvironmentId != null && entries.has(preferredEnvironmentId)) {
     const preferred = entries.get(preferredEnvironmentId);
-    if (preferred?.enabled !== false) return preferredEnvironmentId;
+    if (preferred?.enabled !== false && supportsClientActivityReport(preferred)) {
+      return preferredEnvironmentId;
+    }
   }
   for (const [environmentId, entry] of entries) {
-    if (entry?.enabled !== false) return environmentId;
+    if (entry?.enabled !== false && supportsClientActivityReport(entry)) return environmentId;
   }
-  const first = entries.keys().next();
-  return first.done ? null : first.value;
+  for (const [environmentId, entry] of entries) {
+    if (supportsClientActivityReport(entry)) return environmentId;
+  }
+  return null;
 }
 
 export const layerObserver = Layer.succeed(
@@ -102,17 +126,28 @@ export const layerReporter = Layer.effectDiscard(
         yield* registry
           .run(
             primaryEnvId,
-            request(WS_METHODS.serverReportClientActivity, {
-              environmentId: primaryEnvId,
-              clientId,
-              clientKind: "mobile",
-              visible: foreground,
-              focused: foreground,
-              recentlyInteracted: foreground,
-              appState: normalizeAppState(nextState),
-              scopes: [...BASELINE_SCOPES, ...retainedMobileBackgroundScopes(primaryEnvId)],
-              ttlMs: LEASE_TTL_MS,
-              observedAt: DateTime.makeUnsafe(observedAtMs),
+            Effect.gen(function* () {
+              const supervisor = yield* Effect.serviceOption(
+                EnvironmentSupervisor.EnvironmentSupervisor,
+              );
+              if (
+                Option.isSome(supervisor) &&
+                supervisor.value.target._tag === "Goat2PenConnectionTarget"
+              ) {
+                return;
+              }
+              yield* request(WS_METHODS.serverReportClientActivity, {
+                environmentId: primaryEnvId,
+                clientId,
+                clientKind: "mobile",
+                visible: foreground,
+                focused: foreground,
+                recentlyInteracted: foreground,
+                appState: normalizeAppState(nextState),
+                scopes: [...BASELINE_SCOPES, ...retainedMobileBackgroundScopes(primaryEnvId)],
+                ttlMs: LEASE_TTL_MS,
+                observedAt: DateTime.makeUnsafe(observedAtMs),
+              });
             }),
           )
           // Not `ignore`: tearing down an environment mid-request interrupts its report,

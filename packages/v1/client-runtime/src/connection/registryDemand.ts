@@ -65,12 +65,15 @@ export function activeDemandIds(
   ) {
     active.add(demand.focusedEnvironmentId);
   }
-  // Always fill any remaining slots up to `cap` from eligible enabled entries so focusing
-  // one machine without an explicit home (or setting home alone) never leaves slots empty.
-  for (const [id, entry] of entries) {
-    if (active.size >= cap) break;
-    if (entry.enabled && entry.unsupportedReason === undefined) {
-      active.add(id);
+  // Bootstrap at most one fallback entry (Socket #1 Home) only when neither home nor
+  // focused is set/eligible yet. Never backfill Socket #2 from arbitrary enabled entries
+  // when focused on Home or after an ephemeral direct socket is evicted.
+  if (active.size === 0) {
+    for (const [id, entry] of entries) {
+      if (entry.enabled && entry.unsupportedReason === undefined) {
+        active.add(id);
+        break;
+      }
     }
   }
   return active;

@@ -1,5 +1,5 @@
 import { isGoatConnectEnabled } from "@goat/shared/goatConnect";
-import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
+import { LegendList } from "@legendapp/list/react-native";
 import { useNavigation } from "@react-navigation/native";
 import { useAtomValue } from "@effect/atom-react";
 import { managedRelaySessionAtom } from "@goat/client-runtime/relay";
@@ -9,11 +9,13 @@ import { Platform, Pressable, RefreshControl, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { SettingsScreen } from "./components/SettingsScreen";
+import { useSafeGT } from "../../i18n/safeGT";
+import { cn } from "../../lib/cn";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
 import { AndroidAnchoredMenu } from "../../components/ui/AndroidAnchoredMenu";
 import { AndroidHeaderIconButton } from "../../components/ui/AndroidScreenHeader";
 import { CloudEnvironmentRows } from "../connection/CloudEnvironmentRows";
-import { LocalEnvironmentList } from "../connection/LocalEnvironmentList";
+import { ConnectionEnvironmentRow } from "../connection/ConnectionEnvironmentRow";
 import { PullRequestRoutingSettings } from "../connection/PullRequestRoutingSettings";
 import { splitEnvironmentSections } from "../connection/environmentSections";
 import {
@@ -43,6 +45,7 @@ import {
 const SHOWCASE_ENABLED = process.env.EXPO_PUBLIC_SHOWCASE === "1";
 
 export function SettingsEnvironmentsRouteScreen() {
+  const gt = useSafeGT();
   const {
     connectedEnvironments,
     onReconnectEnvironment,
@@ -126,17 +129,118 @@ export function SettingsEnvironmentsRouteScreen() {
     });
   };
 
+  const listHeader = (
+    <View>
+      <View className="mb-4 gap-2">
+        <Pressable
+          accessibilityRole="button"
+          disabled={!savedHub.loaded || !catalogReady}
+          onPress={() =>
+            navigation.navigate(
+              "SettingsEnvironmentNew",
+              hubEnvironmentId
+                ? { intent: "change-hub", replaceEnvironmentId: hubEnvironmentId }
+                : { intent: "hub" },
+            )
+          }
+          className="min-h-13 flex-row items-center gap-3 rounded-[24px] bg-grouped-card px-4 active:opacity-70"
+        >
+          <View className="min-w-0 flex-1 py-3">
+            <Text className="text-base text-foreground">
+              {hub ? gt("Change hub") : gt("Connect hub")}
+            </Text>
+            {hub ? (
+              <Text className="text-sm text-foreground-muted">{hub.environmentLabel}</Text>
+            ) : null}
+          </View>
+          <SymbolView
+            name="chevron.right"
+            size={14}
+            tintColorClassName="accent-chevron"
+            type="monochrome"
+            weight="semibold"
+          />
+        </Pressable>
+        {savedHub.error ? (
+          <Text className="px-4 text-sm text-danger-foreground">{savedHub.error}</Text>
+        ) : null}
+        {hub ? (
+          <HubAccessNotice
+            environmentId={hub.environmentId}
+            label={hub.environmentLabel}
+            only="no-access"
+          />
+        ) : null}
+      </View>
+      {localEnvironments.length > 1 ? (
+        <View className="mb-3 flex-row items-center justify-between gap-2 px-1">
+          <MachinePill
+            machineName={hub?.environmentLabel ?? null}
+            onlineCount={onlineLocalCount}
+            totalCount={fleetMachines.length}
+            needsYouCount={fleetCounts.needsYou}
+            onPress={() => setFleetSheetOpen(true)}
+          />
+          <Text tabular className="text-xs text-foreground-muted">
+            {gt("{online}/{total} online", {
+              online: onlineLocalCount,
+              total: fleetMachines.length,
+            })}
+          </Text>
+        </View>
+      ) : null}
+    </View>
+  );
+
+  const listFooter = (
+    <View>
+      {/* Keep connected relays visible and removable without cloud config or sign-in; this component gates discovery. */}
+      <CloudEnvironmentRows
+        connectedCloudEnvironments={connectedCloudEnvironments}
+        onOpenEnvironment={openEnvironment}
+        onSetEnvironmentEnabled={onSetEnvironmentEnabled}
+        onRemoveEnvironment={onRemoveEnvironmentPress}
+        {...(SHOWCASE_ENABLED
+          ? {
+              showcaseAvailableEnvironments: SHOWCASE_AVAILABLE_CLOUD_ENVIRONMENTS,
+              showcaseSignedIn: true,
+            }
+          : {})}
+      />
+      <View className="mt-6 gap-2">
+        <Text className="px-4 text-sm font-goat-medium text-foreground-muted">
+          {gt("Advanced")}
+        </Text>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => navigation.navigate("SettingsEnvironmentNew", { intent: "add-server" })}
+          className="min-h-13 flex-row items-center gap-3 rounded-[24px] bg-grouped-card px-4 active:opacity-70"
+        >
+          <Text className="flex-1 text-base text-foreground">{gt("Add another server")}</Text>
+          <SymbolView
+            name="chevron.right"
+            size={14}
+            tintColorClassName="accent-chevron"
+            type="monochrome"
+            weight="semibold"
+          />
+        </Pressable>
+      </View>
+      <PullRequestRoutingSettings />
+    </View>
+  );
+
   return (
     <SettingsScreen
-      title="Environments"
+      title={gt("Environments")}
       trailing={
         Platform.OS === "android" && relaySession ? (
           <AndroidAnchoredMenu
-            title="Environment options"
+            title={gt("Environment options")}
             actions={[
               {
                 id: "refresh",
-                title: "Refresh cloud environments",
+                title: gt("Refresh cloud environments"),
                 attributes: { disabled: isRefreshingCloud },
               },
             ]}
@@ -146,7 +250,7 @@ export function SettingsEnvironmentsRouteScreen() {
           >
             {(open) => (
               <AndroidHeaderIconButton
-                accessibilityLabel="Environment options"
+                accessibilityLabel={gt("Environment options")}
                 icon="ellipsis"
                 onPress={open}
               />
@@ -158,7 +262,7 @@ export function SettingsEnvironmentsRouteScreen() {
         ...(Platform.OS === "ios" && relaySession
           ? [
               {
-                accessibilityLabel: "Refresh cloud environments",
+                accessibilityLabel: gt("Refresh cloud environments"),
                 icon: "arrow.clockwise" as const,
                 disabled: isRefreshingCloud,
                 onPress: () => void refreshCloudEnvironments(),
@@ -166,22 +270,29 @@ export function SettingsEnvironmentsRouteScreen() {
             ]
           : []),
         {
-          accessibilityLabel: "Add environment",
+          accessibilityLabel: gt("Add environment"),
           icon: "plus",
           tintColor: headerIconColor,
           onPress: () => navigation.navigate("SettingsEnvironmentNew"),
         },
       ]}
     >
-      <ScrollView
+      <LegendList
+        data={localEnvironments}
+        keyExtractor={(environment) => String(environment.environmentId)}
+        estimatedItemSize={76}
+        recycleItems
         alwaysBounceVertical
         contentInsetAdjustmentBehavior="automatic"
         showsVerticalScrollIndicator={false}
-        className="flex-1"
-        contentContainerClassName="px-5 pt-4"
+        style={{ flex: 1 }}
         contentContainerStyle={{
+          paddingHorizontal: 20,
+          paddingTop: 16,
           paddingBottom: Math.max(insets.bottom, 18) + 18,
         }}
+        ListHeaderComponent={listHeader}
+        ListFooterComponent={listFooter}
         refreshControl={
           relaySession ? (
             <RefreshControl
@@ -190,107 +301,33 @@ export function SettingsEnvironmentsRouteScreen() {
             />
           ) : undefined
         }
-      >
-        <View className="mb-4 gap-2">
-          <Pressable
-            accessibilityRole="button"
-            disabled={!savedHub.loaded || !catalogReady}
-            onPress={() =>
-              navigation.navigate(
-                "SettingsEnvironmentNew",
-                hubEnvironmentId
-                  ? { intent: "change-hub", replaceEnvironmentId: hubEnvironmentId }
-                  : { intent: "hub" },
-              )
-            }
-            className="min-h-13 flex-row items-center gap-3 rounded-[24px] bg-grouped-card px-4 active:opacity-70"
-          >
-            <View className="min-w-0 flex-1 py-3">
-              <Text className="text-base text-foreground">
-                {hub ? "Change hub" : "Connect hub"}
-              </Text>
-              {hub ? (
-                <Text className="text-sm text-foreground-muted">{hub.environmentLabel}</Text>
-              ) : null}
+        renderItem={({ item, index }) => {
+          const isFirst = index === 0;
+          const isLast = index === localEnvironments.length - 1;
+          return (
+            <View
+              collapsable={false}
+              className={cn(
+                "overflow-hidden bg-grouped-card",
+                isFirst ? "rounded-t-[24px]" : undefined,
+                isLast ? "rounded-b-[24px]" : undefined,
+                !isFirst ? "border-t border-border-subtle" : undefined,
+              )}
+            >
+              <ConnectionEnvironmentRow
+                environment={item}
+                expanded={false}
+                onToggle={() => openEnvironment(item.environmentId)}
+                opensDetails
+                onReconnect={onReconnectEnvironment}
+                onRemove={onRemoveEnvironmentPress}
+                onSetEnabled={onSetEnvironmentEnabled}
+                onUpdate={handleUpdateEnvironment}
+              />
             </View>
-            <SymbolView
-              name="chevron.right"
-              size={14}
-              tintColorClassName="accent-chevron"
-              type="monochrome"
-              weight="semibold"
-            />
-          </Pressable>
-          {savedHub.error ? (
-            <Text className="px-4 text-sm text-danger-foreground">{savedHub.error}</Text>
-          ) : null}
-          {hub ? (
-            <HubAccessNotice
-              environmentId={hub.environmentId}
-              label={hub.environmentLabel}
-              only="no-access"
-            />
-          ) : null}
-        </View>
-        {localEnvironments.length > 1 ? (
-          <View className="mb-3 flex-row items-center justify-between gap-2 px-1">
-            <MachinePill
-              machineName={hub?.environmentLabel ?? null}
-              onlineCount={onlineLocalCount}
-              totalCount={fleetMachines.length}
-              needsYouCount={fleetCounts.needsYou}
-              onPress={() => setFleetSheetOpen(true)}
-            />
-            <Text tabular className="text-xs text-foreground-muted">
-              {`${onlineLocalCount}/${fleetMachines.length} online`}
-            </Text>
-          </View>
-        ) : null}
-        {localEnvironments.length > 0 ? (
-          <LocalEnvironmentList
-            environments={localEnvironments}
-            expandedId={null}
-            onToggle={openEnvironment}
-            opensDetails
-            onReconnect={onReconnectEnvironment}
-            onRemove={onRemoveEnvironmentPress}
-            onSetEnabled={onSetEnvironmentEnabled}
-            onUpdate={handleUpdateEnvironment}
-          />
-        ) : null}
-
-        {/* Keep connected relays visible and removable without cloud config or sign-in; this component gates discovery. */}
-        <CloudEnvironmentRows
-          connectedCloudEnvironments={connectedCloudEnvironments}
-          onOpenEnvironment={openEnvironment}
-          onSetEnvironmentEnabled={onSetEnvironmentEnabled}
-          onRemoveEnvironment={onRemoveEnvironmentPress}
-          {...(SHOWCASE_ENABLED
-            ? {
-                showcaseAvailableEnvironments: SHOWCASE_AVAILABLE_CLOUD_ENVIRONMENTS,
-                showcaseSignedIn: true,
-              }
-            : {})}
-        />
-        <View className="mt-6 gap-2">
-          <Text className="px-4 text-sm font-goat-medium text-foreground-muted">Advanced</Text>
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => navigation.navigate("SettingsEnvironmentNew", { intent: "add-server" })}
-            className="min-h-13 flex-row items-center gap-3 rounded-[24px] bg-grouped-card px-4 active:opacity-70"
-          >
-            <Text className="flex-1 text-base text-foreground">Add another server</Text>
-            <SymbolView
-              name="chevron.right"
-              size={14}
-              tintColorClassName="accent-chevron"
-              type="monochrome"
-              weight="semibold"
-            />
-          </Pressable>
-        </View>
-        <PullRequestRoutingSettings />
-      </ScrollView>
+          );
+        }}
+      />
       <FleetSwitcherSheet
         open={fleetSheetOpen}
         machines={fleetMachines}

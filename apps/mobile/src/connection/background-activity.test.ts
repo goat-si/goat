@@ -48,7 +48,11 @@ vi.mock("expo-secure-store", () => ({
 
 import * as MobileSecureStorage from "../persistence/mobile-secure-storage";
 import * as MobileStorage from "../persistence/mobile-storage";
-import { layerReporter } from "./background-activity";
+import {
+  layerReporter,
+  selectPrimaryPresenceEnvironmentId,
+  supportsClientActivityReport,
+} from "./background-activity";
 import {
   onRetainedMobileBackgroundScopesChange,
   observeMobileBackgroundActivitySubscription,
@@ -222,5 +226,61 @@ describe("mobile background activity", () => {
         focused: true,
       });
     }),
+  );
+
+  it.effect(
+    "skips Goat2PenConnectionTarget entries cleanly with zero server.reportClientActivity calls",
+    () =>
+      Effect.gen(function* () {
+        setup();
+        const penEnv1 = EnvironmentId.make("pen-env-1");
+        const penEnv2 = EnvironmentId.make("pen-env-2");
+        const penOnlyEntries = new Map([
+          [penEnv1, { enabled: true, target: { _tag: "Goat2PenConnectionTarget" } }],
+          [penEnv2, { enabled: true, target: { _tag: "Goat2PenConnectionTarget" } }],
+        ]);
+        expect(supportsClientActivityReport(penOnlyEntries.get(penEnv1))).toBe(false);
+        expect(selectPrimaryPresenceEnvironmentId(penOnlyEntries)).toBeNull();
+
+        // Mixed map skips Pen entries and picks the first supported entry.
+        const primaryEnv = EnvironmentId.make("primary-env-1");
+        const mixedEntries = new Map([
+          [penEnv1, { enabled: true, target: { _tag: "Goat2PenConnectionTarget" } }],
+          [primaryEnv, { enabled: true, target: { _tag: "PrimaryConnectionTarget" } }],
+        ]);
+        expect(selectPrimaryPresenceEnvironmentId(mixedEntries, penEnv1)).toBe(primaryEnv);
+
+        const entries = yield* SubscriptionRef.make(penOnlyEntries);
+        const calledEnvs: Array<EnvironmentId> = [];
+        const registry = EnvironmentRegistry.EnvironmentRegistry.of({
+          entries,
+          run: (envId: EnvironmentId, effect: Effect.Effect<void>) => {
+            calledEnvs.push(envId);
+            return effect;
+          },
+        } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+        const secureStorage = MobileSecureStorage.MobileSecureStorage.of({
+          getItem: () => Effect.succeed("device"),
+          setItem: () => Effect.void,
+          removeItem: () => Effect.void,
+        });
+
+        yield* Layer.build(
+          layerReporter.pipe(
+            Layer.provide(MobileStorage.layer),
+            Layer.provide(Layer.succeed(MobileSecureStorage.MobileSecureStorage, secureStorage)),
+            Layer.provide(Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, registry)),
+          ),
+        );
+
+        yield* TestClock.adjust("1 second");
+        changeAppState("background");
+        yield* TestClock.adjust("1 second");
+        changeAppState("active");
+        yield* TestClock.adjust("1 second");
+
+        expect(calledEnvs).toEqual([]);
+        expect(reports).toEqual([]);
+      }),
   );
 });

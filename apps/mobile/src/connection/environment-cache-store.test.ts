@@ -7,6 +7,7 @@ import {
 import {
   CommandId,
   EnvironmentId,
+  MessageId,
   ProjectId,
   ProviderInstanceId,
   RunId,
@@ -16,17 +17,32 @@ import {
   type OrchestrationV2ThreadDetailSnapshot,
   type ThreadPullRequestLink,
 } from "@goat/contracts";
+import { Persistence } from "@goat/client-runtime/platform";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 
+import {
+  HOT_SHELL_SCHEMA_VERSION,
+  resetHotShellStoreForTests,
+  writeHotShellSnapshotSync,
+} from "../persistence/hot-shell-store";
 import * as MobileDatabase from "../persistence/mobile-database";
-import { hydrateCachedThreadTailPage, make } from "./environment-cache-store";
+import { appAtomRegistry } from "../state/atom-registry";
+import { threadOutboxManager } from "../state/thread-outbox";
+import {
+  collectDefaultProtectedThreadKeys,
+  DEFAULT_PRUNE_EVERY_WRITES,
+  hydrateCachedThreadTailPage,
+  layer,
+  make,
+} from "./environment-cache-store";
 
 const ENVIRONMENT_ID = EnvironmentId.make("environment-1");
 const PROJECT_ID = ProjectId.make("project-1");
@@ -837,6 +853,119 @@ describe("mobile SQLite environment cache store", () => {
           ThreadId.make("tail-thread-1"),
         ]);
         expect(page2.hasMore).toBe(true);
+      }),
+  );
+
+  it.effect(
+    "protects queued outbox threads and pinned bots from SQLite LRU eviction in the default layer",
+    () =>
+      Effect.gen(function* () {
+        resetHotShellStoreForTests();
+        const outboxThreadId = ThreadId.make("outbox-protected-thread");
+        const outboxKey = `${ENVIRONMENT_ID}:${outboxThreadId}`;
+        appAtomRegistry.set(threadOutboxManager.queuedMessagesByThreadKeyAtom, {
+          [outboxKey]: [
+            {
+              environmentId: ENVIRONMENT_ID,
+              threadId: outboxThreadId,
+              messageId: MessageId.make("msg-outbox-1"),
+              commandId: CommandId.make("cmd-outbox-1"),
+              text: "Offline follow-up",
+              attachments: [],
+              createdAt: "2026-07-29T12:00:00.000Z",
+            },
+          ],
+          [`${ENVIRONMENT_ID}:empty-queue`]: [],
+        });
+        writeHotShellSnapshotSync({
+          schemaVersion: HOT_SHELL_SCHEMA_VERSION,
+          savedAt: 1_700_000_000_000,
+          lastRoute: null,
+          activeMachineId: String(ENVIRONMENT_ID),
+          machines: [],
+          cards: [
+            {
+              environmentId: String(ENVIRONMENT_ID),
+              threadId: "pinned-hot-card",
+              projectId: String(PROJECT_ID),
+              title: "Pinned Card",
+              status: "pinned",
+              updatedAtMs: 1_700_000_000_000,
+            },
+          ],
+          pinnedBots: [
+            {
+              environmentId: String(ENVIRONMENT_ID),
+              botId: "pinned-bot-1",
+              name: "Ops Bot",
+              pinned: true,
+              unreadCount: 0,
+            },
+            {
+              environmentId: String(ENVIRONMENT_ID),
+              botId: "unpinned-bot-2",
+              name: "Idle Bot",
+              pinned: false,
+              unreadCount: 0,
+            },
+          ],
+          inboxCounts: { needsYou: 0, unread: 0, pendingApprovals: 0 },
+          cursors: {},
+          composerDrafts: {},
+          outboxCount: 1,
+        });
+
+        try {
+          const collected = collectDefaultProtectedThreadKeys();
+          expect(new Set(collected.queuedOutboxThreadKeys)).toEqual(new Set([outboxKey]));
+          expect(new Set(collected.pinnedBotThreadKeys)).toEqual(
+            new Set([`${ENVIRONMENT_ID}:pinned-bot-1`, `${ENVIRONMENT_ID}:pinned-hot-card`]),
+          );
+
+          const pruneCalls: Array<MobileDatabase.PruneLruCacheOptions | undefined> = [];
+          const base = makeDatabase();
+          const database = MobileDatabase.MobileDatabase.of({
+            ...base.database,
+            pruneLruCache: (options) =>
+              Effect.sync(() => {
+                pruneCalls.push(options);
+                return {
+                  evictedThreads: 0,
+                  evictedOtherRows: 0,
+                  remainingThreads: 1,
+                  remainingBytes: 128,
+                };
+              }),
+          });
+
+          const store = yield* Persistence.EnvironmentCacheStore.pipe(
+            Effect.provide(
+              layer.pipe(Layer.provide(Layer.succeed(MobileDatabase.MobileDatabase, database))),
+            ),
+          );
+
+          for (let index = 0; index < DEFAULT_PRUNE_EVERY_WRITES; index += 1) {
+            yield* store.saveThread(ENVIRONMENT_ID, THREAD_SNAPSHOT);
+          }
+
+          expect(pruneCalls).toHaveLength(1);
+          expect(pruneCalls[0]?.protectedThreadKeys?.has(outboxKey)).toBe(true);
+          expect(
+            pruneCalls[0]?.protectedThreadKeys?.has(`${ENVIRONMENT_ID}:pinned-bot-1`),
+          ).toBe(true);
+          expect(
+            pruneCalls[0]?.protectedThreadKeys?.has(`${ENVIRONMENT_ID}:pinned-hot-card`),
+          ).toBe(true);
+          expect(
+            pruneCalls[0]?.protectedThreadKeys?.has(`${ENVIRONMENT_ID}:unpinned-bot-2`),
+          ).toBe(false);
+          expect(
+            pruneCalls[0]?.protectedThreadKeys?.has(`${ENVIRONMENT_ID}:empty-queue`),
+          ).toBe(false);
+        } finally {
+          appAtomRegistry.set(threadOutboxManager.queuedMessagesByThreadKeyAtom, {});
+          resetHotShellStoreForTests();
+        }
       }),
   );
 });

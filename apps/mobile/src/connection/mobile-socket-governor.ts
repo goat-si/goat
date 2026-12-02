@@ -201,15 +201,19 @@ export function createMobileSocketGovernor(
 
   const resolveSlot = (nodeId: string, explicitRole?: MobileSocketRole): MobileSocketRole => {
     if (explicitRole !== undefined) return explicitRole;
-    if (homeNodeId !== null && nodeId === homeNodeId) return "home";
-    if (homeNodeId === null && homeSlot === null) return "home";
+    if (homeNodeId !== null) {
+      return nodeId === homeNodeId ? "home" : "direct";
+    }
+    if (homeSlot === null || homeSlot.nodeId === nodeId) {
+      return "home";
+    }
     return "direct";
   };
 
   return {
     setHomeMachine: (nodeId) => {
       homeNodeId = nodeId;
-      // If a direct socket is open for the machine that is now Home, close it after switch grace.
+      // If a direct socket is open for the machine that is now Home, close it so Home owns the slot.
       if (nodeId !== null && directSlot !== null && directSlot.nodeId === nodeId) {
         closeSlot("direct", "replaced");
       }
@@ -218,6 +222,13 @@ export function createMobileSocketGovernor(
     acquireSocket: (input) => {
       const slot = resolveSlot(input.nodeId, input.role);
       if (slot === "home") {
+        if (
+          directSlot !== null &&
+          directSlot.nodeId === input.nodeId &&
+          directSlot.socketId !== input.socketId
+        ) {
+          closeSlot("direct", "replaced");
+        }
         if (homeSlot !== null && homeSlot.socketId !== input.socketId) {
           closeSlot("home", "replaced");
         }

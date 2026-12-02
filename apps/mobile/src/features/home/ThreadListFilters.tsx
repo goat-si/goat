@@ -1,9 +1,15 @@
+import { LegendList } from "@legendapp/list/react-native";
 import { useNavigation } from "@react-navigation/native";
 import { useState } from "react";
-import { Pressable, ScrollView } from "react-native";
+import { Modal, Platform, Pressable, ScrollView, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
+import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
+import { Chip } from "../../components/ui/Chip";
 import { useSafeGT } from "../../i18n/safeGT";
+import { cn } from "../../lib/cn";
+import { MOBILE_CHROME_MAX_FONT_SCALE } from "../../lib/typography";
 import { useWorkspaceState } from "../../state/workspace";
 import {
   computeFleetCounts,
@@ -14,9 +20,232 @@ import {
 import { FleetSwitcherSheet } from "../fleet/FleetSwitcherSheet";
 import { MachinePill } from "../fleet/MachinePill";
 import { useFleetMachines } from "../fleet/useFleetMachines";
+import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { openSettings } from "../settings/settings-navigation";
 import { ListFilterMenu } from "../workspace/ListFilterMenu";
 import type { HomeHeaderProps } from "./HomeHeader.types";
+import type { HomeListFilterMenuProject } from "./home-list-filter-menu";
+
+export const PROJECT_PICKER_SHEET_THRESHOLD = 8;
+
+type ProjectPickerRow =
+  | { readonly kind: "all"; readonly id: "all" }
+  | { readonly kind: "project"; readonly id: string; readonly project: HomeListFilterMenuProject };
+
+function ProjectPickerSheet(props: {
+  readonly open: boolean;
+  readonly projects: ReadonlyArray<HomeListFilterMenuProject>;
+  readonly selectedProjectKey: string | null;
+  readonly onClose: () => void;
+  readonly onSelectProject: (projectKey: string | null) => void;
+}) {
+  const gt = useSafeGT();
+  const insets = useSafeAreaInsets();
+  const [query, setQuery] = useState("");
+
+  if (!props.open) return null;
+
+  const normalized = query.trim().toLowerCase();
+  const matchingProjects =
+    normalized.length === 0
+      ? props.projects
+      : props.projects.filter((project) => project.label.toLowerCase().includes(normalized));
+
+  const rows: ProjectPickerRow[] = [
+    ...(normalized.length === 0 ? [{ kind: "all" as const, id: "all" as const }] : []),
+    ...matchingProjects.map((project) => ({
+      kind: "project" as const,
+      id: project.key,
+      project,
+    })),
+  ];
+
+  const handleClose = () => {
+    setQuery("");
+    props.onClose();
+  };
+
+  const handleSelect = (projectKey: string | null) => {
+    props.onSelectProject(projectKey);
+    handleClose();
+  };
+
+  return (
+    <Modal
+      visible={props.open}
+      transparent={Platform.OS !== "ios"}
+      presentationStyle={Platform.OS === "ios" ? "formSheet" : "overFullScreen"}
+      allowSwipeDismissal={Platform.OS === "ios"}
+      animationType="slide"
+      onRequestClose={handleClose}
+    >
+      <View
+        className={cn(
+          "flex-1",
+          Platform.OS === "ios" ? "bg-sheet-solid" : "justify-end bg-backdrop",
+        )}
+      >
+        <View
+          testID="project-picker-sheet"
+          className={cn(
+            "flex-1 bg-sheet-solid",
+            Platform.OS !== "ios"
+              ? "max-h-[85%] overflow-hidden rounded-t-[28px] border-t border-border"
+              : undefined,
+          )}
+          style={{ paddingBottom: Math.max(insets.bottom, 16) }}
+        >
+          <View className="items-center pt-2.5">
+            <View className="h-1 w-9 rounded-full bg-border" />
+          </View>
+
+          <View className="flex-row items-center justify-between border-b border-border px-4 pt-3 pb-3">
+            <View className="flex-row items-center gap-2">
+              <Text className="font-goat-semibold text-lg text-foreground">{gt("Projects")}</Text>
+              <Text tabular className="text-xs text-foreground-muted">
+                {props.projects.length}
+              </Text>
+            </View>
+            <Pressable
+              testID="project-picker-close"
+              accessibilityRole="button"
+              accessibilityLabel={gt("Close")}
+              onPress={handleClose}
+              className="size-9 items-center justify-center rounded-full bg-grouped-card active:opacity-80"
+            >
+              <SymbolView
+                name="xmark"
+                size={14}
+                tintColorClassName="accent-icon"
+                type="monochrome"
+              />
+            </Pressable>
+          </View>
+
+          <View className="px-4 pt-3 pb-2">
+            <View className="min-h-[42px] flex-row items-center gap-2 rounded-2xl border border-input-border bg-input px-3">
+              <SymbolView
+                name="magnifyingglass"
+                size={15}
+                tintColorClassName="accent-icon-muted"
+                type="monochrome"
+              />
+              <TextInput
+                testID="project-picker-search-input"
+                accessibilityLabel={gt("Search projects")}
+                placeholder={gt("Search projects")}
+                value={query}
+                onChangeText={setQuery}
+                autoCapitalize="none"
+                autoCorrect={false}
+                className="min-h-[40px] flex-1 border-0 bg-transparent p-0 text-sm text-foreground"
+              />
+              {query.length > 0 ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={gt("Clear search")}
+                  onPress={() => setQuery("")}
+                  hitSlop={8}
+                >
+                  <SymbolView
+                    name="xmark.circle.fill"
+                    size={16}
+                    tintColorClassName="accent-icon-muted"
+                    type="monochrome"
+                  />
+                </Pressable>
+              ) : null}
+            </View>
+          </View>
+
+          {rows.length > 0 ? (
+            <LegendList
+              data={rows}
+              keyExtractor={(row) => row.id}
+              estimatedItemSize={52}
+              recycleItems
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={{ paddingBottom: 16 }}
+              renderItem={({ item }) => {
+                if (item.kind === "all") {
+                  const selected = props.selectedProjectKey === null;
+                  return (
+                    <Pressable
+                      testID="project-picker-option-all"
+                      accessibilityRole="button"
+                      accessibilityState={{ selected }}
+                      accessibilityLabel={gt("All projects")}
+                      onPress={() => handleSelect(null)}
+                      className={cn(
+                        "mx-3 my-0.5 min-h-[48px] flex-row items-center justify-between gap-3 rounded-2xl border px-3.5 py-2.5 active:opacity-80",
+                        selected
+                          ? "border-border bg-grouped-card"
+                          : "border-transparent bg-transparent",
+                      )}
+                    >
+                      <Text className="font-goat-medium text-[15px] text-foreground">
+                        {gt("All projects")}
+                      </Text>
+                      {selected ? (
+                        <SymbolView
+                          name="checkmark"
+                          size={15}
+                          tintColorClassName="accent-foreground"
+                          type="monochrome"
+                        />
+                      ) : null}
+                    </Pressable>
+                  );
+                }
+
+                const selected = props.selectedProjectKey === item.project.key;
+                return (
+                  <Pressable
+                    testID={`project-picker-option-${item.project.key}`}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected }}
+                    accessibilityLabel={item.project.label}
+                    onPress={() => handleSelect(item.project.key)}
+                    className={cn(
+                      "mx-3 my-0.5 min-h-[48px] flex-row items-center justify-between gap-3 rounded-2xl border px-3.5 py-2.5 active:opacity-80",
+                      selected
+                        ? "border-border bg-grouped-card"
+                        : "border-transparent bg-transparent",
+                    )}
+                  >
+                    <Text
+                      numberOfLines={1}
+                      className="min-w-0 flex-1 font-goat-medium text-[15px] text-foreground"
+                    >
+                      {item.project.label}
+                    </Text>
+                    {selected ? (
+                      <SymbolView
+                        name="checkmark"
+                        size={15}
+                        tintColorClassName="accent-foreground"
+                        type="monochrome"
+                      />
+                    ) : null}
+                  </Pressable>
+                );
+              }}
+            />
+          ) : (
+            <View className="flex-1 items-center justify-center px-8">
+              <Text className="font-goat-semibold text-base text-foreground">
+                {gt("No matching projects")}
+              </Text>
+              <Text className="mt-1 text-center text-sm text-foreground-muted">
+                {gt("Try a different search term.")}
+              </Text>
+            </View>
+          )}
+        </View>
+      </View>
+    </Modal>
+  );
+}
 
 export function ThreadListFilters(
   props: Pick<
@@ -36,7 +265,9 @@ export function ThreadListFilters(
   const navigation = useNavigation();
   const workspace = useWorkspaceState();
   const fleetUi = useFleetUiState();
+  const { themeAppearance } = useAppearancePreferences();
   const [fleetSheetOpen, setFleetSheetOpen] = useState(false);
+  const [projectSheetOpen, setProjectSheetOpen] = useState(false);
 
   const selectedEnvironment = props.environments.find(
     (environment) => environment.environmentId === props.selectedEnvironmentId,
@@ -44,6 +275,7 @@ export function ThreadListFilters(
   const selectedProject = props.projects.find(
     (project) => project.key === props.selectedProjectKey,
   );
+  const useSearchableProjectSheet = props.projects.length > PROJECT_PICKER_SHEET_THRESHOLD;
 
   const liveById = new Map(
     workspace.environments.map((env) => [String(env.environmentId), env] as const),
@@ -80,32 +312,53 @@ export function ThreadListFilters(
           active={selectedEnvironment !== undefined}
           onPress={() => setFleetSheetOpen(true)}
         />
-        <ListFilterMenu
-          label={selectedProject?.label ?? gt("All projects")}
-          accessibilityLabel={gt("Filter threads by project")}
-          active={selectedProject !== undefined}
-          actions={[
-            {
-              id: "all",
-              title: gt("All projects"),
-              state: props.selectedProjectKey === null ? "on" : "off",
-            },
-            ...props.projects.map((project) => ({
-              id: JSON.stringify(project.key),
-              title: project.label,
-              state: project.key === props.selectedProjectKey ? ("on" as const) : ("off" as const),
-            })),
-          ]}
-          onSelect={(id) => {
-            if (id === "all") props.onProjectChange(null);
-            else {
-              const project = props.projects.find(
-                (candidate) => JSON.stringify(candidate.key) === id,
-              );
-              if (project) props.onProjectChange(project.key);
-            }
-          }}
-        />
+        {useSearchableProjectSheet ? (
+          <Pressable
+            testID="thread-filters-project-picker-trigger"
+            accessibilityRole="button"
+            accessibilityLabel={gt("Filter threads by project")}
+            accessibilityState={{ selected: selectedProject !== undefined }}
+            hitSlop={6}
+            onPress={() => setProjectSheetOpen(true)}
+          >
+            <Chip
+              label={selectedProject?.label ?? gt("All projects")}
+              selected={selectedProject !== undefined}
+              trailingIcon="chevron.down"
+              glass
+              colorScheme={themeAppearance}
+              maxFontSizeMultiplier={MOBILE_CHROME_MAX_FONT_SCALE}
+            />
+          </Pressable>
+        ) : (
+          <ListFilterMenu
+            label={selectedProject?.label ?? gt("All projects")}
+            accessibilityLabel={gt("Filter threads by project")}
+            active={selectedProject !== undefined}
+            actions={[
+              {
+                id: "all",
+                title: gt("All projects"),
+                state: props.selectedProjectKey === null ? "on" : "off",
+              },
+              ...props.projects.map((project) => ({
+                id: JSON.stringify(project.key),
+                title: project.label,
+                state:
+                  project.key === props.selectedProjectKey ? ("on" as const) : ("off" as const),
+              })),
+            ]}
+            onSelect={(id) => {
+              if (id === "all") props.onProjectChange(null);
+              else {
+                const project = props.projects.find(
+                  (candidate) => JSON.stringify(candidate.key) === id,
+                );
+                if (project) props.onProjectChange(project.key);
+              }
+            }}
+          />
+        )}
         {props.selectedEnvironmentId !== null || props.selectedProjectKey !== null ? (
           <Pressable
             accessibilityRole="button"
@@ -135,6 +388,14 @@ export function ThreadListFilters(
         }}
         onTogglePin={togglePinFleetMachine}
         onPairMachine={() => openSettings(navigation, "SettingsEnvironmentNew")}
+      />
+
+      <ProjectPickerSheet
+        open={projectSheetOpen}
+        projects={props.projects}
+        selectedProjectKey={props.selectedProjectKey}
+        onClose={() => setProjectSheetOpen(false)}
+        onSelectProject={props.onProjectChange}
       />
     </>
   );

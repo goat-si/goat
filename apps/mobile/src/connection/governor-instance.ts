@@ -1,10 +1,32 @@
 import {
+  MAX_ACTIVE_MOBILE_SOCKETS,
   createMobileSocketGovernor,
   type GovernedMachineRef,
   type MobileMachineInterestLevel,
   type MobileSocketGovernor,
   type MobileSocketRole,
 } from "./mobile-socket-governor";
+
+export function isMobileHybridSocketCapEnabled(
+  env: Readonly<Record<string, string | undefined>> = typeof process !== "undefined"
+    ? process.env
+    : {},
+): boolean {
+  return env.EXPO_PUBLIC_GOAT_MOBILE_HYBRID_SOCKET_CAP === "1";
+}
+
+/**
+ * Single source of truth for bounded `<= 2` active connections on mobile:
+ * stays off by default until the host fleet-summary + machine-routed remote inbox channel lands
+ * so 3+ machine approvals and decision feeds remain live without governor/registry fighting.
+ */
+export const MOBILE_HYBRID_SOCKET_CAP_ENABLED: boolean = isMobileHybridSocketCapEnabled();
+
+export function resolveMobileMaxConcurrentConnections(
+  capEnabled: boolean = MOBILE_HYBRID_SOCKET_CAP_ENABLED,
+): number | undefined {
+  return capEnabled ? MAX_ACTIVE_MOBILE_SOCKETS : undefined;
+}
 
 export interface MobileGovernorCommandSink {
   readonly onOpenMachine?: (machine: GovernedMachineRef) => void;

@@ -2,7 +2,7 @@ import { Goat2MachineIdentity } from "@goat/client-runtime/goat2/machine-identit
 import { mobileGoat2MachineIdentity } from "./goat2Session";
 import { makeMobileCloudSession } from "./cloud-session";
 import { ClientCapabilities, PlatformConnectionSource } from "@goat/client-runtime/platform";
-import { PenSocket } from "./penSocket";
+import { PenSocket, resetPenSocketBackoffOnNetworkChange } from "./penSocket";
 import {
   ConnectionBlockedError,
   ConnectionTransientError,
@@ -26,9 +26,59 @@ import * as Runtime from "../lib/runtime";
 import * as MobileStorage from "../persistence/mobile-storage";
 import { appAtomRegistry } from "../state/atom-registry";
 import { mobileApplicationActiveWakeup } from "./app-state-wakeups";
-import { mobileSocketGovernor } from "./governor-instance";
+import {
+  MOBILE_HYBRID_SOCKET_CAP_ENABLED,
+  mobileSocketGovernor,
+} from "./governor-instance";
+import type { MobileSocketGovernor } from "./mobile-socket-governor";
 import * as ConnectionStorage from "./storage";
 import { layerEnvironmentOwnedDataCleanup } from "./environment-owned-data-cleanup";
+
+export interface MobilePenSocketTarget {
+  readonly nodeId: string;
+  readonly noisePub: string;
+  readonly relays: ReadonlyArray<string>;
+  readonly phoneKeyRef: string;
+}
+
+export interface CreateMobilePenSocketOptions {
+  readonly capEnabled?: boolean;
+  readonly governor?: MobileSocketGovernor;
+  readonly loadNoiseKey?: (phoneKeyRef: string) => Promise<string>;
+}
+
+/**
+ * Returns the socket governor only when the hybrid socket cap switch is active so
+ * default uncapped builds never evict sockets against an uncapped registry.
+ */
+export function resolvePenSocketGovernor(
+  capEnabled: boolean = MOBILE_HYBRID_SOCKET_CAP_ENABLED,
+  governor: MobileSocketGovernor = mobileSocketGovernor,
+): MobileSocketGovernor | undefined {
+  return capEnabled ? governor : undefined;
+}
+
+export function createMobilePenSocket(
+  target: MobilePenSocketTarget,
+  options: CreateMobilePenSocketOptions = {},
+): PenSocket {
+  const governor = resolvePenSocketGovernor(options.capEnabled, options.governor);
+  const loadNoiseKey =
+    options.loadNoiseKey ??
+    (async (phoneKeyRef: string) => {
+      const secureStore = await import("expo-secure-store");
+      const key = await secureStore.getItemAsync(phoneKeyRef);
+      if (key === null) throw new Error("Phone Pen identity is unavailable");
+      return key;
+    });
+  return new PenSocket({
+    nodeId: target.nodeId,
+    noisePub: target.noisePub,
+    relays: [...target.relays],
+    ...(governor !== undefined ? { governor } : {}),
+    loadNoiseKey: () => loadNoiseKey(target.phoneKeyRef),
+  });
+}
 
 function networkStatus(state: Network.NetworkState): "unknown" | "offline" | "online" {
   if (state.isConnected === false) {
@@ -91,7 +141,10 @@ const networkPathChanges = Stream.callback<"network-changed">((queue) =>
       const record = (state: Network.NetworkState) => {
         const type = state.isConnected === true ? state.type : undefined;
         if (previous !== undefined && type !== undefined && type !== previous) {
-          mobileSocketGovernor.onNetworkPathChanged();
+          resetPenSocketBackoffOnNetworkChange();
+          if (MOBILE_HYBRID_SOCKET_CAP_ENABLED) {
+            mobileSocketGovernor.onNetworkPathChanged();
+          }
           Queue.offerUnsafe(queue, "network-changed");
         }
         previous = type ?? previous;
@@ -125,7 +178,9 @@ const layerWakeups = Wakeups.layer({
             let backgroundedAtMs = AppState.currentState === "background" ? Date.now() : null;
             let foregroundHandoff = isForegroundHandoffActive();
             return AppState.addEventListener("change", (state) => {
-              mobileSocketGovernor.onAppStateChange(state === "active" ? "active" : "background");
+              if (MOBILE_HYBRID_SOCKET_CAP_ENABLED) {
+                mobileSocketGovernor.onAppStateChange(state === "active" ? "active" : "background");
+              }
               if (state === "background") {
                 backgroundedAtMs = Date.now();
                 foregroundHandoff = isForegroundHandoffActive();
@@ -164,18 +219,7 @@ const layerCapabilities = Layer.effectContext(
     ).pipe(
       Context.add(Goat2MachineIdentity, mobileGoat2MachineIdentity),
       Context.add(ClientCapabilities.Goat2PenSocket, {
-        open: (target) => new PenSocket({
-          nodeId: target.nodeId,
-          noisePub: target.noisePub,
-          relays: [...target.relays],
-          governor: mobileSocketGovernor,
-          loadNoiseKey: async () => {
-            const secureStore = await import("expo-secure-store");
-            const key = await secureStore.getItemAsync(target.phoneKeyRef);
-            if (key === null) throw new Error("Phone Pen identity is unavailable");
-            return key;
-          },
-        }),
+        open: (target) => createMobilePenSocket(target),
       }),
       Context.add(
         ClientCapabilities.PrimaryEnvironmentAuth,

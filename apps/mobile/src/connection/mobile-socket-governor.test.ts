@@ -209,4 +209,55 @@ describe("MobileSocketGovernor", () => {
     expect(backoff.getAttempt()).toBe(0);
     gov.dispose();
   });
+
+  it("guards resolveSlot cleanly when homeNodeId is set vs unset and prevents dual-slot occupancy", () => {
+    const closed: Array<string> = [];
+    const gov = createMobileSocketGovernor();
+
+    // When homeNodeId is explicitly set, a direct machine dialing while Home is offline
+    // takes the direct slot and does NOT steal the home slot or overwrite homeNodeId.
+    gov.setHomeMachine("home-node");
+    const directFirst = gov.acquireSocket({
+      socketId: "direct-before-home",
+      nodeId: "remote-1",
+      routeKind: "relay",
+      close: () => closed.push("direct-before-home"),
+    });
+    expect(directFirst.slot).toBe("direct");
+    expect(gov.getSnapshot().homeNodeId).toBe("home-node");
+    expect(gov.getSnapshot().homeSocket).toBeNull();
+    expect(gov.getSnapshot().directSocket?.nodeId).toBe("remote-1");
+
+    // Home dialing afterwards takes the home slot without evicting direct.
+    const homeLease = gov.acquireSocket({
+      socketId: "home-sock-1",
+      nodeId: "home-node",
+      routeKind: "relay",
+      close: () => closed.push("home-sock-1"),
+    });
+    expect(homeLease.slot).toBe("home");
+    expect(closed).toEqual([]);
+    expect(gov.getActiveSocketCount()).toBe(2);
+
+    // If homeNodeId is later cleared while homeSlot holds "home-node", re-acquiring
+    // "home-node" reuses the home slot instead of leaking into direct and evicting remote-1.
+    gov.setHomeMachine(null);
+    const homeReconnect = gov.acquireSocket({
+      socketId: "home-sock-2",
+      nodeId: "home-node",
+      routeKind: "relay",
+      close: () => closed.push("home-sock-2"),
+    });
+    expect(homeReconnect.slot).toBe("home");
+    expect(closed).toEqual(["home-sock-1"]);
+    expect(gov.getSnapshot().directSocket?.nodeId).toBe("remote-1");
+
+    // Promoting remote-1 to Home closes its direct socket cleanly so one node never holds both slots.
+    gov.setHomeMachine("remote-1");
+    expect(closed).toEqual(["home-sock-1", "direct-before-home"]);
+    expect(gov.getSnapshot().directSocket).toBeNull();
+    expect(gov.getActiveSocketCount()).toBe(1);
+
+    gov.dispose();
+  });
 });

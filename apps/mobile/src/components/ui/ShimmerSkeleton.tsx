@@ -1,17 +1,54 @@
 import { useEffect, useState } from "react";
-import { Animated, Easing, View, type StyleProp, type ViewStyle } from "react-native";
+import {
+  AccessibilityInfo,
+  Animated,
+  Easing,
+  View,
+  type StyleProp,
+  type ViewStyle,
+} from "react-native";
 
+import { useSafeGT } from "../../i18n/safeGT";
 import { cn } from "../../lib/cn";
 import { AppText as Text } from "./AppText";
 
 export const SYNC_STRIP_SHOW_DELAY_MS = 800;
+const STATIC_SHIMMER_OPACITY = 0.65;
+
+function useReduceMotion(): boolean {
+  const [reduceMotion, setReduceMotion] = useState(false);
+
+  // oxlint-disable-next-line goat/react-effect-budget -- syncs AccessibilityInfo reduce-motion preference
+  useEffect(() => {
+    let active = true;
+    if (typeof AccessibilityInfo?.isReduceMotionEnabled === "function") {
+      void AccessibilityInfo.isReduceMotionEnabled()
+        .then((enabled) => {
+          if (active) setReduceMotion(Boolean(enabled));
+        })
+        .catch(() => {});
+    }
+    const subscription =
+      typeof AccessibilityInfo?.addEventListener === "function"
+        ? AccessibilityInfo.addEventListener("reduceMotionChanged", (enabled) => {
+            if (active) setReduceMotion(Boolean(enabled));
+          })
+        : null;
+    return () => {
+      active = false;
+      subscription?.remove();
+    };
+  }, []);
+
+  return reduceMotion;
+}
 
 function usePulseOpacity(active = true): Animated.Value {
-  const [opacity] = useState(() => new Animated.Value(0.55));
+  const [opacity] = useState(() => new Animated.Value(active ? 0.55 : STATIC_SHIMMER_OPACITY));
 
   useEffect(() => {
     if (!active) {
-      opacity.setValue(0.65);
+      opacity.setValue(STATIC_SHIMMER_OPACITY);
       return;
     }
     const loop = Animated.loop(
@@ -44,7 +81,21 @@ export function ShimmerBlock(props: {
   readonly style?: StyleProp<ViewStyle>;
   readonly animated?: boolean;
 }) {
-  const opacity = usePulseOpacity(props.animated ?? true);
+  const reduceMotion = useReduceMotion();
+  const shouldAnimate = (props.animated ?? true) && !reduceMotion;
+  const opacity = usePulseOpacity(shouldAnimate);
+
+  if (!shouldAnimate) {
+    return (
+      <View
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+        className={cn("rounded-md bg-grouped-card", props.className)}
+        style={[{ opacity: STATIC_SHIMMER_OPACITY }, props.style]}
+      />
+    );
+  }
+
   return (
     <Animated.View
       accessibilityElementsHidden
@@ -63,10 +114,11 @@ export function ThreadListSkeleton(props: {
   readonly className?: string;
   readonly label?: string;
 }) {
+  const gt = useSafeGT();
   const count = props.rows ?? 5;
   return (
     <View
-      accessibilityLabel={props.label ?? "Loading threads…"}
+      accessibilityLabel={props.label ?? gt("Loading threads…")}
       accessibilityRole="progressbar"
       className={cn("w-full gap-2 px-4 py-3", props.className)}
     >
@@ -102,10 +154,11 @@ export function ThreadDetailSkeleton(props: {
   readonly count?: number;
   readonly className?: string;
 }) {
+  const gt = useSafeGT();
   const count = Math.max(1, props.count ?? 3);
   return (
     <View
-      accessibilityLabel="Loading conversation…"
+      accessibilityLabel={gt("Loading conversation…")}
       accessibilityRole="progressbar"
       className={cn("w-full flex-1 gap-4 px-4 py-4", props.className)}
     >
@@ -122,7 +175,10 @@ export function ThreadDetailSkeleton(props: {
           );
         }
         return (
-          <View key={index} className="w-[88%] gap-2.5 rounded-card border border-border bg-card px-4 py-3.5">
+          <View
+            key={index}
+            className="w-[88%] gap-2.5 rounded-card border border-border bg-card px-4 py-3.5"
+          >
             <ShimmerBlock className="h-3.5 w-[92%] rounded-md" />
             <ShimmerBlock className="h-3.5 w-[78%] rounded-md" />
             <ShimmerBlock className="h-3.5 w-[44%] rounded-md" />
@@ -142,6 +198,7 @@ export function NonBlockingSyncStrip(props: {
   readonly delayMs?: number;
   readonly className?: string;
 }) {
+  const gt = useSafeGT();
   const delayMs = props.delayMs ?? SYNC_STRIP_SHOW_DELAY_MS;
   const [shown, setShown] = useState(false);
 
@@ -169,7 +226,7 @@ export function NonBlockingSyncStrip(props: {
     >
       <ShimmerBlock className="h-2 w-2 rounded-full bg-foreground-muted" />
       <Text className="font-goat-medium text-2xs text-foreground-muted">
-        {props.label ?? "Syncing…"}
+        {props.label ?? gt("Syncing…")}
       </Text>
     </View>
   );

@@ -1,3 +1,7 @@
+import {
+  createReconnectBackoff,
+  type ReconnectBackoffController,
+} from "@goat/client-runtime/connection";
 import type * as PenModule from "@goat/mobile-pen-native";
 import type * as Socket from "effect/socket/Socket";
 import {
@@ -19,6 +23,8 @@ export interface PenSocketOptions {
   relays: string[];
   loadNoiseKey: () => Promise<string>;
   governor?: MobileSocketGovernor;
+  backoff?: ReconnectBackoffController;
+  now?: () => number;
   role?: MobileSocketRole;
   routeKind?: MobileSocketRouteKind;
   purpose?: PenModule.SocketPurpose;
@@ -26,6 +32,51 @@ export interface PenSocketOptions {
 
 let nextRequest = 0;
 const requestPrefix = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+const ungovernedNodeBackoffs = new Map<string, ReconnectBackoffController>();
+
+function getUngovernedBackoff(nodeId: string): ReconnectBackoffController {
+  let controller = ungovernedNodeBackoffs.get(nodeId);
+  if (controller === undefined) {
+    controller = createReconnectBackoff();
+    ungovernedNodeBackoffs.set(nodeId, controller);
+  }
+  return controller;
+}
+
+export function getPenSocketBackoff(
+  nodeId: string,
+  governor?: MobileSocketGovernor,
+): ReconnectBackoffController {
+  return governor !== undefined ? governor.getBackoff(nodeId) : getUngovernedBackoff(nodeId);
+}
+
+export function getPenSocketReconnectDelayMs(
+  nodeId: string,
+  governor?: MobileSocketGovernor,
+): number {
+  return getPenSocketBackoff(nodeId, governor).nextDelayMs();
+}
+
+export function resetPenSocketBackoffOnNetworkChange(
+  nodeId?: string,
+  governor?: MobileSocketGovernor,
+): void {
+  if (governor !== undefined) {
+    if (nodeId !== undefined) {
+      governor.getBackoff(nodeId).resetOnNetworkChange();
+    } else {
+      governor.onNetworkPathChanged();
+    }
+    return;
+  }
+  if (nodeId !== undefined) {
+    ungovernedNodeBackoffs.get(nodeId)?.resetOnNetworkChange();
+    return;
+  }
+  for (const controller of ungovernedNodeBackoffs.values()) {
+    controller.resetOnNetworkChange();
+  }
+}
 
 export class PenSocket implements Socket.WebSocketLike {
   readyState = 0;
@@ -33,6 +84,9 @@ export class PenSocket implements Socket.WebSocketLike {
   failure: unknown;
   private readonly requestId = `${requestPrefix}-${++nextRequest}`;
   private readonly listeners = new Map<EventType, Set<{ listener: Listener; once: boolean }>>();
+  private readonly backoff: ReconnectBackoffController;
+  private backoffDisconnected = false;
+  private lastReconnectDelayMs: number | null = null;
   private socketId: string | undefined;
   private subscriptions: Subscription[] = [];
   private opening = false;
@@ -40,6 +94,7 @@ export class PenSocket implements Socket.WebSocketLike {
   private governorLease: MobileSocketLease | undefined;
 
   constructor(private readonly options: PenSocketOptions) {
+    this.backoff = options.backoff ?? getPenSocketBackoff(options.nodeId, options.governor);
     if (options.governor !== undefined) {
       this.governorLease = options.governor.acquireSocket({
         socketId: this.requestId,
@@ -52,6 +107,27 @@ export class PenSocket implements Socket.WebSocketLike {
       });
     }
     void this.open();
+  }
+
+  /** Returns the Full Jitter reconnect delay for this node (reusing the delay recorded on failure when available). */
+  getReconnectDelayMs(): number {
+    if (this.lastReconnectDelayMs !== null) {
+      return this.lastReconnectDelayMs;
+    }
+    const delay = this.backoff.nextDelayMs();
+    this.lastReconnectDelayMs = delay;
+    return delay;
+  }
+
+  /** Resets this node's reconnect backoff immediately on an OS network path change. */
+  resetOnNetworkChange(): void {
+    this.backoff.resetOnNetworkChange();
+    this.lastReconnectDelayMs = null;
+  }
+
+  /** Current reconnect backoff attempt count for this node. */
+  getBackoffAttempt(): number {
+    return this.backoff.getAttempt();
   }
 
   addEventListener(type: EventType, listener: Listener, options?: { readonly once?: boolean }): void {
@@ -123,6 +199,7 @@ export class PenSocket implements Socket.WebSocketLike {
       }
       this.socketId = socketId;
       this.readyState = 1;
+      this.backoff.onConnected(this.options.now?.());
       this.governorLease?.touch();
       this.dispatch("open", { type: "open" });
       // Native queues early messages and close until listeners attach. Register message first.
@@ -149,6 +226,13 @@ export class PenSocket implements Socket.WebSocketLike {
   private finish(code: number, reason: string, clean = true, error?: string): void {
     if (this.readyState === 3) return;
     this.readyState = 3;
+    if (!this.backoffDisconnected) {
+      this.backoffDisconnected = true;
+      this.backoff.onDisconnected(this.options.now?.());
+      if (!clean || code !== 1000 || this.failure !== undefined) {
+        this.lastReconnectDelayMs = this.backoff.nextDelayMs();
+      }
+    }
     this.governorLease?.release();
     this.governorLease = undefined;
     for (const subscription of this.subscriptions.splice(0)) subscription.remove();

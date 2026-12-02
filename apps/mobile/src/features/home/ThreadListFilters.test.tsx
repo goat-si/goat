@@ -1,0 +1,207 @@
+// @vitest-environment jsdom
+import { EnvironmentId } from "@goat/contracts";
+import { act, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+const mocks = vi.hoisted(() => ({
+  navigate: vi.fn(),
+  lastModalProps: null as Record<string, unknown> | null,
+}));
+
+vi.mock("react-native", () => ({
+  Platform: { OS: "ios" },
+  Modal: (props: { visible?: boolean; children?: ReactNode; [key: string]: unknown }) => {
+    if (props.visible) {
+      mocks.lastModalProps = props;
+      return <div data-testid="modal">{props.children}</div>;
+    }
+    return null;
+  },
+  View: (props: { children?: ReactNode; testID?: string }) => (
+    <div data-testid={props.testID}>{props.children}</div>
+  ),
+  ScrollView: (props: { children?: ReactNode }) => <div>{props.children}</div>,
+  Pressable: (props: {
+    children?: ReactNode;
+    testID?: string;
+    accessibilityLabel?: string;
+    accessibilityState?: { selected?: boolean };
+    onPress?: () => void;
+  }) => (
+    <button
+      type="button"
+      data-testid={props.testID}
+      aria-label={props.accessibilityLabel}
+      aria-selected={props.accessibilityState?.selected}
+      onClick={props.onPress}
+    >
+      {props.children}
+    </button>
+  ),
+}));
+vi.mock("@legendapp/list/react-native", () => ({
+  LegendList: <T,>(props: {
+    data: ReadonlyArray<T>;
+    keyExtractor: (item: T) => string;
+    renderItem: (info: { item: T; index: number }) => ReactNode;
+  }) => (
+    <div data-testid="legend-list">
+      {props.data.map((item, index) => (
+        <div key={props.keyExtractor(item)}>{props.renderItem({ item, index })}</div>
+      ))}
+    </div>
+  ),
+}));
+vi.mock("@react-navigation/native", () => ({
+  useNavigation: () => ({ navigate: mocks.navigate }),
+}));
+vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 20, left: 0 }),
+}));
+vi.mock("@effect/atom-react", () => ({
+  useAtomValue: () => ({ count: 0, refs: [] }),
+}));
+vi.mock("../../components/ui/AppSymbol", () => ({
+  SymbolView: (props: { name: string }) => <span data-symbol={props.name} />,
+}));
+vi.mock("../../components/ui/AppText", () => ({
+  AppText: (props: { children?: ReactNode }) => <span>{props.children}</span>,
+  AppTextInput: (props: {
+    testID?: string;
+    value?: string;
+    onChangeText?: (value: string) => void;
+  }) => (
+    <input
+      data-testid={props.testID}
+      value={props.value ?? ""}
+      onChange={(event) => props.onChangeText?.(event.currentTarget.value)}
+    />
+  ),
+}));
+vi.mock("../../components/ui/Chip", () => ({
+  Chip: (props: { label: string }) => <span>{props.label}</span>,
+}));
+vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
+  useAppearancePreferences: () => ({ themeAppearance: "dark" }),
+}));
+vi.mock("../settings/settings-navigation", () => ({
+  openSettings: vi.fn(),
+}));
+vi.mock("../workspace/ListFilterMenu", () => ({
+  ListFilterMenu: (props: { label: string }) => (
+    <div data-testid="compact-list-filter-menu">{props.label}</div>
+  ),
+}));
+vi.mock("../../state/workspace", () => ({
+  useWorkspaceState: () => ({ environments: [] }),
+}));
+vi.mock("../../state/threads", () => ({
+  decisionInbox: { summaryAtom: Symbol("summary") },
+  environmentThreadShells: {},
+}));
+
+import { PROJECT_PICKER_SHEET_THRESHOLD, ThreadListFilters } from "./ThreadListFilters";
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+describe("ThreadListFilters project picker scaling", () => {
+  beforeEach(() => {
+    mocks.navigate.mockReset();
+    mocks.lastModalProps = null;
+  });
+
+  it("keeps compact ListFilterMenu when project count is within threshold", () => {
+    const projects = Array.from({ length: PROJECT_PICKER_SHEET_THRESHOLD }, (_, i) => ({
+      key: `proj-${i + 1}`,
+      label: `Project ${i + 1}`,
+    }));
+    const host = document.createElement("div");
+    const root = createRoot(host);
+
+    act(() => {
+      root.render(
+        <ThreadListFilters
+          gutter={16}
+          environments={[{ environmentId: EnvironmentId.make("env-1"), label: "Mac Studio" }]}
+          projects={projects}
+          selectedEnvironmentId={null}
+          selectedProjectKey={null}
+          onEnvironmentChange={vi.fn()}
+          onProjectChange={vi.fn()}
+        />,
+      );
+    });
+
+    expect(host.querySelector('[data-testid="compact-list-filter-menu"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="thread-filters-project-picker-trigger"]')).toBeNull();
+
+    act(() => root.unmount());
+  });
+
+  it("opens a searchable virtualized LegendList formSheet when projects exceed threshold", () => {
+    const onProjectChange = vi.fn();
+    const projects = Array.from({ length: PROJECT_PICKER_SHEET_THRESHOLD + 6 }, (_, i) => ({
+      key: `proj-${i + 1}`,
+      label: i === 11 ? "Mobile Runtime" : `Project ${i + 1}`,
+    }));
+
+    const host = document.createElement("div");
+    const root = createRoot(host);
+
+    act(() => {
+      root.render(
+        <ThreadListFilters
+          gutter={16}
+          environments={[{ environmentId: EnvironmentId.make("env-1"), label: "Mac Studio" }]}
+          projects={projects}
+          selectedEnvironmentId={null}
+          selectedProjectKey={null}
+          onEnvironmentChange={vi.fn()}
+          onProjectChange={onProjectChange}
+        />,
+      );
+    });
+
+    const trigger = host.querySelector(
+      '[data-testid="thread-filters-project-picker-trigger"]',
+    ) as HTMLButtonElement | null;
+    expect(trigger).not.toBeNull();
+    expect(host.querySelector('[data-testid="compact-list-filter-menu"]')).toBeNull();
+
+    act(() => {
+      trigger?.click();
+    });
+
+    expect(host.querySelector('[data-testid="project-picker-sheet"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="legend-list"]')).not.toBeNull();
+    expect(mocks.lastModalProps?.presentationStyle).toBe("formSheet");
+    expect(mocks.lastModalProps?.allowSwipeDismissal).toBe(true);
+
+    // Filter projects via search input
+    const input = host.querySelector(
+      '[data-testid="project-picker-search-input"]',
+    ) as HTMLInputElement;
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(input, "mobile");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    expect(host.querySelector('[data-testid="project-picker-option-proj-12"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="project-picker-option-proj-1"]')).toBeNull();
+
+    // Select matching project
+    const option = host.querySelector(
+      '[data-testid="project-picker-option-proj-12"]',
+    ) as HTMLButtonElement;
+    act(() => {
+      option.click();
+    });
+
+    expect(onProjectChange).toHaveBeenCalledWith("proj-12");
+    expect(host.querySelector('[data-testid="project-picker-sheet"]')).toBeNull();
+
+    act(() => root.unmount());
+  });
+});

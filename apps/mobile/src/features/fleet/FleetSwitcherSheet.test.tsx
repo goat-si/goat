@@ -4,10 +4,19 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+const modalPropsSpy = vi.hoisted(() => ({
+  latest: null as Record<string, unknown> | null,
+}));
+
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
-  Modal: (props: { visible?: boolean; children?: ReactNode }) =>
-    props.visible ? <div data-testid="modal">{props.children}</div> : null,
+  Modal: (props: { visible?: boolean; children?: ReactNode; [key: string]: unknown }) => {
+    if (props.visible) {
+      modalPropsSpy.latest = props;
+      return <div data-testid="modal">{props.children}</div>;
+    }
+    return null;
+  },
   View: (props: { children?: ReactNode; testID?: string }) => (
     <div data-testid={props.testID}>{props.children}</div>
   ),
@@ -352,7 +361,9 @@ describe("MachinePill & FleetSwitcherSheet", () => {
       );
     });
 
-    // Virtualized LegendList mounts with all 30 machines + Pinned/Recent sections
+    // Virtualized LegendList mounts inside an iOS formSheet Modal with all 30 machines + Pinned/Recent sections
+    expect(modalPropsSpy.latest?.presentationStyle).toBe("formSheet");
+    expect(modalPropsSpy.latest?.allowSwipeDismissal).toBe(true);
     expect(host.querySelector('[data-testid="legend-list"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="fleet-section-pinned"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="fleet-section-recent"]')).not.toBeNull();

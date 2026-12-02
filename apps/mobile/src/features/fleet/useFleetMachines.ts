@@ -1,8 +1,20 @@
 import { useAtomValue } from "@effect/atom-react";
+import { presentThreadShell } from "@goat/client-runtime/state/models";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
-import type { EnvironmentId, ScopedThreadRef } from "@goat/contracts";
+import type {
+  EnvironmentId,
+  OrchestrationV2ThreadShell,
+  ScopedThreadRef,
+  ThreadId,
+} from "@goat/contracts";
 import { Atom } from "effect/reactivity";
 
+import {
+  readHotShellSnapshotSync,
+  type CompactMachineSummary,
+  type HotShellSnapshot,
+} from "../../persistence/hot-shell-store";
+import { MAX_LIVE_MACHINES } from "../../state/steadyShells";
 import * as ThreadsState from "../../state/threads";
 import { useWorkspaceState } from "../../state/workspace";
 import {
@@ -18,13 +30,51 @@ interface InboxSummaryLike {
   readonly refs?: ReadonlyArray<ScopedThreadRef>;
 }
 
+export interface BoundedFleetLiveState {
+  readonly liveMachineIds: ReadonlyArray<EnvironmentId>;
+  readonly threads: ReadonlyArray<EnvironmentThreadShell>;
+}
+
 const EMPTY_INBOX_SUMMARY_ATOM = Atom.make<InboxSummaryLike>({ count: 0, refs: [] }).pipe(
   Atom.withLabel("mobile-fleet:empty-inbox-summary"),
 );
 
-const EMPTY_THREAD_SHELLS_ATOM = Atom.make<ReadonlyArray<EnvironmentThreadShell>>([]).pipe(
-  Atom.withLabel("mobile-fleet:empty-thread-shells"),
-);
+const EMPTY_BOUNDED_LIVE_STATE: BoundedFleetLiveState = {
+  liveMachineIds: [],
+  threads: [],
+};
+
+const EMPTY_BOUNDED_LIVE_STATE_ATOM = Atom.make<BoundedFleetLiveState>(
+  EMPTY_BOUNDED_LIVE_STATE,
+).pipe(Atom.withLabel("mobile-fleet:empty-bounded-live-state"));
+
+export function createBoundedFleetThreadShellsAtom(deps: {
+  readonly liveMachineIdsAtom: Atom.Atom<ReadonlyArray<EnvironmentId>>;
+  readonly environmentThreadIndexAtom: (
+    environmentId: EnvironmentId,
+  ) => Atom.Atom<ReadonlyMap<ThreadId, OrchestrationV2ThreadShell>>;
+  readonly maxLiveMachines?: number;
+}): Atom.Atom<BoundedFleetLiveState> {
+  const cap = Math.max(1, Math.floor(deps.maxLiveMachines ?? MAX_LIVE_MACHINES));
+  return Atom.make((get): BoundedFleetLiveState => {
+    const rawIds = get(deps.liveMachineIdsAtom);
+    const liveMachineIds = Array.isArray(rawIds) ? rawIds.slice(0, cap) : [];
+    const threads: Array<EnvironmentThreadShell> = [];
+    for (const environmentId of liveMachineIds) {
+      const index = get(deps.environmentThreadIndexAtom(environmentId));
+      if (index instanceof Map || (index && typeof index.values === "function")) {
+        for (const thread of index.values()) {
+          threads.push(presentThreadShell(environmentId, thread));
+        }
+      }
+    }
+    return { liveMachineIds, threads };
+  }).pipe(Atom.withLabel("mobile-fleet:bounded-live-thread-shells"));
+}
+
+let cachedLiveIdsSource: unknown = null;
+let cachedIndexSource: unknown = null;
+let cachedBoundedLiveAtom: Atom.Atom<BoundedFleetLiveState> | null = null;
 
 function resolveSummaryAtom(): Atom.Atom<InboxSummaryLike> {
   try {
@@ -37,35 +87,134 @@ function resolveSummaryAtom(): Atom.Atom<InboxSummaryLike> {
   }
 }
 
-function resolveThreadShellsAtom(): Atom.Atom<ReadonlyArray<EnvironmentThreadShell>> {
+/**
+ * Resolves a single shared bounded atom reading only the `<= MAX_LIVE_MACHINES` live
+ * machines via `environmentThreadIndexAtom(envId)` — never subscribing to the unbounded
+ * global `environmentThreadShells.threadShellsAtom` fan-in.
+ */
+function resolveBoundedLiveStateAtom(): Atom.Atom<BoundedFleetLiveState> {
   try {
-    return ThreadsState.environmentThreadShells?.threadShellsAtom ?? EMPTY_THREAD_SHELLS_ATOM;
+    const liveIdsAtom = ThreadsState.steadyLiveMachineIdsAtom as
+      | Atom.Atom<ReadonlyArray<EnvironmentId>>
+      | undefined;
+    const indexAtomFn = ThreadsState.environmentThreadShells?.environmentThreadIndexAtom as
+      | ((
+          environmentId: EnvironmentId,
+        ) => Atom.Atom<ReadonlyMap<ThreadId, OrchestrationV2ThreadShell>>)
+      | undefined;
+
+    if (!liveIdsAtom || typeof indexAtomFn !== "function") {
+      return EMPTY_BOUNDED_LIVE_STATE_ATOM;
+    }
+
+    if (
+      cachedBoundedLiveAtom !== null &&
+      cachedLiveIdsSource === liveIdsAtom &&
+      cachedIndexSource === indexAtomFn
+    ) {
+      return cachedBoundedLiveAtom;
+    }
+
+    cachedLiveIdsSource = liveIdsAtom;
+    cachedIndexSource = indexAtomFn;
+    cachedBoundedLiveAtom = createBoundedFleetThreadShellsAtom({
+      liveMachineIdsAtom: liveIdsAtom,
+      environmentThreadIndexAtom: indexAtomFn,
+      maxLiveMachines: MAX_LIVE_MACHINES,
+    });
+    return cachedBoundedLiveAtom;
   } catch {
-    return EMPTY_THREAD_SHELLS_ATOM;
+    return EMPTY_BOUNDED_LIVE_STATE_ATOM;
+  }
+}
+
+function normalizeBoundedLiveState(value: unknown): BoundedFleetLiveState {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return EMPTY_BOUNDED_LIVE_STATE;
+  }
+  const record = value as Record<string, unknown>;
+  const liveMachineIds = Array.isArray(record.liveMachineIds)
+    ? (record.liveMachineIds as ReadonlyArray<EnvironmentId>).slice(0, MAX_LIVE_MACHINES)
+    : [];
+  const threads = Array.isArray(record.threads)
+    ? (record.threads as ReadonlyArray<EnvironmentThreadShell>)
+    : [];
+  return { liveMachineIds, threads };
+}
+
+function safeReadHotShellSnapshot(): HotShellSnapshot | null {
+  try {
+    return readHotShellSnapshotSync();
+  } catch {
+    return null;
   }
 }
 
 /**
- * Reads live waiting refs from `decisionInbox.summaryAtom` (lightweight, never opens thread
- * detail subscriptions) and live thread shells from `environmentThreadShells.threadShellsAtom`
- * so every Fleet Switcher surface computes real `waitingCount` and `runningCount`.
+ * Merges compact cached waiting/running summaries from the L1 hot-shell snapshot into
+ * non-live machines (`machines 4..30`) while leaving live machines (`<= MAX_LIVE_MACHINES`)
+ * driven strictly by their live per-machine thread indexes and `decisionInbox.summaryAtom`.
+ */
+export function applyHotShellSummariesToNonLiveMachines(
+  summaries: ReadonlyArray<FleetMachineSummary>,
+  options: {
+    readonly liveMachineIds: ReadonlySet<string>;
+    readonly hotShellSnapshot: HotShellSnapshot | null;
+  },
+): ReadonlyArray<FleetMachineSummary> {
+  const cachedMachines = options.hotShellSnapshot?.machines;
+  if (!cachedMachines || cachedMachines.length === 0) {
+    return summaries;
+  }
+  const cachedById = new Map<string, CompactMachineSummary>();
+  for (const machine of cachedMachines) {
+    cachedById.set(machine.id, machine);
+  }
+  let changed = false;
+  const merged = summaries.map((summary) => {
+    const id = String(summary.environmentId);
+    if (options.liveMachineIds.has(id)) {
+      return summary;
+    }
+    const cached = cachedById.get(id);
+    if (!cached) {
+      return summary;
+    }
+    const nextWaiting = Math.max(summary.waitingCount, cached.waiting);
+    const nextRunning = Math.max(summary.runningCount, cached.running);
+    if (nextWaiting === summary.waitingCount && nextRunning === summary.runningCount) {
+      return summary;
+    }
+    changed = true;
+    return {
+      ...summary,
+      waitingCount: nextWaiting,
+      runningCount: nextRunning,
+    };
+  });
+  return changed ? merged : summaries;
+}
+
+/**
+ * Reads lightweight waiting refs across all machines from `decisionInbox.summaryAtom`
+ * and bounded live thread shells strictly for the `<= MAX_LIVE_MACHINES` active machines.
  */
 export function useFleetActivitySource(): {
   readonly inboxRefs: ReadonlyArray<ScopedThreadRef>;
+  readonly liveMachineIds: ReadonlyArray<EnvironmentId>;
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
 } {
   const summaryAtom = resolveSummaryAtom();
-  const threadShellsAtom = resolveThreadShellsAtom();
+  const boundedLiveAtom = resolveBoundedLiveStateAtom();
 
   const summary = useAtomValue(summaryAtom) as InboxSummaryLike | null | undefined;
-  const rawThreads = useAtomValue(threadShellsAtom) as
-    | ReadonlyArray<EnvironmentThreadShell>
-    | null
-    | undefined;
+  const rawBounded = useAtomValue(boundedLiveAtom) as unknown;
+  const bounded = normalizeBoundedLiveState(rawBounded);
 
   return {
     inboxRefs: Array.isArray(summary?.refs) ? summary.refs : [],
-    threads: Array.isArray(rawThreads) ? rawThreads : [],
+    liveMachineIds: bounded.liveMachineIds,
+    threads: bounded.threads,
   };
 }
 
@@ -81,11 +230,14 @@ export interface UseFleetMachinesOptions {
   readonly extraThreads?: ReadonlyArray<FleetThreadActivityLike>;
   /** Environments known to be unreachable in the current screen (forced to `"offline"`). */
   readonly offlineEnvironmentIds?: ReadonlySet<string>;
+  /** Optional L1 hot-shell snapshot override for non-live machine compact summaries. */
+  readonly hotShellSnapshot?: HotShellSnapshot | null;
 }
 
 /**
- * Reusable Fleet Machine summary hook computing real `waitingCount` and `runningCount`
- * from `decisionInbox` + `environmentThreadShells.threadShellsAtom` across all machines.
+ * Reusable Fleet Machine summary hook computing bounded `waitingCount` and `runningCount`
+ * from `decisionInbox.summaryAtom`, `<= MAX_LIVE_MACHINES` per-machine thread indexes, and
+ * compact cached hot-shell summaries for non-live machines.
  */
 export function useFleetMachines(
   options?: UseFleetMachinesOptions,
@@ -113,5 +265,15 @@ export function useFleetMachines(
     offlineEnvironmentIds: options?.offlineEnvironmentIds,
   };
 
-  return buildFleetMachineSummaries(environments, activity);
+  const baseSummaries = buildFleetMachineSummaries(environments, activity);
+  const liveMachineIdSet = new Set<string>(source.liveMachineIds.map(String));
+  const hotShellSnapshot =
+    options?.hotShellSnapshot !== undefined
+      ? options.hotShellSnapshot
+      : safeReadHotShellSnapshot();
+
+  return applyHotShellSummariesToNonLiveMachines(baseSummaries, {
+    liveMachineIds: liveMachineIdSet,
+    hotShellSnapshot,
+  });
 }

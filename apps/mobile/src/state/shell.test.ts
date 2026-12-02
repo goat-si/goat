@@ -20,6 +20,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 const mocks = vi.hoisted(() => ({
   focusMobileMachine: vi.fn(),
   setMobileHomeEnvironment: vi.fn(),
+  setVisibleMobileMachines: vi.fn(),
   catalogAtom: null as Atom.Writable<EnvironmentCatalogState> | null,
   shellStateAtoms: new Map<EnvironmentId, Atom.Writable<EnvironmentShellState>>(),
   connStateAtoms: new Map<
@@ -32,6 +33,7 @@ vi.mock("../connection/runtime", () => ({
   connectionAtomRuntime: {},
   focusMobileMachine: mocks.focusMobileMachine,
   setMobileHomeEnvironment: mocks.setMobileHomeEnvironment,
+  setVisibleMobileMachines: mocks.setVisibleMobileMachines,
 }));
 
 vi.mock("@goat/client-runtime/state/shell", async () => {
@@ -92,15 +94,24 @@ vi.mock("./thread-outbox", () => ({
 }));
 
 import {
+  defaultHotShellKvStore,
   HOT_SHELL_MAX_BYTES,
+  HOT_SHELL_SCHEMA_VERSION,
   readHotShellSnapshotSync,
   resetHotShellStoreForTests,
+  writeHotShellSnapshotSync,
 } from "../persistence/hot-shell-store";
 import {
+  environmentShellSummaryAtom,
+  hotShellCursorForEnvironment,
+  hotShellEnvironmentsAtom,
   hotShellSnapshotAtom,
+  hotShellThreadShellsAtom,
   installHotShellPersistence,
+  mapHotShellMachineToWorkspaceEnvironment,
   persistHotShellSnapshot,
   refreshHotShellSnapshotAtom,
+  seedShellCursorFromHotShell,
   setFocusedMachine,
 } from "./shell";
 
@@ -169,6 +180,8 @@ function makeShellSnapshot(
 describe("shell L1 hot-shell persistence and focus propagation", () => {
   beforeEach(() => {
     mocks.focusMobileMachine.mockReset();
+    mocks.setMobileHomeEnvironment.mockReset();
+    mocks.setVisibleMobileMachines.mockReset();
     mocks.shellStateAtoms.clear();
     mocks.connStateAtoms.clear();
     mocks.catalogAtom = Atom.make<EnvironmentCatalogState>({ isReady: true, entries: new Map() });
@@ -262,8 +275,144 @@ describe("shell L1 hot-shell persistence and focus propagation", () => {
         envA,
       );
       expect(mocks.setMobileHomeEnvironment).toHaveBeenCalledWith(envA, null);
+      expect(mocks.setVisibleMobileMachines).toHaveBeenLastCalledWith([
+        { nodeId: String(envA), name: "Mac Studio" },
+        { nodeId: String(envB), name: "GPU Box" },
+      ]);
+      const visibleCallCountBeforeRedundantTick = mocks.setVisibleMobileMachines.mock.calls.length;
+      // Updating shell content without changing live machine set must not spam setVisibleMobileMachines.
+      registry.set(shellA, {
+        ...EMPTY_SHELL_STATE,
+        status: "live",
+        snapshot: Option.some(makeShellSnapshot(envA, 13, false)),
+      });
+      expect(mocks.setVisibleMobileMachines.mock.calls.length).toBe(
+        visibleCallCountBeforeRedundantTick,
+      );
     } finally {
       dispose();
+      registry.dispose();
+    }
+  });
+
+  it("hydrates Frame-0 summary, environments, thread shells, and cursors from hotShellSnapshotAtom before live shells arrive", () => {
+    const registry = AtomRegistry.make();
+    const envA = EnvironmentId.make("machine-a");
+    const envB = EnvironmentId.make("machine-b");
+
+    writeHotShellSnapshotSync({
+      schemaVersion: HOT_SHELL_SCHEMA_VERSION,
+      savedAt: 1_700_000_000_000,
+      lastRoute: "Home",
+      activeMachineId: String(envA),
+      machines: [
+        {
+          id: String(envA),
+          name: "Mac Studio",
+          status: "online",
+          route: "direct",
+          waiting: 1,
+          running: 0,
+          unread: 1,
+          lastActivityMs: 1_700_000_000_200,
+          summarySeq: 42,
+        },
+        {
+          id: String(envB),
+          name: "Cloud Relay",
+          status: "offline",
+          route: "relayed",
+          waiting: 0,
+          running: 0,
+          unread: 0,
+          lastActivityMs: 1_700_000_000_100,
+          summarySeq: 7,
+        },
+      ],
+      cards: [
+        {
+          environmentId: String(envA),
+          threadId: "thread-older",
+          projectId: "project-1",
+          title: "Older task",
+          status: "idle",
+          updatedAtMs: 1_700_000_000_100,
+        },
+        {
+          environmentId: String(envA),
+          threadId: "thread-newer",
+          projectId: "project-1",
+          title: "Newer waiting task",
+          status: "waiting",
+          updatedAtMs: 1_700_000_000_500,
+          preview: "Needs approval",
+        },
+      ],
+      pinnedBots: [],
+      inboxCounts: { needsYou: 1, unread: 1, pendingApprovals: 0 },
+      cursors: { [envA]: "42" },
+      composerDrafts: {},
+      outboxCount: 0,
+    });
+    defaultHotShellKvStore.setStringSync(
+      `goat2:shell-cursor:${envB}`,
+      JSON.stringify({ epoch: "epoch-b", cardSeq: 19 }),
+    );
+
+    try {
+      // Simulate Frame 0: catalog not ready yet, no live shells populated.
+      registry.set(mocks.catalogAtom!, { isReady: false, entries: new Map() });
+      const refreshed = refreshHotShellSnapshotAtom(registry);
+      expect(refreshed).not.toBeNull();
+
+      // Summary reports hasSnapshot + hasCachedShell so Frame 0 skips empty skeletons.
+      expect(registry.get(environmentShellSummaryAtom)).toMatchObject({
+        hasSnapshot: true,
+        hasCachedShell: true,
+        hasLiveShell: false,
+      });
+
+      // Environments project cleanly from cached machines.
+      const cachedEnvs = registry.get(hotShellEnvironmentsAtom);
+      expect(cachedEnvs).toHaveLength(2);
+      expect(cachedEnvs[0]).toEqual(
+        mapHotShellMachineToWorkspaceEnvironment(refreshed!.machines[0]!),
+      );
+      expect(cachedEnvs[0]).toMatchObject({
+        environmentId: envA,
+        environmentLabel: "Mac Studio",
+        isRelayManaged: false,
+        connectionState: "connecting",
+      });
+      expect(cachedEnvs[1]).toMatchObject({
+        environmentId: envB,
+        environmentLabel: "Cloud Relay",
+        isRelayManaged: true,
+        connectionState: "offline",
+      });
+
+      // Thread shells synthesize valid rows sorted newest-first.
+      const cachedThreads = registry.get(hotShellThreadShellsAtom);
+      expect(cachedThreads.map((row) => row.id)).toEqual([
+        ThreadId.make("thread-newer"),
+        ThreadId.make("thread-older"),
+      ]);
+      expect(cachedThreads[0]?.hasActionableProposedPlan).toBe(true);
+      expect(cachedThreads[0]?.source.latestVisibleMessage?.text).toBe("Needs approval");
+
+      // Cursor seeding combines hot-shell snapshot cursors and persisted wire cursor KV.
+      expect(hotShellCursorForEnvironment(envA, registry)).toBe("42");
+      expect(seedShellCursorFromHotShell(envA, { registry })).toEqual({
+        environmentId: envA,
+        cursor: "42",
+        persistedWireCursor: null,
+      });
+      expect(seedShellCursorFromHotShell(envB, { registry })).toEqual({
+        environmentId: envB,
+        cursor: "19",
+        persistedWireCursor: { epoch: "epoch-b", cardSeq: 19 },
+      });
+    } finally {
       registry.dispose();
     }
   });

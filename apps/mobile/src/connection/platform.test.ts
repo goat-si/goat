@@ -1,0 +1,191 @@
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+const native = vi.hoisted(() => ({
+  openSocket: vi.fn(),
+  cancelOpen: vi.fn(async () => {}),
+  sendText: vi.fn(async () => {}),
+  closeSocket: vi.fn(async () => {}),
+  onSocketMessage: vi.fn(),
+  onSocketClose: vi.fn(),
+  allowedRelays: vi.fn(async () => ["wss://relay.example"]),
+}));
+
+vi.mock("@goat/mobile-pen-native", () => native);
+vi.mock("expo-crypto", () => ({
+  randomUUID: () => "uuid-1",
+  getRandomBytes: (size: number) => new Uint8Array(size),
+  digest: async () => new ArrayBuffer(32),
+  CryptoDigestAlgorithm: { SHA256: "SHA-256" },
+}));
+vi.mock("expo-constants", () => ({ default: { expoConfig: { version: "1.0.0" } } }));
+vi.mock("expo-device", () => ({
+  DeviceType: { PHONE: 1, TABLET: 2 },
+  deviceType: 1,
+  modelName: "iPhone",
+  osVersion: "18.0",
+}));
+vi.mock("expo-network", () => ({
+  getNetworkStateAsync: vi.fn(async () => ({ isConnected: true, type: "WIFI" })),
+  addNetworkStateListener: vi.fn(() => ({ remove: () => {} })),
+}));
+vi.mock("expo-secure-store", () => ({
+  getItemAsync: vi.fn(async () => "noise-key"),
+  setItemAsync: vi.fn(async () => {}),
+  deleteItemAsync: vi.fn(async () => {}),
+}));
+vi.mock("expo-sqlite", () => ({
+  openDatabaseSync: vi.fn(() => ({
+    execSync: vi.fn(),
+    getFirstSync: vi.fn(() => null),
+    getAllSync: vi.fn(() => []),
+    runSync: vi.fn(),
+  })),
+}));
+vi.mock("react-native", () => ({
+  AppState: {
+    currentState: "active",
+    addEventListener: vi.fn(() => ({ remove: () => {} })),
+  },
+  Platform: { OS: "ios", Version: "18.0" },
+}));
+vi.mock("../lib/runtime", async () => {
+  const Layer = await import("effect/Layer");
+  return { layer: Layer.empty };
+});
+
+import {
+  MOBILE_HYBRID_SOCKET_CAP_ENABLED,
+  isMobileHybridSocketCapEnabled,
+  mobileSocketGovernor,
+  resolveMobileMaxConcurrentConnections,
+} from "./governor-instance";
+import { MAX_ACTIVE_MOBILE_SOCKETS, createMobileSocketGovernor } from "./mobile-socket-governor";
+import { createMobilePenSocket, resolvePenSocketGovernor } from "./platform";
+
+async function waitForOpen(socket: {
+  readonly readyState: number;
+  readonly failure?: unknown;
+  addEventListener: (
+    type: "open" | "close" | "error",
+    listener: () => void,
+    options?: { readonly once?: boolean },
+  ) => void;
+}): Promise<void> {
+  if (socket.readyState === 1) return;
+  if (socket.readyState >= 2) {
+    throw new Error(`Socket closed before open: ${String(socket.failure)}`);
+  }
+  await new Promise<void>((resolve, reject) => {
+    socket.addEventListener("open", () => resolve(), { once: true });
+    socket.addEventListener(
+      "close",
+      () => reject(new Error(`Socket closed before open: ${String(socket.failure)}`)),
+      { once: true },
+    );
+  });
+}
+
+describe("mobile connection platform PenSocket governor gating", () => {
+  beforeEach(() => {
+    let seq = 0;
+    native.openSocket.mockReset().mockImplementation(async () => `native-sock-${++seq}`);
+    native.cancelOpen.mockReset().mockResolvedValue(undefined);
+    native.sendText.mockReset().mockResolvedValue(undefined);
+    native.closeSocket.mockReset().mockResolvedValue(undefined);
+    native.onSocketMessage.mockReset().mockImplementation(() => ({ remove() {} }));
+    native.onSocketClose.mockReset().mockImplementation(() => ({ remove() {} }));
+  });
+
+  it("gates the governor and maxConcurrentConnections from the exact same hybrid cap switch", () => {
+    expect(isMobileHybridSocketCapEnabled({})).toBe(false);
+    expect(isMobileHybridSocketCapEnabled({ EXPO_PUBLIC_GOAT_MOBILE_HYBRID_SOCKET_CAP: "0" })).toBe(
+      false,
+    );
+    expect(isMobileHybridSocketCapEnabled({ EXPO_PUBLIC_GOAT_MOBILE_HYBRID_SOCKET_CAP: "1" })).toBe(
+      true,
+    );
+
+    // Default environment leaves cap disabled so governor is NOT attached and registry is uncapped.
+    expect(MOBILE_HYBRID_SOCKET_CAP_ENABLED).toBe(false);
+    expect(resolvePenSocketGovernor(false)).toBeUndefined();
+    expect(resolveMobileMaxConcurrentConnections(false)).toBeUndefined();
+
+    // When enabled, both governor and maxConcurrentConnections turn on in strict lockstep.
+    expect(resolvePenSocketGovernor(true)).toBe(mobileSocketGovernor);
+    expect(resolveMobileMaxConcurrentConnections(true)).toBe(MAX_ACTIVE_MOBILE_SOCKETS);
+  });
+
+  it("default build (capEnabled = false) opens 3+ paired Pen machines with zero governor evictions or thrash", async () => {
+    const evicted: Array<{ nodeId: string; reason: string }> = [];
+    const gov = createMobileSocketGovernor({
+      onSocketEvicted: (info) => evicted.push({ nodeId: info.nodeId, reason: info.reason }),
+    });
+
+    const sockets = [];
+    for (const index of [1, 2, 3, 4]) {
+      const socket = createMobilePenSocket(
+        {
+          nodeId: `node-${index}`,
+          noisePub: "pub",
+          relays: ["wss://relay.example"],
+          phoneKeyRef: `key-${index}`,
+        },
+        {
+          capEnabled: false,
+          governor: gov,
+          loadNoiseKey: async () => `key-${index}`,
+        },
+      );
+      await waitForOpen(socket);
+      sockets.push(socket);
+    }
+
+    // All 4 sockets stay open concurrently; the evicting governor was never attached.
+    expect(sockets.map((socket) => socket.readyState)).toEqual([1, 1, 1, 1]);
+    expect(evicted).toEqual([]);
+    expect(gov.getActiveSocketCount()).toBe(0);
+    expect(native.closeSocket).not.toHaveBeenCalled();
+
+    for (const socket of sockets) socket.close();
+    gov.dispose();
+  });
+
+  it("capped build (capEnabled = true) attaches the governor and enforces <= 2 active Pen sockets", async () => {
+    const evicted: Array<{ nodeId: string; reason: string }> = [];
+    const gov = createMobileSocketGovernor({
+      onSocketEvicted: (info) => evicted.push({ nodeId: info.nodeId, reason: info.reason }),
+    });
+    gov.setHomeMachine("node-1");
+
+    const s1 = createMobilePenSocket(
+      { nodeId: "node-1", noisePub: "pub", relays: ["wss://relay.example"], phoneKeyRef: "key-1" },
+      { capEnabled: true, governor: gov, loadNoiseKey: async () => "key-1" },
+    );
+    await waitForOpen(s1);
+
+    const s2 = createMobilePenSocket(
+      { nodeId: "node-2", noisePub: "pub", relays: ["wss://relay.example"], phoneKeyRef: "key-2" },
+      { capEnabled: true, governor: gov, loadNoiseKey: async () => "key-2" },
+    );
+    await waitForOpen(s2);
+    expect(gov.getActiveSocketCount()).toBe(2);
+    expect(gov.getActiveNodeIds()).toEqual(["node-1", "node-2"]);
+
+    const s3 = createMobilePenSocket(
+      { nodeId: "node-3", noisePub: "pub", relays: ["wss://relay.example"], phoneKeyRef: "key-3" },
+      { capEnabled: true, governor: gov, loadNoiseKey: async () => "key-3" },
+    );
+    await waitForOpen(s3);
+
+    expect(gov.getActiveSocketCount()).toBe(2);
+    expect(gov.getActiveNodeIds()).toEqual(["node-1", "node-3"]);
+    expect(s1.readyState).toBe(1);
+    expect(s2.readyState).toBeGreaterThanOrEqual(2);
+    expect(s3.readyState).toBe(1);
+    expect(evicted).toEqual([{ nodeId: "node-2", reason: "replaced" }]);
+
+    s1.close();
+    s3.close();
+    gov.dispose();
+  });
+});

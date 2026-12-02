@@ -1,10 +1,18 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@goat/client-runtime/environment";
-import { unlistedApprovalsNotice } from "@goat/client-runtime/state/decision-inbox";
-import type { EnvironmentId } from "@goat/contracts";
+import {
+  type DecisionItem,
+  unlistedApprovalsNotice,
+} from "@goat/client-runtime/state/decision-inbox";
+import type {
+  EnvironmentId,
+  ProviderApprovalDecision,
+  ProviderApprovalOption,
+  RuntimeRequestId,
+} from "@goat/contracts";
 import { useIsFocused, useNavigation } from "@react-navigation/native";
 import * as Haptics from "expo-haptics";
-import { use, useState } from "react";
+import { use, useEffect, useRef, useState } from "react";
 import { Platform, Pressable, ScrollView, View } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -54,9 +62,52 @@ import { museDockBottomClearance } from "./WorkspaceMuseDock";
 type InboxKindFilter = "all" | "approval" | "user_input" | "decision" | "handoff";
 type InboxViewMode = "grouped" | "focus";
 
+export const INLINE_APPROVAL_UNDO_MS = 3_500;
+
+interface PendingInlineApproval {
+  readonly itemId: string;
+  readonly item: DecisionItem;
+  readonly requestId: RuntimeRequestId;
+  readonly decision: ProviderApprovalDecision;
+  readonly title: string;
+  readonly nextItem: DecisionItem | null;
+}
+
+function localizedApprovalOptionLabel(
+  option: ProviderApprovalOption,
+  gt: ReturnType<typeof useSafeGT>,
+): string {
+  switch (option.decision) {
+    case "accept":
+      return option.label === "Allow once" ? gt("Allow once") : option.label;
+    case "acceptForSession":
+      return option.label === "Allow session" ? gt("Allow session") : option.label;
+    case "decline":
+      return option.label === "Decline" ? gt("Decline") : option.label;
+    default:
+      return option.label;
+  }
+}
+
+function defaultApprovalOptions(
+  gt: ReturnType<typeof useSafeGT>,
+): ReadonlyArray<ProviderApprovalOption> {
+  return [
+    { decision: "accept", label: gt("Allow once") },
+    { decision: "acceptForSession", label: gt("Allow session") },
+    { decision: "decline", label: gt("Decline") },
+  ];
+}
+
 function InboxLoadingSkeleton() {
+  const gt = useSafeGT();
   return (
-    <View testID="inbox-loading-skeleton" className="gap-3">
+    <View
+      testID="inbox-loading-skeleton"
+      accessibilityRole="progressbar"
+      accessibilityLabel={gt("Loading requests…")}
+      className="gap-3"
+    >
       {[0, 1, 2].map((index) => (
         <View
           key={index}
@@ -81,6 +132,7 @@ function DemoInboxCard(props: {
   readonly item: DemoInboxItem;
   readonly onAction: (id: string) => void;
 }) {
+  const gt = useSafeGT();
   const { item } = props;
   const [selectedOption, setSelectedOption] = useState(
     item.options?.find((opt) => opt.recommended)?.label ?? item.options?.[0]?.label ?? "",
@@ -117,29 +169,33 @@ function DemoInboxCard(props: {
           <View className="flex-row flex-wrap gap-2 pt-1">
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Allow once"
+              accessibilityLabel={gt("Allow once")}
               onPress={handleAction}
               className="min-h-[40px] items-center justify-center rounded-full bg-primary px-4 py-2 active:opacity-80"
             >
               <Text className="font-goat-semibold text-[14px] text-primary-foreground">
-                Allow once
+                {gt("Allow once")}
               </Text>
             </Pressable>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Allow session"
+              accessibilityLabel={gt("Allow session")}
               onPress={handleAction}
               className="min-h-[40px] items-center justify-center rounded-full bg-grouped-card px-4 py-2 active:opacity-80"
             >
-              <Text className="font-goat-medium text-[14px] text-foreground">Allow session</Text>
+              <Text className="font-goat-medium text-[14px] text-foreground">
+                {gt("Allow session")}
+              </Text>
             </Pressable>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Decline"
+              accessibilityLabel={gt("Decline")}
               onPress={handleAction}
               className="min-h-[40px] items-center justify-center rounded-full bg-grouped-card px-4 py-2 active:opacity-80"
             >
-              <Text className="font-goat-medium text-[14px] text-foreground">Decline</Text>
+              <Text className="font-goat-medium text-[14px] text-foreground">
+                {gt("Decline")}
+              </Text>
             </Pressable>
           </View>
         </>
@@ -164,7 +220,7 @@ function DemoInboxCard(props: {
                     {option.label}
                   </Text>
                   {option.recommended ? (
-                    <Text className="text-xs text-foreground-muted">Recommended</Text>
+                    <Text className="text-xs text-foreground-muted">{gt("Recommended")}</Text>
                   ) : null}
                 </Pressable>
               );
@@ -173,21 +229,23 @@ function DemoInboxCard(props: {
           <View className="flex-row items-center gap-2 pt-1">
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Submit answers"
+              accessibilityLabel={gt("Submit answers")}
               onPress={handleAction}
               className="min-h-[42px] items-center justify-center rounded-full bg-primary px-4 py-2 active:opacity-80"
             >
               <Text className="font-goat-semibold text-[14px] text-primary-foreground">
-                Submit answers
+                {gt("Submit answers")}
               </Text>
             </Pressable>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Open thread"
+              accessibilityLabel={gt("Open thread")}
               onPress={handleAction}
               className="min-h-[42px] items-center justify-center rounded-full bg-grouped-card px-4 py-2 active:opacity-80"
             >
-              <Text className="font-goat-medium text-[14px] text-foreground">Open thread</Text>
+              <Text className="font-goat-medium text-[14px] text-foreground">
+                {gt("Open thread")}
+              </Text>
             </Pressable>
           </View>
         </>
@@ -196,7 +254,7 @@ function DemoInboxCard(props: {
           <Text className="text-[14px] leading-5 text-foreground-muted">{item.detail}</Text>
           <View className="flex-row items-center gap-2 pt-1">
             <TextInput
-              accessibilityLabel="6-digit sign-in code"
+              accessibilityLabel={gt("6-digit sign-in code")}
               value={codeValue}
               onChangeText={setCodeValue}
               keyboardType="number-pad"
@@ -207,11 +265,13 @@ function DemoInboxCard(props: {
             />
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Send code securely"
+              accessibilityLabel={gt("Send code securely")}
               onPress={handleAction}
               className="min-h-[44px] items-center justify-center rounded-full bg-primary px-4 py-2 active:opacity-80"
             >
-              <Text className="font-goat-semibold text-[14px] text-primary-foreground">Send</Text>
+              <Text className="font-goat-semibold text-[14px] text-primary-foreground">
+                {gt("Send")}
+              </Text>
             </Pressable>
           </View>
         </>
@@ -222,8 +282,9 @@ function DemoInboxCard(props: {
 
 /**
  * GOAT 2 Inbox Tab:
- * Scannable Grouped Inbox by default (machine + kind filter pills, 1-tap inline actions,
- * optional Focus view toggle) with unreachable machines collapsed into 1 compact banner.
+ * Scannable Grouped Inbox by default (machine + kind filter pills, single-open inline
+ * accordion with staged Approve/Decline undo, optional Focus view toggle) with unreachable
+ * machines collapsed into 1 compact banner.
  */
 export function InboxTabScreen(props: { readonly onOpenAccountMenu: () => void }) {
   const gt = useSafeGT();
@@ -258,7 +319,7 @@ export function InboxTabScreen(props: { readonly onOpenAccountMenu: () => void }
           {badgeCount > 0 ? (
             <View
               testID="inbox-header-badge"
-              accessibilityLabel={`${badgeCount} pending`}
+              accessibilityLabel={gt("{count} pending", { count: badgeCount })}
               className="min-w-[22px] items-center justify-center rounded-full bg-primary px-1.5 py-0.5"
             >
               <Text
@@ -314,6 +375,9 @@ function FocusedInboxContent(props: {
   const [machineFilterId, setMachineFilterId] = useState<EnvironmentId | null>(null);
   const [fleetSheetOpen, setFleetSheetOpen] = useState(false);
   const [unreachableExpanded, setUnreachableExpanded] = useState(false);
+  const [expandedItemId, setExpandedItemId] = useState<string | null>(null);
+  const [pendingInlineApproval, setPendingInlineApproval] =
+    useState<PendingInlineApproval | null>(null);
 
   const {
     state,
@@ -336,6 +400,107 @@ function FocusedInboxContent(props: {
     onSelectOption,
     onChangeCustomAnswer,
   } = useDecisionInbox(props.session, props.isFocused, useDecisionInboxSideChat());
+
+  const pendingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingRef = useRef<PendingInlineApproval | null>(null);
+  const onRespondRef = useRef(onRespond);
+  const setSelectedRef = useRef(props.session?.setSelected);
+  onRespondRef.current = onRespond;
+  setSelectedRef.current = props.session?.setSelected;
+
+  const commitPendingInlineApproval = (
+    pending: PendingInlineApproval,
+    options?: { readonly skipSelectNext?: boolean },
+  ) => {
+    if (pendingTimerRef.current !== null) {
+      clearTimeout(pendingTimerRef.current);
+      pendingTimerRef.current = null;
+    }
+    if (pendingRef.current === pending) {
+      pendingRef.current = null;
+      setPendingInlineApproval(null);
+    }
+    void onRespondRef.current(pending.requestId, pending.decision);
+    if (!options?.skipSelectNext && pending.nextItem !== null) {
+      setSelectedRef.current?.(pending.nextItem);
+    }
+  };
+
+  // Flush any staged approval if the user navigates away before the undo window expires.
+  // oxlint-disable-next-line goat/react-effect-budget -- flushes staged inline approval on unmount
+  useEffect(
+    () => () => {
+      if (pendingTimerRef.current !== null) {
+        clearTimeout(pendingTimerRef.current);
+        pendingTimerRef.current = null;
+      }
+      const pending = pendingRef.current;
+      if (pending !== null) {
+        pendingRef.current = null;
+        void onRespondRef.current(pending.requestId, pending.decision);
+      }
+    },
+    [],
+  );
+
+  const stageInlineApproval = (
+    item: Extract<DecisionItem, { readonly kind: "approval" }>,
+    decision: ProviderApprovalDecision,
+    title: string,
+    nextItem: DecisionItem | null,
+  ) => {
+    if (Platform.OS === "ios") {
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    }
+    // Commit any previously staged approval before moving focus to the newly acted-on row.
+    if (pendingRef.current !== null) {
+      commitPendingInlineApproval(pendingRef.current, { skipSelectNext: true });
+    }
+    setSelectedRef.current?.(item);
+
+    const staged: PendingInlineApproval = {
+      itemId: item.id,
+      item,
+      requestId: item.request.requestId,
+      decision,
+      title,
+      nextItem,
+    };
+    pendingRef.current = staged;
+    setPendingInlineApproval(staged);
+    // Collapse acted-on row and auto-expand the next item in the group.
+    setExpandedItemId(nextItem?.id ?? null);
+    pendingTimerRef.current = setTimeout(() => {
+      if (pendingRef.current === staged) {
+        commitPendingInlineApproval(staged);
+      }
+    }, INLINE_APPROVAL_UNDO_MS);
+  };
+
+  const undoPendingInlineApproval = () => {
+    const pending = pendingRef.current;
+    if (pending === null) return;
+    if (pendingTimerRef.current !== null) {
+      clearTimeout(pendingTimerRef.current);
+      pendingTimerRef.current = null;
+    }
+    pendingRef.current = null;
+    setPendingInlineApproval(null);
+    setSelectedRef.current?.(pending.item);
+    setExpandedItemId(pending.itemId);
+  };
+
+  const toggleGroupedRow = (item: DecisionItem) => {
+    if (expandedItemId === item.id) {
+      setExpandedItemId(null);
+      return;
+    }
+    if (pendingRef.current !== null) {
+      commitPendingInlineApproval(pendingRef.current, { skipSelectNext: true });
+    }
+    setSelectedRef.current?.(item);
+    setExpandedItemId(item.id);
+  };
 
   const thread = useThreadShell(current?.ref ?? null);
   const project = useProject(
@@ -403,7 +568,7 @@ function FocusedInboxContent(props: {
     return true;
   });
 
-  // Group secondary items by machine for scannable Grouped Inbox
+  // Group items by machine for scannable Grouped Inbox
   const groupedMachineMap = new Map<
     string,
     {
@@ -446,14 +611,14 @@ function FocusedInboxContent(props: {
     : current === null && !partial && unlistedApprovals === 0;
   const countLabel = props.demo.enabled
     ? props.demo.inbox.length > 0
-      ? `${props.demo.inbox.length} need you`
+      ? gt("{count} need you", { count: props.demo.inbox.length })
       : null
     : partial && queue.length > 0
-      ? `${queue.length} loaded`
+      ? gt("{count} loaded", { count: queue.length })
       : displayCount > 0
-        ? `${displayCount} need you`
+        ? gt("{count} need you", { count: displayCount })
         : queue.length > 0
-          ? `${queue.length} with agents`
+          ? gt("{count} with agents", { count: queue.length })
           : null;
 
   const uniqueErrorEnvCount = new Set(
@@ -500,6 +665,24 @@ function FocusedInboxContent(props: {
   const onlineMachineCount = computeFleetCounts(fleetMachines).online;
   const activeMachineLabel =
     machineFilterId !== null ? resolveMachineLabel(machineFilterId) : null;
+
+  const itemTitleOf = (item: DecisionItem): string =>
+    item.kind === "approval"
+      ? (item.request.appName ?? item.request.detail ?? gt("Approval needed"))
+      : item.kind === "user_input"
+        ? (item.request.questions[0]?.question ?? gt("Question waiting"))
+        : item.kind === "decision"
+          ? item.decision.title
+          : item.handoff.title;
+
+  const itemKindLabelOf = (item: DecisionItem): string =>
+    item.kind === "approval"
+      ? gt("Approval")
+      : item.kind === "user_input"
+        ? gt("Question")
+        : item.kind === "decision"
+          ? gt("Decision")
+          : gt("Handoff");
 
   return (
     <KeyboardAvoidingView automaticOffset behavior="padding" className="flex-1">
@@ -674,7 +857,7 @@ function FocusedInboxContent(props: {
 
               {paused ? (
                 <Text className="text-sm text-foreground-muted">
-                  Checking this decision before you answer.
+                  {gt("Checking this decision before you answer.")}
                 </Text>
               ) : null}
 
@@ -721,7 +904,7 @@ function FocusedInboxContent(props: {
                   {showUnreachableDetails ? (
                     <View className="gap-3 border-t border-border pt-3">
                       <Text accessibilityRole="alert" className="text-sm text-danger-foreground">
-                        Some machines could not be reached.
+                        {gt("Some machines could not be reached.")}
                       </Text>
                       {state.errors.map(({ ref, message }) => (
                         <View
@@ -730,20 +913,32 @@ function FocusedInboxContent(props: {
                         >
                           <Text className="text-xs text-foreground-muted">{message}</Text>
                           <Button
-                            label="Open thread"
+                            label={gt("Open thread")}
                             tone="secondary"
                             onPress={() => selectDetail({ name: "Thread", params: ref })}
                           />
                         </View>
                       ))}
-                      <Button label="Retry" tone="secondary" onPress={retry} />
+                      <Button label={gt("Retry")} tone="secondary" onPress={retry} />
                     </View>
                   ) : null}
                 </View>
               ) : null}
 
-              {/* Active item card (1-tap inline actions) */}
-              {current && currentMatchesFilters ? (
+              {/* Empty filter state */}
+              {filteredQueue.length === 0 && queue.length > 0 ? (
+                <View className="rounded-[20px] border border-border bg-card p-5">
+                  <Text className="font-goat-semibold text-[15px] text-foreground">
+                    {gt("No matching requests")}
+                  </Text>
+                  <Text className="mt-1 text-sm text-foreground-muted">
+                    {gt("Clear the machine or type filter to see all pending requests.")}
+                  </Text>
+                </View>
+              ) : null}
+
+              {/* Focus View (single active item card) */}
+              {viewMode === "focus" && current && currentMatchesFilters ? (
                 <View key={current.id} className="gap-3">
                   <View className="flex-row items-center gap-2 px-1">
                     <View className="size-2 rounded-full bg-attention" />
@@ -752,31 +947,36 @@ function FocusedInboxContent(props: {
                       numberOfLines={1}
                       className="min-w-0 flex-1 text-xs font-medium text-foreground-muted"
                     >
-                      {thread?.title ?? current.routing.threadTitle ?? "GOAT"} ·{" "}
+                      {thread?.title ?? current.routing.threadTitle ?? gt("GOAT")} ·{" "}
                       {connection?.environmentLabel ?? String(current.ref.environmentId)}
                     </Text>
                     <Text tabular className="text-xs text-foreground-muted">
-                      {position > 0 ? `${position} of ${queue.length}` : "Checking…"}
+                      {position > 0
+                        ? gt("{position} of {total}", { position, total: queue.length })
+                        : gt("Checking…")}
                     </Text>
                   </View>
 
                   {parentTitle ? (
                     <Text className="px-1 text-xs text-foreground-muted">
-                      Asked by an agent in {parentTitle}
+                      {gt("Asked by an agent in {title}", { title: parentTitle })}
                     </Text>
                   ) : null}
 
                   {current.routing.routedTo === "parent" ? (
                     <Text className="px-1 text-sm text-foreground-muted">
-                      {parentTitle ?? "Its parent agent"} is handling this first. You can still
-                      answer.
+                      {gt("{title} is handling this first. You can still answer.", {
+                        title: parentTitle ?? gt("Its parent agent"),
+                      })}
                     </Text>
                   ) : null}
 
                   {current.routing.escalation ? (
                     <Text className="px-1 text-sm text-foreground-muted">
-                      Handed to you by {current.routing.escalation.by}:{" "}
-                      {current.routing.escalation.reason}
+                      {gt("Handed to you by {by}: {reason}", {
+                        by: current.routing.escalation.by,
+                        reason: current.routing.escalation.reason,
+                      })}
                     </Text>
                   ) : null}
 
@@ -799,7 +999,7 @@ function FocusedInboxContent(props: {
                       />
                       {!canOperateThread && !paused ? (
                         <Text className="px-1 text-xs text-foreground-muted">
-                          This connection cannot answer decisions.
+                          {gt("This connection cannot answer decisions.")}
                         </Text>
                       ) : null}
                     </View>
@@ -813,7 +1013,7 @@ function FocusedInboxContent(props: {
                   ) : userInput ? (
                     <View className="gap-3 rounded-[20px] border border-border bg-card p-4">
                       <Text className="font-goat-semibold text-lg text-foreground">
-                        Answer to continue
+                        {gt("Answer to continue")}
                       </Text>
                       <PendingUserInputBody
                         environmentId={current.ref.environmentId}
@@ -833,7 +1033,7 @@ function FocusedInboxContent(props: {
                             submitBehavior={
                               question.initialAnswer !== undefined ? "newline" : undefined
                             }
-                            placeholder="Or type a custom answer"
+                            placeholder={gt("Or type a custom answer")}
                             onChangeText={(value) =>
                               onChangeCustomAnswer(userInput.requestId, question.id, value)
                             }
@@ -842,7 +1042,9 @@ function FocusedInboxContent(props: {
                         )}
                       />
                       <Button
-                        label={responding ? "Waiting for thread update…" : "Submit answers"}
+                        label={
+                          responding ? gt("Waiting for thread update…") : gt("Submit answers")
+                        }
                         fullWidth
                         tone={answers ? "primary" : "secondary"}
                         disabled={
@@ -856,7 +1058,7 @@ function FocusedInboxContent(props: {
                       />
                       {!canOperateThread && !paused ? (
                         <Text className="text-xs text-foreground-muted">
-                          This connection cannot submit answers.
+                          {gt("This connection cannot submit answers.")}
                         </Text>
                       ) : null}
                     </View>
@@ -870,36 +1072,29 @@ function FocusedInboxContent(props: {
 
                   <View className="flex-row items-center gap-2">
                     {queue.length > 1 || (position === 0 && queue.length > 0) ? (
-                      <Button label="Next" tone="secondary" disabled={responding} onPress={skip} />
+                      <Button
+                        label={gt("Next")}
+                        tone="secondary"
+                        disabled={responding}
+                        onPress={skip}
+                      />
                     ) : null}
                     <Button
-                      label="Open thread"
+                      label={gt("Open thread")}
                       tone="secondary"
                       onPress={() => selectDetail({ name: "Thread", params: current.ref })}
                     />
                   </View>
 
                   <Text className="px-1 text-xs text-foreground-muted">
-                    To answer with attachments, open the thread.
-                  </Text>
-                </View>
-              ) : filteredQueue.length === 0 && queue.length > 0 ? (
-                <View className="rounded-[20px] border border-border bg-card p-5">
-                  <Text className="font-goat-semibold text-[15px] text-foreground">
-                    {gt("No matching requests")}
-                  </Text>
-                  <Text className="mt-1 text-sm text-foreground-muted">
-                    {gt("Clear the machine or type filter to see all pending requests.")}
+                    {gt("To answer with attachments, open the thread.")}
                   </Text>
                 </View>
               ) : null}
 
-              {/* Grouped Queue overview (default Grouped Inbox view when > 1 item) */}
-              {viewMode === "grouped" && groupedByMachine.length > 0 && filteredQueue.length > 1 ? (
+              {/* Grouped Inbox with Single-Open Inline Accordion */}
+              {viewMode === "grouped" && groupedByMachine.length > 0 ? (
                 <View testID="inbox-grouped-list" className="gap-3 pt-1">
-                  <Text className="px-1 font-goat-medium text-xs text-foreground-muted">
-                    {gt("Up next by machine")}
-                  </Text>
                   {groupedByMachine.map((group) => (
                     <View
                       key={String(group.environmentId)}
@@ -918,51 +1113,318 @@ function FocusedInboxContent(props: {
                         </Text>
                       </View>
                       {group.items.map((item, index) => {
-                        const title =
+                        const title = itemTitleOf(item);
+                        const kindLabel = itemKindLabelOf(item);
+                        const isStagedUndo = pendingInlineApproval?.itemId === item.id;
+                        const isExpanded = !isStagedUndo && expandedItemId === item.id;
+                        const nextItemInGroup = group.items[index + 1] ?? null;
+
+                        if (isStagedUndo && pendingInlineApproval !== null) {
+                          const undoLabel =
+                            pendingInlineApproval.decision === "decline"
+                              ? gt("Declined · Undo")
+                              : gt("Approved · Undo");
+                          return (
+                            <View
+                              key={item.id}
+                              testID={`inbox-inline-undo-${item.id}`}
+                              accessibilityLiveRegion="polite"
+                              className={cn(
+                                "bg-grouped-card px-4 py-3",
+                                index > 0 ? "border-t border-border-subtle" : undefined,
+                              )}
+                            >
+                              <Pressable
+                                testID={`inbox-inline-undo-button-${item.id}`}
+                                accessibilityRole="button"
+                                accessibilityLabel={gt("Undo {title}", { title })}
+                                onPress={undoPendingInlineApproval}
+                                className="min-h-[36px] flex-row items-center justify-between gap-3 active:opacity-75"
+                              >
+                                <Text
+                                  numberOfLines={1}
+                                  className="min-w-0 flex-1 text-xs text-foreground-muted"
+                                >
+                                  {title}
+                                </Text>
+                                <Text className="font-goat-semibold text-xs text-foreground">
+                                  {undoLabel}
+                                </Text>
+                              </Pressable>
+                            </View>
+                          );
+                        }
+
+                        const itemApprovalOptions =
                           item.kind === "approval"
-                            ? item.request.appName ?? item.request.detail ?? gt("Approval needed")
-                            : item.kind === "user_input"
-                              ? item.request.questions[0]?.question ?? gt("Question waiting")
-                              : item.kind === "decision"
-                                ? item.decision.title
-                                : item.handoff.title;
-                        const kindLabel =
-                          item.kind === "approval"
-                            ? gt("Approval")
-                            : item.kind === "user_input"
-                              ? gt("Question")
-                              : item.kind === "decision"
-                                ? gt("Decision")
-                                : gt("Handoff");
+                            ? (item.request.options ?? defaultApprovalOptions(gt))
+                            : [];
+                        const approvalLive =
+                          item.kind === "approval" &&
+                          (item.request.responseCapability === undefined ||
+                            item.request.responseCapability === "live");
+                        const itemResponding = responding && current?.id === item.id;
+                        const itemError = current?.id === item.id ? error : null;
+
                         return (
                           <View
                             key={item.id}
                             className={cn(
-                              "flex-row items-center justify-between gap-3 px-4 py-3",
                               index > 0 ? "border-t border-border-subtle" : undefined,
                             )}
                           >
-                            <View className="min-w-0 flex-1 gap-0.5">
-                              <Text
-                                numberOfLines={1}
-                                className="font-goat-medium text-sm text-foreground"
-                              >
-                                {title}
-                              </Text>
-                              <Text numberOfLines={1} className="text-xs text-foreground-muted">
-                                {kindLabel} · {item.routing.threadTitle ?? "GOAT"}
-                              </Text>
-                            </View>
                             <Pressable
+                              testID={`inbox-group-row-${item.id}`}
                               accessibilityRole="button"
-                              accessibilityLabel={gt("Open {title}", { title })}
-                              onPress={() => selectDetail({ name: "Thread", params: item.ref })}
-                              className="min-h-[34px] items-center justify-center rounded-full border border-border bg-grouped-card px-3 py-1 active:opacity-80"
+                              accessibilityState={{ expanded: isExpanded }}
+                              accessibilityLabel={`${title}, ${kindLabel}`}
+                              onPress={() => toggleGroupedRow(item)}
+                              className="min-h-[56px] flex-row items-center justify-between gap-3 px-4 py-3 active:opacity-80"
                             >
-                              <Text className="font-goat-medium text-xs text-foreground">
-                                {gt("Open")}
-                              </Text>
+                              <View className="size-2 rounded-full bg-attention" />
+                              <View className="min-w-0 flex-1 gap-0.5">
+                                <Text
+                                  numberOfLines={1}
+                                  className="font-goat-medium text-sm text-foreground"
+                                >
+                                  {title}
+                                </Text>
+                                <Text
+                                  numberOfLines={1}
+                                  className="text-xs text-foreground-muted"
+                                >
+                                  {kindLabel} · {item.routing.threadTitle ?? gt("GOAT")}
+                                </Text>
+                              </View>
+                              <SymbolView
+                                name={isExpanded ? "chevron.up" : "chevron.down"}
+                                size={12}
+                                tintColorClassName="accent-icon-muted"
+                              />
                             </Pressable>
+
+                            {isExpanded ? (
+                              <View
+                                testID={`inbox-group-expanded-${item.id}`}
+                                className="gap-3 border-t border-border-subtle bg-card-alt px-4 py-3.5"
+                              >
+                                {item.routing.parentTitle ? (
+                                  <Text className="text-xs text-foreground-muted">
+                                    {gt("Asked by an agent in {title}", {
+                                      title: item.routing.parentTitle,
+                                    })}
+                                  </Text>
+                                ) : null}
+
+                                {item.routing.routedTo === "parent" ? (
+                                  <Text className="text-xs text-foreground-muted">
+                                    {gt("{title} is handling this first. You can still answer.", {
+                                      title: item.routing.parentTitle ?? gt("Its parent agent"),
+                                    })}
+                                  </Text>
+                                ) : null}
+
+                                {item.routing.escalation ? (
+                                  <Text className="text-xs text-foreground-muted">
+                                    {gt("Handed to you by {by}: {reason}", {
+                                      by: item.routing.escalation.by,
+                                      reason: item.routing.escalation.reason,
+                                    })}
+                                  </Text>
+                                ) : null}
+
+                                {item.kind === "approval" ? (
+                                  <View className="gap-3">
+                                    {item.request.detail || item.request.reason ? (
+                                      <View className="gap-1.5 rounded-2xl border border-border bg-screen px-3 py-2.5">
+                                        {item.request.detail ? (
+                                          <Text
+                                            selectable
+                                            className="font-mono text-xs leading-5 text-foreground"
+                                          >
+                                            {item.request.detail}
+                                          </Text>
+                                        ) : null}
+                                        {item.request.reason ? (
+                                          <Text className="text-xs text-foreground-muted">
+                                            {item.request.reason}
+                                          </Text>
+                                        ) : null}
+                                      </View>
+                                    ) : null}
+
+                                    <View className="flex-row flex-wrap gap-2">
+                                      {itemApprovalOptions.map((option) => {
+                                        const isPrimary = option.decision === "accept";
+                                        const buttonTestId =
+                                          option.decision === "accept"
+                                            ? `inbox-inline-approve-${item.id}`
+                                            : option.decision === "decline"
+                                              ? `inbox-inline-decline-${item.id}`
+                                              : `inbox-inline-option-${option.decision}-${item.id}`;
+                                        const optionDisabled =
+                                          !approvalLive ||
+                                          !canOperateThread ||
+                                          paused ||
+                                          itemResponding;
+                                        const label = localizedApprovalOptionLabel(option, gt);
+                                        return (
+                                          <Pressable
+                                            key={option.decision}
+                                            testID={buttonTestId}
+                                            accessibilityRole="button"
+                                            accessibilityLabel={label}
+                                            accessibilityState={{ disabled: optionDisabled }}
+                                            disabled={optionDisabled}
+                                            onPress={() =>
+                                              stageInlineApproval(
+                                                item,
+                                                option.decision,
+                                                title,
+                                                nextItemInGroup,
+                                              )
+                                            }
+                                            className={cn(
+                                              "min-h-[40px] items-center justify-center rounded-full px-4 py-2 active:opacity-80",
+                                              isPrimary
+                                                ? "bg-primary"
+                                                : "border border-border bg-grouped-card",
+                                              optionDisabled ? "opacity-50" : undefined,
+                                            )}
+                                          >
+                                            <Text
+                                              className={cn(
+                                                "text-xs",
+                                                isPrimary
+                                                  ? "font-goat-semibold text-primary-foreground"
+                                                  : "font-goat-medium text-foreground",
+                                              )}
+                                            >
+                                              {label}
+                                            </Text>
+                                          </Pressable>
+                                        );
+                                      })}
+                                    </View>
+
+                                    {!canOperateThread && !paused ? (
+                                      <Text className="text-xs text-foreground-muted">
+                                        {gt("This connection cannot respond to approvals.")}
+                                      </Text>
+                                    ) : null}
+                                  </View>
+                                ) : item.kind === "decision" ? (
+                                  <View className="gap-2">
+                                    <DecisionDurableCard
+                                      item={item}
+                                      draft={current?.id === item.id ? decisionDraft : undefined}
+                                      disabled={!canOperateThread || paused}
+                                      responding={itemResponding}
+                                      onChange={onChangeDecisionDraft}
+                                      onSubmit={(answer) => void onAnswerDecision(answer)}
+                                    />
+                                    {!canOperateThread && !paused ? (
+                                      <Text className="text-xs text-foreground-muted">
+                                        {gt("This connection cannot answer decisions.")}
+                                      </Text>
+                                    ) : null}
+                                  </View>
+                                ) : item.kind === "user_input" ? (
+                                  <View className="gap-3">
+                                    <PendingUserInputBody
+                                      environmentId={item.ref.environmentId}
+                                      threadId={item.ref.threadId}
+                                      workspaceRoot={
+                                        current?.id === item.id
+                                          ? (thread?.worktreePath ?? project?.workspaceRoot ?? null)
+                                          : null
+                                      }
+                                      pendingUserInput={item.request}
+                                      drafts={current?.id === item.id ? drafts : {}}
+                                      disabled={!canOperateThread || paused}
+                                      respondingUserInputId={
+                                        itemResponding ? item.request.requestId : null
+                                      }
+                                      onSelectOption={onSelectOption}
+                                      renderCustomAnswer={(question, draft, disabled) => (
+                                        <TextInput
+                                          accessibilityLabel={question.question}
+                                          value={draft?.customAnswer ?? ""}
+                                          editable={!disabled}
+                                          multiline={question.initialAnswer !== undefined}
+                                          submitBehavior={
+                                            question.initialAnswer !== undefined
+                                              ? "newline"
+                                              : undefined
+                                          }
+                                          placeholder={gt("Or type a custom answer")}
+                                          onChangeText={(value) =>
+                                            onChangeCustomAnswer(
+                                              item.request.requestId,
+                                              question.id,
+                                              value,
+                                            )
+                                          }
+                                          className="min-h-[48px] rounded-2xl border border-input-border bg-input px-3.5 py-2.5 font-sans text-sm text-foreground"
+                                        />
+                                      )}
+                                    />
+                                    <Button
+                                      label={
+                                        itemResponding
+                                          ? gt("Waiting for thread update…")
+                                          : gt("Submit answers")
+                                      }
+                                      fullWidth
+                                      tone={current?.id === item.id && answers ? "primary" : "secondary"}
+                                      disabled={
+                                        !canOperateThread ||
+                                        paused ||
+                                        itemResponding ||
+                                        current?.id !== item.id ||
+                                        answers === null ||
+                                        item.request.responseCapability === "not_resumable"
+                                      }
+                                      onPress={() => void onSubmit()}
+                                    />
+                                    {!canOperateThread && !paused ? (
+                                      <Text className="text-xs text-foreground-muted">
+                                        {gt("This connection cannot submit answers.")}
+                                      </Text>
+                                    ) : null}
+                                  </View>
+                                ) : (
+                                  <HumanHandoffCard
+                                    environmentId={item.ref.environmentId}
+                                    handoff={item.handoff}
+                                    inherited={false}
+                                    offline={paused}
+                                  />
+                                )}
+
+                                {itemError ? (
+                                  <Text
+                                    accessibilityRole="alert"
+                                    className="text-xs text-danger-foreground"
+                                  >
+                                    {itemError}
+                                  </Text>
+                                ) : null}
+
+                                {/* Secondary text link to open the full thread */}
+                                <Pressable
+                                  testID={`inbox-inline-open-thread-${item.id}`}
+                                  accessibilityRole="link"
+                                  accessibilityLabel={gt("Open thread")}
+                                  onPress={() => selectDetail({ name: "Thread", params: item.ref })}
+                                  className="self-start py-1 active:opacity-70"
+                                >
+                                  <Text className="font-goat-medium text-xs text-foreground-muted underline">
+                                    {gt("Open thread")}
+                                  </Text>
+                                </Pressable>
+                              </View>
+                            ) : null}
                           </View>
                         );
                       })}

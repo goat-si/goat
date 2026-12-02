@@ -29,9 +29,14 @@ import { installKeptSummaryPersistence } from "./features/goat-bot/keptPerComput
 import { mobileKeptSummaryPersistence } from "./features/goat-bot/keptSummaryPersistence";
 import { followKeptPerComputerCatalog } from "./features/goat-bot/useKeptPerComputer";
 import { subscribeComposerDraftModelReconciliation } from "./state/use-composer-drafts";
+import { useAtomValue } from "@effect/atom-react";
 import { environmentThreadShells, threadEnvironment } from "./state/threads";
-import { environmentShell, installHotShellPersistence } from "./state/shell";
-import { readHotShellSnapshotSync } from "./persistence/hot-shell-store";
+import {
+  environmentShell,
+  hotShellSnapshotAtom,
+  installHotShellPersistence,
+  refreshHotShellSnapshotAtom,
+} from "./state/shell";
 import { markInteractive } from "./lib/startupMetrics";
 import { OverlayPortalHost } from "./components/ui/OverlayPortal";
 import {
@@ -134,11 +139,10 @@ const SUBSCRIPTION_USAGE_DEFER_MS = 150;
 
 function SplashScreenCoordinator() {
   const { isReady } = useAppearancePreferences();
-  // Synchronous L1 hot-shell read (0 awaits) warms the cache before first paint.
-  const [hotShellReady] = useState(() => {
-    readHotShellSnapshotSync();
-    return true;
-  });
+  // Synchronous L1 hot-shell hydration (0 awaits) populates hotShellSnapshotAtom before first paint.
+  const [bootstrappedHotShell] = useState(() => refreshHotShellSnapshotAtom(appAtomRegistry));
+  const liveHotShell = useAtomValue(hotShellSnapshotAtom);
+  const hotShellReady = (liveHotShell ?? bootstrappedHotShell) !== null;
   const homeRowsPending = useLaunchSplashHomeRowsPending();
   const [waitEnded, setWaitEnded] = useState(false);
   const hidden = useRef(false);

@@ -2,11 +2,23 @@ import { useAtomValue } from "@effect/atom-react";
 import { useMemo } from "react";
 import { Atom } from "effect/reactivity";
 
-import { environmentShell, environmentShellSummaryAtom, liveMachineIdsAtom } from "./shell";
-import { isEnvironmentShellPending, projectWorkspaceState } from "./workspaceModel";
+import {
+  environmentShell,
+  environmentShellSummaryAtom,
+  hotShellEnvironmentsAtom,
+  liveMachineIdsAtom,
+  mapHotShellMachineToWorkspaceEnvironment,
+} from "./shell";
+import {
+  isEnvironmentShellPending,
+  projectWorkspaceState,
+  type WorkspaceEnvironment,
+} from "./workspaceModel";
 import { environmentCatalog } from "../connection/catalog";
 import { environmentPresentations } from "./presentation";
 import { createWorkspaceConnectionAtoms } from "./workspace-connection-atoms";
+
+export { mapHotShellMachineToWorkspaceEnvironment };
 
 export const workspaceConnections = createWorkspaceConnectionAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
@@ -25,8 +37,30 @@ const hasSyncingConnectedEnvironmentAtom = Atom.make((get) =>
   ),
 ).pipe(Atom.withLabel("mobile:has-syncing-connected-environment"));
 
+/**
+ * Falls back cleanly to Frame-0 hot-shell machines while the live catalog has not yet finished
+ * loading, and switches seamlessly to live projected environments once ready.
+ */
+export function resolveFrameZeroWorkspaceEnvironments(
+  projectedEnvironments: ReadonlyArray<WorkspaceEnvironment>,
+  hotShellEnvironments: ReadonlyArray<WorkspaceEnvironment>,
+  isReady: boolean,
+): ReadonlyArray<WorkspaceEnvironment> {
+  if (projectedEnvironments.length === 0 && !isReady && hotShellEnvironments.length > 0) {
+    return hotShellEnvironments;
+  }
+  return projectedEnvironments;
+}
+
 export function useWorkspaceEnvironments() {
-  return useAtomValue(workspaceConnections.environmentsAtom);
+  const isReady = useConnectionsReady();
+  const projectedEnvironments = useAtomValue(workspaceConnections.environmentsAtom);
+  const hotShellEnvironments = useAtomValue(hotShellEnvironmentsAtom);
+  return resolveFrameZeroWorkspaceEnvironments(
+    projectedEnvironments,
+    hotShellEnvironments,
+    isReady,
+  );
 }
 
 export function useWorkspaceConnectionState() {
@@ -40,8 +74,19 @@ export function useConnectionsReady() {
 export function useWorkspaceState() {
   const isReady = useConnectionsReady();
   const networkStatus = useAtomValue(environmentCatalog.networkStatusValueAtom);
-  const projectedEnvironments = useWorkspaceEnvironments();
+  const projectedEnvironments = useAtomValue(workspaceConnections.environmentsAtom);
+  const hotShellEnvironments = useAtomValue(hotShellEnvironmentsAtom);
+  const effectiveEnvironments = resolveFrameZeroWorkspaceEnvironments(
+    projectedEnvironments,
+    hotShellEnvironments,
+    isReady,
+  );
   const scopedEnvironments = useAtomValue(workspaceConnections.scopedEnvironmentsAtom);
+  const effectiveScopedEnvironments = resolveFrameZeroWorkspaceEnvironments(
+    scopedEnvironments,
+    hotShellEnvironments,
+    isReady,
+  );
   const shellSummary = useAtomValue(environmentShellSummaryAtom);
   const hasSyncingConnectedEnvironment = useAtomValue(hasSyncingConnectedEnvironmentAtom);
   const state = useMemo(
@@ -49,24 +94,24 @@ export function useWorkspaceState() {
       ...projectWorkspaceState({
         isReady,
         networkStatus,
-        environments: scopedEnvironments,
+        environments: effectiveScopedEnvironments,
         shellSummary,
         hasSyncingConnectedEnvironment,
       }),
-      hasConnections: projectedEnvironments.length > 0,
+      hasConnections: effectiveEnvironments.length > 0,
     }),
     [
       isReady,
       networkStatus,
-      projectedEnvironments.length,
-      scopedEnvironments,
+      effectiveEnvironments.length,
+      effectiveScopedEnvironments,
       shellSummary,
       hasSyncingConnectedEnvironment,
     ],
   );
 
   return {
-    environments: projectedEnvironments,
+    environments: effectiveEnvironments,
     state,
   };
 }

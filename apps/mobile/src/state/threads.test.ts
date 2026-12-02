@@ -7,7 +7,11 @@ import {
   type NetworkStatus,
   type PreparedConnection,
 } from "@goat/client-runtime/connection";
-import { Persistence } from "@goat/client-runtime/platform";
+import {
+  encodeStoredThreadSnapshot,
+  Persistence,
+} from "@goat/client-runtime/platform";
+import type { EnvironmentCatalogState } from "@goat/client-runtime/state/connections";
 import {
   ThreadSnapshotLoader,
   type EnvironmentThreadState,
@@ -29,13 +33,20 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
-import { AtomRegistry } from "effect/reactivity";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { vi } from "vite-plus/test";
 
 import { v2Projection } from "../../../../packages/v1/client-runtime/src/state/orchestrationV2TestFixtures";
 import type { WsRpcProtocolClient } from "../../../../packages/v1/client-runtime/src/rpc/protocol";
 import type { RpcSession } from "@goat/client-runtime/rpc/session";
 import { threadRouteIsHydrating } from "../features/threads/thread-route-hydration";
+import {
+  defaultHotShellKvStore,
+  HOT_SHELL_SCHEMA_VERSION,
+  resetHotShellStoreForTests,
+  type HotShellSnapshot,
+} from "../persistence/hot-shell-store";
+import * as MobileDatabase from "../persistence/mobile-database";
 import type { QueuedThreadMessage } from "./thread-outbox-model";
 
 const testRuntime = vi.hoisted(() => ({
@@ -45,7 +56,15 @@ const testRuntime = vi.hoisted(() => ({
         | Persistence.EnvironmentCacheStore
         | ThreadSnapshotLoader
       >
+    | Layer.Layer<
+        | EnvironmentRegistry.EnvironmentRegistry
+        | Persistence.EnvironmentCacheStore
+        | ThreadSnapshotLoader
+        | MobileDatabase.MobileDatabase
+      >
     | undefined,
+  catalogAtom: undefined as Atom.Writable<EnvironmentCatalogState> | undefined,
+  hotShellAtom: undefined as Atom.Writable<HotShellSnapshot | null> | undefined,
 }));
 
 vi.mock("../connection/runtime", async () => {
@@ -60,8 +79,35 @@ vi.mock("../connection/runtime", async () => {
     ),
   };
 });
-vi.mock("../connection/catalog", () => ({ environmentCatalog: {} }));
-vi.mock("./shell", () => ({ environmentShell: {} }));
+vi.mock("../connection/catalog", async () => {
+  const { AsyncResult, Atom } = await import("effect/reactivity");
+  return {
+    environmentCatalog: {
+      get catalogValueAtom() {
+        if (!testRuntime.catalogAtom) {
+          testRuntime.catalogAtom = Atom.make<EnvironmentCatalogState>({
+            isReady: false,
+            entries: new Map(),
+          });
+        }
+        return testRuntime.catalogAtom;
+      },
+      stateAtom: () => Atom.make(AsyncResult.success(AVAILABLE_CONNECTION_STATE)),
+    },
+  };
+});
+vi.mock("./shell", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return {
+    environmentShell: {},
+    get hotShellSnapshotAtom() {
+      if (!testRuntime.hotShellAtom) {
+        testRuntime.hotShellAtom = Atom.make<HotShellSnapshot | null>(null);
+      }
+      return testRuntime.hotShellAtom;
+    },
+  };
+});
 vi.mock("./presentation", () => ({ environmentPresentations: {} }));
 // Home's part of the hide set reads the saved bot; goatBotHomeThreadHiding.test.tsx covers it.
 vi.mock("./goatBotHomeEnvironment", () => ({ mobileGoatBotHomeEnvironmentIdAtom: null }));
@@ -92,8 +138,14 @@ const snapshot: OrchestrationV2ThreadDetailSnapshot = {
 
 const setup = Effect.fn("MobileThreadTest.setup")(function* (options?: {
   readonly cacheRead?: Effect.Effect<Option.Option<OrchestrationV2ThreadDetailSnapshot>>;
+  readonly database?: MobileDatabase.MobileDatabase["Service"];
 }) {
   vi.resetModules();
+  testRuntime.catalogAtom = Atom.make<EnvironmentCatalogState>({
+    isReady: false,
+    entries: new Map(),
+  });
+  testRuntime.hotShellAtom = Atom.make<HotShellSnapshot | null>(null);
   const target = new PrimaryConnectionTarget({
     environmentId,
     label: "Test environment",
@@ -158,7 +210,7 @@ const setup = Effect.fn("MobileThreadTest.setup")(function* (options?: {
       Stream.provideService(stream, EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
   });
   const availableThreads = new Set<ThreadId>();
-  testRuntime.layer = Layer.mergeAll(
+  const baseLayer = Layer.mergeAll(
     Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, registryService),
     Layer.succeed(
       Persistence.EnvironmentCacheStore,
@@ -191,6 +243,10 @@ const setup = Effect.fn("MobileThreadTest.setup")(function* (options?: {
       }),
     ),
   );
+  testRuntime.layer =
+    options?.database !== undefined
+      ? Layer.mergeAll(baseLayer, Layer.succeed(MobileDatabase.MobileDatabase, options.database))
+      : baseLayer;
   const [registryModule, threads, outbox, pending, sharedThreads] = yield* Effect.promise(() =>
     Promise.all([
       import("./atom-registry"),
@@ -346,5 +402,122 @@ describe("environmentThreadDetails", () => {
       expect(state.status).toBe("live");
       expect(Option.getOrThrow(state.data).thread).toEqual(v2Projection.thread);
     }),
+  );
+
+  it.effect(
+    "synthesizes Frame-0 steadyNavigationThreadShellsAtom rows from hotShellSnapshotAtom.cards sorted newest-first",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* setup();
+        h.registry.set(testRuntime.hotShellAtom!, {
+          schemaVersion: HOT_SHELL_SCHEMA_VERSION,
+          savedAt: 1_700_000_000_000,
+          lastRoute: "Home",
+          activeMachineId: String(environmentId),
+          machines: [],
+          cards: [
+            {
+              environmentId: String(environmentId),
+              threadId: "cached-older",
+              projectId: "project-1",
+              title: "Older cached thread",
+              status: "idle",
+              updatedAtMs: 1_700_000_000_100,
+            },
+            {
+              environmentId: String(environmentId),
+              threadId: "cached-newer",
+              projectId: "project-1",
+              title: "Newer waiting thread",
+              status: "waiting",
+              updatedAtMs: 1_700_000_000_900,
+              preview: "Waiting on user",
+            },
+          ],
+          pinnedBots: [],
+          inboxCounts: { needsYou: 1, unread: 0, pendingApprovals: 0 },
+          cursors: {},
+          composerDrafts: {},
+          outboxCount: 0,
+        });
+
+        const shells = h.registry.get(h.threads.steadyNavigationThreadShellsAtom);
+        expect(shells.map((row) => row.id)).toEqual([
+          ThreadId.make("cached-newer"),
+          ThreadId.make("cached-older"),
+        ]);
+        expect(shells[0]?.title).toBe("Newer waiting thread");
+        expect(shells[0]?.hasActionableProposedPlan).toBe(true);
+        expect(shells[0]?.source.latestVisibleMessage?.text).toBe("Waiting on user");
+      }),
+  );
+
+  it.effect(
+    "dedupes bounded L2 tail-page hydration on startOpeningEnvironmentThread and exposes bootstrap cursor + snapshot",
+    () =>
+      Effect.gen(function* () {
+        resetHotShellStoreForTests();
+        const encoded = yield* encodeStoredThreadSnapshot({
+          environmentId,
+          threadId,
+          snapshot,
+        });
+        let tailQueries = 0;
+        const database = MobileDatabase.MobileDatabase.of({
+          loadNoteOutbox: Effect.succeed([]),
+          saveNoteOutbox: () => Effect.void,
+          removeNoteOutbox: () => Effect.void,
+          loadCache: () => Effect.succeed(Option.none()),
+          loadTailCachePage: (input) =>
+            Effect.sync(() => {
+              tailQueries += 1;
+              return [
+                {
+                  environmentId: input.environmentId ?? environmentId,
+                  cacheKey: String(threadId),
+                  payload: encoded,
+                  updatedAt: 1_700_000_000_555,
+                },
+              ];
+            }),
+          listCache: () => Effect.succeed([]),
+          saveCache: () => Effect.void,
+          removeCache: () => Effect.void,
+          sweepBotSummaryCache: () => Effect.void,
+          deleteBotSummaryCache: () => Effect.void,
+          clearCacheKind: () => Effect.void,
+          clearEnvironmentCache: () => Effect.void,
+          clearAllCaches: Effect.void,
+          inspectCaches: Effect.succeed([]),
+          loadPreferencesJson: Effect.succeed(Option.none()),
+          savePreferencesJson: () => Effect.void,
+        });
+
+        const h = yield* setup({ database });
+        h.threads.resetCachedThreadTailHydrationForTests(h.registry);
+        defaultHotShellKvStore.setStringSync(
+          `goat2:thread-cursor:${environmentId}:${threadId}`,
+          JSON.stringify({ epoch: "epoch-t1", seq: 21 }),
+        );
+
+        h.availableThreads.add(threadId);
+        // Calling twice for the same environment must run only one bounded SQLite tail query.
+        h.threads.startOpeningEnvironmentThread(environmentId, threadId);
+        h.threads.startOpeningEnvironmentThread(environmentId, threadId);
+        yield* Effect.promise(() =>
+          h.threads.hydrateEnvironmentThreadTailCache(environmentId, { registry: h.registry }),
+        );
+        yield* settle;
+
+        expect(tailQueries).toBe(1);
+        const bootstrap = h.threads.getCachedThreadBootstrapState(environmentId, threadId, {
+          registry: h.registry,
+          kv: defaultHotShellKvStore,
+        });
+        expect(bootstrap.tailHydrated).toBe(true);
+        expect(bootstrap.persistedCursor).toEqual({ epoch: "epoch-t1", seq: 21 });
+        expect(bootstrap.cachedUpdatedAt).toBe(1_700_000_000_555);
+        expect(bootstrap.cachedSnapshot?.projection.thread.id).toBe(threadId);
+      }),
   );
 });

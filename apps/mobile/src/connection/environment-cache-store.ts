@@ -20,11 +20,15 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import { scopedThreadKey } from "../lib/scopedEntities";
+import { readHotShellSnapshotSync } from "../persistence/hot-shell-store";
 import * as MobileDatabase from "../persistence/mobile-database";
 import {
   attachProjectFaviconDatabase,
   projectFaviconDatabaseCache,
 } from "../lib/projectFaviconDatabaseCache";
+import { appAtomRegistry } from "../state/atom-registry";
+import { threadOutboxManager } from "../state/thread-outbox";
 import { decodeStoredShellSnapshot } from "./shell-cache-decoding";
 
 const ShellMetaJson = Schema.fromJsonString(Persistence.ShellSnapshotMeta);
@@ -470,7 +474,15 @@ export const hydrateCachedThreadTailPage = Effect.fn(
   readonly limit?: number;
   readonly beforeUpdatedAt?: number;
 }) {
-  const database = yield* MobileDatabase.MobileDatabase;
+  const databaseOption = yield* Effect.serviceOption(MobileDatabase.MobileDatabase);
+  if (Option.isNone(databaseOption)) {
+    return {
+      entries: [],
+      nextBeforeUpdatedAt: null,
+      hasMore: false,
+    } satisfies CachedThreadTailPage;
+  }
+  const database = databaseOption.value;
   const requestedLimit = Math.max(
     1,
     Math.min(
@@ -522,4 +534,59 @@ export const pruneEnvironmentCache = Effect.fn("MobileEnvironmentCache.pruneEnvi
   },
 );
 
-export const layer = Layer.effect(Persistence.EnvironmentCacheStore, make());
+/**
+ * Collects live queued outbox thread keys and pinned/waiting hot-shell keys in
+ * `${environmentId}:${threadId}` format so SQLite LRU pruning never evicts them.
+ */
+export function collectDefaultProtectedThreadKeys(): ProtectedThreadKeysProvider {
+  const queuedOutboxThreadKeys = new Set<string>();
+  const pinnedBotThreadKeys = new Set<string>();
+  const needsYouThreadKeys = new Set<string>();
+
+  try {
+    const queuedByThread = appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom);
+    for (const [threadKey, queue] of Object.entries(queuedByThread)) {
+      if (queue.length === 0) continue;
+      if (threadKey.length > 0) {
+        queuedOutboxThreadKeys.add(threadKey);
+      }
+      for (const message of queue) {
+        queuedOutboxThreadKeys.add(scopedThreadKey(message.environmentId, message.threadId));
+      }
+    }
+  } catch {
+    // Non-fatal: skip outbox keys if the registry was already disposed.
+  }
+
+  try {
+    const hotShell = readHotShellSnapshotSync();
+    if (hotShell !== null) {
+      for (const bot of hotShell.pinnedBots) {
+        if (bot.pinned) {
+          pinnedBotThreadKeys.add(`${bot.environmentId}:${bot.botId}`);
+        }
+      }
+      for (const card of hotShell.cards) {
+        const key = `${card.environmentId}:${card.threadId}`;
+        if (card.status === "pinned") {
+          pinnedBotThreadKeys.add(key);
+        } else if (card.status === "waiting") {
+          needsYouThreadKeys.add(key);
+        }
+      }
+    }
+  } catch {
+    // Non-fatal: skip hot-shell keys if L1 storage is unavailable.
+  }
+
+  return {
+    queuedOutboxThreadKeys,
+    pinnedBotThreadKeys,
+    needsYouThreadKeys,
+  };
+}
+
+export const layer = Layer.effect(
+  Persistence.EnvironmentCacheStore,
+  make({ getProtectedThreadKeys: collectDefaultProtectedThreadKeys }),
+);

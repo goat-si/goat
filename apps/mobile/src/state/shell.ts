@@ -2,9 +2,12 @@ import {
   AVAILABLE_CONNECTION_STATE,
   presentConnectionState,
   type ConnectionCatalogEntry,
+  type EnvironmentConnectionPhase,
   type SupervisorConnectionState,
 } from "@goat/client-runtime/connection";
 import { enabledEnvironmentIds } from "@goat/client-runtime/state/connections";
+import { presentThreadShell, type EnvironmentThreadShell } from "@goat/client-runtime/state/models";
+import type { EnvironmentConnectionSummary } from "@goat/client-runtime/state/presentation";
 import {
   createEnvironmentShellAtoms,
   createEnvironmentSnapshotAtom,
@@ -14,18 +17,23 @@ import {
   type EnvironmentShellSummary,
 } from "@goat/client-runtime/state/shell";
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId } from "@goat/contracts";
+import {
+  EnvironmentId,
+  MessageId,
+  ProjectId,
+  ProviderInstanceId,
+  ThreadId,
+  type OrchestrationV2ThreadShell,
+} from "@goat/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 
 import { environmentCatalog } from "../connection/catalog";
+import type { GovernedMachineRef } from "../connection/mobile-socket-governor";
+import * as ConnectionRuntime from "../connection/runtime";
 import {
-  connectionAtomRuntime,
-  focusMobileMachine,
-  setMobileHomeEnvironment,
-} from "../connection/runtime";
-import {
+  defaultHotShellKvStore,
   HOT_SHELL_MAX_MACHINES,
   HOT_SHELL_SCHEMA_VERSION,
   readHotShellSnapshotSync,
@@ -35,6 +43,7 @@ import {
   type CompactMachineSummary,
   type CompactRouteKind,
   type HotShellCardSummary,
+  type HotShellKvStore,
   type HotShellSnapshot,
   type HotShellWriteResult,
 } from "../persistence/hot-shell-store";
@@ -65,13 +74,17 @@ export {
 
 export const HOT_SHELL_PERSIST_THROTTLE_MS = 500;
 
-export const shellEnvironment = createShellEnvironmentAtoms(connectionAtomRuntime);
-export const environmentShell = createEnvironmentShellAtoms(connectionAtomRuntime);
+export const shellEnvironment = createShellEnvironmentAtoms(
+  ConnectionRuntime.connectionAtomRuntime,
+);
+export const environmentShell = createEnvironmentShellAtoms(
+  ConnectionRuntime.connectionAtomRuntime,
+);
 export const environmentSnapshotAtom = createEnvironmentSnapshotAtom(environmentShell.stateAtom);
 
 registerMachineFocusHandler((environmentId) => {
   if (environmentId === null) {
-    focusMobileMachine(null, null);
+    ConnectionRuntime.focusMobileMachine(null, null);
     return;
   }
   const catalog = appAtomRegistry.get(environmentCatalog.catalogValueAtom);
@@ -82,7 +95,7 @@ registerMachineFocusHandler((environmentId) => {
       ? target.nodeId
       : String(environmentId);
   const name = target?.label ?? String(environmentId);
-  focusMobileMachine({ nodeId, name }, environmentId);
+  ConnectionRuntime.focusMobileMachine({ nodeId, name }, environmentId);
 });
 
 /**
@@ -99,6 +112,232 @@ export function refreshHotShellSnapshotAtom(
   const snapshot = readHotShellSnapshotSync();
   registry.set(hotShellSnapshotAtom, snapshot);
   return snapshot;
+}
+
+const GOAT2_SHELL_CURSOR_KEY_PREFIX = "goat2:shell-cursor:";
+const EMPTY_HOT_SHELL_ENVIRONMENTS: ReadonlyArray<EnvironmentConnectionSummary> = Object.freeze([]);
+const EMPTY_HOT_SHELL_THREAD_SHELLS: ReadonlyArray<EnvironmentThreadShell> = Object.freeze([]);
+const HOT_SHELL_PLACEHOLDER_PROVIDER = ProviderInstanceId.make("cached");
+const HOT_SHELL_PLACEHOLDER_MODEL = "cached";
+
+export interface PersistedShellWireCursor {
+  readonly epoch: string;
+  readonly cardSeq: number;
+  readonly remotes?: ReadonlyArray<{
+    readonly nodeId: string;
+    readonly epoch: string;
+    readonly cardSeq: number;
+  }>;
+}
+
+export interface SeededShellCursor {
+  readonly environmentId: EnvironmentId;
+  readonly cursor: string | null;
+  readonly persistedWireCursor: PersistedShellWireCursor | null;
+}
+
+/**
+ * Projects a compact L1 hot-shell machine entry into a lightweight WorkspaceEnvironment
+ * for Frame-0 machine pills/lists before the live connection catalog finishes hydrating.
+ */
+export function mapHotShellMachineToWorkspaceEnvironment(
+  machine: CompactMachineSummary,
+): EnvironmentConnectionSummary {
+  const connectionState: EnvironmentConnectionPhase =
+    machine.status === "offline"
+      ? "offline"
+      : machine.status === "error"
+        ? "error"
+        : machine.status === "online"
+          ? "connecting"
+          : "available";
+  return {
+    environmentId: EnvironmentId.make(machine.id),
+    environmentLabel: machine.name,
+    displayUrl: "",
+    isRelayManaged: machine.route === "relayed",
+    isEnabled: true,
+    connectionState,
+    connectionError: null,
+    connectionErrorTraceId: null,
+  };
+}
+
+/**
+ * Synthesizes a valid EnvironmentThreadShell row from a compact L1 hot-shell card
+ * so Home and Bots lists paint cached rows immediately on Frame 0.
+ */
+export function mapHotShellCardToThreadShell(card: HotShellCardSummary): EnvironmentThreadShell {
+  const environmentId = EnvironmentId.make(card.environmentId);
+  const threadId = ThreadId.make(card.threadId);
+  const projectId = ProjectId.make(card.projectId);
+  const updatedAt = DateTime.makeUnsafe(
+    Number.isFinite(card.updatedAtMs) && card.updatedAtMs > 0 ? card.updatedAtMs : 0,
+  );
+  const status =
+    card.status === "waiting" ? "waiting" : card.status === "active" ? "running" : "idle";
+  const latestVisibleMessage =
+    card.preview !== undefined && card.preview.length > 0
+      ? {
+          id: MessageId.make(`hot-shell:${card.threadId}`),
+          role: "assistant" as const,
+          text: card.preview,
+          updatedAt,
+        }
+      : null;
+
+  const wireShell: OrchestrationV2ThreadShell = {
+    id: threadId,
+    projectId,
+    title: card.title,
+    providerInstanceId: HOT_SHELL_PLACEHOLDER_PROVIDER,
+    modelSelection: {
+      instanceId: HOT_SHELL_PLACEHOLDER_PROVIDER,
+      model: HOT_SHELL_PLACEHOLDER_MODEL,
+    },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    activeProviderThreadId: null,
+    lineage: {
+      rootThreadId: threadId,
+      parentThreadId: null,
+      relationshipToParent: null,
+    },
+    forkedFrom: null,
+    createdBy: "user",
+    creationSource: "mobile",
+    latestRunId: null,
+    activeRunId: null,
+    status,
+    activityRunStatus: status === "idle" ? null : status,
+    pendingRuntimeRequest: null,
+    latestVisibleMessage,
+    latestUserMessageAt: updatedAt,
+    hasActionableProposedPlan: card.status === "waiting",
+    itemCount: 0,
+    visibleItemCount: 0,
+    createdAt: updatedAt,
+    updatedAt,
+    archivedAt: null,
+    settledOverride: null,
+    settledAt: null,
+    pinnedAt: card.status === "pinned" ? updatedAt : null,
+    lastVisitedAt: null,
+    deletedAt: null,
+  };
+
+  return presentThreadShell(environmentId, wireShell);
+}
+
+/** Frame-0 cached workspace environments hydrated synchronously from `hotShellSnapshotAtom`. */
+export const hotShellEnvironmentsAtom = Atom.make(
+  (get): ReadonlyArray<EnvironmentConnectionSummary> => {
+    const snapshot = get(hotShellSnapshotAtom);
+    if (snapshot === null || snapshot.machines.length === 0) {
+      return EMPTY_HOT_SHELL_ENVIRONMENTS;
+    }
+    return snapshot.machines.map(mapHotShellMachineToWorkspaceEnvironment);
+  },
+).pipe(Atom.withLabel("mobile-hot-shell-environments"));
+
+/** Frame-0 cached thread rows hydrated synchronously from `hotShellSnapshotAtom.cards` (newest first). */
+export const hotShellThreadShellsAtom = Atom.make(
+  (get): ReadonlyArray<EnvironmentThreadShell> => {
+    const snapshot = get(hotShellSnapshotAtom);
+    if (snapshot === null || snapshot.cards.length === 0) {
+      return EMPTY_HOT_SHELL_THREAD_SHELLS;
+    }
+    return [...snapshot.cards]
+      .sort((left, right) => right.updatedAtMs - left.updatedAtMs)
+      .map(mapHotShellCardToThreadShell);
+  },
+).pipe(Atom.withLabel("mobile-hot-shell-thread-shells"));
+
+/** Reads the cached shell cursor string for an environment from `hotShellSnapshotAtom` (0 awaits). */
+export function hotShellCursorForEnvironment(
+  environmentId: EnvironmentId,
+  registry: Pick<AtomRegistry.AtomRegistry, "get"> = appAtomRegistry,
+): string | null {
+  const snapshot = registry.get(hotShellSnapshotAtom) ?? readHotShellSnapshotSync();
+  const cursor = snapshot?.cursors[environmentId];
+  return typeof cursor === "string" && cursor.length > 0 ? cursor : null;
+}
+
+/** Reads the persisted structured wire shell cursor for an environment from synchronous KV storage. */
+export function readPersistedShellWireCursorSync(
+  environmentId: EnvironmentId,
+  kv: HotShellKvStore = defaultHotShellKvStore,
+): PersistedShellWireCursor | null {
+  try {
+    const raw = kv.getStringSync(`${GOAT2_SHELL_CURSOR_KEY_PREFIX}${environmentId}`);
+    if (raw === null || raw.trim() === "") return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
+    const record = parsed as Record<string, unknown>;
+    if (
+      typeof record.epoch !== "string" ||
+      typeof record.cardSeq !== "number" ||
+      !Number.isFinite(record.cardSeq)
+    ) {
+      return null;
+    }
+    if (record.remotes !== undefined) {
+      if (!Array.isArray(record.remotes)) return null;
+      const remotes: Array<{
+        readonly nodeId: string;
+        readonly epoch: string;
+        readonly cardSeq: number;
+      }> = [];
+      for (const item of record.remotes) {
+        if (
+          typeof item !== "object" ||
+          item === null ||
+          Array.isArray(item) ||
+          typeof (item as Record<string, unknown>).nodeId !== "string" ||
+          typeof (item as Record<string, unknown>).epoch !== "string" ||
+          typeof (item as Record<string, unknown>).cardSeq !== "number" ||
+          !Number.isFinite((item as Record<string, unknown>).cardSeq)
+        ) {
+          return null;
+        }
+        remotes.push({
+          nodeId: (item as Record<string, unknown>).nodeId as string,
+          epoch: (item as Record<string, unknown>).epoch as string,
+          cardSeq: (item as Record<string, unknown>).cardSeq as number,
+        });
+      }
+      return { epoch: record.epoch, cardSeq: record.cardSeq, remotes };
+    }
+    return { epoch: record.epoch, cardSeq: record.cardSeq };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Seeds the known initial shell cursor for an environment from synchronous L1 hot-shell
+ * state and persisted wire cursor KV storage (0 awaits).
+ */
+export function seedShellCursorFromHotShell(
+  environmentId: EnvironmentId,
+  options?: {
+    readonly registry?: Pick<AtomRegistry.AtomRegistry, "get">;
+    readonly kv?: HotShellKvStore;
+  },
+): SeededShellCursor {
+  const registry = options?.registry ?? appAtomRegistry;
+  const kv = options?.kv ?? defaultHotShellKvStore;
+  const persistedWireCursor = readPersistedShellWireCursorSync(environmentId, kv);
+  const hotShellCursor = hotShellCursorForEnvironment(environmentId, registry);
+  return {
+    environmentId,
+    cursor:
+      hotShellCursor ??
+      (persistedWireCursor !== null ? String(persistedWireCursor.cardSeq) : null),
+    persistedWireCursor,
+  };
 }
 
 function mapConnectionPhaseToMachineStatus(
@@ -229,6 +468,19 @@ export function buildHotShellSnapshotFromRegistry(
           ...(preview !== undefined && preview.length > 0 ? { preview } : {}),
         });
       }
+    } else {
+      const persistedCursor = readPersistedShellWireCursorSync(environmentId);
+      const fallbackCursor =
+        persistedCursor !== null
+          ? String(persistedCursor.cardSeq)
+          : previous?.cursors[environmentId];
+      if (fallbackCursor !== undefined && fallbackCursor.length > 0) {
+        cursors[environmentId] = fallbackCursor;
+        const parsedSeq = Number(fallbackCursor);
+        if (Number.isFinite(parsedSeq) && parsedSeq >= 0) {
+          summarySeq = Math.floor(parsedSeq);
+        }
+      }
     }
 
     machines.push({
@@ -300,9 +552,25 @@ export function persistHotShellSnapshot(
   }
 }
 
+/**
+ * Active live machine window capped at MAX_LIVE_MACHINES (1 focused + <= 2 pinned/recent).
+ */
+export const liveMachineIdsAtom = Atom.make((get): ReadonlyArray<EnvironmentId> => {
+  const catalog = get(environmentCatalog.catalogValueAtom);
+  if (!catalog.isReady) return [];
+  return selectLiveEnvironmentIds({
+    enabledIds: [...enabledEnvironmentIds(catalog)],
+    focusedId: get(focusedMachineIdAtom),
+    pinnedIds: get(pinnedMachineIdsAtom),
+    recentIds: get(recentMachineIdsAtom),
+    maxLiveMachines: MAX_LIVE_MACHINES,
+  });
+}).pipe(Atom.withLabel("mobile-live-machine-ids"));
+
 const hotShellPersistenceTriggerAtom = Atom.make((get) => {
   const catalog = get(environmentCatalog.catalogValueAtom);
   const focused = get(focusedMachineIdAtom);
+  const liveIds = get(liveMachineIdsAtom);
   const drafts = get(composerDraftsAtom);
   const outbox = get(threadOutboxManager.queuedMessagesByThreadKeyAtom);
   const enabledIds = [...enabledEnvironmentIds(catalog)].slice(0, HOT_SHELL_MAX_MACHINES);
@@ -316,7 +584,7 @@ const hotShellPersistenceTriggerAtom = Atom.make((get) => {
       conn,
     };
   });
-  return { catalogIsReady: catalog.isReady, focused, drafts, outbox, shells };
+  return { catalogIsReady: catalog.isReady, focused, liveIds, drafts, outbox, shells };
 }).pipe(Atom.withLabel("mobile-hot-shell-persistence-trigger"));
 
 /**
@@ -373,13 +641,45 @@ export function installHotShellPersistence(
     const key = `${resolvedHub ?? ""}:${nodeId ?? ""}`;
     if (key === lastHomeKey) return;
     lastHomeKey = key;
-    setMobileHomeEnvironment(resolvedHub, nodeId);
+    ConnectionRuntime.setMobileHomeEnvironment(resolvedHub, nodeId);
+  };
+
+  let lastVisibleKey: string | null = null;
+  const syncVisibleMachines = () => {
+    const catalog = registry.get(environmentCatalog.catalogValueAtom);
+    if (!catalog.isReady) return;
+    const liveIds = registry.get(liveMachineIdsAtom);
+    const visible: Array<GovernedMachineRef> = [];
+    for (const environmentId of liveIds) {
+      const entry = catalog.entries.get(environmentId);
+      if (entry === undefined) continue;
+      const target = entry.target;
+      const nodeId =
+        "nodeId" in target && typeof target.nodeId === "string"
+          ? target.nodeId
+          : String(environmentId);
+      visible.push({
+        nodeId,
+        name: target.label || String(environmentId),
+      });
+    }
+    const key = visible.map((machine) => `${machine.nodeId}:${machine.name}`).join("|");
+    if (key === lastVisibleKey) return;
+    lastVisibleKey = key;
+    if (
+      Object.prototype.hasOwnProperty.call(ConnectionRuntime, "setVisibleMobileMachines") &&
+      typeof ConnectionRuntime.setVisibleMobileMachines === "function"
+    ) {
+      ConnectionRuntime.setVisibleMobileMachines(visible);
+    }
   };
 
   syncHomeEnvironment();
+  syncVisibleMachines();
 
   const unsubscribe = registry.subscribe(hotShellPersistenceTriggerAtom, () => {
     syncHomeEnvironment();
+    syncVisibleMachines();
     scheduleWrite();
   });
 
@@ -394,23 +694,9 @@ export function installHotShellPersistence(
 }
 
 /**
- * Active live machine window capped at MAX_LIVE_MACHINES (1 focused + <= 2 pinned/recent).
- */
-export const liveMachineIdsAtom = Atom.make((get): ReadonlyArray<EnvironmentId> => {
-  const catalog = get(environmentCatalog.catalogValueAtom);
-  if (!catalog.isReady) return [];
-  return selectLiveEnvironmentIds({
-    enabledIds: [...enabledEnvironmentIds(catalog)],
-    focusedId: get(focusedMachineIdAtom),
-    pinnedIds: get(pinnedMachineIdsAtom),
-    recentIds: get(recentMachineIdsAtom),
-    maxLiveMachines: MAX_LIVE_MACHINES,
-  });
-}).pipe(Atom.withLabel("mobile-live-machine-ids"));
-
-/**
  * Shell summary strictly scoped to the live primary machines (Socket #1 Hub + focused/pinned,
- * capped at MAX_LIVE_MACHINES), never fanning out across 30 sleeping machines.
+ * capped at MAX_LIVE_MACHINES), never fanning out across 30 sleeping machines. Falls back to
+ * synchronous L1 `hotShellSnapshotAtom` on Frame 0 so cached launches avoid blocking skeletons.
  */
 export const environmentShellSummaryAtom = Atom.make((get): EnvironmentShellSummary => {
   const liveIds = get(liveMachineIdsAtom);
@@ -428,6 +714,14 @@ export const environmentShellSummaryAtom = Atom.make((get): EnvironmentShellSumm
     if (state.status === "live") hasLiveShell = true;
     if (firstError === null && Option.isSome(state.error)) {
       firstError = state.error.value;
+    }
+  }
+
+  if (!hasSnapshot) {
+    const hotShell = get(hotShellSnapshotAtom);
+    if (hotShell !== null && (hotShell.machines.length > 0 || hotShell.cards.length > 0)) {
+      hasSnapshot = true;
+      hasCachedShell = true;
     }
   }
 

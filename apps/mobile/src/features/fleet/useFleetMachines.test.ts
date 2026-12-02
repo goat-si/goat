@@ -1,0 +1,333 @@
+// @vitest-environment jsdom
+import { RegistryContext } from "@effect/atom-react";
+import {
+  EnvironmentId,
+  ProjectId,
+  ProviderInstanceId,
+  RunId,
+  ThreadId,
+  type OrchestrationV2ThreadShell,
+} from "@goat/contracts";
+import * as DateTime from "effect/DateTime";
+import { Atom, AtomRegistry } from "effect/reactivity";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+const mocks = vi.hoisted(() => {
+  const accessedIndexEnvs = new Set<string>();
+  const threadShellsAtomGetter = vi.fn(() => {
+    throw new Error("Unbounded environmentThreadShells.threadShellsAtom must never be read");
+  });
+
+  return {
+    accessedIndexEnvs,
+    threadShellsAtomGetter,
+    liveMachineIdsAtom: null as unknown as Atom.Writable<
+      ReadonlyArray<EnvironmentId>,
+      ReadonlyArray<EnvironmentId>
+    >,
+    summaryAtom: null as unknown as Atom.Writable<
+      {
+        readonly count: number;
+        readonly refs: ReadonlyArray<{
+          readonly environmentId: EnvironmentId;
+          readonly threadId: ThreadId;
+        }>;
+      },
+      {
+        readonly count: number;
+        readonly refs: ReadonlyArray<{
+          readonly environmentId: EnvironmentId;
+          readonly threadId: ThreadId;
+        }>;
+      }
+    >,
+    threadIndexByEnv: new Map<
+      string,
+      Atom.Writable<
+        ReadonlyMap<ThreadId, OrchestrationV2ThreadShell>,
+        ReadonlyMap<ThreadId, OrchestrationV2ThreadShell>
+      >
+    >(),
+    environmentThreadIndexAtom: null as unknown as (
+      environmentId: EnvironmentId,
+    ) => Atom.Writable<
+      ReadonlyMap<ThreadId, OrchestrationV2ThreadShell>,
+      ReadonlyMap<ThreadId, OrchestrationV2ThreadShell>
+    >,
+    workspaceEnvironments: [] as Array<{
+      readonly environmentId: EnvironmentId;
+      readonly environmentLabel: string;
+      readonly connectionState: string;
+      readonly isEnabled: boolean;
+    }>,
+  };
+});
+
+vi.mock("../../state/threads", async () => {
+  const { Atom: EffectAtom } = await import("effect/reactivity");
+  mocks.liveMachineIdsAtom = EffectAtom.make<ReadonlyArray<EnvironmentId>>([]);
+  mocks.summaryAtom = EffectAtom.make<{
+    readonly count: number;
+    readonly refs: ReadonlyArray<{
+      readonly environmentId: EnvironmentId;
+      readonly threadId: ThreadId;
+    }>;
+  }>({ count: 0, refs: [] });
+  mocks.environmentThreadIndexAtom = (environmentId: EnvironmentId) => {
+    const key = String(environmentId);
+    mocks.accessedIndexEnvs.add(key);
+    let atom = mocks.threadIndexByEnv.get(key);
+    if (!atom) {
+      atom = EffectAtom.make<ReadonlyMap<ThreadId, OrchestrationV2ThreadShell>>(new Map());
+      mocks.threadIndexByEnv.set(key, atom);
+    }
+    return atom;
+  };
+  return {
+    decisionInbox: {
+      summaryAtom: mocks.summaryAtom,
+    },
+    steadyLiveMachineIdsAtom: mocks.liveMachineIdsAtom,
+    environmentThreadShells: {
+      get threadShellsAtom() {
+        return mocks.threadShellsAtomGetter();
+      },
+      environmentThreadIndexAtom: mocks.environmentThreadIndexAtom,
+    },
+  };
+});
+
+vi.mock("../../state/workspace", () => ({
+  useWorkspaceState: () => ({ environments: mocks.workspaceEnvironments }),
+}));
+
+import {
+  HOT_SHELL_SCHEMA_VERSION,
+  resetHotShellStoreForTests,
+  writeHotShellSnapshotSync,
+} from "../../persistence/hot-shell-store";
+import { MAX_LIVE_MACHINES } from "../../state/steadyShells";
+import type { FleetMachineSummary } from "./fleetModel";
+import {
+  applyHotShellSummariesToNonLiveMachines,
+  createBoundedFleetThreadShellsAtom,
+  useFleetMachines,
+} from "./useFleetMachines";
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+function makeWireThreadShell(input: {
+  readonly id: string;
+  readonly status: "idle" | "running" | "waiting";
+  readonly withApproval?: boolean;
+}): OrchestrationV2ThreadShell {
+  const now = DateTime.makeUnsafe("2026-12-01T15:00:00.000Z");
+  const isActive = input.status === "running" || input.status === "waiting";
+  return {
+    id: ThreadId.make(input.id),
+    projectId: ProjectId.make("proj-1"),
+    title: `Thread ${input.id}`,
+    modelSelection: {
+      instanceId: ProviderInstanceId.make("prov-1"),
+      model: "gpt-5",
+    },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    latestTurnId: null,
+    latestRunId: isActive ? RunId.make("run-1") : null,
+    activeRunId: isActive ? RunId.make("run-1") : null,
+    activeProviderThreadId: null,
+    providerInstanceId: ProviderInstanceId.make("prov-1"),
+    status: input.status,
+    activityRunStatus: isActive ? input.status : null,
+    createdAt: now,
+    updatedAt: now,
+    archivedAt: null,
+    deletedAt: null,
+    pinnedAt: null,
+    lastVisitedAt: null,
+    latestUserMessageAt: null,
+    forkedFrom: null,
+    settledOverride: null,
+    settledAt: null,
+    itemCount: 1,
+    visibleItemCount: 1,
+    latestVisibleMessage: null,
+    hasActionableProposedPlan: false,
+    pendingRuntimeRequest: input.withApproval
+      ? {
+          requestId: "req-1" as never,
+          kind: "approval",
+          title: "Allow command",
+        }
+      : null,
+    lineage: {
+      parentThreadId: null,
+      relationshipToParent: null,
+      rootThreadId: null,
+    },
+    createdBy: "user",
+    creationSource: "mobile",
+  } as unknown as OrchestrationV2ThreadShell;
+}
+
+describe("useFleetMachines bounded fan-in", () => {
+  beforeEach(() => {
+    mocks.accessedIndexEnvs.clear();
+    mocks.threadShellsAtomGetter.mockClear();
+    mocks.threadIndexByEnv.clear();
+    mocks.workspaceEnvironments = [];
+    resetHotShellStoreForTests();
+  });
+
+  it("caps thread-index fan-in strictly at MAX_LIVE_MACHINES (3) even when 30 machines exist", () => {
+    const registry = AtomRegistry.make();
+    const allIds = Array.from({ length: 30 }, (_, index) =>
+      EnvironmentId.make(`machine-${String(index + 1).padStart(2, "0")}`),
+    );
+    const liveIdsAtom = Atom.make<ReadonlyArray<EnvironmentId>>(allIds);
+    const touched: string[] = [];
+    const indexByEnv = new Map<string, Atom.Atom<ReadonlyMap<ThreadId, OrchestrationV2ThreadShell>>>();
+    for (const id of allIds) {
+      const thread = makeWireThreadShell({ id: `t-${String(id)}`, status: "running" });
+      indexByEnv.set(String(id), Atom.make(new Map([[thread.id, thread]])));
+    }
+
+    const boundedAtom = createBoundedFleetThreadShellsAtom({
+      liveMachineIdsAtom: liveIdsAtom,
+      environmentThreadIndexAtom: (envId) => {
+        touched.push(String(envId));
+        return indexByEnv.get(String(envId)) ?? Atom.make(new Map());
+      },
+      maxLiveMachines: MAX_LIVE_MACHINES,
+    });
+
+    const result = registry.get(boundedAtom);
+    expect(result.liveMachineIds).toEqual(allIds.slice(0, MAX_LIVE_MACHINES));
+    expect(touched).toHaveLength(MAX_LIVE_MACHINES);
+    expect(result.threads).toHaveLength(MAX_LIVE_MACHINES);
+  });
+
+  it("reads <= MAX_LIVE_MACHINES live indexes, merges decisionInbox refs across all machines, and uses hot-shell summaries for non-live machines without ever touching threadShellsAtom", () => {
+    const registry = AtomRegistry.make();
+    const allIds = Array.from({ length: 10 }, (_, index) =>
+      EnvironmentId.make(`machine-${String(index + 1).padStart(2, "0")}`),
+    );
+    mocks.workspaceEnvironments = allIds.map((environmentId, index) => ({
+      environmentId,
+      environmentLabel: `Host ${index + 1}`,
+      connectionState: "connected",
+      isEnabled: true,
+    }));
+
+    // Only 3 live machines (1, 2, 3) are in the live window
+    registry.set(mocks.liveMachineIdsAtom, allIds.slice(0, 3));
+    const m1Thread = makeWireThreadShell({ id: "t-live-1", status: "running" });
+    registry.set(
+      mocks.environmentThreadIndexAtom(allIds[0]!),
+      new Map([[m1Thread.id, m1Thread]]),
+    );
+    // Machine 2 has 0 live running threads even if hot-shell had a stale running count
+    registry.set(mocks.environmentThreadIndexAtom(allIds[1]!), new Map());
+    registry.set(mocks.environmentThreadIndexAtom(allIds[2]!), new Map());
+    mocks.accessedIndexEnvs.clear();
+
+    // Waiting ref on non-live machine 8 comes from lightweight decisionInbox.summaryAtom
+    registry.set(mocks.summaryAtom, {
+      count: 1,
+      refs: [{ environmentId: allIds[7]!, threadId: ThreadId.make("t-wait-8") }],
+    });
+
+    // Hot-shell snapshot carries compact cached running/waiting summaries for non-live machines
+    writeHotShellSnapshotSync({
+      schemaVersion: HOT_SHELL_SCHEMA_VERSION,
+      savedAt: Date.now(),
+      lastRoute: null,
+      activeMachineId: String(allIds[0]!),
+      machines: [
+        {
+          id: String(allIds[1]!),
+          name: "Host 2",
+          status: "online",
+          route: "direct",
+          waiting: 0,
+          running: 4, // Stale for live machine 2 — must NOT override live 0
+          unread: 0,
+          lastActivityMs: 0,
+          summarySeq: 1,
+        },
+        {
+          id: String(allIds[5]!),
+          name: "Host 6",
+          status: "sleeping",
+          route: "via-home",
+          waiting: 1,
+          running: 2, // Compact summary for non-live machine 6
+          unread: 0,
+          lastActivityMs: 0,
+          summarySeq: 1,
+        },
+      ],
+      cards: [],
+      pinnedBots: [],
+      inboxCounts: { needsYou: 2, unread: 0, pendingApprovals: 1 },
+      cursors: {},
+      composerDrafts: {},
+      outboxCount: 0,
+    });
+
+    let renderedSummaries: ReadonlyArray<FleetMachineSummary> = [];
+    function Probe() {
+      renderedSummaries = useFleetMachines();
+      return null;
+    }
+
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    act(() => {
+      root.render(
+        createElement(RegistryContext.Provider, { value: registry }, createElement(Probe)),
+      );
+    });
+
+    // Never accessed unbounded threadShellsAtom!
+    expect(mocks.threadShellsAtomGetter).not.toHaveBeenCalled();
+    // Accessed at most MAX_LIVE_MACHINES (3) per-machine thread indexes out of 10 machines
+    expect(mocks.accessedIndexEnvs.size).toBeLessThanOrEqual(MAX_LIVE_MACHINES);
+    expect([...mocks.accessedIndexEnvs].sort()).toEqual(["machine-01", "machine-02", "machine-03"]);
+
+    const byId = new Map(renderedSummaries.map((m) => [String(m.environmentId), m]));
+    // Live machine 1: runningCount from live thread index
+    expect(byId.get("machine-01")?.runningCount).toBe(1);
+    // Live machine 2: live index has 0 running -> stale hot-shell running=4 is NOT applied
+    expect(byId.get("machine-02")?.runningCount).toBe(0);
+    // Non-live machine 6: compact cached counts from hot-shell snapshot
+    expect(byId.get("machine-06")?.runningCount).toBe(2);
+    expect(byId.get("machine-06")?.waitingCount).toBe(1);
+    // Non-live machine 8: waiting count from decisionInbox.summaryAtom
+    expect(byId.get("machine-08")?.waitingCount).toBe(1);
+
+    act(() => root.unmount());
+  });
+
+  it("applyHotShellSummariesToNonLiveMachines preserves reference identity when nothing changes", () => {
+    const base: ReadonlyArray<FleetMachineSummary> = [
+      {
+        environmentId: EnvironmentId.make("m-1"),
+        label: "M1",
+        status: "online",
+        waitingCount: 0,
+        runningCount: 0,
+      },
+    ];
+    const result = applyHotShellSummariesToNonLiveMachines(base, {
+      liveMachineIds: new Set(["m-1"]),
+      hotShellSnapshot: null,
+    });
+    expect(result).toBe(base);
+  });
+});
