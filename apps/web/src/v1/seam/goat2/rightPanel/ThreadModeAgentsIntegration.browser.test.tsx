@@ -81,6 +81,55 @@ it('opens the Agents tab from thread details in the real thread frame', async ()
   } finally { root.unmount(); useRightPanelStore.getState().removeThread(ref); client.close(); host.remove() }
 })
 
+it('keeps the sidebar mounted and preserves its scroll position when switching started threads', async () => {
+  await page.viewport(1440, 900)
+  const world = demoWorld()
+  const parent = world.threads['t-reviewer']!
+  const other = blankCard('details-switch-other', 'worker', 'Details switch other', parent.card.updatedAt, { botId: null, parent: null, model: 'test', cwd: '/demo' })
+  world.threads[other.id] = { card: other, lines: [] }
+  for (let i = 0; i < 40; i += 1) {
+    const card = blankCard(`details-switch-${i}`, 'worker', `Details switch ${i}`, parent.card.updatedAt, { botId: null, parent: null, model: 'test', cwd: '/demo' })
+    world.threads[card.id] = { card, lines: [] }
+  }
+  const client = new HostClient(new FakeHost(world), { outbox: memoryStorage(), cache: null, demo: 'integration' })
+  const host = document.createElement('div'); host.style.cssText = 'width:1200px;height:800px'; document.body.append(host)
+  const root = createRoot(host)
+  let switchTo = (_threadId: string) => {}
+  function App() {
+    const [ui, setUi] = useState<UiState>({ ...DEFAULT_UI, mode: 'threads', threadId: parent.card.id })
+    switchTo = threadId => setUi(previous => ({ ...previous, threadId }))
+    return <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ThreadMode ui={ui} setUi={patch => setUi(previous => ({ ...previous, ...(typeof patch === 'function' ? patch(previous) : patch) }))} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} activityActive={false} /></HostProvider>
+  }
+  try {
+    root.render(<App />)
+    const sidebar = await vi.waitFor(() => {
+      const element = host.querySelector<HTMLElement>('[data-thread-sidebar-list]')
+      expect(element).not.toBeNull()
+      return element!
+    })
+    await vi.waitFor(() => expect(client.getSnapshot().state.threads[parent.card.id]?.caughtUp).toBe(true))
+    const scroller = await vi.waitFor(() => {
+      const element = [sidebar, ...sidebar.querySelectorAll<HTMLElement>('*')].find(node => node.scrollHeight > node.clientHeight && /auto|scroll/.test(getComputedStyle(node).overflowY))
+      expect(element).toBeDefined()
+      return element!
+    })
+    scroller.scrollTop = 120
+    await vi.waitFor(() => expect(scroller.scrollTop).toBeGreaterThan(0))
+    const scrollTop = scroller.scrollTop
+    switchTo(other.id)
+    await vi.waitFor(() => expect(host.querySelector(`[data-timeline="${other.id}"]`)).not.toBeNull())
+    expect(host.querySelector('[data-thread-sidebar-list]')).toBe(sidebar)
+    expect(scroller.isConnected).toBe(true)
+    expect(scroller.scrollTop).toBe(scrollTop)
+  } finally {
+    root.unmount()
+    useRightPanelStore.getState().removeThread(rightPanelThreadRef(parent.card.id))
+    useRightPanelStore.getState().removeThread(rightPanelThreadRef(other.id))
+    client.close()
+    host.remove()
+  }
+})
+
 it('opens the real Agents panel from thread details in ThreadMode', async () => {
   const world = demoWorld()
   const parent = world.threads['t-reviewer']!

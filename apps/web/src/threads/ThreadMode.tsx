@@ -585,7 +585,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   ) : null;
   const inlineSidebarOpen = effectiveSidebarOpen && !sidebarOverlay;
   return (
-    <V1StartedThreadDetailsProvider key={selected?.id ?? "new-thread"}>
+    <V1StartedThreadDetailsProvider>
     <ThreadFrame rail={rail} lights={lights} sidebar={sidebar} stamp={stamp}
       sidebarWidth={effectiveSidebarOpen ? sidebarWidth.width : 0}
       sidebarOverlay={sidebarOverlay && effectiveSidebarOpen}
