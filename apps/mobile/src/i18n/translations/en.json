@@ -14,12 +14,14 @@
   "0a75e464d833bca8": "Settings",
   "28c4aee6105fd014": "Required results accepted",
   "96db07a16d81979f": "Worker on {host}",
+  "79b4237ac6a4d271": "Could not retry: {error}",
   "cd9e0573b4527cba": "Not started",
   "9756b09ffd8a55c6": "In progress",
   "b185ea720a85e9c2": "Awaiting acceptance",
   "26aeccb614ec69f1": "Accepted",
   "50373722fa3f4c66": "Accepted",
   "d4d89c139de812a8": "Failed",
+  "1c79d42e902ff431": "Retry",
   "c996d7846e4250ef": "Attempt {attempt}",
   "858561b97fdd72f2": "Search settings",
   "79e4d73c1bc8cf45": "Checking",
@@ -90,7 +92,5 @@
   "61ee56caa5880fae": "Worker machine",
   "0158b772ab348c18": "Latest update",
   "b949b3f1ed6bb373": "Worker report received",
-  "a7a2c522026264c0": "Worker report missing",
-  "79b4237ac6a4d271": "Could not retry: {error}",
-  "1c79d42e902ff431": "Retry"
+  "a7a2c522026264c0": "Worker report missing"
 }

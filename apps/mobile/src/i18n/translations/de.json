@@ -14,12 +14,14 @@
   "0a75e464d833bca8": "Einstellungen",
   "28c4aee6105fd014": "Abgenommene Pflichtergebnisse",
   "96db07a16d81979f": "Ausführender auf {host}",
+  "79b4237ac6a4d271": "Erneuter Versuch fehlgeschlagen: {error}",
   "cd9e0573b4527cba": "Nicht gestartet",
   "9756b09ffd8a55c6": "In Bearbeitung",
   "b185ea720a85e9c2": "Wartet auf Abnahme",
   "26aeccb614ec69f1": "Abgenommen",
   "50373722fa3f4c66": "Abgenommen",
   "d4d89c139de812a8": "Fehlgeschlagen",
+  "1c79d42e902ff431": "Erneut versuchen",
   "c996d7846e4250ef": "Versuch {attempt}",
   "858561b97fdd72f2": "Einstellungen durchsuchen",
   "79e4d73c1bc8cf45": "Wird geprüft",
@@ -90,7 +92,5 @@
   "61ee56caa5880fae": "Rechner des Ausführenden",
   "0158b772ab348c18": "Letzte Aktualisierung",
   "b949b3f1ed6bb373": "Bericht des Ausführenden erhalten",
-  "a7a2c522026264c0": "Bericht des Ausführenden fehlt",
-  "79b4237ac6a4d271": "Erneuter Versuch fehlgeschlagen: {error}",
-  "1c79d42e902ff431": "Erneut versuchen"
+  "a7a2c522026264c0": "Bericht des Ausführenden fehlt"
 }

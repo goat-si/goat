@@ -14,12 +14,14 @@
   "0a75e464d833bca8": "Ajustes",
   "28c4aee6105fd014": "Resultados obligatorios aceptados",
   "96db07a16d81979f": "Ejecutor en {host}",
+  "79b4237ac6a4d271": "No se pudo reintentar: {error}",
   "cd9e0573b4527cba": "Sin iniciar",
   "9756b09ffd8a55c6": "En curso",
   "b185ea720a85e9c2": "Pendiente de aceptación",
   "26aeccb614ec69f1": "Aceptado",
   "50373722fa3f4c66": "Aceptado",
   "d4d89c139de812a8": "Fallido",
+  "1c79d42e902ff431": "Reintentar",
   "c996d7846e4250ef": "Intento {attempt}",
   "858561b97fdd72f2": "Buscar ajustes",
   "79e4d73c1bc8cf45": "Comprobando",
@@ -90,7 +92,5 @@
   "61ee56caa5880fae": "Equipo del agente de trabajo",
   "0158b772ab348c18": "Última actualización",
   "b949b3f1ed6bb373": "Informe del agente recibido",
-  "a7a2c522026264c0": "Falta el informe del agente",
-  "79b4237ac6a4d271": "No se pudo reintentar: {error}",
-  "1c79d42e902ff431": "Reintentar"
+  "a7a2c522026264c0": "Falta el informe del agente"
 }
