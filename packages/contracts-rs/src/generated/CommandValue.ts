@@ -26,12 +26,18 @@ import type { McpAppReadResourceResult } from "./McpAppReadResourceResult.ts";
 import type { McpAppToolInfo } from "./McpAppToolInfo.ts";
 import type { McpServerConfig } from "./McpServerConfig.ts";
 import type { MemoryCompactResult } from "./MemoryCompactResult.ts";
+import type { MemoryDreamReport } from "./MemoryDreamReport.ts";
 import type { MemoryEditResult } from "./MemoryEditResult.ts";
+import type { MemoryEffectivePromptPreview } from "./MemoryEffectivePromptPreview.ts";
 import type { MemoryFileDocument } from "./MemoryFileDocument.ts";
 import type { MemoryFileEntry } from "./MemoryFileEntry.ts";
 import type { MemoryForgetResult } from "./MemoryForgetResult.ts";
+import type { MemoryHistoryRun } from "./MemoryHistoryRun.ts";
 import type { MemoryRebuildIndexResult } from "./MemoryRebuildIndexResult.ts";
+import type { MemoryRemoveResult } from "./MemoryRemoveResult.ts";
+import type { MemoryRevertResult } from "./MemoryRevertResult.ts";
 import type { MemorySearchResult } from "./MemorySearchResult.ts";
+import type { MemorySemanticStatus } from "./MemorySemanticStatus.ts";
 import type { MemoryStatusSnapshot } from "./MemoryStatusSnapshot.ts";
 import type { PhoneInvite } from "./PhoneInvite.ts";
 import type { Project } from "./Project.ts";
@@ -266,6 +272,34 @@ memoryCompact?: MemoryCompactResult,
  * Result of `memory_rebuild_index`.
  */
 memoryRebuildIndex?: MemoryRebuildIndexResult,
+/**
+ * Result of `memory_dream_now`.
+ */
+memoryDream?: MemoryDreamReport,
+/**
+ * Result of `memory_cancel_dream`.
+ */
+memoryDreamCancelled?: boolean,
+/**
+ * Result of `memory_list_history_runs`.
+ */
+memoryHistoryRuns?: Array<MemoryHistoryRun>,
+/**
+ * Result of `memory_revert_run`.
+ */
+memoryRevert?: MemoryRevertResult,
+/**
+ * Result of `memory_remove_file`.
+ */
+memoryRemove?: MemoryRemoveResult,
+/**
+ * Result of `memory_semantic_action`.
+ */
+memorySemantic?: MemorySemanticStatus,
+/**
+ * Result of `memory_effective_prompt`.
+ */
+memoryEffectivePrompt?: MemoryEffectivePromptPreview,
 /**
  * Result of `query_usage`: the multi-window usage ledger snapshot. Absent-only; null is invalid.
  */

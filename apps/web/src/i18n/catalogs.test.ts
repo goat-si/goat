@@ -139,6 +139,34 @@ describe("web i18n catalogs and copy quality", () => {
     expect(violations).toEqual([]);
   });
 
+  it("enforces Memory v2 plain-language and zero em-dash guardrails in EN and KO catalogs", () => {
+    const forbiddenJargon = /\b(?:journal|journals|vector|vectors|hlc|lww)\b/i;
+    const jargonViolations: string[] = [];
+    const emDashViolations: string[] = [];
+
+    for (const [key, value] of Object.entries(enCatalog)) {
+      if (!key.startsWith("settings.memory.")) continue;
+      if (forbiddenJargon.test(value)) {
+        jargonViolations.push(`en.${key}: "${value}"`);
+      }
+      if (value.includes("—")) {
+        emDashViolations.push(`en.${key}: "${value}"`);
+      }
+    }
+    for (const [key, value] of Object.entries(koCatalog)) {
+      if (!key.startsWith("settings.memory.")) continue;
+      if (forbiddenJargon.test(value)) {
+        jargonViolations.push(`ko.${key}: "${value}"`);
+      }
+      if (value.includes("—")) {
+        emDashViolations.push(`ko.${key}: "${value}"`);
+      }
+    }
+
+    expect(jargonViolations).toEqual([]);
+    expect(emDashViolations).toEqual([]);
+  });
+
   it("defaults to English and normalizes Korean locale tags", () => {
     expect(DEFAULT_WEB_LOCALE).toBe("en");
     expect(getWebLocale()).toBe("en");

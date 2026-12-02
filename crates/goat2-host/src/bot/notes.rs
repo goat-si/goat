@@ -33,9 +33,50 @@ const QUERY_EDGE_CHARS: usize = 2_000;
 const QUERY_HEAD_TERMS: usize = 48;
 const QUERY_TAIL_TERMS: usize = 16;
 
-/// The notes file of a bot.
+/// The legacy notes file of a bot (`<dataDir>/bots/<botId>/MEMORY.md`).
 pub fn notes_path(data_dir: &Path, bot_id: &str) -> PathBuf {
     data_dir.join("bots").join(bot_id).join("MEMORY.md")
+}
+
+/// Logical path of a bot's Memory v2 file inside `<dataDir>/memory/`.
+pub fn v2_notes_rel_path(bot_id: &str) -> PathBuf {
+    Path::new("bots").join(bot_id).join("MEMORY.md")
+}
+
+/// Full filesystem path of a bot's Memory v2 file (`<dataDir>/memory/bots/<botId>/MEMORY.md`).
+pub fn v2_notes_path(data_dir: &Path, bot_id: &str) -> PathBuf {
+    data_dir.join("memory").join(v2_notes_rel_path(bot_id))
+}
+
+/// Safely reads `<memory_root>/bots/<botId>/MEMORY.md` (refusing symlinks and invalid bot IDs).
+/// Returns `Ok(None)` when the file does not exist or `bot_id` is invalid.
+pub fn read_v2_bot_memory(memory_root: &Path, bot_id: &str) -> Option<String> {
+    if crate::memory::bot_notes::validate_bot_id(bot_id).is_err() {
+        return None;
+    }
+    let rel = v2_notes_rel_path(bot_id);
+    match goat2_memory::io::safe_read_to_string(memory_root, &rel) {
+        Ok(content) => content,
+        Err(err) => {
+            tracing::warn!(bot = %bot_id, %err, "refused or failed to read Memory v2 bot file");
+            None
+        }
+    }
+}
+
+/// Returns the SHA-256 revision of `<memory_root>/bots/<botId>/MEMORY.md` when it exists and has
+/// non-empty verified content; `None` otherwise.
+pub fn v2_bot_memory_revision(memory_root: &Path, bot_id: &str) -> Option<String> {
+    let raw = read_v2_bot_memory(memory_root, bot_id)?;
+    let fm = goat2_memory::io::parse_frontmatter(&raw);
+    if fm.is_unverified() {
+        return None;
+    }
+    let body = raw[fm.body_start_offset..].trim();
+    if body.is_empty() {
+        return None;
+    }
+    Some(goat2_memory::io::revision_for(raw.as_bytes()))
 }
 
 /// One line of the notes file (v1 ChannelBotNoteLine).

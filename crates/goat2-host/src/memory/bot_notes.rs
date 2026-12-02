@@ -116,6 +116,12 @@ pub fn bot_scope_key(bot_id: &str) -> String {
     format!("bot:{bot_id}")
 }
 
+/// Enforces bidirectional shared-memory isolation for a bot: returns `true` only when the bot is
+/// permitted to read from or write to shared account memory (`exclude_shared_memory == false`).
+pub fn bot_allows_shared_memory(exclude_shared_memory: bool) -> bool {
+    !exclude_shared_memory
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ScriptRun {
     Word,
@@ -568,8 +574,9 @@ impl UnifiedBotNotesStore {
 
 fn match_kind_rank(kind: MemoryMatchKind) -> u8 {
     match kind {
-        MemoryMatchKind::Exact => 2,
-        MemoryMatchKind::Fts => 1,
+        MemoryMatchKind::Exact => 3,
+        MemoryMatchKind::Hybrid => 2,
+        MemoryMatchKind::Fts | MemoryMatchKind::Semantic => 1,
     }
 }
 

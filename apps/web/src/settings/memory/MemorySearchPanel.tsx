@@ -1,12 +1,23 @@
 import type { FormEvent } from "react";
 import type { MemoryIncompleteReason, MemoryScope, MemorySearchResult } from "../../host/memory.ts";
+import { useWebT, type WebTranslationKey, type WebTranslationVars } from "../../i18n/index.ts";
 import { Button, FAINT, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
-import { formatRelativeMemoryTime } from "./memoryViewModel.ts";
+import { SearchIcon } from "./memoryIcons.tsx";
+import { formatRelativeMemoryTime, type MemoryOverviewScopeFilter } from "./memoryViewModel.ts";
+import "./memoryStyles.css";
+
+export interface MemorySearchBotOption {
+  readonly botId: string;
+  readonly name: string;
+}
 
 export interface MemorySearchPanelProps {
   readonly query: string;
   readonly activeQuery: string;
   readonly scope: MemoryScope | "all";
+  readonly overviewScope?: MemoryOverviewScopeFilter | undefined;
+  readonly onOverviewScopeChange?: ((next: MemoryOverviewScopeFilter) => void) | undefined;
+  readonly bots?: readonly MemorySearchBotOption[] | undefined;
   readonly loading: boolean;
   readonly error: string | null;
   readonly result: MemorySearchResult | null;
@@ -19,27 +30,43 @@ export interface MemorySearchPanelProps {
   readonly onOpenThread?: ((threadId: string) => void) | undefined;
 }
 
-const SCOPE_OPTIONS: ReadonlyArray<{ readonly value: MemoryScope | "all"; readonly label: string }> = [
-  { value: "all", label: "All" },
-  { value: "user", label: "User" },
-  { value: "project", label: "Projects" },
-  { value: "thread", label: "Threads" },
+const SCOPE_OPTIONS: ReadonlyArray<{
+  readonly value: MemoryScope | "all";
+  readonly labelKey: WebTranslationKey;
+}> = [
+  { value: "all", labelKey: "settings.memory.search.scopeAll" },
+  { value: "user", labelKey: "settings.memory.search.scopeUser" },
+  { value: "project", labelKey: "settings.memory.search.scopeProjects" },
+  { value: "thread", labelKey: "settings.memory.search.scopeThreads" },
 ];
 
-function incompleteNoticeText(reasons: readonly MemoryIncompleteReason[]): string {
+function incompleteNoticeText(
+  reasons: readonly MemoryIncompleteReason[],
+  webT: (key: WebTranslationKey, vars?: WebTranslationVars) => string,
+): string {
   if (reasons.includes("index_building")) {
-    return "Search may be incomplete (index still building)";
+    return webT("settings.memory.search.incompleteBuilding");
   }
   if (reasons.includes("index_unavailable")) {
-    return "Search may be incomplete (search index unavailable)";
+    return webT("settings.memory.search.incompleteUnavailable");
   }
   if (reasons.includes("time_budget") || reasons.includes("byte_budget")) {
-    return "Search may be incomplete (time or size limit reached)";
+    return webT("settings.memory.search.incompleteBudget");
   }
   if (reasons.includes("result_cap")) {
-    return "Showing top matches (result limit reached)";
+    return webT("settings.memory.search.incompleteCap");
   }
-  return "Search may be incomplete";
+  return webT("settings.memory.search.incompleteGeneric");
+}
+
+function matchBadgeLabel(
+  matchKind: string,
+  webT: (key: WebTranslationKey, vars?: WebTranslationVars) => string,
+): string | null {
+  if (matchKind === "exact") return webT("settings.memory.search.matchExact");
+  if (matchKind === "semantic") return webT("settings.memory.search.matchSemantic");
+  if (matchKind === "hybrid") return webT("settings.memory.search.matchHybrid");
+  return null;
 }
 
 function threadIdFromPath(path: string): string | null {
@@ -52,6 +79,9 @@ export function MemorySearchPanel({
   query,
   activeQuery,
   scope,
+  overviewScope,
+  onOverviewScopeChange,
+  bots,
   loading,
   error,
   result,
@@ -63,8 +93,10 @@ export function MemorySearchPanel({
   onSelectFile,
   onOpenThread,
 }: MemorySearchPanelProps) {
+  const webT = useWebT();
   const trimmed = query.trim();
   const hasSearch = activeQuery.trim().length > 0;
+  const showOverviewScope = onOverviewScopeChange !== undefined || overviewScope !== undefined;
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -77,7 +109,7 @@ export function MemorySearchPanel({
 
   return (
     <section
-      aria-label="Search memory"
+      aria-label={webT("settings.memory.search.aria")}
       data-memory-search-panel=""
       style={{
         backgroundColor: "var(--goat2-surface, #FFFFFF)",
@@ -98,27 +130,85 @@ export function MemorySearchPanel({
           flexWrap: "wrap",
         }}
       >
-        <input
-          type="search"
-          aria-label="Search memory"
-          placeholder="Search memory…"
-          value={query}
-          onChange={(event) => onQueryChange(event.target.value)}
+        <div
           style={{
-            boxSizing: "border-box",
+            position: "relative",
             flex: "1 1 220px",
             minWidth: 0,
-            height: 32,
-            padding: "0 10px",
-            borderRadius: 8,
-            border: "1px solid var(--goat2-border-strong, #DADADA)",
-            backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-            ...text(13, INK),
-            outline: "none",
+            display: "flex",
+            alignItems: "center",
           }}
-        />
+        >
+          <span
+            style={{
+              position: "absolute",
+              left: 10,
+              display: "inline-flex",
+              alignItems: "center",
+              color: FAINT,
+              pointerEvents: "none",
+            }}
+          >
+            <SearchIcon size={14} />
+          </span>
+          <input
+            type="search"
+            aria-label={webT("settings.memory.search.aria")}
+            placeholder={webT("settings.memory.search.placeholder")}
+            value={query}
+            onChange={(event) => onQueryChange(event.target.value)}
+            style={{
+              boxSizing: "border-box",
+              width: "100%",
+              minWidth: 0,
+              height: 32,
+              padding: "0 10px 0 32px",
+              borderRadius: 8,
+              border: "1px solid var(--goat2-border-strong, #DADADA)",
+              backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+              ...text(13, INK),
+            }}
+          />
+        </div>
+
+        {showOverviewScope ? (
+          <select
+            aria-label={webT("settings.memory.search.scopeAria")}
+            data-memory-overview-scope=""
+            value={overviewScope ?? "all"}
+            onChange={(event) => {
+              const raw = event.target.value;
+              const next: MemoryOverviewScopeFilter =
+                raw === "all" || raw === "shared"
+                  ? raw
+                  : raw.startsWith("bot:")
+                    ? (raw as `bot:${string}`)
+                    : "all";
+              onOverviewScopeChange?.(next);
+            }}
+            style={{
+              boxSizing: "border-box",
+              height: 32,
+              padding: "0 8px",
+              borderRadius: 8,
+              border: "1px solid var(--goat2-border-strong, #DADADA)",
+              backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+              ...text(12, INK, 500),
+              cursor: "pointer",
+            }}
+          >
+            <option value="all">{webT("settings.memory.search.scopeAll")}</option>
+            <option value="shared">{webT("settings.memory.search.scopeShared")}</option>
+            {(bots ?? []).map((bot) => (
+              <option key={bot.botId} value={`bot:${bot.botId}`}>
+                {webT("settings.memory.search.scopeBot", { name: bot.name })}
+              </option>
+            ))}
+          </select>
+        ) : null}
+
         <select
-          aria-label="Search scope"
+          aria-label={webT("settings.memory.search.scopeAria")}
           data-memory-search-scope=""
           value={scope}
           onChange={(event) => {
@@ -141,10 +231,11 @@ export function MemorySearchPanel({
         >
           {SCOPE_OPTIONS.map((option) => (
             <option key={option.value} value={option.value}>
-              {option.label}
+              {webT(option.labelKey)}
             </option>
           ))}
         </select>
+
         <button
           type="submit"
           disabled={loading || trimmed.length === 0}
@@ -162,13 +253,20 @@ export function MemorySearchPanel({
             flexShrink: 0,
           }}
         >
-          <span style={{ ...text(13, "var(--goat2-primary-ink, #FFFFFF)", 500), lineHeight: "16px", whiteSpace: "nowrap" }}>
-            {loading ? "Searching…" : "Search"}
+          <span
+            style={{
+              ...text(13, "var(--goat2-primary-ink, #FFFFFF)", 500),
+              lineHeight: "16px",
+              whiteSpace: "nowrap",
+            }}
+          >
+            {loading ? webT("settings.memory.search.searching") : webT("settings.memory.search.submit")}
           </span>
         </button>
+
         {query.length > 0 || hasSearch ? (
           <Button disabled={loading} onClick={onClear}>
-            Clear
+            {webT("settings.memory.search.clear")}
           </Button>
         ) : null}
       </form>
@@ -202,20 +300,22 @@ export function MemorySearchPanel({
                 ...text(12, "var(--goat2-status-warn, #C27A0E)", 500),
               }}
             >
-              {incompleteNoticeText(result.incompleteReasons)}
+              {incompleteNoticeText(result.incompleteReasons, webT)}
             </div>
           ) : null}
 
           {result.hits.length === 0 ? (
             <p data-memory-search-empty="" style={{ ...text(13, MUTED), margin: 0 }}>
-              No matches found. That does not prove it was never saved.
+              {webT("settings.memory.search.empty")}
             </p>
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
               {result.hits.map((hit, index) => {
                 const updatedLabel = formatRelativeMemoryTime(hit.updatedAt, nowMs);
                 const lineLabel =
-                  hit.endLine > hit.line ? `Lines ${hit.line}–${hit.endLine}` : `Line ${hit.line}`;
+                  hit.endLine > hit.line ? `Lines ${hit.line}-${hit.endLine}` : `Line ${hit.line}`;
+                const matchKind: string = hit.matchKind;
+                const badgeText = matchBadgeLabel(matchKind, webT);
                 const threadId = hit.kind === "thread" ? threadIdFromPath(hit.path) : null;
                 return (
                   <div
@@ -228,6 +328,7 @@ export function MemorySearchPanel({
                   >
                     <button
                       type="button"
+                      className="memory-chip-btn"
                       data-memory-search-hit={hit.path}
                       onClick={() => onSelectFile(hit.path)}
                       style={{
@@ -265,9 +366,12 @@ export function MemorySearchPanel({
                           >
                             {hit.path}
                           </code>
-                          <span style={text(11, FAINT)}>{lineLabel}</span>
-                          {hit.matchKind === "exact" ? (
+                          <span style={{ ...text(11, FAINT), fontVariantNumeric: "tabular-nums" }}>
+                            {lineLabel}
+                          </span>
+                          {badgeText ? (
                             <span
+                              data-memory-match-kind={matchKind}
                               style={{
                                 backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
                                 border: "1px solid var(--goat2-border, #ECECEC)",
@@ -276,11 +380,17 @@ export function MemorySearchPanel({
                                 ...text(11, MUTED, 600),
                               }}
                             >
-                              Exact
+                              {badgeText}
                             </span>
                           ) : null}
                         </div>
-                        <span style={{ ...text(11, FAINT), whiteSpace: "nowrap" }}>
+                        <span
+                          style={{
+                            ...text(11, FAINT),
+                            whiteSpace: "nowrap",
+                            fontVariantNumeric: "tabular-nums",
+                          }}
+                        >
                           {updatedLabel}
                         </span>
                       </div>
@@ -290,15 +400,20 @@ export function MemorySearchPanel({
                     </button>
                     {threadId && onOpenThread ? (
                       <Button onClick={() => onOpenThread(threadId)}>
-                        Open thread
+                        {webT("settings.memory.search.openThread")}
                       </Button>
                     ) : null}
                   </div>
                 );
               })}
 
-              <div data-memory-search-meta="" style={text(11, FAINT)}>
-                Searched {result.scannedFiles} {result.scannedFiles === 1 ? "file" : "files"}
+              <div
+                data-memory-search-meta=""
+                style={{ ...text(11, FAINT), fontVariantNumeric: "tabular-nums" }}
+              >
+                {result.scannedFiles === 1
+                  ? webT("settings.memory.search.searchedOne")
+                  : webT("settings.memory.search.searchedOther", { count: result.scannedFiles })}
               </div>
             </div>
           )}

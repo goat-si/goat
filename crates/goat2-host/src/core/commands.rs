@@ -2489,7 +2489,14 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::MemoryForget { .. }
         | Command::MemorySyncNow { .. }
         | Command::MemoryCompact { .. }
-        | Command::MemoryRebuildIndex { .. } => 11,
+        | Command::MemoryRebuildIndex { .. }
+        | Command::MemoryDreamNow { .. }
+        | Command::MemoryCancelDream { .. }
+        | Command::MemoryListHistoryRuns { .. }
+        | Command::MemoryRevertRun { .. }
+        | Command::MemoryRemoveFile { .. }
+        | Command::MemorySemanticAction { .. }
+        | Command::MemoryEffectivePrompt { .. } => 11,
         Command::ListScheduledTasks { .. }
         | Command::CreateScheduledTask { .. }
         | Command::UpdateScheduledTask { .. }
@@ -2918,6 +2925,33 @@ async fn execute_11(host: &Host, frame: Command) -> Executed {
         }
         Command::MemoryCompact { .. } => crate::memory::commands::compact(mem).await,
         Command::MemoryRebuildIndex { .. } => crate::memory::commands::rebuild_index(mem).await,
+        Command::MemoryDreamNow { dry_run, .. } => {
+            crate::memory::commands::dream_now(mem, dry_run).await
+        }
+        Command::MemoryCancelDream { .. } => crate::memory::commands::cancel_dream(mem).await,
+        Command::MemoryListHistoryRuns { limit, kind, .. } => {
+            crate::memory::commands::list_history_runs(mem, limit, kind).await
+        }
+        Command::MemoryRevertRun { run_id, path, .. } => {
+            crate::memory::commands::revert_run(mem, run_id, path).await
+        }
+        Command::MemorySemanticAction { action, .. } => {
+            crate::memory::commands::semantic_action(mem, action).await
+        }
+        Command::MemoryRemoveFile {
+            path,
+            base_revision,
+            ..
+        } => crate::memory::commands::remove_file(mem, path, base_revision).await,
+        Command::MemoryEffectivePrompt { bot_id, .. } => {
+            // Preview exactly what that bot's sessions receive: its own isolation flag decides
+            // whether the shared USER.md / MEMORY.md slots are included.
+            let exclude_shared_memory = bot_id.as_deref().is_some_and(|id| {
+                host.bot(&goat2_contracts::BotId::new(id))
+                    .is_some_and(|bot| bot.exclude_shared_memory)
+            });
+            crate::memory::commands::effective_prompt(mem, bot_id, exclude_shared_memory).await
+        }
         _ => Err(command_error(
             Reason::InvalidRequest,
             "unexpected memory command",
@@ -4409,8 +4443,9 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             face,
             default_model_selection,
             instructions,
+            exclude_shared_memory,
             ..
-        } => crate::bot::commands::update_bot(
+        } => crate::bot::commands::update_bot_with_memory_isolation(
             host,
             &bot_id,
             crate::bot::commands::BotChange {
@@ -4420,6 +4455,7 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 default_model_selection,
                 instructions,
             },
+            exclude_shared_memory,
         )
         .await
         .map_err(Refused::from),
@@ -4679,9 +4715,13 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             cursor_window_border,
             memory_enabled,
             memory_sync_enabled,
+            memory_episodic_retention,
+            memory_dream_enabled,
+            memory_dream_require_l1_approval,
+            memory_semantic_enabled,
             ..
         } => {
-            let mut next_memory_flags = None;
+            let mut next_memory_settings = None;
             host.inner
                 .settings
                 .update(|s| {
@@ -4762,11 +4802,39 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     if let Some(on) = memory_sync_enabled {
                         s.memory_sync_enabled = on;
                     }
-                    next_memory_flags = Some((s.memory_enabled, s.memory_sync_enabled));
+                    if let Some(retention) = memory_episodic_retention {
+                        s.memory_episodic_retention = retention;
+                    }
+                    if let Some(on) = memory_dream_enabled {
+                        s.memory_dream_enabled = on;
+                    }
+                    if let Some(on) = memory_dream_require_l1_approval {
+                        s.memory_dream_require_l1_approval = on;
+                    }
+                    if let Some(on) = memory_semantic_enabled {
+                        s.memory_semantic_enabled = on;
+                    }
+                    next_memory_settings = Some((
+                        s.memory_enabled,
+                        s.memory_sync_enabled,
+                        s.memory_episodic_retention,
+                        s.memory_dream_enabled,
+                        s.memory_dream_require_l1_approval,
+                        s.memory_semantic_enabled,
+                    ));
                 })
                 .map_err(|why| command_error(Reason::NotAllowed, why))?;
-            if let Some((mem_on, sync_on)) = next_memory_flags {
-                host.inner.memory.update_settings(mem_on, sync_on);
+            if let Some((mem_on, sync_on, retention, dream_on, l1_approval, sem_on)) =
+                next_memory_settings
+            {
+                host.inner.memory.update_settings_v2(
+                    mem_on,
+                    sync_on,
+                    retention,
+                    dream_on,
+                    l1_approval,
+                    sem_on,
+                );
             }
             Ok(CommandValue::default())
         }

@@ -270,6 +270,7 @@ async fn execute_create(
             face: None,
             default_model_selection: None,
             instructions: Some(text.to_owned()),
+            exclude_shared_memory: None,
         };
         match client
             .send_command(&update_req_id, &update_frame, COMMAND_TIMEOUT)
@@ -464,6 +465,7 @@ async fn execute_update(
         face: None,
         default_model_selection,
         instructions: instructions.map(str::to_owned),
+        exclude_shared_memory: None,
     };
 
     let res = client.send_command(&req_id, &frame, COMMAND_TIMEOUT).await;

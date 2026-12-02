@@ -560,6 +560,10 @@
           "$ref": "#/$defs/ModelSelection",
           "description": "v1 `defaultModelSelection`."
         },
+        "excludeSharedMemory": {
+          "description": "When true, this bot is bidirectionally isolated from shared account memory\n(`USER.md`, global `MEMORY.md`, shared topic pages, and shared episodic extraction).",
+          "type": "boolean"
+        },
         "face": {
           "$ref": "#/$defs/BotFace"
         },
@@ -1593,6 +1597,24 @@
           ],
           "description": "Result of `memory_compact`."
         },
+        "memoryDream": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MemoryDreamReport"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of `memory_dream_now`."
+        },
+        "memoryDreamCancelled": {
+          "description": "Result of `memory_cancel_dream`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "memoryEdit": {
           "anyOf": [
             {
@@ -1603,6 +1625,17 @@
             }
           ],
           "description": "Result of `memory_write_file`."
+        },
+        "memoryEffectivePrompt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MemoryEffectivePromptPreview"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of `memory_effective_prompt`."
         },
         "memoryFile": {
           "anyOf": [
@@ -1636,6 +1669,16 @@
           ],
           "description": "Result of `memory_forget`."
         },
+        "memoryHistoryRuns": {
+          "description": "Result of `memory_list_history_runs`.",
+          "items": {
+            "$ref": "#/$defs/MemoryHistoryRun"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "memoryRebuildIndex": {
           "anyOf": [
             {
@@ -1647,6 +1690,28 @@
           ],
           "description": "Result of `memory_rebuild_index`."
         },
+        "memoryRemove": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MemoryRemoveResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of `memory_remove_file`."
+        },
+        "memoryRevert": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MemoryRevertResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of `memory_revert_run`."
+        },
         "memorySearch": {
           "anyOf": [
             {
@@ -1657,6 +1722,17 @@
             }
           ],
           "description": "Result of `memory_search`."
+        },
+        "memorySemantic": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MemorySemanticStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of `memory_semantic_action`."
         },
         "memoryStatus": {
           "anyOf": [
@@ -4996,9 +5072,29 @@
           "description": "Configured external MCP servers (W4-3). Carries metadata and redacted secret slots only;\nraw secret values live exclusively in `<dataDir>/secrets` via `FileSecretStore`.",
           "type": "object"
         },
+        "memoryDreamEnabled": {
+          "default": true,
+          "description": "Whether scheduled background memory dreaming consolidation is enabled (default true).",
+          "type": "boolean"
+        },
+        "memoryDreamRequireL1Approval": {
+          "default": true,
+          "description": "Whether memory dreaming proposals affecting L1 require user approval (default true).",
+          "type": "boolean"
+        },
         "memoryEnabled": {
           "default": true,
           "description": "Whether the local memory layer is enabled on this host (default true).",
+          "type": "boolean"
+        },
+        "memoryEpisodicRetention": {
+          "$ref": "#/$defs/MemoryEpisodicRetention",
+          "default": "90d",
+          "description": "Retention policy for daily episodic memory shards (default `90d`)."
+        },
+        "memorySemanticEnabled": {
+          "default": true,
+          "description": "Whether local semantic memory embeddings are enabled on this host (default true).",
           "type": "boolean"
         },
         "memorySyncEnabled": {
@@ -6538,6 +6634,189 @@
       ],
       "type": "object"
     },
+    "MemoryDreamConflict": {
+      "description": "Structured conflict or verification rejection emitted by a dreaming consolidation run.",
+      "properties": {
+        "candidateFact": {
+          "type": "string"
+        },
+        "existingFact": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/MemoryDreamConflictKind"
+        },
+        "path": {
+          "type": "string"
+        },
+        "resolution": {
+          "type": "string"
+        },
+        "sourceTurnId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "path",
+        "kind",
+        "existingFact",
+        "candidateFact",
+        "resolution"
+      ],
+      "type": "object"
+    },
+    "MemoryDreamConflictKind": {
+      "description": "Classification of a conflict or rejection detected during memory consolidation.",
+      "enum": [
+        "contradiction",
+        "superseded",
+        "unverified_claim",
+        "duplicate"
+      ],
+      "type": "string"
+    },
+    "MemoryDreamReport": {
+      "description": "Summary report emitted by one bounded memory consolidation (dreaming) cycle.",
+      "properties": {
+        "bounded": {
+          "type": "boolean"
+        },
+        "conflicts": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/MemoryDreamConflict"
+          },
+          "type": "array"
+        },
+        "duplicatesPruned": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "factsExtracted": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "factsRejectedUnverified": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "factsVerified": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "factsWritten": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "finishedAt": {
+          "type": "string"
+        },
+        "runId": {
+          "type": "string"
+        },
+        "staleEntriesDecayed": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "startedAt": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/MemoryDreamStatus"
+        },
+        "threadsScanned": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "turnsScanned": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "watermarks": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/MemoryDreamWatermark"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "runId",
+        "status",
+        "startedAt",
+        "finishedAt",
+        "threadsScanned",
+        "turnsScanned",
+        "factsExtracted",
+        "factsVerified",
+        "factsRejectedUnverified",
+        "factsWritten",
+        "duplicatesPruned",
+        "staleEntriesDecayed",
+        "bounded"
+      ],
+      "type": "object"
+    },
+    "MemoryDreamStatus": {
+      "description": "Lifecycle state of an incremental memory consolidation (dreaming) run.",
+      "enum": [
+        "idle",
+        "running",
+        "completed",
+        "skipped",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "MemoryDreamWatermark": {
+      "description": "Per-thread ground-truth watermark tracking incremental consolidation progress.",
+      "properties": {
+        "lastProcessedAt": {
+          "type": "string"
+        },
+        "lastProcessedSeq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "verifiedFactCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "threadId",
+        "lastProcessedSeq",
+        "lastProcessedAt",
+        "verifiedFactCount"
+      ],
+      "type": "object"
+    },
     "MemoryEditResult": {
       "description": "Result of creating or editing a memory file.",
       "properties": {
@@ -6570,6 +6849,97 @@
         "created"
       ],
       "type": "object"
+    },
+    "MemoryEffectivePromptPreview": {
+      "description": "Preview of the exact frozen L1 system prompt block for shared or per-bot scope.",
+      "properties": {
+        "botId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "excludeSharedMemory": {
+          "type": "boolean"
+        },
+        "l1Hash": {
+          "type": "string"
+        },
+        "rendered": {
+          "type": "string"
+        },
+        "slots": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/MemoryEffectivePromptSlot"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "excludeSharedMemory",
+        "l1Hash",
+        "rendered"
+      ],
+      "type": "object"
+    },
+    "MemoryEffectivePromptSlot": {
+      "description": "Accounting for one independent slot inside the frozen L1 prompt context.",
+      "properties": {
+        "charsBudget": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "charsUsed": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "included": {
+          "type": "boolean"
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "slot": {
+          "type": "string"
+        },
+        "truncatedChars": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "slot",
+        "charsUsed",
+        "charsBudget",
+        "truncatedChars",
+        "included"
+      ],
+      "type": "object"
+    },
+    "MemoryEpisodicRetention": {
+      "description": "Retention window for daily episodic memory shards.",
+      "enum": [
+        "never",
+        "30d",
+        "90d"
+      ],
+      "type": "string"
     },
     "MemoryFileDocument": {
       "description": "Full contents and metadata of a memory file.",
@@ -6684,10 +7054,14 @@
       "enum": [
         "l1",
         "project",
+        "machine",
+        "company",
         "concept",
         "agent",
         "people",
         "site",
+        "bot",
+        "routine",
         "thread",
         "episodic",
         "conflict",
@@ -6782,6 +7156,119 @@
       ],
       "type": "object"
     },
+    "MemoryHistoryRun": {
+      "description": "Day-grouped or individual run manifest recorded in `.history/runs.jsonl`.",
+      "properties": {
+        "actor": {
+          "type": "string"
+        },
+        "at": {
+          "type": "string"
+        },
+        "deviceId": {
+          "type": "string"
+        },
+        "files": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/MemoryHistoryRunFileDiff"
+          },
+          "type": "array"
+        },
+        "kind": {
+          "$ref": "#/$defs/MemoryHistoryRunKind"
+        },
+        "revertedBy": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "revertible": {
+          "type": "boolean"
+        },
+        "runId": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "runId",
+        "kind",
+        "at",
+        "actor",
+        "deviceId",
+        "summary",
+        "revertible"
+      ],
+      "type": "object"
+    },
+    "MemoryHistoryRunFileDiff": {
+      "description": "Per-file summary and unified diff inside a recorded history run.",
+      "properties": {
+        "afterRevision": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "beforeRevision": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "factsAdded": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "factsMovedToHistory": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "factsRemoved": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pageId": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "unifiedDiff": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "pageId",
+        "path",
+        "unifiedDiff",
+        "factsAdded",
+        "factsMovedToHistory",
+        "factsRemoved"
+      ],
+      "type": "object"
+    },
+    "MemoryHistoryRunKind": {
+      "description": "Kind of run recorded in `.history/runs.jsonl`.",
+      "enum": [
+        "extraction",
+        "dreaming",
+        "edit",
+        "remove",
+        "revert"
+      ],
+      "type": "string"
+    },
     "MemoryIncompleteReason": {
       "description": "Reason a memory search stopped before scanning every file completely.",
       "enum": [
@@ -6807,7 +7294,9 @@
       "description": "How a memory search hit matched the query.",
       "enum": [
         "exact",
-        "fts"
+        "fts",
+        "semantic",
+        "hybrid"
       ],
       "type": "string"
     },
@@ -6834,6 +7323,64 @@
         "indexedFiles",
         "durationMs",
         "indexState"
+      ],
+      "type": "object"
+    },
+    "MemoryRemoveResult": {
+      "description": "Outcome of a revertible memory page removal (`memory_remove_file`).",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "removed": {
+          "type": "boolean"
+        },
+        "runId": {
+          "description": "The revertible `remove` run recorded in `.history/runs.jsonl`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "runId",
+        "removed"
+      ],
+      "type": "object"
+    },
+    "MemoryRevertResult": {
+      "description": "Outcome of a 3-way reverse-merge revert of a recorded history run.",
+      "properties": {
+        "mergedWithLaterEdits": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "restoredFiles": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "revertRunId": {
+          "type": "string"
+        },
+        "skippedTombstoned": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "targetRunId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "revertRunId",
+        "targetRunId",
+        "skippedTombstoned"
       ],
       "type": "object"
     },
@@ -6927,6 +7474,75 @@
       ],
       "type": "object"
     },
+    "MemorySemanticState": {
+      "description": "Runtime lifecycle state of the local semantic search embedding model.",
+      "enum": [
+        "disabled",
+        "not_downloaded",
+        "downloading",
+        "ready_warm",
+        "ready_unloaded",
+        "fallback_fts_only",
+        "error"
+      ],
+      "type": "string"
+    },
+    "MemorySemanticStatus": {
+      "description": "Live status for local semantic search (`hotchpotch/bekko-embedding-v1-a8m`).",
+      "properties": {
+        "downloadPercent": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "indexedChunks": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "modelId": {
+          "type": "string"
+        },
+        "ramBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "staleFiles": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/MemorySemanticState"
+        }
+      },
+      "required": [
+        "enabled",
+        "state",
+        "modelId",
+        "indexedChunks",
+        "staleFiles",
+        "ramBytes"
+      ],
+      "type": "object"
+    },
     "MemoryStatusSnapshot": {
       "description": "Live status snapshot for the memory subsystem and its multi-device sync engine.",
       "properties": {
@@ -6942,14 +7558,50 @@
         "deviceId": {
           "type": "string"
         },
+        "dreamEnabled": {
+          "type": "boolean"
+        },
+        "dreamLastRunAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dreamLeaderDevice": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dreamPendingSessions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "dreamRequireL1Approval": {
+          "type": "boolean"
+        },
+        "dreamStage": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "enabled": {
           "type": "boolean"
+        },
+        "episodicRetention": {
+          "$ref": "#/$defs/MemoryEpisodicRetention"
         },
         "fileCount": {
           "format": "uint32",
           "maximum": 4294967295,
           "minimum": 0,
           "type": "integer"
+        },
+        "hasGitDir": {
+          "type": "boolean"
         },
         "indexError": {
           "type": [
@@ -6959,6 +7611,12 @@
         },
         "indexState": {
           "$ref": "#/$defs/MemoryIndexState"
+        },
+        "memoryRootPath": {
+          "type": "string"
+        },
+        "semantic": {
+          "$ref": "#/$defs/MemorySemanticStatus"
         },
         "sync": {
           "$ref": "#/$defs/MemorySyncStatusSnapshot"

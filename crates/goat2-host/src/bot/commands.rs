@@ -267,8 +267,37 @@ pub(crate) async fn apply_bot_model_selection(
     Ok(selection)
 }
 
-#[allow(clippy::result_large_err)] // the contracts CommandError, as core/commands.rs change()
-pub(crate) async fn update_bot(host: &Host, bot_id: &BotId, change: BotChange) -> CommandReply {
+/// Updates a bot's `exclude_shared_memory` bidirectional isolation flag atomically and broadcasts
+/// `BotChanged`. Rejects archived or unknown bots just like [`update_bot`].
+#[allow(clippy::result_large_err)]
+pub async fn set_bot_exclude_shared_memory(
+    host: &Host,
+    bot_id: &BotId,
+    exclude_shared_memory: bool,
+) -> CommandReply {
+    update_bot_with_memory_isolation(
+        host,
+        bot_id,
+        BotChange {
+            name: None,
+            purpose: None,
+            face: None,
+            default_model_selection: None,
+            instructions: None,
+        },
+        Some(exclude_shared_memory),
+    )
+    .await
+}
+
+/// Applies [`BotChange`] alongside an optional `exclude_shared_memory` toggle.
+#[allow(clippy::result_large_err)]
+pub(crate) async fn update_bot_with_memory_isolation(
+    host: &Host,
+    bot_id: &BotId,
+    change: BotChange,
+    exclude_shared_memory: Option<bool>,
+) -> CommandReply {
     if !registry::instructions_fit(change.instructions.as_deref()) {
         return Err(command_error(
             Reason::InvalidRequest,
@@ -322,6 +351,9 @@ pub(crate) async fn update_bot(host: &Host, bot_id: &BotId, change: BotChange) -
         }
         if let Some(text) = change.instructions {
             b.instructions = (!text.trim().is_empty()).then_some(text);
+        }
+        if let Some(exclude) = exclude_shared_memory {
+            b.exclude_shared_memory = exclude;
         }
     })
     .map_err(|e| command_error(Reason::Internal, e.to_string()))?
@@ -965,6 +997,7 @@ mod tests {
                     face: None,
                     default_model_selection: None,
                     instructions: None,
+                    exclude_shared_memory: None,
                 },
             ),
             (
@@ -1210,6 +1243,7 @@ mod tests {
                     face: None,
                     default_model_selection: None,
                     instructions: None,
+                    exclude_shared_memory: None,
                 },
             ),
             (
@@ -1626,6 +1660,135 @@ mod tests {
                 .contains_key(&bot_id),
             "deleted bot's lifecycle lock entry should be removed"
         );
+        host.shutdown().await;
+    }
+
+    /// The wire path Settings > Memory uses: `update_bot` with `excludeSharedMemory` isolates the
+    /// bot, and `memory_effective_prompt` for that bot then previews only its own slot.
+    #[tokio::test]
+    async fn update_bot_frame_toggles_isolation_and_effective_prompt_follows_it() {
+        use crate::api::WsHost;
+        let dir = tempfile::tempdir().unwrap();
+        let host = open_test_host(dir.path()).await;
+        let member = create_member_bot(&host, "member-wire-iso", "Wire Isolated Bot").await;
+        let mem_root = host.inner.memory.memory_root().to_path_buf();
+        std::fs::write(mem_root.join("USER.md"), "- SHARED_USER_FACT_WIRE.\n").unwrap();
+        std::fs::create_dir_all(mem_root.join("bots").join(member.bot_id.as_str())).unwrap();
+        std::fs::write(
+            mem_root
+                .join("bots")
+                .join(member.bot_id.as_str())
+                .join("MEMORY.md"),
+            "- BOT_ONLY_FACT_WIRE.\n",
+        )
+        .unwrap();
+
+        let preview = |host: &crate::core::Host, n: u32| {
+            let host = host.clone();
+            let bot_id = member.bot_id.as_str().to_owned();
+            async move {
+                host.command(goat2_contracts::ClientFrame::MemoryEffectivePrompt {
+                    req_id: format!("ep-{n}"),
+                    client_request_id: format!("ep-{n}"),
+                    bot_id: Some(bot_id),
+                })
+                .await
+                .expect("effective prompt")
+                .memory_effective_prompt
+                .expect("preview")
+            }
+        };
+        let shared = preview(&host, 1).await;
+        assert!(!shared.exclude_shared_memory);
+        assert!(shared.rendered.contains("SHARED_USER_FACT_WIRE"));
+        assert!(shared.rendered.contains("BOT_ONLY_FACT_WIRE"));
+
+        let reply = host
+            .command(goat2_contracts::ClientFrame::UpdateBot {
+                req_id: "ub-iso".into(),
+                client_request_id: "ub-iso".into(),
+                bot_id: member.bot_id.clone(),
+                name: None,
+                purpose: None,
+                face: None,
+                default_model_selection: None,
+                instructions: None,
+                exclude_shared_memory: Some(true),
+            })
+            .await
+            .expect("update_bot excludeSharedMemory");
+        assert!(reply.bot.expect("bot in reply").exclude_shared_memory);
+        assert!(host.bot(&member.bot_id).unwrap().exclude_shared_memory);
+
+        let isolated = preview(&host, 2).await;
+        assert!(isolated.exclude_shared_memory);
+        assert!(!isolated.rendered.contains("SHARED_USER_FACT_WIRE"));
+        assert!(isolated.rendered.contains("BOT_ONLY_FACT_WIRE"));
+    }
+
+    #[tokio::test]
+    async fn set_bot_exclude_shared_memory_persists_broadcasts_and_rejects_archived() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = open_test_host(dir.path()).await;
+        let member = create_member_bot(&host, "member-iso", "Isolated Bot").await;
+        assert!(!member.exclude_shared_memory);
+
+        let mut rx = host.inner.cards_tx.subscribe();
+        let updated = super::set_bot_exclude_shared_memory(&host, &member.bot_id, true)
+            .await
+            .expect("enable exclude_shared_memory");
+        let bot_val = updated.bot.expect("bot in reply");
+        assert!(bot_val.exclude_shared_memory);
+        assert!(
+            host.bot(&member.bot_id)
+                .expect("bot in registry")
+                .exclude_shared_memory
+        );
+
+        // Persisted JSON on disk carries excludeSharedMemory: true.
+        let disk_path = dir
+            .path()
+            .join("bots")
+            .join(format!("{}.json", member.bot_id));
+        let disk_raw: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&disk_path).unwrap()).unwrap();
+        assert_eq!(disk_raw["excludeSharedMemory"], serde_json::json!(true));
+
+        // BotChanged broadcast reflects the new isolation setting.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        let mut saw_broadcast = false;
+        while !saw_broadcast {
+            let update = tokio::time::timeout_at(deadline, rx.recv())
+                .await
+                .expect("BotChanged broadcast")
+                .expect("cards channel open");
+            if let CardUpdate::BotChanged(b) = update
+                && b.bot_id == member.bot_id
+                && b.exclude_shared_memory
+            {
+                saw_broadcast = true;
+            }
+        }
+
+        // Archived bot rejects isolation toggle.
+        super::archive_bot(&host, &member.bot_id)
+            .await
+            .expect("archive bot");
+        let err = super::set_bot_exclude_shared_memory(&host, &member.bot_id, false)
+            .await
+            .unwrap_err();
+        assert_eq!(err.reason, "not_allowed");
+
+        // Unknown bot fails not_found.
+        let missing = super::set_bot_exclude_shared_memory(
+            &host,
+            &goat2_contracts::BotId::new("missing-bot"),
+            true,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(missing.reason, "bot_not_found");
+
         host.shutdown().await;
     }
 }

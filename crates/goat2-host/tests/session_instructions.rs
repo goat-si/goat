@@ -489,6 +489,7 @@ async fn bot_threads_retain_existing_bot_persona_and_brief_without_regression() 
         instructions: Some("Always respond with OPS_BOT_PERSONA_SENTINEL.".into()),
         face: None,
         default_model_selection: None,
+        exclude_shared_memory: None,
     })
     .await
     .unwrap();

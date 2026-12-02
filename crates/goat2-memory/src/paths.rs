@@ -7,6 +7,7 @@ use goat2_contracts::MemoryFileKind;
 use goat2_contracts::limits::{
     MEMORY_EPISODIC_SHARD_MAX_BYTES, MEMORY_L1_FILE_MAX_BYTES, MEMORY_PAGE_MAX_BYTES,
 };
+use unicode_normalization::UnicodeNormalization;
 
 use crate::MemoryError;
 
@@ -15,6 +16,13 @@ pub const FORGOTTEN_PATH: &str = "forgotten.jsonl";
 pub const HISTORY_DIR: &str = ".history";
 pub const INDEX_DIR: &str = ".index";
 pub const SYNC_DIR: &str = ".sync";
+pub const DREAM_DIR: &str = ".dream";
+
+/// Normalizes a logical memory path to Unicode NFC so equivalent representations
+/// (e.g. macOS APFS NFD vs Linux NFC Hangul) map to one canonical byte sequence.
+pub fn normalize_logical_path(raw: &str) -> String {
+    raw.nfc().collect()
+}
 
 /// Parsed metadata for a validated logical memory path.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,10 +38,11 @@ pub struct MemoryPathInfo {
 /// Validates and classifies a logical memory path (e.g. `MEMORY.md`, `projects/foo.md`).
 pub fn classify_path(raw: &str) -> Result<MemoryPathInfo, MemoryError> {
     validate_raw_path(raw)?;
+    let norm = normalize_logical_path(raw);
 
-    if L1_FILES.contains(&raw) {
+    if L1_FILES.contains(&norm.as_str()) {
         return Ok(MemoryPathInfo {
-            path: raw.to_owned(),
+            path: norm,
             kind: MemoryFileKind::L1,
             synced: true,
             virtual_merged: false,
@@ -42,9 +51,9 @@ pub fn classify_path(raw: &str) -> Result<MemoryPathInfo, MemoryError> {
         });
     }
 
-    if raw == FORGOTTEN_PATH {
+    if norm == FORGOTTEN_PATH {
         return Ok(MemoryPathInfo {
-            path: raw.to_owned(),
+            path: norm,
             kind: MemoryFileKind::Tombstone,
             synced: true,
             virtual_merged: false,
@@ -53,133 +62,197 @@ pub fn classify_path(raw: &str) -> Result<MemoryPathInfo, MemoryError> {
         });
     }
 
-    let parts: Vec<&str> = raw.split('/').collect();
-    match parts.as_slice() {
-        ["projects", file] => {
-            let stem = require_md_slug(file, raw)?;
-            Ok(MemoryPathInfo {
-                path: raw.to_owned(),
-                kind: MemoryFileKind::Project,
-                synced: !stem.starts_with("local-"),
-                virtual_merged: false,
-                writable_by_edit: true,
-                max_bytes: MEMORY_PAGE_MAX_BYTES,
-            })
-        }
-        ["concepts", file] => {
-            require_md_slug(file, raw)?;
-            Ok(MemoryPathInfo {
-                path: raw.to_owned(),
-                kind: MemoryFileKind::Concept,
-                synced: true,
-                virtual_merged: false,
-                writable_by_edit: true,
-                max_bytes: MEMORY_PAGE_MAX_BYTES,
-            })
-        }
-        ["agent", file] => {
-            require_md_slug(file, raw)?;
-            Ok(MemoryPathInfo {
-                path: raw.to_owned(),
-                kind: MemoryFileKind::Agent,
-                synced: true,
-                virtual_merged: false,
-                writable_by_edit: true,
-                max_bytes: MEMORY_PAGE_MAX_BYTES,
-            })
-        }
-        ["people", file] => {
-            require_md_slug(file, raw)?;
-            Ok(MemoryPathInfo {
-                path: raw.to_owned(),
-                kind: MemoryFileKind::People,
-                synced: true,
-                virtual_merged: false,
-                writable_by_edit: true,
-                max_bytes: MEMORY_PAGE_MAX_BYTES,
-            })
-        }
-        ["sites", file] => {
-            require_md_slug(file, raw)?;
-            Ok(MemoryPathInfo {
-                path: raw.to_owned(),
-                kind: MemoryFileKind::Site,
-                synced: true,
-                virtual_merged: false,
-                writable_by_edit: true,
-                max_bytes: MEMORY_PAGE_MAX_BYTES,
-            })
-        }
-        ["threads", file] => {
-            require_md_slug(file, raw)?;
-            Ok(MemoryPathInfo {
-                path: raw.to_owned(),
-                kind: MemoryFileKind::Thread,
-                synced: false,
-                virtual_merged: false,
-                writable_by_edit: true,
-                max_bytes: MEMORY_PAGE_MAX_BYTES,
-            })
-        }
-        ["episodic", file] => {
-            let date = file
-                .strip_suffix(".md")
-                .ok_or_else(|| MemoryError::InvalidPath {
-                    path: raw.to_owned(),
-                    reason: "episodic virtual path must be episodic/YYYY-MM-DD.md".to_owned(),
-                })?;
-            validate_iso_date(date, raw)?;
-            Ok(MemoryPathInfo {
-                path: raw.to_owned(),
-                kind: MemoryFileKind::Episodic,
-                synced: true,
-                virtual_merged: true,
-                writable_by_edit: false,
-                max_bytes: MEMORY_EPISODIC_SHARD_MAX_BYTES,
-            })
-        }
-        ["episodic", date, shard_file] => {
-            validate_iso_date(date, raw)?;
-            let device =
-                shard_file
-                    .strip_suffix(".jsonl")
+    let (kind, synced, virtual_merged, writable_by_edit, max_bytes) = {
+        let parts: Vec<&str> = norm.split('/').collect();
+        match parts.as_slice() {
+            ["projects", file] => {
+                let stem = require_md_slug(file, &norm)?;
+                (
+                    MemoryFileKind::Project,
+                    !stem.starts_with("local-"),
+                    false,
+                    true,
+                    MEMORY_PAGE_MAX_BYTES,
+                )
+            }
+            ["machines", file] => {
+                require_md_slug(file, &norm)?;
+                (
+                    MemoryFileKind::Machine,
+                    true,
+                    false,
+                    true,
+                    MEMORY_PAGE_MAX_BYTES,
+                )
+            }
+            ["companies", file] => {
+                require_md_slug(file, &norm)?;
+                (
+                    MemoryFileKind::Company,
+                    true,
+                    false,
+                    true,
+                    MEMORY_PAGE_MAX_BYTES,
+                )
+            }
+            ["concepts", file] => {
+                require_md_slug(file, &norm)?;
+                (
+                    MemoryFileKind::Concept,
+                    true,
+                    false,
+                    true,
+                    MEMORY_PAGE_MAX_BYTES,
+                )
+            }
+            ["agent", file] => {
+                require_md_slug(file, &norm)?;
+                (
+                    MemoryFileKind::Agent,
+                    true,
+                    false,
+                    true,
+                    MEMORY_PAGE_MAX_BYTES,
+                )
+            }
+            ["people", file] => {
+                require_md_slug(file, &norm)?;
+                (
+                    MemoryFileKind::People,
+                    true,
+                    false,
+                    true,
+                    MEMORY_PAGE_MAX_BYTES,
+                )
+            }
+            ["sites", file] => {
+                require_md_slug(file, &norm)?;
+                (
+                    MemoryFileKind::Site,
+                    true,
+                    false,
+                    true,
+                    MEMORY_PAGE_MAX_BYTES,
+                )
+            }
+            ["threads", file] => {
+                require_md_slug(file, &norm)?;
+                (
+                    MemoryFileKind::Thread,
+                    false,
+                    false,
+                    true,
+                    MEMORY_PAGE_MAX_BYTES,
+                )
+            }
+            ["bots", bot_id, "MEMORY.md"] => {
+                validate_slug(bot_id, &norm)?;
+                (
+                    MemoryFileKind::Bot,
+                    true,
+                    false,
+                    true,
+                    MEMORY_L1_FILE_MAX_BYTES,
+                )
+            }
+            ["bots", bot_id, "routines", file] => {
+                validate_slug(bot_id, &norm)?;
+                require_md_slug(file, &norm)?;
+                (
+                    MemoryFileKind::Routine,
+                    true,
+                    false,
+                    true,
+                    MEMORY_PAGE_MAX_BYTES,
+                )
+            }
+            ["bots", bot_id, "episodic", date, shard_file] => {
+                validate_slug(bot_id, &norm)?;
+                validate_iso_date(date, &norm)?;
+                let device = shard_file
+                    .strip_suffix(".md")
+                    .or_else(|| shard_file.strip_suffix(".jsonl"))
                     .ok_or_else(|| MemoryError::InvalidPath {
-                        path: raw.to_owned(),
-                        reason: "episodic shard must end with .jsonl".to_owned(),
+                        path: norm.clone(),
+                        reason: "bot episodic shard must end with .md or .jsonl".to_owned(),
                     })?;
-            validate_slug(device, raw)?;
-            Ok(MemoryPathInfo {
-                path: raw.to_owned(),
-                kind: MemoryFileKind::Episodic,
-                synced: true,
-                virtual_merged: false,
-                writable_by_edit: false,
-                max_bytes: MEMORY_EPISODIC_SHARD_MAX_BYTES,
-            })
+                validate_slug(device, &norm)?;
+                (
+                    MemoryFileKind::Episodic,
+                    true,
+                    false,
+                    false,
+                    MEMORY_EPISODIC_SHARD_MAX_BYTES,
+                )
+            }
+            ["episodic", file] => {
+                let date = file
+                    .strip_suffix(".md")
+                    .ok_or_else(|| MemoryError::InvalidPath {
+                        path: norm.clone(),
+                        reason: "episodic virtual path must be episodic/YYYY-MM-DD.md".to_owned(),
+                    })?;
+                validate_iso_date(date, &norm)?;
+                (
+                    MemoryFileKind::Episodic,
+                    true,
+                    true,
+                    false,
+                    MEMORY_EPISODIC_SHARD_MAX_BYTES,
+                )
+            }
+            ["episodic", date, shard_file] => {
+                validate_iso_date(date, &norm)?;
+                let device = shard_file
+                    .strip_suffix(".md")
+                    .or_else(|| shard_file.strip_suffix(".jsonl"))
+                    .ok_or_else(|| MemoryError::InvalidPath {
+                        path: norm.clone(),
+                        reason: "episodic shard must end with .md or .jsonl".to_owned(),
+                    })?;
+                validate_slug(device, &norm)?;
+                (
+                    MemoryFileKind::Episodic,
+                    true,
+                    false,
+                    false,
+                    MEMORY_EPISODIC_SHARD_MAX_BYTES,
+                )
+            }
+            ["conflicts", path_slug, file] => {
+                validate_slug(path_slug, &norm)?;
+                let stem = file
+                    .strip_suffix(".md")
+                    .ok_or_else(|| MemoryError::InvalidPath {
+                        path: norm.clone(),
+                        reason: "conflict file must end with .md".to_owned(),
+                    })?;
+                validate_slug(stem, &norm)?;
+                (
+                    MemoryFileKind::Conflict,
+                    true,
+                    false,
+                    true,
+                    MEMORY_PAGE_MAX_BYTES,
+                )
+            }
+            _ => {
+                return Err(MemoryError::InvalidPath {
+                    path: norm.clone(),
+                    reason: "path is outside allowed memory layout".to_owned(),
+                });
+            }
         }
-        ["conflicts", path_slug, file] => {
-            validate_slug(path_slug, raw)?;
-            let stem = file
-                .strip_suffix(".md")
-                .ok_or_else(|| MemoryError::InvalidPath {
-                    path: raw.to_owned(),
-                    reason: "conflict file must end with .md".to_owned(),
-                })?;
-            validate_slug(stem, raw)?;
-            Ok(MemoryPathInfo {
-                path: raw.to_owned(),
-                kind: MemoryFileKind::Conflict,
-                synced: true,
-                virtual_merged: false,
-                writable_by_edit: true,
-                max_bytes: MEMORY_PAGE_MAX_BYTES,
-            })
-        }
-        _ => Err(MemoryError::InvalidPath {
-            path: raw.to_owned(),
-            reason: "path is outside allowed memory layout".to_owned(),
-        }),
-    }
+    };
+
+    Ok(MemoryPathInfo {
+        path: norm,
+        kind,
+        synced,
+        virtual_merged,
+        writable_by_edit,
+        max_bytes,
+    })
 }
 
 /// Validates raw path syntax before classification.
@@ -250,27 +323,74 @@ fn require_md_slug<'a>(file: &'a str, raw: &str) -> Result<&'a str, MemoryError>
     Ok(stem)
 }
 
+pub(crate) fn is_windows_reserved_stem(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or("");
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 pub fn validate_slug(slug: &str, raw: &str) -> Result<(), MemoryError> {
-    if slug.is_empty() || slug.len() > 160 {
+    let nfc = normalize_logical_path(slug);
+    if nfc.is_empty() || nfc.chars().count() > 160 || nfc.len() > 240 {
         return Err(MemoryError::InvalidPath {
             path: raw.to_owned(),
-            reason: "slug must be 1..=160 characters".to_owned(),
+            reason: "slug must be 1..=160 characters and <= 240 bytes".to_owned(),
         });
     }
-    if slug.starts_with('.') || slug == "." || slug == ".." {
+    if nfc.starts_with('.') || nfc == "." || nfc == ".." {
         return Err(MemoryError::InvalidPath {
             path: raw.to_owned(),
             reason: "slug cannot start with '.'".to_owned(),
         });
     }
-    if !slug
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    if nfc.ends_with('.')
+        || nfc.chars().next().is_some_and(char::is_whitespace)
+        || nfc.chars().last().is_some_and(char::is_whitespace)
     {
         return Err(MemoryError::InvalidPath {
             path: raw.to_owned(),
-            reason: "slug contains invalid characters (allowed: A-Z, a-z, 0-9, '-', '_', '.')"
-                .to_owned(),
+            reason: "slug cannot end with '.' or contain leading/trailing whitespace".to_owned(),
+        });
+    }
+    for c in nfc.chars() {
+        if c.is_control()
+            || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+            || !(c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        {
+            return Err(MemoryError::InvalidPath {
+                path: raw.to_owned(),
+                reason: "slug contains invalid characters (allowed: Unicode letters/digits, '-', '_', '.')"
+                    .to_owned(),
+            });
+        }
+    }
+    if is_windows_reserved_stem(&nfc) {
+        return Err(MemoryError::InvalidPath {
+            path: raw.to_owned(),
+            reason: "slug uses a Windows-reserved device name".to_owned(),
         });
     }
     Ok(())
@@ -302,20 +422,102 @@ pub fn validate_iso_date(date: &str, raw: &str) -> Result<(), MemoryError> {
 }
 
 /// Deterministic, path-safe slug for a logical path (used for `.history/<slug>.jsonl` and `conflicts/<slug>/...`).
+///
+/// Pure ASCII safe paths preserve exact legacy output (`concepts/big-hist.md` -> `concepts__big-hist.md`).
+/// Paths with any non-ASCII or replaced characters append `__h<16-char sha256 prefix of NFC path>`
+/// so Unicode filenames (e.g. `people/김병준.md` vs `people/박철수.md`) never collide.
 pub fn path_to_slug(rel_path: &str) -> String {
-    let mut out = String::with_capacity(rel_path.len() + 8);
-    for ch in rel_path.chars() {
+    let nfc = normalize_logical_path(rel_path);
+    let mut out = String::with_capacity(nfc.len() + 24);
+    let mut had_replacement = false;
+    for ch in nfc.chars() {
         match ch {
             '/' => out.push_str("__"),
             'A'..='Z' | 'a'..='z' | '0'..='9' | '-' | '_' | '.' => out.push(ch),
-            _ => out.push('_'),
+            _ => {
+                out.push('_');
+                had_replacement = true;
+            }
         }
+    }
+    if had_replacement {
+        if out.len() > 140 {
+            out.truncate(140);
+        }
+        let hash = crate::io::sha256_hex(nfc.as_bytes());
+        out.push_str("__h");
+        out.push_str(&hash[..16]);
     }
     if out.is_empty() || out.starts_with('.') {
         format!("_{out}")
     } else {
         out
     }
+}
+
+/// Checks each directory component along `normalize_logical_path(logical_path)` under `root` for
+/// Unicode NFC/NFD duplicates or case-insensitive sibling collisions (e.g. `Foo.md` vs `foo.md`).
+pub fn check_path_collision(root: &Path, logical_path: &str) -> Result<(), MemoryError> {
+    let norm = normalize_logical_path(logical_path);
+    let mut cur_dir = root.to_path_buf();
+
+    for segment in norm.split('/') {
+        if segment.is_empty() {
+            continue;
+        }
+        match fs::symlink_metadata(&cur_dir) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(MemoryError::SymlinkRefused {
+                        path: cur_dir.display().to_string(),
+                    });
+                }
+                if !meta.is_dir() {
+                    break;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(e) => return Err(MemoryError::Io(e)),
+        }
+
+        let target_lower = segment.to_lowercase();
+        let entries = match fs::read_dir(&cur_dir) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(e) => return Err(MemoryError::Io(e)),
+        };
+
+        for entry in entries {
+            let entry = entry?;
+            let Some(existing_name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if existing_name == segment {
+                continue;
+            }
+            let existing_nfc = normalize_logical_path(&existing_name);
+            if existing_nfc == segment {
+                return Err(MemoryError::InvalidPath {
+                    path: norm.clone(),
+                    reason: format!(
+                        "Unicode NFC/NFD path collision with existing entry `{existing_name}`"
+                    ),
+                });
+            }
+            if existing_nfc.to_lowercase() == target_lower {
+                return Err(MemoryError::InvalidPath {
+                    path: norm.clone(),
+                    reason: format!(
+                        "case-insensitive path collision with existing entry `{existing_name}`"
+                    ),
+                });
+            }
+        }
+
+        cur_dir.push(segment);
+    }
+
+    Ok(())
 }
 
 /// Sanitizes an arbitrary identifier (e.g. device id, project key, thread id) into a safe path slug.
@@ -396,14 +598,168 @@ pub fn conflict_target_slug(conflict_path: &str) -> Option<&str> {
     parts.next()
 }
 
-/// Extracts `YYYY-MM-DD` from `episodic/YYYY-MM-DD.md` or `episodic/YYYY-MM-DD/<device>.jsonl`.
+/// Extracts `YYYY-MM-DD` from `episodic/YYYY-MM-DD.md`, `episodic/YYYY-MM-DD/<device>.{md,jsonl}`,
+/// or `bots/<botId>/episodic/YYYY-MM-DD/<device>.{md,jsonl}`.
 pub fn episodic_date_from_path(path: &str) -> Option<&str> {
-    let rest = path.strip_prefix("episodic/")?;
-    if let Some(date) = rest.strip_suffix(".md")
-        && !date.contains('/')
-    {
-        return Some(date);
+    let parts: Vec<&str> = path.split('/').collect();
+    match parts.as_slice() {
+        ["episodic", file] => {
+            let date = file.strip_suffix(".md")?;
+            validate_iso_date(date, path).ok()?;
+            Some(date)
+        }
+        ["episodic", date, shard] => {
+            if !shard.ends_with(".md") && !shard.ends_with(".jsonl") {
+                return None;
+            }
+            validate_iso_date(date, path).ok()?;
+            Some(date)
+        }
+        ["bots", _bot_id, "episodic", date, shard] => {
+            if !shard.ends_with(".md") && !shard.ends_with(".jsonl") {
+                return None;
+            }
+            validate_iso_date(date, path).ok()?;
+            Some(date)
+        }
+        _ => None,
     }
-    let (date, _) = rest.split_once('/')?;
-    Some(date)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn v2_routes_and_nfc_classification() {
+        let m = classify_path("machines/mac-studio.md").unwrap();
+        assert_eq!(m.kind, MemoryFileKind::Machine);
+        assert!(m.synced && m.writable_by_edit && !m.virtual_merged);
+
+        let c = classify_path("companies/acme.md").unwrap();
+        assert_eq!(c.kind, MemoryFileKind::Company);
+        assert!(c.synced && c.writable_by_edit);
+
+        let b = classify_path("bots/ops-bot/MEMORY.md").unwrap();
+        assert_eq!(b.kind, MemoryFileKind::Bot);
+        assert_eq!(b.max_bytes, MEMORY_L1_FILE_MAX_BYTES);
+        assert!(b.synced && b.writable_by_edit);
+
+        let r = classify_path("bots/ops-bot/routines/nightly.md").unwrap();
+        assert_eq!(r.kind, MemoryFileKind::Routine);
+        assert_eq!(r.max_bytes, MEMORY_PAGE_MAX_BYTES);
+        assert!(r.synced && r.writable_by_edit);
+
+        let be_md = classify_path("bots/ops-bot/episodic/2026-12-02/dev-a.md").unwrap();
+        assert_eq!(be_md.kind, MemoryFileKind::Episodic);
+        assert!(be_md.synced && !be_md.writable_by_edit && !be_md.virtual_merged);
+
+        let be_jsonl = classify_path("bots/ops-bot/episodic/2026-12-02/dev-a.jsonl").unwrap();
+        assert_eq!(be_jsonl.kind, MemoryFileKind::Episodic);
+
+        let e_md = classify_path("episodic/2026-12-02/dev-a.md").unwrap();
+        assert_eq!(e_md.kind, MemoryFileKind::Episodic);
+        assert!(!e_md.virtual_merged && !e_md.writable_by_edit);
+
+        let e_jsonl = classify_path("episodic/2026-12-02/dev-a.jsonl").unwrap();
+        assert_eq!(e_jsonl.kind, MemoryFileKind::Episodic);
+
+        // Hangul NFD normalizes to NFC
+        let nfd: String = "people/김병준.md".nfd().collect();
+        let nfc: String = "people/김병준.md".nfc().collect();
+        assert_ne!(nfd, nfc);
+        let classified = classify_path(&nfd).unwrap();
+        assert_eq!(classified.path, nfc);
+        assert_eq!(classified.kind, MemoryFileKind::People);
+    }
+
+    #[test]
+    fn windows_reserved_and_invalid_slugs_rejected() {
+        for bad in [
+            "projects/CON.md",
+            "projects/nul.md",
+            "projects/com1.txt.md",
+            "bots/AUX/MEMORY.md",
+            "projects/lpt9.md",
+            "projects/trailing..md",
+            "projects/bad<name>.md",
+            "projects/bad:name.md",
+        ] {
+            assert!(
+                matches!(classify_path(bad), Err(MemoryError::InvalidPath { .. })),
+                "expected InvalidPath for {bad}"
+            );
+        }
+        assert!(validate_slug("김병준", "people/김병준.md").is_ok());
+        assert!(validate_slug("CON", "CON").is_err());
+        assert!(validate_slug("com1.txt", "com1.txt").is_err());
+    }
+
+    #[test]
+    fn path_to_slug_preserves_ascii_and_disambiguates_unicode() {
+        assert_eq!(
+            path_to_slug("concepts/big-hist.md"),
+            "concepts__big-hist.md"
+        );
+        let s1 = path_to_slug("people/김병준.md");
+        let s2 = path_to_slug("people/박철수.md");
+        let s1_nfd = path_to_slug(&"people/김병준.md".nfd().collect::<String>());
+        assert_ne!(s1, s2);
+        assert_eq!(s1, s1_nfd);
+        assert!(s1.contains("__h"));
+    }
+
+    #[test]
+    fn check_path_collision_detects_case_and_nfd_duplicates() {
+        let dir = TempDir::new().unwrap();
+        fs::create_dir_all(dir.path().join("people")).unwrap();
+        fs::write(dir.path().join("people/Foo.md"), "hi").unwrap();
+
+        assert!(check_path_collision(dir.path(), "people/Foo.md").is_ok());
+        assert!(matches!(
+            check_path_collision(dir.path(), "people/foo.md"),
+            Err(MemoryError::InvalidPath { .. })
+        ));
+
+        let nfd_name: String = "김병준.md".nfd().collect();
+        let nfc_path: String = "people/김병준.md".nfc().collect();
+        fs::write(dir.path().join("people").join(&nfd_name), "hi").unwrap();
+        // On case/byte-preserving filesystems (Linux), NFD file on disk collides with NFC path.
+        if fs::read_dir(dir.path().join("people"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|e| e.file_name().to_str() == Some(nfd_name.as_str()))
+        {
+            assert!(matches!(
+                check_path_collision(dir.path(), &nfc_path),
+                Err(MemoryError::InvalidPath { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn episodic_date_extraction_supports_all_v2_forms() {
+        assert_eq!(
+            episodic_date_from_path("episodic/2026-12-01.md"),
+            Some("2026-12-01")
+        );
+        assert_eq!(
+            episodic_date_from_path("episodic/2026-12-01/dev-a.md"),
+            Some("2026-12-01")
+        );
+        assert_eq!(
+            episodic_date_from_path("episodic/2026-12-01/dev-a.jsonl"),
+            Some("2026-12-01")
+        );
+        assert_eq!(
+            episodic_date_from_path("bots/ops-bot/episodic/2026-12-01/dev-a.md"),
+            Some("2026-12-01")
+        );
+        assert_eq!(
+            episodic_date_from_path("bots/ops-bot/episodic/2026-12-01/dev-a.jsonl"),
+            Some("2026-12-01")
+        );
+        assert_eq!(episodic_date_from_path("projects/foo.md"), None);
+    }
 }

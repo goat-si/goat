@@ -405,6 +405,7 @@ mod part2_tests {
             },
             instructions,
             archived_at: None,
+            exclude_shared_memory: false,
         }
     }
 

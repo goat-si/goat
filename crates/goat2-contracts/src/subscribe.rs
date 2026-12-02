@@ -13,6 +13,10 @@ use crate::bot::{BotFace, BotProfile};
 use crate::card::{FollowUpMode, FollowUpModeKnown, ThreadCard, ThreadKind, ThreadKindKnown};
 use crate::ids::{BotId, Epoch, InputId, ItemId, RequestId, RunId, ThreadId};
 use crate::log::{InputMode, InputModeKnown, LogLine, RequestOutcome, RequestOutcomeKnown};
+use crate::memory::{
+    MemoryEffectivePromptPreview, MemoryHistoryRun, MemoryHistoryRunKind, MemoryRevertResult,
+    MemorySemanticStatus,
+};
 use crate::model::{ModelSelection, RuntimeMode, RuntimeModeKnown};
 use crate::turn_item::{BlobRef, ChatAttachment, ChatAttachmentTypeKnown, TurnItem};
 use crate::{
@@ -952,6 +956,42 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "bool")]
         memory_sync_enabled: Option<bool>,
+        /// Sets [crate::HostSettings::memory_episodic_retention]. Absent leaves it; null is invalid.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::memory::MemoryEpisodicRetention")]
+        memory_episodic_retention: Option<crate::memory::MemoryEpisodicRetention>,
+        /// Sets [crate::HostSettings::memory_dream_enabled]. Absent leaves it; null is invalid.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        memory_dream_enabled: Option<bool>,
+        /// Sets [crate::HostSettings::memory_dream_require_l1_approval]. Absent leaves it; null is invalid.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        memory_dream_require_l1_approval: Option<bool>,
+        /// Sets [crate::HostSettings::memory_semantic_enabled]. Absent leaves it; null is invalid.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        memory_semantic_enabled: Option<bool>,
         /// Sets [crate::HostSettings::new_worktrees_start_from_origin]. Absent leaves it as it is;
         /// null is invalid.
         #[serde(
@@ -1191,6 +1231,11 @@ pub enum ClientFrame {
         #[ts(optional, as = "Option<String>")]
         #[schemars(with = "Option<String>", length(max = 16384))]
         instructions: Option<String>,
+        /// Bidirectional shared-memory isolation (`BotProfile.exclude_shared_memory`): when true the
+        /// bot reads and writes only `bots/<botId>/` memory.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        exclude_shared_memory: Option<bool>,
     },
     /// Archive a member bot: stops active runs, pauses bound scheduled tasks, and keeps its
     /// session thread read-only. The main bot cannot be archived. Reversible via `restore_bot`.
@@ -3471,6 +3516,92 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
     },
+    /// Trigger an immediate memory consolidation (dreaming) run, optionally as a dry run.
+    MemoryDreamNow {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        dry_run: Option<bool>,
+    },
+    /// Cancel an in-flight memory consolidation (dreaming) run.
+    MemoryCancelDream {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+    },
+    /// List recorded memory mutation history runs, optionally filtered by limit and kind.
+    MemoryListHistoryRuns {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        limit: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        kind: Option<MemoryHistoryRunKind>,
+    },
+    /// Revert a recorded memory history run, optionally scoped to a single file path.
+    MemoryRevertRun {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        run_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        path: Option<String>,
+    },
+    /// Remove a memory page revertibly: its pre-image is pinned in `.history/` and a revertible
+    /// `remove` run is recorded (Permanent Forget is `memory_forget`). `baseRevision`, when given,
+    /// must match the current revision.
+    MemoryRemoveFile {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        base_revision: Option<String>,
+    },
+    /// Run a local semantic memory lifecycle action.
+    MemorySemanticAction {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        action: String,
+    },
+    /// Preview the effective memory prompt assembled for the host or a specific bot.
+    MemoryEffectivePrompt {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        bot_id: Option<String>,
+    },
     /// List scheduled tasks on this host, optionally filtered by `projectId`.
     #[serde(deserialize_with = "closed_list_scheduled_tasks")]
     #[schemars(extend("additionalProperties" = false))]
@@ -3954,6 +4085,27 @@ impl ClientFrame {
             | Self::MemoryRebuildIndex {
                 client_request_id, ..
             }
+            | Self::MemoryDreamNow {
+                client_request_id, ..
+            }
+            | Self::MemoryCancelDream {
+                client_request_id, ..
+            }
+            | Self::MemoryListHistoryRuns {
+                client_request_id, ..
+            }
+            | Self::MemoryRevertRun {
+                client_request_id, ..
+            }
+            | Self::MemoryRemoveFile {
+                client_request_id, ..
+            }
+            | Self::MemorySemanticAction {
+                client_request_id, ..
+            }
+            | Self::MemoryEffectivePrompt {
+                client_request_id, ..
+            }
             | Self::ListScheduledTasks {
                 client_request_id, ..
             }
@@ -4400,6 +4552,34 @@ pub struct CommandValue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub memory_rebuild_index: Option<crate::MemoryRebuildIndexResult>,
+    /// Result of `memory_dream_now`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub memory_dream: Option<crate::MemoryDreamReport>,
+    /// Result of `memory_cancel_dream`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub memory_dream_cancelled: Option<bool>,
+    /// Result of `memory_list_history_runs`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub memory_history_runs: Option<Vec<MemoryHistoryRun>>,
+    /// Result of `memory_revert_run`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub memory_revert: Option<MemoryRevertResult>,
+    /// Result of `memory_remove_file`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub memory_remove: Option<crate::MemoryRemoveResult>,
+    /// Result of `memory_semantic_action`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub memory_semantic: Option<MemorySemanticStatus>,
+    /// Result of `memory_effective_prompt`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub memory_effective_prompt: Option<MemoryEffectivePromptPreview>,
     /// Result of `query_usage`: the multi-window usage ledger snapshot. Absent-only; null is invalid.
     #[serde(
         default,

@@ -1,18 +1,27 @@
 // Pure view-model helpers for Settings > Memory and Pen 2 sync status.
 // Keeps every user-facing label in plain language (zero internal storage/protocol jargon).
 import {
+  MEMORY_BOT_L1_MAX_CHARS,
   MEMORY_EPISODIC_SHARD_MAX_BYTES,
   MEMORY_FOLDERS,
   MEMORY_HISTORY_MAX_BYTES_PER_FILE,
   MEMORY_L1_FILE_MAX_BYTES,
   MEMORY_L1_FILES,
   MEMORY_PAGE_MAX_BYTES,
+  MEMORY_RULES_L1_MAX_CHARS,
   MEMORY_SHRINK_GATE_MAX_DROP_PERCENT,
   MEMORY_SHRINK_GATE_MIN_BYTES,
+  MEMORY_USER_L1_MAX_CHARS,
+  readMemoryStatusDetail,
+  type MemoryEffectivePromptPreview,
+  type MemoryEffectivePromptSlot,
+  type MemoryFileDocument,
   type MemoryFileEntry,
   type MemoryFileKind,
   type MemoryHistoryEntry,
+  type MemoryHistoryRun,
   type MemoryIndexState,
+  type MemorySemanticStatus,
   type MemoryStatusSnapshot,
   type MemorySyncPeerState,
   type MemorySyncPeerStatus,
@@ -20,10 +29,72 @@ import {
 
 const UTF8_ENCODER = new TextEncoder();
 const L1_FILE_SET: ReadonlySet<string> = new Set<string>(MEMORY_L1_FILES);
-const FORBIDDEN_JARGON_PATTERN = /\b(?:journal|journals|vector|vectors|hlc|lww)\b/i;
+export const FORBIDDEN_JARGON_PATTERN = /\b(?:journal|journals|vector|vectors|hlc|lww)\b/i;
 
 export const MEMORY_FULL_BANNER =
   "Memory is full. Forget items or shorten pages to save more. Forgetting always works.";
+
+export const MEMORY_FORGET_PURGE_PREVIEW =
+  "Permanent forget removes matching pages, saved history versions, search index entries, and syncs the removal across your devices.";
+
+export const DREAM_STAGE_ORDER = ["collect", "consolidate", "gate", "commit"] as const;
+
+export type MemoryOverviewScopeFilter = "all" | "shared" | `bot:${string}`;
+
+export interface NewPageFolderOption {
+  readonly prefix: string;
+  readonly label: string;
+  readonly templateTitle: string;
+}
+
+export const NEW_PAGE_FOLDER_OPTIONS: readonly NewPageFolderOption[] = [
+  { prefix: "projects/", label: "Projects", templateTitle: "Project name" },
+  { prefix: "machines/", label: "Machines", templateTitle: "Machine name" },
+  { prefix: "companies/", label: "Companies", templateTitle: "Company name" },
+  { prefix: "people/", label: "People", templateTitle: "Person name" },
+  { prefix: "concepts/", label: "Concepts", templateTitle: "Concept name" },
+  { prefix: "sites/", label: "Sites", templateTitle: "Site or service" },
+  { prefix: "agent/", label: "Agent", templateTitle: "Working agreement" },
+  { prefix: "bots/", label: "Bots", templateTitle: "Bot memory" },
+];
+
+export interface EpisodicMonthGroup {
+  readonly monthKey: string;
+  readonly label: string;
+  readonly files: readonly MemoryFileEntry[];
+}
+
+export interface DiffWordSpan {
+  readonly text: string;
+  readonly changed: boolean;
+}
+
+export interface UnifiedDiffRow {
+  readonly kind: "hunk" | "context" | "add" | "remove" | "meta";
+  readonly gutter: "@@" | " " | "+" | "-";
+  readonly text: string;
+  readonly spans: readonly DiffWordSpan[];
+}
+
+export interface HistoryRunDayGroup {
+  readonly dayKey: string;
+  readonly label: string;
+  readonly runs: readonly MemoryHistoryRun[];
+}
+
+export interface MemoryForgetPurgeTarget {
+  readonly path?: string;
+  readonly sentence?: string;
+  readonly historyVersionCount?: number;
+}
+
+export interface MemoryForgetPurgeScope {
+  readonly fileCount: number;
+  readonly historyVersionCount: number;
+  readonly syncedDeviceCount: number;
+  readonly totalDeviceCount: number;
+  readonly hasGitDir: boolean;
+}
 
 export interface MemoryTreeGroup {
   readonly id: string;
@@ -63,10 +134,13 @@ export interface MemoryPeerDisplay {
 
 const FOLDER_LABELS: Readonly<Record<(typeof MEMORY_FOLDERS)[number], string>> = {
   "projects/": "Projects",
+  "machines/": "Machines",
+  "companies/": "Companies",
   "concepts/": "Concepts",
   "agent/": "Agent",
   "people/": "People",
   "sites/": "Sites",
+  "bots/": "Bots",
   "episodic/": "Recent notes",
   "threads/": "Threads",
   "conflicts/": "Conflicts",
@@ -166,9 +240,24 @@ export function formatRelativeMemoryTime(
   return iso.slice(0, 10);
 }
 
+export function filterFilesByOverviewScope(
+  files: readonly MemoryFileEntry[],
+  scopeFilter: MemoryOverviewScopeFilter,
+): readonly MemoryFileEntry[] {
+  if (scopeFilter === "all") return files;
+  if (scopeFilter === "shared") {
+    return files.filter((file) => !normalizePath(file.path).startsWith("bots/"));
+  }
+  const botId = scopeFilter.slice("bot:".length);
+  const botPrefix = `bots/${botId}/`;
+  return files.filter((file) => normalizePath(file.path).startsWith(botPrefix));
+}
+
 export function groupMemoryFiles(
   files: readonly MemoryFileEntry[],
+  scopeFilter: MemoryOverviewScopeFilter = "all",
 ): readonly MemoryTreeGroup[] {
+  const scopedFiles = filterFilesByOverviewScope(files, scopeFilter);
   const l1Order = new Map<string, number>(MEMORY_L1_FILES.map((name, index) => [name, index]));
   const coreFiles: MemoryFileEntry[] = [];
   const folderBuckets = new Map<string, MemoryFileEntry[]>();
@@ -178,7 +267,7 @@ export function groupMemoryFiles(
     folderBuckets.set(folder, []);
   }
 
-  for (const file of files) {
+  for (const file of scopedFiles) {
     const norm = normalizePath(file.path);
     if (file.kind === "l1" || l1Order.has(norm)) {
       coreFiles.push(file);
@@ -256,35 +345,39 @@ export function groupMemoryFiles(
   return groups;
 }
 
-export function extractMarkdownHistoryLines(content: string): readonly MarkdownHistoryLine[] {
+function extractMarkdownSectionLines(
+  content: string,
+  headingPattern: RegExp,
+  idPrefix: string,
+): readonly MarkdownHistoryLine[] {
   const lines = content.split(/\r?\n/);
   const result: MarkdownHistoryLine[] = [];
-  let inHistory = false;
-
+  let inSection = false;
   for (let index = 0; index < lines.length; index++) {
     const rawLine = lines[index] ?? "";
     const trimmed = rawLine.trim();
-    if (/^##\s+History\b/i.test(trimmed)) {
-      inHistory = true;
+    if (headingPattern.test(trimmed)) {
+      inSection = true;
       continue;
     }
-    if (inHistory && /^#{1,2}\s+/.test(trimmed)) {
-      inHistory = false;
+    if (inSection && /^#{1,2}\s+/.test(trimmed)) {
+      inSection = false;
       continue;
     }
-    if (!inHistory || trimmed.length === 0) continue;
-
+    if (!inSection || trimmed.length === 0 || /^<!--.*-->$/.test(trimmed)) continue;
     const bulletMatch = /^\s*(?:[-*+]|\d+\.)\s+(.+)$/.exec(rawLine);
     const extracted = bulletMatch?.[1]?.trim() ?? trimmed;
-    if (extracted.length > 0) {
-      result.push({
-        id: `history-line-${index + 1}`,
-        text: extracted,
-      });
-    }
+    if (extracted.length > 0) result.push({ id: `${idPrefix}-${index + 1}`, text: extracted });
   }
-
   return result;
+}
+
+export function extractMarkdownHistoryLines(content: string): readonly MarkdownHistoryLine[] {
+  return extractMarkdownSectionLines(content, /^##\s+History\b/i, "history-line");
+}
+
+export function extractMarkdownCurrentLines(content: string): readonly MarkdownHistoryLine[] {
+  return extractMarkdownSectionLines(content, /^##\s+Current\b/i, "current-line");
 }
 
 export function summarizeHistoryEntry(entry: MemoryHistoryEntry): string {
@@ -423,20 +516,13 @@ export function describePeerState(state: MemorySyncPeerState): {
   readonly tone: "ok" | "warn" | "danger" | "muted";
 } {
   switch (state) {
-    case "caught_up":
-      return { label: "Up to date", tone: "ok" };
-    case "idle":
-      return { label: "Idle", tone: "ok" };
-    case "connecting":
-      return { label: "Connecting", tone: "warn" };
-    case "syncing":
-      return { label: "Syncing", tone: "warn" };
-    case "snapshot_required":
-      return { label: "Needs full refresh", tone: "warn" };
-    case "error":
-      return { label: "Sync error", tone: "danger" };
-    case "disabled":
-      return { label: "Disabled", tone: "muted" };
+    case "caught_up": return { label: "Up to date", tone: "ok" };
+    case "idle": return { label: "Idle", tone: "ok" };
+    case "connecting": return { label: "Connecting", tone: "warn" };
+    case "syncing": return { label: "Syncing", tone: "warn" };
+    case "snapshot_required": return { label: "Needs full refresh", tone: "warn" };
+    case "error": return { label: "Sync error", tone: "danger" };
+    case "disabled": return { label: "Disabled", tone: "muted" };
   }
 }
 
@@ -482,4 +568,394 @@ export function derivePeerRows(
 
 export function containsForbiddenJargon(text: string): boolean {
   return FORBIDDEN_JARGON_PATTERN.test(text);
+}
+
+const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
+
+export function groupEpisodicByMonth(
+  files: readonly MemoryFileEntry[],
+): readonly EpisodicMonthGroup[] {
+  const buckets = new Map<string, MemoryFileEntry[]>();
+  for (const file of files) {
+    const norm = normalizePath(file.path);
+    if (!norm.startsWith("episodic/")) continue;
+    const match = /^episodic\/(\d{4})-(\d{2})(?:-\d{2})?(?:\/|\.|[-_])/.exec(norm);
+    const key = match ? `${match[1]}-${match[2]}` : "other";
+    const list = buckets.get(key) ?? [];
+    list.push(file);
+    buckets.set(key, list);
+  }
+  const keys = [...buckets.keys()].sort((a, b) => {
+    if (a === "other") return 1;
+    if (b === "other") return -1;
+    return b.localeCompare(a);
+  });
+  return keys.map((monthKey) => {
+    const bucket = (buckets.get(monthKey) ?? []).slice().sort((a, b) => b.path.localeCompare(a.path));
+    let label = "Other notes";
+    const parts = /^(\d{4})-(\d{2})$/.exec(monthKey);
+    if (parts) {
+      const monthIdx = Number(parts[2]) - 1;
+      const monthName = MONTH_NAMES[monthIdx];
+      if (monthName) label = `${monthName} ${parts[1]}`;
+    }
+    return { monthKey, label, files: bucket };
+  });
+}
+
+function templateKindForPath(path: string): string {
+  const norm = normalizePath(path);
+  if (norm.startsWith("projects/")) return "project";
+  if (norm.startsWith("machines/")) return "machine";
+  if (norm.startsWith("companies/")) return "company";
+  if (norm.startsWith("people/")) return "people";
+  if (norm.startsWith("concepts/")) return "concept";
+  if (norm.startsWith("sites/")) return "site";
+  if (norm.startsWith("agent/")) return "agent";
+  if (norm.startsWith("bots/") && norm.includes("/routines/")) return "routine";
+  if (norm.startsWith("bots/")) return "bot";
+  return "concept";
+}
+
+export function buildNewPageTemplate(path: string, title: string, nowIso: string): string {
+  const cleanTitle = title.trim().length > 0 ? title.trim() : "Untitled page";
+  const datePart = /^\d{4}-\d{2}-\d{2}/.test(nowIso) ? nowIso.slice(0, 10) : "2026-12-02";
+  return [
+    "---",
+    `kind: ${templateKindForPath(path)}`,
+    `title: ${cleanTitle}`,
+    `updated: ${nowIso}`,
+    "provenance: user",
+    "---",
+    "",
+    `# ${cleanTitle}`,
+    "",
+    "## Current",
+    "- ",
+    "",
+    "## History",
+    `- [${datePart}] Page created.`,
+    "",
+  ].join("\n");
+}
+
+const NOISY_FRONTMATTER_DIFF_LINE = /^[+-]\s*(?:updated|updated_at)\s*:/i;
+
+export function stripNoisyFrontmatterDiffLines(unifiedDiff: string): {
+  readonly filteredDiff: string;
+  readonly hiddenLineCount: number;
+} {
+  if (unifiedDiff.trim().length === 0) return { filteredDiff: "", hiddenLineCount: 0 };
+  const lines = unifiedDiff.split(/\r?\n/);
+  const headers: string[] = [];
+  const hunks: Array<{ readonly header: string; readonly body: string[] }> = [];
+  let currentHunk: { readonly header: string; readonly body: string[] } | null = null;
+  let hiddenLineCount = 0;
+
+  for (const line of lines) {
+    if (line.startsWith("@@")) {
+      currentHunk = { header: line, body: [] };
+      hunks.push(currentHunk);
+      continue;
+    }
+    if (currentHunk === null) {
+      headers.push(line);
+      continue;
+    }
+    if (NOISY_FRONTMATTER_DIFF_LINE.test(line)) {
+      hiddenLineCount += 1;
+      continue;
+    }
+    currentHunk.body.push(line);
+  }
+
+  const keptHunks = hunks.filter((hunk) =>
+    hunk.body.some((line) => (line.startsWith("+") || line.startsWith("-")) && !line.startsWith("+++") && !line.startsWith("---")),
+  );
+  if (hunks.length > 0 && keptHunks.length === 0) {
+    return { filteredDiff: "", hiddenLineCount };
+  }
+  const out: string[] = [...headers];
+  for (const hunk of keptHunks) {
+    out.push(hunk.header, ...hunk.body);
+  }
+  return { filteredDiff: out.join("\n"), hiddenLineCount };
+}
+
+function tokenizeWords(text: string): string[] {
+  return text.match(/\s+|[\p{L}\p{N}_-]+|[^\s\p{L}\p{N}_-]+/gu) ?? [];
+}
+
+function mergeSpans(spans: readonly DiffWordSpan[]): readonly DiffWordSpan[] {
+  const merged: DiffWordSpan[] = [];
+  for (const span of spans) {
+    if (span.text.length === 0) continue;
+    const prev = merged[merged.length - 1];
+    if (prev && prev.changed === span.changed) {
+      merged[merged.length - 1] = { text: prev.text + span.text, changed: prev.changed };
+    } else {
+      merged.push(span);
+    }
+  }
+  return merged;
+}
+
+function diffWordSpans(
+  beforeText: string,
+  afterText: string,
+): { readonly removeSpans: readonly DiffWordSpan[]; readonly addSpans: readonly DiffWordSpan[] } {
+  const a = tokenizeWords(beforeText);
+  const b = tokenizeWords(afterText);
+  if (a.length * b.length > 2500) {
+    return {
+      removeSpans: [{ text: beforeText, changed: true }],
+      addSpans: [{ text: afterText, changed: true }],
+    };
+  }
+  const m = a.length;
+  const n = b.length;
+  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0));
+  for (let i = m - 1; i >= 0; i--) {
+    const row = dp[i];
+    const nextRow = dp[i + 1];
+    if (!row || !nextRow) continue;
+    for (let j = n - 1; j >= 0; j--) {
+      row[j] = a[i] === b[j] ? (nextRow[j + 1] ?? 0) + 1 : Math.max(nextRow[j] ?? 0, row[j + 1] ?? 0);
+    }
+  }
+  const removeSpans: DiffWordSpan[] = [];
+  const addSpans: DiffWordSpan[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < m && j < n) {
+    const tokA = a[i] ?? "";
+    const tokB = b[j] ?? "";
+    if (tokA === tokB) {
+      removeSpans.push({ text: tokA, changed: false });
+      addSpans.push({ text: tokB, changed: false });
+      i += 1;
+      j += 1;
+    } else if ((dp[i + 1]?.[j] ?? 0) >= (dp[i]?.[j + 1] ?? 0)) {
+      removeSpans.push({ text: tokA, changed: true });
+      i += 1;
+    } else {
+      addSpans.push({ text: tokB, changed: true });
+      j += 1;
+    }
+  }
+  while (i < m) removeSpans.push({ text: a[i++] ?? "", changed: true });
+  while (j < n) addSpans.push({ text: b[j++] ?? "", changed: true });
+  return { removeSpans: mergeSpans(removeSpans), addSpans: mergeSpans(addSpans) };
+}
+
+export function parseUnifiedDiff(unifiedDiff: string): readonly UnifiedDiffRow[] {
+  if (unifiedDiff.trim().length === 0) return [];
+  const lines = unifiedDiff.split(/\r?\n/);
+  const rows: UnifiedDiffRow[] = [];
+  for (let idx = 0; idx < lines.length; ) {
+    const line = lines[idx] ?? "";
+    if (line.startsWith("@@")) {
+      rows.push({ kind: "hunk", gutter: "@@", text: line, spans: [{ text: line, changed: false }] });
+      idx += 1;
+    } else if (line.startsWith("--- ") || line.startsWith("+++ ")) {
+      rows.push({ kind: "meta", gutter: " ", text: line, spans: [{ text: line, changed: false }] });
+      idx += 1;
+    } else if (line.startsWith("-")) {
+      const removed: string[] = [];
+      while (idx < lines.length && (lines[idx] ?? "").startsWith("-") && !(lines[idx] ?? "").startsWith("--- ")) {
+        removed.push((lines[idx++] ?? "").slice(1));
+      }
+      const added: string[] = [];
+      while (idx < lines.length && (lines[idx] ?? "").startsWith("+") && !(lines[idx] ?? "").startsWith("+++ ")) {
+        added.push((lines[idx++] ?? "").slice(1));
+      }
+      const pairs = Array.from({ length: Math.min(removed.length, added.length) }, (_, p) =>
+        diffWordSpans(removed[p] ?? "", added[p] ?? ""),
+      );
+      removed.forEach((text, r) =>
+        rows.push({ kind: "remove", gutter: "-", text, spans: pairs[r]?.removeSpans ?? [{ text, changed: true }] }),
+      );
+      added.forEach((text, a) =>
+        rows.push({ kind: "add", gutter: "+", text, spans: pairs[a]?.addSpans ?? [{ text, changed: true }] }),
+      );
+    } else if (line.startsWith("+")) {
+      const text = line.slice(1);
+      rows.push({ kind: "add", gutter: "+", text, spans: [{ text, changed: true }] });
+      idx += 1;
+    } else {
+      const text = line.startsWith(" ") ? line.slice(1) : line;
+      rows.push({ kind: "context", gutter: " ", text, spans: [{ text, changed: false }] });
+      idx += 1;
+    }
+  }
+  return rows;
+}
+
+function utcDayKey(ms: number): string {
+  const d = new Date(ms);
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(d.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function formatCalendarDay(dayKey: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dayKey);
+  if (!match) return dayKey;
+  const monthName = MONTH_NAMES[Number(match[2]) - 1];
+  const dayNum = Number(match[3]);
+  return monthName ? `${monthName} ${dayNum}, ${match[1]}` : dayKey;
+}
+
+export function groupHistoryRunsByDay(
+  runs: readonly MemoryHistoryRun[],
+  nowMs: number = Date.now(),
+): readonly HistoryRunDayGroup[] {
+  const todayKey = utcDayKey(nowMs);
+  const yesterdayKey = utcDayKey(nowMs - 86_400_000);
+  const buckets = new Map<string, MemoryHistoryRun[]>();
+  for (const run of runs) {
+    const parsedMs = Date.parse(run.at);
+    const dayKey = Number.isFinite(parsedMs) ? utcDayKey(parsedMs) : run.at.slice(0, 10) || "unknown";
+    const list = buckets.get(dayKey) ?? [];
+    list.push(run);
+    buckets.set(dayKey, list);
+  }
+  const sortedKeys = [...buckets.keys()].sort((a, b) => b.localeCompare(a));
+  return sortedKeys.map((dayKey) => {
+    const sortedRuns = (buckets.get(dayKey) ?? []).slice().sort((a, b) => b.at.localeCompare(a.at));
+    const dateLabel = formatCalendarDay(dayKey);
+    const label =
+      dayKey === todayKey
+        ? `Today · ${dateLabel}`
+        : dayKey === yesterdayKey
+          ? `Yesterday · ${dateLabel}`
+          : dateLabel;
+    return { dayKey, label, runs: sortedRuns };
+  });
+}
+
+export function formatRunFactsSummary(run: MemoryHistoryRun): string {
+  let added = 0;
+  let moved = 0;
+  let removed = 0;
+  for (const file of run.files) {
+    added += Math.max(0, file.factsAdded);
+    moved += Math.max(0, file.factsMovedToHistory);
+    removed += Math.max(0, file.factsRemoved);
+  }
+  if (run.files.length > 0 && (added > 0 || moved > 0 || removed > 0)) {
+    const noun = added === 1 ? "fact" : "facts";
+    return `+${added} ${noun} added, ${moved} moved to History, ${removed} removed`;
+  }
+  return run.summary;
+}
+
+export function describeSemanticStatus(semantic: MemorySemanticStatus): {
+  readonly label: string;
+  readonly detail: string;
+  readonly tone: "ok" | "warn" | "danger" | "muted";
+  readonly canDownload: boolean;
+  readonly canRebuild: boolean;
+} {
+  switch (semantic.state) {
+    case "ready_warm":
+      return { label: "Ready · Warm", detail: `${formatMemoryBytes(semantic.ramBytes)} in memory`, tone: "ok", canDownload: false, canRebuild: true };
+    case "ready_unloaded":
+      return { label: "Ready · Idle", detail: "Loads automatically when needed", tone: "ok", canDownload: false, canRebuild: true };
+    case "downloading": {
+      const pct = Math.max(0, Math.min(100, Math.round(semantic.downloadPercent ?? 0)));
+      return { label: `Downloading ${pct}%`, detail: "Local search model download in progress", tone: "warn", canDownload: false, canRebuild: false };
+    }
+    case "not_downloaded":
+      return { label: "Not downloaded", detail: "Download local search model for semantic recall", tone: "muted", canDownload: true, canRebuild: false };
+    case "fallback_fts_only":
+      return { label: "Keyword search only", detail: "Using exact and keyword search until semantic model is ready", tone: "warn", canDownload: true, canRebuild: true };
+    case "disabled":
+      return { label: "Disabled", detail: "Semantic recall is turned off", tone: "muted", canDownload: false, canRebuild: false };
+    case "error":
+      return { label: "Error", detail: semantic.error?.trim() || "Local search model could not be loaded", tone: "danger", canDownload: true, canRebuild: true };
+  }
+}
+
+export function buildFallbackEffectivePromptPreview(
+  files: readonly MemoryFileEntry[],
+  docsByPath: Readonly<Record<string, string | MemoryFileDocument | undefined>>,
+  bot?: { readonly botId: string; readonly excludeSharedMemory?: boolean } | null,
+): MemoryEffectivePromptPreview {
+  const botId = bot?.botId ?? null;
+  const excludeSharedMemory = bot?.excludeSharedMemory === true;
+  const knownPaths = new Set(files.map((file) => normalizePath(file.path)));
+  const slots: MemoryEffectivePromptSlot[] = [];
+  const sections: string[] = [];
+
+  const readDocContent = (path: string): string | null => {
+    const raw = docsByPath[path];
+    if (typeof raw === "string") return raw;
+    if (raw && typeof raw.content === "string") return raw.content;
+    return knownPaths.has(path) ? "" : null;
+  };
+
+  const addSlot = (slot: string, heading: string, path: string, budget: number, excludedReason: string | null) => {
+    if (excludedReason !== null) {
+      slots.push({ slot, path, charsUsed: 0, charsBudget: budget, truncatedChars: 0, included: false, reason: excludedReason });
+      return;
+    }
+    const content = readDocContent(path)?.trim() ?? null;
+    if (content === null || content.length === 0) {
+      slots.push({ slot, path, charsUsed: 0, charsBudget: budget, truncatedChars: 0, included: false, reason: "Not loaded or empty" });
+      return;
+    }
+    const truncatedChars = Math.max(0, content.length - budget);
+    const used = Math.min(content.length, budget);
+    const body = truncatedChars > 0 ? `${content.slice(0, budget)}\n... [truncated: ${truncatedChars} chars]` : content;
+    slots.push({ slot, path, charsUsed: used, charsBudget: budget, truncatedChars, included: true });
+    sections.push(`## ${heading} (${path} · ${used}/${budget} chars)\n${body}`);
+  };
+
+  const excludedMsg = excludeSharedMemory ? "Excluded by bot shared memory isolation" : null;
+  addSlot("user", "User Profile", "USER.md", MEMORY_USER_L1_MAX_CHARS, excludedMsg);
+  addSlot("global_rules", "Global Operating Rules", "MEMORY.md", MEMORY_RULES_L1_MAX_CHARS, excludedMsg);
+  if (botId !== null) addSlot("bot", "Bot Memory", `bots/${botId}/MEMORY.md`, MEMORY_BOT_L1_MAX_CHARS, null);
+  slots.push({
+    slot: "taxonomy", path: "TAXONOMY.md", charsUsed: 0, charsBudget: 0, truncatedChars: 0,
+    included: false, reason: "Filing guide only (never injected on normal turns)",
+  });
+
+  const scope = botId ? (excludeSharedMemory ? `bot:${botId}` : `bot:${botId}|shared`) : "shared";
+  const body = sections.join("\n\n");
+  const rendered = `<goat_memory scope="${scope}" estimate="true">\n${body}\n</goat_memory>`;
+  return { ...(botId !== null ? { botId } : {}), excludeSharedMemory, l1Hash: "", slots, rendered };
+}
+
+export function estimateForgetPurgeScope(
+  target: MemoryForgetPurgeTarget,
+  files: readonly MemoryFileEntry[],
+  status: MemoryStatusSnapshot | null,
+): MemoryForgetPurgeScope {
+  const normTargetPath = target.path ? normalizePath(target.path) : null;
+  let fileCount = 0;
+  if (normTargetPath) {
+    const slug = normTargetPath.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    const conflictPrefix = `conflicts/${slug}/`;
+    const matched = files.filter((file) => {
+      const p = normalizePath(file.path);
+      return p === normTargetPath || p.startsWith(conflictPrefix);
+    }).length;
+    fileCount = Math.max(1, matched);
+  } else if (target.sentence && target.sentence.trim().length > 0) {
+    fileCount = files.length > 0 ? 1 : 0;
+  }
+  const historyVersionCount =
+    typeof target.historyVersionCount === "number" && target.historyVersionCount >= 0
+      ? Math.round(target.historyVersionCount)
+      : fileCount > 0
+        ? 1
+        : 0;
+  const peers = status?.sync.peers ?? [];
+  const totalDeviceCount = 1 + peers.length;
+  const syncedDeviceCount =
+    1 + peers.filter((peer) => peer.state === "caught_up" || peer.state === "idle").length;
+  const hasGitDir = status ? readMemoryStatusDetail(status).hasGitDir : false;
+  return { fileCount, historyVersionCount, syncedDeviceCount, totalDeviceCount, hasGitDir };
 }

@@ -1,9 +1,14 @@
 import type { MemoryStatusSnapshot } from "../../host/memory.ts";
+import { useWebT } from "../../i18n/index.ts";
 import { INK, MUTED, text } from "../../providers/ui.tsx";
 import { deriveStorageMeters, type MemoryStorageBarItem } from "./memoryViewModel.ts";
 
 export interface MemoryStorageMeterProps {
   readonly status: MemoryStatusSnapshot;
+  readonly compacting?: boolean | undefined;
+  readonly disconnected?: boolean | undefined;
+  readonly compactMessage?: string | null | undefined;
+  readonly onCompact?: (() => void) | undefined;
 }
 
 function barFillColor(tone: MemoryStorageBarItem["tone"]): string {
@@ -17,12 +22,21 @@ function barFillColor(tone: MemoryStorageBarItem["tone"]): string {
   }
 }
 
-export function MemoryStorageMeter({ status }: MemoryStorageMeterProps) {
+export function MemoryStorageMeter({
+  status,
+  compacting = false,
+  disconnected = false,
+  compactMessage = null,
+  onCompact,
+}: MemoryStorageMeterProps) {
+  const webT = useWebT();
   const { bars, isBudgetFull, fullBannerText } = deriveStorageMeters(status);
+  const titleText = webT("settings.memory.config.storageTitle");
+  const compactDisabled = compacting || disconnected;
 
   return (
     <section
-      aria-label="Storage"
+      aria-label={titleText}
       data-memory-storage-card=""
       style={{
         backgroundColor: "var(--goat2-surface, #FFFFFF)",
@@ -34,11 +48,51 @@ export function MemoryStorageMeter({ status }: MemoryStorageMeterProps) {
         gap: 12,
       }}
     >
-      <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-        <h2 style={{ ...text(15, INK, 600), margin: 0 }}>Storage</h2>
-        <p style={{ ...text(12, MUTED), margin: 0 }}>
-          Space used by saved memory files, change history, search index, and pending sync updates.
-        </p>
+      <div
+        style={{
+          display: "flex",
+          alignItems: "flex-start",
+          justifyContent: "space-between",
+          gap: 12,
+          flexWrap: "wrap",
+        }}
+      >
+        <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
+          <h2 style={{ ...text(15, INK, 600), margin: 0, textWrap: "balance" }}>{titleText}</h2>
+          <p style={{ ...text(12, MUTED), margin: 0, maxWidth: "65ch" }}>
+            {webT("settings.memory.config.storageSubtitle")}
+          </p>
+        </div>
+
+        {onCompact ? (
+          <button
+            type="button"
+            data-memory-compact-button=""
+            disabled={compactDisabled}
+            onClick={onCompact}
+            style={{
+              all: "unset",
+              boxSizing: "border-box",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 6,
+              height: 28,
+              paddingInline: 12,
+              borderRadius: 8,
+              cursor: compactDisabled ? "default" : "pointer",
+              opacity: compactDisabled ? 0.5 : 1,
+              flexShrink: 0,
+              color: INK,
+              boxShadow: "var(--goat2-border-strong, #DFDFDF) 0px 0px 0px 1px inset",
+              ...text(13, INK, 500),
+              whiteSpace: "nowrap",
+            }}
+          >
+            {compacting
+              ? webT("settings.memory.config.compacting")
+              : webT("settings.memory.config.compact")}
+          </button>
+        ) : null}
       </div>
 
       {isBudgetFull && fullBannerText ? (
@@ -79,14 +133,17 @@ export function MemoryStorageMeter({ status }: MemoryStorageMeterProps) {
               >
                 <span style={text(13, INK, 500)}>{bar.label}</span>
                 <span
-                  style={text(
-                    12,
-                    bar.tone === "full"
-                      ? "var(--goat2-danger, #D83A3A)"
-                      : bar.tone === "warn"
-                        ? "var(--goat2-status-warn, #C27A0E)"
-                        : MUTED,
-                  )}
+                  style={{
+                    ...text(
+                      12,
+                      bar.tone === "full"
+                        ? "var(--goat2-danger, #D83A3A)"
+                        : bar.tone === "warn"
+                          ? "var(--goat2-status-warn, #C27A0E)"
+                          : MUTED,
+                    ),
+                    fontVariantNumeric: "tabular-nums",
+                  }}
                 >
                   {bar.detail}
                 </span>
@@ -120,6 +177,19 @@ export function MemoryStorageMeter({ status }: MemoryStorageMeterProps) {
           );
         })}
       </div>
+
+      {compactMessage ? (
+        <div
+          role="status"
+          data-memory-compact-notice=""
+          style={{
+            ...text(12, "var(--goat2-status-ready, #1F9D55)", 500),
+            fontVariantNumeric: "tabular-nums",
+          }}
+        >
+          {compactMessage}
+        </div>
+      ) : null}
     </section>
   );
 }

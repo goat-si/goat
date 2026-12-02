@@ -808,6 +808,26 @@
         }
       ]
     },
+    "MemoryEpisodicRetention": {
+      "description": "Retention window for daily episodic memory shards.",
+      "enum": [
+        "never",
+        "30d",
+        "90d"
+      ],
+      "type": "string"
+    },
+    "MemoryHistoryRunKind": {
+      "description": "Kind of run recorded in `.history/runs.jsonl`.",
+      "enum": [
+        "extraction",
+        "dreaming",
+        "edit",
+        "remove",
+        "revert"
+      ],
+      "type": "string"
+    },
     "MemoryScope": {
       "description": "Scope of a remembered fact or search query.",
       "enum": [
@@ -3422,8 +3442,24 @@
           "description": "Sets [crate::HostSettings::keep_awake_while_agents_work] (C5-35). Absent leaves it; null is\ninvalid. A person's setting: this frame is the only way to change it.",
           "type": "boolean"
         },
+        "memoryDreamEnabled": {
+          "description": "Sets [crate::HostSettings::memory_dream_enabled]. Absent leaves it; null is invalid.",
+          "type": "boolean"
+        },
+        "memoryDreamRequireL1Approval": {
+          "description": "Sets [crate::HostSettings::memory_dream_require_l1_approval]. Absent leaves it; null is invalid.",
+          "type": "boolean"
+        },
         "memoryEnabled": {
           "description": "Sets [crate::HostSettings::memory_enabled]. Absent leaves it; null is invalid.",
+          "type": "boolean"
+        },
+        "memoryEpisodicRetention": {
+          "$ref": "#/$defs/MemoryEpisodicRetention",
+          "description": "Sets [crate::HostSettings::memory_episodic_retention]. Absent leaves it; null is invalid."
+        },
+        "memorySemanticEnabled": {
+          "description": "Sets [crate::HostSettings::memory_semantic_enabled]. Absent leaves it; null is invalid.",
           "type": "boolean"
         },
         "memorySyncEnabled": {
@@ -3812,6 +3848,13 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "excludeSharedMemory": {
+          "description": "Bidirectional shared-memory isolation (`BotProfile.exclude_shared_memory`): when true the\nbot reads and writes only `bots/<botId>/` memory.",
+          "type": [
+            "boolean",
+            "null"
           ]
         },
         "face": {
@@ -8096,6 +8139,236 @@
         },
         "type": {
           "const": "memory_rebuild_index",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Trigger an immediate memory consolidation (dreaming) run, optionally as a dry run.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "dryRun": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "memory_dream_now",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Cancel an in-flight memory consolidation (dreaming) run.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "memory_cancel_dream",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "List recorded memory mutation history runs, optionally filtered by limit and kind.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MemoryHistoryRunKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "limit": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "memory_list_history_runs",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Revert a recorded memory history run, optionally scoped to a single file path.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "runId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "memory_revert_run",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "runId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Remove a memory page revertibly: its pre-image is pinned in `.history/` and a revertible\n`remove` run is recorded (Permanent Forget is `memory_forget`). `baseRevision`, when given,\nmust match the current revision.",
+      "properties": {
+        "baseRevision": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "memory_remove_file",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "path"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Run a local semantic memory lifecycle action.",
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "memory_semantic_action",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "action"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Preview the effective memory prompt assembled for the host or a specific bot.",
+      "properties": {
+        "botId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "memory_effective_prompt",
           "type": "string"
         }
       },

@@ -3,20 +3,33 @@ import { FakeHost } from "./fakeHost.ts";
 import { demoWorld } from "./demoWorld.ts";
 import { HostClient } from "./client.ts";
 import { memoryStorage } from "./outbox.ts";
-import { FakeMemory, type MemoryCommandFrame, type MemorySceneKind } from "./fakeMemory.ts";
+import {
+  FakeMemory,
+  type MemoryCommandFrame,
+  type MemorySceneKind,
+  type MemoryV2CommandFrame,
+} from "./fakeMemory.ts";
 import {
   MEMORY_FILES_HARD_BYTES,
   MEMORY_FILES_TARGET_BYTES,
   MEMORY_L1_FILE_MAX_BYTES,
   MEMORY_SHRINK_GATE_MIN_BYTES,
+  memoryCancelDream,
   memoryCompact,
+  memoryDreamNow,
+  memoryEffectivePrompt,
   memoryForget,
   memoryListFiles,
+  memoryListHistoryRuns,
   memoryReadFile,
   memoryRebuildIndex,
+  memoryRemoveFile,
+  memoryRevertRun,
   memorySearch,
+  memorySemanticAction,
   memorySyncNow,
   memoryWriteFile,
+  readMemoryStatusDetail,
   updateMemorySettings,
   type MemoryClientLike,
   type MemorySyncPeerState,
@@ -33,6 +46,18 @@ function isMemoryCommandBody(body: CommandBody): body is CommandBody<MemoryComma
     body.type === "memory_sync_now" ||
     body.type === "memory_compact" ||
     body.type === "memory_rebuild_index"
+  );
+}
+
+function isMemoryV2CommandType(type: string): boolean {
+  return (
+    type === "memory_dream_now" ||
+    type === "memory_cancel_dream" ||
+    type === "memory_list_history_runs" ||
+    type === "memory_revert_run" ||
+    type === "memory_semantic_action" ||
+    type === "memory_effective_prompt" ||
+    type === "memory_remove_file"
   );
 }
 
@@ -56,7 +81,8 @@ function createHarness(kind: MemorySceneKind) {
     async command<T extends CommandBody>(body: T): Promise<CommandResult> {
       const reqId = `req-${++reqSeq}`;
       const clientRequestId = `creq-${reqSeq}`;
-      if (!isMemoryCommandBody(body)) {
+      const rawType = (body as unknown as { type: string }).type;
+      if (!isMemoryCommandBody(body) && !isMemoryV2CommandType(rawType)) {
         return {
           type: "command_result",
           reqId,
@@ -73,7 +99,7 @@ function createHarness(kind: MemorySceneKind) {
         ...body,
         reqId,
         clientRequestId,
-      } as MemoryCommandFrame);
+      } as unknown as MemoryCommandFrame | MemoryV2CommandFrame);
       return { ...reply, reqId };
     },
   };
@@ -414,5 +440,114 @@ describe("FakeMemory (1:1 MS-H contract fidelity)", () => {
       expect(rebuildRes.value.indexedFiles).toBeGreaterThan(0);
     }
     expect(fake.getStatus().indexState).toBe("ready");
+  });
+
+  it("supports Memory v2 seed pages, status detail, dream/cancel, history runs, revert, remove, semantic actions, and effective prompt", async () => {
+    const { fake, client } = createHarness("memory");
+    const list = await memoryListFiles(client);
+    expect(list.ok).toBe(true);
+    if (list.ok) {
+      const paths = list.value.map((f) => f.path);
+      expect(paths).toContain("machines/mac-studio.md");
+      expect(paths).toContain("companies/lidge.md");
+      expect(paths).toContain("bots/main/MEMORY.md");
+      expect(paths).toContain("episodic/2026-12-01/macbook-pro-main.md");
+    }
+
+    const detail = readMemoryStatusDetail(fake.getStatus());
+    expect(detail.memoryRootPath).toBe("/Users/demo/.goat/memory");
+    expect(detail.episodicRetention).toBe("90d");
+    expect(detail.semantic.state).toBe("ready_warm");
+    expect(detail.dreamPendingSessions).toBe(7);
+
+    fake.setDreamStageForTest("consolidate");
+    fake.setHasGitDirForTest(true);
+    expect(readMemoryStatusDetail(fake.getStatus()).dreamStage).toBe("consolidate");
+    expect(readMemoryStatusDetail(fake.getStatus()).hasGitDir).toBe(true);
+
+    expect(await memoryCancelDream(client)).toEqual({ ok: true, value: undefined });
+    expect(readMemoryStatusDetail(fake.getStatus()).dreamStage).toBeNull();
+
+    const dryDream = await memoryDreamNow(client, { dryRun: true });
+    expect(dryDream.ok).toBe(true);
+    if (dryDream.ok) {
+      expect(dryDream.value.status).toBe("completed");
+      expect(dryDream.value.factsWritten).toBe(0);
+    }
+    expect(readMemoryStatusDetail(fake.getStatus()).dreamPendingSessions).toBe(7);
+
+    const realDream = await memoryDreamNow(client, { dryRun: false });
+    expect(realDream.ok).toBe(true);
+    if (realDream.ok) {
+      expect(realDream.value.status).toBe("completed");
+      expect(realDream.value.runId).toBeTruthy();
+    }
+    expect(readMemoryStatusDetail(fake.getStatus()).dreamPendingSessions).toBe(0);
+
+    // History runs + revert of seeded dream run restores pre-image
+    const runs = await memoryListHistoryRuns(client, { kind: "dreaming" });
+    expect(runs.ok).toBe(true);
+    if (runs.ok) {
+      expect(runs.value.some((r) => r.runId === "run-dream-20261202-01")).toBe(true);
+    }
+    const reverted = await memoryRevertRun(client, { runId: "run-dream-20261202-01" });
+    expect(reverted.ok).toBe(true);
+    if (reverted.ok) {
+      expect(reverted.value.restoredFiles).toEqual(["machines/mac-studio.md"]);
+    }
+    const afterRevert = await memoryReadFile(client, { path: "machines/mac-studio.md" });
+    expect(afterRevert.ok).toBe(true);
+    if (afterRevert.ok) expect(afterRevert.value.content).toContain("Primary build machine on local network.");
+
+    // Remove file is revertible (unlike Permanent Forget)
+    const removed = await memoryRemoveFile(client, { path: "companies/lidge.md" });
+    expect(removed.ok).toBe(true);
+    if (!removed.ok || !removed.value.runId) throw new Error("Expected remove runId");
+    const missing = await memoryReadFile(client, { path: "companies/lidge.md" });
+    expect(missing.ok).toBe(false);
+
+    const restoreRemoved = await memoryRevertRun(client, { runId: removed.value.runId });
+    expect(restoreRemoved.ok).toBe(true);
+    const restoredDoc = await memoryReadFile(client, { path: "companies/lidge.md" });
+    expect(restoredDoc.ok).toBe(true);
+
+    // Semantic actions & v2 settings patch
+    const unloaded = await memorySemanticAction(client, { action: "unload" });
+    expect(unloaded.ok).toBe(true);
+    if (unloaded.ok) expect(unloaded.value.state).toBe("ready_unloaded");
+
+    const rebuilt = await memorySemanticAction(client, { action: "rebuild" });
+    expect(rebuilt.ok).toBe(true);
+    if (rebuilt.ok) expect(rebuilt.value.staleFiles).toBe(0);
+
+    fake.applySettingsPatch({
+      memoryEpisodicRetention: "30d",
+      memoryDreamEnabled: false,
+      memoryDreamRequireL1Approval: false,
+      memorySemanticEnabled: false,
+    });
+    const patchedDetail = readMemoryStatusDetail(fake.getStatus());
+    expect(patchedDetail.episodicRetention).toBe("30d");
+    expect(patchedDetail.dreamEnabled).toBe(false);
+    expect(patchedDetail.semantic.state).toBe("disabled");
+
+    // Effective prompt preview respects bot isolation
+    const sharedPrompt = await memoryEffectivePrompt(client, { botId: "main" });
+    expect(sharedPrompt.ok).toBe(true);
+    if (sharedPrompt.ok) {
+      expect(sharedPrompt.value.excludeSharedMemory).toBe(false);
+      expect(sharedPrompt.value.slots.find((s) => s.slot === "user")?.included).toBe(true);
+      expect(sharedPrompt.value.slots.find((s) => s.slot === "bot")?.included).toBe(true);
+      expect(sharedPrompt.value.slots.find((s) => s.slot === "taxonomy")?.included).toBe(false);
+    }
+
+    fake.setBotExclusionForTest("main", true);
+    const isolatedPrompt = await memoryEffectivePrompt(client, { botId: "main" });
+    expect(isolatedPrompt.ok).toBe(true);
+    if (isolatedPrompt.ok) {
+      expect(isolatedPrompt.value.excludeSharedMemory).toBe(true);
+      expect(isolatedPrompt.value.slots.find((s) => s.slot === "user")?.included).toBe(false);
+      expect(isolatedPrompt.value.slots.find((s) => s.slot === "bot")?.included).toBe(true);
+    }
   });
 });

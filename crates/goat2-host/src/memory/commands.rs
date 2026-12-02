@@ -1,4 +1,4 @@
-//! UI WebSocket command handlers and `subscribe_memory` feed for the 9 memory wire frames:
+//! UI WebSocket command handlers and `subscribe_memory` feed for memory wire frames:
 //! - `subscribe_memory` → `HostFrame::MemoryStatus` (debounced 500ms)
 //! - `memory_list_files`
 //! - `memory_read_file`
@@ -8,9 +8,16 @@
 //! - `memory_sync_now`
 //! - `memory_compact`
 //! - `memory_rebuild_index`
+//! - `memory_dream_now`
+//! - `memory_cancel_dream`
+//! - `memory_list_history_runs`
+//! - `memory_revert_run`
+//! - `memory_semantic_action`
+//! - `memory_effective_prompt`
 
 use goat2_contracts::{
-    CommandError, CommandValue, HostFrame, MemoryScope, MemoryStatusSnapshot, ThreadId,
+    CommandError, CommandValue, HostFrame, MemoryHistoryRunKind, MemoryScope, MemoryStatusSnapshot,
+    ThreadId,
 };
 use goat2_memory::{EditRequest, ForgetRequest, MemoryError, SearchRequest};
 use serde_json::json;
@@ -255,6 +262,112 @@ pub async fn rebuild_index(service: &MemoryService) -> CommandReply {
     let res = service.rebuild_index().await.map_err(map_cmd_err)?;
     Ok(CommandValue {
         memory_rebuild_index: Some(res),
+        ..CommandValue::default()
+    })
+}
+
+pub async fn dream_now(service: &MemoryService, dry_run: Option<bool>) -> CommandReply {
+    let opts = super::dream::TransactionalDreamOptions {
+        dry_run: dry_run.unwrap_or(false),
+        force: true,
+        require_l1_approval: service.dream_require_l1_approval(),
+        episodic_retention: service.episodic_retention(),
+        ..super::dream::TransactionalDreamOptions::default()
+    };
+    let outcome = service
+        .run_transactional_dream_now(opts)
+        .await
+        .map_err(map_cmd_err)?;
+    Ok(CommandValue {
+        memory_dream: Some(outcome.report),
+        ..CommandValue::default()
+    })
+}
+
+pub async fn cancel_dream(service: &MemoryService) -> CommandReply {
+    let cancelled = service.cancel_dream();
+    Ok(CommandValue {
+        memory_dream_cancelled: Some(cancelled),
+        ..CommandValue::default()
+    })
+}
+
+pub async fn list_history_runs(
+    service: &MemoryService,
+    limit: Option<u32>,
+    kind: Option<MemoryHistoryRunKind>,
+) -> CommandReply {
+    let runs = service
+        .list_history_runs(limit.map(|l| l as usize), kind)
+        .await
+        .map_err(map_cmd_err)?;
+    Ok(CommandValue {
+        memory_history_runs: Some(runs),
+        ..CommandValue::default()
+    })
+}
+
+pub async fn revert_run(
+    service: &MemoryService,
+    run_id: String,
+    path: Option<String>,
+) -> CommandReply {
+    let res = service
+        .revert_run(run_id, path)
+        .await
+        .map_err(map_cmd_err)?;
+    Ok(CommandValue {
+        memory_revert: Some(res),
+        ..CommandValue::default()
+    })
+}
+
+pub async fn remove_file(
+    service: &MemoryService,
+    path: String,
+    base_revision: Option<String>,
+) -> CommandReply {
+    let run = service
+        .remove_file(path, base_revision, "ui")
+        .await
+        .map_err(map_cmd_err)?;
+    let removed_path = run
+        .files
+        .first()
+        .map(|f| f.path.clone())
+        .unwrap_or_default();
+    Ok(CommandValue {
+        memory_remove: Some(goat2_contracts::MemoryRemoveResult {
+            path: removed_path,
+            run_id: run.run_id,
+            removed: true,
+        }),
+        ..CommandValue::default()
+    })
+}
+
+pub async fn semantic_action(service: &MemoryService, action: String) -> CommandReply {
+    let status = service
+        .handle_semantic_action(&action)
+        .await
+        .map_err(map_cmd_err)?;
+    Ok(CommandValue {
+        memory_semantic: Some(status),
+        ..CommandValue::default()
+    })
+}
+
+pub async fn effective_prompt(
+    service: &MemoryService,
+    bot_id: Option<String>,
+    exclude_shared_memory: bool,
+) -> CommandReply {
+    let preview = service
+        .effective_prompt_preview(bot_id, exclude_shared_memory)
+        .await
+        .map_err(map_cmd_err)?;
+    Ok(CommandValue {
+        memory_effective_prompt: Some(preview),
         ..CommandValue::default()
     })
 }

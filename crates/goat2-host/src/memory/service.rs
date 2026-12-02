@@ -1,37 +1,66 @@
 //! Thread-safe host service owning [`goat2_memory::MemoryStore`], `spawn_blocking` execution,
 //! 500ms-debounced status broadcasting, and periodic / post-ACK GC.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use goat2_contracts::limits::MEMORY_STATUS_DEBOUNCE_MS;
 use goat2_contracts::{
     BotNoteSearchResult, ChannelListBotNotesResult, MemoryAccessCeiling, MemoryCompactResult,
-    MemoryDreamReport, MemoryEditResult, MemoryFileDocument, MemoryFileEntry, MemoryForgetResult,
-    MemoryRebuildIndexResult, MemoryRememberResult, MemorySearchResult, MemorySnapshotFile,
-    MemorySourceResult, MemoryStatusSnapshot, MemorySyncOp, MemorySyncPeerState,
-    MemoryVersionVector, ThreadId, TurnMemoryReceipt,
+    MemoryDreamReport, MemoryEditResult, MemoryEffectivePromptPreview, MemoryEpisodicRetention,
+    MemoryFileDocument, MemoryFileEntry, MemoryForgetResult, MemoryHistoryRun,
+    MemoryHistoryRunFileDiff, MemoryHistoryRunKind, MemoryOpKind, MemoryRebuildIndexResult,
+    MemoryRememberResult, MemoryRevertResult, MemorySearchResult, MemorySemanticStatus,
+    MemorySnapshotFile, MemorySourceResult, MemoryStatusSnapshot, MemorySyncOp,
+    MemorySyncPeerState, MemoryVersionVector, ThreadId, TurnMemoryReceipt,
 };
+use goat2_memory::io::resolve_page_id;
+use goat2_memory::paths::{resolve_no_symlinks, sanitize_slug};
+use goat2_memory::search::{HybridSearchV2Request, HybridSearchV2Result};
 use goat2_memory::{
     ApplyBatchOutcome, EditRequest, ForgetRequest, GcOutcome, MemoryError, MemorySnapshotChunkData,
-    MemoryStore, RememberRequest, SearchRequest,
+    MemoryStore, RememberRequest, SearchRequest, WriteV2Options,
 };
+use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, broadcast, watch};
+use uuid::Uuid;
 
 use super::access::LaunchMemoryCeiling;
 use super::bot_notes::{BotNotesError, UnifiedBotNotesStore};
 use super::dream::{
-    DreamConfig, DreamScheduleConfig, DreamSchedulerHandle, DreamThreadInput, DreamTurnSource,
-    MemoryDreamEngine, spawn_dream_scheduler,
+    DreamConfig, DreamRecoverySummary, DreamScheduleConfig, DreamSchedulerHandle, DreamStage,
+    DreamThreadInput, DreamTurnSource, MemoryDreamEngine, TransactionalDreamOptions,
+    TransactionalDreamResult, spawn_dream_scheduler, spawn_transactional_dream_scheduler,
 };
+use super::extract::{EpisodicExtractor, ExtractionOutcome, TurnDigest};
+use super::model_manager::BekkoModelManager;
 use super::receipts::TurnMemoryReceiptStore;
+use super::watcher::{
+    ExternalMemoryChange, MemoryWatcherConfig, MemoryWatcherHandle, spawn_memory_watcher,
+};
 
 /// Periodic GC interval for sync journal cleanup and incremental SQLite vacuum.
 const PERIODIC_GC_INTERVAL: Duration = Duration::from_secs(60);
+/// Relative path of the per-device tombstone purge ACK tracker.
+const TOMBSTONE_ACKS_REL_PATH: &str = ".sync/tombstone_acks.json";
+/// Idle reaper poll interval for Bekko 10-minute auto-unload.
+const BEKKO_IDLE_REAPER_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Per-device purge progress for one permanent forget tombstone (`N/M devices`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TombstonePurgeProgress {
+    pub tombstone_id: String,
+    pub acked_devices: Vec<String>,
+    pub total_devices: u32,
+    pub pending_devices: Vec<String>,
+}
 
 /// Returns current Unix timestamp in milliseconds.
 pub fn now_unix_ms() -> u64 {
@@ -54,13 +83,25 @@ pub enum SyncTrigger {
 /// injection, `/mesh/memory` peer streams, outbound Pen 2 memory sync links, dreaming
 /// consolidation, per-turn memory receipts, and unified bot-notes search.
 pub struct MemoryService {
+    data_dir: PathBuf,
     memory_root: PathBuf,
+    device_id: String,
     store: Arc<Mutex<MemoryStore>>,
     receipts: Arc<TurnMemoryReceiptStore>,
     bot_notes: Arc<UnifiedBotNotesStore>,
     dream: Arc<MemoryDreamEngine>,
+    model_manager: Arc<BekkoModelManager>,
+    extractor: Mutex<Option<EpisodicExtractor>>,
+    watcher: Mutex<Option<MemoryWatcherHandle>>,
+    dream_scheduler: Mutex<Option<DreamSchedulerHandle>>,
+    peer_access: Mutex<Option<Arc<crate::ws::peer::PeerAccess>>>,
+    tombstone_ack_lock: Mutex<()>,
     enabled: AtomicBool,
     sync_enabled: AtomicBool,
+    dream_enabled: AtomicBool,
+    dream_require_l1_approval: AtomicBool,
+    semantic_enabled: AtomicBool,
+    episodic_retention: Mutex<MemoryEpisodicRetention>,
     ceilings: Mutex<HashMap<ThreadId, MemoryAccessCeiling>>,
     status_tx: watch::Sender<MemoryStatusSnapshot>,
     status_dirty: Arc<Notify>,
@@ -79,19 +120,37 @@ impl MemoryService {
     ) -> Result<Arc<Self>, MemoryError> {
         let root = data_dir.join("memory");
         let store = MemoryStore::open(&root, device_id)?;
-        let bot_notes = UnifiedBotNotesStore::open(data_dir).map_err(map_bot_notes_init_error)?;
+        let sanitized_device = store.device_id().to_owned();
+        let bot_notes =
+            UnifiedBotNotesStore::open(data_dir.clone()).map_err(map_bot_notes_init_error)?;
         let dream = Arc::new(MemoryDreamEngine::new(root.clone(), DreamConfig::default()));
+        dream.set_leader_oracle(Arc::new(super::dream::LocalStandaloneLeaderOracle::new(
+            sanitized_device.clone(),
+        )));
+        let model_manager = BekkoModelManager::new(data_dir.clone(), true);
         let initial_status = store.status_snapshot(memory_enabled, memory_sync_enabled)?;
         let (status_tx, _) = watch::channel(initial_status);
         let (sync_triggers, _) = broadcast::channel(64);
         Ok(Arc::new(Self {
+            data_dir,
             memory_root: root,
+            device_id: sanitized_device,
             store: Arc::new(Mutex::new(store)),
             receipts: Arc::new(TurnMemoryReceiptStore::new()),
             bot_notes: Arc::new(bot_notes),
             dream,
+            model_manager,
+            extractor: Mutex::new(None),
+            watcher: Mutex::new(None),
+            dream_scheduler: Mutex::new(None),
+            peer_access: Mutex::new(None),
+            tombstone_ack_lock: Mutex::new(()),
             enabled: AtomicBool::new(memory_enabled),
             sync_enabled: AtomicBool::new(memory_sync_enabled),
+            dream_enabled: AtomicBool::new(true),
+            dream_require_l1_approval: AtomicBool::new(true),
+            semantic_enabled: AtomicBool::new(true),
+            episodic_retention: Mutex::new(MemoryEpisodicRetention::Days90),
             ceilings: Mutex::new(HashMap::new()),
             status_tx,
             status_dirty: Arc::new(Notify::new()),
@@ -100,9 +159,538 @@ impl MemoryService {
         }))
     }
 
+    /// Attaches or clears the live Pen [`crate::ws::peer::PeerAccess`] table for fail-closed
+    /// outbound `/mesh/memory` trust enforcement.
+    pub fn set_peer_access(&self, access: Option<Arc<crate::ws::peer::PeerAccess>>) {
+        *self.peer_access.lock().unwrap_or_else(|p| p.into_inner()) = access;
+    }
+
+    /// Returns the live Pen [`crate::ws::peer::PeerAccess`] table, if attached.
+    pub fn peer_access(&self) -> Option<Arc<crate::ws::peer::PeerAccess>> {
+        self.peer_access
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// Host data directory (`<data_dir>`).
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
     /// Root directory of the markdown memory store (`<data_dir>/memory`).
     pub fn memory_root(&self) -> &Path {
         &self.memory_root
+    }
+
+    /// Shared Bekko `a8m` local semantic model manager.
+    pub fn model_manager(&self) -> &Arc<BekkoModelManager> {
+        &self.model_manager
+    }
+
+    /// Current `memory_dream_enabled` host setting.
+    pub fn is_dream_enabled(&self) -> bool {
+        self.dream_enabled.load(Ordering::Relaxed)
+    }
+
+    /// Current `memory_dream_require_l1_approval` host setting.
+    pub fn dream_require_l1_approval(&self) -> bool {
+        self.dream_require_l1_approval.load(Ordering::Relaxed)
+    }
+
+    /// Current `memory_semantic_enabled` host setting.
+    pub fn is_semantic_enabled(&self) -> bool {
+        self.semantic_enabled.load(Ordering::Relaxed)
+    }
+
+    /// Current `memory_episodic_retention` host setting.
+    pub fn episodic_retention(&self) -> MemoryEpisodicRetention {
+        *self
+            .episodic_retention
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Current live stage of an active transactional dream run, if any.
+    pub fn current_dream_stage(&self) -> Option<DreamStage> {
+        self.dream.current_stage()
+    }
+
+    /// Cancels an in-flight dreaming run if one is currently executing.
+    pub fn cancel_dream(&self) -> bool {
+        self.dream.cancel_current_dream()
+    }
+
+    /// Recovers any orphaned `.dream/<runId>/` staging folders on boot.
+    pub async fn recover_incomplete_dreams(&self) -> Result<DreamRecoverySummary, MemoryError> {
+        self.dream.recover_incomplete_dreams(self).await
+    }
+
+    /// Runs the 4-stage Home-leader transactional dreaming pipeline and logs a single `Dreaming`
+    /// run in `.history/runs.jsonl` when files are modified.
+    pub async fn run_transactional_dream_now(
+        &self,
+        opts: TransactionalDreamOptions,
+    ) -> Result<TransactionalDreamResult, MemoryError> {
+        let now = Utc::now();
+        let outcome = self.dream.run_transactional_dream(self, now, &opts).await?;
+        if !opts.dry_run && !outcome.cancelled && !outcome.file_changes.is_empty() {
+            let total_added: u32 = outcome.file_changes.iter().map(|f| f.facts_added).sum();
+            let total_moved: u32 = outcome
+                .file_changes
+                .iter()
+                .map(|f| f.facts_moved_to_history)
+                .sum();
+            let summary = format!(
+                "+{total_added} facts added, {total_moved} moved to History, 0 removed · {} files",
+                outcome.file_changes.len()
+            );
+            let files: Vec<MemoryHistoryRunFileDiff> = outcome
+                .file_changes
+                .iter()
+                .filter(|f| f.after_revision.is_some())
+                .map(|f| MemoryHistoryRunFileDiff {
+                    page_id: resolve_page_id(&f.path, &f.after_content, Some(&f.before_content)),
+                    path: f.path.clone(),
+                    before_revision: f.before_revision.clone(),
+                    after_revision: f.after_revision.clone(),
+                    unified_diff: f.unified_diff.clone(),
+                    facts_added: f.facts_added,
+                    facts_moved_to_history: f.facts_moved_to_history,
+                    facts_removed: f.facts_removed,
+                })
+                .collect();
+            if !files.is_empty() {
+                let run = MemoryHistoryRun {
+                    run_id: outcome.report.run_id.clone(),
+                    kind: MemoryHistoryRunKind::Dreaming,
+                    at: outcome.report.finished_at.clone(),
+                    actor: "memory-dream".to_owned(),
+                    device_id: self.device_id.clone(),
+                    summary,
+                    revertible: true,
+                    reverted_by: None,
+                    files,
+                };
+                if let Err(err) = self.run_blocking(move |s| s.append_history_run(run)).await {
+                    tracing::warn!(%err, "failed to record dreaming run in .history/runs.jsonl");
+                }
+            }
+            self.mark_status_dirty();
+        }
+        Ok(outcome)
+    }
+
+    /// Starts the async post-session episodic extraction queue (idempotent).
+    pub fn ensure_extractor_started(self: &Arc<Self>) {
+        let mut guard = self.extractor.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.is_some() {
+            return;
+        }
+        let weak = Arc::downgrade(self);
+        let cb = Arc::new(move |outcome: &ExtractionOutcome, digest: &TurnDigest| {
+            let Some(svc) = weak.upgrade() else {
+                return;
+            };
+            if outcome.appended
+                && let Some(ref shard_path) = outcome.shard_path
+            {
+                if let Ok(abs) = resolve_no_symlinks(svc.memory_root(), Path::new(shard_path))
+                    && let Ok(content) = fs::read_to_string(&abs)
+                    && let Some(w) = svc
+                        .watcher
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .as_ref()
+                {
+                    w.notify_internal_write(shard_path, &content);
+                }
+                let shard = shard_path.clone();
+                let appended = outcome.appended_markdown.clone().unwrap_or_default();
+                let added: u32 = outcome
+                    .entries
+                    .iter()
+                    .map(|e| u32::try_from(e.bullets.len()).unwrap_or(u32::MAX))
+                    .sum();
+                let at = digest
+                    .observed_at
+                    .to_rfc3339_opts(SecondsFormat::Millis, true);
+                let date = digest.observed_at.format("%Y-%m-%d").to_string();
+                let device_id = svc.device_id.clone();
+                let page_id = sanitize_slug(&shard);
+                let unified_diff: String = appended
+                    .lines()
+                    .filter(|l| !l.is_empty())
+                    .map(|l| format!("+{l}\n"))
+                    .collect();
+                let res = svc.with_store(move |s| {
+                    s.record_local_episodic_append(&shard, &appended)?;
+                    s.append_history_run(MemoryHistoryRun {
+                        run_id: format!("extract-{}", Uuid::new_v4().simple()),
+                        kind: MemoryHistoryRunKind::Extraction,
+                        at,
+                        actor: "memory-extract".to_owned(),
+                        device_id,
+                        summary: format!("+{added} notes appended to episodic/{date}"),
+                        revertible: false,
+                        reverted_by: None,
+                        files: vec![MemoryHistoryRunFileDiff {
+                            page_id,
+                            path: shard,
+                            before_revision: None,
+                            after_revision: None,
+                            unified_diff,
+                            facts_added: added,
+                            facts_moved_to_history: 0,
+                            facts_removed: 0,
+                        }],
+                    })
+                });
+                if let Err(err) = res {
+                    tracing::warn!(%err, "failed to index/record extracted episodic entries");
+                }
+                svc.mark_status_dirty();
+                let _ = svc.sync_triggers.send(SyncTrigger::LocalWrite);
+            }
+        });
+        let extractor = EpisodicExtractor::spawn(
+            self.memory_root.clone(),
+            self.device_id.clone(),
+            self.is_enabled(),
+            Some(cb),
+        );
+        *guard = Some(extractor);
+    }
+
+    /// Non-blocking post-session hook called on `RunOutcome::Completed`.
+    /// Increments the non-incognito completed session counter for automatic dreaming and enqueues
+    /// the structured turn digest into the async episodic extractor.
+    pub fn on_session_run_completed(self: &Arc<Self>, digest: TurnDigest) -> bool {
+        if !digest.is_incognito {
+            let _ = self.dream.cursor_store().record_completed_session();
+        }
+        self.ensure_extractor_started();
+        let guard = self.extractor.lock().unwrap_or_else(|p| p.into_inner());
+        guard.as_ref().is_some_and(|ex| ex.enqueue(digest))
+    }
+
+    /// Starts the 750ms-debounced recursive filesystem watcher on `<dataDir>/memory/` (idempotent).
+    pub fn start_watcher(
+        self: &Arc<Self>,
+        config: MemoryWatcherConfig,
+    ) -> Result<(), std::io::Error> {
+        let mut guard = self.watcher.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.is_some() {
+            return Ok(());
+        }
+        let weak = Arc::downgrade(self);
+        let handle = spawn_memory_watcher(
+            self.memory_root.clone(),
+            config,
+            Arc::new(move |changes| {
+                let Some(svc) = weak.upgrade() else {
+                    return;
+                };
+                svc.handle_external_fs_changes(changes);
+            }),
+        )?;
+        *guard = Some(handle);
+        Ok(())
+    }
+
+    fn handle_external_fs_changes(self: &Arc<Self>, changes: Vec<ExternalMemoryChange>) {
+        if changes.is_empty() {
+            return;
+        }
+        let mut stale_count: u32 = 0;
+        let mut recorded: Vec<(String, Option<String>)> = Vec::new();
+        for change in changes {
+            stale_count = stale_count.saturating_add(1);
+            match change {
+                ExternalMemoryChange::Modified {
+                    path,
+                    content,
+                    record_history_snapshot,
+                    ..
+                } => {
+                    if record_history_snapshot {
+                        recorded.push((path, Some(content)));
+                    }
+                }
+                ExternalMemoryChange::Removed { path } => recorded.push((path, None)),
+            }
+        }
+        if !recorded.is_empty() {
+            let res = self.with_store(move |s| {
+                for (path, content) in &recorded {
+                    s.record_external_change(path, content.as_deref(), "external-editor")?;
+                }
+                Ok(())
+            });
+            if let Err(err) = res {
+                tracing::warn!(%err, "failed to record external memory edits in .history/");
+            }
+        }
+
+        let current_sem = self.model_manager.status();
+        self.model_manager.update_index_counts(
+            current_sem.indexed_chunks,
+            current_sem.stale_files.saturating_add(stale_count),
+        );
+
+        let svc_clone = Arc::clone(self);
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(async move {
+                let _ = svc_clone.rebuild_index().await;
+                let _ = svc_clone.sync_triggers.send(SyncTrigger::LocalWrite);
+            });
+        }
+        self.mark_status_dirty();
+    }
+
+    /// Starts the hourly Home-leader transactional dreaming background scheduler (idempotent).
+    pub fn start_transactional_dream_scheduler(
+        self: &Arc<Self>,
+        check_interval: Duration,
+    ) -> DreamSchedulerHandle {
+        let mut guard = self
+            .dream_scheduler
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(existing) = guard.as_ref() {
+            return existing.clone();
+        }
+        let handle = spawn_transactional_dream_scheduler(
+            Arc::clone(self),
+            Arc::clone(&self.dream),
+            check_interval,
+        );
+        *guard = Some(handle.clone());
+        handle
+    }
+
+    /// Cleanly shuts down background memory workers (watcher, dream scheduler, extractor, model).
+    pub fn shutdown(&self) {
+        if let Some(w) = self
+            .watcher
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            w.shutdown();
+        }
+        if let Some(s) = self
+            .dream_scheduler
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            s.shutdown();
+        }
+        if let Some(ex) = self
+            .extractor
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                rt.spawn(ex.shutdown());
+            } else {
+                drop(ex);
+            }
+        }
+        let _ = self.model_manager.unload();
+    }
+
+    /// Lists day-grouped history runs from `<memory_root>/.history/runs.jsonl` (newest first).
+    pub async fn list_history_runs(
+        &self,
+        limit: Option<usize>,
+        kind: Option<MemoryHistoryRunKind>,
+    ) -> Result<Vec<MemoryHistoryRun>, MemoryError> {
+        self.run_blocking(move |s| s.list_history_runs(limit, kind))
+            .await
+    }
+
+    /// Reverts a recorded history run (or one file within it) through the store's non-destructive
+    /// 3-way reverse merge with tombstone re-checks (Invariants #4 and #10), recording a revertible
+    /// `Revert` run.
+    pub async fn revert_run(
+        &self,
+        run_id: String,
+        target_path: Option<String>,
+    ) -> Result<MemoryRevertResult, MemoryError> {
+        let res = self
+            .run_blocking(move |s| s.revert_run(&run_id, target_path.as_deref(), "ui-revert"))
+            .await?;
+        for path in &res.restored_files {
+            match self.read_file(path.clone(), false).await {
+                Ok(doc) => self.notify_watcher_internal_write(path, &doc.content),
+                Err(MemoryError::NotFound { .. }) => self.notify_watcher_internal_write(path, ""),
+                Err(_) => {}
+            }
+        }
+        self.mark_status_dirty();
+        let _ = self.sync_triggers.send(SyncTrigger::LocalWrite);
+        Ok(res)
+    }
+
+    /// Removes a memory page revertibly through [`MemoryStore::remove_file`] (pinned pre-image plus a
+    /// revertible `Remove` run). A `base_revision` that no longer matches refuses with `Conflict`.
+    pub async fn remove_file(
+        &self,
+        path: String,
+        base_revision: Option<String>,
+        actor: &str,
+    ) -> Result<MemoryHistoryRun, MemoryError> {
+        let actor = actor.to_owned();
+        let removed_path = path.clone();
+        let run = self
+            .run_blocking(move |s| {
+                if let Some(expected) = base_revision.as_deref() {
+                    let current = s.read_file(&path, false)?;
+                    if current.revision != expected {
+                        return Err(MemoryError::Conflict {
+                            current_revision: current.revision,
+                            current_content: current.content,
+                        });
+                    }
+                }
+                s.remove_file(&path, &actor)
+            })
+            .await?;
+        self.notify_watcher_internal_write(&removed_path, "");
+        self.mark_status_dirty();
+        let _ = self.sync_triggers.send(SyncTrigger::LocalWrite);
+        Ok(run)
+    }
+
+    /// Executes a semantic model lifecycle action (`download | prewarm | unload | rebuild`).
+    pub async fn handle_semantic_action(
+        &self,
+        action: &str,
+    ) -> Result<MemorySemanticStatus, MemoryError> {
+        match action.trim() {
+            "download" => {
+                let mm = Arc::clone(&self.model_manager);
+                let res = mm.download_forced().await;
+                let status = match res {
+                    Ok(s) => s,
+                    Err(_) => mm.status(),
+                };
+                self.mark_status_dirty();
+                Ok(status)
+            }
+            "prewarm" => {
+                let status = self.model_manager.prewarm();
+                self.mark_status_dirty();
+                Ok(status)
+            }
+            "unload" => {
+                let status = self.model_manager.unload();
+                self.mark_status_dirty();
+                Ok(status)
+            }
+            "rebuild" => {
+                let rebuilt = self.rebuild_index().await?;
+                self.model_manager
+                    .update_index_counts(rebuilt.indexed_files, 0);
+                let status = self.model_manager.status();
+                Ok(status)
+            }
+            other => Err(MemoryError::InvalidRequest(format!(
+                "unsupported memory semantic action: {other}"
+            ))),
+        }
+    }
+
+    /// Returns the current wire [`MemorySemanticStatus`].
+    pub fn semantic_status(&self) -> MemorySemanticStatus {
+        self.model_manager.status()
+    }
+
+    /// Renders the exact frozen L1 block a session for `bot_id` would receive (the same
+    /// `MemoryStore::build_l1_context_v2_with` call sessions use), with per-slot budget accounting.
+    pub async fn effective_prompt_preview(
+        &self,
+        bot_id: Option<String>,
+        exclude_shared_memory: bool,
+    ) -> Result<MemoryEffectivePromptPreview, MemoryError> {
+        let opts =
+            super::context::l1_options_for(self.memory_root(), bot_id, exclude_shared_memory);
+        self.run_blocking(move |s| s.effective_prompt_preview_with(&opts))
+            .await
+    }
+
+    /// Memory v2 hybrid search (Exact / 2-char Korean + FTS5 + Bekko semantic, RRF fused, with the
+    /// absolute relevance gate). The semantic lane runs only while the Bekko embedder is loaded;
+    /// otherwise the Exact + FTS5 lanes answer.
+    pub async fn search_hybrid(
+        &self,
+        req: HybridSearchV2Request,
+    ) -> Result<HybridSearchV2Result, MemoryError> {
+        let mm = Arc::clone(&self.model_manager);
+        self.run_blocking(move |s| mm.with_ready_embedder(|embedder| s.search_v2(req, embedder)))
+            .await
+    }
+
+    /// Runs a batch of hybrid searches over one document load (per-turn recall query plans).
+    pub async fn search_hybrid_batch(
+        &self,
+        reqs: Vec<HybridSearchV2Request>,
+    ) -> Result<Vec<HybridSearchV2Result>, MemoryError> {
+        let mm = Arc::clone(&self.model_manager);
+        self.run_blocking(move |s| {
+            mm.with_ready_embedder(|embedder| s.search_v2_batch(reqs, embedder))
+        })
+        .await
+    }
+
+    /// Registers a trusted bound peer device ID for per-device tombstone purge ACK tracking.
+    pub fn register_trusted_peer(&self, peer_device_id: &str) {
+        let peer = peer_device_id.trim();
+        if peer.is_empty() || peer == self.device_id {
+            return;
+        }
+        let _guard = self
+            .tombstone_ack_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let mut tracker = load_tombstone_acks(&self.memory_root, &self.device_id);
+        if tracker.trusted_peers.insert(peer.to_owned()) {
+            let _ = save_tombstone_acks(&self.memory_root, &tracker);
+        }
+    }
+
+    /// Returns per-device tombstone purge ACK progress (`N/M devices`) across known trusted peers.
+    pub fn tombstone_purge_progress(&self) -> Vec<TombstonePurgeProgress> {
+        let _guard = self
+            .tombstone_ack_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let tracker = load_tombstone_acks(&self.memory_root, &self.device_id);
+        let mut all_devices: BTreeSet<String> = tracker.trusted_peers.clone();
+        all_devices.insert(self.device_id.clone());
+        let total = u32::try_from(all_devices.len()).unwrap_or(u32::MAX);
+
+        tracker
+            .tombstones
+            .values()
+            .map(|entry| {
+                let acked: Vec<String> = entry.acked_devices.iter().cloned().collect();
+                let pending: Vec<String> = all_devices
+                    .iter()
+                    .filter(|d| !entry.acked_devices.contains(*d))
+                    .cloned()
+                    .collect();
+                TombstonePurgeProgress {
+                    tombstone_id: entry.tombstone_id.clone(),
+                    acked_devices: acked,
+                    total_devices: total,
+                    pending_devices: pending,
+                }
+            })
+            .collect()
     }
 
     /// Shared bounded store of structured per-turn memory receipts.
@@ -275,6 +863,12 @@ impl MemoryService {
                 let _ = svc.compact().await;
             }
         });
+
+        // Bekko `a8m` 10-minute idle auto-unload reaper.
+        drop(
+            self.model_manager
+                .start_idle_reaper(BEKKO_IDLE_REAPER_INTERVAL),
+        );
     }
 
     /// Current `memory_enabled` host setting.
@@ -293,6 +887,14 @@ impl MemoryService {
         let prev_sync = self
             .sync_enabled
             .swap(memory_sync_enabled, Ordering::SeqCst);
+        if let Some(ex) = self
+            .extractor
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+        {
+            ex.set_memory_enabled(memory_enabled);
+        }
         if prev_en != memory_enabled || prev_sync != memory_sync_enabled {
             self.mark_status_dirty();
             if !prev_sync && memory_sync_enabled {
@@ -300,6 +902,41 @@ impl MemoryService {
                     .sync_triggers
                     .send(SyncTrigger::SyncNow { device_id: None });
             }
+        }
+    }
+
+    /// Updates all Memory v2 live host settings atomically.
+    pub fn update_settings_v2(
+        &self,
+        memory_enabled: bool,
+        memory_sync_enabled: bool,
+        episodic_retention: MemoryEpisodicRetention,
+        dream_enabled: bool,
+        dream_require_l1_approval: bool,
+        semantic_enabled: bool,
+    ) {
+        self.update_settings(memory_enabled, memory_sync_enabled);
+        let prev_dream = self.dream_enabled.swap(dream_enabled, Ordering::SeqCst);
+        let prev_approval = self
+            .dream_require_l1_approval
+            .swap(dream_require_l1_approval, Ordering::SeqCst);
+        let prev_sem = self
+            .semantic_enabled
+            .swap(semantic_enabled, Ordering::SeqCst);
+        let prev_ret = {
+            let mut r = self
+                .episodic_retention
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            std::mem::replace(&mut *r, episodic_retention)
+        };
+        self.model_manager.set_enabled(semantic_enabled);
+        if prev_dream != dream_enabled
+            || prev_approval != dream_require_l1_approval
+            || prev_sem != semantic_enabled
+            || prev_ret != episodic_retention
+        {
+            self.mark_status_dirty();
         }
     }
 
@@ -392,10 +1029,47 @@ impl MemoryService {
     }
 
     pub async fn write_file(&self, req: EditRequest) -> Result<MemoryEditResult, MemoryError> {
-        let res = self.run_blocking(move |s| s.write_file(req)).await?;
+        self.write_file_v2(req, WriteV2Options::default())
+            .await
+            .map(|(res, _)| res)
+    }
+
+    /// Writes through `MemoryStore::write_file_v2` (history options, pinned pre-images, and the
+    /// typed `.history/runs.jsonl` record), then notifies the watcher and sync links.
+    pub async fn write_file_v2(
+        &self,
+        req: EditRequest,
+        opts: WriteV2Options,
+    ) -> Result<(MemoryEditResult, Option<MemoryHistoryRun>), MemoryError> {
+        let path_for_watcher = req.path.clone();
+        let content_for_watcher = req.content.clone();
+        let res = self
+            .run_blocking(move |s| s.write_file_v2(req, opts))
+            .await?;
+        self.notify_watcher_internal_write(&path_for_watcher, &content_for_watcher);
         self.mark_status_dirty();
         let _ = self.sync_triggers.send(SyncTrigger::LocalWrite);
         Ok(res)
+    }
+
+    fn notify_watcher_internal_write(&self, path: &str, content: &str) {
+        if let Some(w) = self
+            .watcher
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+        {
+            w.notify_internal_write(path, content);
+        }
+    }
+
+    /// Runs `f` against the store synchronously (for callbacks already off the async runtime).
+    fn with_store<R>(
+        &self,
+        f: impl FnOnce(&mut MemoryStore) -> Result<R, MemoryError>,
+    ) -> Result<R, MemoryError> {
+        let mut guard = self.store.lock().unwrap_or_else(|p| p.into_inner());
+        f(&mut guard)
     }
 
     pub async fn remember(
@@ -403,13 +1077,32 @@ impl MemoryService {
         req: RememberRequest,
     ) -> Result<MemoryRememberResult, MemoryError> {
         let res = self.run_blocking(move |s| s.remember(req)).await?;
+        if let Ok(doc) = self.read_file(res.path.clone(), false).await
+            && let Some(w) = self
+                .watcher
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .as_ref()
+        {
+            w.notify_internal_write(&res.path, &doc.content);
+        }
         self.mark_status_dirty();
         let _ = self.sync_triggers.send(SyncTrigger::LocalWrite);
         Ok(res)
     }
 
     pub async fn forget(&self, req: ForgetRequest) -> Result<MemoryForgetResult, MemoryError> {
-        let res = self.run_blocking(move |s| s.forget(req)).await?;
+        let (res, local_seq) = self
+            .run_blocking(move |s| {
+                let res = s.forget(req)?;
+                let seq = s.version_vector()?.get(s.device_id());
+                Ok((res, seq))
+            })
+            .await?;
+        // Track per-device tombstone purge ACK starting with local device ACKed.
+        if !res.tombstone_id.is_empty() {
+            self.register_tombstone_for_ack(&res.tombstone_id, &self.device_id, local_seq);
+        }
         self.mark_status_dirty();
         let _ = self.sync_triggers.send(SyncTrigger::LocalWrite);
         Ok(res)
@@ -471,6 +1164,22 @@ impl MemoryService {
         ops: Vec<MemorySyncOp>,
     ) -> Result<(ApplyBatchOutcome, MemoryVersionVector), MemoryError> {
         let now = now_unix_ms();
+        struct RemoteForgetTarget {
+            tombstone_id: String,
+            origin: String,
+            seq: u64,
+        }
+        let forget_targets: Vec<RemoteForgetTarget> = ops
+            .iter()
+            .filter(|op| op.kind == MemoryOpKind::Forget)
+            .filter_map(|op| {
+                op.forget_target.as_ref().map(|ft| RemoteForgetTarget {
+                    tombstone_id: ft.tombstone_id.clone(),
+                    origin: op.origin.clone(),
+                    seq: op.seq,
+                })
+            })
+            .collect();
         let res = self
             .run_blocking(move |s| {
                 let outcome = s.apply_remote_ops(&ops, now)?;
@@ -478,6 +1187,10 @@ impl MemoryService {
                 Ok((outcome, vec))
             })
             .await?;
+        for ft in forget_targets {
+            self.register_tombstone_for_ack(&ft.tombstone_id, &ft.origin, ft.seq);
+            self.record_peer_tombstone_ack_for_id(&ft.tombstone_id, &ft.origin);
+        }
         self.mark_status_dirty();
         Ok(res)
     }
@@ -490,6 +1203,8 @@ impl MemoryService {
         vector: MemoryVersionVector,
     ) -> Result<GcOutcome, MemoryError> {
         let now = now_unix_ms();
+        let peer_for_ack = peer_device_id.clone();
+        let vector_for_ack = vector.clone();
         let res = self
             .run_blocking(move |s| {
                 s.record_peer_ack(
@@ -501,6 +1216,7 @@ impl MemoryService {
                 )
             })
             .await?;
+        self.advance_tombstone_acks_from_vector(&peer_for_ack, &vector_for_ack);
         self.mark_status_dirty();
         Ok(res)
     }
@@ -566,6 +1282,139 @@ fn map_bot_notes_init_error(err: BotNotesError) -> MemoryError {
         BotNotesError::Sqlite(e) => MemoryError::Sqlite(e),
         other => MemoryError::InvalidRequest(other.to_string()),
     }
+}
+
+// ---------------------------------------------------------------------------
+// History Runs Ledger (.history/runs.jsonl), 3-Way Reverse Merge & Tombstone ACKs
+// ---------------------------------------------------------------------------
+
+impl MemoryService {
+    fn register_tombstone_for_ack(&self, tombstone_id: &str, origin_device: &str, seq: u64) {
+        let _guard = self
+            .tombstone_ack_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let mut tracker = load_tombstone_acks(&self.memory_root, &self.device_id);
+        let entry = tracker
+            .tombstones
+            .entry(tombstone_id.to_owned())
+            .or_insert_with(|| TombstoneAckEntry {
+                tombstone_id: tombstone_id.to_owned(),
+                origin_device: origin_device.to_owned(),
+                required_seq: seq,
+                acked_devices: BTreeSet::new(),
+            });
+        entry.acked_devices.insert(self.device_id.clone());
+        let _ = save_tombstone_acks(&self.memory_root, &tracker);
+    }
+
+    fn record_peer_tombstone_ack_for_id(&self, tombstone_id: &str, peer_device: &str) {
+        let _guard = self
+            .tombstone_ack_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let mut tracker = load_tombstone_acks(&self.memory_root, &self.device_id);
+        if peer_device != self.device_id {
+            tracker.trusted_peers.insert(peer_device.to_owned());
+        }
+        if let Some(entry) = tracker.tombstones.get_mut(tombstone_id) {
+            entry.acked_devices.insert(peer_device.to_owned());
+            let _ = save_tombstone_acks(&self.memory_root, &tracker);
+        }
+    }
+
+    fn advance_tombstone_acks_from_vector(&self, peer_device: &str, vector: &MemoryVersionVector) {
+        let _guard = self
+            .tombstone_ack_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let mut tracker = load_tombstone_acks(&self.memory_root, &self.device_id);
+        let mut changed = false;
+        if peer_device != self.device_id && tracker.trusted_peers.insert(peer_device.to_owned()) {
+            changed = true;
+        }
+        for entry in tracker.tombstones.values_mut() {
+            if vector.get(&entry.origin_device) >= entry.required_seq
+                && entry.acked_devices.insert(peer_device.to_owned())
+            {
+                changed = true;
+            }
+        }
+        if changed {
+            let _ = save_tombstone_acks(&self.memory_root, &tracker);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TombstoneAckEntry {
+    tombstone_id: String,
+    origin_device: String,
+    required_seq: u64,
+    #[serde(default)]
+    acked_devices: BTreeSet<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TombstoneAckFile {
+    #[serde(default)]
+    trusted_peers: BTreeSet<String>,
+    #[serde(default)]
+    tombstones: BTreeMap<String, TombstoneAckEntry>,
+}
+
+fn load_tombstone_acks(memory_root: &Path, local_device: &str) -> TombstoneAckFile {
+    let Ok(abs) = resolve_no_symlinks(memory_root, Path::new(TOMBSTONE_ACKS_REL_PATH)) else {
+        return TombstoneAckFile::default();
+    };
+    let mut parsed: TombstoneAckFile = fs::read_to_string(&abs)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    for entry in parsed.tombstones.values_mut() {
+        entry.acked_devices.insert(local_device.to_owned());
+    }
+    parsed
+}
+
+fn save_tombstone_acks(memory_root: &Path, tracker: &TombstoneAckFile) -> Result<(), MemoryError> {
+    let abs = resolve_no_symlinks(memory_root, Path::new(TOMBSTONE_ACKS_REL_PATH))?;
+    let bytes = serde_json::to_vec_pretty(tracker)?;
+    atomic_write_service_file(&abs, &bytes)
+}
+
+fn atomic_write_service_file(abs: &Path, bytes: &[u8]) -> Result<(), MemoryError> {
+    if let Ok(meta) = fs::symlink_metadata(abs)
+        && meta.file_type().is_symlink()
+    {
+        return Err(MemoryError::SymlinkRefused {
+            path: abs.display().to_string(),
+        });
+    }
+    let parent = abs.parent().ok_or_else(|| MemoryError::InvalidPath {
+        path: abs.display().to_string(),
+        reason: "missing parent directory".to_owned(),
+    })?;
+    fs::create_dir_all(parent)?;
+    let tmp = parent.join(format!(".tmp.{}", Uuid::new_v4().simple()));
+    let res = (|| -> std::io::Result<()> {
+        let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(&tmp, abs)?;
+        if let Ok(dir) = File::open(parent) {
+            let _ = dir.sync_all();
+        }
+        Ok(())
+    })();
+    if let Err(err) = res {
+        let _ = fs::remove_file(&tmp);
+        return Err(MemoryError::Io(err));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -790,5 +1639,382 @@ mod tests {
             .await
             .expect("list bot alpha");
         assert_eq!(listed_a.revision, bot_a.revision);
+    }
+
+    #[tokio::test]
+    async fn invariant_4_permanent_forget_purges_all_layers_blocks_revert_and_tracks_peer_acks() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, true)
+            .expect("open service");
+        svc.register_trusted_peer("laptop-peer");
+
+        // 1. Write an episodic Markdown shard and a UI edit creating `.history/runs.jsonl`.
+        let shard_dir = svc.memory_root().join("episodic").join("2026-12-02");
+        fs::create_dir_all(&shard_dir).unwrap();
+        let secret_fact = "Always route secret canary builds through internal-codename-zephyr.";
+        fs::write(
+            shard_dir.join("home-mac.md"),
+            format!(
+                "# Episodic Log — 2026-12-02 (device: home-mac)\n\n## 10:00 UTC · thread:t1 · project:zephyr\n<!-- e:01JE9Z1A2B3C4D5E6F7G8H9J0K src:user observed:2026-12-02 scope:shared -->\n- {secret_fact}\n"
+            ),
+        )
+        .unwrap();
+
+        let _ = svc
+            .write_file(EditRequest {
+                path: "projects/zephyr.md".to_owned(),
+                content: format!("# Zephyr\n\n## Current\n- {secret_fact}\n"),
+                base_revision: None,
+                require_base_if_exists: false,
+                allow_shrink: false,
+                actor: "ui".to_owned(),
+                source: None,
+            })
+            .await
+            .unwrap();
+
+        let runs_before = svc.list_history_runs(Some(10), None).await.unwrap();
+        assert_eq!(runs_before.len(), 1);
+        let edit_run_id = runs_before[0].run_id.clone();
+
+        // 2. Permanent forget scrubs live file, `.history/runs.jsonl`, AND Markdown episodic shard.
+        let forget_res = svc
+            .forget(ForgetRequest {
+                sentence: Some("internal-codename-zephyr".to_owned()),
+                actor: "ui".to_owned(),
+                ..ForgetRequest::default()
+            })
+            .await
+            .unwrap();
+        assert!(!forget_res.noop);
+
+        // The store drops a shard whose only entry was forgotten; a surviving shard must not
+        // carry the sentence either.
+        let shard_after = fs::read_to_string(shard_dir.join("home-mac.md")).unwrap_or_default();
+        assert!(
+            !shard_after.contains("internal-codename-zephyr"),
+            "forgotten sentence must be purged from Markdown episodic shard"
+        );
+
+        let runs_after = svc.list_history_runs(Some(10), None).await.unwrap();
+        assert!(
+            runs_after.iter().all(|r| {
+                !r.revertible
+                    && r.files
+                        .iter()
+                        .all(|f| !f.unified_diff.contains("internal-codename-zephyr"))
+            }),
+            "forgotten sentence must be purged/scrubbed from .history/runs.jsonl diffs"
+        );
+        assert!(svc.revert_run(edit_run_id, None).await.is_err());
+
+        // 3. Per-device tombstone purge ACK tracking: 1/2 before peer ACK, 2/2 after peer ACK.
+        let progress_before = svc.tombstone_purge_progress();
+        let entry = progress_before
+            .iter()
+            .find(|p| p.tombstone_id == forget_res.tombstone_id)
+            .expect("tombstone tracked");
+        assert_eq!(entry.total_devices, 2);
+        assert_eq!(entry.acked_devices, vec!["home-mac".to_owned()]);
+        assert_eq!(entry.pending_devices, vec!["laptop-peer".to_owned()]);
+
+        let (_, local_vec, _, _) = svc.sync_hello_state().await.unwrap();
+        let _ = svc
+            .record_peer_ack(
+                "laptop-peer".to_owned(),
+                Some("node-laptop".to_owned()),
+                Some("Laptop".to_owned()),
+                local_vec,
+            )
+            .await
+            .unwrap();
+
+        let progress_after = svc.tombstone_purge_progress();
+        let entry_after = progress_after
+            .iter()
+            .find(|p| p.tombstone_id == forget_res.tombstone_id)
+            .expect("tombstone still tracked");
+        assert_eq!(entry_after.total_devices, 2);
+        assert_eq!(entry_after.acked_devices.len(), 2);
+        assert!(entry_after.pending_devices.is_empty());
+    }
+
+    #[tokio::test]
+    async fn remove_file_is_revertible_and_refuses_a_stale_base_revision() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, false)
+            .expect("open service");
+        let written = svc
+            .write_file(EditRequest {
+                path: "projects/removal.md".to_owned(),
+                content: "# Removal\n\n## Current\n- Keep the blue deploy lane.\n".to_owned(),
+                base_revision: None,
+                require_base_if_exists: false,
+                allow_shrink: false,
+                actor: "ui".to_owned(),
+                source: None,
+            })
+            .await
+            .unwrap();
+
+        let stale = svc
+            .remove_file(
+                "projects/removal.md".to_owned(),
+                Some("sha256:stale".to_owned()),
+                "ui",
+            )
+            .await;
+        assert!(
+            matches!(stale, Err(MemoryError::Conflict { .. })),
+            "{stale:?}"
+        );
+        assert!(svc.memory_root().join("projects/removal.md").exists());
+
+        let run = svc
+            .remove_file(
+                "projects/removal.md".to_owned(),
+                Some(written.revision),
+                "ui",
+            )
+            .await
+            .unwrap();
+        assert_eq!(run.kind, MemoryHistoryRunKind::Remove);
+        assert!(run.revertible);
+        assert!(!svc.memory_root().join("projects/removal.md").exists());
+
+        let revert = svc.revert_run(run.run_id.clone(), None).await.unwrap();
+        assert_eq!(
+            revert.restored_files,
+            vec!["projects/removal.md".to_owned()]
+        );
+        let restored = svc
+            .read_file("projects/removal.md".to_owned(), false)
+            .await
+            .unwrap();
+        assert!(restored.content.contains("Keep the blue deploy lane."));
+    }
+
+    #[tokio::test]
+    async fn three_way_reverse_merge_revert_preserves_later_manual_edits() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, false)
+            .expect("open service");
+
+        // Initial baseline.
+        let base = svc
+            .write_file(EditRequest {
+                path: "concepts/build.md".to_owned(),
+                content: "# Build\n- Keep kache enabled.\n".to_owned(),
+                base_revision: None,
+                require_base_if_exists: false,
+                allow_shrink: false,
+                actor: "ui".to_owned(),
+                source: None,
+            })
+            .await
+            .unwrap();
+
+        // Run R1 adds an unwanted line.
+        let r1 = svc
+            .write_file(EditRequest {
+                path: "concepts/build.md".to_owned(),
+                content: "# Build\n- Keep kache enabled.\n- Unwanted experimental flag.\n"
+                    .to_owned(),
+                base_revision: Some(base.revision),
+                require_base_if_exists: true,
+                allow_shrink: false,
+                actor: "ui".to_owned(),
+                source: None,
+            })
+            .await
+            .unwrap();
+        let runs = svc.list_history_runs(Some(10), None).await.unwrap();
+        let r1_run_id = runs[0].run_id.clone();
+
+        // Later manual edit adds another valuable line AFTER R1.
+        let _ = svc
+            .write_file(EditRequest {
+                path: "concepts/build.md".to_owned(),
+                content: "# Build\n- Keep kache enabled.\n- Unwanted experimental flag.\n- Manual rule added later.\n".to_owned(),
+                base_revision: Some(r1.revision),
+                require_base_if_exists: true,
+                allow_shrink: false,
+                actor: "ui".to_owned(),
+                source: None,
+            })
+            .await
+            .unwrap();
+
+        // 1-click revert of R1 removes ONLY the unwanted line while preserving the later manual edit!
+        let rev = svc.revert_run(r1_run_id.clone(), None).await.unwrap();
+        assert_eq!(rev.target_run_id, r1_run_id);
+        assert_eq!(rev.restored_files, vec!["concepts/build.md".to_owned()]);
+        assert_eq!(
+            rev.merged_with_later_edits,
+            vec!["concepts/build.md".to_owned()]
+        );
+
+        let final_doc = svc
+            .read_file("concepts/build.md".to_owned(), false)
+            .await
+            .unwrap();
+        assert!(final_doc.content.contains("Keep kache enabled."));
+        assert!(!final_doc.content.contains("Unwanted experimental flag."));
+        assert!(final_doc.content.contains("Manual rule added later."));
+
+        let updated_runs = svc.list_history_runs(Some(10), None).await.unwrap();
+        assert_eq!(updated_runs[0].kind, MemoryHistoryRunKind::Revert);
+        let orig = updated_runs.iter().find(|r| r.run_id == r1_run_id).unwrap();
+        assert_eq!(
+            orig.reverted_by.as_deref(),
+            Some(rev.revert_run_id.as_str())
+        );
+    }
+
+    #[tokio::test]
+    async fn effective_prompt_preview_enforces_independent_budgets_excludes_taxonomy_and_isolates_bots()
+     {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, false)
+            .expect("open service");
+
+        let _ = svc
+            .write_file(EditRequest {
+                path: "USER.md".to_owned(),
+                content: "- Prefers concise Rust diagnostics.\n".to_owned(),
+                base_revision: None,
+                require_base_if_exists: false,
+                allow_shrink: false,
+                actor: "ui".to_owned(),
+                source: None,
+            })
+            .await
+            .unwrap();
+        let _ = svc
+            .write_file(EditRequest {
+                path: "MEMORY.md".to_owned(),
+                content: format!("- {}\n", "R".repeat(3_000)),
+                base_revision: None,
+                require_base_if_exists: false,
+                allow_shrink: false,
+                actor: "ui".to_owned(),
+                source: None,
+            })
+            .await
+            .unwrap();
+        let _ = svc
+            .write_file(EditRequest {
+                path: "TAXONOMY.md".to_owned(),
+                content: "SECRET_TAXONOMY_FILING_GUIDE_NEVER_INJECT\n".to_owned(),
+                base_revision: None,
+                require_base_if_exists: false,
+                allow_shrink: false,
+                actor: "ui".to_owned(),
+                source: None,
+            })
+            .await
+            .unwrap();
+        // Bot memory the frozen session L1 reads (`<memory>/bots/<botId>/MEMORY.md`); the preview
+        // renders exactly that block.
+        let _ = svc
+            .write_file(EditRequest {
+                path: "bots/ops-bot/MEMORY.md".to_owned(),
+                content: "- Always verify Seoul canary before deploy.\n".to_owned(),
+                base_revision: None,
+                require_base_if_exists: false,
+                allow_shrink: false,
+                actor: "ui".to_owned(),
+                source: None,
+            })
+            .await
+            .unwrap();
+
+        // Shared + bot preview: MEMORY.md truncates to 2,500 chars WITHOUT crowding out USER.md or bot memory,
+        // and TAXONOMY.md is NEVER included (Invariant #2).
+        let preview = svc
+            .effective_prompt_preview(Some("ops-bot".to_owned()), false)
+            .await
+            .unwrap();
+        assert!(
+            preview
+                .rendered
+                .contains("Prefers concise Rust diagnostics.")
+        );
+        assert!(preview.rendered.contains("Seoul canary"));
+        assert!(
+            !preview
+                .rendered
+                .contains("SECRET_TAXONOMY_FILING_GUIDE_NEVER_INJECT")
+        );
+        let mem_slot = preview
+            .slots
+            .iter()
+            .find(|s| s.slot == "global_rules")
+            .unwrap();
+        assert_eq!(
+            mem_slot.chars_budget,
+            goat2_contracts::limits::MEMORY_RULES_L1_MAX_CHARS as u32
+        );
+        assert!(mem_slot.chars_used <= goat2_contracts::limits::MEMORY_RULES_L1_MAX_CHARS as u32);
+        assert!(mem_slot.truncated_chars > 0);
+
+        // Bot with exclude_shared_memory = true excludes USER.md & MEMORY.md completely.
+        let isolated = svc
+            .effective_prompt_preview(Some("ops-bot".to_owned()), true)
+            .await
+            .unwrap();
+        assert!(isolated.exclude_shared_memory);
+        assert!(
+            !isolated
+                .rendered
+                .contains("Prefers concise Rust diagnostics.")
+        );
+        assert!(!isolated.rendered.contains("RRRR"));
+        assert!(isolated.rendered.contains("Seoul canary"));
+    }
+
+    #[tokio::test]
+    async fn wire_commands_and_settings_v2_work_end_to_end() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, false)
+            .expect("open service");
+
+        svc.update_settings_v2(
+            true,
+            false,
+            MemoryEpisodicRetention::Days30,
+            true,
+            false,
+            true,
+        );
+        assert_eq!(svc.episodic_retention(), MemoryEpisodicRetention::Days30);
+        assert!(svc.is_dream_enabled());
+        assert!(!svc.dream_require_l1_approval());
+        assert!(svc.is_semantic_enabled());
+
+        let dream_val = crate::memory::commands::dream_now(&svc, Some(true))
+            .await
+            .expect("dream_now");
+        assert!(dream_val.memory_dream.is_some());
+
+        let cancel_val = crate::memory::commands::cancel_dream(&svc)
+            .await
+            .expect("cancel_dream");
+        assert_eq!(cancel_val.memory_dream_cancelled, Some(false));
+
+        let sem_val = crate::memory::commands::semantic_action(&svc, "rebuild".to_owned())
+            .await
+            .expect("semantic rebuild");
+        assert!(sem_val.memory_semantic.is_some());
+
+        let hist_val = crate::memory::commands::list_history_runs(&svc, Some(10), None)
+            .await
+            .expect("list_history_runs");
+        assert!(hist_val.memory_history_runs.is_some());
+
+        let prompt_val = crate::memory::commands::effective_prompt(&svc, None, false)
+            .await
+            .expect("effective_prompt");
+        assert!(prompt_val.memory_effective_prompt.is_some());
     }
 }

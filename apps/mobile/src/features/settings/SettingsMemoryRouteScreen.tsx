@@ -88,6 +88,7 @@ import {
   MemoryConfirmation,
 } from "./memoryScreenParts";
 import { MemoryEditor, MemoryEditRecovery } from "./MemoryEditor";
+import { MemoryV2Screen } from "./MemoryV2Screen";
 import { memorySaveMessage } from "@goat/client-runtime/state/memory";
 import { memoryBodyGapNotice, useMemoryEditSession } from "./useMemoryEditSession";
 import {
@@ -217,20 +218,32 @@ function MemoryEnvironment({
   const readAllowed = useAtomValue(memory.syncStatus.permissionAtom(environmentId));
   const adminAllowed = useAtomValue(memory.hubSettingsGet.permissionAtom(environmentId));
   const writeAllowed = useAtomValue(memory.upsert.permissionAtom(environmentId));
+  const isGoat2Host =
+    Option.isSome(session) && session.value.target._tag === "Goat2PenConnectionTarget";
   const supported = config !== null && supportsMemoryProtocol(config.environment.capabilities);
   // Remount all projections on connection replacement or loss of access. No late reply survives.
-  if (!supported)
-    return (
-      <MemoryConnectionHelp
-        environmentId={environmentId}
-        message="Update this environment's server and reconnect to use Memory."
-      />
-    );
   if (Option.isNone(session))
     return (
       <MemoryConnectionHelp
         environmentId={environmentId}
         message="Reconnect this environment to manage its memory."
+      />
+    );
+  if (isGoat2Host && !supported) {
+    return (
+      <MemoryV2Screen
+        key={String(connectionVersion.version)}
+        environmentId={environmentId}
+        snapshot={null}
+        actions={null}
+      />
+    );
+  }
+  if (!supported)
+    return (
+      <MemoryConnectionHelp
+        environmentId={environmentId}
+        message="Update this environment's server and reconnect to use Memory."
       />
     );
   if (!readAllowed && !adminAllowed && !writeAllowed)

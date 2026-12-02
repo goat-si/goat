@@ -2166,6 +2166,13 @@ export class FakeHost implements Transport {
       case "memory_sync_now":
       case "memory_compact":
       case "memory_rebuild_index":
+      case "memory_dream_now":
+      case "memory_cancel_dream":
+      case "memory_list_history_runs":
+      case "memory_revert_run":
+      case "memory_semantic_action":
+      case "memory_effective_prompt":
+      case "memory_remove_file":
         if (this.memory) return this.memory.handleCommand(frame);
         return this.unavailable("not_available", "unavailable", "Memory is not available on this host yet.");
       case "list_scheduled_tasks":

@@ -1,0 +1,576 @@
+// @vitest-environment jsdom
+import type { EnvironmentId } from "@goat/contracts";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import type { ReactNode } from "react";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+
+const { Children } = vi.hoisted(() => ({
+  Children: ({ children }: { children?: ReactNode }) => <>{children}</>,
+}));
+
+vi.mock("react-native", () => ({
+  View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  Modal: ({ visible, children }: { visible?: boolean; children?: ReactNode }) =>
+    visible ? <div data-modal="true">{children}</div> : null,
+  Pressable: ({
+    children,
+    onPress,
+    accessibilityLabel,
+  }: {
+    children?: ReactNode;
+    onPress?: () => void;
+    accessibilityLabel?: string;
+  }) => (
+    <button type="button" aria-label={accessibilityLabel} onClick={onPress}>
+      {children}
+    </button>
+  ),
+}));
+
+vi.mock("@effect/atom-react", () => ({
+  useAtomValue: () => null,
+}));
+
+vi.mock("../../state/server", () => ({
+  serverEnvironment: {
+    configValueAtom: () => ({}),
+  },
+}));
+
+vi.mock("../../state/use-remote-environment-registry", () => ({
+  useSavedRemoteConnections: () => ({
+    isLoadingSavedConnection: false,
+    savedConnectionsById: {
+      "env-goat2": { environmentLabel: "Home Mac" },
+    },
+  }),
+}));
+
+vi.mock("../../components/ui/ScreenScrollView", () => ({
+  ScreenScrollView: Children,
+}));
+
+vi.mock("../../components/ui/AppText", () => ({
+  AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+  AppTextInput: ({
+    value,
+    onChangeText,
+    placeholder,
+    accessibilityLabel,
+  }: {
+    value?: string;
+    onChangeText?: (text: string) => void;
+    placeholder?: string;
+    accessibilityLabel?: string;
+  }) => (
+    <input
+      aria-label={accessibilityLabel}
+      placeholder={placeholder}
+      value={value ?? ""}
+      onChange={(event) => onChangeText?.(event.target.value)}
+    />
+  ),
+}));
+
+vi.mock("../../components/ui/SegmentedControl", () => ({
+  SegmentedControl: <Value extends string>({
+    options,
+    selected,
+    onSelect,
+  }: {
+    options: readonly { readonly value: Value; readonly label: string }[];
+    selected: Value;
+    onSelect: (value: Value) => void;
+  }) => (
+    <div role="tablist">
+      {options.map((option) => (
+        <button
+          key={option.value}
+          type="button"
+          role="tab"
+          aria-selected={option.value === selected}
+          onClick={() => onSelect(option.value)}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  ),
+}));
+
+vi.mock("./components/SettingsSection", () => ({
+  SettingsSection: ({
+    title,
+    footer,
+    children,
+  }: {
+    title?: string;
+    footer?: string;
+    children?: ReactNode;
+  }) => (
+    <section>
+      {title ? <h2>{title}</h2> : null}
+      {children}
+      {footer ? <p>{footer}</p> : null}
+    </section>
+  ),
+}));
+
+vi.mock("./components/SettingsSwitchRow", () => ({
+  SettingsSwitchRow: ({
+    label,
+    subtitle,
+    value,
+    onValueChange,
+  }: {
+    label: string;
+    subtitle?: string;
+    value: boolean | null;
+    onValueChange: (next: boolean) => void;
+  }) => (
+    <button type="button" onClick={() => onValueChange(!value)}>
+      {label}
+      {subtitle ? ` ${subtitle}` : ""}
+    </button>
+  ),
+}));
+
+vi.mock("./components/SettingsRow", () => ({
+  SettingsRow: ({
+    label,
+    value,
+    onPress,
+  }: {
+    label: string;
+    value?: string;
+    onPress?: () => void;
+  }) => (
+    <button type="button" onClick={onPress}>
+      {label}
+      {value ? ` ${value}` : ""}
+    </button>
+  ),
+}));
+
+vi.mock("./components/SettingsActionRow", () => ({
+  SettingsActionRow: ({
+    label,
+    onPress,
+    disabled,
+  }: {
+    label: string;
+    onPress: () => void;
+    disabled?: boolean;
+  }) => (
+    <button type="button" disabled={disabled} onClick={onPress}>
+      {label}
+    </button>
+  ),
+}));
+
+import {
+  FORBIDDEN_MEMORY_JARGON_PATTERN,
+  MemoryV2Screen,
+  buildDefaultMemoryV2Snapshot,
+  filterMemoryV2Search,
+  formatMemoryBytes,
+  formatSemanticStateLabel,
+  groupHistoryRunsByDay,
+  groupMemoryV2Files,
+  parseAccessibleDiffLines,
+  type MemoryV2Snapshot,
+} from "./MemoryV2Screen";
+
+const TEST_ENV = "env-goat2" as EnvironmentId;
+
+const SAMPLE_SNAPSHOT: MemoryV2Snapshot = {
+  deviceLabel: "Home Mac",
+  memoryEnabled: true,
+  hasGitDir: true,
+  syncedDeviceCount: 2,
+  totalDeviceCount: 3,
+  episodicRetention: "90d",
+  dreamEnabled: true,
+  dreamRequireL1Approval: true,
+  dreamLeaderDevice: "Home Mac",
+  isDreamLeader: true,
+  dreamLastRunAt: "2026-12-02T04:00:00Z",
+  dreamPendingSessions: 7,
+  dreamStage: null,
+  semantic: {
+    enabled: true,
+    state: "ready_warm",
+    modelLabel: "Bekko a8m · MIT",
+    downloadPercent: null,
+    indexedSections: 42,
+    ramBytes: 89 * 1024 * 1024,
+    error: null,
+  },
+  sync: {
+    enabled: true,
+    pendingRemovals: 1,
+    peers: [
+      {
+        deviceId: "peer-1",
+        name: "Work MacBook",
+        connected: true,
+        lastSyncAt: "2026-12-02T08:30:00Z",
+      },
+    ],
+  },
+  storage: {
+    filesBytes: 24 * 1024,
+    historyBytes: 128 * 1024,
+    searchIndexBytes: 2 * 1024 * 1024,
+    syncQueueBytes: 12 * 1024,
+    quotaBytes: 64 * 1024 * 1024,
+  },
+  files: [
+    {
+      id: "page-user",
+      path: "USER.md",
+      title: "User Profile",
+      group: "core",
+      bytes: 1240,
+      updatedAt: "2026-12-02T07:00:00Z",
+      synced: true,
+      currentFacts: ["Prefers Rust and folder-first Markdown storage."],
+      historyEntries: ["[2026-11-28] Evaluated hybrid storage options."],
+      historyVersionCount: 4,
+    },
+    {
+      id: "page-proj",
+      path: "projects/goat2.md",
+      title: "GOAT 2",
+      group: "projects",
+      bytes: 3400,
+      updatedAt: "2026-12-02T06:00:00Z",
+      synced: true,
+      currentFacts: ["Pen 2 memory sync connects trusted devices only."],
+      historyEntries: [],
+      historyVersionCount: 2,
+    },
+    {
+      id: "page-bot",
+      path: "bots/ops-bot/MEMORY.md",
+      title: "Ops Bot",
+      group: "bots",
+      botId: "ops-bot",
+      bytes: 820,
+      updatedAt: "2026-12-01T15:00:00Z",
+      synced: true,
+      currentFacts: ["Run canary verification before Seoul deploys."],
+      historyEntries: [],
+      historyVersionCount: 1,
+    },
+  ],
+  historyRuns: [
+    {
+      runId: "run-dream-1",
+      kind: "dreaming",
+      at: "2026-12-02T04:00:00Z",
+      deviceLabel: "Home Mac",
+      summary: "+3 facts added, 1 moved to History, 0 removed",
+      revertible: true,
+      files: [
+        {
+          path: "projects/goat2.md",
+          unifiedDiff: [
+            "--- a/projects/goat2.md",
+            "+++ b/projects/goat2.md",
+            "-updated: 2026-12-01T00:00:00Z",
+            "+updated: 2026-12-02T04:00:00Z",
+            "+Pen 2 memory sync connects trusted devices only.",
+            "-Legacy sync placeholder",
+          ].join("\n"),
+          factsAdded: 3,
+          factsMovedToHistory: 1,
+          factsRemoved: 0,
+        },
+      ],
+    },
+    {
+      runId: "run-extract-1",
+      kind: "extraction",
+      at: "2026-12-01T04:00:00Z",
+      deviceLabel: "Home Mac",
+      summary: "+4 notes appended to episodic/2026-12-01",
+      revertible: true,
+      files: [
+        {
+          path: "episodic/2026-12-01/home-mac.md",
+          unifiedDiff: "+Decided on Bekko a8m for local semantic search.",
+          factsAdded: 4,
+          factsMovedToHistory: 0,
+          factsRemoved: 0,
+        },
+      ],
+    },
+  ],
+  bots: [
+    {
+      botId: "ops-bot",
+      name: "Ops Bot",
+      excludeSharedMemory: false,
+      botMemoryCharsUsed: 640,
+      botMemoryCharsBudget: 2000,
+    },
+  ],
+  effectivePromptSlots: [
+    {
+      slot: "User Profile",
+      path: "USER.md",
+      charsUsed: 412,
+      charsBudget: 2000,
+      truncatedChars: 0,
+      included: true,
+    },
+    {
+      slot: "Global Operating Rules",
+      path: "MEMORY.md",
+      charsUsed: 890,
+      charsBudget: 2500,
+      truncatedChars: 0,
+      included: true,
+    },
+    {
+      slot: "Bot Memory",
+      path: "bots/ops-bot/MEMORY.md",
+      charsUsed: 640,
+      charsBudget: 2000,
+      truncatedChars: 0,
+      included: true,
+    },
+    {
+      slot: "Filing Taxonomy",
+      path: "TAXONOMY.md",
+      charsUsed: 0,
+      charsBudget: 0,
+      truncatedChars: 0,
+      included: false,
+      reason: "Filing guide only; never injected on normal turns.",
+    },
+  ],
+};
+
+let container: HTMLDivElement | null = null;
+let root: ReturnType<typeof createRoot> | null = null;
+
+afterEach(async () => {
+  if (root) {
+    await act(async () => {
+      root?.unmount();
+    });
+    root = null;
+  }
+  container?.remove();
+  container = null;
+});
+
+async function mountScreen(props: Parameters<typeof MemoryV2Screen>[0]) {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  await act(async () => {
+    root?.render(<MemoryV2Screen {...props} />);
+  });
+  return container;
+}
+
+function findButton(rootEl: HTMLElement, text: string): HTMLButtonElement | undefined {
+  return [...rootEl.querySelectorAll("button")].find((button) =>
+    button.textContent?.includes(text),
+  );
+}
+
+/** Button whose visible label is exactly `text` ("Revert" must not match the "Reverts" filter). */
+function findButtonExact(rootEl: HTMLElement, text: string): HTMLButtonElement | undefined {
+  return [...rootEl.querySelectorAll("button")].find(
+    (button) => button.textContent?.trim() === text,
+  );
+}
+
+describe("MemoryV2Screen helpers", () => {
+  it("groups files by folder, hides empty groups, and respects scope filtering", () => {
+    const allGroups = groupMemoryV2Files(SAMPLE_SNAPSHOT.files, "all");
+    expect(allGroups.map((group) => group.group)).toEqual(["core", "projects", "bots"]);
+
+    const sharedGroups = groupMemoryV2Files(SAMPLE_SNAPSHOT.files, "shared");
+    expect(sharedGroups.map((group) => group.group)).toEqual(["core", "projects"]);
+
+    const botGroups = groupMemoryV2Files(SAMPLE_SNAPSHOT.files, "bot:ops-bot");
+    expect(botGroups.map((group) => group.group)).toEqual(["bots"]);
+  });
+
+  it("hides updated timestamp metadata churn by default in accessible diff lines", () => {
+    const diff = SAMPLE_SNAPSHOT.historyRuns[0]?.files[0]?.unifiedDiff ?? "";
+    const hidden = parseAccessibleDiffLines(diff, false);
+    expect(hidden.hiddenMetaCount).toBe(2);
+    expect(hidden.lines).toEqual([
+      { kind: "add", text: "Pen 2 memory sync connects trusted devices only." },
+      { kind: "remove", text: "Legacy sync placeholder" },
+    ]);
+
+    const shown = parseAccessibleDiffLines(diff, true);
+    expect(shown.hiddenMetaCount).toBe(0);
+    expect(shown.lines).toHaveLength(4);
+  });
+
+  it("groups history runs by day and filters by kind", () => {
+    const allDays = groupHistoryRunsByDay(SAMPLE_SNAPSHOT.historyRuns, "all");
+    expect(allDays).toHaveLength(2);
+
+    const dreamingOnly = groupHistoryRunsByDay(SAMPLE_SNAPSHOT.historyRuns, "dreaming");
+    expect(dreamingOnly).toHaveLength(1);
+    expect(dreamingOnly[0]?.runs[0]?.runId).toBe("run-dream-1");
+  });
+
+  it("formats bytes, semantic states, search matches, and default snapshot cleanly", () => {
+    expect(formatMemoryBytes(0)).toBe("0 B");
+    expect(formatMemoryBytes(1536)).toBe("1.5 KB");
+    expect(formatSemanticStateLabel(SAMPLE_SNAPSHOT.semantic)).toContain("Ready (Warm");
+    expect(filterMemoryV2Search(SAMPLE_SNAPSHOT.files, "canary", "all")).toHaveLength(1);
+    expect(buildDefaultMemoryV2Snapshot("Home Mac", true).effectivePromptSlots).toHaveLength(4);
+  });
+});
+
+describe("MemoryV2Screen 3-tab rendering and copy guardrails", () => {
+  it("renders Overview tab with grouped files, Effective Prompt budgets, Remove, and Permanent Forget modal with .git warning", async () => {
+    const onRemoveFile = vi.fn();
+    const onPermanentForgetFile = vi.fn();
+    const el = await mountScreen({
+      environmentId: TEST_ENV,
+      snapshot: SAMPLE_SNAPSHOT,
+      actions: { onRemoveFile, onPermanentForgetFile },
+    });
+
+    expect(el.textContent).toContain("Overview");
+    expect(el.textContent).toContain("History");
+    expect(el.textContent).toContain("Configure");
+    expect(el.textContent).toContain("USER.md");
+    expect(el.textContent).toContain("412 / 2,000 chars");
+    expect(el.textContent).toContain("890 / 2,500 chars");
+    expect(el.textContent).toContain("Filing guide only; never injected on normal turns.");
+
+    await act(async () => {
+      findButton(el, "Permanent Forget...")?.click();
+    });
+    expect(el.textContent).toContain("Permanently forget this memory file?");
+    expect(el.textContent).toContain("A .git folder was detected inside your memory directory.");
+    expect(el.textContent).toContain("2/3 synced devices");
+
+    await act(async () => {
+      const confirmButtons = [...el.querySelectorAll("button")].filter(
+        (button) => button.textContent?.trim() === "Permanent Forget",
+      );
+      confirmButtons.at(-1)?.click();
+    });
+    expect(onPermanentForgetFile).toHaveBeenCalledWith("USER.md");
+  });
+
+  it("renders History tab, expands accessible diff hiding updated metadata, and supports 1-click Revert", async () => {
+    const onRevertRun = vi.fn(() => ({
+      restoredCount: 1,
+      skippedTombstoned: 0,
+      mergedPaths: [],
+    }));
+    const el = await mountScreen({
+      environmentId: TEST_ENV,
+      snapshot: SAMPLE_SNAPSHOT,
+      actions: { onRevertRun },
+    });
+
+    await act(async () => {
+      findButton(el, "History")?.click();
+    });
+    expect(el.textContent).toContain("+3 facts added, 1 moved to History, 0 removed");
+
+    await act(async () => {
+      findButton(el, "View diff")?.click();
+    });
+    expect(el.textContent).toContain("Hiding 2 timestamp metadata lines");
+    expect(el.textContent).toContain("+ Pen 2 memory sync connects trusted devices only.");
+    expect(el.textContent).toContain("- Legacy sync placeholder");
+
+    await act(async () => {
+      findButtonExact(el, "Revert")?.click();
+    });
+    await act(async () => {
+      findButton(el, "Confirm revert")?.click();
+    });
+    expect(onRevertRun).toHaveBeenCalledWith("run-dream-1");
+    expect(el.textContent).toContain("Reverted 1 file(s).");
+  });
+
+  it("renders Configure tab controls and enforces zero forbidden jargon and zero em-dashes across all 3 tabs", async () => {
+    const onDreamNow = vi.fn();
+    const onCompact = vi.fn(() => 4096);
+    const el = await mountScreen({
+      environmentId: TEST_ENV,
+      snapshot: SAMPLE_SNAPSHOT,
+      actions: { onDreamNow, onCompact },
+    });
+
+    const tabTexts: string[] = [el.textContent ?? ""];
+    for (const tabLabel of ["History", "Configure"] as const) {
+      await act(async () => {
+        findButton(el, tabLabel)?.click();
+      });
+      tabTexts.push(el.textContent ?? "");
+    }
+
+    expect(el.textContent).toContain("Memory & retention");
+    expect(el.textContent).toContain("Consolidation (Dreaming)");
+    expect(el.textContent).toContain("Local semantic search (Bekko a8m · MIT)");
+    expect(el.textContent).toContain("Sync across devices (Pen 2)");
+    expect(el.textContent).toContain("Per-bot memory isolation");
+    expect(el.textContent).toContain("Storage health");
+
+    await act(async () => {
+      findButton(el, "Dream now")?.click();
+    });
+    expect(onDreamNow).toHaveBeenCalledTimes(1);
+    expect(el.textContent).toContain("Collect");
+    expect(el.textContent).toContain("Consolidate");
+
+    await act(async () => {
+      findButton(el, "Compact")?.click();
+    });
+    expect(onCompact).toHaveBeenCalledTimes(1);
+    expect(el.textContent).toContain("Compacted memory, freed 4.0 KB");
+
+    for (const rendered of tabTexts) {
+      expect(rendered).not.toMatch(FORBIDDEN_MEMORY_JARGON_PATTERN);
+      expect(rendered).not.toContain("—");
+    }
+
+    const sourceText = fs.readFileSync(path.resolve(__dirname, "./MemoryV2Screen.tsx"), "utf8");
+    expect(sourceText).not.toContain("—");
+  });
+
+  it("renders an honest unavailable screen with zero fake data when no live snapshot is connected, and refuses fake success without action handlers", async () => {
+    const unavailableEl = await mountScreen({
+      environmentId: TEST_ENV,
+      snapshot: null,
+      actions: null,
+    });
+    expect(unavailableEl.textContent).toContain("Not available on mobile yet");
+    expect(unavailableEl.textContent).not.toContain("89 MB");
+    expect(unavailableEl.textContent).not.toContain("Dream now");
+
+    const unwiredEl = await mountScreen({
+      environmentId: TEST_ENV,
+      initialTab: "configure",
+      snapshot: SAMPLE_SNAPSHOT,
+      actions: null,
+    });
+    const dreamBtn = findButton(unwiredEl, "Dream now");
+    expect(dreamBtn).toBeDefined();
+    expect(dreamBtn?.disabled).toBe(true);
+    expect(unwiredEl.textContent).not.toContain("Consolidation started");
+  });
+});

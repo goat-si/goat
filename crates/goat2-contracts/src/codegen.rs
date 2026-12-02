@@ -628,6 +628,12 @@ pub fn render_limits() -> String {
         MEMORY_SEARCH_DEFAULT_LIMIT,
         MEMORY_SEARCH_MAX_LIMIT,
         MEMORY_STATUS_DEBOUNCE_MS,
+        MEMORY_USER_L1_MAX_CHARS,
+        MEMORY_RULES_L1_MAX_CHARS,
+        MEMORY_BOT_L1_MAX_CHARS,
+        MEMORY_RECALL_MAX_HITS,
+        MEMORY_RECALL_MAX_CHARS,
+        MEMORY_HISTORY_GLOBAL_MAX_BYTES,
     );
     let tags = LogEvent::TYPE_TAGS
         .iter()
