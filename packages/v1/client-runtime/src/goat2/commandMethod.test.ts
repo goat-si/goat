@@ -124,6 +124,25 @@ describe("GOAT 2 command methods", () => {
     expect(result.sent).toEqual([expect.objectContaining({ type: "send_input", mode: "steer" })]);
   });
 
+  it("routes remote send, stop and answers, and rejects unsupported remote actions", async () => {
+    const remoteId = tid("goat2-remote:peer-1:thread-1");
+    const result = await run(scoped((host, wire) => Effect.gen(function* () {
+      yield* dispatchGoat2Command(wire, makeDispatchMessage({ threadId: remoteId, commandId: cid("remote-send") }));
+      yield* dispatchGoat2Command(wire, { type: "thread.stop", threadId: remoteId, commandId: cid("remote-stop") });
+      yield* dispatchGoat2Command(wire, { type: "runtime-request.respond", threadId: remoteId, commandId: cid("remote-approve"), requestId: reqId(), decision: "acceptForSession" });
+      yield* dispatchGoat2Command(wire, { type: "runtime-request.respond", threadId: remoteId, commandId: cid("remote-answer"), requestId: reqId(), answers: { q: "yes" } });
+      const unsupported = yield* Effect.flip(dispatchGoat2Command(wire, { type: "thread.archive", threadId: remoteId, commandId: cid("remote-archive") }));
+      return { sent: host.sent, unsupported };
+    })));
+    expect(result.sent).toMatchObject([
+      { type: "send_input", threadId: "thread-1", machine: { nodeId: "peer-1" } },
+      { type: "stop_thread", threadId: "thread-1", machine: { nodeId: "peer-1" } },
+      { type: "resolve_request", threadId: "thread-1", machine: { nodeId: "peer-1" }, outcome: "acceptForSession" },
+      { type: "resolve_request", threadId: "thread-1", machine: { nodeId: "peer-1" }, outcome: "answered" },
+    ]);
+    expect(result.unsupported).toMatchObject({ detail: "unsupported", message: "This action is unavailable on a remote thread." });
+  });
+
   it("maps message.dispatch modes, deliveryIntent overrides, attachments, and defer_start workspaceStrategy", async () => {
     const result = await run(
       scoped((host, wire) =>

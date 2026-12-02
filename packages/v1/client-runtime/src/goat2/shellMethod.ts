@@ -26,6 +26,7 @@ import {
 import { dispatchGoat2Command, forkGoat2Thread, getGoat2TurnItem, launchGoat2Thread } from "./commandMethod.ts";
 import { registerGoat2DecisionMethods } from "./decisionMethod.ts";
 import type { HostFrame } from "./frames.ts";
+import { encodeRemoteMachineThreadId, rememberRemoteMachine, REMOTE_MACHINE_ID_PREFIX } from "./remoteThreadIdentity.ts";
 import { folderProjectIdOf, folderProjectShell, projectThreadShell, realProjectShells } from "./shellProjection.ts";
 import {
   GOAT2_LOAD_EARLIER_THREAD_HISTORY_METHOD,
@@ -137,27 +138,7 @@ export function readCachedGoat2LocalCards(
   return local;
 }
 
-export const REMOTE_MACHINE_ID_PREFIX = "goat2-remote:";
-
-export function encodeRemoteMachineThreadId(nodeId: string, threadId: string): string {
-  return `${REMOTE_MACHINE_ID_PREFIX}${encodeURIComponent(nodeId)}:${threadId}`;
-}
-
-export function decodeRemoteMachineThreadId(
-  id: string,
-): { readonly nodeId: string; readonly threadId: string } | null {
-  if (!id.startsWith(REMOTE_MACHINE_ID_PREFIX)) return null;
-  const rest = id.slice(REMOTE_MACHINE_ID_PREFIX.length);
-  const sep = rest.indexOf(":");
-  if (sep <= 0 || sep === rest.length - 1) return null;
-  try {
-    const nodeId = decodeURIComponent(rest.slice(0, sep));
-    const threadId = rest.slice(sep + 1);
-    return nodeId.length > 0 && threadId.length > 0 ? { nodeId, threadId } : null;
-  } catch {
-    return null;
-  }
-}
+export { decodeRemoteMachineThreadId, encodeRemoteMachineThreadId } from "./remoteThreadIdentity.ts";
 
 const remoteFolderProjectIdOf = (card: ThreadCard): string | null => {
   if (!card.machine) return folderProjectIdOf(card);
@@ -367,6 +348,7 @@ export function subscribeGoat2Shell(
               threadId: savedCard.id, appliedSeq: savedCard.appliedSeq, cwd: savedCard.engine.cwd,
               projectId: savedCard.projectId, followUpMode: savedCard.followUpMode,
             });
+            rememberRemoteMachine(wire, savedCard.machine);
           }
         } else if (restoredBaseline !== undefined) {
           const restoredEntries = Array.isArray(restoredBaseline.cards)
@@ -375,6 +357,7 @@ export function subscribeGoat2Shell(
           for (const restoredCard of restoredEntries) {
             if (!includeRemote && restoredCard.machine) continue;
             cards.set(cardStoreKey(restoredCard.id, restoredCard.machine), restoredCard);
+            rememberRemoteMachine(wire, restoredCard.machine);
             if (!restoredCard.machine) {
               recordGoat2ThreadCardMeta(wire, {
                 threadId: restoredCard.id,
@@ -745,6 +728,10 @@ export function subscribeGoat2Shell(
                       removedKeys.add(key);
                     }
                   }
+                  if (lastCursor?.remotes?.some((remote) => remote.nodeId === resetNodeId)) {
+                    const remotes = lastCursor.remotes.filter((remote) => remote.nodeId !== resetNodeId);
+                    lastCursor = { epoch: lastCursor.epoch, cardSeq: lastCursor.cardSeq, ...(remotes.length > 0 ? { remotes } : {}) };
+                  }
                   if (removedKeys.size > 0) {
                     if (live) {
                       for (const key of removedKeys) dirtyCardIds.add(key);
@@ -753,6 +740,7 @@ export function subscribeGoat2Shell(
                       for (const key of removedKeys) catchupDirtyCards.add(key);
                     }
                   }
+                  saveCursorStore();
                   return;
                 }
                 cancelCardFlush();
@@ -792,6 +780,7 @@ export function subscribeGoat2Shell(
                 const previous = cards.get(key);
                 if (previous && previous.cardSeq > f.card.cardSeq) return;
                 cards.set(key, f.card);
+                rememberRemoteMachine(wire, f.card.machine);
                 if (!f.card.machine) {
                   recordGoat2ThreadCardMeta(wire, {
                     threadId: f.card.id,
@@ -879,7 +868,7 @@ export function subscribeGoat2Shell(
 
 export const registerGoat2Methods = () => ({
   [ORCHESTRATION_V2_WS_METHODS.subscribeShell]: (wire: Wire, input: unknown) =>
-    subscribeGoat2Shell(wire, input as OrchestrationV2SubscribeShellInput),
+    subscribeGoat2Shell(wire, input as OrchestrationV2SubscribeShellInput, { includeRemote: true }),
   [ORCHESTRATION_V2_WS_METHODS.subscribeThread]: (wire: Wire, input: unknown) =>
     subscribeGoat2Thread(wire, input as OrchestrationV2SubscribeThreadInput),
   [GOAT2_LOAD_EARLIER_THREAD_HISTORY_METHOD]: (wire: Wire, input: unknown) =>

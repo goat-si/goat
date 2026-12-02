@@ -1,3 +1,4 @@
+import { scopeRemoteTurnItem } from "./remoteThreadIdentity.ts";
 import {
   OrchestrationV2ConversationMessage,
   OrchestrationV2TurnItem,
@@ -366,7 +367,7 @@ export function createIncrementalThreadStreamCache(initialThreadId: string): Inc
         }
       }
 
-      const projected = projectTurnItem(enriched);
+      const projected = projectTurnItem(scopeRemoteTurnItem(enriched, threadId));
       if (projected === null) return null;
 
       const out = state.toolOutput[rawId];
@@ -431,7 +432,7 @@ export function createIncrementalThreadStreamCache(initialThreadId: string): Inc
         (runningMatches ? prevRunning.itemId : undefined) ??
         (!baseUsedItemIds.has(clean) ? clean : encodeScopedTurnItemId(runId, clean));
 
-      const projected = projectTurnItem(targetId === rawItem.id ? rawItem : { ...rawItem, id: targetId });
+      const projected = projectTurnItem(scopeRemoteTurnItem(targetId === rawItem.id ? rawItem : { ...rawItem, id: targetId }, threadId));
       if (projected === null) return null;
 
       const latestRunId = newestRunId(state.lines) ?? state.checkpointFold?.activeRunId ?? null;
