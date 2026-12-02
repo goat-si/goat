@@ -5671,7 +5671,7 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                 .await
                 .map_err(crate::forge::ws::map_forge_error)?;
             Ok(CommandValue {
-                thread_pull_request: Some(status),
+                thread_pull_request: Some(Box::new(status)),
                 ..Default::default()
             })
         }
@@ -5699,7 +5699,7 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                 .await
                 .map_err(crate::forge::ws::map_forge_error)?;
             Ok(CommandValue {
-                thread_pull_request: Some(status),
+                thread_pull_request: Some(Box::new(status)),
                 ..Default::default()
             })
         }
