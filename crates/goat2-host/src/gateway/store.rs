@@ -559,6 +559,21 @@ fn open_hardened_sqlite(path: &Path) -> Result<Connection, GatewayStoreError> {
         builder.create(parent).map_err(|_| GatewayStoreError::Io)?;
     }
 
+    // SQLITE_OPEN_NOFOLLOW refuses a symlink anywhere in the path, and macOS system paths such as
+    // /var -> /private/var are symlinks: resolve the parent directory once, keep the file itself
+    // under the no-symlink checks above and below.
+    let resolved;
+    let path: &Path = match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) if !parent.as_os_str().is_empty() => {
+            resolved = std::fs::canonicalize(parent)
+                .map_err(|_| GatewayStoreError::Io)?
+                .join(name);
+            ensure_not_symlink_or_special(&resolved)?;
+            &resolved
+        }
+        _ => path,
+    };
+
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
