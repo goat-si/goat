@@ -3429,6 +3429,10 @@ pub enum ClaimGateFailure {
         chars: usize,
         max_chars: usize,
     },
+    L1ContentDeleted {
+        path: String,
+        missing_line: String,
+    },
 }
 
 /// Validates a proposed topic or L1 file mutation against all Memory v2 safety gates:
@@ -3472,6 +3476,31 @@ pub fn validate_claim_level_diff_gate(
                 chars,
                 max_chars: MEMORY_RULES_L1_MAX_CHARS,
             });
+        }
+    }
+
+    // L1 non-deletion gate: every non-empty line from prior USER.md / MEMORY.md (headings,
+    // prose paragraphs, numbered lists, and bullets) MUST survive verbatim unless tombstoned.
+    if matches!(path, "USER.md" | "MEMORY.md") && !base_content.is_empty() {
+        let new_lines: BTreeSet<String> = new_content
+            .lines()
+            .map(|l| l.trim().to_owned())
+            .filter(|l| !l.is_empty())
+            .collect();
+        for old_line in base_content.lines() {
+            let trimmed = old_line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let is_tombstoned = tombstones
+                .iter()
+                .any(|t| t.matches_item(Some(path), None, None, trimmed));
+            if !is_tombstoned && !new_lines.contains(trimmed) {
+                return Err(ClaimGateFailure::L1ContentDeleted {
+                    path: path.to_owned(),
+                    missing_line: trimmed.to_owned(),
+                });
+            }
         }
     }
 
@@ -3526,7 +3555,7 @@ pub fn validate_claim_level_diff_gate(
             }
             let moved_to_history = new_history_joined
                 .iter()
-                .any(|h| !h.is_empty() && (h == &norm || h.contains(&norm) || norm.contains(h)));
+                .any(|h| !h.is_empty() && h == &norm);
             if moved_to_history {
                 continue;
             }
@@ -3907,7 +3936,10 @@ impl MemoryDreamEngine {
             }
         }
 
-        // Regenerate bounded USER.md strictly from src:user claims (<= 2,000 chars).
+        let mut l1_conflicts: Vec<MemoryDreamConflict> = Vec::new();
+
+        // Regenerate bounded USER.md strictly from src:user claims (<= 2,000 chars), preserving
+        // all hand-written headings, prose, numbered lists, and bullets verbatim.
         if !user_l1_candidates.is_empty() {
             let (base_content, base_revision) =
                 match service.read_file("USER.md".to_owned(), false).await {
@@ -3916,13 +3948,23 @@ impl MemoryDreamEngine {
                     Err(e) => return Err(e),
                 };
             let base_sha256 = sha256_str_hex(&base_content);
-            let (new_content, added) = regenerate_bounded_l1(
+            let (new_content, added, budget_full) = regenerate_bounded_l1(
                 "# User Profile",
                 &base_content,
                 &user_l1_candidates,
                 MEMORY_USER_L1_MAX_CHARS,
                 &tombstones,
             );
+            if budget_full {
+                l1_conflicts.push(MemoryDreamConflict {
+                    path: "USER.md".to_owned(),
+                    kind: MemoryDreamConflictKind::Duplicate,
+                    existing_fact: String::new(),
+                    candidate_fact: String::new(),
+                    source_turn_id: None,
+                    resolution: "l1_budget_full".to_owned(),
+                });
+            }
             if new_content != base_content {
                 plans.push(CandidateFilePlan {
                     path: "USER.md".to_owned(),
@@ -3937,7 +3979,8 @@ impl MemoryDreamEngine {
             }
         }
 
-        // Regenerate bounded MEMORY.md strictly from src:user claims (<= 2,500 chars).
+        // Regenerate bounded MEMORY.md strictly from src:user claims (<= 2,500 chars), preserving
+        // all hand-written headings, prose, numbered lists, and bullets verbatim.
         let mut pending_l1: Option<PendingL1Approval> = None;
         if !rules_l1_candidates.is_empty() {
             let (base_content, base_revision) =
@@ -3947,13 +3990,23 @@ impl MemoryDreamEngine {
                     Err(e) => return Err(e),
                 };
             let base_sha256 = sha256_str_hex(&base_content);
-            let (new_content, added) = regenerate_bounded_l1(
+            let (new_content, added, budget_full) = regenerate_bounded_l1(
                 "# Global Operating Rules",
                 &base_content,
                 &rules_l1_candidates,
                 MEMORY_RULES_L1_MAX_CHARS,
                 &tombstones,
             );
+            if budget_full {
+                l1_conflicts.push(MemoryDreamConflict {
+                    path: "MEMORY.md".to_owned(),
+                    kind: MemoryDreamConflictKind::Duplicate,
+                    existing_fact: String::new(),
+                    candidate_fact: String::new(),
+                    source_turn_id: None,
+                    resolution: "l1_budget_full".to_owned(),
+                });
+            }
             if new_content != base_content {
                 if opts.require_l1_approval {
                     let diff = build_simple_unified_diff("MEMORY.md", &base_content, &new_content);
@@ -3986,7 +4039,8 @@ impl MemoryDreamEngine {
         }
 
         let mut gated_plans: Vec<CandidateFilePlan> = Vec::new();
-        let mut conflicts: Vec<MemoryDreamConflict> = Vec::new();
+        let mut conflicts: Vec<MemoryDreamConflict> = l1_conflicts;
+        let mut skipped_paths: BTreeSet<String> = BTreeSet::new();
         let mut facts_rejected: u32 = 0;
 
         for plan in plans {
@@ -3998,6 +4052,7 @@ impl MemoryDreamEngine {
                 &tombstones,
             ) {
                 facts_rejected = facts_rejected.saturating_add(1);
+                skipped_paths.insert(plan.path.clone());
                 conflicts.push(MemoryDreamConflict {
                     path: plan.path.clone(),
                     kind: MemoryDreamConflictKind::UnverifiedClaim,
@@ -4017,6 +4072,7 @@ impl MemoryDreamEngine {
             };
             let latest_sha = sha256_str_hex(&latest_content);
             if latest_sha != plan.base_sha256 {
+                skipped_paths.insert(plan.path.clone());
                 conflicts.push(MemoryDreamConflict {
                     path: plan.path.clone(),
                     kind: MemoryDreamConflictKind::Contradiction,
@@ -4266,11 +4322,18 @@ impl MemoryDreamEngine {
             atomic_write_bytes_no_symlinks(&manifest_path, &serde_json::to_vec_pretty(&manifest)?);
 
         // Advance `.dream/cursor.json` sidecar (never mutating episodic shards).
+        // Do NOT mark entries consumed whose target topic page was skipped (e.g., concurrent
+        // user edit or gate refusal) so they can be retried on the next dream cycle.
         cursor.dream_epoch = run_epoch;
         cursor.last_dream_at = Some(ts_str.clone());
         cursor.completed_sessions_since_dream = 0;
+        let mut consumed_count = 0usize;
         for entry in &entries {
-            cursor.consumed_entry_ids.insert(entry.entry_id.clone());
+            let target_topic = topic_path_for_episodic(entry);
+            if !skipped_paths.contains(&target_topic) {
+                cursor.consumed_entry_ids.insert(entry.entry_id.clone());
+                consumed_count += 1;
+            }
         }
         // Keep cursor bounded cleanly if very large.
         while cursor.consumed_entry_ids.len() > 50_000 {
@@ -4323,7 +4386,7 @@ impl MemoryDreamEngine {
         Ok(TransactionalDreamResult {
             report,
             dream_epoch: run_epoch,
-            entries_consumed: entries.len(),
+            entries_consumed: consumed_count,
             pruned_episodic_shards,
             pending_l1_approval: pending_l1,
             file_changes,
@@ -5028,45 +5091,51 @@ fn consolidate_topic_page(
     (out, facts_added, facts_moved)
 }
 
-/// Regenerates an L1 file (`USER.md` or `MEMORY.md`) cleanly to its fixed character budget
-/// strictly from existing user lines + verified `src:user` claims, deduplicating near-duplicates
-/// and omitting run logs / `"UPDATE supersedes..."` churn (Invariant #1 & #2).
+/// Appends deduplicated `src:user` claims to an L1 file (`USER.md` or `MEMORY.md`) under its
+/// fixed character budget while preserving EVERY existing non-tombstoned hand-written line
+/// (headings, prose paragraphs, numbered lists, and bullets) in original order.
+///
+/// If the existing file is already at/over `max_chars` (or no new bullet fits without truncating
+/// existing content), leaves `base_content` completely untouched and returns `budget_full = true`
+/// so the caller records `l1_budget_full` instead of deleting user content (Invariant #1 & #2).
 fn regenerate_bounded_l1(
     heading: &str,
     base_content: &str,
     new_user_claims: &[(String, String)],
     max_chars: usize,
     tombstones: &[ForgetTombstone],
-) -> (String, u32) {
+) -> (String, u32, bool) {
     let mut seen_norms: BTreeSet<String> = BTreeSet::new();
-    let mut lines: Vec<String> = Vec::new();
-    let mut added: u32 = 0;
+    let mut preserved_lines: Vec<String> = Vec::new();
 
-    // Preserve existing clean bullets first (never dropping user-authored rules, stripping
-    // noisy run-log / "UPDATE supersedes..." chatter).
+    // Preserve ALL existing non-tombstoned lines verbatim (headings, prose, numbered lists,
+    // bullets, blank spacing) in original order.
     for raw in base_content.lines() {
         let trimmed = raw.trim();
-        if !is_bullet_line(raw) {
-            continue;
-        }
-        let body = strip_bullet_prefix(trimmed);
-        let lower = body.to_lowercase();
-        if lower.contains("update supersedes") || lower.starts_with("dream run ") {
-            continue;
-        }
-        if tombstones
-            .iter()
-            .any(|t| t.matches_item(None, None, None, body))
+        if !trimmed.is_empty()
+            && tombstones
+                .iter()
+                .any(|t| t.matches_item(None, None, None, trimmed))
         {
             continue;
         }
-        let norm = normalize_for_dedup(body);
-        if norm.is_empty() || !seen_norms.insert(norm) {
-            continue;
+        if is_bullet_line(raw) {
+            let body = strip_bullet_prefix(trimmed);
+            let norm = normalize_for_dedup(body);
+            if !norm.is_empty() {
+                seen_norms.insert(norm);
+            }
+        } else if !trimmed.is_empty() {
+            let norm = normalize_for_dedup(trimmed);
+            if !norm.is_empty() {
+                seen_norms.insert(norm);
+            }
         }
-        lines.push(format!("- {body}"));
+        preserved_lines.push(raw.to_owned());
     }
 
+    // Collect deduplicated, clean new `src:user` bullets (excluding run-log / "UPDATE supersedes..." noise).
+    let mut new_bullets: Vec<String> = Vec::new();
     for (observed, claim) in new_user_claims {
         let clean = neutralize_memory_tags(claim.trim());
         if clean.is_empty() || scan_for_secrets_and_pii(&clean).is_err() {
@@ -5091,24 +5160,48 @@ fn regenerate_bounded_l1(
         } else {
             format!("- [{observed}] {clean}")
         };
-        lines.push(formatted);
-        added = added.saturating_add(1);
+        new_bullets.push(formatted);
     }
 
-    if added == 0 && !base_content.is_empty() && base_content.chars().count() <= max_chars {
-        return (base_content.to_owned(), 0);
+    if new_bullets.is_empty() {
+        return (base_content.to_owned(), 0, false);
     }
 
-    let mut out = format!("{heading}\n\n");
-    for bullet in lines {
-        let candidate_len = out.chars().count() + bullet.chars().count() + 1;
-        if candidate_len > max_chars || out.len() + bullet.len() + 1 > 8 * 1024 {
+    // Start from exact preserved content (or heading for a brand-new L1 file).
+    let mut out = if preserved_lines.is_empty() {
+        format!("{heading}\n\n")
+    } else {
+        let mut s = preserved_lines.join("\n");
+        if !s.ends_with('\n') {
+            s.push('\n');
+        }
+        s
+    };
+
+    // If existing hand-written file is already at or over budget, NEVER truncate it: skip update
+    // and report `l1_budget_full`.
+    if out.chars().count() >= max_chars || out.len() >= 8 * 1024 {
+        return (base_content.to_owned(), 0, true);
+    }
+
+    let mut added: u32 = 0;
+    let mut budget_full = false;
+    for bullet in new_bullets {
+        let candidate_chars = out.chars().count() + bullet.chars().count() + 1;
+        let candidate_bytes = out.len() + bullet.len() + 1;
+        if candidate_chars > max_chars || candidate_bytes > 8 * 1024 {
+            budget_full = true;
             break;
         }
         out.push_str(&bullet);
         out.push('\n');
+        added = added.saturating_add(1);
     }
-    (out, added)
+
+    if added == 0 {
+        return (base_content.to_owned(), 0, budget_full);
+    }
+    (out, added, budget_full)
 }
 
 /// Builds a concise unified diff between `before` and `after` (ignoring `updated:` frontmatter churn).
@@ -6633,5 +6726,146 @@ mod tests {
         let tombstones = read_tombstones(svc.memory_root()).unwrap();
         assert!(tombstones.iter().any(|t| t.actor == "memory-retention"
             && t.path.as_deref() == Some("episodic/2026-10-01/home-mac.md")));
+    }
+
+    #[tokio::test]
+    async fn l1_dream_preserves_handwritten_headings_prose_numbered_lists_and_skips_over_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, false).unwrap();
+
+        // 1. Hand-written USER.md with headings, prose paragraph, numbered list, and bullet.
+        let handwritten_user = concat!(
+            "# About Jun\n\n",
+            "I build local-first developer tools in Rust and TypeScript.\n\n",
+            "## Priorities\n",
+            "1. Reliability over cleverness.\n",
+            "2. Keep all user memory in plain Markdown.\n",
+            "- Prefers concise commit messages.\n",
+        );
+        let _ = svc
+            .write_file(EditRequest {
+                path: "USER.md".to_owned(),
+                content: handwritten_user.to_owned(),
+                base_revision: None,
+                require_base_if_exists: false,
+                allow_shrink: false,
+                actor: "ui".to_owned(),
+                source: None,
+            })
+            .await
+            .unwrap();
+
+        // Claim-level diff gate MUST reject any L1 mutation that drops a hand-written line.
+        let dropped_prose = handwritten_user.replace(
+            "I build local-first developer tools in Rust and TypeScript.\n\n",
+            "",
+        );
+        assert!(matches!(
+            validate_claim_level_diff_gate("USER.md", handwritten_user, &dropped_prose, &[]),
+            Err(ClaimGateFailure::L1ContentDeleted { .. })
+        ));
+
+        // Dreaming appends a new src:user profile fact while preserving ALL hand-written lines verbatim.
+        write_episodic_shard(
+            &svc,
+            "2026-12-02",
+            "home-mac",
+            concat!(
+                "# Episodic Log — 2026-12-02 (device: home-mac)\n\n",
+                "## 14:00 UTC · thread:t1 · project:goat2\n",
+                "<!-- e:01JE9L10000000000000000001 src:user observed:2026-12-02 scope:shared -->\n",
+                "- I prefer dark terminal themes with tabular numbers.\n",
+            ),
+        );
+        let res = svc
+            .run_transactional_dream_now(TransactionalDreamOptions {
+                force: true,
+                require_l1_approval: false,
+                episodic_retention: MemoryEpisodicRetention::Never,
+                ..TransactionalDreamOptions::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(res.report.status, MemoryDreamStatus::Completed);
+
+        let user_after = svc.read_file("USER.md".to_owned(), false).await.unwrap();
+        assert!(user_after.content.contains("# About Jun"));
+        assert!(
+            user_after
+                .content
+                .contains("I build local-first developer tools in Rust and TypeScript.")
+        );
+        assert!(user_after.content.contains("## Priorities"));
+        assert!(
+            user_after
+                .content
+                .contains("1. Reliability over cleverness.")
+        );
+        assert!(
+            user_after
+                .content
+                .contains("2. Keep all user memory in plain Markdown.")
+        );
+        assert!(
+            user_after
+                .content
+                .contains("- Prefers concise commit messages.")
+        );
+        assert!(
+            user_after
+                .content
+                .contains("I prefer dark terminal themes with tabular numbers.")
+        );
+
+        // 2. Over-budget hand-written USER.md (> 2,000 chars): dreaming MUST NOT truncate or drop
+        //    existing content, and instead reports `l1_budget_full`.
+        let over_budget = format!("# Detailed Profile\n\n{}\n", "P".repeat(2_200));
+        let _ = svc
+            .write_file(EditRequest {
+                path: "USER.md".to_owned(),
+                content: over_budget.clone(),
+                base_revision: Some(user_after.revision),
+                require_base_if_exists: true,
+                allow_shrink: false,
+                actor: "ui".to_owned(),
+                source: None,
+            })
+            .await
+            .unwrap();
+
+        write_episodic_shard(
+            &svc,
+            "2026-12-02",
+            "home-mac",
+            concat!(
+                "# Episodic Log — 2026-12-02 (device: home-mac)\n\n",
+                "## 15:00 UTC · thread:t2 · project:goat2\n",
+                "<!-- e:01JE9L10000000000000000002 src:user observed:2026-12-02 scope:shared -->\n",
+                "- I prefer mechanical keyboards for daily coding.\n",
+            ),
+        );
+        let over_res = svc
+            .run_transactional_dream_now(TransactionalDreamOptions {
+                force: true,
+                require_l1_approval: false,
+                episodic_retention: MemoryEpisodicRetention::Never,
+                ..TransactionalDreamOptions::default()
+            })
+            .await
+            .unwrap();
+        assert!(
+            over_res
+                .report
+                .conflicts
+                .iter()
+                .any(|c| c.path == "USER.md" && c.resolution == "l1_budget_full"),
+            "expected l1_budget_full conflict note, got {:?}",
+            over_res.report.conflicts
+        );
+        let user_preserved = svc.read_file("USER.md".to_owned(), false).await.unwrap();
+        assert_eq!(
+            user_preserved.content, over_budget,
+            "over-budget hand-written USER.md must remain completely untouched"
+        );
     }
 }

@@ -33,9 +33,10 @@ pub enum PeerSyncOutcome {
 
 /// Validates that an outbound Pen 2 memory sync target is a bound, trusted personal peer.
 ///
-/// Refuses empty or whitespace-only `pen_node_id` / `expected_device_id`. When `access` is
-/// supplied, enforces [`crate::ws::peer::PeerCapability::MemorySync`] (failing closed against
-/// `Worker`, `Voter`, `Phone`, self, non-members, and revoked peers).
+/// Fails closed whenever `access` is absent, `pen_node_id` / `expected_device_id` is empty or
+/// whitespace-only, or [`crate::ws::peer::PeerAccess::peer_may`] denies
+/// [`crate::ws::peer::PeerCapability::MemorySync`] (`Worker`, `Voter`, `Phone`, self,
+/// non-members, and revoked peers).
 pub fn is_trusted_outbound_memory_peer(
     access: Option<&crate::ws::peer::PeerAccess>,
     pen_node_id: &str,
@@ -48,12 +49,16 @@ pub fn is_trusted_outbound_memory_peer(
         Some(peer_access) => {
             peer_access.peer_may(pen_node_id, crate::ws::peer::PeerCapability::MemorySync)
         }
-        None => true,
+        None => false,
     }
 }
 
 /// Runs one complete bidirectional Pen 2 memory sync exchange on `socket` with bound peer
 /// `(pen_node_id, expected_device_id, peer_name)`.
+///
+/// Production callers (`PenLinks::sync_memory_peer`) MUST call [`run_client_sync_round_trusted`]
+/// with the host's live [`crate::ws::peer::PeerAccess`]. If `service` has a live `PeerAccess`
+/// attached, this helper also enforces it fail-closed.
 pub async fn run_client_sync_round<S>(
     socket: WebSocketStream<S>,
     service: &MemoryService,
@@ -64,24 +69,27 @@ pub async fn run_client_sync_round<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    run_client_sync_round_trusted(
-        socket,
-        service,
-        None,
-        pen_node_id,
-        expected_device_id,
-        peer_name,
-    )
-    .await
+    if let Some(access) = service.peer_access() {
+        return run_client_sync_round_trusted(
+            socket,
+            service,
+            &access,
+            pen_node_id,
+            expected_device_id,
+            peer_name,
+        )
+        .await;
+    }
+    run_client_sync_round_inner(socket, service, pen_node_id, expected_device_id, peer_name).await
 }
 
 /// Runs one complete bidirectional Pen 2 memory sync exchange on `socket` with bound peer
 /// `(pen_node_id, expected_device_id, peer_name)`, enforcing [`is_trusted_outbound_memory_peer`]
-/// against `access` before opening the protocol handshake.
+/// fail-closed against `access` before opening the protocol handshake or sending any frame.
 pub async fn run_client_sync_round_trusted<S>(
     mut socket: WebSocketStream<S>,
     service: &MemoryService,
-    access: Option<&crate::ws::peer::PeerAccess>,
+    access: &crate::ws::peer::PeerAccess,
     pen_node_id: &str,
     expected_device_id: &str,
     peer_name: &str,
@@ -93,10 +101,33 @@ where
         let _ = socket.close(None).await;
         return PeerSyncOutcome::Failed("memory sync is disabled".to_owned());
     }
-    if !is_trusted_outbound_memory_peer(access, pen_node_id, expected_device_id) {
+    if !is_trusted_outbound_memory_peer(Some(access), pen_node_id, expected_device_id) {
         let _ = socket.close(None).await;
         return PeerSyncOutcome::Failed(
             "outbound memory sync refused: peer is not a trusted memory sync member".to_owned(),
+        );
+    }
+    run_client_sync_round_inner(socket, service, pen_node_id, expected_device_id, peer_name).await
+}
+
+async fn run_client_sync_round_inner<S>(
+    mut socket: WebSocketStream<S>,
+    service: &MemoryService,
+    pen_node_id: &str,
+    expected_device_id: &str,
+    peer_name: &str,
+) -> PeerSyncOutcome
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    if !service.is_sync_enabled() {
+        let _ = socket.close(None).await;
+        return PeerSyncOutcome::Failed("memory sync is disabled".to_owned());
+    }
+    if pen_node_id.trim().is_empty() || expected_device_id.trim().is_empty() {
+        let _ = socket.close(None).await;
+        return PeerSyncOutcome::Failed(
+            "outbound memory sync refused: peer identity must be non-empty".to_owned(),
         );
     }
     let _ = service
@@ -538,11 +569,67 @@ mod tests {
         assert!(!is_trusted_outbound_memory_peer(None, "", "dev-peer-1"));
         assert!(!is_trusted_outbound_memory_peer(None, "peer-node", " "));
 
-        // When access is None (legacy callsite), non-empty bound IDs are allowed.
-        assert!(is_trusted_outbound_memory_peer(
+        // Missing PeerAccess MUST fail closed (never treated as trusted).
+        assert!(!is_trusted_outbound_memory_peer(
             None,
             "peer-node",
             "dev-peer-1"
         ));
+    }
+
+    #[tokio::test]
+    async fn worker_role_bound_peer_receives_zero_memory_frames() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, true).unwrap();
+        let _ = svc
+            .write_file(goat2_memory::EditRequest {
+                path: "USER.md".to_owned(),
+                content: "- Secret personal preference that must never reach a worker.\n"
+                    .to_owned(),
+                base_revision: None,
+                require_base_if_exists: false,
+                allow_shrink: false,
+                actor: "ui".to_owned(),
+                source: None,
+            })
+            .await
+            .unwrap();
+
+        let access = test_access_with_members(&["worker-node"]);
+        access.set_member_role("worker-node", PeerRole::Worker);
+
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let server_task = tokio::spawn(async move {
+            let mut ws = tokio_tungstenite::accept_async(server_io).await.unwrap();
+            let mut received_text = 0usize;
+            while let Some(Ok(msg)) = ws.next().await {
+                if matches!(msg, Message::Text(_)) {
+                    received_text += 1;
+                }
+                if matches!(msg, Message::Close(_)) {
+                    break;
+                }
+            }
+            received_text
+        });
+
+        let (client_ws, _) = tokio_tungstenite::client_async("ws://goat2/mesh/memory", client_io)
+            .await
+            .unwrap();
+        let outcome = run_client_sync_round_trusted(
+            client_ws,
+            &svc,
+            &access,
+            "worker-node",
+            "dev-worker-1",
+            "Worker Box",
+        )
+        .await;
+        assert!(matches!(outcome, PeerSyncOutcome::Failed(_)), "{outcome:?}");
+        let frames_sent_to_worker = server_task.await.unwrap();
+        assert_eq!(
+            frames_sent_to_worker, 0,
+            "worker-role peer must receive zero memory frames"
+        );
     }
 }

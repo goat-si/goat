@@ -101,6 +101,7 @@ pub struct MemoryService {
     extractor: Mutex<Option<EpisodicExtractor>>,
     watcher: Mutex<Option<MemoryWatcherHandle>>,
     dream_scheduler: Mutex<Option<DreamSchedulerHandle>>,
+    peer_access: Mutex<Option<Arc<crate::ws::peer::PeerAccess>>>,
     history_lock: Mutex<()>,
     tombstone_ack_lock: Mutex<()>,
     enabled: AtomicBool,
@@ -150,6 +151,7 @@ impl MemoryService {
             extractor: Mutex::new(None),
             watcher: Mutex::new(None),
             dream_scheduler: Mutex::new(None),
+            peer_access: Mutex::new(None),
             history_lock: Mutex::new(()),
             tombstone_ack_lock: Mutex::new(()),
             enabled: AtomicBool::new(memory_enabled),
@@ -164,6 +166,20 @@ impl MemoryService {
             sync_triggers,
             background_started: AtomicBool::new(false),
         }))
+    }
+
+    /// Attaches or clears the live Pen [`crate::ws::peer::PeerAccess`] table for fail-closed
+    /// outbound `/mesh/memory` trust enforcement.
+    pub fn set_peer_access(&self, access: Option<Arc<crate::ws::peer::PeerAccess>>) {
+        *self.peer_access.lock().unwrap_or_else(|p| p.into_inner()) = access;
+    }
+
+    /// Returns the live Pen [`crate::ws::peer::PeerAccess`] table, if attached.
+    pub fn peer_access(&self) -> Option<Arc<crate::ws::peer::PeerAccess>> {
+        self.peer_access
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 
     /// Host data directory (`<data_dir>`).
@@ -284,6 +300,16 @@ impl MemoryService {
             if outcome.appended
                 && let Some(ref shard_path) = outcome.shard_path
             {
+                if let Ok(abs) = resolve_no_symlinks(svc.memory_root(), Path::new(shard_path))
+                    && let Ok(content) = fs::read_to_string(&abs)
+                    && let Some(w) = svc
+                        .watcher
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .as_ref()
+                {
+                    w.notify_internal_write(shard_path, &content);
+                }
                 let date = digest.observed_at.format("%Y-%m-%d").to_string();
                 let added: u32 = outcome
                     .entries
@@ -1843,15 +1869,25 @@ fn save_stored_history_runs(
     runs: &mut Vec<StoredHistoryRun>,
 ) -> Result<(), MemoryError> {
     let abs = resolve_no_symlinks(memory_root, Path::new(HISTORY_RUNS_REL_PATH))?;
-    // Enforce global 16 MiB cap on `.history/runs.jsonl`, keeping newest + pinned dream/revert runs.
+    // Enforce global 16 MiB cap on `.history/runs.jsonl`, evicting non-pinned runs
+    // (`Edit` / `Extraction` / `Remove`) before pinned `Dreaming` / `Revert` runs.
     let mut encoded: Vec<String> = runs
         .iter()
         .filter_map(|r| serde_json::to_string(r).ok())
         .collect();
     let mut total_bytes: u64 = encoded.iter().map(|l| (l.len() + 1) as u64).sum();
     while total_bytes > MEMORY_HISTORY_GLOBAL_MAX_BYTES && encoded.len() > 1 {
-        let removed = encoded.remove(0);
-        runs.remove(0);
+        let evict_idx = runs
+            .iter()
+            .position(|r| {
+                !matches!(
+                    r.kind,
+                    MemoryHistoryRunKind::Dreaming | MemoryHistoryRunKind::Revert
+                )
+            })
+            .unwrap_or(0);
+        let removed = encoded.remove(evict_idx);
+        runs.remove(evict_idx);
         total_bytes = total_bytes.saturating_sub((removed.len() + 1) as u64);
     }
     let mut buf = String::with_capacity(total_bytes as usize);
@@ -1879,47 +1915,67 @@ fn scrub_markdown_episodic_shards(
         return Ok(0);
     }
 
-    let episodic_dir = resolve_no_symlinks(memory_root, Path::new("episodic"))?;
-    if !episodic_dir.exists() {
-        return Ok(0);
+    let mut episodic_roots = Vec::new();
+    let shared_episodic = resolve_no_symlinks(memory_root, Path::new("episodic"))?;
+    if shared_episodic.exists() {
+        episodic_roots.push(shared_episodic);
     }
-    let mut scrubbed: u32 = 0;
-    for day in fs::read_dir(&episodic_dir)? {
-        let day = day?;
-        if !day.file_type()?.is_dir() {
-            continue;
+    let bots_dir = resolve_no_symlinks(memory_root, Path::new("bots"))?;
+    if bots_dir.exists() {
+        for bot_entry in fs::read_dir(&bots_dir)? {
+            let bot_entry = bot_entry?;
+            if bot_entry.file_type()?.is_dir() && !bot_entry.file_type()?.is_symlink() {
+                let bot_ep = bot_entry.path().join("episodic");
+                if bot_ep.is_dir()
+                    && !fs::symlink_metadata(&bot_ep)
+                        .map(|m| m.file_type().is_symlink())
+                        .unwrap_or(true)
+                {
+                    episodic_roots.push(bot_ep);
+                }
+            }
         }
-        for shard in fs::read_dir(day.path())? {
-            let shard = shard?;
-            if shard.file_type()?.is_symlink() || !shard.file_type()?.is_file() {
+    }
+
+    let mut scrubbed: u32 = 0;
+    for episodic_dir in episodic_roots {
+        for day in fs::read_dir(&episodic_dir)? {
+            let day = day?;
+            if !day.file_type()?.is_dir() {
                 continue;
             }
-            let fname = shard.file_name().to_string_lossy().to_string();
-            if !fname.ends_with(".md") || fname.starts_with('.') {
-                continue;
-            }
-            let Ok(raw) = fs::read_to_string(shard.path()) else {
-                continue;
-            };
-            let mut changed = false;
-            let mut out_lines = Vec::new();
-            for line in raw.lines() {
-                let lower = line.to_lowercase();
-                let hit = sent_lower.as_deref().is_some_and(|s| lower.contains(s))
-                    || mid_needle.as_deref().is_some_and(|m| lower.contains(m));
-                if hit {
-                    changed = true;
-                    scrubbed = scrubbed.saturating_add(1);
-                } else {
-                    out_lines.push(line);
+            for shard in fs::read_dir(day.path())? {
+                let shard = shard?;
+                if shard.file_type()?.is_symlink() || !shard.file_type()?.is_file() {
+                    continue;
                 }
-            }
-            if changed {
-                let mut rebuilt = out_lines.join("\n");
-                if !rebuilt.is_empty() {
-                    rebuilt.push('\n');
+                let fname = shard.file_name().to_string_lossy().to_string();
+                if !fname.ends_with(".md") || fname.starts_with('.') {
+                    continue;
                 }
-                atomic_write_service_file(&shard.path(), rebuilt.as_bytes())?;
+                let Ok(raw) = fs::read_to_string(shard.path()) else {
+                    continue;
+                };
+                let mut changed = false;
+                let mut out_lines = Vec::new();
+                for line in raw.lines() {
+                    let lower = line.to_lowercase();
+                    let hit = sent_lower.as_deref().is_some_and(|s| lower.contains(s))
+                        || mid_needle.as_deref().is_some_and(|m| lower.contains(m));
+                    if hit {
+                        changed = true;
+                        scrubbed = scrubbed.saturating_add(1);
+                    } else {
+                        out_lines.push(line);
+                    }
+                }
+                if changed {
+                    let mut rebuilt = out_lines.join("\n");
+                    if !rebuilt.is_empty() {
+                        rebuilt.push('\n');
+                    }
+                    atomic_write_service_file(&shard.path(), rebuilt.as_bytes())?;
+                }
             }
         }
     }

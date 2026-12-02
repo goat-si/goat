@@ -279,7 +279,11 @@ async fn session(
         )
     });
     if let Some(links) = &pen_links {
+        links.set_peer_access(access.clone());
         links.sync(&first.members);
+    }
+    if let Some(memory) = host.memory() {
+        memory.set_peer_access(Some(access.clone()));
     }
     *mesh.current.lock().unwrap_or_else(|p| p.into_inner()) = pen_links.clone();
     let _current = ClearOnDrop(mesh.current.clone());

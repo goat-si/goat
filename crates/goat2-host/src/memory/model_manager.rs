@@ -29,8 +29,20 @@ use crate::http_guard::constant_time_eq;
 /// Hugging Face model repository identifier for the default GOAT 2 local embedder.
 pub const BEKKO_MODEL_ID: &str = "hotchpotch/bekko-embedding-v1-a8m";
 
-/// Default pinned artifact revision directory under `<data_dir>/models/bekko-embedding-v1-a8m/`.
-pub const BEKKO_DEFAULT_REVISION: &str = "v1-a8m-onnx-int8";
+/// Default pinned Hugging Face commit revision for `hotchpotch/bekko-embedding-v1-a8m`
+/// under `<data_dir>/models/bekko-embedding-v1-a8m/`.
+pub const BEKKO_DEFAULT_REVISION: &str = "c721113d59a1d91b447450324f51c4b3332c924a";
+
+/// SHA-256 of an empty 0-byte input — explicitly rejected by manifest validation so placeholder
+/// digests can never slip into production manifests.
+const EMPTY_INPUT_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+/// Local MIT attribution notice written beside installed Bekko artifacts (`NOTICE.txt`).
+const BEKKO_NOTICE_TEXT: &str = "\
+Model: hotchpotch/bekko-embedding-v1-a8m\n\
+Revision: c721113d59a1d91b447450324f51c4b3332c924a\n\
+License: MIT\n\
+Source: https://huggingface.co/hotchpotch/bekko-embedding-v1-a8m\n";
 
 /// Default idle duration before unloading the model from RAM when `active_sessions == 0`.
 pub const BEKKO_IDLE_UNLOAD_SECS: u64 = 600;
@@ -87,7 +99,9 @@ pub struct BekkoModelManifest {
 }
 
 impl BekkoModelManifest {
-    /// Returns the default pinned manifest for `hotchpotch/bekko-embedding-v1-a8m` (`v1-a8m-onnx-int8`).
+    /// Returns the default pinned manifest for `hotchpotch/bekko-embedding-v1-a8m` at commit
+    /// `c721113d59a1d91b447450324f51c4b3332c924a` (`onnx/model.onnx` + `tokenizer.json`;
+    /// `NOTICE.txt` is written locally alongside the downloaded artifacts).
     pub fn default_manifest() -> Self {
         Self {
             model_id: BEKKO_MODEL_ID.to_owned(),
@@ -95,28 +109,22 @@ impl BekkoModelManifest {
             license: BEKKO_LICENSE.to_owned(),
             artifacts: vec![
                 BekkoArtifactSpec {
-                    filename: "model_quantized.onnx".to_owned(),
-                    url: "https://huggingface.co/hotchpotch/bekko-embedding-v1-a8m/resolve/main/onnx/model_quantized.onnx"
+                    filename: "model.onnx".to_owned(),
+                    url: format!(
+                        "https://huggingface.co/hotchpotch/bekko-embedding-v1-a8m/resolve/{BEKKO_DEFAULT_REVISION}/onnx/model.onnx"
+                    ),
+                    sha256: "96d8cc6199e96357b21b2fb12f6d7ffd2d4abc7b182fe94b5468fbd6dc819af7"
                         .to_owned(),
-                    sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-                        .to_owned(),
-                    size_bytes: 140 * 1024 * 1024,
+                    size_bytes: 130_099_079,
                 },
                 BekkoArtifactSpec {
                     filename: "tokenizer.json".to_owned(),
-                    url: "https://huggingface.co/hotchpotch/bekko-embedding-v1-a8m/resolve/main/tokenizer.json"
+                    url: format!(
+                        "https://huggingface.co/hotchpotch/bekko-embedding-v1-a8m/resolve/{BEKKO_DEFAULT_REVISION}/tokenizer.json"
+                    ),
+                    sha256: "8bd47075711f75a143d1b78e01a41cc65c1c591b00d3cfeffc23db07adce1392"
                         .to_owned(),
-                    sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-                        .to_owned(),
-                    size_bytes: 2 * 1024 * 1024,
-                },
-                BekkoArtifactSpec {
-                    filename: "NOTICE.txt".to_owned(),
-                    url: "https://huggingface.co/hotchpotch/bekko-embedding-v1-a8m/resolve/main/LICENSE"
-                        .to_owned(),
-                    sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-                        .to_owned(),
-                    size_bytes: 1_080,
+                    size_bytes: 34_363_442,
                 },
             ],
         }
@@ -651,6 +659,17 @@ impl BekkoModelManager {
         // Fast path: check if all artifacts are already installed and SHA-256 verified before
         // checking metered network so an already-installed model never fails on metered links.
         if self.verify_all_installed().await {
+            // Write local MIT attribution `NOTICE.txt` beside verified artifacts unless the manifest
+            // already manages a custom `NOTICE.txt` entry.
+            if !self
+                .manifest
+                .artifacts
+                .iter()
+                .any(|a| a.filename == "NOTICE.txt")
+            {
+                write_local_notice_file(&self.model_dir).await?;
+            }
+
             let status = self.mark_download_complete();
             return Ok(BekkoInstallOutcome::AlreadyInstalled {
                 model_dir: self.model_dir.clone(),
@@ -726,6 +745,17 @@ impl BekkoModelManager {
                     return Err(err);
                 }
             }
+        }
+
+        // Write local MIT attribution `NOTICE.txt` beside verified artifacts unless the manifest
+        // already manages a custom `NOTICE.txt` entry.
+        if !self
+            .manifest
+            .artifacts
+            .iter()
+            .any(|a| a.filename == "NOTICE.txt")
+        {
+            write_local_notice_file(&self.model_dir).await?;
         }
 
         let status = self.mark_download_complete();
@@ -1255,6 +1285,32 @@ fn validate_sha256_hex(sha256: &str) -> Result<(), BekkoDownloadError> {
         return Err(BekkoDownloadError::InvalidManifest(
             "sha256 must be 64 lowercase hexadecimal characters".to_owned(),
         ));
+    }
+    if constant_time_eq(sha256.as_bytes(), EMPTY_INPUT_SHA256.as_bytes()) {
+        return Err(BekkoDownloadError::InvalidManifest(
+            "sha256 must not be the empty-input placeholder digest".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+async fn write_local_notice_file(model_dir: &Path) -> Result<(), BekkoDownloadError> {
+    let notice_path = model_dir.join("NOTICE.txt");
+    reject_if_symlink(&notice_path).await?;
+    let tmp_path = model_dir.join(format!(".NOTICE.{}.tmp", uuid::Uuid::new_v4().simple()));
+    reject_if_symlink(&tmp_path).await?;
+    let mut file = tokio::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&tmp_path)
+        .await?;
+    file.write_all(BEKKO_NOTICE_TEXT.as_bytes()).await?;
+    file.flush().await?;
+    file.sync_all().await?;
+    drop(file);
+    if let Err(err) = atomic_promote(&tmp_path, &notice_path).await {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return Err(err);
     }
     Ok(())
 }
@@ -1878,5 +1934,40 @@ mod tests {
         drop(mgr);
         tokio::time::advance(Duration::from_secs(35)).await;
         reaper.await.unwrap();
+    }
+
+    #[test]
+    fn default_manifest_pins_real_revision_and_refuses_empty_input_sha256() {
+        let manifest = BekkoModelManifest::default_manifest();
+        manifest
+            .validate()
+            .expect("default Bekko manifest must pass strict validation");
+        assert_eq!(manifest.revision, BEKKO_DEFAULT_REVISION);
+        assert_eq!(manifest.artifacts.len(), 2);
+        for art in &manifest.artifacts {
+            assert!(
+                art.url
+                    .contains(&format!("/resolve/{BEKKO_DEFAULT_REVISION}/")),
+                "artifact URL must pin commit revision: {}",
+                art.url
+            );
+            assert!(
+                !art.url.contains("/resolve/main/"),
+                "artifact URL must never point to mutable /resolve/main/: {}",
+                art.url
+            );
+            assert_ne!(
+                art.sha256, EMPTY_INPUT_SHA256,
+                "artifact hash must never be the empty-input placeholder"
+            );
+        }
+
+        // Validation MUST reject any manifest carrying the empty-input SHA-256 placeholder.
+        let mut bad = manifest.clone();
+        bad.artifacts[0].sha256 = EMPTY_INPUT_SHA256.to_owned();
+        assert!(matches!(
+            bad.validate(),
+            Err(BekkoDownloadError::InvalidManifest(_))
+        ));
     }
 }
