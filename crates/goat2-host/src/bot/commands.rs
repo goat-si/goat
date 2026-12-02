@@ -698,7 +698,54 @@ pub(crate) async fn delete_bot(host: &Host, bot_id: &BotId) -> CommandReply {
         return Err(command_error(refusal.code, refusal.message));
     }
 
-    // Remove profile file, bot directory (notes, session record, archived routines), memory
+    // Permanently purge the bot's canonical Memory v2 files (`bots/<botId>/*`) via MemoryService
+    // so whole-path tombstones replicate to Pen 2 peers, indexes/receipts are scrubbed, and the
+    // derived bot-notes SQLite partition is removed cleanly.
+    let bot_mem_prefix = format!("bots/{}/", bot_id.as_str());
+    let mut bot_mem_paths: std::collections::BTreeSet<String> = host
+        .inner
+        .memory
+        .list_files(Some(bot_mem_prefix.clone()), true)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|entry| entry.path)
+        .collect();
+    let canonical_rel = format!("bots/{}/MEMORY.md", bot_id.as_str());
+    if notes::canonical_notes_path(&host.options().data_dir, bot_id.as_str()).exists() {
+        bot_mem_paths.insert(canonical_rel);
+    }
+    for rel_path in bot_mem_paths {
+        if let Err(err) = host
+            .inner
+            .memory
+            .forget(goat2_memory::ForgetRequest {
+                memory_id: None,
+                sentence: None,
+                source_id: None,
+                path: Some(rel_path.clone()),
+                actor: "bot-delete".to_owned(),
+                caller_thread_id: None,
+            })
+            .await
+        {
+            tracing::warn!(bot = %bot_id, path = %rel_path, %err, "failed to purge deleted bot memory file");
+        }
+    }
+    let _ = host
+        .inner
+        .memory
+        .remove_bot_notes_index(bot_id.as_str().to_owned())
+        .await;
+    if let Ok(bot_mem_dir) = goat2_memory::paths::resolve_no_symlinks(
+        host.inner.memory.memory_root(),
+        std::path::Path::new("bots").join(bot_id.as_str()).as_path(),
+    ) && bot_mem_dir.exists()
+    {
+        let _ = std::fs::remove_dir_all(&bot_mem_dir);
+    }
+
+    // Remove profile file, legacy bot directory (session record, archived routines), memory
     // entry, and broadcast BotRemoved.
     registry::delete_bot(host, bot_id)
         .map_err(|e| command_error(Reason::Internal, e.to_string()))?
@@ -1321,6 +1368,25 @@ mod tests {
             })
             .expect("create task");
 
+        // Seed canonical bot notes so delete_bot proves canonical `<dataDir>/memory/bots/<id>/MEMORY.md`
+        // is permanently purged (not left behind syncing to peers).
+        let existing_rev = super::list_bot_notes(&host, &bot_id)
+            .await
+            .expect("list bot notes before seed")
+            .notes
+            .expect("notes")
+            .revision;
+        super::write_bot_notes(
+            &host,
+            &bot_id,
+            "- 2026-12-01: Temporary bot note that must be purged on delete.\n".to_owned(),
+            existing_rev,
+        )
+        .await
+        .expect("seed bot notes before delete");
+        let canonical_notes = crate::bot::notes::canonical_notes_path(dir.path(), bot_id.as_str());
+        assert!(canonical_notes.exists());
+
         // Active member bot CANNOT be deleted directly (archive-first guard).
         let direct_delete_err = run_cmd(
             &host,
@@ -1377,6 +1443,18 @@ mod tests {
                 .exists()
         );
         assert!(!dir.path().join("bots").join(bot_id.as_str()).exists());
+        assert!(
+            !canonical_notes.exists(),
+            "delete_bot must purge canonical memory/bots/<id>/MEMORY.md"
+        );
+        assert!(
+            !dir.path()
+                .join("memory")
+                .join("bots")
+                .join(bot_id.as_str())
+                .exists(),
+            "delete_bot must remove canonical memory/bots/<id>/ directory"
+        );
         assert!(host.inner.store.card(&thread_id).is_none());
         assert!(
             host.scheduled_tasks()

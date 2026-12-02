@@ -197,10 +197,30 @@ impl TurnMemoryReceiptStore {
 
     /// Lazy-loads persisted receipts for `thread_id` once when a persistence root is configured
     /// and the thread has not yet been loaded into RAM (e.g. after a host restart).
+    /// Serialized with `disk_io_lock` so lazy reads never race concurrent cross-thread scrubs.
     fn ensure_thread_loaded(&self, thread_id: &ThreadId) {
         let Some(root) = self.persistence_root.get() else {
             return;
         };
+        // Fast path without acquiring disk_io_lock if already loaded/resident in RAM.
+        {
+            let mut state = self.lock_state();
+            if state.loaded_threads.contains(thread_id) {
+                return;
+            }
+            if state.threads.contains_key(thread_id) {
+                state.loaded_threads.insert(thread_id.clone());
+                return;
+            }
+        }
+        let _io = self
+            .disk_io_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.ensure_thread_loaded_under_io_lock(root, thread_id);
+    }
+
+    fn ensure_thread_loaded_under_io_lock(&self, root: &Path, thread_id: &ThreadId) {
         {
             let mut state = self.lock_state();
             if state.loaded_threads.contains(thread_id) {
@@ -889,7 +909,20 @@ impl TurnMemoryReceiptStore {
             .disk_io_lock
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let receipts = self.receipts_for_thread(thread_id);
+        if let Some(root) = self.persistence_root.get() {
+            self.ensure_thread_loaded_under_io_lock(root, thread_id);
+        }
+        let receipts: Vec<TurnMemoryReceipt> = {
+            let state = self.lock_state();
+            match state.threads.get(thread_id) {
+                Some(thread) => thread
+                    .turn_order
+                    .iter()
+                    .filter_map(|turn_id| thread.turns.get(turn_id).cloned())
+                    .collect(),
+                None => Vec::new(),
+            }
+        };
         let rel = receipt_rel_path(thread_id);
         let bytes = serde_json::to_vec_pretty(&receipts)?;
         atomic_write(memory_root, &rel, &bytes)

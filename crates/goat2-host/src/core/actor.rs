@@ -653,16 +653,26 @@ struct Session {
     last_user_message: Option<String>,
 }
 
-/// Resolves the owning [`goat2_contracts::BotProfile`] for a thread:
+/// Outcome of resolving a thread's owning bot lineage.
+#[derive(Debug, Clone)]
+pub(crate) enum OwningBotResolution {
+    /// Thread belongs to a live bot profile (directly or via local ancestor lineage).
+    Found(Box<goat2_contracts::BotProfile>),
+    /// Thread itself is `ThreadKind::Bot` or names/descends from a bot whose profile no longer
+    /// exists (deleted/orphaned bot): callers must fail closed on shared memory.
+    OrphanedBot,
+    /// Ordinary user thread or worker spawned under user threads (no bot lineage).
+    NotABot,
+}
+
+/// Resolves the owning [`goat2_contracts::BotProfile`] for a thread (or detects an orphaned bot
+/// lineage):
 /// - For `ThreadKind::Bot` (or any card with `bot_id`), looks up the bot directly.
 /// - For any descendant thread (workers via `card.parent`, launched threads via local
 ///   `card.launched_by`, or side chats via `card.side_chat_of`), walks ancestors up to depth 8 with
 ///   cycle protection so sub-threads or threads launched by a bot (or by its workers) inherit its
 ///   `exclude_shared_memory` boundary and can never bypass isolation.
-pub(crate) fn resolve_owning_bot(
-    host: &Host,
-    card: &ThreadCard,
-) -> Option<goat2_contracts::BotProfile> {
+pub(crate) fn resolve_owning_bot_status(host: &Host, card: &ThreadCard) -> OwningBotResolution {
     let lookup_by_bot_id = |bot_id: &goat2_contracts::BotId| {
         host.inner
             .bots
@@ -673,15 +683,17 @@ pub(crate) fn resolve_owning_bot(
             .cloned()
     };
 
+    let mut saw_bot_lineage = card.kind == ThreadKind::Bot || card.bot_id.is_some();
+
     if card.kind == ThreadKind::Bot
         && let Some(bot) = crate::bot::registry::bot_of_thread(host, &card.id)
     {
-        return Some(bot);
+        return OwningBotResolution::Found(Box::new(bot));
     }
     if let Some(bot_id) = card.bot_id.as_ref()
         && let Some(bot) = lookup_by_bot_id(bot_id)
     {
-        return Some(bot);
+        return OwningBotResolution::Found(Box::new(bot));
     }
 
     let mut visited = std::collections::HashSet::new();
@@ -720,19 +732,38 @@ pub(crate) fn resolve_owning_bot(
 
     while let Some((ancestor_id, depth)) = queue.pop_front() {
         if let Some(bot) = crate::bot::registry::bot_of_thread(host, &ancestor_id) {
-            return Some(bot);
+            return OwningBotResolution::Found(Box::new(bot));
         }
         let Some(ancestor_card) = host.inner.store.card(&ancestor_id) else {
             continue;
         };
+        if ancestor_card.kind == ThreadKind::Bot || ancestor_card.bot_id.is_some() {
+            saw_bot_lineage = true;
+        }
         if let Some(bot_id) = ancestor_card.bot_id.as_ref()
             && let Some(bot) = lookup_by_bot_id(bot_id)
         {
-            return Some(bot);
+            return OwningBotResolution::Found(Box::new(bot));
         }
         enqueue_ancestors(&ancestor_card, depth, &mut visited, &mut queue);
     }
-    None
+    if saw_bot_lineage {
+        OwningBotResolution::OrphanedBot
+    } else {
+        OwningBotResolution::NotABot
+    }
+}
+
+/// Resolves the owning [`goat2_contracts::BotProfile`] for a thread, returning `None` for both
+/// non-bot threads and orphaned bot lineages.
+pub(crate) fn resolve_owning_bot(
+    host: &Host,
+    card: &ThreadCard,
+) -> Option<goat2_contracts::BotProfile> {
+    match resolve_owning_bot_status(host, card) {
+        OwningBotResolution::Found(bot) => Some(*bot),
+        OwningBotResolution::OrphanedBot | OwningBotResolution::NotABot => None,
+    }
 }
 
 /// An armed end-of-turn settle (v1 ThreadSettlementAfterRun.ts `make` / `settleAfterRun`).
@@ -9479,6 +9510,157 @@ mod switch_blocker_tests {
             res.hits[0]
                 .path
                 .starts_with(&format!("bots/{}/", main.bot_id))
+        );
+
+        // Regression check for R2-P1-1: a Worker thread spawned by an ordinary User thread MUST
+        // keep access to shared memory (not fail closed as an orphaned bot), whereas an orphaned
+        // Worker whose card names a deleted bot_id MUST fail closed!
+        let user_parent_tid = host
+            .command(ClientFrame::StartThread {
+                attachments: None,
+                machine: None,
+                req_id: "r-up".into(),
+                client_request_id: "user-parent-1".into(),
+                kind: ThreadKind::User,
+                title: Some("User parent".into()),
+                bot_id: None,
+                parent: None,
+                side_chat_of: None,
+                model_selection: Some(ModelSelection {
+                    instance_id: ProviderInstanceId::new("codex"),
+                    model: "gpt-5".into(),
+                    options: None,
+                }),
+                runtime_mode: Some(RuntimeMode::FullAccess),
+                cwd: Some("/tmp".into()),
+                text: None,
+                mode: None,
+                workspace_strategy: None,
+                project_id: None,
+            })
+            .await
+            .unwrap()
+            .thread_id
+            .expect("user parent tid");
+
+        let user_worker_tid = host
+            .command(ClientFrame::StartThread {
+                attachments: None,
+                machine: None,
+                req_id: "r-uw".into(),
+                client_request_id: "user-worker-1".into(),
+                kind: ThreadKind::Worker,
+                title: Some("User worker".into()),
+                bot_id: None,
+                parent: Some(user_parent_tid.clone()),
+                side_chat_of: None,
+                model_selection: Some(ModelSelection {
+                    instance_id: ProviderInstanceId::new("codex"),
+                    model: "gpt-5".into(),
+                    options: None,
+                }),
+                runtime_mode: Some(RuntimeMode::FullAccess),
+                cwd: Some("/tmp".into()),
+                text: None,
+                mode: None,
+                workspace_strategy: None,
+                project_id: None,
+            })
+            .await
+            .unwrap()
+            .thread_id
+            .expect("user worker tid");
+
+        let user_worker_card = host
+            .store()
+            .card(&user_worker_tid)
+            .expect("user worker card");
+        assert!(matches!(
+            resolve_owning_bot_status(&host, &user_worker_card),
+            OwningBotResolution::NotABot
+        ));
+        let user_worker_caller = Caller {
+            thread_id: user_worker_tid,
+            run_id: RunId::new("run-user-worker"),
+            process_generation: 1,
+            kind: ThreadKind::Worker,
+        };
+        std::fs::write(
+            host.inner.memory.memory_root().join("MEMORY.md"),
+            "# Global Operating Rules\n- Shared rule visible to user workers.\n",
+        )
+        .unwrap();
+        let uw_read = host
+            .memory_read(
+                &user_worker_caller,
+                MemoryReadArgs {
+                    path: "MEMORY.md".into(),
+                    include_history: Some(false),
+                },
+            )
+            .await;
+        assert!(
+            matches!(uw_read, SurfaceResult::Ok { .. }),
+            "worker started by an ordinary User thread must retain shared memory access: {uw_read:?}"
+        );
+
+        let orphaned_bot_worker_tid = host
+            .command(ClientFrame::StartThread {
+                attachments: None,
+                machine: None,
+                req_id: "r-obw".into(),
+                client_request_id: "orphan-bot-worker-1".into(),
+                kind: ThreadKind::Worker,
+                title: Some("Orphaned bot worker".into()),
+                bot_id: Some(goat2_contracts::BotId::new("bot_deleted_ghost")),
+                parent: Some(user_parent_tid),
+                side_chat_of: None,
+                model_selection: Some(ModelSelection {
+                    instance_id: ProviderInstanceId::new("codex"),
+                    model: "gpt-5".into(),
+                    options: None,
+                }),
+                runtime_mode: Some(RuntimeMode::FullAccess),
+                cwd: Some("/tmp".into()),
+                text: None,
+                mode: None,
+                workspace_strategy: None,
+                project_id: None,
+            })
+            .await
+            .unwrap()
+            .thread_id
+            .expect("orphaned bot worker tid");
+
+        let orphaned_card = host
+            .store()
+            .card(&orphaned_bot_worker_tid)
+            .expect("orphaned card");
+        assert!(matches!(
+            resolve_owning_bot_status(&host, &orphaned_card),
+            OwningBotResolution::OrphanedBot
+        ));
+        let orphaned_caller = Caller {
+            thread_id: orphaned_bot_worker_tid,
+            run_id: RunId::new("run-orphan"),
+            process_generation: 1,
+            kind: ThreadKind::Worker,
+        };
+        let orphan_read = host
+            .memory_read(
+                &orphaned_caller,
+                MemoryReadArgs {
+                    path: "MEMORY.md".into(),
+                    include_history: Some(false),
+                },
+            )
+            .await;
+        assert!(
+            matches!(
+                orphan_read,
+                SurfaceResult::Error { ref error } if error.code == ErrorCode::PermissionDenied
+            ),
+            "orphaned bot worker must fail closed on shared memory: {orphan_read:?}"
         );
 
         host.shutdown().await;

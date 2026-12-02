@@ -285,6 +285,15 @@ pub fn authorize_bot_forget(
             message: "Isolated bot (excludeSharedMemory=true) cannot run unscoped memory.forget across shared memory; specify a path inside bots/<ownBotId>/ or threads/<ownThreadId>.md."
                 .to_owned(),
         });
+    } else if scope.bot_id.is_some() {
+        // Non-isolated bot callers must also specify an explicit target path so they cannot emit
+        // unscoped global tombstones that replicate across Pen 2 peers and scrub other bots' files.
+        return Err(MemoryAccessError {
+            code: ErrorCode::PermissionDenied,
+            reason: "capability_denied",
+            message: "Bot callers must specify an explicit path for memory.forget (e.g. bots/<ownBotId>/MEMORY.md, projects/<key>.md, or MEMORY.md) to prevent cross-bot tombstone propagation."
+                .to_owned(),
+        });
     }
 
     if let Some(src) = source_id {

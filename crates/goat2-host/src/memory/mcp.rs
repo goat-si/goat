@@ -1113,8 +1113,9 @@ mod tests {
             "isolated bot memory.status must not leak memoryRootPath: {iso_val}"
         );
 
-        // 3. Non-isolated bot-alpha calling unscoped memory.forget {sentence} must NOT scrub
-        //    bot-beta's private file bots/bot-beta/MEMORY.md.
+        // 3. Non-isolated bot-alpha calling unscoped memory.forget {sentence} is refused so it
+        //    cannot emit a global tombstone that scrubs bot-beta locally OR on Pen 2 peers;
+        //    explicitly scoping path to bots/bot-alpha/MEMORY.md succeeds and leaves bot-beta intact.
         let alpha_path = svc.memory_root().join("bots/bot-alpha/MEMORY.md");
         let beta_path = svc.memory_root().join("bots/bot-beta/MEMORY.md");
         fs::create_dir_all(alpha_path.parent().unwrap()).unwrap();
@@ -1131,7 +1132,7 @@ mod tests {
         .unwrap();
 
         let shared_alpha_scope = BotMemoryScope::for_bot("bot-alpha", false);
-        let forget_res = handle_forget_with_scope(
+        let unscoped_forget = handle_forget_with_scope(
             &svc,
             &bot_caller,
             MemoryForgetArgs {
@@ -1144,11 +1145,32 @@ mod tests {
             &shared_alpha_scope,
         )
         .await;
-        assert!(matches!(forget_res, SurfaceResult::Ok { .. }));
+        assert!(
+            matches!(
+                unscoped_forget,
+                SurfaceResult::Error { ref error } if error.code == ErrorCode::PermissionDenied
+            ),
+            "unscoped bot forget must be refused to prevent cross-bot tombstone replication: {unscoped_forget:?}"
+        );
+
+        let scoped_forget = handle_forget_with_scope(
+            &svc,
+            &bot_caller,
+            MemoryForgetArgs {
+                memory_id: None,
+                sentence: Some("ALPHA_BETA_PHRASE_77".into()),
+                source_id: None,
+                path: Some("bots/bot-alpha/MEMORY.md".into()),
+                client_request_id: None,
+            },
+            &shared_alpha_scope,
+        )
+        .await;
+        assert!(matches!(scoped_forget, SurfaceResult::Ok { .. }));
         let beta_after = fs::read_to_string(&beta_path).unwrap();
         assert!(
             beta_after.contains("ALPHA_BETA_PHRASE_77"),
-            "non-isolated bot-alpha unscoped forget must never mutate bots/bot-beta/*: {beta_after}"
+            "bot-alpha path-scoped forget must never mutate bots/bot-beta/*: {beta_after}"
         );
         let alpha_after = fs::read_to_string(&alpha_path).unwrap();
         assert!(

@@ -959,13 +959,9 @@ impl MemoryService {
                     return;
                 };
                 svc.status_tx.send_modify(|snap| {
-                    let prev_chunks = snap.semantic.indexed_chunks;
-                    let mut next = sem;
-                    if next.indexed_chunks == 0 && prev_chunks > 0 {
-                        next.indexed_chunks = prev_chunks;
-                    }
-                    snap.semantic = next;
+                    snap.semantic = sem;
                 });
+                svc.mark_status_dirty();
             }
         });
 
@@ -1660,6 +1656,7 @@ impl MemoryService {
                 tombstone_id: tombstone_id.to_owned(),
                 origin_device: origin_device.to_owned(),
                 required_seq: seq,
+                recorded_at_ms: now_unix_ms(),
                 acked_devices: BTreeSet::new(),
             });
         entry.acked_devices.insert(self.device_id.clone());
@@ -1714,6 +1711,8 @@ struct TombstoneAckEntry {
     origin_device: String,
     required_seq: u64,
     #[serde(default)]
+    recorded_at_ms: u64,
+    #[serde(default)]
     acked_devices: BTreeSet<String>,
 }
 
@@ -1735,7 +1734,7 @@ fn compute_tombstone_purge_progress(
     all_devices.insert(local_device.to_owned());
     let total = u32::try_from(all_devices.len()).unwrap_or(u32::MAX);
 
-    let mut progress: Vec<TombstonePurgeProgress> = tracker
+    let mut ranked: Vec<(bool, u64, TombstonePurgeProgress)> = tracker
         .tombstones
         .values()
         .map(|entry| {
@@ -1745,26 +1744,32 @@ fn compute_tombstone_purge_progress(
                 .filter(|d| !entry.acked_devices.contains(*d))
                 .cloned()
                 .collect();
-            TombstonePurgeProgress {
-                tombstone_id: entry.tombstone_id.clone(),
-                acked_devices: acked,
-                total_devices: total,
-                pending_devices: pending,
-            }
+            let is_complete = pending.is_empty();
+            (
+                is_complete,
+                entry.recorded_at_ms,
+                TombstonePurgeProgress {
+                    tombstone_id: entry.tombstone_id.clone(),
+                    acked_devices: acked,
+                    total_devices: total,
+                    pending_devices: pending,
+                },
+            )
         })
         .collect();
 
-    // Bound wire payload: keep pending (un-acked) tombstones first, then newest completed ones.
-    progress.sort_by(|a, b| {
-        a.pending_devices
-            .is_empty()
-            .cmp(&b.pending_devices.is_empty())
-            .then_with(|| a.tombstone_id.cmp(&b.tombstone_id))
+    // Bound wire payload: keep pending (un-acked) tombstones first, ordered newest-first by
+    // `recorded_at_ms`, then newest completed ones.
+    ranked.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| a.2.tombstone_id.cmp(&b.2.tombstone_id))
     });
-    if progress.len() > MAX_WIRE_TOMBSTONE_PURGE_PROGRESS {
-        progress.truncate(MAX_WIRE_TOMBSTONE_PURGE_PROGRESS);
-    }
-    progress
+    ranked
+        .into_iter()
+        .take(MAX_WIRE_TOMBSTONE_PURGE_PROGRESS)
+        .map(|(_, _, item)| item)
+        .collect()
 }
 
 fn prune_tombstone_acks(tracker: &mut TombstoneAckFile, local_device: &str) {
@@ -1774,12 +1779,12 @@ fn prune_tombstone_acks(tracker: &mut TombstoneAckFile, local_device: &str) {
     let mut all_devices: BTreeSet<String> = tracker.trusted_peers.clone();
     all_devices.insert(local_device.to_owned());
 
-    // First evict fully-acked tombstones (lowest required_seq / oldest id first).
+    // First evict oldest fully-acked tombstones by `recorded_at_ms`.
     let mut fully_acked: Vec<(u64, String)> = tracker
         .tombstones
         .iter()
         .filter(|(_, entry)| all_devices.iter().all(|d| entry.acked_devices.contains(d)))
-        .map(|(id, entry)| (entry.required_seq, id.clone()))
+        .map(|(id, entry)| (entry.recorded_at_ms, id.clone()))
         .collect();
     fully_acked.sort();
     for (_, id) in fully_acked {
@@ -1795,8 +1800,8 @@ fn prune_tombstone_acks(tracker: &mut TombstoneAckFile, local_device: &str) {
             .tombstones
             .iter()
             .min_by(|(id_a, a), (id_b, b)| {
-                a.required_seq
-                    .cmp(&b.required_seq)
+                a.recorded_at_ms
+                    .cmp(&b.recorded_at_ms)
                     .then_with(|| id_a.cmp(id_b))
             })
             .map(|(id, _)| id.clone())
