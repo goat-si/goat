@@ -1,3 +1,4 @@
+import { useGT } from "gt-react";
 import {
   AuthOrchestrationOperateScope,
   type EnvironmentId,
@@ -119,6 +120,7 @@ export const ChatHeader = memo(function ChatHeader({
   sideChatShortcutLabel = null,
   onFindInThread,
 }: ChatHeaderProps) {
+  const gt = useGT();
   const relatedThreadLink = parentThreadLink ?? (onOpenScopedThread ? launcherThreadLink : null);
   const launcherOnly =
     parentThreadLink === null && relatedThreadLink !== null ? launcherThreadLink : null;
@@ -130,7 +132,10 @@ export const ChatHeader = memo(function ChatHeader({
   // A fixed label is not the thread's own title, so editing it inline would
   // rename something the header never shows.
   const canRenameInline = displayTitle === undefined;
-  const activeProjectName = activeProject?.isScratch ? "No project" : activeProject?.title;
+  const activeProjectName = activeProject?.isScratch ? gt("No project") : activeProject?.title;
+  const newThreadInProjectLabel = activeProject?.isScratch
+    ? gt("New thread without a project")
+    : gt("New thread in {project}", { project: activeProjectName ?? "" });
   const showProjectCrumb = activeProject !== null && !globalAgent;
   const activeProjectCwd = activeProject?.workspaceRoot ?? null;
   const interfaceFont = useClientSettings((settings) => settings.fontFamilySans);
@@ -305,7 +310,7 @@ export const ChatHeader = memo(function ChatHeader({
       const api = readLocalApi();
       if (!api) return;
       void api.contextMenu
-        .show([{ id: "project-settings", label: "Project settings", icon: "settings" }], {
+        .show([{ id: "project-settings", label: gt("Project settings"), icon: "settings" }], {
           x: event.clientX,
           y: event.clientY,
         })
@@ -337,7 +342,7 @@ export const ChatHeader = memo(function ChatHeader({
       onContextMenu={handleHeaderContextMenu}
     >
       <WorkspaceBreadcrumb
-        ariaLabel="Thread breadcrumb"
+        ariaLabel={gt("Thread breadcrumb")}
         className="flex-1 overflow-clip [overflow-clip-margin:2px]"
       >
         {showProjectCrumb && activeProject ? (
@@ -348,7 +353,7 @@ export const ChatHeader = memo(function ChatHeader({
                   render={
                     <button
                       type="button"
-                      aria-label={`New thread in ${activeProjectName}`}
+                      aria-label={newThreadInProjectLabel}
                       onClick={onNewThreadInProject}
                       className="inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                     />
@@ -362,7 +367,7 @@ export const ChatHeader = memo(function ChatHeader({
                     variant="cap-aligned"
                   />
                 </TooltipTrigger>
-                <TooltipPopup side="top">New thread in {activeProjectName}</TooltipPopup>
+                <TooltipPopup side="top">{newThreadInProjectLabel}</TooltipPopup>
               </Tooltip>
             </WorkspaceBreadcrumbItem>
             <WorkspaceBreadcrumbSeparator>
@@ -509,7 +514,7 @@ export const ChatHeader = memo(function ChatHeader({
               className="shrink-0 [-webkit-app-region:no-drag]"
               pressed={sideChatOpen}
               onPressedChange={onToggleSideChat}
-              aria-label="Toggle side chat"
+              aria-label={gt("Toggle side chat")}
               variant="ghost"
               size="sm"
             >
@@ -517,7 +522,8 @@ export const ChatHeader = memo(function ChatHeader({
             </Toggle>
           </TooltipTrigger>
           <TooltipPopup side="bottom">
-            Side chat{sideChatShortcutLabel ? ` (${sideChatShortcutLabel})` : ""}
+            {gt("Side chat")}
+            {sideChatShortcutLabel ? ` (${sideChatShortcutLabel})` : ""}
           </TooltipPopup>
         </Tooltip>
       ) : null}

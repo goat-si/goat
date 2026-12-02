@@ -1,9 +1,12 @@
 import { EnvironmentId, ProjectId, ProviderInstanceId } from "@goat/contracts";
+import { GTProvider } from "gt-react";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
+import "~/index.css";
 import { render } from "../../../test/render";
+import chinese from "../../i18n/translations/zh.json";
 import { buildSidebarProjectSnapshots } from "../../sidebarProjectGrouping";
 import type { Project } from "../../types";
 import { SidebarProvider } from "../ui/sidebar";
@@ -93,4 +96,22 @@ describe("sidebar project scope", () => {
     await expect.element(trigger.getByTestId("icon-Alpha")).toBeInTheDocument();
     await expect.element(trigger.getByTestId("icon-Alpine")).toBeInTheDocument();
   });
+});
+
+it("localizes the scope tooltip and keeps the selected project name intact", async () => {
+  await using screen = await render(
+    <GTProvider locale="zh" translations={{ zh: chinese }}>
+      <ScopeFixture />
+    </GTProvider>,
+    { router: false },
+  );
+  const trigger = screen.getByRole("combobox", { name: "按项目筛选线程" });
+  await userEvent.hover(trigger);
+  await expect.element(page.getByText("按项目筛选线程", { exact: true })).toBeVisible();
+  await trigger.click();
+  await page.getByRole("option", { name: "Alpha" }).click();
+  await expect.element(trigger).not.toBeInTheDocument();
+  await expect
+    .element(screen.getByRole("combobox", { name: "按项目筛选线程：Alpha" }))
+    .toBeVisible();
 });
