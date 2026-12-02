@@ -256,9 +256,10 @@ const log = (line: string) => desktopLog.write(`${new Date().toISOString()} ${li
     log("NODE_OPTIONS asked for a Node inspector: removed for the host and its helpers (no inspector)");
 }
 
-// Lane P3-B: the built-in browser (docs/structure/10_processes.md proposal: main also runs the browser manager, and
-// each open browser tab is one sandboxed <webview> guest with preview/guestPreload.cjs). Guests run only in the
-// one persistent session GOAT2_BROWSER_PARTITION (will-attach-webview refuses every other partition).
+// Lane P3-B / W2-H: the built-in browser (docs/structure/10_processes.md proposal: main also runs the browser
+// manager, and each open browser tab is one sandboxed <webview> guest with preview/guestPreload.cjs). Guests run
+// only in registered BrowserSession partitions (default, profile, or ephemeral incognito; will-attach-webview refuses
+// any unrecognized or unregistered partition).
 const GUEST_PRELOAD = join(HERE, "preview", "guestPreload.cjs");
 const backgroundThrottling = createBackgroundThrottlingController({ log });
 const previewManager = createPreviewManager(
@@ -1009,10 +1010,9 @@ const permissionDock = createBrowserPermissionDockBridge({
     }
   },
 });
-const browserDownloads = createBrowserDownloadManager({
-  getDownloadsDir: () => app.getPath("downloads"),
-  log,
-});
+// Safe default save policy (`mode: "dialog"`): keeps Electron's native Save dialog for guest downloads
+// instead of silently writing untrusted page files into ~/Downloads, while enforcing concurrency & rate limits.
+const browserDownloads = createBrowserDownloadManager({ log });
 const previewPasskeys = createElectronPreviewPasskeys({
   app,
   dialog,

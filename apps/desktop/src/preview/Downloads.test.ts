@@ -4,8 +4,10 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   createBrowserDownloadManager,
+  MAX_DOWNLOAD_URL_LENGTH,
   resolveUniqueSavePath,
   sanitizeDownloadFilename,
+  sanitizeDownloadUrl,
   type DownloadItemLike,
   type DownloadSessionLike,
   type DownloadWebContentsLike,
@@ -127,8 +129,30 @@ describe("Downloads path helpers", () => {
 
     const veryLong = `${"x".repeat(250)}.pdf`;
     const capped = sanitizeDownloadFilename(veryLong);
-    assert.equal(capped.length, 180);
+    assert.ok(Buffer.byteLength(capped, "utf8") <= 200);
     assert.ok(capped.endsWith(".pdf"));
+
+    // Windows reserved device names are prefixed so they never collide with OS devices.
+    assert.equal(sanitizeDownloadFilename("CON"), "_CON");
+    assert.equal(sanitizeDownloadFilename("nul.txt"), "_nul.txt");
+    assert.equal(sanitizeDownloadFilename("COM1.log"), "_COM1.log");
+    assert.equal(sanitizeDownloadFilename("lpt9.tar.gz"), "_lpt9.tar.gz");
+
+    // Multi-byte UTF-8 (Korean/CJK) filenames are capped by UTF-8 bytes (well under 255-byte NAME_MAX).
+    const koreanLong = `${"한".repeat(180)}.pdf`;
+    const koreanCapped = sanitizeDownloadFilename(koreanLong);
+    assert.ok(Buffer.byteLength(koreanCapped, "utf8") <= 200);
+    assert.ok(koreanCapped.endsWith(".pdf"));
+    assert.ok(!koreanCapped.includes("\uFFFD"));
+  });
+
+  it("sanitizes data/blob URLs to their scheme only and caps oversized http(s) URLs", () => {
+    assert.equal(sanitizeDownloadUrl("data:application/pdf;base64," + "A".repeat(100_000)), "data:");
+    assert.equal(sanitizeDownloadUrl("BLOB:https://example.com/1234-5678"), "blob:");
+    const longUrl = `https://example.com/files/${"a".repeat(5_000)}`;
+    const cappedUrl = sanitizeDownloadUrl(longUrl);
+    assert.equal(cappedUrl.length, MAX_DOWNLOAD_URL_LENGTH);
+    assert.ok(cappedUrl.endsWith("…"));
   });
 
   it("resolves non-colliding save paths with numbered suffixes and UUID fallback", () => {
@@ -150,16 +174,40 @@ describe("Downloads path helpers", () => {
 });
 
 describe("createBrowserDownloadManager", () => {
-  it("installs idempotently, reserves unique paths for concurrent downloads, and tracks lifecycle updates", () => {
+  it("defaults to Electron Save dialog mode without auto-writing to Downloads and tracks chosen path", () => {
+    const manager = createBrowserDownloadManager();
+    const session = makeFakeDownloadSession();
+    manager.installOnSession(session);
+
+    const item = makeFakeDownloadItem({
+      url: "https://example.com/manual.zip",
+      filename: "manual.zip",
+      totalBytes: 500,
+    });
+    session.emitWillDownload(item, { id: 7 });
+
+    // Default policy MUST NOT call setSavePath automatically (preserves native Save dialog).
+    assert.equal(item.setSavePathCalls.length, 0);
+    assert.equal(manager.listDownloads()[0]?.savePath, "");
+
+    // Once the user picks a path in Electron's Save dialog, updated/done captures it.
+    item.setSavePath("/Users/test/Desktop/manual.zip");
+    item.emitUpdated("progressing", 250, 500);
+    assert.equal(manager.listDownloads()[0]?.savePath, "/Users/test/Desktop/manual.zip");
+    item.emitDone("completed");
+    assert.equal(manager.listDownloads()[0]?.state, "completed");
+  });
+
+  it("installs idempotently, reserves unique paths under explicit auto policy, and tracks lifecycle updates", () => {
     let clock = 1_000;
     const disk = new Set<string>();
     const createdDirs: Array<string> = [];
     const manager = createBrowserDownloadManager({
-      getDownloadsDir: () => "/tmp/downloads",
+      resolveSaveTarget: () => ({ mode: "auto", dir: "/tmp/downloads" }),
       pathExists: (p) => disk.has(p),
       mkdir: (dir) => { createdDirs.push(dir); },
       now: () => {
-        clock += 10;
+        clock += 500;
         return clock;
       },
     });
@@ -306,5 +354,67 @@ describe("createBrowserDownloadManager", () => {
 
     manager.dispose();
     assert.equal(session.listenerCount(), 0);
+  });
+
+  it("enforces per-tab concurrency caps, rate limits, policy cancellation, and throttles progress events", () => {
+    let clock = 10_000;
+    const manager = createBrowserDownloadManager({
+      now: () => clock,
+      maxConcurrentPerWebContents: 2,
+      maxDownloadsPerWindow: 3,
+      rateWindowMs: 60_000,
+      progressThrottleMs: 250,
+    });
+    const session = makeFakeDownloadSession();
+    manager.installOnSession(session);
+
+    const emitted: Array<DesktopPreviewDownloadRecord> = [];
+    manager.onUpdate((r) => emitted.push(r));
+
+    // 1 & 2 succeed (up to concurrency cap of 2); 3rd concurrent download on same tab is cancelled immediately.
+    const d1 = makeFakeDownloadItem({ url: "data:text/plain;base64," + "Z".repeat(5_000), filename: "one.txt" });
+    const d2 = makeFakeDownloadItem({ url: "https://example.com/two.txt", filename: "two.txt" });
+    const d3 = makeFakeDownloadItem({ url: "https://example.com/three.txt", filename: "three.txt" });
+    session.emitWillDownload(d1, { id: 55 });
+    session.emitWillDownload(d2, { id: 55 });
+    session.emitWillDownload(d3, { id: 55 });
+
+    assert.equal(d3.cancelCalls, 1);
+    assert.equal(manager.listDownloads().length, 2);
+    assert.equal(manager.listDownloads()[0]?.url, "data:");
+
+    // Rapid progress updates within 250ms throttle window are coalesced (record updates, emit throttled).
+    const beforeUpdates = emitted.length;
+    clock += 50;
+    d1.emitUpdated("progressing", 100, 1_000);
+    clock += 50;
+    d1.emitUpdated("progressing", 200, 1_000);
+    assert.equal(emitted.length, beforeUpdates);
+    assert.equal(manager.listDownloads()[0]?.receivedBytes, 200);
+    clock += 200; // total 300ms since start >= 250ms
+    d1.emitUpdated("progressing", 400, 1_000);
+    assert.equal(emitted.length, beforeUpdates + 1);
+
+    // Complete both, start a 3rd (allowed within window=3), then 4th in same window is rate-limited.
+    d1.emitDone("completed");
+    d2.emitDone("completed");
+    const d4 = makeFakeDownloadItem({ url: "https://example.com/four.txt", filename: "four.txt" });
+    const d5 = makeFakeDownloadItem({ url: "https://example.com/five.txt", filename: "five.txt" });
+    session.emitWillDownload(d4, { id: 55 });
+    d4.emitDone("completed");
+    session.emitWillDownload(d5, { id: 55 });
+    assert.equal(d5.cancelCalls, 1);
+    assert.equal(manager.listDownloads().length, 3);
+
+    // Explicit policy cancel cancels before tracking.
+    const cancelManager = createBrowserDownloadManager({
+      resolveSaveTarget: () => ({ mode: "cancel", reason: "blocked-by-test" }),
+    });
+    const session2 = makeFakeDownloadSession();
+    cancelManager.installOnSession(session2);
+    const blocked = makeFakeDownloadItem({ url: "https://example.com/bad.exe", filename: "bad.exe" });
+    session2.emitWillDownload(blocked, { id: 88 });
+    assert.equal(blocked.cancelCalls, 1);
+    assert.equal(cancelManager.listDownloads().length, 0);
   });
 });
