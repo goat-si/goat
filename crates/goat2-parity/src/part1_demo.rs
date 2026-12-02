@@ -497,6 +497,7 @@ fn start_thread(
     text: Option<&str>,
 ) -> Result<String, String> {
     let frame = ClientFrame::StartThread {
+        interaction_mode: None,
         attachments: None,
         machine: None,
         req_id: req.into(),
@@ -793,6 +794,7 @@ fn running_queued(host: &Host, ids: &[String]) -> (usize, usize) {
 
 fn user_start(i: &str, title: String, model: &str, ws: &Path, text: Option<String>) -> ClientFrame {
     ClientFrame::StartThread {
+        interaction_mode: None,
         attachments: None,
         machine: None,
         req_id: i.into(),

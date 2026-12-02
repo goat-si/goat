@@ -35,6 +35,7 @@ fn spec(id: &str) -> SessionSpec {
     SessionSpec {
         thread_id: ThreadId::from(id),
         engine: EngineConfig {
+            interaction_mode: None,
             provider_instance_id: ProviderInstanceId::from("pi"),
             model_selection: model(),
             runtime_mode: RuntimeMode::FullAccess,

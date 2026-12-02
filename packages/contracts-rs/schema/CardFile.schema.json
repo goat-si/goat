@@ -656,6 +656,9 @@
         "cwd": {
           "type": "string"
         },
+        "interactionMode": {
+          "$ref": "#/$defs/ProviderInteractionMode"
+        },
         "modelSelection": {
           "$ref": "#/$defs/ModelSelection"
         },
@@ -1944,6 +1947,20 @@
       "description": "A configured provider instance (v1 `ProviderInstanceId`), e.g. `codex`.",
       "type": "string"
     },
+    "ProviderInteractionMode": {
+      "anyOf": [
+        {
+          "enum": [
+            "default",
+            "plan"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "ProviderOptionSelection": {
       "description": "v1 `ProviderOptionSelection`, e.g. `{id: \"reasoningEffort\", value: \"xhigh\"}`.",
       "properties": {
@@ -2688,6 +2705,10 @@
         },
         "id": {
           "$ref": "#/$defs/ThreadId"
+        },
+        "interactionMode": {
+          "$ref": "#/$defs/ProviderInteractionMode",
+          "description": "Effective host-projected mode; not a durable thread setting."
         },
         "kind": {
           "$ref": "#/$defs/ThreadKind"

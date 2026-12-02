@@ -26,6 +26,7 @@ pub fn initial(
     at: &str,
 ) -> (ThreadCard, Fold) {
     let card = ThreadCard {
+        interaction_mode: Default::default(),
         title_regeneration: None,
         last_title_regeneration: None,
         machine: None,
@@ -341,6 +342,9 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
             }
             if let Some(mode) = &e.runtime_mode {
                 card.engine.runtime_mode = mode.clone();
+            }
+            if let Some(mode) = &e.interaction_mode {
+                card.engine.interaction_mode = Some(mode.clone());
             }
             if let Some(mode) = &e.follow_up_mode {
                 card.follow_up_mode = mode.clone();

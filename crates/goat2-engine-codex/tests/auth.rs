@@ -868,6 +868,7 @@ async fn start_turn_on(f: &CodexEngineFactory) -> goat2_engine_api::EngineHandle
     let spec = SessionSpec {
         thread_id: ThreadId::new("goat-thread-1"),
         engine: EngineConfig {
+            interaction_mode: None,
             provider_instance_id: ProviderInstanceId::new("codex"),
             model_selection: selection.clone(),
             runtime_mode: RuntimeMode::ApprovalRequired,

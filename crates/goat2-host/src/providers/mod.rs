@@ -1490,6 +1490,14 @@ impl Providers {
             }
         }
         self.publish(host);
+        for card in host
+            .store()
+            .cards()
+            .into_iter()
+            .filter(|card| card.engine.provider_instance_id.as_str() == next.instance_id)
+        {
+            host.publish_refreshed(&card.id);
+        }
         Ok(())
     }
 
@@ -1884,6 +1892,7 @@ impl Providers {
                 });
             }
             out.push(ServerProviderEntry {
+                show_interaction_mode_toggle: factory.supports_plan_mode(&probe),
                 instance_id: ProviderInstanceId::new(instance.instance_id.clone()),
                 driver: instance.driver.clone(),
                 display_name: instance.display_name.clone(),
@@ -2352,6 +2361,31 @@ impl Providers {
             return false;
         };
         launch_args_is_plan_mode(&settings::tokenize_launch_args(&raw))
+    }
+
+    pub(crate) fn instance_supports_plan_mode(&self, id: &ProviderInstanceId) -> bool {
+        let state = self.state.lock().expect("providers");
+        let Some(instance) = state
+            .instances
+            .iter()
+            .find(|i| i.instance_id == id.as_str())
+        else {
+            return false;
+        };
+        let Some(probe) = state.probes.get(id.as_str()) else {
+            return false;
+        };
+        self.factory_of(instance)
+            .is_some_and(|factory| factory.supports_plan_mode(probe))
+    }
+
+    pub(crate) fn instance_is_pi(&self, id: &ProviderInstanceId) -> bool {
+        self.state
+            .lock()
+            .expect("providers")
+            .instances
+            .iter()
+            .any(|i| i.instance_id == id.as_str() && i.driver == "pi")
     }
 }
 
@@ -2902,6 +2936,7 @@ mod model_elsewhere_tests {
             .map(|m| serde_json::json!({ "slug": m, "name": m, "isCustom": false, "isDefault": false, "capabilities": null }))
             .collect();
         ServerProviderEntry {
+            show_interaction_mode_toggle: false,
             instance_id: id.into(),
             driver: driver.into(),
             display_name: None,

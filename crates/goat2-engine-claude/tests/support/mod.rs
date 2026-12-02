@@ -77,6 +77,7 @@ impl Run {
         SessionSpec {
             thread_id: ThreadId::from("thread-1"),
             engine: EngineConfig {
+                interaction_mode: None,
                 provider_instance_id: ProviderInstanceId::from("claudeAgent"),
                 model_selection: selection(model),
                 runtime_mode: mode,

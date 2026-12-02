@@ -147,6 +147,9 @@ impl CodexEngineFactory {
 
 #[async_trait]
 impl EngineFactory for CodexEngineFactory {
+    fn supports_plan_mode(&self, _: &goat2_contracts::ProviderProbeResult) -> bool {
+        true
+    }
     async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError> {
         start_session(self.options.clone(), spec, Arc::clone(&self.auth.rejected)).await
     }
@@ -3523,6 +3526,7 @@ mod external_mcp_tests {
         SessionSpec {
             thread_id: ThreadId::from("thr-mcp-1"),
             engine: EngineConfig {
+                interaction_mode: None,
                 provider_instance_id: ProviderInstanceId::from("codex"),
                 model_selection: ModelSelection {
                     instance_id: ProviderInstanceId::from("codex"),
@@ -4005,6 +4009,7 @@ mod external_mcp_tests {
         let mut spec = SessionSpec {
             thread_id: ThreadId::new("th-skills"),
             engine: EngineConfig {
+                interaction_mode: None,
                 provider_instance_id: ProviderInstanceId::new("codex"),
                 model_selection: goat2_contracts::ModelSelection {
                     instance_id: ProviderInstanceId::new("codex"),

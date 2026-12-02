@@ -1707,6 +1707,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             parent: None,
             launched_by,
             engine: EngineConfig {
+                interaction_mode: None,
                 provider_instance_id: selection.instance_id.clone(),
                 model_selection: selection.clone(),
                 runtime_mode,
@@ -3065,6 +3066,7 @@ async fn handle_ui_start(host: &Host, peer: &Peer, request: UiStartRequest) -> S
         let key = key.clone();
         tokio::spawn(async move {
             let command = goat2_contracts::ClientFrame::StartThread {
+                interaction_mode: None,
                 req_id: key.clone(),
                 client_request_id: key.clone(),
                 kind: ThreadKind::User,
@@ -3559,6 +3561,7 @@ async fn execute_remote_launch(
             parent: None,
             launched_by,
             engine: EngineConfig {
+                interaction_mode: None,
                 provider_instance_id: selection.instance_id.clone(),
                 model_selection: selection.clone(),
                 runtime_mode: effective_runtime_mode.clone(),

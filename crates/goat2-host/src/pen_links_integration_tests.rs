@@ -235,6 +235,7 @@ async fn setup_two_hosts() -> TwoHostFixture {
                 request_hash: None,
                 follow_up_mode: FollowUpMode::Steer,
                 engine: EngineConfig {
+                    interaction_mode: None,
                     provider_instance_id: "codex".into(),
                     model_selection: ModelSelection {
                         instance_id: "codex".into(),

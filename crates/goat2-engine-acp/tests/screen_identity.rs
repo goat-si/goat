@@ -90,6 +90,7 @@ fn spec(dir: &Path, url: &str, env: &[(&str, &str)]) -> SessionSpec {
     SessionSpec {
         thread_id: "t".into(),
         engine: EngineConfig {
+            interaction_mode: None,
             provider_instance_id: "agent".into(),
             model_selection: selection(),
             runtime_mode: RuntimeMode::ApprovalRequired,

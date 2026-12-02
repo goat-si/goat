@@ -74,6 +74,7 @@ fn start_thread_frame(
     parent: Option<ThreadId>,
 ) -> ClientFrame {
     ClientFrame::StartThread {
+        interaction_mode: None,
         req_id: req_id.into(),
         client_request_id: client_request_id.into(),
         kind: if parent.is_some() {

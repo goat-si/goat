@@ -17,7 +17,10 @@ use crate::memory::{
     MemoryEffectivePromptPreview, MemoryHistoryRun, MemoryHistoryRunKind, MemoryRevertResult,
     MemorySemanticStatus,
 };
-use crate::model::{ModelSelection, RuntimeMode, RuntimeModeKnown};
+use crate::model::{
+    ModelSelection, ProviderInteractionMode, ProviderInteractionModeKnown, RuntimeMode,
+    RuntimeModeKnown,
+};
 use crate::turn_item::{BlobRef, ChatAttachment, ChatAttachmentTypeKnown, TurnItem};
 use crate::{
     AcpRegistryPrepareResult, AcpRegistrySearchResult, ChannelListBotNotesResult,
@@ -2597,6 +2600,14 @@ pub enum ClientFrame {
         #[ts(optional, as = "Option<RuntimeModeKnown>")]
         #[schemars(with = "Option<RuntimeModeKnown>")]
         runtime_mode: Option<RuntimeMode>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "known_interaction_mode"
+        )]
+        #[ts(optional, as = "Option<ProviderInteractionModeKnown>")]
+        #[schemars(with = "ProviderInteractionModeKnown")]
+        interaction_mode: Option<ProviderInteractionMode>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         cwd: Option<String>,
@@ -3219,6 +3230,14 @@ pub enum ClientFrame {
         #[ts(optional, as = "Option<RuntimeModeKnown>")]
         #[schemars(with = "Option<RuntimeModeKnown>")]
         runtime_mode: Option<RuntimeMode>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "known_interaction_mode"
+        )]
+        #[ts(optional, as = "Option<ProviderInteractionModeKnown>")]
+        #[schemars(with = "ProviderInteractionModeKnown")]
+        interaction_mode: Option<ProviderInteractionMode>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -7469,6 +7488,11 @@ known_field!(known_input_mode, InputMode, InputModeKnown);
 known_field!(known_thread_kind, ThreadKind, ThreadKindKnown);
 known_field!(known_request_outcome, RequestOutcome, RequestOutcomeKnown);
 known_optional_field!(known_runtime_mode, RuntimeMode, RuntimeModeKnown);
+fn known_interaction_mode<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<ProviderInteractionMode>, D::Error> {
+    Ok(Some(ProviderInteractionModeKnown::deserialize(d)?.into()))
+}
 known_optional_field!(known_followup_mode, FollowUpMode, FollowUpModeKnown);
 /// Threads whose items an `inbox` list leaves out because they could not be read (C5-31, lane E):
 /// a damaged thread (corrupt or replaced log, a line from a newer build, poisoned), which the store

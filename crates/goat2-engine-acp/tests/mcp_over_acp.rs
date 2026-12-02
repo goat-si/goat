@@ -189,6 +189,7 @@ async fn agent_reaches_goat_mcp_over_acp() {
         .start(SessionSpec {
             thread_id: "t".into(),
             engine: EngineConfig {
+                interaction_mode: None,
                 provider_instance_id: ProviderInstanceId::new("mock"),
                 model_selection: selection.clone(),
                 runtime_mode: RuntimeMode::FullAccess,
@@ -278,6 +279,7 @@ async fn interrupt_stops_mcp_calls_in_flight() {
         .start(SessionSpec {
             thread_id: "t".into(),
             engine: EngineConfig {
+                interaction_mode: None,
                 provider_instance_id: ProviderInstanceId::new("mock"),
                 model_selection: selection.clone(),
                 runtime_mode: RuntimeMode::FullAccess,
@@ -357,6 +359,7 @@ async fn run_turn(url: String, env: &[(&str, &str)]) -> (String, TurnOutcome) {
         .start(SessionSpec {
             thread_id: "t".into(),
             engine: EngineConfig {
+                interaction_mode: None,
                 provider_instance_id: ProviderInstanceId::new("mock"),
                 model_selection: selection.clone(),
                 runtime_mode: RuntimeMode::FullAccess,

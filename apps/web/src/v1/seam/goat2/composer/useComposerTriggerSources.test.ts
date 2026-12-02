@@ -480,7 +480,7 @@ describe("Web-S3 — GOAT 1 skill & trigger ranking, Korean/multi-token/NFKD, 8-
     ]);
   });
 
-  it("permanently omits legacy /plan and /default, exposes /status, and strips leading slashes on search", () => {
+  it("gates /plan and /default and strips leading slashes on search", () => {
     expect(
       buildSlashCommandItems({ query: "", sideChatAvailable: false, canFork: false }).map((c) => c.command),
     ).toEqual(["model", "status"]);
@@ -489,7 +489,7 @@ describe("Web-S3 — GOAT 1 skill & trigger ranking, Korean/multi-token/NFKD, 8-
       buildSlashCommandItems({ query: "", sideChatAvailable: true, canFork: true }).map((c) => c.command),
     ).toEqual(["side", "model", "fork", "status"]);
 
-    // Legacy /plan and /default must never appear, even on explicit search
+    // Disabled mode omits /plan and /default, even on explicit search
     for (const legacyQuery of ["plan", "/plan", "default", "/default"]) {
       expect(
         buildSlashCommandItems({ query: legacyQuery, sideChatAvailable: true, canFork: true }),
@@ -507,6 +507,9 @@ describe("Web-S3 — GOAT 1 skill & trigger ranking, Korean/multi-token/NFKD, 8-
         }),
       ).toEqual([]);
     }
+
+    expect(buildSlashCommandItems({ query: "", sideChatAvailable: false, canFork: false, interactionModeEnabled: true }).map((c) => c.command)).toEqual(["plan", "default", "model", "status"]);
+    expect(buildSlashCommandItems({ query: "/plan", sideChatAvailable: false, canFork: false, interactionModeEnabled: true }).map((c) => c.command)).toEqual(["plan"]);
 
     // Leading slashes are stripped and `/status` matches prefix queries
     expect(

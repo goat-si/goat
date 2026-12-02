@@ -157,6 +157,7 @@ async fn create_active_thread(
 ) -> (ThreadId, Caller) {
     let tid = host
         .command(ClientFrame::StartThread {
+            interaction_mode: None,
             attachments: None,
             machine: None,
             req_id: format!("req-{key}"),
@@ -1659,6 +1660,7 @@ async fn restore_watchers_backfills_legacy_local_and_remote_launched_by_even_wit
         parent: None,
         launched_by: None,
         engine: EngineConfig {
+            interaction_mode: None,
             provider_instance_id: "codex".into(),
             model_selection: ModelSelection {
                 instance_id: "codex".into(),

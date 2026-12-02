@@ -160,6 +160,7 @@ async fn memory_sampler_does_not_stall_tokio_event_loop() {
     // Start one live session so the periodic memory sampler actually calls group_rss_bytes().
     let created = host
         .command(ClientFrame::StartThread {
+            interaction_mode: None,
             attachments: None,
             machine: None,
             req_id: "r1".into(),
@@ -331,6 +332,7 @@ async fn sample_memory_batches_os_sessions_into_single_snapshot() {
     for i in 1..=3 {
         let created = host
             .command(ClientFrame::StartThread {
+                interaction_mode: None,
                 attachments: None,
                 machine: None,
                 req_id: format!("r-{i}"),

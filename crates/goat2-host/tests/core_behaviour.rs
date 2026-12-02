@@ -859,6 +859,7 @@ async fn start_user_thread(t: &T, key: &str, text: Option<&str>) -> ThreadId {
     let value = t
         .host
         .command(ClientFrame::StartThread {
+            interaction_mode: None,
             attachments: None,
             machine: None,
             req_id: format!("r-{key}"),
@@ -1421,6 +1422,7 @@ async fn a_child_start_refused_on_the_budget_runs_again_when_resent() {
     let t = setup(manual()).await;
     let parent = start_user_thread(&t, "budget-parent", None).await;
     let start = |key: &str| ClientFrame::StartThread {
+        interaction_mode: None,
         attachments: None,
         req_id: format!("r-{key}"),
         client_request_id: key.into(),
@@ -3929,6 +3931,7 @@ async fn a_thread_starts_on_its_provider_instance_driver() {
 async fn start_thread_on(t: &T, key: &str, instance: &str) -> ThreadId {
     t.host
         .command(ClientFrame::StartThread {
+            interaction_mode: None,
             attachments: None,
             machine: None,
             req_id: format!("r-{key}"),
@@ -4526,6 +4529,7 @@ async fn each_provider_instance_runs_with_its_own_home() {
     // A thread on the second instance starts with that instance and its home.
     t.host
         .command(ClientFrame::StartThread {
+            interaction_mode: None,
             attachments: None,
             machine: None,
             req_id: "r-home-thread".into(),
@@ -4619,6 +4623,7 @@ async fn a_linked_provider_home_is_never_used() {
     // A thread on it never starts (no fallback to the shared home).
     t.host
         .command(ClientFrame::StartThread {
+            interaction_mode: None,
             attachments: None,
             machine: None,
             req_id: "r-link-thread".into(),
@@ -7552,6 +7557,7 @@ fn start_frame(
     parent: Option<&ThreadId>,
 ) -> ClientFrame {
     ClientFrame::StartThread {
+        interaction_mode: None,
         attachments: None,
         machine: None,
         req_id: format!("r-{key}"),
@@ -7665,6 +7671,7 @@ async fn a_lowered_mode_stays_and_children_never_start_above_it() {
             let bot = main_bot(&t);
             t.host
                 .command(ClientFrame::ChangeThread {
+                    interaction_mode: None,
                     req_id: "r".into(),
                     client_request_id: "lower".into(),
                     thread_id: bot.clone(),

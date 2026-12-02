@@ -4881,6 +4881,7 @@ mod tests {
     ) -> (ThreadId, Caller) {
         let id = host
             .command(ClientFrame::StartThread {
+                interaction_mode: None,
                 attachments: None,
                 machine: None,
                 req_id: "r".into(),
@@ -5016,6 +5017,7 @@ mod tests {
     ) -> (ThreadId, Caller) {
         let id = host
             .command(ClientFrame::StartThread {
+                interaction_mode: None,
                 attachments: None,
                 machine: None,
                 req_id: "r".into(),
@@ -7322,6 +7324,7 @@ mod tests {
         let (launcher_tid, caller) = start_thread(&host, &codex, "launcher-thread", &cwd).await;
 
         let make_engine = || EngineConfig {
+            interaction_mode: None,
             provider_instance_id: "codex".into(),
             model_selection: ModelSelection {
                 instance_id: "codex".into(),
@@ -9206,6 +9209,7 @@ mod tests {
     ) -> (ThreadId, Caller) {
         let id = host
             .command(ClientFrame::StartThread {
+                interaction_mode: None,
                 attachments: None,
                 machine: None,
                 req_id: "r".into(),
@@ -9756,19 +9760,34 @@ mod tests {
         let (host, codex, dir) = make_host_with_desk(None).await;
         let cwd = dir.path().display().to_string();
 
-        // Start a FullAccess thread in read-only Plan mode.
-        let (plan_tid, plan_caller) = start_thread_with_options(
+        // A legacy parent has no durable interaction-mode choice. Start it in Default so a
+        // non-Plan child can predate its later model-options change to Plan.
+        let plan_tid = create_thread(
             &host,
-            &codex,
-            "plan-common-dispatch",
-            &cwd,
-            RuntimeMode::FullAccess,
-            Some(vec![goat2_contracts::ProviderOptionSelection {
-                id: "interactionMode".to_owned(),
-                value: goat2_contracts::ProviderOptionSelectionValue::Text("plan".to_owned()),
-            }]),
+            None,
+            NewThread {
+                kind: ThreadKind::User,
+                title: "plan-common-dispatch".into(),
+                bot_id: None,
+                parent: None,
+                launched_by: None,
+                side_chat_of: None,
+                project_id: None,
+                engine: EngineConfig {
+                    interaction_mode: None,
+                    provider_instance_id: "codex".into(),
+                    model_selection: ModelSelection {
+                        instance_id: "codex".into(),
+                        model: "gpt-6.1-terra".into(),
+                        options: None,
+                    },
+                    runtime_mode: RuntimeMode::FullAccess,
+                    cwd: cwd.clone(),
+                },
+            },
         )
-        .await;
+        .unwrap()
+        .id;
         // Also create a normal (non-Plan) sibling thread as a send/merge target.
         let (non_plan_tid, _non_plan_caller) = start_thread_with_mode(
             &host,
@@ -9790,6 +9809,70 @@ mod tests {
             RuntimeMode::FullAccess,
         )
         .await;
+
+        assert!(!crate::core::is_plan_mode_card(
+            &host.store().card(&non_plan_child_tid).unwrap()
+        ));
+        host.command(ClientFrame::ChangeThread {
+            req_id: "r".into(),
+            client_request_id: "legacy-parent-plan".into(),
+            thread_id: plan_tid.clone(),
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "gpt-6.1-terra".into(),
+                options: Some(vec![goat2_contracts::ProviderOptionSelection {
+                    id: "interactionMode".into(),
+                    value: goat2_contracts::ProviderOptionSelectionValue::Text("plan".into()),
+                }]),
+            }),
+            runtime_mode: None,
+            interaction_mode: None,
+            follow_up_mode: None,
+        })
+        .await
+        .unwrap();
+        assert!(host.is_thread_in_plan_mode(&plan_tid));
+        host.command(ClientFrame::SendInput {
+            req_id: "r".into(),
+            client_request_id: "legacy-parent-input".into(),
+            thread_id: plan_tid.clone(),
+            text: "hello".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap();
+        let start = Instant::now();
+        let token = loop {
+            if let Some(token) = codex.calls().into_iter().rev().find_map(|call| match call {
+                FakeCall::Start {
+                    thread_id,
+                    mcp_token,
+                    ..
+                } if thread_id == plan_tid => Some(mcp_token),
+                _ => None,
+            }) {
+                break token;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "parent engine never started"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        let parent_grant = host.grant(&token).expect("token valid");
+        let start = Instant::now();
+        let plan_caller = loop {
+            if let Ok(caller) = host.caller(&parent_grant).await {
+                break caller;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "parent caller never became active"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
 
         let service = crate::mcp::Service::for_test(Arc::new(host.clone()));
         let breaker = crate::mcp::circuit_breaker::McpCircuitBreaker::new(

@@ -41,6 +41,7 @@ async fn one_turn(factory: &dyn EngineFactory, driver: &str, model: String) {
     let spec = SessionSpec {
         thread_id: format!("real-{driver}").into(),
         engine: EngineConfig {
+            interaction_mode: None,
             provider_instance_id: driver.into(),
             model_selection: selection.clone(),
             runtime_mode: RuntimeMode::FullAccess,

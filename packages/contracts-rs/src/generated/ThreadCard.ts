@@ -15,6 +15,7 @@ import type { MachineRef } from "./MachineRef.ts";
 import type { NeedsYou } from "./NeedsYou.ts";
 import type { ParentRef } from "./ParentRef.ts";
 import type { ProjectId } from "./ProjectId.ts";
+import type { ProviderInteractionMode } from "./ProviderInteractionMode.ts";
 import type { RunId } from "./RunId.ts";
 import type { SettledOverride } from "./SettledOverride.ts";
 import type { ThreadFence } from "./ThreadFence.ts";
@@ -29,7 +30,11 @@ import type { TitleSource } from "./TitleSource.ts";
 /**
  * One row per thread. Every text field is bounded.
  */
-export type ThreadCard = { titleRegeneration?: TitleRegeneration, lastTitleRegeneration?: LastTitleRegeneration,
+export type ThreadCard = {
+/**
+ * Effective host-projected mode; not a durable thread setting.
+ */
+interactionMode?: ProviderInteractionMode, titleRegeneration?: TitleRegeneration, lastTitleRegeneration?: LastTitleRegeneration,
 /**
  * Wire-only origin set by a forwarding host; absent means this host. Never stored.
  */

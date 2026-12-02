@@ -350,6 +350,7 @@ async fn eventually(what: &str, f: impl Fn() -> bool) {
 async fn start_thread(t: &T, key: &str, text: Option<&str>) -> ThreadId {
     t.host
         .command(ClientFrame::StartThread {
+            interaction_mode: None,
             attachments: None,
             machine: None,
             req_id: format!("r-{key}"),
@@ -2444,6 +2445,7 @@ async fn deleting_a_thread_never_spawns_hc_when_no_core_is_running() {
 
     let id = host
         .command(ClientFrame::StartThread {
+            interaction_mode: None,
             attachments: None,
             machine: None,
             req_id: "r-del".into(),

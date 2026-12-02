@@ -104,6 +104,7 @@ async fn start_running_thread(h: &Harness, title: &str) -> (ThreadId, Caller) {
     let reply = h
         .host
         .command(ClientFrame::StartThread {
+            interaction_mode: None,
             req_id: format!("req-{title}"),
             client_request_id: format!("start-{title}"),
             project_id: None,

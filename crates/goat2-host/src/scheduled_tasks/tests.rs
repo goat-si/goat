@@ -1160,6 +1160,7 @@ async fn notification_policy_emits_or_suppresses_user_notified_end_to_end() {
 
         let bound_tid = host
             .command(ClientFrame::StartThread {
+                interaction_mode: None,
                 attachments: None,
                 machine: None,
                 req_id: "start-np".into(),

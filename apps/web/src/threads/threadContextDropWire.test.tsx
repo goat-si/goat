@@ -2,7 +2,7 @@
 // Verifies thread context chip drag-and-drop end-to-end through ThreadColumn (ThreadMode.tsx) and BotChat (App.tsx):
 // - self-drop filtering and card title resolution
 // - strict @goat2/contracts-rs ClientFrame send_input payloads (no invented wire fields)
-// - no Build/Plan interaction mode control in either composer
+// - the disabled plan-mode switch hides its control; bot behavior stays unchanged
 import { act, createElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -189,7 +189,7 @@ describe("ThreadColumn & BotChat thread context chip drop", () => {
     const surface = host.querySelector<HTMLElement>('[data-chat-composer-surface="true"]')!;
     const textbox = host.querySelector<HTMLElement>('[data-testid="composer-editor"]')!;
 
-    // The composer shows no Build/Plan control, and Shift+Tab does not switch into a plan mode.
+    // While the plan-mode switch is off, the control and Shift+Tab mode change stay unavailable.
     expect(hasBuildPlanControl(composer)).toBe(false);
     await act(async () => {
       textbox.dispatchEvent(

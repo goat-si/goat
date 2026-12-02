@@ -2,6 +2,10 @@
 
 | GOAT 2 path | v1 source | Treatment |
 |---|---|---|
+| `apps/web/src/v1/seam/composer-logic.ts`, `apps/web/src/threads/ThreadMode.tsx`, `apps/web/src/v1/seam/goat2/composer/` | `apps/web/src/composer-logic.ts:344-352`, `apps/web/src/components/chat/useComposerSend.ts:819-835`, `ComposerFooterControls.tsx` @ `916b5ccc1b2` | Adapted standalone mode parsing, send interception, menu actions and existing footer control to GOAT 2 host commands, gated off until provider support ships. |
+| `crates/goat2-contracts/src/{model,card,log,subscribe}.rs`, `crates/goat2-thread-store/src/fold.rs` | `packages/contracts/src/providerPolicy.ts:34-36`, `apps/server/src/orchestration-v2/Orchestrator.ts:3499-3505` @ `916b5ccc1b2` | Port interaction mode values and thread change folding; GOAT 2 adds optional durable compatibility and an effective card projection. |
+| `crates/goat2-host/src/grants.rs` | `apps/server/src/mcp/AgentWorkspaceTerminalAccess.ts:127-145` @ `916b5ccc1b2` | Port Plan denial for terminal operation grants. |
+| `crates/goat2-engine-sdk/src/helper.rs`, `crates/goat2-host/src/providers/mod.rs` | `packages/provider-opencode/src/server/status.ts:40-44,640-644`, `packages/provider-cursor/src/server/status.ts:28-32`, `packages/provider-pi/src/server/status.ts:68-71` @ `916b5ccc1b2` | Adapt per-provider Plan control presentation, with OpenCode support selected by its probed generation. |
 | `apps/mobile/src/features/settings/SettingsMemoryRouteScreen.tsx` `MemoryChooser` | `apps/mobile/src/features/settings/SettingsMemoryRouteScreen.tsx:190-202` @ `916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4` | Adapted the existing environment chooser from a scroll view with flat `.map` rows to `FlatList`; the GOAT 2 live Memory adapter, subscription lifecycle, loading/error/retry states, and read-only History/Configure presentation are new. |
 | `apps/web/src/v1/seam/goat2/preview-sessions/PreviewSessionStack.tsx` | `apps/web/src/components/preview/sessions/PreviewSessionStack.tsx`, `AgentScreenCard.tsx` @ `aff016ec4486d50c56662e879ab93d4ad5d371b8` | Card stack and expanded-state pattern adapted; host integration and browser takeover remain outstanding. |
 | `apps/web/src/v1/seam/goat2/preview-sessions/PreviewSessionStack.tsx` | `apps/web/src/components/preview/sessions/PreviewSessionStack.tsx:58-90`, `AgentScreenCard.tsx:231-255,355-385` @ `aff016ec4486d50c56662e879ab93d4ad5d371b8` | Card stack and expanded-state pattern adapted; sessions use GOAT 2 host activity, thread items and thumbnail assets; takeover stops host computer use and reveals a uniquely identified browser tab. |
@@ -3543,7 +3547,7 @@ Pure TS/Web slice wiring the composer attach button, file picker, drag-and-drop,
 
 ## Wave 5-S3: Thread Context Chip Drag Parity (2026-12-01)
 
-Pure TS/Web slice wiring v1 thread context chip drag-and-drop into `V1ThreadComposer` while keeping every WS wire frame (`send_input`, `start_thread`, `change_thread`) strictly compatible with `@goat2/contracts-rs` (no invented wire fields). The slice's stub Build/Plan (`interactionMode`) toggle and its Shift+Tab shortcut were removed afterwards: GOAT 2 has no plan mode on the wire, so the composer keeps v1's footer toggle hard-off (`showInteractionModeToggle={false}`).
+Pure TS/Web slice wiring v1 thread context chip drag-and-drop into `V1ThreadComposer` while keeping every WS wire frame (`send_input`, `start_thread`, `change_thread`) strictly compatible with `@goat2/contracts-rs` (no invented wire fields). The Build/Plan control is wired to effective host card state behind the disabled wp1 plan-mode switch; unsupported and remote providers omit the field.
 
 | GOAT 2 path | v1 source (`@916b5ccc1b2`) | How |
 |---|---|---|

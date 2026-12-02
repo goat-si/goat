@@ -1124,6 +1124,7 @@ async fn deleting_a_thread_via_host_closes_its_terminals_and_leaves_others_runni
         let key = key.to_string();
         async move {
             host.command(ClientFrame::StartThread {
+                interaction_mode: None,
                 attachments: None,
                 machine: None,
                 req_id: format!("r-{key}"),
@@ -1267,6 +1268,7 @@ async fn archiving_a_thread_via_host_closes_its_terminals_and_leaves_others_runn
         let key = key.to_string();
         async move {
             host.command(ClientFrame::StartThread {
+                interaction_mode: None,
                 attachments: None,
                 machine: None,
                 req_id: format!("r-{key}"),
@@ -1392,6 +1394,7 @@ async fn wedged_terminal_daemon_never_blocks_archive_or_delete_or_following_comm
         let key = key.to_string();
         async move {
             host.command(ClientFrame::StartThread {
+                interaction_mode: None,
                 attachments: None,
                 machine: None,
                 req_id: format!("r-{key}"),

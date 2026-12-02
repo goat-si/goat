@@ -468,6 +468,8 @@ export type * from "./ProviderInstallPhase.ts";
 export type * from "./ProviderInstallSource.ts";
 export type * from "./ProviderInstallState.ts";
 export type * from "./ProviderInstanceId.ts";
+export type * from "./ProviderInteractionMode.ts";
+export type * from "./ProviderInteractionModeKnown.ts";
 export type * from "./ProviderOptionChoice.ts";
 export type * from "./ProviderOptionDescriptor.ts";
 export type * from "./ProviderOptionRole.ts";

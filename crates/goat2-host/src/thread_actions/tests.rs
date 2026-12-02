@@ -25,6 +25,7 @@ fn thread(kind: ThreadKind) -> (ThreadCard, Fold) {
         parent: None,
         launched_by: None,
         engine: EngineConfig {
+            interaction_mode: None,
             provider_instance_id: "codex".into(),
             model_selection: ModelSelection {
                 instance_id: "codex".into(),
@@ -942,6 +943,7 @@ mod promote_and_delete_receipt_tests {
                 client_request_id: None,
                 request_hash: None,
                 engine: EngineConfig {
+                    interaction_mode: None,
                     provider_instance_id: "fake".into(),
                     model_selection: ModelSelection {
                         instance_id: "fake".into(),
@@ -1546,6 +1548,7 @@ mod promote_and_delete_receipt_tests {
         host.start(&[]).await.unwrap();
 
         let mk_engine = || EngineConfig {
+            interaction_mode: None,
             provider_instance_id: "codex".into(),
             model_selection: ModelSelection {
                 instance_id: "codex".into(),

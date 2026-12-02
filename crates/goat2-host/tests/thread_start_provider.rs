@@ -152,6 +152,7 @@ async fn codex_parent(
     let id = w
         .host
         .command(ClientFrame::StartThread {
+            interaction_mode: None,
             attachments: None,
             machine: None,
             req_id: "r".into(),

@@ -198,6 +198,7 @@ async fn run(
             .thread_id
             .unwrap_or_else(|| ThreadId::new("acp-text-generation")),
         engine: EngineConfig {
+            interaction_mode: None,
             provider_instance_id: target.instance_id.clone(),
             model_selection: model_selection.clone(),
             runtime_mode: RuntimeMode::ApprovalRequired,

@@ -162,6 +162,7 @@ mod tests {
 
     fn engine(mode: RuntimeMode) -> EngineConfig {
         EngineConfig {
+            interaction_mode: None,
             provider_instance_id: "second".into(),
             model_selection: ModelSelection {
                 instance_id: "second".into(),

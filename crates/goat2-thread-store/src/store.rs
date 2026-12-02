@@ -698,6 +698,7 @@ fn repair_text(repair: &Repair) -> String {
 }
 
 fn strip_wire_only(card: &mut ThreadCard) {
+    card.interaction_mode = None;
     card.machine = None;
     card.fenced = None;
     // Derived from the local children in memory (Shared::counts_for), never persisted.

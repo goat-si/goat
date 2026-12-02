@@ -53,6 +53,7 @@ fn spec(
     SessionSpec {
         thread_id: "t".into(),
         engine: EngineConfig {
+            interaction_mode: None,
             provider_instance_id: "agent".into(),
             model_selection: model.clone(),
             runtime_mode: mode,
