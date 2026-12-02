@@ -744,6 +744,44 @@ it("reads no details on first hidden mount and rejects hidden response/retry cal
   get.mockRestore();
 });
 
+it("commits explicit itemId approvals even when unfocused or after current moved to another row, while 2-arg onRespond still guards on focus", async () => {
+  await mount([a, b]);
+  expect(inbox().current?.id).toBe(a.id);
+
+  // Move current to b via skip, then blur the inbox (e.g. tab switch while staged undo flushes).
+  await act(async () => inbox().skip());
+  expect(inbox().current?.id).toBe(b.id);
+  const respond = inbox().onRespond;
+  fixture.focused = false;
+  await render(<Probe />);
+
+  // Plain 2-arg onRespond still refuses when unfocused.
+  await act(async () => {
+    await respond(requestId, "accept");
+  });
+  expect(fixture.approval).not.toHaveBeenCalled();
+
+  // Explicit itemId + allowUnfocused commits row A even though unfocused AND current was row B.
+  await act(async () => {
+    await respond(requestId, "accept", { itemId: a.id, allowUnfocused: true });
+  });
+  expect(fixture.approval).toHaveBeenCalledTimes(1);
+  expect(fixture.approval).toHaveBeenLastCalledWith({
+    environmentId: envA,
+    input: { threadId: a.ref.threadId, requestId, decision: "accept" },
+  });
+
+  // Also commits row B independently with allowUnfocused.
+  await act(async () => {
+    await respond(requestId, "decline", { itemId: b.id, allowUnfocused: true });
+  });
+  expect(fixture.approval).toHaveBeenCalledTimes(2);
+  expect(fixture.approval).toHaveBeenLastCalledWith({
+    environmentId: envB,
+    input: { threadId: b.ref.threadId, requestId, decision: "decline" },
+  });
+});
+
 it("keeps the draft, skip order and in-flight guard when covering Thread blurs Decisions", async () => {
   const qa = userInput();
   const qb = userInput(envB);
@@ -1447,6 +1485,7 @@ describe("InboxTabScreen", () => {
     expect(container.textContent).toContain("1 need you");
     expect(container.textContent).toContain("Which database?");
 
+    await click("Focus");
     // Select Postgres and submit -> fail-closed on host error (never pretends answered).
     await click("Postgres");
     await click("Submit decision");
@@ -1499,6 +1538,7 @@ describe("InboxTabScreen", () => {
 
     expect(container.querySelector('[data-testid="inbox-header-badge"]')?.textContent).toBe("2");
     expect(container.textContent).toContain("2 need you");
+    await click("Focus");
     expect(container.textContent).toContain("1 of 2");
 
     // First attempt fails closed with connection-lost message; card stays pending and re-enables.
@@ -1554,6 +1594,7 @@ describe("InboxTabScreen", () => {
     write([qa]);
     await render(<InboxTabScreen onOpenAccountMenu={noop} />);
 
+    await click("Focus");
     expect(container.textContent).toContain("Answer to continue");
     expect(button("Submit answers").disabled).toBe(true);
 
@@ -1587,6 +1628,7 @@ describe("InboxTabScreen", () => {
     });
     await render(<InboxTabScreen onOpenAccountMenu={noop} />);
 
+    await click("Focus");
     const card = container.querySelector('[data-testid="human-handoff-card"]');
     expect(card).not.toBeNull();
     expect(card?.getAttribute("data-handoff-id")).toBe("handoff:1");
@@ -1655,7 +1697,7 @@ describe("InboxTabScreen", () => {
     );
     expect(fixture.activeItems).toBe(1);
     expect(fixture.activeDetails).toBe(1);
-    expect(container.textContent).toContain("To answer with attachments, open the thread.");
+    expect(container.textContent).toContain("2 need you");
 
     // Switching away to another retained iOS tab unmounts details while keeping the header badge.
     await render(
@@ -1680,6 +1722,65 @@ describe("InboxTabScreen", () => {
     expect(container.textContent).toContain("Machine B offline");
     await click("Open thread");
     expect(navigate).toHaveBeenCalledWith("Thread", b.ref);
+  });
+
+  it("flushes staged grouped inline approvals for multiple rows through real useDecisionInbox when switching tabs", async () => {
+    vi.useFakeTimers();
+    try {
+      fixture.focused = true;
+      registry.set(fixture.summary!, { count: 2, refs: [a.ref, b.ref] });
+      write([a, b]);
+
+      await render(
+        <NativeWorkspaceTabActivityContext.Provider value={{ active: true, isActive: () => true }}>
+          <InboxTabScreen onOpenAccountMenu={noop} />
+        </NativeWorkspaceTabActivityContext.Provider>,
+      );
+
+      // Expand row A and approve inline -> staged with 3.5s undo window (not yet dispatched).
+      const groupA = container.querySelector('[data-testid="inbox-group-A"]');
+      const rowA = groupA?.querySelector<HTMLButtonElement>("button");
+      expect(rowA).not.toBeNull();
+      await act(async () => rowA?.click());
+      await click("Allow once");
+      expect(fixture.approval).not.toHaveBeenCalled();
+
+      // Expand row B and decline inline -> both rows staged independently.
+      const groupB = container.querySelector('[data-testid="inbox-group-B"]');
+      const rowB = groupB?.querySelector<HTMLButtonElement>("button");
+      expect(rowB).not.toBeNull();
+      await act(async () => rowB?.click());
+      await click("Decline");
+      expect(fixture.approval).not.toHaveBeenCalled();
+
+      // Switch away to another iOS tab (active=false, isActive=() => false) before timers expire.
+      await render(
+        <NativeWorkspaceTabActivityContext.Provider
+          value={{ active: false, isActive: () => false }}
+        >
+          <InboxTabScreen onOpenAccountMenu={noop} />
+        </NativeWorkspaceTabActivityContext.Provider>,
+      );
+
+      // Both staged approvals flush immediately through real useDecisionInbox without being dropped!
+      expect(fixture.approval).toHaveBeenCalledTimes(2);
+      expect(fixture.approval).toHaveBeenNthCalledWith(1, {
+        environmentId: envA,
+        input: { threadId: a.ref.threadId, requestId, decision: "accept" },
+      });
+      expect(fixture.approval).toHaveBeenNthCalledWith(2, {
+        environmentId: envB,
+        input: { threadId: b.ref.threadId, requestId, decision: "decline" },
+      });
+
+      // Advancing timers after tab switch produces zero double-dispatch.
+      await act(async () => {
+        vi.advanceTimersByTime(10_000);
+      });
+      expect(fixture.approval).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

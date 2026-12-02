@@ -848,12 +848,12 @@ it("subscribes to subscribe_providers on connect to populate live initialConfig 
           level: "visible",
           clientRequestId: "interest-2",
         });
-        const noneRes = yield* client[GOAT2_SET_MACHINE_INTEREST_METHOD]!({
+        const summaryRes = yield* client[GOAT2_SET_MACHINE_INTEREST_METHOD]!({
           machine,
-          level: "none",
+          level: "summary",
           clientRequestId: "interest-3",
         });
-        return { config, openRes, focusRes, visibleRes, noneRes };
+        return { config, openRes, focusRes, visibleRes, summaryRes };
       }),
     ),
   );
@@ -865,9 +865,12 @@ it("subscribes to subscribe_providers on connect to populate live initialConfig 
       expect.objectContaining({ type: "open_machine", machine: { nodeId: "mac-studio", name: "Mac Studio" }, clientRequestId: "open-1" }),
       expect.objectContaining({ type: "set_machine_interest", machine: { nodeId: "mac-studio", name: "Mac Studio" }, level: "focus", clientRequestId: "interest-1" }),
       expect.objectContaining({ type: "set_machine_interest", machine: { nodeId: "mac-studio", name: "Mac Studio" }, level: "visible", clientRequestId: "interest-2" }),
-      expect.objectContaining({ type: "set_machine_interest", machine: { nodeId: "mac-studio", name: "Mac Studio" }, level: "none", clientRequestId: "interest-3" }),
+      expect.objectContaining({ type: "set_machine_interest", machine: { nodeId: "mac-studio", name: "Mac Studio" }, level: "summary", clientRequestId: "interest-3" }),
     ]),
   );
+  expect(
+    liveHost.sent.filter((f) => f.type === "set_machine_interest").every((f) => (f as { level: string }).level !== "none"),
+  ).toBe(true);
 
   // Safely ignores host refusing subscribe_providers.
   const refusingHost = makeHostDouble({

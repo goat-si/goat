@@ -175,12 +175,13 @@ public class GoatPenModule: Module {
           let maxBytes = (options["maxBytes"] as? NSNumber)?.int64Value ?? 0
           let result = try op.fetchToSink(identity, node: target, service: service, method: method, path: path, headersJSON: headersJSON, sinkPath: normalizeFilePath(rawSinkPath), maxBytes: maxBytes, timeoutMs: timeout)
           self.lock.lock(); if self.opens[requestId] === op { self.opens.removeValue(forKey: requestId) }; self.lock.unlock()
-          promise.resolve([
+          let response: [String: Any] = [
             "status": result.status(),
             "headers": decodeHeadersJSON(result.headersJSON()),
             "contentType": result.contentType(),
             "bytesWritten": result.bytesWritten(),
-          ])
+          ]
+          promise.resolve(response)
         } catch {
           self.lock.lock(); if self.opens[requestId] === op { self.opens.removeValue(forKey: requestId) }; self.lock.unlock()
           let (code, message) = openFailure(error)
@@ -217,12 +218,13 @@ public class GoatPenModule: Module {
             result = try op.uploadBytes(identity, node: target, service: service, method: method, path: path, headersJSON: headersJSON, payload: payload, timeoutMs: timeout)
           }
           self.lock.lock(); if self.opens[requestId] === op { self.opens.removeValue(forKey: requestId) }; self.lock.unlock()
-          promise.resolve([
+          let response: [String: Any] = [
             "status": result.status(),
             "headers": decodeHeadersJSON(result.headersJSON()),
             "contentType": result.contentType(),
             "body": result.body(),
-          ])
+          ]
+          promise.resolve(response)
         } catch {
           self.lock.lock(); if self.opens[requestId] === op { self.opens.removeValue(forKey: requestId) }; self.lock.unlock()
           let (code, message) = openFailure(error)

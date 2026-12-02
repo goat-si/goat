@@ -16,6 +16,7 @@ import {
 import { ClientCapabilities, Persistence } from "@goat/client-runtime/platform";
 import type { RpcSession } from "@goat/client-runtime/rpc";
 import { EnvironmentId } from "@goat/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -79,14 +80,25 @@ vi.mock("../lib/runtime", async () => {
 });
 
 import {
+  createMemoryKvBackend,
+  defaultHotShellKvStore,
+  resetHotShellStoreForTests,
+} from "../persistence/hot-shell-store";
+import {
   createMobileSocketGovernor,
   type MobileSocketGovernor,
 } from "./mobile-socket-governor";
 import { resolvePenSocketGovernor } from "./platform";
 import {
+  MAX_PERSISTED_THREAD_BASELINES,
+  MAX_SHELL_BASELINE_BYTES,
+  MAX_THREAD_BASELINE_BYTES,
   MOBILE_HYBRID_SOCKET_CAP_ENABLED,
+  createMobileGoat2CursorPersistence,
   handleMobileSocketEviction,
   isMobileHybridSocketCapEnabled,
+  mobileGoat2ShellCursorPersistence,
+  mobileGoat2ThreadCursorPersistence,
   resolveMobileMaxConcurrentConnections,
   syncMobileRegistryDemandEffect,
   type MobileDemandState,
@@ -511,4 +523,199 @@ describe("mobile connection runtime governor + registry coordination", () => {
         );
       }),
   );
+});
+
+describe("mobile GOAT 2 cursor + baseline KV persistence", () => {
+  const makeCard = (id: string, cardSeq: number, title = `Card ${id}`) => ({
+    id,
+    kind: "human" as const,
+    title,
+    projectId: null,
+    botId: null,
+    parent: null,
+    engine: {
+      providerInstanceId: "codex",
+      modelSelection: { instanceId: "codex", model: "gpt-5" },
+      runtimeMode: "full-access",
+      cwd: "/repo",
+    },
+    engineRef: null,
+    status: "idle" as const,
+    needsYou: null,
+    latestAnswerExcerpt: "",
+    children: { total: 0, running: 0, needsYou: 0 },
+    followUpMode: "steer" as const,
+    archivedAt: null,
+    updatedAt: "2026-11-01T00:00:00.000Z",
+    epoch: "ep-1",
+    appliedSeq: cardSeq,
+    cardSeq,
+  });
+
+  const makeThreadBaseline = (threadId: string, seq: number, padding = "") => {
+    const createdAt = DateTime.makeUnsafe("2026-11-01T10:00:00.000Z");
+    const updatedAt = DateTime.makeUnsafe("2026-11-01T10:05:00.000Z");
+    const pinnedAt = DateTime.makeUnsafe("2026-11-01T10:06:00.000Z");
+    return {
+      cursor: { epoch: "ep-t", seq },
+      state: {
+        threadId,
+        caughtUp: true,
+        cursor: { epoch: "ep-t", seq },
+        lines: [
+          {
+            v: 1 as const,
+            seq: 1,
+            at: "2026-11-01T10:00:00.000Z",
+            type: "thread.created" as const,
+            kind: "human" as const,
+            title: `Thread ${threadId}${padding}`,
+            projectId: null,
+            botId: null,
+            parent: null,
+            engine: {
+              providerInstanceId: "codex",
+              modelSelection: { instanceId: "codex", model: "gpt-5" },
+              runtimeMode: "full-access",
+              cwd: "/repo",
+            },
+            followUpMode: "steer" as const,
+          },
+        ],
+        oldestSeq: 1,
+        hasOlder: false,
+        retainedMeta: {
+          title: `Thread ${threadId}`,
+          projectId: null,
+          cwd: "/repo",
+          providerInstanceId: "codex",
+          runtimeMode: "full-access",
+          modelSelection: { instanceId: "codex", model: "gpt-5" },
+          branch: null,
+          worktreePath: null,
+          parentThreadId: null,
+          relationshipToParent: null,
+          sideChatOf: null,
+          forkedFrom: null,
+          latestAnswerExcerpt: "",
+          pinOrderKey: null,
+          settledOverride: null,
+          createdAt,
+          updatedAt,
+          archivedAt: null,
+          settledAt: null,
+          unsettledAt: null,
+          snoozedUntil: null,
+          snoozedAt: null,
+          lastSnoozeWakeAt: null,
+          pinnedAt,
+          autoSettleDisabledAt: null,
+        },
+        checkpointCard: null,
+        checkpointFold: null,
+        streaming: {},
+        streamKinds: {},
+        running: {},
+        toolOutput: {},
+        usage: null,
+        resetCount: 0,
+      },
+    };
+  };
+
+  it("wires shell & thread baseline persistence onto defaultHotShellKvStore and round-trips DateTime.Utc cleanly", () => {
+    resetHotShellStoreForTests();
+    const envId = "env-default-kv";
+    const shellCursor = { epoch: "ep-1", cardSeq: 4 };
+    const card1 = makeCard("t-1", 4);
+
+    mobileGoat2ShellCursorPersistence.saveCursor(envId, shellCursor);
+    mobileGoat2ShellCursorPersistence.saveBaseline?.(envId, {
+      cursor: shellCursor,
+      cards: [card1 as never],
+      inbox: [],
+    });
+
+    expect(mobileGoat2ShellCursorPersistence.loadCursor(envId)).toEqual(shellCursor);
+    const loadedShell = mobileGoat2ShellCursorPersistence.loadBaseline?.(envId);
+    expect(loadedShell).toEqual({
+      cursor: shellCursor,
+      cards: [card1],
+      inbox: [],
+    });
+
+    const threadBaseline = makeThreadBaseline("thr-1", 7);
+    mobileGoat2ThreadCursorPersistence.saveCursor(envId, "thr-1", threadBaseline.cursor);
+    mobileGoat2ThreadCursorPersistence.saveBaseline?.(envId, "thr-1", threadBaseline as never);
+
+    expect(mobileGoat2ThreadCursorPersistence.loadCursor(envId, "thr-1")).toEqual(
+      threadBaseline.cursor,
+    );
+    const loadedThread = mobileGoat2ThreadCursorPersistence.loadBaseline?.(envId, "thr-1");
+    expect(loadedThread?.cursor).toEqual(threadBaseline.cursor);
+    expect(loadedThread?.state.threadId).toBe("thr-1");
+    expect(DateTime.isDateTime(loadedThread?.state.retainedMeta?.createdAt)).toBe(true);
+    expect(DateTime.isDateTime(loadedThread?.state.retainedMeta?.updatedAt)).toBe(true);
+    expect(DateTime.isDateTime(loadedThread?.state.retainedMeta?.pinnedAt)).toBe(true);
+    expect(DateTime.formatIso(loadedThread!.state.retainedMeta!.createdAt!)).toBe(
+      "2026-11-01T10:00:00.000Z",
+    );
+    expect(DateTime.formatIso(loadedThread!.state.retainedMeta!.pinnedAt!)).toBe(
+      "2026-11-01T10:06:00.000Z",
+    );
+    expect(loadedThread?.state.retainedMeta?.archivedAt).toBeNull();
+
+    // Corrupt JSON in KV returns null safely without throwing.
+    defaultHotShellKvStore.setStringSync(`goat2:shell-baseline:${envId}`, "{bad-json");
+    defaultHotShellKvStore.setStringSync(`goat2:thread-baseline:${envId}:thr-1`, JSON.stringify({ cursor: { epoch: "e", seq: 1 }, state: { threadId: "wrong-id" } }));
+    expect(mobileGoat2ShellCursorPersistence.loadBaseline?.(envId)).toBeNull();
+    expect(mobileGoat2ThreadCursorPersistence.loadBaseline?.(envId, "thr-1")).toBeNull();
+  });
+
+  it("enforces shell/thread byte budgets (deleting stale cursor+baseline on overflow) and LRU cap on thread baselines", () => {
+    expect(MAX_SHELL_BASELINE_BYTES).toBe(512 * 1024);
+    expect(MAX_THREAD_BASELINE_BYTES).toBe(256 * 1024);
+    expect(MAX_PERSISTED_THREAD_BASELINES).toBe(20);
+
+    const kv = createMemoryKvBackend();
+    const persistence = createMobileGoat2CursorPersistence(kv);
+
+    // 1. Oversized shell baseline deletes BOTH baseline AND cursor so cold start falls back to full snapshot.
+    const envId = "env-budget";
+    const shellCursor = { epoch: "ep-big", cardSeq: 10 };
+    persistence.shell.saveCursor(envId, shellCursor);
+    persistence.shell.saveBaseline?.(envId, {
+      cursor: shellCursor,
+      cards: [makeCard("huge", 10, "x".repeat(MAX_SHELL_BASELINE_BYTES + 1024)) as never],
+      inbox: [],
+    });
+    expect(persistence.shell.loadBaseline?.(envId)).toBeNull();
+    expect(persistence.shell.loadCursor(envId)).toBeNull();
+
+    // 2. Oversized thread baseline deletes BOTH baseline AND cursor.
+    const hugeThread = makeThreadBaseline("thr-huge", 3, "y".repeat(MAX_THREAD_BASELINE_BYTES + 1024));
+    persistence.thread.saveCursor(envId, "thr-huge", hugeThread.cursor);
+    persistence.thread.saveBaseline?.(envId, "thr-huge", hugeThread as never);
+    expect(persistence.thread.loadBaseline?.(envId, "thr-huge")).toBeNull();
+    expect(persistence.thread.loadCursor(envId, "thr-huge")).toBeNull();
+
+    // 3. Thread baseline LRU cap evicts oldest threads' baselines AND cursors once > 20 are saved.
+    for (let i = 1; i <= MAX_PERSISTED_THREAD_BASELINES + 2; i++) {
+      const tid = `thr-${i}`;
+      const baseline = makeThreadBaseline(tid, i);
+      persistence.thread.saveCursor(envId, tid, baseline.cursor);
+      persistence.thread.saveBaseline?.(envId, tid, baseline as never);
+    }
+    // Oldest 2 (thr-1, thr-2) were evicted (both baseline & cursor).
+    expect(persistence.thread.loadBaseline?.(envId, "thr-1")).toBeNull();
+    expect(persistence.thread.loadCursor(envId, "thr-1")).toBeNull();
+    expect(persistence.thread.loadBaseline?.(envId, "thr-2")).toBeNull();
+    expect(persistence.thread.loadCursor(envId, "thr-2")).toBeNull();
+    // Newest 20 (thr-3..thr-22) remain intact.
+    expect(persistence.thread.loadBaseline?.(envId, "thr-3")?.cursor).toEqual({ epoch: "ep-t", seq: 3 });
+    expect(persistence.thread.loadBaseline?.(envId, "thr-22")?.cursor).toEqual({
+      epoch: "ep-t",
+      seq: 22,
+    });
+  });
 });

@@ -111,7 +111,7 @@ function ProjectPickerSheet(props: {
               accessibilityRole="button"
               accessibilityLabel={gt("Close")}
               onPress={handleClose}
-              className="size-9 items-center justify-center rounded-full bg-grouped-card active:opacity-80"
+              className="size-11 items-center justify-center rounded-full bg-grouped-card active:opacity-80"
             >
               <SymbolView
                 name="xmark"
@@ -123,7 +123,7 @@ function ProjectPickerSheet(props: {
           </View>
 
           <View className="px-4 pt-3 pb-2">
-            <View className="min-h-[42px] flex-row items-center gap-2 rounded-2xl border border-input-border bg-input px-3">
+            <View className="min-h-[44px] flex-row items-center gap-2 rounded-2xl border border-input-border bg-input px-3">
               <SymbolView
                 name="magnifyingglass"
                 size={15}
@@ -138,14 +138,14 @@ function ProjectPickerSheet(props: {
                 onChangeText={setQuery}
                 autoCapitalize="none"
                 autoCorrect={false}
-                className="min-h-[40px] flex-1 border-0 bg-transparent p-0 text-sm text-foreground"
+                className="min-h-[44px] flex-1 border-0 bg-transparent p-0 text-sm text-foreground"
               />
               {query.length > 0 ? (
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={gt("Clear search")}
                   onPress={() => setQuery("")}
-                  hitSlop={8}
+                  className="size-11 items-center justify-center"
                 >
                   <SymbolView
                     name="xmark.circle.fill"
@@ -318,7 +318,7 @@ export function ThreadListFilters(
             accessibilityRole="button"
             accessibilityLabel={gt("Filter threads by project")}
             accessibilityState={{ selected: selectedProject !== undefined }}
-            hitSlop={6}
+            className="min-h-[44px] justify-center"
             onPress={() => setProjectSheetOpen(true)}
           >
             <Chip
@@ -363,7 +363,7 @@ export function ThreadListFilters(
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={gt("Reset thread filters")}
-            className="h-8 w-8 items-center justify-center"
+            className="h-11 w-11 items-center justify-center"
             onPress={() => {
               props.onEnvironmentChange(null);
               props.onProjectChange(null);

@@ -291,7 +291,7 @@ describe("ThreadHydratingShell draft handoff and localization", () => {
       // Queued confirmation strip shown
       expect(
         container.querySelector('[data-testid="hydrating-composer-queued-notice"]')?.textContent,
-      ).toContain("Message queued — sends once synced");
+      ).toContain("Message queued. Sends once synced");
     } finally {
       await act(async () => {
         root.unmount();

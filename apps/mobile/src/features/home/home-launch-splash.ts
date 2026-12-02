@@ -53,6 +53,11 @@ export function createLaunchSplashHomeRows() {
         listeners.delete(onChange);
       };
     },
+    listenerCount: () => listeners.size,
+    reset: () => {
+      holds = 0;
+      settled = false;
+    },
   };
 }
 
@@ -61,6 +66,14 @@ const homeRows = createLaunchSplashHomeRows();
 export const holdLaunchSplashForHomeRows = homeRows.hold;
 export const settleLaunchSplashHomeRows = homeRows.settle;
 export const launchSplashHomeRowsPending = homeRows.pending;
+
+export function getLaunchSplashHomeRowsListenerCountForTests(): number {
+  return homeRows.listenerCount();
+}
+
+export function resetLaunchSplashHomeRowsForTests(): void {
+  homeRows.reset();
+}
 
 export function useLaunchSplashHomeRowsPending(): boolean {
   return useSyncExternalStore(homeRows.subscribe, homeRows.pending);

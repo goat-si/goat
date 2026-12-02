@@ -52,7 +52,7 @@ export function MachinePill(props: MachinePillProps) {
       onPress={props.onPress}
       className={cn(
         "flex-row items-center gap-1.5 rounded-full border border-border bg-grouped-card active:opacity-80",
-        props.compact ? "min-h-[34px] px-2.5 py-1" : "min-h-[38px] px-3 py-1.5",
+        props.compact ? "min-h-[44px] px-2.5 py-1" : "min-h-[44px] px-3 py-1.5",
         props.active ? "border-foreground/30 bg-card" : undefined,
       )}
     >

@@ -107,6 +107,15 @@ export interface Goat2ThreadCursorPersistence {
     threadId: string,
     cursor: ThreadCursor | null,
   ) => void | Promise<void>;
+  readonly loadBaseline?: (
+    environmentId: string,
+    threadId: string,
+  ) => Goat2ThreadBaseline | null | undefined | Promise<Goat2ThreadBaseline | null | undefined>;
+  readonly saveBaseline?: (
+    environmentId: string,
+    threadId: string,
+    baseline: Goat2ThreadBaseline | null,
+  ) => void | Promise<void>;
 }
 
 export interface Goat2ThreadBaseline {
@@ -120,6 +129,8 @@ export interface SubscribeGoat2ThreadOptions {
   readonly initialState?: Goat2ThreadBaseline;
   readonly loadCursor?: Goat2ThreadCursorPersistence["loadCursor"];
   readonly saveCursor?: Goat2ThreadCursorPersistence["saveCursor"];
+  readonly loadBaseline?: Goat2ThreadCursorPersistence["loadBaseline"];
+  readonly saveBaseline?: Goat2ThreadCursorPersistence["saveBaseline"];
   readonly projectThread?: (state: Goat2ThreadState) => OrchestrationV2ThreadProjection;
 }
 
@@ -163,6 +174,10 @@ export function setDefaultGoat2ThreadCursorPersistence(
   persistence: Goat2ThreadCursorPersistence | null,
 ): void {
   defaultThreadCursorPersistence = persistence;
+}
+
+export function clearDefaultGoat2ThreadCursorStoreForTests(): void {
+  defaultThreadCursorStore.clear();
 }
 
 const isPromiseLike = <T>(value: unknown): value is PromiseLike<T> =>
@@ -361,6 +376,8 @@ export function subscribeGoat2Thread(
         const batchMs = Math.max(0, options?.textAppendBatchMs ?? TEXT_APPEND_BATCH_MS);
         const loadCursorHook = options?.loadCursor ?? defaultThreadCursorPersistence?.loadCursor;
         const saveCursorHook = options?.saveCursor ?? defaultThreadCursorPersistence?.saveCursor;
+        const loadBaselineHook = options?.loadBaseline ?? defaultThreadCursorPersistence?.loadBaseline;
+        const saveBaselineHook = options?.saveBaseline ?? defaultThreadCursorPersistence?.saveBaseline;
         const projectThread =
           options?.projectThread ??
           ((nextState: Goat2ThreadState) =>
@@ -379,8 +396,22 @@ export function subscribeGoat2Thread(
           saved !== undefined &&
           saved.cursor !== null &&
           saved.lastSequence === input.afterSequence;
+        let candidateBaseline: Goat2ThreadBaseline | undefined = options?.initialState;
+        if (!canResume && candidateBaseline === undefined && loadBaselineHook !== undefined) {
+          candidateBaseline = yield* Effect.tryPromise({
+            try: async () => {
+              const loaded = loadBaselineHook(envId, input.threadId);
+              return (
+                (isPromiseLike<Goat2ThreadBaseline | null | undefined>(loaded)
+                  ? await loaded
+                  : loaded) ?? undefined
+              );
+            },
+            catch: () => undefined,
+          }).pipe(Effect.orElseSucceed(() => undefined));
+        }
         let persistedCursor: ThreadCursor | null = null;
-        if (!canResume && options?.initialState !== undefined && loadCursorHook !== undefined) {
+        if (!canResume && candidateBaseline !== undefined && loadCursorHook !== undefined) {
           persistedCursor = yield* Effect.tryPromise({
             try: async () => {
               const loaded = loadCursorHook(envId, input.threadId);
@@ -391,12 +422,12 @@ export function subscribeGoat2Thread(
         }
         const restoredBaseline =
           !canResume &&
-          options?.initialState !== undefined &&
-          options.initialState.state.threadId === input.threadId &&
-          options.initialState.state.cursor !== null &&
-          threadCursorEquals(options.initialState.state.cursor, options.initialState.cursor) &&
-          (persistedCursor === null || threadCursorEquals(persistedCursor, options.initialState.cursor))
-            ? options.initialState
+          candidateBaseline !== undefined &&
+          candidateBaseline.state.threadId === input.threadId &&
+          candidateBaseline.state.cursor !== null &&
+          threadCursorEquals(candidateBaseline.state.cursor, candidateBaseline.cursor) &&
+          (persistedCursor === null || threadCursorEquals(persistedCursor, candidateBaseline.cursor))
+            ? candidateBaseline
             : undefined;
 
         let state: Goat2ThreadState = canResume
@@ -424,17 +455,31 @@ export function subscribeGoat2Thread(
         const emit = (item: OrchestrationV2ThreadStreamItem) => {
           if (!closed) Queue.offerUnsafe(queue, item);
         };
-        const persistCursorIfChanged = (cursor: ThreadCursor | null) => {
-          if (saveCursorHook === undefined) return;
+        const persistCursorIfChanged = (cursor: ThreadCursor | null, baselineState?: Goat2ThreadState) => {
+          if (saveCursorHook === undefined && saveBaselineHook === undefined) return;
           if (lastPersistedCursor !== undefined && threadCursorEquals(lastPersistedCursor, cursor)) return;
           lastPersistedCursor = cursor;
-          try {
-            const result = saveCursorHook(envId, input.threadId, cursor);
-            if (isPromiseLike<void>(result)) {
-              void Promise.resolve(result).catch(() => undefined);
+          if (saveCursorHook !== undefined) {
+            try {
+              const result = saveCursorHook(envId, input.threadId, cursor);
+              if (isPromiseLike<void>(result)) {
+                void Promise.resolve(result).catch(() => undefined);
+              }
+            } catch {
+              // Best-effort persistence: never fail the live thread stream.
             }
-          } catch {
-            // Best-effort persistence: never fail the live thread stream.
+          }
+          if (saveBaselineHook !== undefined) {
+            try {
+              const baseline: Goat2ThreadBaseline | null =
+                cursor !== null && baselineState !== undefined ? { cursor, state: baselineState } : null;
+              const result = saveBaselineHook(envId, input.threadId, baseline);
+              if (isPromiseLike<void>(result)) {
+                void Promise.resolve(result).catch(() => undefined);
+              }
+            } catch {
+              // Best-effort persistence: never fail the live thread stream.
+            }
           }
         };
         const saveCursor = () => {
@@ -444,7 +489,7 @@ export function subscribeGoat2Thread(
               state,
               lastSequence: sequence,
             });
-            persistCursorIfChanged(state.cursor);
+            persistCursorIfChanged(state.cursor, state);
           }
         };
         const cancelTextFlush = () => {
@@ -675,6 +720,7 @@ export function subscribeGoat2Thread(
                   );
                 }
                 state = applyThreadReset(state, frame);
+                persistCursorIfChanged(null);
                 resumed = false;
                 replayChanged = false;
                 live = false;

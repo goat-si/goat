@@ -211,8 +211,6 @@
   "9e6fea22be042adc": "Cloud-Umgebungen aktualisieren",
   "53c162d8868a1d0e": "Umgebung hinzufügen",
   "513df0df93147513": "Nachricht konnte nicht in die Warteschlange gestellt werden. Versuche es erneut.",
-  "5e80fc1f4c8593db": "Nachricht in Warteschlange — wird nach Synchronisierung gesendet",
-  "c9e77f51e8463a0d": "{count} Nachrichten in Warteschlange — werden nach Synchronisierung gesendet",
   "d5e7f90a46e86219": "Nachricht einreihen",
   "845e7f34c156ffd4": "Einreihen",
   "1d160d4ad1e53219": "Einmal erlauben",
@@ -256,5 +254,7 @@
   "b349fe760e4cbff8": "Erneut senden",
   "bf5602410d695db3": "Verwerfen",
   "1c79d42e902ff431": "Erneut versuchen",
-  "c973d06f95b98ca3": "{position} von {total}"
+  "c973d06f95b98ca3": "{position} von {total}",
+  "dcfd739e710b280d": "Nachricht in Warteschlange. Wird nach Synchronisierung gesendet",
+  "4b5d325d72564f96": "{count} Nachrichten in Warteschlange. Werden nach Synchronisierung gesendet"
 }

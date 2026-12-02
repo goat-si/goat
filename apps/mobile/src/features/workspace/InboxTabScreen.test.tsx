@@ -517,7 +517,10 @@ describe("InboxTabScreen 30-machine Grouped Inbox", () => {
       vi.advanceTimersByTime(INLINE_APPROVAL_UNDO_MS);
     });
     expect(mocks.onRespond).toHaveBeenCalledOnce();
-    expect(mocks.onRespond).toHaveBeenCalledWith("req-1", "decline");
+    expect(mocks.onRespond).toHaveBeenCalledWith("req-1", "decline", {
+      itemId: "item-1",
+      allowUnfocused: true,
+    });
 
     act(() => root.unmount());
     vi.useRealTimers();
@@ -574,6 +577,237 @@ describe("InboxTabScreen 30-machine Grouped Inbox", () => {
 
     act(() => root.unmount());
     mocks.errorsById = {};
+    vi.useRealTimers();
+  });
+
+  it("keeps independent 3.5s undo timers for rapid Row 1 + Row 2 approvals and commits both cleanly", () => {
+    vi.useFakeTimers();
+    mocks.summaryCount = 2;
+    mocks.queue = [
+      {
+        id: "item-1",
+        kind: "approval",
+        ref: { environmentId: EnvironmentId.make("env-mac"), threadId: ThreadId.make("t-1") },
+        routing: { routedTo: "person", threadTitle: "Release bot" },
+        request: {
+          requestId: "req-1",
+          appName: "Allow deploy",
+          detail: "git push origin main",
+          requestKind: "command",
+        },
+      },
+      {
+        id: "item-2",
+        kind: "approval",
+        ref: { environmentId: EnvironmentId.make("env-mac"), threadId: ThreadId.make("t-2") },
+        routing: { routedTo: "person", threadTitle: "Build bot" },
+        request: {
+          requestId: "req-2",
+          appName: "Allow test run",
+          detail: "pnpm test",
+          requestKind: "command",
+        },
+      },
+    ];
+
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    act(() => {
+      root.render(<InboxTabScreen onOpenAccountMenu={() => {}} />);
+    });
+
+    // Expand Row 1 and approve -> Row 1 staged, Row 2 auto-expanded
+    act(() => {
+      (host.querySelector('[data-testid="inbox-group-row-item-1"]') as HTMLButtonElement).click();
+    });
+    act(() => {
+      (
+        host.querySelector('[data-testid="inbox-inline-approve-item-1"]') as HTMLButtonElement
+      ).click();
+    });
+    expect(host.querySelector('[data-testid="inbox-inline-undo-item-1"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="inbox-group-expanded-item-2"]')).not.toBeNull();
+
+    // 1 second later, decline Row 2 -> BOTH rows show independent undo banners, neither committed yet
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+    act(() => {
+      (
+        host.querySelector('[data-testid="inbox-inline-decline-item-2"]') as HTMLButtonElement
+      ).click();
+    });
+    expect(host.querySelector('[data-testid="inbox-inline-undo-item-1"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="inbox-inline-undo-item-2"]')).not.toBeNull();
+    expect(mocks.onRespond).not.toHaveBeenCalled();
+
+    // After 2.5s more (3.5s total for Row 1): Row 1 commits, Row 2 still in undo window
+    act(() => {
+      vi.advanceTimersByTime(INLINE_APPROVAL_UNDO_MS - 1_000);
+    });
+    expect(mocks.onRespond).toHaveBeenCalledTimes(1);
+    expect(mocks.onRespond).toHaveBeenNthCalledWith(1, "req-1", "accept", {
+      itemId: "item-1",
+      allowUnfocused: true,
+    });
+    expect(host.querySelector('[data-testid="inbox-inline-undo-item-2"]')).not.toBeNull();
+
+    // After 1s more (3.5s total for Row 2): Row 2 commits independently
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(mocks.onRespond).toHaveBeenCalledTimes(2);
+    expect(mocks.onRespond).toHaveBeenNthCalledWith(2, "req-2", "decline", {
+      itemId: "item-2",
+      allowUnfocused: true,
+    });
+
+    act(() => root.unmount());
+    vi.useRealTimers();
+  });
+
+  it("cancels only Row 1 on Undo while Row 2 keeps its independent timer and commits", () => {
+    vi.useFakeTimers();
+    mocks.summaryCount = 2;
+    mocks.queue = [
+      {
+        id: "item-1",
+        kind: "approval",
+        ref: { environmentId: EnvironmentId.make("env-mac"), threadId: ThreadId.make("t-1") },
+        routing: { routedTo: "person", threadTitle: "Release bot" },
+        request: {
+          requestId: "req-1",
+          appName: "Allow deploy",
+          detail: "git push origin main",
+          requestKind: "command",
+        },
+      },
+      {
+        id: "item-2",
+        kind: "approval",
+        ref: { environmentId: EnvironmentId.make("env-mac"), threadId: ThreadId.make("t-2") },
+        routing: { routedTo: "person", threadTitle: "Build bot" },
+        request: {
+          requestId: "req-2",
+          appName: "Allow test run",
+          detail: "pnpm test",
+          requestKind: "command",
+        },
+      },
+    ];
+
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    act(() => {
+      root.render(<InboxTabScreen onOpenAccountMenu={() => {}} />);
+    });
+
+    act(() => {
+      (host.querySelector('[data-testid="inbox-group-row-item-1"]') as HTMLButtonElement).click();
+    });
+    act(() => {
+      (
+        host.querySelector('[data-testid="inbox-inline-approve-item-1"]') as HTMLButtonElement
+      ).click();
+    });
+    act(() => {
+      (
+        host.querySelector('[data-testid="inbox-inline-decline-item-2"]') as HTMLButtonElement
+      ).click();
+    });
+
+    // Undo Row 1 only
+    act(() => {
+      (
+        host.querySelector('[data-testid="inbox-inline-undo-button-item-1"]') as HTMLButtonElement
+      ).click();
+    });
+    expect(host.querySelector('[data-testid="inbox-group-expanded-item-1"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="inbox-inline-undo-item-2"]')).not.toBeNull();
+
+    // Advance past undo window -> ONLY Row 2 commits
+    act(() => {
+      vi.advanceTimersByTime(INLINE_APPROVAL_UNDO_MS + 100);
+    });
+    expect(mocks.onRespond).toHaveBeenCalledTimes(1);
+    expect(mocks.onRespond).toHaveBeenCalledWith("req-2", "decline", {
+      itemId: "item-2",
+      allowUnfocused: true,
+    });
+
+    act(() => root.unmount());
+    vi.useRealTimers();
+  });
+
+  it("flushes all pending staged approvals on unmount/tab switch with allowUnfocused and zero double-dispatch", () => {
+    vi.useFakeTimers();
+    mocks.summaryCount = 2;
+    mocks.queue = [
+      {
+        id: "item-1",
+        kind: "approval",
+        ref: { environmentId: EnvironmentId.make("env-mac"), threadId: ThreadId.make("t-1") },
+        routing: { routedTo: "person", threadTitle: "Release bot" },
+        request: {
+          requestId: "req-1",
+          appName: "Allow deploy",
+          detail: "git push origin main",
+          requestKind: "command",
+        },
+      },
+      {
+        id: "item-2",
+        kind: "approval",
+        ref: { environmentId: EnvironmentId.make("env-mac"), threadId: ThreadId.make("t-2") },
+        routing: { routedTo: "person", threadTitle: "Build bot" },
+        request: {
+          requestId: "req-2",
+          appName: "Allow test run",
+          detail: "pnpm test",
+          requestKind: "command",
+        },
+      },
+    ];
+
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    act(() => {
+      root.render(<InboxTabScreen onOpenAccountMenu={() => {}} />);
+    });
+
+    act(() => {
+      (host.querySelector('[data-testid="inbox-group-row-item-1"]') as HTMLButtonElement).click();
+    });
+    act(() => {
+      (
+        host.querySelector('[data-testid="inbox-inline-approve-item-1"]') as HTMLButtonElement
+      ).click();
+    });
+    act(() => {
+      (
+        host.querySelector('[data-testid="inbox-inline-decline-item-2"]') as HTMLButtonElement
+      ).click();
+    });
+    expect(mocks.onRespond).not.toHaveBeenCalled();
+
+    // Unmount (same lifecycle as switching tabs when inboxVisible flips false)
+    act(() => root.unmount());
+
+    expect(mocks.onRespond).toHaveBeenCalledTimes(2);
+    expect(mocks.onRespond).toHaveBeenNthCalledWith(1, "req-1", "accept", {
+      itemId: "item-1",
+      allowUnfocused: true,
+    });
+    expect(mocks.onRespond).toHaveBeenNthCalledWith(2, "req-2", "decline", {
+      itemId: "item-2",
+      allowUnfocused: true,
+    });
+
+    // Advancing timers after flush must NOT double-dispatch!
+    act(() => {
+      vi.advanceTimersByTime(INLINE_APPROVAL_UNDO_MS * 2);
+    });
+    expect(mocks.onRespond).toHaveBeenCalledTimes(2);
     vi.useRealTimers();
   });
 });

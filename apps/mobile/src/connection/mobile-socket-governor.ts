@@ -39,7 +39,7 @@ export function isPenOverCapClose(code: number, reason?: string): boolean {
 
 export type MobileSocketRole = "home" | "direct";
 export type MobileSocketRouteKind = "lan" | "relay";
-export type MobileMachineInterestLevel = "visible" | "focus" | "none";
+export type MobileMachineInterestLevel = "visible" | "focus" | "summary";
 export type MobileAppForegroundState = "active" | "inactive" | "background";
 
 export interface GovernedMachineRef {
@@ -124,7 +124,7 @@ export function idleCloseMsForRoute(routeKind: MobileSocketRouteKind): number {
  * Enforces the 30-host hybrid mobile topology:
  * - Hard cap: `active_mobile_sockets <= 2` (Socket #1 persistent Home/Hub + max 1 ephemeral Direct Pen 2 upgrade).
  * - Direct Socket #2 idle timers: 60s relay / 300s LAN, 15s grace on machine switch, 30s in background.
- * - Machine-interest coordination (`visible` / `focus` / `none`) and `open_machine`.
+ * - Machine-interest coordination (`visible` / `focus` / `summary`) and `open_machine`.
  * - Full Jitter reconnect backoff per machine reset ONLY after >= 30s healthy uptime.
  * - Zero 60s N-way `checkBetterRoutes` polling loops.
  */
@@ -309,7 +309,7 @@ export function createMobileSocketGovernor(
       if (previous !== null) {
         const demotedLevel: MobileMachineInterestLevel = visibleMachines.has(previous.nodeId)
           ? "visible"
-          : "none";
+          : "summary";
         emitInterest(previous, demotedLevel);
       }
 
@@ -337,7 +337,7 @@ export function createMobileSocketGovernor(
 
       for (const [nodeId, prevMachine] of visibleMachines) {
         if (!nextMap.has(nodeId) && focusedMachine?.nodeId !== nodeId) {
-          emitInterest(prevMachine, "none");
+          emitInterest(prevMachine, "summary");
         }
       }
       for (const [nodeId, nextMachine] of nextMap) {

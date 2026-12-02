@@ -32,6 +32,7 @@ import {
   WorkspaceSlotOptionsContext,
 } from "../../native/v5-workspace-context";
 import { useCompactWorkspaceTabs, useSystemWorkspaceTabBar } from "./useSystemWorkspaceTabBar";
+import { RenderErrorBoundary } from "../../components/RenderErrorBoundary";
 import { useControlTheme } from "../../components/ui/useControlTheme";
 import { useDeviceType } from "../../native/native-layout-metrics";
 import { WorkspaceSidebarTabs } from "./WorkspaceSidebarTabs";
@@ -42,10 +43,19 @@ type SlotWorkspace = NonNullable<ReturnType<typeof useWorkspaceTabs>>;
 type TabDestination = WorkspaceTab | "settings";
 type RenderTab = (workspace: SlotWorkspace, prewarming: boolean) => ReactNode;
 
+function RetainedWorkspaceTabBody(props: {
+  readonly workspace: SlotWorkspace;
+  readonly prewarming: boolean;
+  readonly render: RenderTab;
+}) {
+  return props.render(props.workspace, props.prewarming);
+}
+
 /** Retain each native controller tree; removing its root can leave RNS's stack empty. */
 function RetainedWorkspaceTab(props: {
   readonly destination: TabDestination;
   readonly active: boolean;
+  readonly immediate: boolean;
   readonly prewarm: boolean;
   readonly ready: boolean;
   readonly identity: string;
@@ -53,7 +63,7 @@ function RetainedWorkspaceTab(props: {
   readonly children: RenderTab;
 }) {
   const workspace = useWorkspaceTabs()!;
-  const { active, children, destination, identity, prewarm, ready, setReady } = props;
+  const { active, children, destination, identity, immediate, prewarm, ready, setReady } = props;
   const [content, setContent] = useState(
     active ? { source: workspace, workspace, children, prewarming: false } : null,
   );
@@ -104,20 +114,27 @@ function RetainedWorkspaceTab(props: {
   );
   // oxlint-disable-next-line goat/react-effect-budget -- keeps the outgoing tab visible until native options settle
   useLayoutEffect(() => {
-    if (!active || ready) return;
+    if (immediate || !active || ready) return;
     const frame = requestAnimationFrame(() => setReady(identity, true));
     return () => cancelAnimationFrame(frame);
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- new header options re-arm the frame
-  }, [active, ready, identity, optionsByRoute, setReady]);
+  }, [immediate, active, ready, identity, optionsByRoute, setReady]);
 
   // oxlint-disable-next-line goat/react-effect-budget -- a removed or reassigned slot must mount again
   useLayoutEffect(() => () => setReady(identity, false), [identity, setReady]);
   // Built apart from the providers: a header option write re-renders their readers, not the tab.
-  const body = content ? content.children(content.workspace, content.prewarming) : null;
   return content ? (
     <NativeWorkspaceTabActivityContext value={activity}>
       <WorkspaceSlotOptionsContext value={slotOptions}>
-        <WorkspaceTabsContext value={content.workspace}>{body}</WorkspaceTabsContext>
+        <WorkspaceTabsContext value={content.workspace}>
+          <RenderErrorBoundary resetKeys={[identity]}>
+            <RetainedWorkspaceTabBody
+              workspace={content.workspace}
+              prewarming={content.prewarming}
+              render={content.children}
+            />
+          </RenderErrorBoundary>
+        </WorkspaceTabsContext>
       </WorkspaceSlotOptionsContext>
     </NativeWorkspaceTabActivityContext>
   ) : null;
@@ -171,7 +188,7 @@ export function WorkspaceNativeTabs(props: {
   // A native slot can be reused by a different destination when a tab is enabled or disabled.
   const retainedController = slots.find(({ identity }) => identity === shownController?.identity);
   const visibleController =
-    selectedController && readySlots.has(selectedController.identity)
+    selectedController && (compactTabs || readySlots.has(selectedController.identity))
       ? selectedController
       : (retainedController ?? selectedController);
   if (visibleController?.identity !== shownController?.identity) {
@@ -224,7 +241,7 @@ export function WorkspaceNativeTabs(props: {
               // Stable slot controllers keep UIKit's stacks attached when a section moves into Settings.
               key={slot}
               screenKey={slot}
-              preventNativeSelection={!ready && slot !== visibleScreenKey}
+              preventNativeSelection={!compactTabs && !ready && slot !== visibleScreenKey}
               title=""
               tabBarItemAccessibilityLabel={settings ? "Settings" : WORKSPACE_TAB_LABELS[tab]}
               ios={{
@@ -243,8 +260,9 @@ export function WorkspaceNativeTabs(props: {
                 destination={destination}
                 identity={identity}
                 active={slot === selectedScreenKey}
+                immediate={compactTabs}
                 prewarm={prewarm && layout.usesSplitView && destination !== "library" && destination !== "inbox"}
-                ready={ready}
+                ready={compactTabs || ready}
                 setReady={setReady}
               >
                 {props.children}

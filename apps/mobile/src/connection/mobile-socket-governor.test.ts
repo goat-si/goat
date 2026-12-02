@@ -144,7 +144,7 @@ describe("MobileSocketGovernor", () => {
     gov.dispose();
   });
 
-  it("coordinates set_machine_interest (visible / focus / none) and open_machine", () => {
+  it("coordinates set_machine_interest (visible / focus / summary) and open_machine without ever emitting none", () => {
     const interests: Array<{ nodeId: string; level: string }> = [];
     const opened: Array<string> = [];
     const gov = createMobileSocketGovernor({
@@ -174,9 +174,15 @@ describe("MobileSocketGovernor", () => {
       { nodeId: "m-3", level: "focus" },
     ]);
 
-    // Removing m2 from visible sends none; m3 stays focused.
+    // Removing m2 from visible sends summary (never "none"); m3 stays focused.
     gov.setVisibleMachines([m1]);
-    expect(interests.at(-1)).toEqual({ nodeId: "m-2", level: "none" });
+    expect(interests.at(-1)).toEqual({ nodeId: "m-2", level: "summary" });
+
+    // Unfocusing non-visible m3 demotes m3 to summary (never "none").
+    gov.focusMachine(null);
+    expect(interests.at(-1)).toEqual({ nodeId: "m-3", level: "summary" });
+
+    expect(interests.every((entry) => entry.level !== "none")).toBe(true);
     gov.dispose();
   });
 

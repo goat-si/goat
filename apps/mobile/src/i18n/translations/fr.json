@@ -211,8 +211,6 @@
   "9e6fea22be042adc": "Actualiser les environnements cloud",
   "53c162d8868a1d0e": "Ajouter un environnement",
   "513df0df93147513": "Impossible de mettre le message en file d'attente. Réessayez.",
-  "5e80fc1f4c8593db": "Message en file d'attente — envoyé dès la synchronisation",
-  "c9e77f51e8463a0d": "{count} messages en file d'attente — envoyés dès la synchronisation",
   "d5e7f90a46e86219": "Mettre le message en file d'attente",
   "845e7f34c156ffd4": "En file",
   "1d160d4ad1e53219": "Autoriser une fois",
@@ -256,5 +254,7 @@
   "b349fe760e4cbff8": "Renvoyer",
   "bf5602410d695db3": "Ignorer",
   "1c79d42e902ff431": "Réessayer",
-  "c973d06f95b98ca3": "{position} sur {total}"
+  "c973d06f95b98ca3": "{position} sur {total}",
+  "dcfd739e710b280d": "Message en file d'attente. Envoyé dès la synchronisation",
+  "4b5d325d72564f96": "{count} messages en file d'attente. Envoyés dès la synchronisation"
 }

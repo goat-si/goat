@@ -15,15 +15,19 @@ import { Goat2PenConnectionTarget, type PreparedConnection } from "../connection
 import { applyOrchestrationV2ProjectionEvent } from "../state/orchestrationV2Projection.ts";
 import { hasMissingPendingRequestCard } from "../state/threadPendingRequestCache.ts";
 import { makeGoat2RpcSession } from "./session.ts";
+import { registerGoat2Methods } from "./shellMethod.ts";
 import {
+  clearDefaultGoat2ThreadCursorStoreForTests,
   createGoat2ThreadCursorStore,
   DEFAULT_THREAD_PAGE_LIMIT,
   GOAT2_LOAD_EARLIER_THREAD_HISTORY_METHOD,
   loadEarlierGoat2ThreadHistory,
   MAX_IN_MEMORY_THREAD_LINES,
   readGoat2ThreadPage,
+  setDefaultGoat2ThreadCursorPersistence,
   subscribeGoat2Thread,
   TEXT_APPEND_BATCH_MS,
+  type Goat2ThreadBaseline,
 } from "./threadMethod.ts";
 import { applyThreadEvent, emptyThreadState } from "./threadProjection.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
@@ -1453,5 +1457,199 @@ describe("subscribeGoat2Thread", () => {
       event: { type: "message.updated", payload: { text: "Final authoritative text", streaming: false } },
     });
     expect(persisted.at(-1)).toEqual({ epoch: "ep-persist", seq: 5 });
+  });
+
+  it("persists and restores cold-start thread cursor + baseline through registerGoat2Methods default persistence, falling back safely on mismatch or missing baseline", async () => {
+    const savedCursors = new Map<string, import("@goat2/contracts-rs").ThreadCursor>();
+    const savedBaselines = new Map<string, Goat2ThreadBaseline>();
+    const keyOf = (envId: string, threadId: string) => `${envId}:${threadId}`;
+    const coldTid = ThreadId.make("t-cold-roundtrip");
+
+    const allLines: ReadonlyArray<LogLine> = [
+      createdLine(1),
+      line(2, {
+        type: "item.completed",
+        runId: "run-1",
+        item: {
+          ...baseItem("prior-msg", 0, "run-1"),
+          threadId: coldTid,
+          type: "assistant_message",
+          messageId: "prior-msg",
+          text: "Saved before restart",
+          streaming: false,
+        },
+        engineLocator: null,
+        v: 1,
+        seq: 2,
+        at: AT,
+      }),
+      line(3, {
+        type: "item.completed",
+        runId: "run-2",
+        item: {
+          ...baseItem("delta-msg", 1, "run-2"),
+          threadId: coldTid,
+          type: "assistant_message",
+          messageId: "delta-msg",
+          text: "Arrived after restart",
+          streaming: false,
+        },
+        engineLocator: null,
+        v: 1,
+        seq: 3,
+        at: AT2,
+      }),
+    ];
+
+    const makeDeltaHost = (linesAvailable: ReadonlyArray<LogLine>, caughtUpSeq: number) =>
+      makeHostDouble({
+        hello: {
+          type: "phone_hello",
+          hello: { protocolVersion: 1, minProtocolVersion: 1, capabilities: [], hostVersion: "test" },
+          environmentId: "env-cold-thread",
+          label: "Cold Thread Host",
+          phoneId: "abcdefghijklmnopqrstuvwxyz",
+        },
+        subscriptions: {
+          subscribe_thread: (frame) => {
+            const afterSeq = frame.after?.seq ?? 0;
+            return [
+              ...linesAvailable
+                .filter((l) => l.seq > afterSeq)
+                .map((l) => ({ type: "thread_event" as const, threadId: coldTid, line: l })),
+              { type: "thread_caught_up" as const, threadId: coldTid, cursor: { epoch: "ep-cold", seq: caughtUpSeq } },
+            ];
+          },
+        },
+      });
+
+    setDefaultGoat2ThreadCursorPersistence({
+      loadCursor: (envId, threadId) => savedCursors.get(keyOf(envId, threadId)) ?? null,
+      saveCursor: (envId, threadId, cursor) => {
+        if (cursor === null) savedCursors.delete(keyOf(envId, threadId));
+        else savedCursors.set(keyOf(envId, threadId), cursor);
+      },
+      loadBaseline: (envId, threadId) => savedBaselines.get(keyOf(envId, threadId)) ?? null,
+      saveBaseline: (envId, threadId, baseline) => {
+        if (baseline === null) savedBaselines.delete(keyOf(envId, threadId));
+        else savedBaselines.set(keyOf(envId, threadId), baseline);
+      },
+    });
+
+    try {
+      const methods = registerGoat2Methods();
+
+      // Session 1: subscribe via registerGoat2Methods() persists both cursor and baseline.
+      const host1 = makeDeltaHost(allLines.slice(0, 2), 2);
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const wire = yield* makeGoat2Wire(host1.socket);
+            yield* Stream.runCollect(
+              Stream.take(
+                methods[ORCHESTRATION_V2_WS_METHODS.subscribeThread](wire, {
+                  threadId: coldTid,
+                  acceptBoundedSnapshot: true,
+                }),
+                2,
+              ),
+            );
+          }),
+        ).pipe(Effect.timeout("10 seconds")),
+      );
+      expect(savedCursors.get(keyOf("env-cold-thread", coldTid))).toEqual({ epoch: "ep-cold", seq: 2 });
+      expect(savedBaselines.get(keyOf("env-cold-thread", coldTid))?.cursor).toEqual({ epoch: "ep-cold", seq: 2 });
+
+      // Simulate cold process restart by clearing the in-memory cursorStore.
+      clearDefaultGoat2ThreadCursorStoreForTests();
+
+      // Session 2: cold start via registerGoat2Methods() (no afterSequence, no explicit options!)
+      // sends `after: { epoch: "ep-cold", seq: 2 }` and preserves prior-msg while merging delta-msg!
+      const host2 = makeDeltaHost(allLines, 3);
+      const session2 = await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const wire = yield* makeGoat2Wire(host2.socket);
+            const items = Array.from(
+              yield* Stream.runCollect(
+                Stream.take(
+                  methods[ORCHESTRATION_V2_WS_METHODS.subscribeThread](wire, {
+                    threadId: coldTid,
+                    acceptBoundedSnapshot: true,
+                  }),
+                  2,
+                ),
+              ),
+            );
+            return { sub: host2.sent.find((f) => f.type === "subscribe_thread"), items };
+          }),
+        ).pipe(Effect.timeout("10 seconds")),
+      );
+      expect(session2.sub).toMatchObject({
+        type: "subscribe_thread",
+        threadId: coldTid,
+        after: { epoch: "ep-cold", seq: 2 },
+      });
+      expect(session2.items[0]?.kind).toBe("snapshot");
+      if (session2.items[0]?.kind === "snapshot") {
+        expect(session2.items[0].projection.turnItems.map((i) => i.id)).toEqual(["prior-msg", "delta-msg"]);
+      }
+
+      // Mismatched cursor vs baseline falls back to after: null (full snapshot).
+      savedCursors.set(keyOf("env-cold-thread", coldTid), { epoch: "ep-cold", seq: 99 });
+      const hostMismatch = makeDeltaHost(allLines, 3);
+      const mismatchOut = await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const wire = yield* makeGoat2Wire(hostMismatch.socket);
+            const items = Array.from(
+              yield* Stream.runCollect(
+                Stream.take(
+                  methods[ORCHESTRATION_V2_WS_METHODS.subscribeThread](wire, {
+                    threadId: coldTid,
+                    acceptBoundedSnapshot: true,
+                  }),
+                  2,
+                ),
+              ),
+            );
+            return { sub: hostMismatch.sent.find((f) => f.type === "subscribe_thread"), items };
+          }),
+        ).pipe(Effect.timeout("10 seconds")),
+      );
+      expect(mismatchOut.sub).toMatchObject({ type: "subscribe_thread", after: null });
+      if (mismatchOut.items[0]?.kind === "snapshot") {
+        expect(mismatchOut.items[0].projection.turnItems.map((i) => i.id)).toEqual(["prior-msg", "delta-msg"]);
+      }
+
+      // Missing baseline falls back to after: null (full snapshot).
+      savedBaselines.delete(keyOf("env-cold-thread", coldTid));
+      const hostMissing = makeDeltaHost(allLines, 3);
+      const missingOut = await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const wire = yield* makeGoat2Wire(hostMissing.socket);
+            const items = Array.from(
+              yield* Stream.runCollect(
+                Stream.take(
+                  methods[ORCHESTRATION_V2_WS_METHODS.subscribeThread](wire, {
+                    threadId: coldTid,
+                    acceptBoundedSnapshot: true,
+                  }),
+                  2,
+                ),
+              ),
+            );
+            return { sub: hostMissing.sent.find((f) => f.type === "subscribe_thread"), items };
+          }),
+        ).pipe(Effect.timeout("10 seconds")),
+      );
+      expect(missingOut.sub).toMatchObject({ type: "subscribe_thread", after: null });
+      if (missingOut.items[0]?.kind === "snapshot") {
+        expect(missingOut.items[0].projection.turnItems.map((i) => i.id)).toEqual(["prior-msg", "delta-msg"]);
+      }
+    } finally {
+      setDefaultGoat2ThreadCursorPersistence(null);
+    }
   });
 });

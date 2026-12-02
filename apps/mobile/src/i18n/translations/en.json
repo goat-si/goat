@@ -211,8 +211,6 @@
   "9e6fea22be042adc": "Refresh cloud environments",
   "53c162d8868a1d0e": "Add environment",
   "513df0df93147513": "Could not queue message. Try again.",
-  "5e80fc1f4c8593db": "Message queued — sends once synced",
-  "c9e77f51e8463a0d": "{count} messages queued — sends once synced",
   "d5e7f90a46e86219": "Queue message",
   "845e7f34c156ffd4": "Queue",
   "1d160d4ad1e53219": "Allow once",
@@ -256,5 +254,7 @@
   "b349fe760e4cbff8": "Resend",
   "bf5602410d695db3": "Discard",
   "1c79d42e902ff431": "Retry",
-  "c973d06f95b98ca3": "{position} of {total}"
+  "c973d06f95b98ca3": "{position} of {total}",
+  "dcfd739e710b280d": "Message queued. Sends once synced",
+  "4b5d325d72564f96": "{count} messages queued. Sends once synced"
 }

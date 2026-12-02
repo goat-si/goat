@@ -159,6 +159,18 @@ export function useDecisionInbox(
   const canOperateThread =
     useEnvironmentScope(current?.ref.environmentId ?? null, AuthOrchestrationOperateScope) &&
     !paused;
+  const isItemPaused = useCallback(
+    (item: DecisionItem) => (item.id === currentId ? paused : unresolved(item)),
+    [currentId, paused, unresolved],
+  );
+  const canOperateItem = useCallback(
+    (item: DecisionItem) =>
+      item.id === currentId
+        ? canOperateThread
+        : readEnvironmentScope(item.ref.environmentId, AuthOrchestrationOperateScope) &&
+          !unresolved(item),
+    [currentId, canOperateThread, unresolved],
+  );
   const drafts =
     current?.kind === "user_input"
       ? seedUserInputDraftAnswers(current.request.questions, draftsById[current.id] ?? {})
@@ -209,8 +221,11 @@ export function useDecisionInbox(
     setSkippedIds,
   ]);
 
-  function readActionItem(id: string): DecisionItem | undefined {
-    if (!isFocused()) return undefined;
+  function readActionItem(
+    id: string,
+    options?: { readonly allowUnfocused?: boolean },
+  ): DecisionItem | undefined {
+    if (!options?.allowUnfocused && !isFocused()) return undefined;
     const latest = registry.get(decisionInbox.itemsAtom);
     const item = latest.items.find((entry) => entry.id === id);
     if (
@@ -263,9 +278,14 @@ export function useDecisionInbox(
     }
   }
 
-  async function onRespond(requestId: RuntimeRequestId, decision: ProviderApprovalDecision) {
-    if (current === null || inFlight.current.has(current.id)) return;
-    const item = readActionItem(current.id);
+  async function onRespond(
+    requestId: RuntimeRequestId,
+    decision: ProviderApprovalDecision,
+    options?: { readonly itemId?: string; readonly allowUnfocused?: boolean },
+  ) {
+    const targetId = options?.itemId ?? current?.id ?? null;
+    if (targetId === null || inFlight.current.has(targetId)) return;
+    const item = readActionItem(targetId, { allowUnfocused: options?.allowUnfocused });
     if (item?.kind !== "approval" || item.request.requestId !== requestId) return;
     const choices: ReadonlyArray<ProviderApprovalDecision> = item.request.options?.map(
       (option) => option.decision,
@@ -428,6 +448,8 @@ export function useDecisionInbox(
     drafts,
     answers,
     canOperateThread,
+    canOperateItem,
+    isItemPaused,
     error: currentId === null ? null : (errorsById[currentId] ?? null),
     skip,
     retry,

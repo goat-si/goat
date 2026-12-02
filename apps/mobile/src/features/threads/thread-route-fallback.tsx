@@ -135,9 +135,9 @@ export function ThreadHydratingShell(props: {
         setLocalFallbackDraft("");
       }
       setQueuedCount((count) => count + 1);
+      setQueueing(false);
     } catch {
       setQueueError(gt("Could not queue message. Try again."));
-    } finally {
       setQueueing(false);
     }
   };
@@ -170,8 +170,8 @@ export function ThreadHydratingShell(props: {
             >
               <Text className="font-goat-medium text-xs text-foreground-muted">
                 {queuedCount === 1
-                  ? gt("Message queued — sends once synced")
-                  : gt("{count} messages queued — sends once synced", { count: queuedCount })}
+                  ? gt("Message queued. Sends once synced")
+                  : gt("{count} messages queued. Sends once synced", { count: queuedCount })}
               </Text>
             </View>
           ) : null}
@@ -183,7 +183,7 @@ export function ThreadHydratingShell(props: {
           <View className="flex-row items-end gap-2 rounded-card border border-composer-border bg-composer-surface px-3.5 py-2">
             <TextInput
               accessibilityLabel={gt("Message composer")}
-              className="min-h-[36px] flex-1 font-sans text-sm text-foreground"
+              className="min-h-[44px] flex-1 font-sans text-sm text-foreground"
               multiline
               onChangeText={handleChangeText}
               placeholder={gt("Message…")}
@@ -199,7 +199,7 @@ export function ThreadHydratingShell(props: {
                 disabled={!canQueue}
                 onPress={() => void handleQueueMessage()}
                 className={cn(
-                  "min-h-[36px] items-center justify-center rounded-full px-3.5 py-1.5 active:opacity-80",
+                  "min-h-[44px] items-center justify-center rounded-full px-3.5 py-1.5 active:opacity-80",
                   canQueue ? "bg-primary" : "bg-grouped-card opacity-50",
                 )}
               >

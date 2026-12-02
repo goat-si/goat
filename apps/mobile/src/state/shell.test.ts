@@ -27,6 +27,8 @@ const mocks = vi.hoisted(() => ({
     EnvironmentId,
     Atom.Writable<AsyncResult.AsyncResult<SupervisorConnectionState, never>>
   >(),
+  touchedShellEnvIds: new Set<EnvironmentId>(),
+  touchedConnEnvIds: new Set<EnvironmentId>(),
 }));
 
 vi.mock("../connection/runtime", () => ({
@@ -46,6 +48,7 @@ vi.mock("@goat/client-runtime/state/shell", async () => {
     createEnvironmentShellAtoms: () => ({
       stateAtom: () => Atom.make(AsyncResult.success(actual.EMPTY_SHELL_STATE)),
       stateValueAtom: (environmentId: EnvironmentId) => {
+        mocks.touchedShellEnvIds.add(environmentId);
         let atom = mocks.shellStateAtoms.get(environmentId);
         if (!atom) {
           atom = Atom.make<EnvironmentShellState>(actual.EMPTY_SHELL_STATE);
@@ -70,6 +73,7 @@ vi.mock("../connection/catalog", () => ({
       return mocks.catalogAtom;
     },
     stateAtom: (environmentId: EnvironmentId) => {
+      mocks.touchedConnEnvIds.add(environmentId);
       let atom = mocks.connStateAtoms.get(environmentId);
       if (!atom) {
         atom = Atom.make<AsyncResult.AsyncResult<SupervisorConnectionState, never>>(
@@ -110,6 +114,7 @@ import {
   hotShellThreadShellsAtom,
   installHotShellPersistence,
   mapHotShellMachineToWorkspaceEnvironment,
+  MAX_LIVE_MACHINES,
   persistHotShellSnapshot,
   refreshHotShellSnapshotAtom,
   seedShellCursorFromHotShell,
@@ -185,6 +190,8 @@ describe("shell L1 hot-shell persistence and focus propagation", () => {
     mocks.setVisibleMobileMachines.mockReset();
     mocks.shellStateAtoms.clear();
     mocks.connStateAtoms.clear();
+    mocks.touchedShellEnvIds.clear();
+    mocks.touchedConnEnvIds.clear();
     mocks.catalogAtom = Atom.make<EnvironmentCatalogState>({ isReady: true, entries: new Map() });
     resetHotShellStoreForTests();
   });
@@ -553,6 +560,109 @@ describe("shell L1 hot-shell persistence and focus propagation", () => {
         ThreadId.make("thread-a1"),
         ThreadId.make("thread-b1"),
       ]);
+    } finally {
+      dispose();
+      registry.dispose();
+    }
+  });
+
+  it("caps Frame-0 hot-shell persistence to <= MAX_LIVE_MACHINES shell/connection atoms across 30 machines while preserving non-live peers", () => {
+    const registry = AtomRegistry.make();
+    const envIds = Array.from({ length: 30 }, (_, index) => EnvironmentId.make(`machine-${index}`));
+    const catalogEntries = new Map(
+      envIds.map((envId, index) => [
+        envId,
+        {
+          target: new PrimaryConnectionTarget({
+            environmentId: envId,
+            label: `Host ${index}`,
+            httpBaseUrl: `https://host-${index}.example.test`,
+            wsBaseUrl: `wss://host-${index}.example.test`,
+          }),
+          enabled: true,
+          profile: Option.none(),
+        },
+      ]),
+    );
+
+    const peer25 = envIds[25]!;
+    const peer26 = envIds[26]!;
+    writeHotShellSnapshotSync({
+      schemaVersion: HOT_SHELL_SCHEMA_VERSION,
+      savedAt: 1_700_000_000_000,
+      lastRoute: "Home",
+      activeMachineId: String(envIds[0]!),
+      machines: envIds.map((envId, index) => ({
+        id: String(envId),
+        name: `Host ${index}`,
+        status: index === 25 ? "offline" : "sleeping",
+        route: "direct",
+        waiting: index === 25 ? 2 : 0,
+        running: index === 25 ? 1 : 0,
+        unread: index === 25 ? 3 : 0,
+        lastActivityMs: index === 25 ? 1_700_000_000_900 : 1_700_000_000_100,
+        summarySeq: index === 25 ? 77 : index,
+      })),
+      cards: [
+        {
+          environmentId: String(peer25),
+          threadId: "thread-peer-25",
+          projectId: "proj-25",
+          title: "Cached non-live task",
+          status: "waiting",
+          updatedAtMs: 1_700_000_000_900,
+          preview: "Preserved without mounting shell stream",
+        },
+      ],
+      pinnedBots: [],
+      inboxCounts: { needsYou: 2, unread: 3, pendingApprovals: 1 },
+      cursors: { [peer25]: "77" },
+      composerDrafts: {},
+      outboxCount: 0,
+    });
+    defaultHotShellKvStore.setStringSync(
+      `goat2:shell-cursor:${peer26}`,
+      JSON.stringify({ epoch: "ep-26", cardSeq: 91 }),
+    );
+    refreshHotShellSnapshotAtom(registry);
+
+    registry.set(mocks.catalogAtom!, { isReady: true, entries: catalogEntries });
+    setFocusedMachine(registry, envIds[0]!);
+    mocks.touchedShellEnvIds.clear();
+    mocks.touchedConnEnvIds.clear();
+
+    let nowMs = 1_700_000_020_000;
+    const dispose = installHotShellPersistence(registry, {
+      throttleMs: 500,
+      now: () => nowMs,
+    });
+
+    try {
+      const writeResult = persistHotShellSnapshot(registry, { now: () => nowMs });
+      expect(writeResult).not.toBeNull();
+      expect(mocks.touchedShellEnvIds.size).toBeLessThanOrEqual(MAX_LIVE_MACHINES);
+      expect(mocks.touchedConnEnvIds.size).toBeLessThanOrEqual(MAX_LIVE_MACHINES);
+      expect(mocks.touchedShellEnvIds.has(peer25)).toBe(false);
+      expect(mocks.touchedConnEnvIds.has(peer25)).toBe(false);
+      expect(mocks.touchedShellEnvIds.has(peer26)).toBe(false);
+      expect(mocks.touchedConnEnvIds.has(peer26)).toBe(false);
+
+      const persisted = readHotShellSnapshotSync();
+      expect(persisted?.machines).toHaveLength(30);
+      expect(persisted?.machines.find((machine) => machine.id === String(peer25))).toMatchObject({
+        status: "offline",
+        waiting: 2,
+        running: 1,
+        unread: 3,
+        summarySeq: 77,
+      });
+      expect(persisted?.machines.find((machine) => machine.id === String(peer26))).toMatchObject({
+        status: "sleeping",
+        summarySeq: 91,
+      });
+      expect(persisted?.cursors[peer25]).toBe("77");
+      expect(persisted?.cursors[peer26]).toBe("91");
+      expect(persisted?.cards.map((card) => card.threadId)).toContain("thread-peer-25");
     } finally {
       dispose();
       registry.dispose();

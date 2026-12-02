@@ -4,7 +4,7 @@ import { installPermissionUpdateNotice } from "./features/connection/permissionU
 import * as Linking from "expo-linking";
 import * as SplashScreen from "expo-splash-screen";
 import { requireNativeModule } from "expo";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Platform, StatusBar } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
@@ -29,13 +29,8 @@ import { installKeptSummaryPersistence } from "./features/goat-bot/keptPerComput
 import { mobileKeptSummaryPersistence } from "./features/goat-bot/keptSummaryPersistence";
 import { followKeptPerComputerCatalog } from "./features/goat-bot/useKeptPerComputer";
 import { subscribeComposerDraftModelReconciliation } from "./state/use-composer-drafts";
-import { useAtomValue } from "@effect/atom-react";
 import { environmentThreadShells, threadEnvironment } from "./state/threads";
-import {
-  environmentShell,
-  hotShellSnapshotAtom,
-  installHotShellPersistence,
-} from "./state/shell";
+import { environmentShell, installHotShellPersistence } from "./state/shell";
 import { markInteractive } from "./lib/startupMetrics";
 import { OverlayPortalHost } from "./components/ui/OverlayPortal";
 import {
@@ -136,11 +131,8 @@ disposeOnFoundationReplace(typeof module === "undefined" ? undefined : module.ho
 // Defer non-critical widget publishing past Frame-0 first paint.
 const SUBSCRIPTION_USAGE_DEFER_MS = 150;
 
-function SplashScreenCoordinator() {
+function ActiveSplashScreenCoordinator({ onHidden }: { readonly onHidden: () => void }) {
   const { isReady } = useAppearancePreferences();
-  // hotShellSnapshotAtom is synchronously initialized at module load via readHotShellSnapshotSync().
-  const liveHotShell = useAtomValue(hotShellSnapshotAtom);
-  const hotShellReady = liveHotShell !== null;
   const homeRowsPending = useLaunchSplashHomeRowsPending();
   const [waitEnded, setWaitEnded] = useState(false);
   const hidden = useRef(false);
@@ -154,7 +146,9 @@ function SplashScreenCoordinator() {
   useEffect(() => {
     const canHide = splashCanHide({
       preferencesReady: isReady,
-      hotShellReady,
+      // readHotShellSnapshotSync() already completed synchronously at module load
+      // (returning either cached state or null on fresh install).
+      hotShellReady: true,
       homeRowsPending: homeRowsPending || launchSplashHomeRowsPending(),
       waitEnded,
     });
@@ -162,9 +156,16 @@ function SplashScreenCoordinator() {
     hidden.current = true;
     settleLaunchSplashHomeRows();
     void SplashScreen.hide();
-  }, [isReady, hotShellReady, homeRowsPending, waitEnded]);
+    onHidden();
+  }, [isReady, homeRowsPending, waitEnded, onHidden]);
 
   return null;
+}
+
+export function SplashScreenCoordinator() {
+  const [hidden, setHidden] = useState(false);
+  const handleHidden = useCallback(() => setHidden(true), []);
+  return hidden ? null : <ActiveSplashScreenCoordinator onHidden={handleHidden} />;
 }
 
 function DeferredSubscriptionUsageCoordinator() {

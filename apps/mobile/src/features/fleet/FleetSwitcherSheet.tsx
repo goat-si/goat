@@ -246,7 +246,7 @@ export function FleetSwitcherSheet(props: FleetSwitcherSheetProps) {
             }
             accessibilityState={{ selected: item.pinned }}
             onPress={() => props.onTogglePin?.(machine.environmentId)}
-            className="size-10 items-center justify-center rounded-full active:bg-row-hover"
+            className="size-11 items-center justify-center rounded-full active:bg-row-hover"
           >
             <SymbolView
               name={item.pinned ? "pin.slash" : "pin"}
@@ -303,7 +303,7 @@ export function FleetSwitcherSheet(props: FleetSwitcherSheetProps) {
               accessibilityRole="button"
               accessibilityLabel={gt("Close")}
               onPress={handleClose}
-              className="size-9 items-center justify-center rounded-full bg-grouped-card active:opacity-80"
+              className="size-11 items-center justify-center rounded-full bg-grouped-card active:opacity-80"
             >
               <SymbolView
                 name="xmark"
@@ -316,7 +316,7 @@ export function FleetSwitcherSheet(props: FleetSwitcherSheetProps) {
 
           {/* Search bar */}
           <View className="px-4 pt-3 pb-2">
-            <View className="min-h-[42px] flex-row items-center gap-2 rounded-2xl border border-input-border bg-input px-3">
+            <View className="min-h-[44px] flex-row items-center gap-2 rounded-2xl border border-input-border bg-input px-3">
               <SymbolView
                 name="magnifyingglass"
                 size={15}
@@ -331,14 +331,14 @@ export function FleetSwitcherSheet(props: FleetSwitcherSheetProps) {
                 onChangeText={setQuery}
                 autoCapitalize="none"
                 autoCorrect={false}
-                className="min-h-[40px] flex-1 border-0 bg-transparent p-0 text-sm text-foreground"
+                className="min-h-[44px] flex-1 border-0 bg-transparent p-0 text-sm text-foreground"
               />
               {query.length > 0 ? (
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={gt("Clear search")}
                   onPress={() => setQuery("")}
-                  hitSlop={8}
+                  className="size-11 items-center justify-center"
                 >
                   <SymbolView
                     name="xmark.circle.fill"
@@ -369,7 +369,7 @@ export function FleetSwitcherSheet(props: FleetSwitcherSheetProps) {
                   accessibilityLabel={`${chip.label} ${chip.count}`}
                   onPress={() => setFilter(chip.id)}
                   className={cn(
-                    "min-h-[34px] flex-row items-center gap-1.5 rounded-full border px-3 py-1.5 active:opacity-80",
+                    "min-h-[44px] flex-row items-center gap-1.5 rounded-full border px-3 py-1.5 active:opacity-80",
                     active
                       ? "border-primary bg-primary"
                       : "border-border bg-grouped-card",

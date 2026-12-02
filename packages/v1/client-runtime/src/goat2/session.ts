@@ -45,7 +45,7 @@ type Wire = Effect.Success<ReturnType<typeof makeGoat2Wire>>;
 export const GOAT2_OPEN_MACHINE_METHOD = "goat2.openMachine" as const;
 export const GOAT2_SET_MACHINE_INTEREST_METHOD = "goat2.setMachineInterest" as const;
 
-export type Goat2MachineInterestLevel = "visible" | "focus" | "none" | MachineInterest;
+export type Goat2MachineInterestLevel = "visible" | "focus" | "summary" | MachineInterest;
 
 export interface OpenGoat2MachineInput {
   readonly machine: MachineRef;

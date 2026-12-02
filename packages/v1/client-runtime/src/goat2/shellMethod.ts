@@ -64,6 +64,13 @@ export interface Goat2ShellCursorPersistence {
     environmentId: string,
   ) => CardCursor | null | undefined | Promise<CardCursor | null | undefined>;
   readonly saveCursor: (environmentId: string, cursor: CardCursor | null) => void | Promise<void>;
+  readonly loadBaseline?: (
+    environmentId: string,
+  ) => Goat2ShellBaseline | null | undefined | Promise<Goat2ShellBaseline | null | undefined>;
+  readonly saveBaseline?: (
+    environmentId: string,
+    baseline: Goat2ShellBaseline | null,
+  ) => void | Promise<void>;
 }
 
 export interface Goat2ShellBaseline {
@@ -82,6 +89,8 @@ export interface SubscribeGoat2ShellOptions {
   readonly initialCards?: Goat2ShellBaseline;
   readonly loadCursor?: Goat2ShellCursorPersistence["loadCursor"];
   readonly saveCursor?: Goat2ShellCursorPersistence["saveCursor"];
+  readonly loadBaseline?: Goat2ShellCursorPersistence["loadBaseline"];
+  readonly saveBaseline?: Goat2ShellCursorPersistence["saveBaseline"];
 }
 
 export function createGoat2ShellCursorStore(): Goat2ShellCursorStore {
@@ -101,6 +110,10 @@ export function setDefaultGoat2ShellCursorPersistence(
   persistence: Goat2ShellCursorPersistence | null,
 ): void {
   defaultShellCursorPersistence = persistence;
+}
+
+export function clearDefaultGoat2ShellCursorStoreForTests(): void {
+  defaultShellCursorStore.clear();
 }
 
 export const REMOTE_MACHINE_ID_PREFIX = "goat2-remote:";
@@ -265,6 +278,8 @@ export function subscribeGoat2Shell(
         const includeRemote = options?.includeRemote ?? false;
         const loadCursorHook = options?.loadCursor ?? defaultShellCursorPersistence?.loadCursor;
         const saveCursorHook = options?.saveCursor ?? defaultShellCursorPersistence?.saveCursor;
+        const loadBaselineHook = options?.loadBaseline ?? defaultShellCursorPersistence?.loadBaseline;
+        const saveBaselineHook = options?.saveBaseline ?? defaultShellCursorPersistence?.saveBaseline;
 
         const saved = cursorStore.get(envId);
         const exactResume =
@@ -281,8 +296,22 @@ export function subscribeGoat2Shell(
         if (transportReconnectResume && saved !== undefined) {
           saved.disconnectedUnexpectedly = false;
         }
+        let candidateBaseline: Goat2ShellBaseline | undefined = options?.initialCards;
+        if (!resumingWire && candidateBaseline === undefined && loadBaselineHook !== undefined) {
+          candidateBaseline = yield* Effect.tryPromise({
+            try: async () => {
+              const loaded = loadBaselineHook(envId);
+              return (
+                (isPromiseLike<Goat2ShellBaseline | null | undefined>(loaded)
+                  ? await loaded
+                  : loaded) ?? undefined
+              );
+            },
+            catch: () => undefined,
+          }).pipe(Effect.orElseSucceed(() => undefined));
+        }
         let persistedCursor: CardCursor | null = null;
-        if (!resumingWire && options?.initialCards !== undefined && loadCursorHook !== undefined) {
+        if (!resumingWire && candidateBaseline !== undefined && loadCursorHook !== undefined) {
           persistedCursor = yield* Effect.tryPromise({
             try: async () => {
               const loaded = loadCursorHook(envId);
@@ -293,9 +322,11 @@ export function subscribeGoat2Shell(
         }
         const restoredBaseline =
           !resumingWire &&
-          options?.initialCards !== undefined &&
-          (persistedCursor === null || valuesEqual(persistedCursor, options.initialCards.cursor))
-            ? options.initialCards
+          candidateBaseline !== undefined &&
+          candidateBaseline.cursor !== null &&
+          candidateBaseline.cursor !== undefined &&
+          (persistedCursor === null || valuesEqual(persistedCursor, candidateBaseline.cursor))
+            ? candidateBaseline
             : undefined;
         // NEVER send a persisted cursor on cold start without a matching baseline card set:
         // a real host replays only deltas after `after`, which would wipe prior cards.
@@ -319,6 +350,15 @@ export function subscribeGoat2Shell(
           for (const restoredCard of restoredEntries) {
             if (!includeRemote && restoredCard.machine) continue;
             cards.set(cardStoreKey(restoredCard.id, restoredCard.machine), restoredCard);
+            if (!restoredCard.machine) {
+              recordGoat2ThreadCardMeta(wire, {
+                threadId: restoredCard.id,
+                appliedSeq: restoredCard.appliedSeq,
+                cwd: restoredCard.engine.cwd,
+                projectId: restoredCard.projectId,
+                ...(restoredCard.openAsks !== undefined ? { openAsks: restoredCard.openAsks } : {}),
+              });
+            }
           }
         }
         const shells = new Map<string, OrchestrationV2ThreadShell>();
@@ -362,16 +402,34 @@ export function subscribeGoat2Shell(
           for (const item of items) Queue.offerUnsafe(queue, item);
         };
         const persistCursorIfChanged = () => {
-          if (saveCursorHook === undefined) return;
+          if (saveCursorHook === undefined && saveBaselineHook === undefined) return;
           if (lastPersistedCursor !== undefined && valuesEqual(lastPersistedCursor, lastCursor)) return;
           lastPersistedCursor = lastCursor;
-          try {
-            const result = saveCursorHook(envId, lastCursor);
-            if (isPromiseLike<void>(result)) {
-              void Promise.resolve(result).catch(() => undefined);
+          if (saveCursorHook !== undefined) {
+            try {
+              const result = saveCursorHook(envId, lastCursor);
+              if (isPromiseLike<void>(result)) {
+                void Promise.resolve(result).catch(() => undefined);
+              }
+            } catch {
+              // Best-effort persistence: never fail the live shell stream.
             }
-          } catch {
-            // Best-effort persistence: never fail the live shell stream.
+          }
+          if (saveBaselineHook !== undefined) {
+            try {
+              // Intentionally omit realProjects: OrchestrationProjectShell carries DateTime.Utc
+              // values and subscribe_projects always replays the full project list.
+              const baseline: Goat2ShellBaseline | null =
+                lastCursor !== null
+                  ? { cursor: lastCursor, cards: [...cards.values()], inbox: [...inbox] }
+                  : null;
+              const result = saveBaselineHook(envId, baseline);
+              if (isPromiseLike<void>(result)) {
+                void Promise.resolve(result).catch(() => undefined);
+              }
+            } catch {
+              // Best-effort persistence: never fail the live shell stream.
+            }
           }
         };
         const saveCursorStore = (disconnectedUnexpectedly = false) => {

@@ -391,6 +391,7 @@ export function buildHotShellSnapshotFromRegistry(
   const previous = registry.get(hotShellSnapshotAtom) ?? readHotShellSnapshotSync();
   const activeMachineId = registry.get(focusedMachineIdAtom);
   const enabledIds = [...enabledEnvironmentIds(catalog)].slice(0, HOT_SHELL_MAX_MACHINES);
+  const liveIdSet = new Set(registry.get(liveMachineIdsAtom));
 
   const previousMachineById = new Map<string, CompactMachineSummary>();
   for (const machine of previous?.machines ?? []) {
@@ -417,19 +418,25 @@ export function buildHotShellSnapshotFromRegistry(
   for (const environmentId of enabledIds) {
     const entry = catalog.entries.get(environmentId);
     if (entry === undefined) continue;
-    const shellState = registry.get(environmentShell.stateValueAtom(environmentId));
-    const connection = AsyncResult.getOrElse(
-      registry.get(environmentCatalog.stateAtom(environmentId)),
-      () => AVAILABLE_CONNECTION_STATE,
-    );
+    const isLive = liveIdSet.has(environmentId);
+    let shellState: EnvironmentShellState | null = null;
+    let connection: SupervisorConnectionState | null = null;
+    if (isLive) {
+      shellState = registry.get(environmentShell.stateValueAtom(environmentId));
+      connection = AsyncResult.getOrElse(
+        registry.get(environmentCatalog.stateAtom(environmentId)),
+        () => AVAILABLE_CONNECTION_STATE,
+      );
+    }
 
     let waiting = 0;
     let running = 0;
     let unread = 0;
     let lastActivityMs = 0;
     let summarySeq = 0;
+    let machineStatus: CompactMachineStatus;
 
-    if (Option.isSome(shellState.snapshot)) {
+    if (shellState !== null && Option.isSome(shellState.snapshot)) {
       hasAnyLoadedSnapshot = true;
       const snapshot = shellState.snapshot.value;
       summarySeq = snapshot.snapshotSequence;
@@ -484,6 +491,10 @@ export function buildHotShellSnapshotFromRegistry(
           ...(preview !== undefined && preview.length > 0 ? { preview } : {}),
         });
       }
+      machineStatus = mapConnectionPhaseToMachineStatus(
+        connection ?? AVAILABLE_CONNECTION_STATE,
+        shellState,
+      );
     } else {
       const envKey = String(environmentId);
       const prevMachine = previousMachineById.get(envKey);
@@ -514,12 +525,19 @@ export function buildHotShellSnapshotFromRegistry(
           summarySeq = Math.floor(parsedSeq);
         }
       }
+      machineStatus =
+        isLive && shellState !== null
+          ? mapConnectionPhaseToMachineStatus(
+              connection ?? AVAILABLE_CONNECTION_STATE,
+              shellState,
+            )
+          : (prevMachine?.status ?? "sleeping");
     }
 
     machines.push({
       id: String(environmentId),
       name: entry.target.label,
-      status: mapConnectionPhaseToMachineStatus(connection, shellState),
+      status: machineStatus,
       route: mapTargetToRouteKind(entry),
       waiting,
       running,
@@ -608,8 +626,7 @@ const hotShellPersistenceTriggerAtom = Atom.make((get) => {
   const liveIds = get(liveMachineIdsAtom);
   const drafts = get(composerDraftsAtom);
   const outbox = get(threadOutboxManager.queuedMessagesByThreadKeyAtom);
-  const enabledIds = [...enabledEnvironmentIds(catalog)].slice(0, HOT_SHELL_MAX_MACHINES);
-  const shells = enabledIds.map((environmentId) => {
+  const shells = liveIds.map((environmentId) => {
     const shell = get(environmentShell.stateValueAtom(environmentId));
     const conn = get(environmentCatalog.stateAtom(environmentId));
     return {

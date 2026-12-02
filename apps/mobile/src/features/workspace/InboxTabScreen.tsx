@@ -12,7 +12,7 @@ import type {
 } from "@goat/contracts";
 import { useIsFocused, useNavigation } from "@react-navigation/native";
 import * as Haptics from "expo-haptics";
-import { use, useEffect, useRef, useState } from "react";
+import { use, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Platform, Pressable, ScrollView, View } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -171,7 +171,7 @@ function DemoInboxCard(props: {
               accessibilityRole="button"
               accessibilityLabel={gt("Allow once")}
               onPress={handleAction}
-              className="min-h-[40px] items-center justify-center rounded-full bg-primary px-4 py-2 active:opacity-80"
+              className="min-h-[44px] items-center justify-center rounded-full bg-primary px-4 py-2 active:opacity-80"
             >
               <Text className="font-goat-semibold text-[14px] text-primary-foreground">
                 {gt("Allow once")}
@@ -181,7 +181,7 @@ function DemoInboxCard(props: {
               accessibilityRole="button"
               accessibilityLabel={gt("Allow session")}
               onPress={handleAction}
-              className="min-h-[40px] items-center justify-center rounded-full bg-grouped-card px-4 py-2 active:opacity-80"
+              className="min-h-[44px] items-center justify-center rounded-full bg-grouped-card px-4 py-2 active:opacity-80"
             >
               <Text className="font-goat-medium text-[14px] text-foreground">
                 {gt("Allow session")}
@@ -191,7 +191,7 @@ function DemoInboxCard(props: {
               accessibilityRole="button"
               accessibilityLabel={gt("Decline")}
               onPress={handleAction}
-              className="min-h-[40px] items-center justify-center rounded-full bg-grouped-card px-4 py-2 active:opacity-80"
+              className="min-h-[44px] items-center justify-center rounded-full bg-grouped-card px-4 py-2 active:opacity-80"
             >
               <Text className="font-goat-medium text-[14px] text-foreground">
                 {gt("Decline")}
@@ -231,7 +231,7 @@ function DemoInboxCard(props: {
               accessibilityRole="button"
               accessibilityLabel={gt("Submit answers")}
               onPress={handleAction}
-              className="min-h-[42px] items-center justify-center rounded-full bg-primary px-4 py-2 active:opacity-80"
+              className="min-h-[44px] items-center justify-center rounded-full bg-primary px-4 py-2 active:opacity-80"
             >
               <Text className="font-goat-semibold text-[14px] text-primary-foreground">
                 {gt("Submit answers")}
@@ -241,7 +241,7 @@ function DemoInboxCard(props: {
               accessibilityRole="button"
               accessibilityLabel={gt("Open thread")}
               onPress={handleAction}
-              className="min-h-[42px] items-center justify-center rounded-full bg-grouped-card px-4 py-2 active:opacity-80"
+              className="min-h-[44px] items-center justify-center rounded-full bg-grouped-card px-4 py-2 active:opacity-80"
             >
               <Text className="font-goat-medium text-[14px] text-foreground">
                 {gt("Open thread")}
@@ -331,7 +331,7 @@ export function InboxTabScreen(props: { readonly onOpenAccountMenu: () => void }
             </View>
           ) : null}
         </View>
-        <GlassSurface style={{ width: 38, height: 38, borderRadius: 19 }}>
+        <GlassSurface style={{ width: 44, height: 44, borderRadius: 22 }}>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={gt("Decision history")}
@@ -376,8 +376,9 @@ function FocusedInboxContent(props: {
   const [fleetSheetOpen, setFleetSheetOpen] = useState(false);
   const [unreachableExpanded, setUnreachableExpanded] = useState(false);
   const [expandedItemId, setExpandedItemId] = useState<string | null>(null);
-  const [pendingInlineApproval, setPendingInlineApproval] =
-    useState<PendingInlineApproval | null>(null);
+  const [pendingInlineApprovals, setPendingInlineApprovals] = useState<
+    Record<string, PendingInlineApproval>
+  >({});
 
   const {
     state,
@@ -389,6 +390,8 @@ function FocusedInboxContent(props: {
     drafts,
     answers,
     canOperateThread,
+    canOperateItem,
+    isItemPaused,
     error,
     skip,
     retry,
@@ -401,43 +404,66 @@ function FocusedInboxContent(props: {
     onChangeCustomAnswer,
   } = useDecisionInbox(props.session, props.isFocused, useDecisionInboxSideChat());
 
-  const pendingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingRef = useRef<PendingInlineApproval | null>(null);
+  const pendingTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const pendingByIdRef = useRef(new Map<string, PendingInlineApproval>());
+  const expandedItemIdRef = useRef<string | null>(expandedItemId);
   const onRespondRef = useRef(onRespond);
   const setSelectedRef = useRef(props.session?.setSelected);
-  onRespondRef.current = onRespond;
-  setSelectedRef.current = props.session?.setSelected;
+
+  // oxlint-disable-next-line goat/react-effect-budget -- keeps latest callbacks and expanded row id current for async timers and unmount flush
+  useLayoutEffect(() => {
+    expandedItemIdRef.current = expandedItemId;
+    onRespondRef.current = onRespond;
+    setSelectedRef.current = props.session?.setSelected;
+  }, [expandedItemId, onRespond, props.session?.setSelected]);
 
   const commitPendingInlineApproval = (
-    pending: PendingInlineApproval,
+    itemId: string,
     options?: { readonly skipSelectNext?: boolean },
   ) => {
-    if (pendingTimerRef.current !== null) {
-      clearTimeout(pendingTimerRef.current);
-      pendingTimerRef.current = null;
+    const timer = pendingTimersRef.current.get(itemId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      pendingTimersRef.current.delete(itemId);
     }
-    if (pendingRef.current === pending) {
-      pendingRef.current = null;
-      setPendingInlineApproval(null);
-    }
-    void onRespondRef.current(pending.requestId, pending.decision);
-    if (!options?.skipSelectNext && pending.nextItem !== null) {
+    const pending = pendingByIdRef.current.get(itemId);
+    if (pending === undefined) return;
+    pendingByIdRef.current.delete(itemId);
+    setPendingInlineApprovals((previous) => {
+      if (!(itemId in previous)) return previous;
+      const next = { ...previous };
+      delete next[itemId];
+      return next;
+    });
+    void onRespondRef.current(pending.requestId, pending.decision, {
+      itemId: pending.itemId,
+      allowUnfocused: true,
+    });
+    if (
+      !options?.skipSelectNext &&
+      pending.nextItem !== null &&
+      !pendingByIdRef.current.has(pending.nextItem.id) &&
+      expandedItemIdRef.current === pending.nextItem.id
+    ) {
       setSelectedRef.current?.(pending.nextItem);
     }
   };
 
-  // Flush any staged approval if the user navigates away before the undo window expires.
-  // oxlint-disable-next-line goat/react-effect-budget -- flushes staged inline approval on unmount
+  // Flush all staged approvals if the user switches tabs, blurs, or unmounts before undo windows expire.
+  // oxlint-disable-next-line goat/react-effect-budget -- flushes staged inline approvals on unmount
   useEffect(
     () => () => {
-      if (pendingTimerRef.current !== null) {
-        clearTimeout(pendingTimerRef.current);
-        pendingTimerRef.current = null;
+      for (const timer of pendingTimersRef.current.values()) {
+        clearTimeout(timer);
       }
-      const pending = pendingRef.current;
-      if (pending !== null) {
-        pendingRef.current = null;
-        void onRespondRef.current(pending.requestId, pending.decision);
+      pendingTimersRef.current.clear();
+      const pendingEntries = [...pendingByIdRef.current.values()];
+      pendingByIdRef.current.clear();
+      for (const pending of pendingEntries) {
+        void onRespondRef.current(pending.requestId, pending.decision, {
+          itemId: pending.itemId,
+          allowUnfocused: true,
+        });
       }
     },
     [],
@@ -452,9 +478,10 @@ function FocusedInboxContent(props: {
     if (Platform.OS === "ios") {
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     }
-    // Commit any previously staged approval before moving focus to the newly acted-on row.
-    if (pendingRef.current !== null) {
-      commitPendingInlineApproval(pendingRef.current, { skipSelectNext: true });
+    const existingTimer = pendingTimersRef.current.get(item.id);
+    if (existingTimer !== undefined) {
+      clearTimeout(existingTimer);
+      pendingTimersRef.current.delete(item.id);
     }
     setSelectedRef.current?.(item);
 
@@ -466,26 +493,35 @@ function FocusedInboxContent(props: {
       title,
       nextItem,
     };
-    pendingRef.current = staged;
-    setPendingInlineApproval(staged);
-    // Collapse acted-on row and auto-expand the next item in the group.
-    setExpandedItemId(nextItem?.id ?? null);
-    pendingTimerRef.current = setTimeout(() => {
-      if (pendingRef.current === staged) {
-        commitPendingInlineApproval(staged);
+    pendingByIdRef.current.set(item.id, staged);
+    setPendingInlineApprovals((previous) => ({ ...previous, [item.id]: staged }));
+    // Collapse acted-on row and auto-expand the next unstaged item in the group.
+    const nextExpandableId =
+      nextItem !== null && !pendingByIdRef.current.has(nextItem.id) ? nextItem.id : null;
+    setExpandedItemId(nextExpandableId);
+    const timer = setTimeout(() => {
+      if (pendingByIdRef.current.get(item.id) === staged) {
+        commitPendingInlineApproval(item.id);
       }
     }, INLINE_APPROVAL_UNDO_MS);
+    pendingTimersRef.current.set(item.id, timer);
   };
 
-  const undoPendingInlineApproval = () => {
-    const pending = pendingRef.current;
-    if (pending === null) return;
-    if (pendingTimerRef.current !== null) {
-      clearTimeout(pendingTimerRef.current);
-      pendingTimerRef.current = null;
+  const undoPendingInlineApproval = (itemId: string) => {
+    const pending = pendingByIdRef.current.get(itemId);
+    if (pending === undefined) return;
+    const timer = pendingTimersRef.current.get(itemId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      pendingTimersRef.current.delete(itemId);
     }
-    pendingRef.current = null;
-    setPendingInlineApproval(null);
+    pendingByIdRef.current.delete(itemId);
+    setPendingInlineApprovals((previous) => {
+      if (!(itemId in previous)) return previous;
+      const next = { ...previous };
+      delete next[itemId];
+      return next;
+    });
     setSelectedRef.current?.(pending.item);
     setExpandedItemId(pending.itemId);
   };
@@ -494,9 +530,6 @@ function FocusedInboxContent(props: {
     if (expandedItemId === item.id) {
       setExpandedItemId(null);
       return;
-    }
-    if (pendingRef.current !== null) {
-      commitPendingInlineApproval(pendingRef.current, { skipSelectNext: true });
     }
     setSelectedRef.current?.(item);
     setExpandedItemId(item.id);
@@ -747,7 +780,7 @@ function FocusedInboxContent(props: {
                       accessibilityState={{ selected: active }}
                       onPress={() => setViewMode(mode)}
                       className={cn(
-                        "min-h-[28px] items-center justify-center rounded-full px-3 py-1",
+                        "min-h-[44px] items-center justify-center rounded-full px-3 py-1",
                         active ? "bg-card" : undefined,
                       )}
                     >
@@ -800,7 +833,7 @@ function FocusedInboxContent(props: {
                       accessibilityState={{ selected: active }}
                       onPress={() => setKindFilter(chip.id)}
                       className={cn(
-                        "min-h-[34px] flex-row items-center gap-1.5 rounded-full border px-3 py-1 active:opacity-80",
+                        "min-h-[44px] flex-row items-center gap-1.5 rounded-full border px-3 py-1 active:opacity-80",
                         active ? "border-primary bg-primary" : "border-border bg-grouped-card",
                       )}
                     >
@@ -878,7 +911,7 @@ function FocusedInboxContent(props: {
                     accessibilityRole="button"
                     accessibilityState={{ expanded: showUnreachableDetails }}
                     onPress={() => setUnreachableExpanded((expanded) => !expanded)}
-                    className="flex-row items-center justify-between gap-2 active:opacity-80"
+                    className="min-h-[44px] flex-row items-center justify-between gap-2 active:opacity-80"
                   >
                     <View className="min-w-0 flex-1 flex-row items-center gap-2">
                       <View className="size-2 rounded-full bg-danger-foreground" />
@@ -1115,13 +1148,17 @@ function FocusedInboxContent(props: {
                       {group.items.map((item, index) => {
                         const title = itemTitleOf(item);
                         const kindLabel = itemKindLabelOf(item);
-                        const isStagedUndo = pendingInlineApproval?.itemId === item.id;
+                        const pendingForItem = pendingInlineApprovals[item.id] ?? null;
+                        const isStagedUndo = pendingForItem !== null;
                         const isExpanded = !isStagedUndo && expandedItemId === item.id;
-                        const nextItemInGroup = group.items[index + 1] ?? null;
+                        const nextItemInGroup =
+                          group.items
+                            .slice(index + 1)
+                            .find((candidate) => !(candidate.id in pendingInlineApprovals)) ?? null;
 
-                        if (isStagedUndo && pendingInlineApproval !== null) {
+                        if (isStagedUndo && pendingForItem !== null) {
                           const undoLabel =
-                            pendingInlineApproval.decision === "decline"
+                            pendingForItem.decision === "decline"
                               ? gt("Declined · Undo")
                               : gt("Approved · Undo");
                           return (
@@ -1138,8 +1175,8 @@ function FocusedInboxContent(props: {
                                 testID={`inbox-inline-undo-button-${item.id}`}
                                 accessibilityRole="button"
                                 accessibilityLabel={gt("Undo {title}", { title })}
-                                onPress={undoPendingInlineApproval}
-                                className="min-h-[36px] flex-row items-center justify-between gap-3 active:opacity-75"
+                                onPress={() => undoPendingInlineApproval(item.id)}
+                                className="min-h-[44px] flex-row items-center justify-between gap-3 active:opacity-75"
                               >
                                 <Text
                                   numberOfLines={1}
@@ -1164,6 +1201,10 @@ function FocusedInboxContent(props: {
                           (item.request.responseCapability === undefined ||
                             item.request.responseCapability === "live");
                         const awaitingSelection = current?.id !== item.id;
+                        const itemPaused = isItemPaused ? isItemPaused(item) : paused;
+                        const itemCanOperate = canOperateItem
+                          ? canOperateItem(item)
+                          : canOperateThread;
                         const itemResponding =
                           props.session?.busyById?.[item.id] === true ||
                           (responding && current?.id === item.id);
@@ -1279,8 +1320,8 @@ function FocusedInboxContent(props: {
                                               : `inbox-inline-option-${option.decision}-${item.id}`;
                                         const optionDisabled =
                                           !approvalLive ||
-                                          !canOperateThread ||
-                                          paused ||
+                                          !itemCanOperate ||
+                                          itemPaused ||
                                           itemResponding;
                                         const label = localizedApprovalOptionLabel(option, gt);
                                         return (
@@ -1300,7 +1341,7 @@ function FocusedInboxContent(props: {
                                               )
                                             }
                                             className={cn(
-                                              "min-h-[40px] items-center justify-center rounded-full px-4 py-2 active:opacity-80",
+                                              "min-h-[44px] items-center justify-center rounded-full px-4 py-2 active:opacity-80",
                                               isPrimary
                                                 ? "bg-primary"
                                                 : "border border-border bg-grouped-card",
@@ -1322,7 +1363,7 @@ function FocusedInboxContent(props: {
                                       })}
                                     </View>
 
-                                    {!canOperateThread && !paused ? (
+                                    {!itemCanOperate && !itemPaused ? (
                                       <Text className="text-xs text-foreground-muted">
                                         {gt("This connection cannot respond to approvals.")}
                                       </Text>
@@ -1333,7 +1374,7 @@ function FocusedInboxContent(props: {
                                     <DecisionDurableCard
                                       item={item}
                                       draft={current?.id === item.id ? decisionDraft : undefined}
-                                      disabled={!canOperateThread || paused || awaitingSelection}
+                                      disabled={!itemCanOperate || itemPaused || awaitingSelection}
                                       responding={itemResponding}
                                       onChange={(draft) => {
                                         if (!awaitingSelection) onChangeDecisionDraft(draft);
@@ -1342,7 +1383,7 @@ function FocusedInboxContent(props: {
                                         if (!awaitingSelection) void onAnswerDecision(answer);
                                       }}
                                     />
-                                    {!canOperateThread && !paused ? (
+                                    {!itemCanOperate && !itemPaused ? (
                                       <Text className="text-xs text-foreground-muted">
                                         {gt("This connection cannot answer decisions.")}
                                       </Text>
@@ -1360,7 +1401,7 @@ function FocusedInboxContent(props: {
                                       }
                                       pendingUserInput={item.request}
                                       drafts={current?.id === item.id ? drafts : {}}
-                                      disabled={!canOperateThread || paused || awaitingSelection}
+                                      disabled={!itemCanOperate || itemPaused || awaitingSelection}
                                       respondingUserInputId={
                                         itemResponding ? item.request.requestId : null
                                       }
@@ -1403,8 +1444,8 @@ function FocusedInboxContent(props: {
                                       fullWidth
                                       tone={!awaitingSelection && answers ? "primary" : "secondary"}
                                       disabled={
-                                        !canOperateThread ||
-                                        paused ||
+                                        !itemCanOperate ||
+                                        itemPaused ||
                                         itemResponding ||
                                         awaitingSelection ||
                                         answers === null ||
@@ -1414,7 +1455,7 @@ function FocusedInboxContent(props: {
                                         if (!awaitingSelection) void onSubmit();
                                       }}
                                     />
-                                    {!canOperateThread && !paused ? (
+                                    {!itemCanOperate && !itemPaused ? (
                                       <Text className="text-xs text-foreground-muted">
                                         {gt("This connection cannot submit answers.")}
                                       </Text>
@@ -1425,7 +1466,7 @@ function FocusedInboxContent(props: {
                                     environmentId={item.ref.environmentId}
                                     handoff={item.handoff}
                                     inherited={false}
-                                    offline={paused}
+                                    offline={itemPaused}
                                   />
                                 )}
 
@@ -1444,7 +1485,7 @@ function FocusedInboxContent(props: {
                                   accessibilityRole="link"
                                   accessibilityLabel={gt("Open thread")}
                                   onPress={() => selectDetail({ name: "Thread", params: item.ref })}
-                                  className="self-start py-1 active:opacity-70"
+                                  className="min-h-[44px] justify-center self-start py-1 active:opacity-70"
                                 >
                                   <Text className="font-goat-medium text-xs text-foreground-muted underline">
                                     {gt("Open thread")}

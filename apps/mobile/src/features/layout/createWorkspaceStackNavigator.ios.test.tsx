@@ -20,11 +20,21 @@ const harness = vi.hoisted(() => {
   return {
     passthrough: ({ children }: { readonly children?: ReactNode }) => children,
     disabled: [] as NavigationTab[],
+    compactTabs: false,
+    throwInTab: null as NavigationTab | null,
     tabsHost: null as TabsHostProps | null,
     dismissInspector: vi.fn(),
     selectTab: vi.fn(),
   };
 });
+
+function TestHomeScreen() {
+  const workspace = useWorkspaceTabs();
+  if (harness.throwInTab !== null && workspace?.state.selectedTab === harness.throwInTab) {
+    throw new Error(`Simulated crash in ${harness.throwInTab} tab`);
+  }
+  return <span>Home:{workspace?.state.selectedTab ?? "none"}</span>;
+}
 
 const home = { name: "Home", key: "home" };
 const state = {
@@ -37,7 +47,12 @@ const state = {
   stale: false,
 };
 const navigation = { getState: () => state, dispatch: vi.fn(), emit: vi.fn() };
-const homeDescriptor = { route: home, navigation, options: {}, render: () => <span>Home</span> };
+const homeDescriptor = {
+  route: home,
+  navigation,
+  options: {},
+  render: () => <TestHomeScreen />,
+};
 const descriptors = { home: homeDescriptor };
 const tabs = ["bots", "threads", "inbox", "library"] as const;
 
@@ -61,8 +76,22 @@ vi.mock("@react-navigation/native-stack", () => ({
 vi.mock("react-native", () => ({
   Keyboard: { dismiss: () => {} },
   StyleSheet: { absoluteFill: {} },
+  ScrollView: harness.passthrough,
   View: harness.passthrough,
   useWindowDimensions: () => ({ width: 1200 }),
+}));
+vi.mock("../../components/ui/AppText", () => ({
+  AppText: ({ children }: { readonly children?: ReactNode }) => <span>{children}</span>,
+}));
+vi.mock("../../components/ui/Button", () => ({
+  Button: ({ label, onPress }: { readonly label: string; readonly onPress?: () => void }) => (
+    <button type="button" onClick={onPress}>
+      {label}
+    </button>
+  ),
+}));
+vi.mock("../../lib/copyTextWithHaptic", () => ({
+  copyTextWithHaptic: vi.fn(),
 }));
 vi.mock("react-native-safe-area-context", () => ({ SafeAreaView: harness.passthrough }));
 vi.mock("react-native-gesture-handler", () => ({ GestureHandlerRootView: harness.passthrough }));
@@ -131,7 +160,8 @@ vi.mock("../../native/NativeColumnContent.ios", () => ({
 }));
 vi.mock("../../native/V5StackHeader.ios", () => ({ V5StackHeader: () => null }));
 vi.mock("../../native/createV5StackNavigator.ios", () => ({
-  V5CardStackView: () => null,
+  V5CardStackView: ({ state, descriptors }: ViewProps) =>
+    descriptors[state.routes[state.index]!.key]?.render(),
   V5StackView: () => null,
   modalEnvelopeOptions: () => ({}),
 }));
@@ -140,7 +170,7 @@ vi.mock("../../components/ui/useControlTheme", () => ({
 }));
 vi.mock("../workspace/WorkspaceSidebarTabs", () => ({ WorkspaceSidebarTabs: () => null }));
 vi.mock("../workspace/useSystemWorkspaceTabBar", () => ({
-  useCompactWorkspaceTabs: () => false,
+  useCompactWorkspaceTabs: () => harness.compactTabs,
   useSystemWorkspaceTabBar: () => true,
 }));
 vi.mock("../workspace/navigation-tabs", () => ({
@@ -159,11 +189,14 @@ vi.mock("../workspace/workspace-selection-store", () => ({
 }));
 vi.mock("../../state/use-thread-pr", () => ({ withKnownPullRequestSummary: () => ({}) }));
 
+import { useWorkspaceTabs } from "../workspace/WorkspaceTabsContext";
 import { createWorkspaceStackNavigator } from "./createWorkspaceStackNavigator.ios";
 
 function setup() {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   harness.disabled = [];
+  harness.compactTabs = false;
+  harness.throwInTab = null;
   harness.dismissInspector.mockClear();
   harness.selectTab.mockClear();
   harness.tabsHost = null;
@@ -239,6 +272,9 @@ function setup() {
     },
     receiveRejection(nativeEvent: TabSelectionRejectedEvent) {
       act(() => tabsHost().onTabSelectionRejected?.({ nativeEvent } as never));
+    },
+    get pendingFrameCount() {
+      return frameJobs.size;
     },
     commitNativeFrame() {
       const pending = [...frameJobs.values()];
@@ -332,4 +368,44 @@ it("ignores stale native acknowledgements after a newer tab is selected", () => 
 
   expect(screen.request).toEqual({ selectedScreenKey: "third", baseProvenance: 5 });
   expect(harness.selectTab.mock.calls).toEqual([["inbox"]]);
+});
+
+it("switches Tabs.Host in the same commit without rAF hold on compact iPhone and isolates tab render errors", () => {
+  const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    using screen = setup();
+    harness.compactTabs = true;
+    screen.render();
+
+    // Compact iPhone never sets preventNativeSelection on any slot and never schedules a 1-frame hold.
+    for (const slotKey of ["first", "second", "third", "fourth", "settings"]) {
+      expect(screen.slot(slotKey)?.hasAttribute("data-prevent-selection")).toBe(false);
+    }
+    expect(screen.pendingFrameCount).toBe(0);
+    expect(screen.request?.selectedScreenKey).toBe("first");
+
+    // Switching to another tab updates navStateRequest.selectedScreenKey in the SAME commit
+    // without waiting for commitNativeFrame() (requestAnimationFrame).
+    screen.receiveSelection("third", 1, "user");
+    expect(screen.pendingFrameCount).toBe(0);
+    expect(screen.request?.selectedScreenKey).toBe("third");
+    expect(harness.selectTab.mock.calls).toEqual([["inbox"]]);
+    expect(screen.slot("third")?.textContent).toContain("Home:inbox");
+
+    // A render error inside one tab is caught by RenderErrorBoundary without crashing sibling tabs.
+    harness.throwInTab = "threads";
+    screen.receiveSelection("second", 2, "user");
+    expect(screen.request?.selectedScreenKey).toBe("second");
+    expect(screen.slot("second")?.textContent).toContain("This screen couldn't be displayed");
+    // Sibling tabs remain mounted and usable.
+    expect(screen.slot("first")?.textContent).toContain("Home:bots");
+    expect(screen.slot("third")?.textContent).toContain("Home:inbox");
+
+    // Switching back to a healthy tab works cleanly.
+    screen.receiveSelection("first", 3, "user");
+    expect(screen.request?.selectedScreenKey).toBe("first");
+    expect(screen.slot("first")?.textContent).toContain("Home:bots");
+  } finally {
+    consoleError.mockRestore();
+  }
 });

@@ -101,6 +101,18 @@ describe("progressive Frame-0 launch splash (<100ms non-blocking boot)", () => {
     expect(getStartupMetrics().interactiveAt).not.toBeNull();
   });
 
+  it("hides immediately at Frame 0 on fresh install when readHotShellSnapshotSync() returns null", () => {
+    expect(readHotShellSnapshotSync()).toBeNull();
+    expect(
+      splashCanHide({
+        preferencesReady: true,
+        hotShellReady: true,
+        homeRowsPending: false,
+        waitEnded: false,
+      }),
+    ).toBe(true);
+  });
+
   it("the launch splash is held only while a Home list has rows to lay out", () => {
     const rows = createLaunchSplashHomeRows();
     const onChange = vi.fn();

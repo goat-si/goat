@@ -22,10 +22,14 @@ import { makeGoat2RpcSession } from "./session.ts";
 import { makeGoat2Wire } from "./wire.ts";
 import {
   CARD_UPDATE_BATCH_MS,
+  clearDefaultGoat2ShellCursorStoreForTests,
   createGoat2ShellCursorStore,
   decodeRemoteMachineThreadId,
   encodeRemoteMachineThreadId,
+  registerGoat2Methods,
+  setDefaultGoat2ShellCursorPersistence,
   subscribeGoat2Shell,
+  type Goat2ShellBaseline,
 } from "./shellMethod.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
 
@@ -672,5 +676,157 @@ describe("GOAT 2 shell stream", () => {
       cardSeq: 11,
       remotes: [{ nodeId: "remote-1", epoch: "ep-r1", cardSeq: 5 }],
     });
+  });
+
+  it("persists and restores cold-start cursor + baseline through registerGoat2Methods default persistence, falling back safely on mismatch or missing baseline", async () => {
+    const savedCursors = new Map<string, import("@goat2/contracts-rs").CardCursor>();
+    const savedBaselines = new Map<string, Goat2ShellBaseline>();
+    const allCards: ReadonlyArray<ThreadCard> = [
+      { ...card("cold-1"), title: "Cold One", cardSeq: 1 },
+      { ...card("cold-2"), title: "Cold Two", cardSeq: 2 },
+      { ...card("cold-3"), title: "Delta Three", cardSeq: 3 },
+    ];
+
+    const makeDeltaHost = (cardsAvailable: ReadonlyArray<ThreadCard>, caughtUpSeq: number) =>
+      makeHostDouble({
+        hello: {
+          type: "phone_hello",
+          hello: { protocolVersion: 1, minProtocolVersion: 1, capabilities: [], hostVersion: "test" },
+          environmentId: "env-cold-shell",
+          label: "Cold Shell Host",
+          phoneId: "abcdefghijklmnopqrstuvwxyz",
+        },
+        subscriptions: {
+          subscribe_cards: (frame) => {
+            const afterSeq = frame.after?.cardSeq ?? 0;
+            return [
+              ...cardsAvailable
+                .filter((c) => c.cardSeq > afterSeq)
+                .map((c) => ({ type: "card_changed" as const, card: c })),
+              { type: "cards_caught_up" as const, cursor: { epoch: "ep-cold", cardSeq: caughtUpSeq } },
+            ] as never;
+          },
+          subscribe_projects: [{ type: "projects", projects: [] }],
+          subscribe_inbox: [{ type: "inbox", items: [] }],
+        },
+      });
+
+    setDefaultGoat2ShellCursorPersistence({
+      loadCursor: (envId) => savedCursors.get(envId) ?? null,
+      saveCursor: (envId, cursor) => {
+        if (cursor === null) savedCursors.delete(envId);
+        else savedCursors.set(envId, cursor);
+      },
+      loadBaseline: (envId) => savedBaselines.get(envId) ?? null,
+      saveBaseline: (envId, baseline) => {
+        if (baseline === null) savedBaselines.delete(envId);
+        else savedBaselines.set(envId, baseline);
+      },
+    });
+
+    try {
+      const methods = registerGoat2Methods();
+
+      // Session 1: initial subscribe via registerGoat2Methods() persists both cursor and baseline (without realProjects).
+      const host1 = makeDeltaHost(allCards.slice(0, 2), 2);
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const wire = yield* makeGoat2Wire(host1.socket);
+            yield* Stream.runCollect(
+              Stream.take(methods[ORCHESTRATION_V2_WS_METHODS.subscribeShell](wire, {}), 2),
+            );
+          }),
+        ).pipe(Effect.timeout("10 seconds")),
+      );
+      expect(savedCursors.get("env-cold-shell")).toEqual({ epoch: "ep-cold", cardSeq: 2 });
+      expect(savedBaselines.get("env-cold-shell")?.cursor).toEqual({ epoch: "ep-cold", cardSeq: 2 });
+      expect(savedBaselines.get("env-cold-shell")?.realProjects).toBeUndefined();
+
+      // Simulate cold process restart by clearing the in-memory cursorStore.
+      clearDefaultGoat2ShellCursorStoreForTests();
+
+      // Session 2: cold start via registerGoat2Methods() (no explicit options!) sends persisted `after`
+      // and merges only the delta card while preserving prior cards!
+      const host2 = makeDeltaHost(allCards, 3);
+      const session2 = await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const wire = yield* makeGoat2Wire(host2.socket);
+            const items = Array.from(
+              yield* Stream.runCollect(
+                Stream.take(methods[ORCHESTRATION_V2_WS_METHODS.subscribeShell](wire, {}), 2),
+              ),
+            );
+            return { sub: host2.sent.find((f) => f.type === "subscribe_cards"), items };
+          }),
+        ).pipe(Effect.timeout("10 seconds")),
+      );
+      expect(session2.sub).toMatchObject({
+        type: "subscribe_cards",
+        after: { epoch: "ep-cold", cardSeq: 2 },
+      });
+      expect(session2.items[0]?.kind).toBe("snapshot");
+      if (session2.items[0]?.kind === "snapshot") {
+        expect(session2.items[0].snapshot.threads.map((t) => t.id).sort()).toEqual([
+          "cold-1",
+          "cold-2",
+          "cold-3",
+        ]);
+      }
+      expect(savedCursors.get("env-cold-shell")).toEqual({ epoch: "ep-cold", cardSeq: 3 });
+
+      // Mismatched cursor vs baseline safely falls back to after: null (full snapshot, never drops prior cards).
+      savedCursors.set("env-cold-shell", { epoch: "ep-cold", cardSeq: 99 });
+      const hostMismatch = makeDeltaHost(allCards, 3);
+      const mismatchOut = await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const wire = yield* makeGoat2Wire(hostMismatch.socket);
+            const items = Array.from(
+              yield* Stream.runCollect(
+                Stream.take(methods[ORCHESTRATION_V2_WS_METHODS.subscribeShell](wire, {}), 2),
+              ),
+            );
+            return { sub: hostMismatch.sent.find((f) => f.type === "subscribe_cards"), items };
+          }),
+        ).pipe(Effect.timeout("10 seconds")),
+      );
+      expect(mismatchOut.sub).toMatchObject({ type: "subscribe_cards", after: null });
+      if (mismatchOut.items[0]?.kind === "snapshot") {
+        expect(mismatchOut.items[0].snapshot.threads.map((t) => t.id).sort()).toEqual([
+          "cold-1",
+          "cold-2",
+          "cold-3",
+        ]);
+      }
+
+      // Missing baseline safely falls back to after: null.
+      savedBaselines.delete("env-cold-shell");
+      const hostMissing = makeDeltaHost(allCards, 3);
+      const missingOut = await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const wire = yield* makeGoat2Wire(hostMissing.socket);
+            const items = Array.from(
+              yield* Stream.runCollect(
+                Stream.take(methods[ORCHESTRATION_V2_WS_METHODS.subscribeShell](wire, {}), 2),
+              ),
+            );
+            return { sub: hostMissing.sent.find((f) => f.type === "subscribe_cards"), items };
+          }),
+        ).pipe(Effect.timeout("10 seconds")),
+      );
+      expect(missingOut.sub).toMatchObject({ type: "subscribe_cards", after: null });
+      if (missingOut.items[0]?.kind === "snapshot") {
+        expect(missingOut.items[0].snapshot.threads.map((t) => t.id).sort()).toEqual([
+          "cold-1",
+          "cold-2",
+          "cold-3",
+        ]);
+      }
+    } finally {
+      setDefaultGoat2ShellCursorPersistence(null);
+    }
   });
 });
