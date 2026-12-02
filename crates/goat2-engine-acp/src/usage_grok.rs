@@ -752,11 +752,13 @@ mod tests {
                     snap.status_detail.as_deref(),
                     Some("Grok billing quota check timed out")
                 );
-                assert!(!snap
-                    .status_detail
-                    .as_deref()
-                    .unwrap()
-                    .contains("grok-slow-token"));
+                assert!(
+                    !snap
+                        .status_detail
+                        .as_deref()
+                        .unwrap()
+                        .contains("grok-slow-token")
+                );
                 assert!(snap.windows.is_empty());
             }
             other => panic!("expected unavailable snapshot on timeout, got {other:?}"),

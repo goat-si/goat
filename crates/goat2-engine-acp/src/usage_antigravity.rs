@@ -299,10 +299,7 @@ pub async fn probe_antigravity_usage(
     }
     let Ok((runtime, command)) = crate::probe::antigravity::runtime_and_command(factory, config)
     else {
-        return unavailable(
-            instance_id,
-            "Could not resolve agy CLI runtime for /usage",
-        );
+        return unavailable(instance_id, "Could not resolve agy CLI runtime for /usage");
     };
     // The managed agy_acp_server serves ACP only; it has no usage command.
     if runtime.managed {
