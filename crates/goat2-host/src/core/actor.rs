@@ -1699,7 +1699,42 @@ impl Actor {
             }
             Msg::Wake(input, reply) => {
                 let automatic = input.client_request_id.starts_with("pr-watch:");
-                let result = self.accept_with(input, Vec::new(), automatic).await;
+                // Concurrent sweeps can both find the same persisted pending wake. The actor
+                // serializes this check with admission, so replay never appends it twice.
+                let prior = if automatic {
+                    let store = self.host.store().clone();
+                    let thread = self.id.clone();
+                    let request = input.client_request_id.clone();
+                    tokio::task::spawn_blocking(move || {
+                        store.read_after(&thread, 0).map(|lines| {
+                            lines.into_iter().find_map(|line| match line.event {
+                                LogEvent::InputAccepted(accepted)
+                                    if accepted.client_request_id == request =>
+                                {
+                                    Some(InputAck {
+                                        input_id: accepted.input_id,
+                                        run_id: None,
+                                    })
+                                }
+                                _ => None,
+                            })
+                        })
+                    })
+                    .await
+                    .map_err(|_| Refusal::new(Reason::Internal, "failed to check watch wake"))
+                    .and_then(|result| {
+                        result.map_err(|_| {
+                            Refusal::new(Reason::Internal, "failed to read watch wake")
+                        })
+                    })
+                } else {
+                    Ok(None)
+                };
+                let result = match prior {
+                    Ok(Some(ack)) => Ok(ack),
+                    Ok(None) => self.accept_with(input, Vec::new(), automatic).await,
+                    Err(error) => Err(error),
+                };
                 let _ = reply.send(result);
             }
             Msg::TuiReleased => {
