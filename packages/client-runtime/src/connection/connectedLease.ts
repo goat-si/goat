@@ -16,9 +16,21 @@ import * as ConnectionWakeups from "./wakeups.ts";
 
 type QueuedSignal = SupervisorSignal & { readonly attemptSequence: number };
 const BETTER_ROUTE_CHECK_INTERVAL = "60 seconds";
-// Two silent ticks (3.5s–7.0s) exceed the default 5s ping cadence, so healthy slow
-// unary RPCs receive a Pong before triggering a probe while dead sockets recover fast.
-const UNANSWERED_REQUEST_CHECK_EVERY = "3500 millis";
+// Two silent ticks (3.5s–7.0s at the default 5s ping cadence, or 7s–14s at mobile's 10s ping
+// cadence) exceed one ping interval, so healthy slow unary RPCs receive a Pong before triggering
+// a probe while dead sockets still recover fast.
+const DEFAULT_PING_INTERVAL_MS = 5_000;
+const UNANSWERED_REQUEST_CHECK_MIN_MS = 3_500;
+
+function unansweredRequestCheckInterval(
+  pingInterval: Duration.Input | undefined,
+): Duration.Duration {
+  const pingMs =
+    pingInterval === undefined
+      ? DEFAULT_PING_INTERVAL_MS
+      : Duration.toMillis(Duration.fromInputUnsafe(pingInterval));
+  return Duration.millis(Math.max(UNANSWERED_REQUEST_CHECK_MIN_MS, Math.ceil(pingMs * 0.7)));
+}
 
 export function makeConnectedLeaseMonitor<
   Lease extends ConnectionDriver.EnvironmentConnectionLease,
@@ -108,7 +120,7 @@ export function makeConnectedLeaseMonitor<
     if (lease.session.awaitingReply !== undefined) {
       const awaitingReply = lease.session.awaitingReply;
       let observedFrames: number | undefined;
-      yield* Stream.tick(UNANSWERED_REQUEST_CHECK_EVERY).pipe(
+      yield* Stream.tick(unansweredRequestCheckInterval(lease.session.pingInterval)).pipe(
         Stream.drop(1),
         Stream.runForEach(() =>
           Effect.gen(function* () {

@@ -142,7 +142,7 @@ describe("EstablishmentGate", () => {
     }),
   );
 
-  it.effect("admits up to 8 concurrent HubProxy environments before queueing the 9th", () =>
+  it.effect("admits up to 4 concurrent HubProxy environments before queueing the 5th", () =>
     Effect.gen(function* () {
       const slotFor = makeEnvironmentEstablishmentSlots();
       const proxiedEntry = (index: number): ConnectionCatalogEntry => ({
@@ -159,7 +159,7 @@ describe("EstablishmentGate", () => {
       const holdForever = yield* Deferred.make<void>();
       const admitted = yield* Ref.make(0);
 
-      for (let i = 0; i < 8; i += 1) {
+      for (let i = 0; i < 4; i += 1) {
         const slot = slotFor(proxiedEntry(i));
         expect(slot).toBeDefined();
         const held = yield* Deferred.make<void>();
@@ -172,23 +172,49 @@ describe("EstablishmentGate", () => {
         ).pipe(Effect.forkChild({ startImmediately: true }));
         yield* Deferred.await(held);
       }
-      expect(yield* Ref.get(admitted)).toBe(8);
+      expect(yield* Ref.get(admitted)).toBe(4);
 
-      const ninthSlot = slotFor(proxiedEntry(8));
-      expect(ninthSlot).toBeDefined();
-      const ninthAdmitted = yield* Deferred.make<void>();
-      const ninthFiber = yield* Effect.scoped(
-        ninthSlot!(Effect.never).pipe(
+      const fifthSlot = slotFor(proxiedEntry(4));
+      expect(fifthSlot).toBeDefined();
+      const fifthAdmitted = yield* Deferred.make<void>();
+      const fifthFiber = yield* Effect.scoped(
+        fifthSlot!(Effect.never).pipe(
           Effect.andThen(Ref.update(admitted, (n) => n + 1)),
-          Effect.andThen(Deferred.succeed(ninthAdmitted, undefined)),
+          Effect.andThen(Deferred.succeed(fifthAdmitted, undefined)),
         ),
       ).pipe(Effect.forkChild({ startImmediately: true }));
 
-      expect(yield* Deferred.isDone(ninthAdmitted)).toBe(false);
+      expect(yield* Deferred.isDone(fifthAdmitted)).toBe(false);
       yield* Deferred.succeed(releaseFirst, undefined);
-      yield* Fiber.join(ninthFiber);
-      expect(yield* Ref.get(admitted)).toBe(9);
+      yield* Fiber.join(fifthFiber);
+      expect(yield* Ref.get(admitted)).toBe(5);
       yield* Deferred.succeed(holdForever, undefined);
+    }),
+  );
+
+  it.effect("admits a focused environment ahead of direct and proxied waiters", () =>
+    Effect.gen(function* () {
+      const gate = makeEstablishmentGate({ slots: 1, holdLimit: "1 hour" });
+      const free = yield* Deferred.make<void>();
+      yield* occupy(gate, Deferred.await(free));
+      const admitted = yield* Ref.make<ReadonlyArray<string>>([]);
+      const finish = yield* Deferred.make<void>();
+      const queue = (name: string, priority: EstablishmentPriority) =>
+        Effect.scoped(
+          gate(priority)(Effect.never).pipe(
+            Effect.andThen(Ref.update(admitted, (names) => [...names, name])),
+            Effect.andThen(Deferred.await(finish)),
+          ),
+        ).pipe(Effect.forkChild({ startImmediately: true }));
+      yield* queue("proxied", "proxied");
+      yield* queue("direct", "direct");
+      const focused = yield* queue("focused", "focused");
+
+      yield* Deferred.succeed(free, undefined);
+      yield* Deferred.succeed(finish, undefined);
+      yield* Fiber.join(focused);
+
+      expect((yield* Ref.get(admitted))[0]).toBe("focused");
     }),
   );
 });

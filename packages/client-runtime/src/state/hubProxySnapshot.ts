@@ -3,6 +3,7 @@ import { HubProxySnapshot } from "@goat/contracts";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { HttpClient } from "effect/http";
@@ -14,6 +15,9 @@ import { connectionRoutes } from "../connection/routes.ts";
 import type { OrchestrationV2ShellSnapshot } from "@goat/contracts";
 
 const decodeHubSnapshot = Schema.decodeUnknownEffect(Schema.toCodecJson(HubProxySnapshot));
+// Bound concurrent hub snapshot fetches so connecting a Hub with many nodes never saturates
+// mobile's per-host HTTP/1.1 connection pool (5 on Android, 6 on iOS).
+const hubSnapshotGate = Semaphore.makeUnsafe(2);
 
 export const hydrateHubProxySnapshot = Effect.fn("hydrateHubProxySnapshot")(function* (
   profile: HubProxyConnectionProfile,
@@ -81,8 +85,10 @@ export const watchHubProxySnapshot = Effect.fn("watchHubProxySnapshot")(function
                   .state(profile.hubEnvironmentId)
                   .pipe(Effect.option);
                 if (Option.isNone(hub) || hub.value.phase !== "connected") continue;
-                yield* hydrateHubProxySnapshot(profile, hydrate).pipe(
-                  Effect.provideService(HubProxyAuthSource, authService),
+                yield* hubSnapshotGate.withPermits(1)(
+                  hydrateHubProxySnapshot(profile, hydrate).pipe(
+                    Effect.provideService(HubProxyAuthSource, authService),
+                  ),
                 );
                 return;
               }

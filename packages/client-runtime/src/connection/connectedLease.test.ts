@@ -326,3 +326,28 @@ it.effect(
       expect(yield* Ref.get(h.sessionCount)).toBe(1);
     }),
 );
+
+it.effect(
+  "scales the unanswered-request watchdog to a longer mobile pingInterval so slow RPCs do not trigger false probes",
+  () =>
+    Effect.gen(function* () {
+      const probes = yield* Ref.make(0);
+      const probeSocketOpens = yield* Ref.make(0);
+      yield* connected({
+        awaitingReply: Effect.succeed(true),
+        pingInterval: "10 seconds",
+        probe: () => Ref.update(probes, (n) => n + 1).pipe(Effect.andThen(Effect.never)),
+        openProbeSocket: Ref.update(probeSocketOpens, (n) => n + 1).pipe(Effect.andThen(opened())),
+      });
+
+      // With a 10s pingInterval, 7s (two 3.5s desktop ticks) must NOT trigger a premature probe.
+      yield* TestClock.adjust("7 seconds");
+      expect(yield* Ref.get(probes)).toBe(0);
+      expect(yield* Ref.get(probeSocketOpens)).toBe(0);
+
+      // After two scaled 7s ticks (14s > 10s ping cadence) with zero frames, the silent socket is probed.
+      yield* TestClock.adjust("7 seconds");
+      expect(yield* Ref.get(probes)).toBe(1);
+      expect(yield* Ref.get(probeSocketOpens)).toBe(1);
+    }),
+);

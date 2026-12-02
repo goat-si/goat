@@ -42,6 +42,7 @@ import * as ConnectionDriver from "./driver.ts";
 import * as ConnectionWakeups from "./wakeups.ts";
 import { makeKnownAddressCheck, unsupportedState } from "./registryPairing.ts";
 import { makeLeaseLock } from "./registryLeaseLock.ts";
+import { tryPreserveConnectedScope } from "./registryRoutePreservation.ts";
 import { withRoutes } from "./registryRoutes.ts";
 import {
   PullRequestRoutingPermissions,
@@ -427,7 +428,10 @@ export const make = Effect.gen(function* () {
 
   const installEntryLocked = Effect.fn("EnvironmentRegistry.installEntryLocked")(function* (
     entry: ConnectionCatalogEntry,
-    options?: { readonly retainEquivalentRuntime?: boolean },
+    options?: {
+      readonly retainEquivalentRuntime?: boolean;
+      readonly preserveConnectedRouteIdNotEqual?: string;
+    },
   ) {
     const target = entry.target;
     const previous = (yield* SubscriptionRef.get(entries)).get(target.environmentId);
@@ -441,6 +445,16 @@ export const make = Effect.gen(function* () {
     ) {
       return;
     }
+
+    const preserved = yield* tryPreserveConnectedScope({
+      previous,
+      entry,
+      existingScope,
+      registeredRouteId: options?.preserveConnectedRouteIdNotEqual,
+      serviceScopes,
+      entries,
+    });
+    if (preserved) return;
 
     yield* closeServiceScope(target.environmentId);
     yield* SubscriptionRef.update(entries, (current) => {
@@ -506,7 +520,9 @@ export const make = Effect.gen(function* () {
         yield* Ref.update(persistedEnvironmentIds, (current) =>
           new Set(current).add(environmentId),
         );
-        yield* installEntryLocked(entry);
+        yield* installEntryLocked(entry, {
+          preserveConnectedRouteIdNotEqual: connectionRouteId(route.target),
+        });
         return true;
       }),
     );
@@ -828,21 +844,8 @@ export const make = Effect.gen(function* () {
       Effect.ignore,
     );
 
-  /**
-   * Stops the managed SSH backends behind an entry without waiting for them.
-   * The desktop disconnect queues behind an in-flight launch and then stops the
-   * remote server over SSH, so it can take as long as the host takes to answer.
-   * Awaiting it would hold this environment's lease lock and the shared catalog
-   * command queue, freezing every environment switch until the window reloads.
-   * `startImmediately` sends the request before the caller returns, so a quick
-   * off-then-on still reaches the desktop in order; the desktop drops a
-   * disconnect that a newer reconnect overtook.
-   *
-   * One teardown per route runs at a time. Another off while it is stalled
-   * only marks it to run again, and the rerun happens only if the route is
-   * still off when the first one returns. A stuck host therefore holds one
-   * fiber and one desktop request however often the switch flips.
-   */
+  // Stops managed SSH backends asynchronously (one fiber per route, coalescing retries)
+  // so a stalled SSH disconnect cannot hold the lease lock or catalog command queue.
   const sshTeardowns = new Map<string, { again: boolean }>();
   const sshRouteWanted = (environmentId: EnvironmentId, routeId: string) =>
     SubscriptionRef.get(entries).pipe(
