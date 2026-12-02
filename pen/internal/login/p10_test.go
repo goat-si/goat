@@ -131,15 +131,15 @@ func TestConflict409VariantsUnwrapSentinelsAndExposeMetadata(t *testing.T) {
 	id := newID(t)
 
 	cases := []struct {
-		name      string
-		path      string
-		payload   map[string]any
-		wantErr   error
-		wantCode  string
-		wantAcct  string
-		wantMesh  string
-		wantProv  string
-		call      func(c *login.Client) error
+		name     string
+		path     string
+		payload  map[string]any
+		wantErr  error
+		wantCode string
+		wantAcct string
+		wantMesh string
+		wantProv string
+		call     func(c *login.Client) error
 	}{
 		{
 			name:     "register mesh_mismatch",

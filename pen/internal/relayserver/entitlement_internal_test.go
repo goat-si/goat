@@ -221,15 +221,15 @@ func TestEntitlementVerifierChecksSignatureClaimsAndRejections(t *testing.T) {
 
 	// Invalid accountId / conflicting accountId & sub / out-of-range capBytes / negative controlRate.
 	for name, bad := range map[string]Entitlement{
-		"empty account":       {ExpiresAt: now.Add(time.Hour).Unix(), Issuer: v.Issuer},
-		"traversal account":   {AccountID: "acct..bad", ExpiresAt: now.Add(time.Hour).Unix(), Issuer: v.Issuer},
-		"at-sign account":     {AccountID: "user@example.com", ExpiresAt: now.Add(time.Hour).Unix(), Issuer: v.Issuer},
-		"leading punct":       {AccountID: "-acct_1", ExpiresAt: now.Add(time.Hour).Unix(), Issuer: v.Issuer},
-		"whitespace account":  {AccountID: "acct 1", ExpiresAt: now.Add(time.Hour).Unix(), Issuer: v.Issuer},
-		"conflicting sub":     {AccountID: "acct_a", Sub: "acct_b", ExpiresAt: now.Add(time.Hour).Unix(), Issuer: v.Issuer},
-		"cap out of range":    {AccountID: "acct_ok", CapBytes: maxCount + 1, ExpiresAt: now.Add(time.Hour).Unix(), Issuer: v.Issuer},
-		"negative rate":       {AccountID: "acct_ok", ControlRate: -5, ExpiresAt: now.Add(time.Hour).Unix(), Issuer: v.Issuer},
-		"negative burst":      {AccountID: "acct_ok", ControlBurst: -1, ExpiresAt: now.Add(time.Hour).Unix(), Issuer: v.Issuer},
+		"empty account":      {ExpiresAt: now.Add(time.Hour).Unix(), Issuer: v.Issuer},
+		"traversal account":  {AccountID: "acct..bad", ExpiresAt: now.Add(time.Hour).Unix(), Issuer: v.Issuer},
+		"at-sign account":    {AccountID: "user@example.com", ExpiresAt: now.Add(time.Hour).Unix(), Issuer: v.Issuer},
+		"leading punct":      {AccountID: "-acct_1", ExpiresAt: now.Add(time.Hour).Unix(), Issuer: v.Issuer},
+		"whitespace account": {AccountID: "acct 1", ExpiresAt: now.Add(time.Hour).Unix(), Issuer: v.Issuer},
+		"conflicting sub":    {AccountID: "acct_a", Sub: "acct_b", ExpiresAt: now.Add(time.Hour).Unix(), Issuer: v.Issuer},
+		"cap out of range":   {AccountID: "acct_ok", CapBytes: maxCount + 1, ExpiresAt: now.Add(time.Hour).Unix(), Issuer: v.Issuer},
+		"negative rate":      {AccountID: "acct_ok", ControlRate: -5, ExpiresAt: now.Add(time.Hour).Unix(), Issuer: v.Issuer},
+		"negative burst":     {AccountID: "acct_ok", ControlBurst: -1, ExpiresAt: now.Add(time.Hour).Unix(), Issuer: v.Issuer},
 	} {
 		bt, err := SignEntitlement(priv, "k1", bad)
 		if err != nil {

@@ -532,15 +532,15 @@ func TestSilentBadgeSyncContractAndBounds(t *testing.T) {
 
 	// Negative cases.
 	badPayloads := map[string]string{
-		"non-silent":       `{"accountId":"acct_1","unreadCount":1,"needsYouCount":0,"seq":1,"sentAtMs":1000,"silent":false}`,
-		"unknown field":    `{"accountId":"acct_1","unreadCount":1,"needsYouCount":0,"seq":1,"sentAtMs":1000,"silent":true,"extra":1}`,
-		"negative unread":  `{"accountId":"acct_1","unreadCount":-1,"needsYouCount":0,"seq":1,"sentAtMs":1000,"silent":true}`,
-		"huge needsYou":    `{"accountId":"acct_1","unreadCount":0,"needsYouCount":9999999,"seq":1,"sentAtMs":1000,"silent":true}`,
-		"negative seq":     `{"accountId":"acct_1","unreadCount":0,"needsYouCount":0,"seq":-1,"sentAtMs":1000,"silent":true}`,
-		"zero sentAtMs":    `{"accountId":"acct_1","unreadCount":0,"needsYouCount":0,"seq":1,"sentAtMs":0,"silent":true}`,
-		"bad accountId":    `{"accountId":"-bad","unreadCount":0,"needsYouCount":0,"seq":1,"sentAtMs":1000,"silent":true}`,
-		"at accountId":     `{"accountId":"user@example.com","unreadCount":0,"needsYouCount":0,"seq":1,"sentAtMs":1000,"silent":true}`,
-		"empty":            ``,
+		"non-silent":      `{"accountId":"acct_1","unreadCount":1,"needsYouCount":0,"seq":1,"sentAtMs":1000,"silent":false}`,
+		"unknown field":   `{"accountId":"acct_1","unreadCount":1,"needsYouCount":0,"seq":1,"sentAtMs":1000,"silent":true,"extra":1}`,
+		"negative unread": `{"accountId":"acct_1","unreadCount":-1,"needsYouCount":0,"seq":1,"sentAtMs":1000,"silent":true}`,
+		"huge needsYou":   `{"accountId":"acct_1","unreadCount":0,"needsYouCount":9999999,"seq":1,"sentAtMs":1000,"silent":true}`,
+		"negative seq":    `{"accountId":"acct_1","unreadCount":0,"needsYouCount":0,"seq":-1,"sentAtMs":1000,"silent":true}`,
+		"zero sentAtMs":   `{"accountId":"acct_1","unreadCount":0,"needsYouCount":0,"seq":1,"sentAtMs":0,"silent":true}`,
+		"bad accountId":   `{"accountId":"-bad","unreadCount":0,"needsYouCount":0,"seq":1,"sentAtMs":1000,"silent":true}`,
+		"at accountId":    `{"accountId":"user@example.com","unreadCount":0,"needsYouCount":0,"seq":1,"sentAtMs":1000,"silent":true}`,
+		"empty":           ``,
 	}
 	for name, p := range badPayloads {
 		if _, err := ParseSilentBadgeSync([]byte(p)); err == nil {
