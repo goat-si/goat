@@ -500,11 +500,17 @@ pub fn enrich_desktop_app_icons(
         let Some(ref path) = app.path else {
             continue;
         };
-        if !Path::new(path)
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("app"))
-        {
+        // P1-1: skip any path outside zero-TCC allowed roots BEFORE touching the filesystem.
+        if !assets.is_app_bundle_path_allowed(path) {
+            continue;
+        }
+        // O(1) hot in-memory cache hits attach immediately across all entries.
+        if let Some(url) = assets.mint_hot_cached_native_app_icon_for_bundle(path) {
+            app.icon_url = Some(url.relative_url);
+            continue;
+        }
+        // Cold disk probes and pure-Rust extractions both share the bounded wall-clock budget.
+        if started.elapsed() >= LIST_ICON_ENRICH_BUDGET {
             continue;
         }
         if let Some(url) = assets.mint_cached_native_app_icon_for_bundle(path) {

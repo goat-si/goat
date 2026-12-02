@@ -633,8 +633,9 @@ export const ComposerAppExtension = Node.create({
     return {
       bundleId: { default: "" },
       name: { default: "" },
-      bundlePath: { default: "" },
-      iconUrl: { default: "" },
+      // Never hydrate host paths or icon URLs from pasted HTML.
+      bundlePath: { default: "", parseHTML: () => "" },
+      iconUrl: { default: "", parseHTML: () => "" },
       windowId: { default: "" },
       windowTitle: { default: "" },
       label: { default: "" },

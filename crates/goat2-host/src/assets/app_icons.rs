@@ -62,10 +62,38 @@ pub fn valid_icon_cache_filename(name: &str) -> bool {
     stem.len() == 64 && stem.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// Allowed `.app` bundle root retaining both its configured path (for lexical pre-filtering
+/// before any filesystem syscall) and its canonical path (for post-canonicalization boundary checks).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AllowedRoot {
+    pub configured: PathBuf,
+    pub canonical: PathBuf,
+}
+
+impl AllowedRoot {
+    #[cfg(target_os = "macos")]
+    fn from_path(path: PathBuf) -> Option<Self> {
+        if !path.is_absolute() {
+            return None;
+        }
+        let canonical = fs::canonicalize(&path).ok()?;
+        Some(Self {
+            configured: path,
+            canonical,
+        })
+    }
+
+    fn matches_lexical(&self, path: &Path) -> bool {
+        path.starts_with(&self.configured) || path.starts_with(&self.canonical)
+    }
+}
+
 #[derive(Default)]
 struct ResolverState {
-    /// Canonical bundle path -> (cache_filename, last_accessed_epoch_ms).
+    /// Cached PNG filename -> last accessed epoch ms (for LRU eviction).
     last_access_ms: HashMap<String, u64>,
+    /// Lexical or canonical bundle path -> cached PNG filename (O(1) hot cache lookup).
+    bundle_to_cache: HashMap<String, String>,
     /// Canonical or raw bundle path -> negative lookup expiration.
     negative_cache: HashMap<String, Instant>,
 }
@@ -73,7 +101,7 @@ struct ResolverState {
 /// Resolves and caches native `.app` bundle icons as bounded PNG files.
 pub struct NativeAppIconResolver {
     cache_dir: PathBuf,
-    allowed_roots: Vec<PathBuf>,
+    allowed_roots: Vec<AllowedRoot>,
     max_entries: usize,
     max_total_bytes: u64,
     state: Mutex<ResolverState>,
@@ -102,13 +130,23 @@ impl NativeAppIconResolver {
         max_entries: usize,
         max_total_bytes: u64,
     ) -> Self {
-        let canonical_roots = allowed_roots
+        let roots = allowed_roots
             .into_iter()
-            .filter_map(|p| fs::canonicalize(&p).ok().or(Some(p)))
+            .filter_map(|p| {
+                let canonical = fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
+                if p.is_absolute() {
+                    Some(AllowedRoot {
+                        configured: p,
+                        canonical,
+                    })
+                } else {
+                    None
+                }
+            })
             .collect();
         Self {
             cache_dir,
-            allowed_roots: canonical_roots,
+            allowed_roots: roots,
             max_entries,
             max_total_bytes,
             state: Mutex::new(ResolverState::default()),
@@ -118,6 +156,12 @@ impl NativeAppIconResolver {
     /// Directory containing `<sha256>.png` cached icons.
     pub fn cache_dir(&self) -> &Path {
         &self.cache_dir
+    }
+
+    /// Pure lexical check (zero filesystem syscalls) returning `true` iff `raw` is a clean
+    /// absolute `.app` bundle path under one of the allowed roots.
+    pub fn is_path_within_allowed_roots(&self, raw: &str) -> bool {
+        lexical_bundle_path_allowed(raw, &self.allowed_roots).is_ok()
     }
 
     /// Validates `bundle_path` and resolves/caches its icon PNG, returning `<sha256>.png`.
@@ -149,7 +193,7 @@ impl NativeAppIconResolver {
             }
         }
 
-        let res = self.resolve_validated_bundle(&canonical_bundle, allow_subprocess);
+        let res = self.resolve_validated_bundle(bundle_path, &canonical_bundle, allow_subprocess);
         if matches!(res, Err(AppIconError::NotFound)) {
             let mut st = self.state.lock().expect("app icon state");
             if st.negative_cache.len() >= 1024 {
@@ -162,13 +206,38 @@ impl NativeAppIconResolver {
         res
     }
 
+    /// O(1) hot lookup returning a previously resolved cached PNG filename without touching the
+    /// `.app` bundle's `Info.plist` or `Resources/` directory (verifies only the cached PNG file).
+    pub fn lookup_hot_cached_bundle_path(&self, bundle_path: &str) -> Option<String> {
+        if !self.is_path_within_allowed_roots(bundle_path) {
+            return None;
+        }
+        let cached = {
+            let st = self.state.lock().expect("app icon state");
+            st.bundle_to_cache.get(bundle_path).cloned()
+        }?;
+        if self.cached_png_exists(&cached) {
+            self.record_access(&cached);
+            Some(cached)
+        } else {
+            let mut st = self.state.lock().expect("app icon state");
+            st.bundle_to_cache.remove(bundle_path);
+            None
+        }
+    }
+
     /// Returns an already-cached `<sha256>.png` filename for `bundle_path` if present on disk,
-    /// performing zero extraction or subprocess work.
+    /// checking the O(1) in-memory map first and falling back to a cold bundle-source check
+    /// without running any extraction or subprocesses.
     pub fn lookup_cached_bundle_path(&self, bundle_path: &str) -> Option<String> {
+        if let Some(hit) = self.lookup_hot_cached_bundle_path(bundle_path) {
+            return Some(hit);
+        }
         let canonical_bundle = validate_app_bundle_path(bundle_path, &self.allowed_roots).ok()?;
         let source = locate_bundle_icon_source(&canonical_bundle, false).ok()?;
         let cache_filename = cache_filename_for_source(&canonical_bundle, &source);
         if self.cached_png_exists(&cache_filename) {
+            self.record_bundle_mapping(bundle_path, &canonical_bundle, &cache_filename);
             self.record_access(&cache_filename);
             Some(cache_filename)
         } else {
@@ -178,6 +247,7 @@ impl NativeAppIconResolver {
 
     fn resolve_validated_bundle(
         &self,
+        raw_bundle_path: &str,
         canonical_bundle: &Path,
         allow_subprocess: bool,
     ) -> Result<String, AppIconError> {
@@ -185,20 +255,41 @@ impl NativeAppIconResolver {
         let cache_filename = cache_filename_for_source(canonical_bundle, &source);
 
         if self.cached_png_exists(&cache_filename) {
+            self.record_bundle_mapping(raw_bundle_path, canonical_bundle, &cache_filename);
             self.record_access(&cache_filename);
             return Ok(cache_filename);
         }
 
-        let png_bytes = extract_icon_png(&source, allow_subprocess)?;
+        let png_bytes = extract_icon_png(&source, &self.cache_dir, allow_subprocess)?;
         if png_bytes.len() > MAX_ICON_OUTPUT_BYTES || validate_png_dimensions(&png_bytes).is_none()
         {
             return Err(AppIconError::Failed);
         }
 
         self.write_cached_png(&cache_filename, &png_bytes)?;
+        self.record_bundle_mapping(raw_bundle_path, canonical_bundle, &cache_filename);
         self.record_access(&cache_filename);
         self.evict_if_needed();
         Ok(cache_filename)
+    }
+
+    fn record_bundle_mapping(
+        &self,
+        raw_bundle_path: &str,
+        canonical_bundle: &Path,
+        cache_filename: &str,
+    ) {
+        let mut st = self.state.lock().expect("app icon state");
+        let cap = self.max_entries.saturating_mul(2).max(64);
+        if st.bundle_to_cache.len() >= cap {
+            st.bundle_to_cache.clear();
+        }
+        st.bundle_to_cache
+            .insert(raw_bundle_path.to_string(), cache_filename.to_string());
+        st.bundle_to_cache.insert(
+            canonical_bundle.to_string_lossy().into_owned(),
+            cache_filename.to_string(),
+        );
     }
 
     fn cached_png_exists(&self, cache_filename: &str) -> bool {
@@ -317,16 +408,19 @@ impl NativeAppIconResolver {
             }
         }
         if !removed.is_empty() {
+            let removed_set: HashSet<&str> = removed.iter().map(String::as_str).collect();
             let mut st = self.state.lock().expect("app icon state");
-            for name in removed {
-                st.last_access_ms.remove(&name);
+            for name in &removed {
+                st.last_access_ms.remove(name);
             }
+            st.bundle_to_cache
+                .retain(|_, v| !removed_set.contains(v.as_str()));
         }
     }
 }
 
 /// Default zero-TCC allowed `.app` bundle roots.
-fn default_allowed_roots() -> Vec<PathBuf> {
+fn default_allowed_roots() -> Vec<AllowedRoot> {
     #[cfg(target_os = "macos")]
     {
         let mut candidates = vec![
@@ -338,12 +432,15 @@ fn default_allowed_roots() -> Vec<PathBuf> {
         if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
             candidates.push(PathBuf::from(home).join("Applications"));
         }
-        let mut out = Vec::new();
+        let mut out: Vec<AllowedRoot> = Vec::new();
         for root in candidates {
-            if let Ok(canon) = fs::canonicalize(&root)
-                && !out.contains(&canon)
+            if let Some(allowed) = AllowedRoot::from_path(root)
+                && !out.iter().any(|existing| {
+                    existing.configured == allowed.configured
+                        && existing.canonical == allowed.canonical
+                })
             {
-                out.push(canon);
+                out.push(allowed);
             }
         }
         out
@@ -354,12 +451,12 @@ fn default_allowed_roots() -> Vec<PathBuf> {
     }
 }
 
-/// Validates a raw `.app` bundle path strictly against traversal, symlinks, non-`.app` targets,
-/// and allowed bundle roots.
-pub fn validate_app_bundle_path(
+/// Pure lexical validation BEFORE any filesystem syscall (prevents macOS TCC prompts on paths
+/// under ~/Desktop, ~/Documents, ~/Downloads, iCloud Drive, or network /Volumes).
+fn lexical_bundle_path_allowed(
     raw: &str,
-    allowed_roots: &[PathBuf],
-) -> Result<PathBuf, AppIconError> {
+    allowed_roots: &[AllowedRoot],
+) -> Result<(), AppIconError> {
     if raw.is_empty()
         || raw.len() > 4096
         || raw.contains('\0')
@@ -385,6 +482,20 @@ pub fn validate_app_bundle_path(
     if allowed_roots.is_empty() {
         return Err(AppIconError::NotFound);
     }
+    if !allowed_roots.iter().any(|root| root.matches_lexical(path)) {
+        return Err(AppIconError::InvalidPath);
+    }
+    Ok(())
+}
+
+/// Validates a raw `.app` bundle path strictly against traversal, allowed roots (checked lexically
+/// BEFORE any filesystem syscall to guarantee zero TCC prompts), symlinks, and non-`.app` targets.
+pub fn validate_app_bundle_path(
+    raw: &str,
+    allowed_roots: &[AllowedRoot],
+) -> Result<PathBuf, AppIconError> {
+    lexical_bundle_path_allowed(raw, allowed_roots)?;
+    let path = Path::new(raw);
 
     let lmeta = fs::symlink_metadata(path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
@@ -401,15 +512,16 @@ pub fn validate_app_bundle_path(
     if !is_app_bundle_name(&canonical) {
         return Err(AppIconError::InvalidPath);
     }
-    if !allowed_roots.iter().any(|root| canonical.starts_with(root)) {
+    let Some(matching_root) = allowed_roots
+        .iter()
+        .find(|root| canonical.starts_with(&root.canonical))
+    else {
         return Err(AppIconError::InvalidPath);
-    }
+    };
 
     // Verify no symlink exists between the matching allowed root and the `.app` bundle itself.
-    if let Some(root) = allowed_roots.iter().find(|r| canonical.starts_with(r))
-        && let Ok(rel) = canonical.strip_prefix(root)
-    {
-        let mut cursor = root.clone();
+    if let Ok(rel) = canonical.strip_prefix(&matching_root.canonical) {
+        let mut cursor = matching_root.canonical.clone();
         for comp in rel.components() {
             cursor.push(comp);
             let meta = fs::symlink_metadata(&cursor).map_err(|_| AppIconError::InvalidPath)?;
@@ -994,27 +1106,36 @@ fn icns_chunk_rank(ostype: &[u8], width: u32, height: u32) -> u32 {
 
 fn extract_icon_png(
     source: &IconSourceFile,
+    cache_dir: &Path,
     allow_subprocess: bool,
 ) -> Result<Vec<u8>, AppIconError> {
     let raw = read_bounded_no_follow(&source.canonical_path, MAX_ICON_SOURCE_BYTES)
         .map_err(|_| AppIconError::NotFound)?;
+    let _ = cache_dir;
 
     match source.kind {
         IconSourceKind::Icns => {
             if let Some((png, w, h)) = extract_png_from_icns(&raw) {
                 #[cfg(target_os = "macos")]
-                if allow_subprocess
-                    && (w > 128 || h > 128)
-                    && let Some(resized) = convert_icon_via_sips(&source.canonical_path)
-                {
-                    return Ok(resized);
+                if w > 128 || h > 128 {
+                    if allow_subprocess {
+                        if let Some(resized) =
+                            convert_icon_via_sips(&source.canonical_path, cache_dir)
+                        {
+                            return Ok(resized);
+                        }
+                    } else {
+                        // Do not cache oversized >128px PNGs in fast mode on macOS so on-demand
+                        // resolution can downsample cleanly via `sips -z 64 64`.
+                        return Err(AppIconError::NotFound);
+                    }
                 }
                 let _ = (w, h, allow_subprocess);
                 return Ok(png);
             }
             #[cfg(target_os = "macos")]
             if allow_subprocess
-                && let Some(converted) = convert_icon_via_sips(&source.canonical_path)
+                && let Some(converted) = convert_icon_via_sips(&source.canonical_path, cache_dir)
             {
                 return Ok(converted);
             }
@@ -1023,11 +1144,16 @@ fn extract_icon_png(
         IconSourceKind::Png => {
             if let Some((w, h)) = validate_png_dimensions(&raw) {
                 #[cfg(target_os = "macos")]
-                if allow_subprocess
-                    && (w > 128 || h > 128 || raw.len() > MAX_ICON_OUTPUT_BYTES)
-                    && let Some(resized) = convert_icon_via_sips(&source.canonical_path)
-                {
-                    return Ok(resized);
+                if w > 128 || h > 128 || raw.len() > MAX_ICON_OUTPUT_BYTES {
+                    if allow_subprocess {
+                        if let Some(resized) =
+                            convert_icon_via_sips(&source.canonical_path, cache_dir)
+                        {
+                            return Ok(resized);
+                        }
+                    } else {
+                        return Err(AppIconError::NotFound);
+                    }
                 }
                 let _ = (w, h, allow_subprocess);
                 if raw.len() <= MAX_ICON_OUTPUT_BYTES {
@@ -1040,15 +1166,12 @@ fn extract_icon_png(
 }
 
 #[cfg(target_os = "macos")]
-fn convert_icon_via_sips(src_path: &Path) -> Option<Vec<u8>> {
+fn convert_icon_via_sips(src_path: &Path, cache_dir: &Path) -> Option<Vec<u8>> {
     use std::process::{Command, Stdio};
 
+    ensure_cache_dir(cache_dir).ok()?;
     let nonce: u64 = rand::random();
-    let tmp_dir = std::env::temp_dir();
-    let out_path = tmp_dir.join(format!(
-        "goat2-app-icon-{}-{nonce:016x}.png",
-        std::process::id()
-    ));
+    let out_path = cache_dir.join(format!(".sips-tmp-{}-{nonce:016x}.png", std::process::id()));
 
     let mut child = Command::new("/usr/bin/sips")
         .args(["-s", "format", "png", "-z", "64", "64"])
@@ -1376,6 +1499,35 @@ pub(crate) mod tests {
         assert_eq!(
             resolver.resolve_bundle_path(&outside_app.to_string_lossy(), false),
             Err(AppIconError::InvalidPath)
+        );
+        // P1-1 regression: a NONEXISTENT path outside allowed roots (e.g. ~/Documents or /Volumes)
+        // MUST return InvalidPath (lexical rejection BEFORE any fs::symlink_metadata syscall),
+        // never NotFound, guaranteeing zero macOS TCC prompts.
+        assert_eq!(
+            resolver.resolve_bundle_path("/nonexistent/Documents/Secret.app", false),
+            Err(AppIconError::InvalidPath)
+        );
+        assert_eq!(
+            resolver
+                .resolve_bundle_path(&outside.join("DoesNotExist.app").to_string_lossy(), false),
+            Err(AppIconError::InvalidPath)
+        );
+        // Sibling prefix collision (/ApplicationsEvil) must also be rejected lexically.
+        assert_eq!(
+            resolver.resolve_bundle_path(
+                &tmp.path()
+                    .join("ApplicationsEvil")
+                    .join("Fake.app")
+                    .to_string_lossy(),
+                false
+            ),
+            Err(AppIconError::InvalidPath)
+        );
+        // A nonexistent path INSIDE an allowed root returns NotFound.
+        assert_eq!(
+            resolver
+                .resolve_bundle_path(&allowed.join("MissingAllowed.app").to_string_lossy(), false),
+            Err(AppIconError::NotFound)
         );
 
         #[cfg(unix)]

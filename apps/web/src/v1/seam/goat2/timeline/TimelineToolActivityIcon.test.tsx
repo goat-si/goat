@@ -193,4 +193,75 @@ describe("TimelineToolActivityIcon NativeAppIcon & NativeAppLogo", () => {
     expect(host.querySelector('[data-monitor-fallback="true"]')).not.toBeNull();
     expect(host.querySelector('img[data-native-app-logo="true"]')).toBeNull();
   });
+
+  it("does not flip-flop when both direct iconUrl and minted URL fail, and ignores untrusted https iconUrl", async () => {
+    const command = vi.fn(async (body: Record<string, unknown>) => {
+      if (body.type === "native_app_icon_url") {
+        return {
+          ok: true,
+          value: {
+            assetUrl: {
+              relativeUrl: "/api/assets/broken-minted/native-app-icon.png",
+              expiresAt: Date.now() + 300_000,
+            },
+          },
+        };
+      }
+      return { ok: false };
+    });
+    const client = makeFakeClient(command);
+
+    const host = mount(
+      createElement(
+        HostProvider,
+        { value: { client, now: () => new Date(), desktop: false, build: null } },
+        createElement(NativeAppLogo, {
+          app: buildNativeAppIconRef({ bundleId: "com.apple.Safari", name: "Safari" }),
+          iconUrl: "/api/assets/broken-direct/native-app-icon.png",
+          fallback: createElement("span", { "data-monitor-fallback": "true" }, "monitor"),
+        }),
+      ),
+    );
+
+    const directPreload = host.querySelector('img[data-native-app-logo-preload="true"]');
+    expect(directPreload?.getAttribute("src")).toContain("/api/assets/broken-direct/native-app-icon.png");
+
+    // Fail direct URL -> mints once
+    act(() => {
+      directPreload?.dispatchEvent(new Event("error"));
+    });
+    for (let i = 0; i < 6; i += 1) {
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+    expect(command).toHaveBeenCalledTimes(1);
+    const mintedPreload = host.querySelector('img[data-native-app-logo-preload="true"]');
+    expect(mintedPreload?.getAttribute("src")).toContain("/api/assets/broken-minted/native-app-icon.png");
+
+    // Fail minted URL too -> must settle cleanly on fallback without flipping back to direct URL
+    act(() => {
+      mintedPreload?.dispatchEvent(new Event("error"));
+    });
+    expect(host.querySelector('img[data-native-app-logo-preload="true"]')).toBeNull();
+    expect(host.querySelector('img[data-native-app-logo="true"]')).toBeNull();
+    expect(host.querySelector('[data-monitor-fallback="true"]')).not.toBeNull();
+    expect(command).toHaveBeenCalledTimes(1);
+
+    // Untrusted external https:// iconUrl is ignored (never rendered as <img>)
+    const externalHost = mount(
+      createElement(
+        HostProvider,
+        { value: { client: makeFakeClient(async () => ({ ok: false })), now: () => new Date(), desktop: false, build: null } },
+        createElement(NativeAppLogo, {
+          app: null,
+          iconUrl: "https://evil.example/tracker.png",
+          fallback: createElement("span", { "data-monitor-fallback": "true" }, "monitor"),
+        }),
+      ),
+    );
+    expect(externalHost.querySelector("img")).toBeNull();
+    expect(externalHost.querySelector('[data-monitor-fallback="true"]')).not.toBeNull();
+    externalHost.remove();
+  });
 });

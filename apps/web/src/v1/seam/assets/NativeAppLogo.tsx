@@ -70,12 +70,21 @@ export interface NativeAppLogoProps {
   readonly fallback: ReactNode;
 }
 
+function resolveTrustedDirectIconUrl(rawIconUrl: string | undefined): string | null {
+  if (!rawIconUrl) return null;
+  const trimmed = rawIconUrl.trim();
+  if (!trimmed.startsWith("/api/assets/") && !trimmed.startsWith("data:image/png;base64,")) {
+    return null;
+  }
+  return resolveAssetDisplayUrl(trimmed);
+}
+
 export function NativeAppLogo(props: NativeAppLogoProps) {
-  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const [failedSrcs, setFailedSrcs] = useState<ReadonlySet<string>>(() => new Set());
   const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
 
-  const directSrc = props.iconUrl ? resolveAssetDisplayUrl(props.iconUrl) : null;
-  const directUsable = directSrc !== null && directSrc !== failedSrc;
+  const directSrc = resolveTrustedDirectIconUrl(props.iconUrl);
+  const directUsable = directSrc !== null && !failedSrcs.has(directSrc);
 
   const resource: AssetResource | null =
     !directUsable && props.app !== null
@@ -83,7 +92,7 @@ export function NativeAppLogo(props: NativeAppLogoProps) {
       : null;
 
   const minted = useAssetUrlState(GOAT2_ENVIRONMENT_ID, resource);
-  const mintedSrc = minted._tag === "Success" && minted.url !== failedSrc ? minted.url : null;
+  const mintedSrc = minted._tag === "Success" && !failedSrcs.has(minted.url) ? minted.url : null;
   const activeSrc = directUsable ? directSrc : mintedSrc;
 
   if (!activeSrc) {
@@ -97,7 +106,12 @@ export function NativeAppLogo(props: NativeAppLogoProps) {
   };
   const handleError = () => {
     loadedLogoSrcs.delete(activeSrc);
-    setFailedSrc(activeSrc);
+    setFailedSrcs((prev) => {
+      if (prev.has(activeSrc)) return prev;
+      const next = new Set(prev);
+      next.add(activeSrc);
+      return next;
+    });
   };
 
   if (isLoaded) {

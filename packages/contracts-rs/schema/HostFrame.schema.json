@@ -2913,6 +2913,7 @@
           "description": "Optional host-served relative asset URL (`/api/assets/<token>/native-app-icon.png`) or\ninline PNG data URL for this app's icon when already cached or resolved without blocking.",
           "maxLength": 4096,
           "minLength": 1,
+          "pattern": "^(/api/assets/[A-Za-z0-9._-]+/[^/\\\\?#\\s\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+|data:image/png;base64,[A-Za-z0-9+/=]+)$",
           "type": "string"
         },
         "id": {

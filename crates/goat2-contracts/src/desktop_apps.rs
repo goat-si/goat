@@ -125,7 +125,12 @@ pub enum NativeAppIconRef {
     #[serde(rename = "display-name", rename_all = "camelCase")]
     #[schemars(extend("additionalProperties" = false))]
     DisplayName {
-        #[schemars(length(min = 1, max = 160))]
+        #[schemars(
+            length(min = 1, max = 160),
+            regex(
+                pattern = r"^[^\s/\\\x00-\x1f\x7f-\x9f\u2028\u2029]([^/\\\x00-\x1f\x7f-\x9f\u2028\u2029]*[^\s/\\\x00-\x1f\x7f-\x9f\u2028\u2029])?$"
+            )
+        )]
         display_name: String,
     },
 }
@@ -293,7 +298,13 @@ pub struct DesktopAppEntry {
     /// Optional host-served relative asset URL (`/api/assets/<token>/native-app-icon.png`) or
     /// inline PNG data URL for this app's icon when already cached or resolved without blocking.
     #[ts(optional)]
-    #[schemars(with = "String", length(min = 1, max = 4096))]
+    #[schemars(
+        with = "String",
+        length(min = 1, max = 4096),
+        regex(
+            pattern = r"^(/api/assets/[A-Za-z0-9._-]+/[^/\\?#\s\x00-\x1f\x7f-\x9f\u2028\u2029]+|data:image/png;base64,[A-Za-z0-9+/=]+)$"
+        )
+    )]
     pub icon_url: Option<String>,
     /// Search aliases combining localized name, English/filesystem name, and bundle identifier
     /// (e.g. `["메모", "Notes", "com.apple.Notes"]`) so queries in any locale find the app.

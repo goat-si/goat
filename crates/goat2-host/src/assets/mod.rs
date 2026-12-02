@@ -635,6 +635,23 @@ impl AssetService {
         self.mint(AssetSource::NativeAppIcon { cache_filename })
     }
 
+    /// Pure lexical check (zero filesystem syscalls) returning `true` iff `bundle_path` is a
+    /// clean `.app` path under one of this resolver's zero-TCC allowed application roots.
+    pub fn is_app_bundle_path_allowed(&self, bundle_path: &str) -> bool {
+        self.app_icons.is_path_within_allowed_roots(bundle_path)
+    }
+
+    /// Mints a capability URL for a native `.app` bundle icon ONLY if its PNG is already in the
+    /// O(1) hot in-memory cache (zero `Info.plist`/`Resources` reads, zero subprocesses).
+    pub fn mint_hot_cached_native_app_icon_for_bundle(
+        &self,
+        bundle_path: &str,
+    ) -> Option<AssetUrl> {
+        let cache_filename = self.app_icons.lookup_hot_cached_bundle_path(bundle_path)?;
+        self.mint(AssetSource::NativeAppIcon { cache_filename })
+            .ok()
+    }
+
     /// Mints a capability URL for a native `.app` bundle icon ONLY if its PNG is already cached on
     /// disk (zero extraction, zero subprocesses).
     pub fn mint_cached_native_app_icon_for_bundle(&self, bundle_path: &str) -> Option<AssetUrl> {
