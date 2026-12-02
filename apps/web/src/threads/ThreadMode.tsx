@@ -8,6 +8,7 @@ import { openThreadFindForId } from "@v1/surfaces";
 import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
+import { QueuedMessages } from "./QueuedMessages.tsx";
 import { RAIL_WIDTH, SharedTitlebarControls, TITLEBAR_CONTROLS_LEFT, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
 import { useClient, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
 import { collapseV1CapabilityContextForDraft, confirmDialog, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, getThreadConfirmations, hasActiveComputerUseStrip, isConfirmDialogActive, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, openCommandPalette, openThreadPullRequest, prepareThreadShells, previewAnnotations, ProviderUpdatesAction, resetNewThreadWorkspace, reviewComments as lineComments, SidebarResizeHandle, sideChat, ThreadComputerUseStrip, ThreadHeaderBreadcrumb, ThreadSidebarHeader, ThreadSidebarList, toggleThreadDiffPanel, useComposerAttachmentUploads, useFollowUpBehavior, useNewThreadTarget, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, useV1ComposerTriggers, useV1ThreadComposerState, V1AgentsDetailsSection, V1Boundary, V1ComposerEditor, type V1ComposerEditorHandle, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, type V1DroppedThreadContextRef, V1GitActionsControl, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1StartedThreadCanvas, V1StartedThreadDetailsProvider, V1ThreadComposer, V1ThreadDetailsPopover, V1ThreadPrChip, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline } from "@v1/surfaces";
@@ -59,7 +60,7 @@ import { isDesktopComputerUseCursor } from "../host/agentCursor.ts";
 import { pushSidebarUndo } from "../v1/seam/components/sidebar/sidebarUndoStore.ts";
 import { ChildThreadApprovals } from "../v1/seam/goat2/composer/ChildThreadApprovals.tsx";
 import { ComposerTasksBadge } from "../v1/seam/goat2/composer/ComposerTasksBadge.tsx";
-import { knownRemoteThread, selectionForMachine } from "./newThreadRemote.ts";
+import { selectionForMachine, waitForRemoteThread } from "./newThreadRemote.ts";
 
 function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevision, onOpenThread, onOpenAgent }: {
   threadId: string; client: HostClient; selectedAgentKey: string | undefined;
@@ -1140,9 +1141,15 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
       composer.clearAfterSend(snapshot.text, snapshot.largePastes);
       if (sentAttachments.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id));
       resetNewThreadWorkspace();
-      if (newTarget.machine) { shortcutActionToast("success", webT("thread.remoteStarted", { name: newTarget.machine.name || newTarget.machine.nodeId }, locale)); if (mounted.current && knownRemoteThread(client.getSnapshot().state.cards, r.value.threadId, newTarget.machine)) { replaceNextPlace(); onStarted(r.value.threadId); } }
+      if (newTarget.machine) {
+        shortcutActionToast("success", webT("thread.remoteStarted", { name: newTarget.machine.name || newTarget.machine.nodeId }, locale));
+        const remoteKey = await waitForRemoteThread(() => client.getSnapshot().state.cards, r.value.threadId, newTarget.machine, () => mounted.current);
+        if (remoteKey && mounted.current) { replaceNextPlace(); onStarted(remoteKey); }
+      }
       else if (mounted.current) { replaceNextPlace(); onStarted(r.value.threadId); }
     } else if (!r.ok) {
+      // Keep the remote start's key only for an uncertain outcome; any other refusal gets a fresh key on retry.
+      if (r.error?.reason !== "unknown_outcome" && r.error?.code !== "unknown_outcome") startAttempt.current = null;
       composer.restoreAfterFailedSend(snapshot);
     }
   };
@@ -1159,22 +1166,9 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
   const queued = card && !fenced ? thread.queued : [];
   const banner = queued.length > 0 ? (
     <P.QueueBanner count={queued.length} header={btn(queueOpen ? "Collapse queued messages" : "Expand queued messages", () => setQueueOpen((v) => !v), { "aria-expanded": queueOpen })}
-      rows={queueOpen ? queued.map((q, i) => (
-        <P.QueueRow key={q.inputId} text={summarizeContext(collapseV1CapabilityContextForDraft(q.text))} steerLabel={running ? "Steer" : i === 0 ? "Send now" : null}
-          grip={{ "aria-label": "Reorder queued message (arrow keys)", tabIndex: 0, role: "button", onKeyDown: (e) => {
-            if (isImeComposingEvent(e)) return;
-            const ids = queued.map((x) => x.inputId);
-            const j = e.key === "ArrowUp" ? i - 1 : e.key === "ArrowDown" ? i + 1 : -1;
-            if (j < 0 || j >= ids.length || !card) return;
-            e.preventDefault(); [ids[i], ids[j]] = [ids[j]!, ids[i]!];
-            void run({ type: "reorder_queued", threadId: card.id, inputIds: ids });
-          } }}
-          edit={btn("Edit queued message", () => { const reviewParts = lineComments.split(q.text); const annParts = previewAnnotations.split(reviewParts.text); setEditing(q.inputId); setEditingBlocks([annParts.blocks, reviewParts.blocks].filter(Boolean).join("\n\n")); setEditingDraft(collapseV1CapabilityContextForDraft(annParts.text)); })}
-          steer={running || i === 0
-            ? btn(running ? "Steer now" : "Send now (the queue resumes from the first message)", () => card && void run(running ? { type: "promote_to_steer", threadId: card.id, inputId: q.inputId } : { type: "resume_queue", threadId: card.id }))
-            : { "aria-hidden": true, "data-hidden": true }}
-          remove={btn("Delete queued message", () => card && void run({ type: "cancel_queued", threadId: card.id, inputId: q.inputId }))} />
-      )) : null} />
+      rows={queueOpen && card ? <QueuedMessages key={card.id} queued={queued} threadId={card.id} running={running} run={run}
+        displayText={(text) => summarizeContext(collapseV1CapabilityContextForDraft(text))}
+        edit={(q) => { const reviewParts = lineComments.split(q.text); const annParts = previewAnnotations.split(reviewParts.text); setEditing(q.inputId); setEditingBlocks([annParts.blocks, reviewParts.blocks].filter(Boolean).join("\n\n")); setEditingDraft(collapseV1CapabilityContextForDraft(annParts.text)); }} /> : null} />
   ) : null;
   const canSend = (editing !== null ? editingDraft.trim() !== "" : (composer.hasContent || reviewComments.length > 0 || browserAnnotations.length > 0 || uploads.attachments.length > 0) && !uploads.pending && !uploads.hasFailed) && !submitting;
   // v1 ChatComposer.tsx:3776-3785: a `/side …` draft in a main thread is a local command, so the composer shows its plain
@@ -1436,7 +1430,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
               {card && <AgentRunningChip projection={agents} onReveal={() => agentPanel.openAgents()} />}
             </>
           } drawer={dock.drawer}
-          triggerMenu={<V1ComposerTriggerMenu open={triggers.open} triggerKind={triggers.trigger?.kind ?? null} items={triggers.items} highlightedIndex={triggers.highlightedIndex} isLoading={triggers.isLoading} emptyMessage={triggers.emptyMessage} onHighlightIndex={triggers.setHighlightedIndex} onSelect={triggers.selectItem} onDismiss={triggers.dismiss} />}
+          triggerMenu={<V1ComposerTriggerMenu open={triggers.open} triggerKind={triggers.trigger?.kind ?? null} items={triggers.items} highlightedIndex={triggers.highlightedIndex} isLoading={triggers.isLoading} emptyMessage={triggers.emptyMessage} errorText={triggers.errorText} onHighlightIndex={triggers.setHighlightedIndex} onSelect={triggers.selectItem} onDismiss={triggers.dismiss} />}
           stashBadge={!editing && dock.active !== "question" && composer.stashEntries.length > 0 ? <V1ComposerStashBadge count={composer.stashEntries.length} menuOpen={composer.stashMenuOpen} onToggleMenu={() => composer.setStashMenuOpen((open) => !open)} /> : null}
           stashMenu={!editing && dock.active !== "question" && composer.stashMenuOpen ? <V1ComposerStashMenu entries={composer.stashEntries} shortcutLabel={composer.stashShortcutLabel} onRestore={composer.restoreStashEntry} onDelete={composer.deleteStashEntry} onClose={() => composer.setStashMenuOpen(false)} /> : null}
           input={<>{card && reviewComments.length > 0 && <lineComments.Chips threadId={card.id} comments={reviewComments} />}{card && browserAnnotations.length > 0 && <previewAnnotations.Chips threadId={card.id} annotations={browserAnnotations} />}<V1ComposerEditor ref={inputRef} value={editing !== null ? editingDraft : draft} placeholder={dock.placeholder ?? "Ask anything. @ files, $ skills, / commands"} ariaLabel="Message" disabled={dock.inputDisabled} isRunning={runningPrimary && editing === null && dock.active !== "question"} largePastes={editing !== null ? [] : composer.largePastes}
@@ -1449,6 +1443,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
           picker={<>{card ? <ContextUsageRing usage={contextUsage} modelName={displayedSelection.model} /> : null}<ModelChip selection={displayedSelection} onChange={card ? modelChange.change : setNewSelection} label={card?.title ?? "New thread"} error={modelChange.error} applying={card ? modelChange.applying : false} handoffReady={Boolean(card?.handoffPending && !running)} switchingStopsTurn={running} locked={providerLock} openRequestNonce={modelPickerNonce} {...(!card && newTarget.machine ? { entriesOverride: newTarget.providers } : {})} /></>}
           runtimeMode={runtimeMode} onRuntimeModeChange={changeRuntimeMode}
           dropTargetKey={card ? `thread:${card.id}` : sideChatOf ? `side:${sideChatOf.id}` : "thread:new"}
+          editorRef={canDropThreadContext ? inputRef : undefined} folderDropRemote={card?.machine !== undefined}
           onDropThreadContext={canDropThreadContext ? handleDropThreadContext : null}
           attachments={editing === null && dock.active !== "question" ? uploads : null}
           {...(!card && sideChatOf === undefined ? { contextStrip: <NewThreadToolbar /> } : {})}

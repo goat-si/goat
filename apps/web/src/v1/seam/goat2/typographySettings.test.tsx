@@ -46,6 +46,8 @@ function mockGhosttySurfacePending() {
 
 beforeEach(() => {
   localStorage.clear();
+  // Keep curated-font assertions independent of the fonts installed on the test host.
+  vi.spyOn(appearanceFonts, "isFontFamilyAvailable").mockReturnValue(true);
   __resetThemeStoreForTests();
   __resetAppearancePrefsForTests();
   disposeClientSettings = __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS });
@@ -111,6 +113,10 @@ beforeEach(() => {
     unobserve() {}
     disconnect() {}
   };
+  // The curated fallback keeps only faces the canvas probe finds. jsdom with a working canvas measures the machine's
+  // real fonts (CI Linux has no Georgia), so pin the probe to "unavailable": the fallback then returns the full
+  // curated catalog, as on any machine without canvas metrics.
+  vi.spyOn(appearanceFonts, "isFontFamilyAvailable").mockReturnValue(false);
   installLocalFontsFallback();
 });
 

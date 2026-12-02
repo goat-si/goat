@@ -8379,6 +8379,101 @@
       "type": "object"
     },
     {
+      "description": "Read the staged MEMORY.md dreaming proposal awaiting review.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "memory_dream_pending",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Approve or dismiss the staged MEMORY.md dreaming proposal.",
+      "properties": {
+        "approve": {
+          "type": "boolean"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "expectedRunId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "memory_dream_resolve",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "approve"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Read one turn's structured memory receipt.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "turnId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "memory_turn_receipt",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "turnId"
+      ],
+      "type": "object"
+    },
+    {
       "description": "List recorded memory mutation history runs, optionally filtered by limit and kind.",
       "properties": {
         "clientRequestId": {

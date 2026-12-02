@@ -14,7 +14,8 @@ use goat2_contracts::{InventoryNote, ProjectText, WorktreeRemoval};
 
 use super::git::{Git, GitOptions};
 use super::inventory::{
-    InventoryError, WorktreeFacts, host_context, saved_by, scan, threads_within, unsaved_work,
+    InventoryError, WorktreeFacts, host_context, saved_by, scan, sweep_blocker, threads_within,
+    unsaved_work,
 };
 use super::removal::{RemovalInput, RemovalOutcome, remove};
 
@@ -43,6 +44,8 @@ pub struct RemoveRequest {
     pub force: bool,
     pub delete_branch: bool,
     pub delete_unsaved_branch: bool,
+    /// Apply cleanup's stricter managed/finished checks again under the removal lease.
+    pub cleanup: bool,
     /// Set by [host_remove_worktree_keyed]: written right before the folder moves.
     pub pending: Option<PendingReceipt>,
 }
@@ -201,6 +204,19 @@ async fn host_remove_worktree_with_path_inner(
         )));
     };
     let shown = facts.entry.path.display().to_string();
+    if request.cleanup {
+        if sweep_blocker(&facts).is_some() {
+            return Err(RemoveRefusal::InUse(
+                "worktree is no longer eligible for cleanup".into(),
+            ));
+        }
+        // The normal removal's repository-wide prune could remove unrelated missing entries.
+        if facts.entry.missing {
+            return Err(RemoveRefusal::InUse(
+                "its folder is already gone; its registration was left intact".into(),
+            ));
+        }
+    }
     if facts.entry.main {
         return Err(RemoveRefusal::MainCheckout(format!(
             "Refused to remove {shown}: it is the repository's main checkout."
@@ -286,6 +302,8 @@ async fn host_remove_worktree_with_path_inner(
             trash_root: data_dir.join("trash").join("worktrees"),
         };
         let path = facts.entry.path.clone();
+        let cleanup = request.cleanup;
+        let expected_head = facts.head.clone();
         let pending = request.pending.clone();
         match remove(
             &git,
@@ -294,7 +312,33 @@ async fn host_remove_worktree_with_path_inner(
             None,
             async move || {
                 if let Some(reason) = holder_now(host, &path) {
-                    return Some(reason);
+                    return Some(if cleanup {
+                        "worktree is in use".into()
+                    } else {
+                        reason
+                    });
+                }
+                if cleanup {
+                    let ctx = match host_context(host) {
+                        Ok(ctx) => ctx,
+                        Err(e) => return Some(format!("could not recheck worktree: {e}")),
+                    };
+                    let current = match scan(&Git::default(), &ctx, Some(&path)).await {
+                        Ok(facts) => facts.into_iter().find(|f| f.entry.path == path),
+                        Err(e) => return Some(format!("could not recheck worktree: {e}")),
+                    };
+                    let Some(current) = current else {
+                        return Some("it is no longer a registered worktree".into());
+                    };
+                    if sweep_blocker(&current).is_some() {
+                        return Some("worktree is no longer eligible for cleanup".into());
+                    }
+                    if current.entry.missing || current.head != expected_head {
+                        return Some("its folder or HEAD changed during cleanup".into());
+                    }
+                    if let Err(reason) = unsaved_work(&Git::default(), &current).await {
+                        return Some(reason);
+                    }
                 }
                 // The last step before the folder moves: a pending receipt, so a host that stops now
                 // replays unknown for this key.
@@ -346,6 +390,12 @@ async fn host_remove_worktree_with_path_inner(
                 reason,
                 ..
             } => {
+                if request.cleanup {
+                    return Err(RemoveRefusal::Unknown(format!(
+                        "The folder was retained at {}: {reason}. Snapshot {snapshot_ref}.",
+                        recoverable_path.display()
+                    )));
+                }
                 notes.push(note(format!(
                     "The folder was moved to {} instead of deleted: {reason}. A snapshot was saved as {snapshot_ref}.",
                     recoverable_path.display()
@@ -368,8 +418,8 @@ async fn host_remove_worktree_with_path_inner(
                 )));
             }
         }
-        // Both the cache scratch folder and any legacy scratch folder go with the worktree.
-        if !retained {
+        // Explicit removal also removes scratch; a cleanup sweep only removes its candidate.
+        if !retained && !request.cleanup {
             for scratch in scratch_dirs {
                 if scratch.exists()
                     && let Err(e) = std::fs::remove_dir_all(&scratch)

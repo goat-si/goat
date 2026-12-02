@@ -363,6 +363,10 @@ export function subscribeGoat2Shell(
           for (const [key, savedCard] of saved.cards) {
             if (!includeRemote && savedCard.machine) continue;
             cards.set(key, savedCard);
+            if (!savedCard.machine) recordGoat2ThreadCardMeta(wire, {
+              threadId: savedCard.id, appliedSeq: savedCard.appliedSeq, cwd: savedCard.engine.cwd,
+              projectId: savedCard.projectId, followUpMode: savedCard.followUpMode,
+            });
           }
         } else if (restoredBaseline !== undefined) {
           const restoredEntries = Array.isArray(restoredBaseline.cards)
@@ -377,6 +381,7 @@ export function subscribeGoat2Shell(
                 appliedSeq: restoredCard.appliedSeq,
                 cwd: restoredCard.engine.cwd,
                 projectId: restoredCard.projectId,
+                followUpMode: restoredCard.followUpMode,
                 ...(restoredCard.openAsks !== undefined ? { openAsks: restoredCard.openAsks } : {}),
               });
             }
@@ -793,6 +798,7 @@ export function subscribeGoat2Shell(
                     appliedSeq: f.card.appliedSeq,
                     cwd: f.card.engine.cwd,
                     projectId: f.card.projectId,
+                    followUpMode: f.card.followUpMode,
                     ...(f.card.openAsks !== undefined ? { openAsks: f.card.openAsks } : {}),
                   });
                   if (f.card.botId !== null) notifyGoat2BotTaskChange(wire);

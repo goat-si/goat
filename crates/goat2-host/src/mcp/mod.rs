@@ -878,6 +878,9 @@ macro_rules! decode {
 /// mutations, `thread.{send,merge_back,...}`, `pull_request.link`, `html.render`,
 /// `bot.notes_change`, etc.) is hard-refused with `plan_mode_read_only`.
 pub(crate) fn plan_mode_allows_path(path: &str, entry: &Value) -> bool {
+    if path == "html.preview" {
+        return false;
+    }
     if entry["effect"].as_str() == Some("read") {
         return true;
     }
@@ -1101,6 +1104,14 @@ async fn dispatch(
             a.search = a.search.map(|s| s.trim().to_owned());
             host.provider_list(caller, a).await
         }
+        "provider.diagnose" => {
+            host.provider_diagnose(caller, decode!(args, e, api::ProviderDiagnoseArgs))
+                .await
+        }
+        "provider.addable_list" => {
+            let _: api::TerminalListArgs = decode!(args, e, api::TerminalListArgs);
+            host.provider_addable_list(caller).await
+        }
         "terminal.list" => {
             host.terminal_list(caller, decode!(args, e, api::TerminalListArgs))
                 .await
@@ -1143,6 +1154,10 @@ async fn dispatch(
         }
         "thread.read" => {
             host.thread_read(caller, decode!(args, e, api::ThreadReadArgs))
+                .await
+        }
+        "thread.turn_diff" => {
+            host.thread_turn_diff(caller, decode!(args, e, api::ThreadTurnDiffArgs))
                 .await
         }
         "thread.list" => {
@@ -1220,6 +1235,10 @@ async fn dispatch(
             .await
         }
         "surface.describe" => describe(&args, caller, screen_capable, code_mode_exposed),
+        "html.list" => {
+            host.html_list(caller, decode!(args, e, api::HtmlListArgs))
+                .await
+        }
         "html.render" => {
             host.html_render(caller, decode!(args, e, api::HtmlRenderArgs))
                 .await
@@ -1591,6 +1610,12 @@ impl Service {
             "provider.list" => {
                 serde_json::from_value::<api::ProviderListArgs>(args.clone()).map(|_| ())
             }
+            "provider.diagnose" => {
+                serde_json::from_value::<api::ProviderDiagnoseArgs>(args.clone()).map(|_| ())
+            }
+            "provider.addable_list" => {
+                serde_json::from_value::<api::TerminalListArgs>(args.clone()).map(|_| ())
+            }
             "terminal.list" => {
                 serde_json::from_value::<api::TerminalListArgs>(args.clone()).map(|_| ())
             }
@@ -1618,6 +1643,9 @@ impl Service {
             }
             "thread.read" => {
                 serde_json::from_value::<api::ThreadReadArgs>(args.clone()).map(|_| ())
+            }
+            "thread.turn_diff" => {
+                serde_json::from_value::<api::ThreadTurnDiffArgs>(args.clone()).map(|_| ())
             }
             "thread.list" => {
                 serde_json::from_value::<api::ThreadListArgs>(args.clone()).map(|_| ())
@@ -1764,6 +1792,41 @@ impl Service {
                 err.to_string()
             };
             return invalid(e, message);
+        }
+        if path == "provider.diagnose"
+            && ["instanceId", "driver", "cwd", "host"].iter().any(|key| {
+                args.get(*key)
+                    .is_some_and(|v| v.as_str().is_none_or(|s| s.trim().is_empty()))
+            })
+        {
+            return invalid(e, "Invalid provider diagnosis selector".into());
+        }
+        if path == "provider.diagnose" {
+            for key in ["instanceId", "driver"] {
+                if args
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .is_some_and(|v| !crate::providers::valid_instance_id(v))
+                {
+                    return invalid(e, "Invalid provider selector".into());
+                }
+            }
+            if args
+                .get("host")
+                .and_then(Value::as_str)
+                .is_some_and(|host| {
+                    host.len() > 64
+                        || !host
+                            .as_bytes()
+                            .first()
+                            .is_some_and(u8::is_ascii_alphanumeric)
+                        || !host
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+                })
+            {
+                return invalid(e, "Invalid host alias".into());
+            }
         }
         if path == "provider.list"
             && args.get("search").is_some_and(|search| {
@@ -1941,14 +2004,6 @@ impl Service {
                 serde_json::from_value(args.clone()).expect("decoded");
             if decoded.client_request_id.trim().is_empty() {
                 return invalid(e, "clientRequestId is required".into());
-            }
-            if !decoded.dry_run {
-                return SurfaceResult::err(
-                    ErrorCode::Unavailable,
-                    "not_available",
-                    "Worktree removal is not available yet",
-                    false,
-                );
             }
         }
         if path == "worktree.list"
@@ -2351,7 +2406,7 @@ impl Service {
             && path != "code.run"
             && path != "surface.call"
             && !PLAN_MODE_ASK_REPORT_PATHS.contains(&path)
-            && e["effect"].as_str() != Some("read")
+            && (e["effect"].as_str() != Some("read") || path == "html.preview")
             && (plan_card || self.host.caller_in_plan_mode(&caller).await)
         {
             return SurfaceResult::err(
@@ -3183,9 +3238,16 @@ impl ServerHandler for CircuitGuardedService {
             .and_then(|p| p.extensions.get::<McpGrant>())
             .cloned()
             .ok_or_else(|| ErrorData::internal_error("Missing authenticated grant", None))?;
-        let max_bytes = mcp_result_max_bytes(grant.driver_kind.as_deref());
         let args = Value::Object(req.arguments.unwrap_or_default());
-        let (result, is_write) = match entry(req.name.as_ref()).and_then(|e| e["path"].as_str()) {
+        let path = entry(req.name.as_ref()).and_then(|e| e["path"].as_str());
+        let is_turn_diff = path == Some("thread.turn_diff")
+            || (path == Some("surface.call")
+                && resolve_call_args(&args).is_ok_and(|(path, _)| {
+                    entry(&path).is_some_and(|e| e["path"] == "thread.turn_diff")
+                }));
+        let max_bytes = mcp_result_max_bytes(grant.driver_kind.as_deref());
+        let (mut result, is_write) = match entry(req.name.as_ref()).and_then(|e| e["path"].as_str())
+        {
             Some("screen.run") => (
                 self.inner
                     .call(&self.breaker, grant, "screen.run", args)
@@ -3251,6 +3313,9 @@ impl ServerHandler for CircuitGuardedService {
             ),
             None => return Err(ErrorData::invalid_params("Unknown tool", None)),
         };
+        if is_turn_diff {
+            outbound::clip_turn_diff(&mut result, max_bytes);
+        }
         Ok(tool_result_with_policy(result, max_bytes, is_write)?.into())
     }
 }
@@ -3617,6 +3682,14 @@ mod core_signature_tests {
     }
 
     #[test]
+    fn html_preview_is_blocked_in_plan_even_with_read_effect() {
+        assert!(!plan_mode_allows_path(
+            "html.preview",
+            &json!({"effect":"read"})
+        ));
+    }
+
+    #[test]
     fn plan_mode_blocks_every_non_read_listed_path_except_explicit_allowlist() {
         const EXPLICIT_NON_READ_ALLOWLIST: &[&str] = &[
             "code.run",
@@ -3636,7 +3709,10 @@ mod core_signature_tests {
             let path = entry["path"].as_str().expect("registry path");
             let effect = entry["effect"].as_str().expect("registry effect");
             let allowed = plan_mode_allows_path(path, entry);
-            if effect == "read" {
+            if path == "html.preview" {
+                assert!(!allowed, "preview scripts may send public network requests");
+                checked_blocked += 1;
+            } else if effect == "read" {
                 assert!(
                     allowed,
                     "read-only path {path} must stay allowed in Plan mode"

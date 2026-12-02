@@ -82,6 +82,45 @@ function environment(id: string, usageSummary: UsageSummary): EnvironmentUsage {
 }
 
 describe("mergeUsage", () => {
+  it("uses period models once for duplicate sources while daily buckets drive totals", () => {
+    const source = { provider: "claude" as const, hostId: "host", homePath: "/home" };
+    const day = bucket({ model: "All models", sourcePath: "/home" });
+    const { day: _day, hourStart: _hour, ...periodModel } = bucket({ sourcePath: "/home" });
+    const usage = decodeSummary({ ...summary([day], [source]), periodModels: [periodModel] });
+    const merged = mergeUsage(
+      [environment("a", usage), environment("b", usage)],
+      USAGE_CONTRACT_VERSION,
+    );
+    expect(merged.totalTokens).toBe(1160);
+    expect(merged.daily.map((row) => row.totalTokens)).toEqual([1160]);
+    expect(merged.models.map((row) => [row.model, row.totalTokens])).toEqual([
+      ["claude-fable-5", 1160],
+    ]);
+  });
+
+  it("does not add partial day cells to a complete scan with period models", () => {
+    const source = { provider: "claude" as const, hostId: "host", homePath: "/home" };
+    const day = bucket({ model: "All models", sourcePath: "/home" });
+    const { day: _day, hourStart: _hour, ...periodModel } = bucket({ sourcePath: "/home" });
+    const complete = decodeSummary({ ...summary([day], [source]), periodModels: [periodModel] });
+    const later = summary(
+      [bucket({ day: "2026-08-08" as UsageDay, model: "All models", sourcePath: "/home" })],
+      [source],
+    );
+    const partial = decodeSummary({
+      ...later,
+      readAt: "2026-08-08T00:00:00.000Z",
+      sources: later.sources.map((s) => ({ ...s, status: "partial" })),
+    });
+    const merged = mergeUsage(
+      [environment("complete", complete), environment("partial", partial)],
+      USAGE_CONTRACT_VERSION,
+    );
+    expect(merged.totalTokens).toBe(1160);
+    expect(merged.daily).toHaveLength(1);
+    expect(merged.models.map((row) => row.model)).toEqual(["claude-fable-5"]);
+  });
+
   it("counts a Cursor account once across servers while retaining each server's other providers", () => {
     const account = {
       provider: "cursor" as const,

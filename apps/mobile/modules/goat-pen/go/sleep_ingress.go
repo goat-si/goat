@@ -27,13 +27,53 @@ func CreateSleepIngress(maxDepth, maxPayload int) (*SleepIngress, error) {
 	return &SleepIngress{queue: q}, nil
 }
 
-// RestoreSleepIngress restores a P-256 sleep-ingress keypair and queue from its 32-byte private scalar.
+// RestoreSleepIngress accepts a legacy 32-byte private scalar or an exported v2 state.
 func RestoreSleepIngress(privateKey []byte, maxDepth, maxPayload int) (*SleepIngress, error) {
-	q, err := mobile.SleepIngressQueueFromPrivateKey(privateKey, maxDepth, maxPayload)
+	q, err := mobile.SleepIngressQueueFromState(privateKey, maxDepth, maxPayload)
 	if err != nil {
 		return nil, err
 	}
 	return &SleepIngress{queue: q}, nil
+}
+
+// ExportState includes the private key and replay state; persist it securely after ACK.
+func (s *SleepIngress) ExportState() ([]byte, error) {
+	q, err := s.activeQueue()
+	if err != nil {
+		return nil, err
+	}
+	return q.ExportState()
+}
+
+// SetRelayLeaseDuration configures the lease duration in milliseconds.
+func (s *SleepIngress) SetRelayLeaseDuration(ms int) error {
+	q, err := s.activeQueue()
+	if err != nil {
+		return err
+	}
+	return q.SetRelayLeaseDuration(ms)
+}
+
+// ReleaseRelayLease allows an unconsumed digest to be redelivered immediately.
+func (s *SleepIngress) ReleaseRelayLease(digest string) error {
+	q, err := s.activeQueue()
+	if err != nil {
+		return err
+	}
+	return q.ReleaseRelayLease(digest)
+}
+
+// AckSleepIngressRelayV2 binds an ACK to the ingress queue and its leased digest IDs.
+// Apply idempotently using the digest and persist before ACK; persist ExportState after ACK.
+func AckSleepIngressRelayV2(ingress *SleepIngress, id *mobile.Identity, baseURL, accountID, deviceID, digestCSV string, timeoutMs int) error {
+	if ingress == nil {
+		return errors.New("penbridge: sleep ingress is required")
+	}
+	q, err := ingress.activeQueue()
+	if err != nil {
+		return err
+	}
+	return q.AckRelay(id, baseURL, accountID, deviceID, digestCSV, timeoutMs)
 }
 
 func (s *SleepIngress) activeQueue() (*mobile.SleepIngressQueue, error) {

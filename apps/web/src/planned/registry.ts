@@ -2,8 +2,7 @@
 // when a surface becomes live, delete its entry here and the shell that uses it.
 export type PlannedState = "planned" | "undecided";
 export const PLANNED = {
-  multiplexer: { state: "planned", what: "Open threads side by side in panes" },
-  "library-memory": { state: "undecided", what: "Browse and edit what bots remember" },
+  multiplexer: { state: "planned" as PlannedState, what: "Open threads side by side in panes" },
   machines: { state: "planned", what: "Pick and wake the machines your bots run on" },
   "settings-section": { state: "planned", what: "This part of Settings" },
   activity: { state: "planned", what: "What every bot did, as a feed" },

@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { ConnectionState, Transport } from "./transport.ts";
-import type { ClientFrame, CommandBody, CommandResult, HostFrame } from "./wire.ts";
+import type { ClientFrame, CommandBody, CommandResult, HostFrame, ThreadId } from "./wire.ts";
 import { HostClient } from "./client.ts";
 import { memoryStorage } from "./outbox.ts";
+import { memoryDreamPending, memoryDreamResolve, memoryTurnReceipt } from "./memoryReview.ts";
 import {
   MEMORY_BOT_L1_MAX_CHARS,
   MEMORY_DEFAULT_SEMANTIC_MODEL_ID,
@@ -38,6 +39,7 @@ import {
   type MemoryFileEntry,
   type MemoryStatusFeed,
   type MemoryStatusSnapshot,
+  type TurnMemoryReceipt,
 } from "./memory.ts";
 
 class StubTransport implements Transport {
@@ -636,9 +638,67 @@ describe("memory command wrappers (1:1 @goat2/contracts-rs payloads)", () => {
       memorySyncEnabled: true,
     });
   });
+  it("reads and resolves staged dream reviews and turn receipts with exact frames and valid empty results", async () => {
+    const proposal = {
+      runId: "dream-1",
+      at: "2026-12-02T00:00:00Z",
+      baseSha256: "abc123",
+      proposedContent: "# Rules\nBe clear.",
+      unifiedDiff: "+Be clear.",
+    };
+    const receipt = {
+      threadId: "thread-1",
+      turnId: "run-1",
+      entries: [{
+        id: "memory-1",
+        kind: "recalled",
+        path: "USER.md",
+        query: "tea",
+        excerpt: "Likes tea",
+        recordedAt: "2026-12-02T00:00:00Z",
+      }],
+      recalledIds: ["memory-1"],
+      writtenIds: [],
+      truncated: false,
+      incomplete: false,
+      updatedAt: "2026-12-02T00:00:00Z",
+    } satisfies TurnMemoryReceipt;
+    const { client, sent } = makeStubClient((body) => {
+      if (body.type === "memory_dream_pending") return okResult({ memoryDreamPending: proposal });
+      if (body.type === "memory_dream_resolve") return okResult({ memoryDreamResolved: true });
+      if (body.type === "memory_turn_receipt") return okResult({ memoryTurnReceipt: receipt });
+      return errResult("unavailable", "not_available", "unsupported");
+    });
+    expect(await memoryDreamPending(client)).toEqual({ ok: true, value: proposal });
+    expect(await memoryDreamResolve(client, { approve: true, expectedRunId: "dream-1" })).toEqual({ ok: true, value: true });
+    const turn = await memoryTurnReceipt(client, { threadId: "thread-1" as ThreadId, turnId: "run-1" });
+    expect(turn).toEqual({ ok: true, value: receipt });
+    expect(sent).toEqual([
+      { type: "memory_dream_pending" },
+      { type: "memory_dream_resolve", approve: true, expectedRunId: "dream-1" },
+      { type: "memory_turn_receipt", threadId: "thread-1", turnId: "run-1" },
+    ]);
+
+    const empty = makeStubClient(() => okResult({}));
+    expect(await memoryDreamPending(empty.client)).toEqual({ ok: true, value: null });
+    expect(await memoryTurnReceipt(empty.client, { threadId: "thread-1" as ThreadId, turnId: "run-1" })).toEqual({ ok: true, value: null });
+    const malformed = makeStubClient(() => okResult({ memoryDreamPending: { runId: 1 } as never }));
+    expect((await memoryDreamPending(malformed.client)).ok).toBe(false);
+  });
 });
 
 describe("Memory v2 constants, readMemoryStatusDetail, and v2 command wrappers", () => {
+  it.each([undefined, false, true])("preserves omitted and explicit wire booleans: %s", (value) => {
+    const detail = readMemoryStatusDetail({
+      ...sampleStatus(),
+      semantic: { enabled: value },
+      dreamEnabled: value,
+      dreamRequireL1Approval: value,
+    } as unknown as MemoryStatusSnapshot);
+    expect(detail.semantic.enabled).toBe(value === true);
+    expect(detail.dreamEnabled).toBe(value === true);
+    expect(detail.dreamRequireL1Approval).toBe(value === true);
+  });
   it("exports §8.1 constants, extended folders, and fills graceful defaults for older hosts", () => {
     expect(MEMORY_USER_L1_MAX_CHARS).toBe(2_000);
     expect(MEMORY_RULES_L1_MAX_CHARS).toBe(2_500);
@@ -654,16 +714,16 @@ describe("Memory v2 constants, readMemoryStatusDetail, and v2 command wrappers",
       hasV2Fields: false,
       memoryRootPath: null,
       semantic: {
-        enabled: true,
-        state: "fallback_fts_only",
+        enabled: false,
+        state: "not_downloaded",
         modelId: MEMORY_DEFAULT_SEMANTIC_MODEL_ID,
         indexedChunks: 0,
         staleFiles: 0,
         ramBytes: 0,
       },
       episodicRetention: "90d",
-      dreamEnabled: true,
-      dreamRequireL1Approval: true,
+      dreamEnabled: false,
+      dreamRequireL1Approval: false,
       dreamLeaderDevice: null,
       dreamPendingSessions: 0,
       dreamLastRunAt: null,

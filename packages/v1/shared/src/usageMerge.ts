@@ -2,6 +2,7 @@ import {
   USAGE_MERGE_COMPATIBLE_SINCE,
   type EnvironmentId,
   type UsageBucket,
+  type UsagePeriodModel,
   type UsageProviderKind,
   type UsageSource,
   type UsageSourceFingerprint,
@@ -161,7 +162,10 @@ function claimSources(
   environments: readonly EnvironmentUsage[],
   sourceKey: (fingerprint: UsageSourceFingerprint) => string,
 ): {
-  readonly ownerScanByFingerprint: ReadonlyMap<string, { readonly source: UsageSource }>;
+  readonly ownerScanByFingerprint: ReadonlyMap<
+    string,
+    { readonly environment: EnvironmentUsage; readonly source: UsageSource }
+  >;
   readonly supplementalBucketsByEnvironment: ReadonlyMap<EnvironmentId, ReadonlySet<UsageBucket>>;
   readonly sessionsByFingerprint: ReadonlyMap<string, number>;
   readonly duplicates: readonly string[];
@@ -211,6 +215,17 @@ function claimSources(
       ) {
         continue;
       }
+      // Period model totals cannot be reconciled with additional day cells without
+      // knowing their model split. Keep the complete scan rather than double count.
+      if (
+        owner.environment.summary.periodModels?.some(
+          (model) =>
+            model.provider === owner.source.fingerprint.provider &&
+            (model.sourcePath === undefined ||
+              model.sourcePath === owner.source.fingerprint.resolvedHomePath),
+        )
+      )
+        continue;
       let seen = seenBucketKeysByFingerprint.get(key);
       if (seen === undefined) {
         seen = new Set(bucketsForSource(owner.environment.summary, owner.source).map(bucketKey));
@@ -245,12 +260,16 @@ function claimSources(
 
 function ownedContribution(
   environment: EnvironmentUsage,
-  ownerScanByFingerprint: ReadonlyMap<string, { readonly source: UsageSource }>,
+  ownerScanByFingerprint: ReadonlyMap<
+    string,
+    { readonly environment: EnvironmentUsage; readonly source: UsageSource }
+  >,
   supplementalBuckets: ReadonlySet<UsageBucket>,
   sessionsByFingerprint: ReadonlyMap<string, number>,
   sourceKey: (fingerprint: UsageSourceFingerprint) => string,
 ): {
   readonly buckets: readonly UsageBucket[];
+  readonly periodModels: readonly UsagePeriodModel[];
   readonly sessionsByProvider: ReadonlyMap<UsageProviderKind, number>;
 } {
   const ownedProviders = new Set<UsageProviderKind>();
@@ -261,7 +280,8 @@ function ownedContribution(
     const key = sourceKey(source.fingerprint);
     // By source, not environment: one server can reach a directory through two
     // mounts, and only the winning reading may count.
-    if (ownerScanByFingerprint.get(key)?.source === source) {
+    const owner = ownerScanByFingerprint.get(key);
+    if (owner?.source === source && owner.environment === environment) {
       const provider = source.fingerprint.provider;
       ownedProviders.add(provider);
       ownedSources.add(`${provider}\u0000${source.fingerprint.resolvedHomePath}`);
@@ -281,11 +301,16 @@ function ownedContribution(
           ? ownedProviders.has(bucket.provider)
           : ownedSources.has(`${bucket.provider}\u0000${bucket.sourcePath}`)),
     ),
+    periodModels: (environment.summary.periodModels ?? []).filter((model) =>
+      model.sourcePath === undefined
+        ? ownedProviders.has(model.provider)
+        : ownedSources.has(`${model.provider}\u0000${model.sourcePath}`),
+    ),
     sessionsByProvider,
   };
 }
 
-function bucketTokens(bucket: UsageBucket): number {
+function bucketTokens(bucket: UsageBucket | UsagePeriodModel): number {
   // reasoningTokens is a subset of outputTokens and must not be added again.
   return (
     bucket.totals.uncachedInputTokens +
@@ -414,14 +439,15 @@ export function mergeUsage(
   const contributingEnvironments: EnvironmentId[] = [];
 
   for (const environment of current) {
-    const { buckets, sessionsByProvider } = ownedContribution(
+    const { buckets, periodModels, sessionsByProvider } = ownedContribution(
       environment,
       ownerScanByFingerprint,
       supplementalBucketsByEnvironment.get(environment.environmentId) ?? new Set(),
       sessionsByFingerprint,
       sourceKey,
     );
-    if (buckets.length > 0) contributingEnvironments.push(environment.environmentId);
+    if (buckets.length > 0 || periodModels.length > 0)
+      contributingEnvironments.push(environment.environmentId);
 
     for (const [providerKind, providerSessions] of sessionsByProvider) {
       sessions += providerSessions;
@@ -436,105 +462,129 @@ export function mergeUsage(
       providerAccumulator.set(providerKind, provider);
     }
 
-    for (const bucket of buckets) {
+    const sourceOf = (row: UsageBucket | UsagePeriodModel) =>
+      `${row.provider}\u0000${row.sourcePath ?? ""}`;
+    const periodSources = new Set(periodModels.map(sourceOf));
+    const dailySources = new Set(buckets.map(sourceOf));
+    const rows = [
+      ...buckets.map((bucket) => ({
+        bucket,
+        daily: true as const,
+        totals: true,
+        model: !periodSources.has(sourceOf(bucket)),
+      })),
+      ...periodModels.map((bucket) => ({
+        bucket,
+        daily: false as const,
+        totals: !dailySources.has(sourceOf(bucket)),
+        model: true,
+      })),
+    ];
+    for (const { bucket, daily, totals, model: countModel } of rows) {
       const tokens = bucketTokens(bucket);
 
-      costUsd += bucket.costUsd;
-      cacheSavingsUsd += bucket.cacheSavingsUsd;
-      uncachedInputTokens += bucket.totals.uncachedInputTokens;
-      cachedInputTokens += bucket.totals.cachedInputTokens;
-      cacheCreationTokens += bucket.totals.cacheCreationTokens;
-      outputTokens += bucket.totals.outputTokens;
-      reasoningTokens += bucket.totals.reasoningTokens;
-      records += bucket.records;
-      unpricedRecords += bucket.unpricedRecords;
-      if (bucket.costSource === "providerReported") providerReportedRecords += bucket.records;
-      if (bucket.categoryCostUsd !== undefined) {
-        categoryCost.input += bucket.categoryCostUsd.input;
-        categoryCost.cacheRead += bucket.categoryCostUsd.cacheRead;
-        categoryCost.cacheWrite += bucket.categoryCostUsd.cacheWrite;
-        categoryCost.output += bucket.categoryCostUsd.output;
+      if (totals) {
+        costUsd += bucket.costUsd;
+        cacheSavingsUsd += bucket.cacheSavingsUsd;
+        uncachedInputTokens += bucket.totals.uncachedInputTokens;
+        cachedInputTokens += bucket.totals.cachedInputTokens;
+        cacheCreationTokens += bucket.totals.cacheCreationTokens;
+        outputTokens += bucket.totals.outputTokens;
+        reasoningTokens += bucket.totals.reasoningTokens;
+        records += bucket.records;
+        unpricedRecords += bucket.unpricedRecords;
+        if (bucket.costSource === "providerReported") providerReportedRecords += bucket.records;
+        if (bucket.categoryCostUsd !== undefined) {
+          categoryCost.input += bucket.categoryCostUsd.input;
+          categoryCost.cacheRead += bucket.categoryCostUsd.cacheRead;
+          categoryCost.cacheWrite += bucket.categoryCostUsd.cacheWrite;
+          categoryCost.output += bucket.categoryCostUsd.output;
+        }
+        speedCost.fast += bucket.fastCostUsd ?? 0;
+        speedCost.ultrafast += bucket.ultrafastCostUsd ?? 0;
+        speedCost.premium += bucket.speedPremiumUsd ?? 0;
+
+        const provider = providerAccumulator.get(bucket.provider) ?? {
+          costUsd: 0,
+          totalTokens: 0,
+          records: 0,
+          sessions: 0,
+        };
+        provider.costUsd += bucket.costUsd;
+        provider.totalTokens += tokens;
+        provider.records += bucket.records;
+        providerAccumulator.set(bucket.provider, provider);
       }
-      speedCost.fast += bucket.fastCostUsd ?? 0;
-      speedCost.ultrafast += bucket.ultrafastCostUsd ?? 0;
-      speedCost.premium += bucket.speedPremiumUsd ?? 0;
 
-      const provider = providerAccumulator.get(bucket.provider) ?? {
-        costUsd: 0,
-        totalTokens: 0,
-        records: 0,
-        sessions: 0,
-      };
-      provider.costUsd += bucket.costUsd;
-      provider.totalTokens += tokens;
-      provider.records += bucket.records;
-      providerAccumulator.set(bucket.provider, provider);
-
-      const modelKey = `${bucket.provider} ${bucket.model}`;
-      const model = modelAccumulator.get(modelKey) ?? {
-        provider: bucket.provider,
-        costUsd: 0,
-        totalTokens: 0,
-        tokens: {
-          uncachedInputTokens: 0,
-          cachedInputTokens: 0,
-          cacheCreationTokens: 0,
-          outputTokens: 0,
-          reasoningTokens: 0,
-        },
-        records: 0,
-        unpricedRecords: 0,
-        unpricedTokens: 0,
-      };
-      model.costUsd += bucket.costUsd;
-      model.totalTokens += tokens;
-      model.tokens = {
-        uncachedInputTokens: model.tokens.uncachedInputTokens + bucket.totals.uncachedInputTokens,
-        cachedInputTokens: model.tokens.cachedInputTokens + bucket.totals.cachedInputTokens,
-        cacheCreationTokens: model.tokens.cacheCreationTokens + bucket.totals.cacheCreationTokens,
-        outputTokens: model.tokens.outputTokens + bucket.totals.outputTokens,
-        reasoningTokens: model.tokens.reasoningTokens + bucket.totals.reasoningTokens,
-      };
-      model.records += bucket.records;
-      model.unpricedRecords += bucket.unpricedRecords;
-      if (bucket.unpricedTokens !== undefined) {
-        model.unpricedTokens += bucket.unpricedTokens;
-      } else if (bucket.records > 0) {
-        model.unpricedTokens += (tokens * bucket.unpricedRecords) / bucket.records;
+      if (countModel) {
+        const modelKey = `${bucket.provider} ${bucket.model}`;
+        const model = modelAccumulator.get(modelKey) ?? {
+          provider: bucket.provider,
+          costUsd: 0,
+          totalTokens: 0,
+          tokens: {
+            uncachedInputTokens: 0,
+            cachedInputTokens: 0,
+            cacheCreationTokens: 0,
+            outputTokens: 0,
+            reasoningTokens: 0,
+          },
+          records: 0,
+          unpricedRecords: 0,
+          unpricedTokens: 0,
+        };
+        model.costUsd += bucket.costUsd;
+        model.totalTokens += tokens;
+        model.tokens = {
+          uncachedInputTokens: model.tokens.uncachedInputTokens + bucket.totals.uncachedInputTokens,
+          cachedInputTokens: model.tokens.cachedInputTokens + bucket.totals.cachedInputTokens,
+          cacheCreationTokens: model.tokens.cacheCreationTokens + bucket.totals.cacheCreationTokens,
+          outputTokens: model.tokens.outputTokens + bucket.totals.outputTokens,
+          reasoningTokens: model.tokens.reasoningTokens + bucket.totals.reasoningTokens,
+        };
+        model.records += bucket.records;
+        model.unpricedRecords += bucket.unpricedRecords;
+        if (bucket.unpricedTokens !== undefined) {
+          model.unpricedTokens += bucket.unpricedTokens;
+        } else if (bucket.records > 0) {
+          model.unpricedTokens += (tokens * bucket.unpricedRecords) / bucket.records;
+        }
+        modelAccumulator.set(modelKey, model);
       }
-      modelAccumulator.set(modelKey, model);
 
-      const day = dailyAccumulator.get(bucket.day) ?? {
-        costUsd: 0,
-        totalTokens: 0,
-        byProvider: new Map<UsageProviderKind, { costUsd: number; totalTokens: number }>(),
-      };
-      day.costUsd += bucket.costUsd;
-      day.totalTokens += tokens;
-      const dayProvider = day.byProvider.get(bucket.provider) ?? { costUsd: 0, totalTokens: 0 };
-      dayProvider.costUsd += bucket.costUsd;
-      dayProvider.totalTokens += tokens;
-      day.byProvider.set(bucket.provider, dayProvider);
-      dailyAccumulator.set(bucket.day, day);
-
-      if (bucket.hourStart !== undefined) {
-        const hour = hourlyAccumulator.get(bucket.hourStart) ?? {
-          day: bucket.day,
-          hourStart: bucket.hourStart,
+      if (daily) {
+        const day = dailyAccumulator.get(bucket.day) ?? {
           costUsd: 0,
           totalTokens: 0,
           byProvider: new Map<UsageProviderKind, { costUsd: number; totalTokens: number }>(),
         };
-        hour.costUsd += bucket.costUsd;
-        hour.totalTokens += tokens;
-        const hourProvider = hour.byProvider.get(bucket.provider) ?? {
-          costUsd: 0,
-          totalTokens: 0,
-        };
-        hourProvider.costUsd += bucket.costUsd;
-        hourProvider.totalTokens += tokens;
-        hour.byProvider.set(bucket.provider, hourProvider);
-        hourlyAccumulator.set(bucket.hourStart, hour);
+        day.costUsd += bucket.costUsd;
+        day.totalTokens += tokens;
+        const dayProvider = day.byProvider.get(bucket.provider) ?? { costUsd: 0, totalTokens: 0 };
+        dayProvider.costUsd += bucket.costUsd;
+        dayProvider.totalTokens += tokens;
+        day.byProvider.set(bucket.provider, dayProvider);
+        dailyAccumulator.set(bucket.day, day);
+
+        if (bucket.hourStart !== undefined) {
+          const hour = hourlyAccumulator.get(bucket.hourStart) ?? {
+            day: bucket.day,
+            hourStart: bucket.hourStart,
+            costUsd: 0,
+            totalTokens: 0,
+            byProvider: new Map<UsageProviderKind, { costUsd: number; totalTokens: number }>(),
+          };
+          hour.costUsd += bucket.costUsd;
+          hour.totalTokens += tokens;
+          const hourProvider = hour.byProvider.get(bucket.provider) ?? {
+            costUsd: 0,
+            totalTokens: 0,
+          };
+          hourProvider.costUsd += bucket.costUsd;
+          hourProvider.totalTokens += tokens;
+          hour.byProvider.set(bucket.provider, hourProvider);
+          hourlyAccumulator.set(bucket.hourStart, hour);
+        }
       }
     }
   }

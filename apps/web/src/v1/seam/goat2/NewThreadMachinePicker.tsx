@@ -12,6 +12,7 @@ export function NewThreadMachinePicker() {
   const [retry, setRetry] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const machine = draft.machine;
+  // ratchet-allow react-effect-hooks -- synchronize options with the selected remote host and discard stale replies
   useEffect(() => {
     if (!machine) { setError(null); return; }
     let active = true;

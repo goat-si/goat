@@ -44,6 +44,18 @@ impl McpHost for Fake {
         self.provider_searches.lock().unwrap().push(args.search);
         SurfaceResult::ok(json!({}))
     }
+    async fn provider_diagnose(
+        &self,
+        _: &api::Caller,
+        _: api::ProviderDiagnoseArgs,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("provider.diagnose");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn provider_addable_list(&self, _: &api::Caller) -> SurfaceResult {
+        self.routes.lock().unwrap().push("provider.addable_list");
+        SurfaceResult::ok(json!({}))
+    }
     async fn authorize_terminal_operate(
         &self,
         _: &api::Caller,
@@ -614,6 +626,19 @@ impl McpHost for Fake {
         self.routes.lock().unwrap().push("thread.read");
         SurfaceResult::ok(json!({}))
     }
+    async fn thread_turn_diff(
+        &self,
+        _: &api::Caller,
+        args: api::ThreadTurnDiffArgs,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("thread.turn_diff");
+        if args.to_turn_count == 100 {
+            return SurfaceResult::ok(
+                json!({"threadId":args.thread_id,"fromTurnCount":args.from_turn_count,"toTurnCount":args.to_turn_count,"diff": "한\"\n".repeat(25_000), "truncated": false}),
+            );
+        }
+        SurfaceResult::ok(json!({}))
+    }
     async fn thread_launch(&self, _: &api::Caller, _: api::ThreadLaunchArgs) -> SurfaceResult {
         self.routes.lock().unwrap().push("thread.launch");
         if self.large_write_receipt.load(Ordering::SeqCst) {
@@ -779,6 +804,10 @@ impl McpHost for Fake {
         SurfaceResult::ok(
             json!({"htmlRender":{"attachmentId":format!("html-{n}"),"title":a.title}}),
         )
+    }
+    async fn html_list(&self, _: &api::Caller, _: api::HtmlListArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("html.list");
+        SurfaceResult::ok(json!({}))
     }
 
     async fn handoff_read(
@@ -1029,6 +1058,7 @@ impl McpHost for Fake {
     }
     async fn dispatch_extra(&self, _: &api::Caller, path: &str, _: Value) -> Option<SurfaceResult> {
         let leaked: &'static str = match path {
+            "html.preview" => "html.preview",
             "pull_request.link" => "pull_request.link",
             "pull_request.list" => "pull_request.list",
             "pull_request.watch" => "pull_request.watch",
@@ -1209,6 +1239,45 @@ async fn call(url: &str, token: &str, name: &str, args: Value) -> Value {
     assert_eq!(result["isError"], value["status"] == "error");
     value
 }
+#[tokio::test]
+async fn thread_turn_diff_direct_and_call_use_driver_budget() {
+    let (url, _) = serve().await;
+    let args = json!({"threadId":"child", "fromTurnCount":0, "toTurnCount":100});
+    let direct = call(&url, "good", "goat_thread_turn_diff", args.clone()).await;
+    let indirect = call(
+        &url,
+        "good",
+        "goat_call",
+        json!({"path":"thread.turn_diff", "args":args.clone()}),
+    )
+    .await;
+    assert_eq!(direct, indirect);
+    let by_name = call(&url, "good", "goat_call", json!({"name":"goat_thread_turn_diff", "args": {"threadId":"child", "fromTurnCount":0, "toTurnCount":100}})).await;
+    assert_eq!(direct, by_name);
+    for (token, cap) in [
+        ("good", super::DEFAULT_MCP_RESULT_MAX_BYTES),
+        ("antigravity", super::ANTIGRAVITY_MCP_RESULT_MAX_BYTES),
+    ] {
+        let direct = call(&url, token, "goat_thread_turn_diff", args.clone()).await;
+        let indirect = call(
+            &url,
+            token,
+            "goat_call",
+            json!({"path":"thread.turn_diff", "args":args.clone()}),
+        )
+        .await;
+        assert_eq!(direct, indirect);
+        assert!(direct.to_string().len() <= cap);
+        assert_eq!(direct["value"]["threadId"], "child");
+        assert_eq!(direct["value"]["fromTurnCount"], 0);
+        assert_eq!(direct["value"]["toTurnCount"], 100);
+        assert_eq!(direct["value"]["truncated"], true);
+        let diff = direct["value"]["diff"].as_str().unwrap();
+        assert!(!diff.is_empty());
+        assert!("한\"\n".repeat(25_000).starts_with(diff));
+    }
+}
+
 #[tokio::test]
 async fn meta_discovery_and_direct_calls() {
     let (url, host) = serve().await;
@@ -1743,6 +1812,12 @@ fn registry_examples_decode() {
                 "workspace.read" => serde_json::from_value::<api::WorkspaceReadArgs>(a).map(|_| ()),
                 "project.list" => serde_json::from_value::<api::ProjectListArgs>(a).map(|_| ()),
                 "provider.list" => serde_json::from_value::<api::ProviderListArgs>(a).map(|_| ()),
+                "provider.diagnose" => {
+                    serde_json::from_value::<api::ProviderDiagnoseArgs>(a).map(|_| ())
+                }
+                "provider.addable_list" => {
+                    serde_json::from_value::<api::TerminalListArgs>(a).map(|_| ())
+                }
                 "terminal.list" => serde_json::from_value::<api::TerminalListArgs>(a).map(|_| ()),
                 "terminal.read" => serde_json::from_value::<api::TerminalReadArgs>(a).map(|_| ()),
                 "terminal.open" => serde_json::from_value::<api::TerminalOpenArgs>(a).map(|_| ()),
@@ -1756,6 +1831,9 @@ fn registry_examples_decode() {
                 "project.create" => serde_json::from_value::<api::ProjectCreateArgs>(a).map(|_| ()),
                 "project.update" => serde_json::from_value::<api::ProjectUpdateArgs>(a).map(|_| ()),
                 "thread.read" => serde_json::from_value::<api::ThreadReadArgs>(a).map(|_| ()),
+                "thread.turn_diff" => {
+                    serde_json::from_value::<api::ThreadTurnDiffArgs>(a).map(|_| ())
+                }
                 "thread.list" => serde_json::from_value::<api::ThreadListArgs>(a).map(|_| ()),
                 "thread.wait" => serde_json::from_value::<api::ThreadWaitArgs>(a).map(|_| ()),
                 "thread.stop" => serde_json::from_value::<api::ThreadStopArgs>(a).map(|_| ()),
@@ -1818,6 +1896,11 @@ fn registry_examples_decode() {
                 }
                 "html.render" => serde_json::from_value::<api::HtmlRenderArgs>(a)
                     .map(|a| assert_eq!(a.check(), Ok(()))),
+                "html.list" => serde_json::from_value::<api::HtmlListArgs>(a).map(|_| ()),
+                "html.preview" => {
+                    serde_json::from_value::<crate::html_render::preview::PreviewArgs>(a)
+                        .map(|_| ())
+                }
                 "handoff.create" => {
                     serde_json::from_value::<goat2_contracts::RequestSecretInput>(a).map(|_| ())
                 }
@@ -2182,6 +2265,8 @@ fn registry_schema_fields_match_structs() {
             "workspace.search" => fields::<api::WorkspaceSearchArgs>(e),
             "project.list" => fields::<api::ProjectListArgs>(e),
             "provider.list" => fields::<api::ProviderListArgs>(e),
+            "provider.diagnose" => fields::<api::ProviderDiagnoseArgs>(e),
+            "provider.addable_list" => fields::<api::TerminalListArgs>(e),
             "terminal.list" => fields::<api::TerminalListArgs>(e),
             "terminal.read" => fields::<api::TerminalReadArgs>(e),
             "terminal.open" => fields::<api::TerminalOpenArgs>(e),
@@ -2203,6 +2288,7 @@ fn registry_schema_fields_match_structs() {
                 fields::<api::ProjectUpdateArgs>(&full);
             }
             "thread.read" => fields::<api::ThreadReadArgs>(e),
+            "thread.turn_diff" => fields::<api::ThreadTurnDiffArgs>(e),
             "thread.list" => fields::<api::ThreadListArgs>(e),
             "thread.wait" => fields::<api::ThreadWaitArgs>(e),
             "thread.stop" => fields::<api::ThreadStopArgs>(e),
@@ -2234,6 +2320,8 @@ fn registry_schema_fields_match_structs() {
             "user.send" => fields::<api::UserSendArgs>(e),
             "request.ask" => fields::<api::RequestAskArgs>(e),
             "html.render" => fields::<api::HtmlRenderArgs>(e),
+            "html.list" => fields::<api::HtmlListArgs>(e),
+            "html.preview" => fields::<crate::html_render::preview::PreviewArgs>(e),
             "handoff.withdraw" => fields::<api::HandoffWithdrawArgs>(e),
             "decision.list" => fields::<crate::bot::decisions::DecisionListArgs>(e),
             "decision.read" => fields::<crate::bot::decisions::DecisionReadArgs>(e),
@@ -2538,6 +2626,8 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "workspace.search"
                 | "project.list"
                 | "provider.list"
+                | "provider.diagnose"
+                | "provider.addable_list"
                 | "terminal.list"
                 | "terminal.read"
                 | "terminal.open"
@@ -2554,6 +2644,7 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "attachment.pending_list"
                 | "attachment.discard"
                 | "thread.read"
+                | "thread.turn_diff"
                 | "thread.launch"
                 | "task.create"
                 | "thread.status"
@@ -2600,6 +2691,7 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "schedule.delivery_list"
                 | "scheduler.status"
                 | "decision.request"
+                | "html.preview"
                 | "task.read"
                 | "task.cancel"
                 | "thread.search"
@@ -2649,6 +2741,10 @@ async fn every_canonical_example_reaches_a_handler() {
                     assert_eq!(&recorded[before..], &[path]);
                 }
                 "workspace.write" => {
+                    assert_eq!(result["status"], "ok", "{path}: {result}");
+                    assert_eq!(&recorded[before..], &[path]);
+                }
+                "html.list" => {
                     assert_eq!(result["status"], "ok", "{path}: {result}");
                     assert_eq!(&recorded[before..], &[path]);
                 }
@@ -3916,10 +4012,10 @@ async fn worktree_cleanup_validates_and_replays() {
     ] {
         assert_eq!(invoke(bad).await["error"]["reason"], "invalid_params");
     }
-    let no = invoke(json!({"clientRequestId":"k", "dryRun":false})).await;
-    assert_eq!(no["error"]["reason"], "not_available");
-    assert!(host.routes.lock().unwrap().is_empty());
-    assert_eq!(host.caller_calls.load(Ordering::SeqCst), 0);
+    let removing = json!({"clientRequestId":"removing", "dryRun":false});
+    let result = invoke(removing.clone()).await;
+    assert_eq!(result["status"], "ok");
+    assert_eq!(invoke(removing).await, result);
     let args = json!({"clientRequestId":"k", "repo":"/one"});
     let first = invoke(args.clone()).await;
     assert_eq!(first["status"], "ok");
@@ -3930,7 +4026,7 @@ async fn worktree_cleanup_validates_and_replays() {
     );
     assert_eq!(
         host.routes.lock().unwrap().as_slice(),
-        &["worktree.cleanup"]
+        &["worktree.cleanup", "worktree.cleanup"]
     );
 }
 
@@ -5210,4 +5306,76 @@ async fn appearance_and_machine_color_paths_validate_keys_and_replay_idempotentl
     )
     .await;
     assert_eq!(gated_alias["status"], "needs_human", "{gated_alias}");
+}
+
+#[tokio::test]
+async fn provider_diagnosis_argument_validation() {
+    let (url, _) = serve().await;
+    for (path, args) in [
+        ("provider.diagnose", json!({"host":""})),
+        ("provider.diagnose", json!({"instanceId":null})),
+        ("provider.diagnose", json!({"driver":3})),
+        ("provider.diagnose", json!({"unknown":true})),
+        ("provider.addable_list", json!({"host":"remote"})),
+    ] {
+        let result = call(&url, "good", "goat_call", json!({"path":path,"args":args})).await;
+        assert_eq!(result["error"]["reason"], "invalid_params", "{result}");
+    }
+}
+
+#[test]
+fn memory_search_scope_v1_and_v2_decode() {
+    use goat2_contracts::MemoryScope;
+    let entry = entry("memory.search").unwrap();
+    let schema = jsonschema::validator_for(&entry["inputSchema"]).unwrap();
+    for scope in [
+        json!("thread"),
+        json!({"kind":"user"}),
+        json!({"kind":"project", "projectKey":{"kind":"repository", "groupingKey":"repo"}}),
+        json!({"kind":"thread", "thread":{"environmentId":"local", "threadId":"own"}}),
+    ] {
+        assert!(schema.is_valid(&json!({"query":"x", "scope":scope})));
+    }
+    for scope in [json!("user"), json!({"kind":"user"})] {
+        let args: api::MemorySearchArgs =
+            serde_json::from_value(json!({"query":"x", "scope":scope})).unwrap();
+        assert_eq!(args.scope, Some(MemoryScope::User));
+    }
+    for key in [
+        json!("repo"),
+        json!({"kind":"repository", "groupingKey":"repo"}),
+        json!({"kind":"explicit", "sharedProjectId":"repo"}),
+    ] {
+        let args: api::MemorySearchArgs = serde_json::from_value(
+            json!({"query":"x", "scope":{"kind":"project", "projectKey":key}}),
+        )
+        .unwrap();
+        assert_eq!(args.scope, Some(MemoryScope::Project));
+        assert_eq!(args.project_key.as_deref(), Some("repo"));
+    }
+    for thread in [
+        json!("own"),
+        json!({"environmentId":"local", "threadId":"own"}),
+    ] {
+        let args: api::MemorySearchArgs = serde_json::from_value(
+            json!({"query":"x", "scope":{"kind":"thread", "thread":thread, "projectKey":"repo"}}),
+        )
+        .unwrap();
+        assert_eq!(args.scope, Some(MemoryScope::Thread));
+        assert_eq!(args.thread_id.as_deref(), Some("own"));
+        assert_eq!(args.project_key.as_deref(), Some("repo"));
+    }
+    let args: api::MemorySearchArgs =
+        serde_json::from_value(json!({"query":"x", "scope":"thread", "threadId":"own"})).unwrap();
+    assert_eq!(args.thread_id.as_deref(), Some("own"));
+    assert!(
+        serde_json::from_value::<api::MemorySearchArgs>(
+            json!({"query":"x", "scope":{"kind":"thread", "thread":"other"}, "threadId":"own"})
+        )
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<api::MemorySearchArgs>(json!({"query":"x", "mode":"substring"}))
+            .is_err()
+    );
 }

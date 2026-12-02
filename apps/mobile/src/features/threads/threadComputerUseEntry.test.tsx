@@ -158,7 +158,7 @@ function makeDynamicToolItem(overrides: {
   id?: string;
   toolName?: string | null;
   title?: string | null;
-  status?: "pending" | "in_progress" | "waiting" | "completed" | "failed" | "cancelled";
+  status?: "pending" | "running" | "waiting" | "completed" | "failed" | "cancelled";
   input?: unknown;
   output?: unknown;
   toolSummary?: string;
@@ -207,7 +207,7 @@ describe("parseScreenCellEntry and pure helpers", () => {
   it("maps all ScreenCell statuses and action kinds cleanly", () => {
     const statusCases = [
       { cellStatus: "completed", itemStatus: "completed", expected: "completed" },
-      { cellStatus: "running", itemStatus: "in_progress", expected: "running" },
+      { cellStatus: "running", itemStatus: "running", expected: "running" },
       { cellStatus: "failed", itemStatus: "failed", expected: "failed" },
       { cellStatus: "deadline", itemStatus: "failed", expected: "failed" },
       { cellStatus: "resource_exhausted", itemStatus: "failed", expected: "failed" },
@@ -226,6 +226,12 @@ describe("parseScreenCellEntry and pure helpers", () => {
       );
       expect(model?.status).toBe(testCase.expected);
     }
+
+    expect(
+      parseScreenCellEntry(
+        makeDynamicToolItem({ status: "running", output: { durationMs: 120, images: [] } }),
+      )?.status,
+    ).toBe("running");
 
     const actionCases = [
       ["open", "Open page"],
@@ -403,7 +409,7 @@ describe("threadComputerUseEntry rendering", () => {
         input: { action: "open", url: "https://billing.example.com/plans?session=abc" },
         output: {
           cellStatus: "completed",
-          durationMs: 1450,
+          durationMs: 1500,
           images: [],
         },
       }),

@@ -163,6 +163,12 @@ function makeProps(overrides: Partial<MemoryConfigureTabProps> = {}): MemoryConf
 }
 
 describe("MemoryConfigureTab", () => {
+  it("localizes the device table headings in Korean", () => {
+    setWebLocaleForTest("ko");
+    const { container } = render(<MemoryConfigureTab {...makeProps()} />);
+    const headings = Array.from(container.querySelectorAll("[data-memory-peers-table] th"), (cell) => cell.textContent);
+    expect(headings).toEqual(["기기", "상태", "상세 정보", "마지막 동기화"]);
+  });
   it("renders all 6 sections, wires retention/L1/bots/sync/storage controls, and emits zero jargon or em-dashes", () => {
     setWebLocaleForTest("en");
     const props = makeProps({

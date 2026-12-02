@@ -28,7 +28,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type { FrameOf, HostFrame } from "./frames.ts";
 import { deriveThreadAttribution, projectLaunchLineage } from "./shellProjection.ts";
-import { recordGoat2ProjectionClientRequestIds } from "./threadConfirmation.ts";
+import { recordGoat2ProjectionClientRequestIds, recordGoat2ProjectionFollowUpMode } from "./threadConfirmation.ts";
 import {
   buildSpecialRequestCard,
   projectCheckpoints,
@@ -65,6 +65,7 @@ export interface Goat2RetainedMeta {
   snoozedAt: DateTime.Utc | null; lastSnoozeWakeAt: DateTime.Utc | null; pinnedAt: DateTime.Utc | null;
   autoSettleDisabledAt: DateTime.Utc | null;
   botId?: string | null; launchedBy?: LaunchLineage | null; engineRef?: EngineRef | null;
+  followUpMode?: string;
 }
 export interface Goat2ThreadState {
   readonly threadId: string;
@@ -270,6 +271,7 @@ const applyLineageMeta = (
 };
 
 const applyCardMeta = (meta: Goat2RetainedMeta, c: ThreadCard, threadId: string) => {
+  meta.followUpMode = c.followUpMode;
   meta.title = nonBlank(c.title, meta.title); meta.projectId = c.projectId; meta.cwd = c.engine.cwd;
   meta.providerInstanceId = slug(c.engine.providerInstanceId, meta.providerInstanceId);
   meta.modelSelection = sanitizeModel(c.engine.modelSelection, meta.providerInstanceId);
@@ -293,6 +295,7 @@ const applyMetaLine = (meta: Goat2RetainedMeta, line: LogLine, threadId: string)
   const at = lineAt ?? meta.updatedAt ?? FALLBACK_EPOCH;
   switch (line.type) {
     case "thread.created":
+      meta.followUpMode = line.followUpMode;
       meta.title = nonBlank(line.title, "Untitled"); meta.projectId = line.projectId; meta.cwd = line.engine.cwd;
       meta.providerInstanceId = slug(line.engine.providerInstanceId, "codex");
       meta.modelSelection = sanitizeModel(line.engine.modelSelection, meta.providerInstanceId);
@@ -305,6 +308,7 @@ const applyMetaLine = (meta: Goat2RetainedMeta, line: LogLine, threadId: string)
       applyCardMeta(meta, line.card, threadId);
       break;
     case "thread.changed":
+      if (line.followUpMode !== undefined) meta.followUpMode = line.followUpMode;
       if (line.title !== undefined) meta.title = nonBlank(line.title, meta.title);
       if (line.providerInstanceId !== undefined) meta.providerInstanceId = slug(line.providerInstanceId, meta.providerInstanceId);
       if (line.modelSelection !== undefined) meta.modelSelection = sanitizeModel(line.modelSelection, meta.providerInstanceId);
@@ -1026,6 +1030,7 @@ export function projectGoat2Thread(
     updatedAt: effectiveUpdatedAt,
   });
   const confirmedClientRequestIds = new Set<string>();
+  if (meta.followUpMode !== undefined) recordGoat2ProjectionFollowUpMode(projection, meta.followUpMode, options?.environmentId, threadId);
   for (const input of inputs.values()) {
     if (!input.cancelled && input.clientRequestId.length > 0) {
       confirmedClientRequestIds.add(input.clientRequestId);

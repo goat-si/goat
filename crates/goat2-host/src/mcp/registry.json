@@ -714,6 +714,61 @@
     }
   },
   {
+    "path": "thread.turn_diff",
+    "name": "goat_thread_turn_diff",
+    "summary": "Read the code changes between two turns of a thread",
+    "description": "Read the unified diff of a thread's workspace between two turn checkpoints, as the app's diff panel does. The caller's result budget can cut the diff; truncated says when.",
+    "effect": "read",
+    "requires": "either",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "type": "string"
+        },
+        "fromTurnCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "toTurnCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ignoreWhitespace": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "threadId",
+        "fromTurnCount",
+        "toTurnCount"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Read what a thread's third turn changed",
+        "args": {
+          "threadId": "<threadId>",
+          "fromTurnCount": 2,
+          "toTurnCount": 3
+        }
+      }
+    ],
+    "guide": "Turn counts number completed turns: fromTurnCount 2, toTurnCount 3 is what the third turn changed. Read a narrower range when truncated is true. Only threads on this machine; the same caller check as goat_thread_read applies.",
+    "annotations": {
+      "title": "Read thread turn diff",
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "parameters": {
+      "threadId": "The thread whose checkpoints to compare; a thread on this machine.",
+      "ignoreWhitespace": "Leave out changes that only touch whitespace.",
+      "fromTurnCount": "Checkpoint to compare from: the number of turns completed before it.",
+      "toTurnCount": "Checkpoint to compare to; at least fromTurnCount."
+    }
+  },
+  {
     "path": "thread.read",
     "name": "goat_thread_read",
     "summary": "Read a GOAT thread",
@@ -1326,10 +1381,22 @@
     }
   },
   {
+    "path": "html.list",
+    "name": "goat_html_list",
+    "summary": "List saved HTML pages",
+    "description": "List this thread's saved HTML pages with attachment ids, environment-local paths, sizes and modification times. Use this to reconcile an html.render whose response was lost, even before its tool result appears in thread activity.",
+    "guide": "Inspect the returned environment-local files to identify the page before deciding to publish again. This lists saved files, not only pages the provider reported. Pages are ordered by attachment id; continue with nextCursor until null. The list reflects live files, so pages may disappear between reads.",
+    "effect": "read",
+    "requires": "thread",
+    "inputSchema": {"type": "object", "properties": {"cursor": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 100}}, "additionalProperties": false},
+    "examples": [{"title": "List saved pages", "args": {"limit": 20}}],
+    "annotations": {"idempotentHint": true, "openWorldHint": false}
+  },
+  {
     "path": "html.render",
     "name": "html_render",
     "summary": "Render HTML",
-    "description": "Show a finished HTML page (chart, table, diagram, mockup) inline in this thread, above your final reply; call it before writing that reply, and do not announce or restate the page there. Viewport-based heights are refused; let content set the height. Retry with the same clientRequestId to avoid publishing another page.",
+    "description": "Show a finished HTML page (chart, table, diagram, mockup) inline in this thread, above your final reply; call it before writing that reply, and do not announce or restate the page there. Preview it with goat_html_preview first. Viewport-based heights are refused; let content set the height. Retry with the same clientRequestId to avoid publishing another page.",
     "effect": "write",
     "capability": "none",
     "capabilityReason": "Renders into the calling thread only.",
@@ -1375,6 +1442,7 @@
       }
     ],
     "idempotency": "key",
+    "reconcile": "html.list",
     "guide": "The reader already sees the page, so the reply adds only what the page doesn't say. GOAT fits the frame to the page's height at each reader's width. On mobile, a height below the page's contentHeight caps the frame there, and the rest scrolls inside it; web and desktop fit the whole page, up to 20000px. Write one self-contained document with inline <style> and <script>. Local images written as absolute file paths (src=\"/abs/shot.png\", CSS url(/abs/bg.webp), or a JS string) are inlined automatically; remote http(s) URLs, such as a CDN chart library, load as-is. A page already on disk can be passed as `path` to an absolute .html file instead of being retyped; only a full-access thread may pass a path. Frame width is reply width (728px desktop, about 360px phones), on the thread background. Leave html, body, and the outer element with no background color, no outer card, border, banner title, or side padding. This wins over any rule that sets a page background. A box that needs its own background gets 16px padding and var(--radius) corners. Give charts fixed pixel heights. Let content set the height. Do not use vh units or height:100% on html or body. Both are rejected or loop. Use theme CSS variables on :root, not fixed colors: --background, --foreground, --muted, --card, --popover, --secondary, --border, --ring, --primary, --accent, --destructive, --warning, --success, --info, --code-background (most have a matching -foreground; accent, destructive, and warning also have -surface), --chart-1 to --chart-6, --radius, --font-sans, --font-mono. The base sheet sets background, text, and font.",
     "annotations": {
       "title": "Render HTML",

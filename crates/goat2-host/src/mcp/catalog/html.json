@@ -1,0 +1,24 @@
+[
+  {
+    "path": "html.preview",
+    "name": "html_preview",
+    "summary": "Preview HTML",
+    "description": "Render an HTML page in GOAT's headless browser and get its screenshot, content height and console output, to check a page before goat_html_render. Preview paints with GOAT's built-in light or dark palette, which can differ from the reader's theme.",
+    "guide": "Call this path directly with goat_call; code cells cannot return its screenshot image. The result has a PNG screenshot, contentHeight (the height the page needs at this width), and the page's console output: log, info, warning, error, and uncaught exceptions, with stack traces pointing into page.html. console.log is a fine way to report your own checks. The first preview on a machine can report that GOAT is still installing its preview browser; call again a minute later. Write one self-contained document with inline <style> and <script>. For full-access threads, local images written as absolute file paths (src=\"/abs/shot.png\", CSS url(/abs/bg.webp), or a JS string) are inlined automatically; other threads see them in missingImages; remote http(s) URLs, such as a CDN chart library, load as-is. A page already on disk can be passed as `path` to an absolute .html file instead of being retyped; only a full-access thread may pass a path. The page gets the theme variables and layout described in goat_html_render. Preview lists local images it could not find in missingImages; goat_html_render refuses them.",
+    "effect": "read",
+    "hostRoutable": false,
+    "requires": "thread",
+    "annotations": {"title": "Preview HTML", "idempotentHint": true, "openWorldHint": true},
+    "examples": [{"title": "Preview a page", "args": {"html": "<!doctype html><html><body>Hello</body></html>"}}],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "html": {"type": "string", "minLength": 1, "maxLength": 512000, "description": "Inline HTML."},
+        "path": {"type": "string", "description": "Absolute .html file path."},
+        "width": {"type": "integer", "description": "CSS pixels, 240 to 1600. Default 728. Use about 390 for phones."},
+        "appearance": {"type": "string", "enum": ["dark", "light"], "description": "Default dark."}
+      },
+      "additionalProperties": false
+    }
+  }
+]

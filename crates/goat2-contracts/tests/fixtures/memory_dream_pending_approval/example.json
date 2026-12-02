@@ -1,0 +1,7 @@
+{
+  "runId": "dream-review-1",
+  "at": "2026-12-02T00:00:00Z",
+  "baseSha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "proposedContent": "# Global rules\n\n- Be clear.",
+  "unifiedDiff": "--- a/MEMORY.md\n+++ b/MEMORY.md\n@@ -1 +1 @@\n+- Be clear."
+}

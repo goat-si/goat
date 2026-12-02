@@ -27,8 +27,18 @@
           "maxLength": 2048
         },
         "scope": {
-          "type": "string",
-          "enum": ["user", "project", "thread"]
+          "description": "Where to search: {kind:'user'}, {kind:'project', projectKey} or {kind:'thread', thread, projectKey?}; the string forms user, project and thread are also accepted.",
+          "oneOf": [
+            { "type": "string", "enum": ["user", "project", "thread"] },
+            {
+              "type": "object",
+              "oneOf": [
+                { "type": "object", "properties": { "kind": { "const": "user" } }, "required": ["kind"], "additionalProperties": false },
+                { "type": "object", "properties": { "kind": { "const": "project" }, "projectKey": { "$ref": "#/$defs/projectKey" } }, "required": ["kind", "projectKey"], "additionalProperties": false },
+                { "type": "object", "properties": { "kind": { "const": "thread" }, "thread": { "oneOf": [{ "type": "string", "minLength": 1, "maxLength": 256 }, { "type": "object", "properties": { "environmentId": { "type": "string", "minLength": 1 }, "threadId": { "type": "string", "minLength": 1, "maxLength": 256 } }, "required": ["environmentId", "threadId"], "additionalProperties": false }] }, "projectKey": { "$ref": "#/$defs/projectKey" } }, "required": ["kind", "thread"], "additionalProperties": false }
+              ]
+            }
+          ]
         },
         "projectKey": {
           "type": "string",
@@ -47,6 +57,13 @@
         }
       },
       "required": ["query"],
+      "$defs": {
+        "projectKey": { "oneOf": [
+          { "type": "string", "minLength": 1, "maxLength": 256 },
+          { "type": "object", "properties": { "kind": { "const": "repository" }, "groupingKey": { "type": "string", "minLength": 1, "maxLength": 256 } }, "required": ["kind", "groupingKey"], "additionalProperties": false },
+          { "type": "object", "properties": { "kind": { "const": "explicit" }, "sharedProjectId": { "type": "string", "minLength": 1, "maxLength": 256 } }, "required": ["kind", "sharedProjectId"], "additionalProperties": false }
+        ] }
+      },
       "additionalProperties": false
     },
     "outputSchema": {

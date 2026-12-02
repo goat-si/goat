@@ -1497,28 +1497,23 @@ pub(crate) async fn ui_start_remote(
     use crate::api::{Reason, command_error};
     use crate::core::commands::Refused;
     let svc = &host.inner.remote_dispatch;
-    let name = if machine.name.trim().is_empty() {
-        machine.node_id.as_str()
-    } else {
-        machine.name.as_str()
-    };
     let dialer = svc.current_dialer().ok_or_else(|| {
         Refused::passing(
             Reason::NotAvailable,
-            format!("Cannot reach {name}: this machine is not connected to a Pen mesh"),
+            "Cannot reach that machine: this machine is not connected to a Pen mesh",
         )
     })?;
     let node = dialer.resolve_ui_device(&machine.node_id).ok_or_else(|| {
         Refused::passing(
             Reason::NotAvailable,
-            format!("{name} is not connected right now: it is offline, not running GOAT 2, or no longer in this Pen mesh"),
+            "That machine is not connected right now: it is offline, not running GOAT 2, or no longer in this Pen mesh",
         )
     })?;
     check_target_placement_admission(host, &machine.node_id, "ui", &request.client_request_id)
         .map_err(|_| {
             Refused::passing(
                 Reason::NotAvailable,
-                format!("{name} is cordoned or draining: new threads are paused there"),
+                "That machine is cordoned or draining: new threads are paused there",
             )
         })?;
     let client = open_and_handshake_peer_rpc(svc, &node).await.map_err(|e| {
@@ -1528,14 +1523,15 @@ pub(crate) async fn ui_start_remote(
         };
         Refused::passing(
             Reason::NotAvailable,
-            format!("{name} is unreachable: {detail}"),
+            format!("Could not start the thread: {detail}"),
         )
     })?;
     if client.peer_node_id != node || client.peer_device_id != machine.node_id {
         return Err(Refused::passing(
             Reason::NotAvailable,
             format!(
-                "{name} answered with a different machine identity; check Fleet for an identity alert"
+                "{} answered with a different machine identity; check Fleet for an identity alert",
+                client.peer_name
             ),
         ));
     }
@@ -1543,7 +1539,8 @@ pub(crate) async fn ui_start_remote(
         return Err(Refused::passing(
             Reason::NotAvailable,
             format!(
-                "{name} runs an older GOAT 2 that cannot start threads for other machines; update it from Fleet"
+                "{} runs an older GOAT 2 that cannot start threads for other machines; update it from Fleet",
+                client.peer_name
             ),
         ));
     }
@@ -2127,6 +2124,7 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
         model: t.model,
         options: t.options,
     });
+    let role = args.role;
     let input = ThreadStartMcpInput {
         task: args.task,
         title: args.title,
@@ -2134,7 +2132,7 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
         model: args.model,
         target,
         runtime_mode: args.runtime_mode,
-        role: args.role,
+        role,
         continue_from: args.continue_from,
         isolation: args.isolation,
         mode: args.mode.or(Some(StartMode::Async)),
@@ -2142,7 +2140,109 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
         client_request_id: args.client_request_id,
         machine: args.machine,
     };
-    crate::api::McpHost::thread_start(host, caller, input).await
+    let result = crate::api::McpHost::thread_start(host, caller, input).await;
+    let mut result = local_task_result(result, role);
+    if let SurfaceResult::Ok {
+        value: Value::Object(ref mut out),
+        ..
+    } = result
+        && out.get("deduplicated").and_then(Value::as_bool) == Some(true)
+        && out.get("released").is_none()
+        && out.get("wait").is_none()
+        && let Some(id) = out
+            .get("childThreadId")
+            .and_then(Value::as_str)
+            .map(ThreadId::new)
+        && !host.runtime_of(&id).is_some_and(|rt| rt.busy)
+        && let Some(card) = host.inner.store.card(&id)
+        && !matches!(card.status, ThreadStatus::Running | ThreadStatus::Queued)
+        && let Some(outcome) = card.latest_run_outcome
+    {
+        let status = match outcome {
+            goat2_contracts::LatestRunOutcome::StoppedByPerson => json!("cancelled"),
+            other => json!(other),
+        };
+        out.insert("status".into(), status);
+        out.remove("next");
+    }
+    result
+}
+
+// v1 apps/server/src/mcp/OrchestratorMcpService.ts:1280-1294,1337-1340;
+// packages/contracts/src/orchestratorMcp.ts:246-248. A local task is keyed by child thread ID.
+fn local_task_result(
+    mut result: SurfaceResult,
+    role: Option<goat2_contracts::ThreadStartMcpRole>,
+) -> SurfaceResult {
+    if let SurfaceResult::Ok {
+        value: Value::Object(ref mut out),
+        ..
+    } = result
+        && let Some(started) = out.get("started").and_then(Value::as_object).cloned()
+        && let Some(id) = started.get("childThreadId").cloned()
+    {
+        out.insert("taskId".into(), id.clone());
+        out.insert("childThreadId".into(), id);
+        for key in ["link", "providerInstanceId", "model", "options"] {
+            if let Some(value) = started.get(key) {
+                out.insert(key.into(), value.clone());
+            }
+        }
+        if let Some(role) = role {
+            out.insert("role".into(), json!(role));
+        }
+        let wait = out.get("wait").unwrap_or(&Value::Null);
+        let released = out
+            .get("released")
+            .or_else(|| wait.get("released"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let child_result = out.get("result").or_else(|| wait.get("result"));
+        let status = match released.as_deref() {
+            Some("completed") => child_result
+                .and_then(|r| r.get("status"))
+                .cloned()
+                .unwrap_or(json!("completed")),
+            Some("cancelled") => json!("cancelled"),
+            _ => json!("running"),
+        };
+        if let Some(run_id) = child_result.and_then(|r| r.get("childRunId")).cloned() {
+            out.insert("childRunId".into(), run_id);
+        }
+        out.insert("status".into(), status);
+        if !matches!(released.as_deref(), Some("completed" | "cancelled")) {
+            out.insert("next".into(), json!("Completion wakes this thread. Do not wait on it or poll it. Continue other work, and end your turn when none is left."));
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+#[test]
+fn task_create_v1_shape_preserves_started_and_wait_results() {
+    let started = json!({"childThreadId":"child-1", "link":"[Child](goat-thread://v1/child-1)", "providerInstanceId":"p", "model":"m"});
+    let SurfaceResult::Ok { value, .. } =
+        local_task_result(SurfaceResult::ok(json!({"started":started})), None)
+    else {
+        panic!("expected success")
+    };
+    assert_eq!(value["taskId"], "child-1");
+    assert_eq!(value["childThreadId"], "child-1");
+    assert_eq!(value["link"], started["link"]);
+    assert_eq!(value["started"], started);
+    assert_eq!(value["status"], "running");
+    assert!(value["next"].as_str().unwrap().contains("Do not wait"));
+    let SurfaceResult::Ok { value, .. } = local_task_result(
+        SurfaceResult::ok(
+            json!({"started":started, "released":"completed", "result":{"childRunId":"run-1", "status":"failed"}}),
+        ),
+        None,
+    ) else {
+        panic!("expected success")
+    };
+    assert_eq!(value["status"], "failed");
+    assert_eq!(value["childRunId"], "run-1");
+    assert!(value.get("next").is_none());
 }
 
 fn options_to_vec(opts: &ThreadStartMcpOptions) -> Vec<ProviderOptionSelection> {
@@ -2889,11 +2989,10 @@ pub async fn handle_peer_rpc(host: &Host, peer: &Peer, req: PeerRpcRequest) -> P
                     .await;
                     let mut worktree_project_ids = Vec::new();
                     for check in checks {
-                        match check {
-                            Ok((id, true)) => worktree_project_ids.push(id),
-                            // A folder git cannot check (removed, unmounted) offers no worktree; the
-                            // other projects stay pickable.
-                            Ok((_, false)) | Err(_) => {}
+                        // A folder git cannot check (removed, unmounted) offers no worktree; the
+                        // other projects stay pickable.
+                        if let Ok((id, true)) = check {
+                            worktree_project_ids.push(id);
                         }
                     }
                     SurfaceResult::ok(
@@ -3165,7 +3264,14 @@ async fn handle_ui_start(host: &Host, peer: &Peer, request: UiStartRequest) -> S
             let reply = host.command(command).await;
             let svc = &host.inner.remote_dispatch;
             let mut state = svc.state.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(receipt) = state.persisted.ui_launch_receipts.get_mut(&key) {
+            // Only a started thread (or an unknown outcome) is remembered for the key: a refusal is
+            // dropped so the person's identical retry runs again once its cause is gone.
+            let definite_refusal = reply
+                .as_ref()
+                .is_err_and(|e| e.reason != "unknown_outcome" && e.reason != "outcome_unknown");
+            if definite_refusal {
+                state.persisted.ui_launch_receipts.remove(&key);
+            } else if let Some(receipt) = state.persisted.ui_launch_receipts.get_mut(&key) {
                 receipt.reply = Some(reply.clone());
             }
             let result = if svc.persist_ui_locked(&state.persisted).is_ok() {

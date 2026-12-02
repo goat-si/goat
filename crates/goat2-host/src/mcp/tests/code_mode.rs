@@ -387,6 +387,14 @@ impl McpHost for CodeModeMockHost {
         }))
     }
 
+    async fn thread_turn_diff(
+        &self,
+        _caller: &api::Caller,
+        _args: api::ThreadTurnDiffArgs,
+    ) -> SurfaceResult {
+        SurfaceResult::ok(json!({}))
+    }
+
     async fn thread_read(&self, _caller: &api::Caller, args: api::ThreadReadArgs) -> SurfaceResult {
         self.thread_read_calls.fetch_add(1, Ordering::SeqCst);
         let cur = self.parallel_inflight.fetch_add(1, Ordering::SeqCst) + 1;
@@ -618,6 +626,9 @@ impl McpHost for CodeModeMockHost {
         SurfaceResult::ok(json!({}))
     }
     async fn html_render(&self, _: &api::Caller, _: api::HtmlRenderArgs) -> SurfaceResult {
+        SurfaceResult::ok(json!({}))
+    }
+    async fn html_list(&self, _: &api::Caller, _: api::HtmlListArgs) -> SurfaceResult {
         SurfaceResult::ok(json!({}))
     }
     async fn handoff_read(
@@ -1268,6 +1279,7 @@ const startWait = await catchCode(() => goat.call("thread.start", { task: "w2", 
 const startWaitAlias = await catchCode(() => goat.call("goat_thread_start", { task: "w3", mode: "wait" }));
 const recCode = await catchCode(() => goat.call("goat_code_run", { code: "return 1" }));
 const recScreen = await catchCode(() => goat.call("goat_screen_run", { code: "return 1" }));
+const htmlPreview = await catchCode(() => goat.call("html.preview", { html: "<p>test</p>" }));
 
 // 2 calls via `goat_task_create` + 2 calls via `thread.start` = 4 tasks (all forced async).
 const t1 = await goat.call("goat_task_create", { task: "a1" });
@@ -1294,6 +1306,7 @@ return {
   startWaitAlias,
   recCode,
   recScreen,
+  htmlPreview,
   tasksOk: [t1.mode, t2.mode, t3.mode, t4.mode],
   fifthTask,
   seventeenthList,
@@ -1319,6 +1332,7 @@ return {
     assert_eq!(v["startWaitAlias"], "invalid_argument", "{v}");
     assert_eq!(v["recCode"], "invalid_argument", "{v}");
     assert_eq!(v["recScreen"], "invalid_argument", "{v}");
+    assert_eq!(v["htmlPreview"], "invalid_argument", "{v}");
     assert_eq!(v["tasksOk"], json!(["async", "async", "async", "async"]));
     assert!(
         matches!(v["fifthTask"].as_str(), Some("task_limit" | "call_limit")),

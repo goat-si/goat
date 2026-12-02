@@ -15,8 +15,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/goat2') }}
 
 jobs:
   rust:
@@ -37,15 +37,16 @@ jobs:
           toolchain: "1.95"
           components: rustfmt, clippy
 
+      # Preserve external dependency cache when a test fails (cache-workspace-crates stays false).
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
 
       - name: Check formatting
         run: cargo fmt --check
 
-      - name: Check workspace targets
-        run: cargo check --workspace --all-targets --locked
-
-      - name: Run Clippy
+      # Checks all workspace targets and runs Clippy in one pass, avoiding a duplicate workspace-crate check.
+      - name: Check and lint workspace targets (Clippy)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       # goat2-host screen supervisor tests spawn target/debug/goat2-screen-cell,
@@ -54,8 +55,6 @@ jobs:
         run: cargo build --locked -p goat2-screen-cell
 
       - name: Run core Rust tests
-        # Merge v3 (docs/lanes/PART1.md, 2026-12-03): test steps report without failing the run until goat2 is green again.
-        continue-on-error: true
         run: >-
           cargo test --locked
           -p goat2-contracts
@@ -115,6 +114,7 @@ jobs:
           cache: pnpm
 
       - name: Install dependencies
+        id: install
         run: pnpm install --frozen-lockfile
 
       - name: Typecheck web
@@ -124,17 +124,18 @@ jobs:
         run: pnpm --filter @goat2/desktop typecheck
 
       - name: Test web
-        continue-on-error: true
         run: pnpm --filter @goat2/web test
 
       - name: Test desktop
-        continue-on-error: true
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: pnpm --filter @goat2/desktop test
 
       - name: Build web
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: pnpm --filter @goat2/web build
 
       - name: Check static quality ratchets
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: pnpm check:ratchets
 
   mobile:
@@ -162,7 +163,6 @@ jobs:
         run: pnpm --filter @goat/mobile typecheck
 
       - name: Test mobile
-        continue-on-error: true
         run: pnpm --filter @goat/mobile test
 
   hygiene:

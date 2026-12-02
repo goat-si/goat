@@ -8,6 +8,27 @@ const modalPropsSpy = vi.hoisted(() => ({
   latest: null as Record<string, unknown> | null,
 }));
 
+vi.mock("../../components/ui/Chip", () => ({
+  Chip: (props: {
+    label: string;
+    leadingContent?: ReactNode;
+    selected?: boolean;
+    glass?: boolean;
+    trailingIcon?: string;
+    maxFontSizeMultiplier?: number;
+  }) => (
+    <span
+      data-chip-glass={String(props.glass)}
+      data-chip-selected={String(props.selected)}
+      data-font-scale={props.maxFontSizeMultiplier}
+    >
+      {props.leadingContent}
+      {props.label}
+      <span data-symbol={props.trailingIcon} />
+    </span>
+  ),
+}));
+
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
   Modal: (props: { visible?: boolean; children?: ReactNode; [key: string]: unknown }) => {
@@ -119,13 +140,7 @@ function makeThirtyMachines(): ReadonlyArray<FleetMachineSummary> {
   for (let index = 1; index <= 30; index += 1) {
     const id = EnvironmentId.make(`machine-${String(index).padStart(2, "0")}`);
     const status =
-      index === 30
-        ? "error"
-        : index >= 25
-          ? "offline"
-          : index >= 22
-            ? "sleeping"
-            : "online";
+      index === 30 ? "error" : index >= 25 ? "offline" : index >= 22 ? "sleeping" : "online";
     const waitingCount = index === 12 ? 3 : index === 5 ? 1 : 0;
     const runningCount = status === "online" && index <= 10 ? 2 : 0;
     machines.push({
@@ -306,7 +321,7 @@ describe("fleetModel 30-machine sorting and caps", () => {
 });
 
 describe("MachinePill & FleetSwitcherSheet", () => {
-  it("renders MachinePill with tabular online/total counts and opens FleetSwitcherSheet", () => {
+  it("renders the machine filter chip with status, online counts and selection", () => {
     const onPress = vi.fn();
     const host = document.createElement("div");
     const root = createRoot(host);
@@ -324,7 +339,10 @@ describe("MachinePill & FleetSwitcherSheet", () => {
 
     expect(host.textContent).toContain("Mac Studio");
     expect(host.textContent).toContain("21/30");
-    expect(host.querySelector('[data-tabular="true"]')?.textContent).toBe("21/30");
+    expect(host.querySelector('[data-testid="machine-status-dot"]')).not.toBeNull();
+    expect(host.querySelector('[data-symbol="chevron.down"]')).not.toBeNull();
+    expect(host.querySelector('[data-chip-glass="true"]')).not.toBeNull();
+    expect(host.querySelector("[data-font-scale]")).not.toBeNull();
 
     const pill = host.querySelector('[data-testid="machine-pill"]') as HTMLButtonElement;
     act(() => {

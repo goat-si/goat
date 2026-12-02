@@ -107,6 +107,116 @@ pub struct MemoryService {
     status_dirty: Arc<Notify>,
     sync_triggers: broadcast::Sender<SyncTrigger>,
     background_started: AtomicBool,
+    download_in_flight: Arc<AtomicBool>,
+    prewarm_in_flight: Arc<AtomicBool>,
+    rebuild_cancel: Arc<AtomicBool>,
+    auto_download_on_startup: AtomicBool,
+}
+
+struct AtomicFlagResetGuard(Arc<AtomicBool>);
+
+impl Drop for AtomicFlagResetGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VectorRebuildOutcome {
+    /// Rebuilt in memory and atomically persisted + installed at matching `mutation_epoch`.
+    Committed { chunks: u32, cleared_stale: u32 },
+    /// Existing vector index is already compatible and no files are stale.
+    UpToDate { chunks: u32 },
+    /// A store mutation (forget/write/remove/revert/sync) occurred during embedding; the stale
+    /// in-memory build was discarded without writing to disk or modifying `vector_index`.
+    Superseded,
+    /// Embedder is not ready or rebuild was cancelled.
+    Skipped,
+}
+
+/// Rebuilds `.index/bekko-vectors.{bin,meta.json}` without holding `store` across ONNX embedding
+/// and without holding the embedder mutex across micro-batches:
+/// 1. Snapshots `(root, mutation_epoch, stale_files, chunks)` briefly under `store`.
+/// 2. Embeds in-memory in 16-chunk micro-batches, acquiring the embedder mutex only per batch and
+///    checking `cancel` between batches (writes nothing to disk).
+/// 3. Under `store`, verifies `mutation_epoch` is unchanged before committing to disk and swapping
+///    in memory — guaranteeing a concurrent Permanent Forget or edit can never be undone!
+fn rebuild_vectors_unlocked(
+    store: &Arc<Mutex<MemoryStore>>,
+    mm: &Arc<BekkoModelManager>,
+    cancel: &AtomicBool,
+    only_if_needed: bool,
+) -> Result<VectorRebuildOutcome, MemoryError> {
+    if cancel.load(Ordering::Relaxed) || !mm.is_vector_ready() {
+        return Ok(VectorRebuildOutcome::Skipped);
+    }
+    let (root, snapshot_epoch, snapshot_stale, chunks) = {
+        let s = store.lock().unwrap_or_else(|p| p.into_inner());
+        let current_count = s.vector_index().chunk_count();
+        let snapshot_stale = mm.status().stale_files;
+        let needs = if only_if_needed {
+            let idx = s.vector_index();
+            snapshot_stale > 0
+                || !idx.is_available()
+                || mm.with_ready_embedder(|emb| emb.is_some_and(|e| !idx.is_compatible_with(e)))
+        } else {
+            true
+        };
+        if !needs {
+            return Ok(VectorRebuildOutcome::UpToDate {
+                chunks: current_count,
+            });
+        }
+        let chunks = s.collect_vector_chunks()?;
+        (
+            s.root().to_path_buf(),
+            s.mutation_epoch(),
+            snapshot_stale,
+            chunks,
+        )
+    };
+
+    let Some((model_id, model_sha256, dimension)) = mm.with_ready_embedder(|emb| {
+        emb.map(|e| {
+            (
+                e.model_id().to_owned(),
+                e.model_sha256().to_owned(),
+                e.dimension(),
+            )
+        })
+    }) else {
+        return Ok(VectorRebuildOutcome::Skipped);
+    };
+
+    let built = goat2_memory::semantic::VectorIndex::build_in_memory_batched(
+        &root,
+        &model_id,
+        &model_sha256,
+        dimension,
+        &chunks,
+        Some(cancel),
+        |texts| {
+            mm.with_ready_embedder(|emb| match emb {
+                Some(e) => e.embed(texts),
+                None => Err(MemoryError::IndexUnavailable(
+                    "embedder unloaded during vector rebuild".to_owned(),
+                )),
+            })
+        },
+    )?;
+
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(VectorRebuildOutcome::Skipped);
+    }
+
+    let mut s = store.lock().unwrap_or_else(|p| p.into_inner());
+    match s.commit_rebuilt_vector_index(snapshot_epoch, built)? {
+        Some(chunks) => Ok(VectorRebuildOutcome::Committed {
+            chunks,
+            cleared_stale: snapshot_stale,
+        }),
+        None => Ok(VectorRebuildOutcome::Superseded),
+    }
 }
 
 impl MemoryService {
@@ -118,6 +228,45 @@ impl MemoryService {
         memory_enabled: bool,
         memory_sync_enabled: bool,
     ) -> Result<Arc<Self>, MemoryError> {
+        let model_manager = BekkoModelManager::new(data_dir.clone(), true);
+        if let Some(backend) = goat2_memory::semantic::default_onnx_backend() {
+            model_manager.set_inference_backend(backend);
+        }
+        Self::open_internal(
+            data_dir,
+            device_id,
+            memory_enabled,
+            memory_sync_enabled,
+            model_manager,
+        )
+    }
+
+    /// Test constructor allowing injection of a custom [`BekkoModelManager`] (e.g. backed by a
+    /// mock byte source and fake inference backend) without touching the network.
+    #[cfg(test)]
+    pub fn open_with_model_manager(
+        data_dir: PathBuf,
+        device_id: impl Into<String>,
+        memory_enabled: bool,
+        memory_sync_enabled: bool,
+        model_manager: Arc<BekkoModelManager>,
+    ) -> Result<Arc<Self>, MemoryError> {
+        Self::open_internal(
+            data_dir,
+            device_id,
+            memory_enabled,
+            memory_sync_enabled,
+            model_manager,
+        )
+    }
+
+    fn open_internal(
+        data_dir: PathBuf,
+        device_id: impl Into<String>,
+        memory_enabled: bool,
+        memory_sync_enabled: bool,
+        model_manager: Arc<BekkoModelManager>,
+    ) -> Result<Arc<Self>, MemoryError> {
         let root = data_dir.join("memory");
         let store = MemoryStore::open(&root, device_id)?;
         let sanitized_device = store.device_id().to_owned();
@@ -127,8 +276,23 @@ impl MemoryService {
         dream.set_leader_oracle(Arc::new(super::dream::LocalStandaloneLeaderOracle::new(
             sanitized_device.clone(),
         )));
-        let model_manager = BekkoModelManager::new(data_dir.clone(), true);
-        let initial_status = store.status_snapshot(memory_enabled, memory_sync_enabled)?;
+
+        let initial_vec_chunks = store.vector_index().chunk_count();
+        let initial_stale = model_manager.status().stale_files;
+        model_manager.update_index_counts(initial_vec_chunks, initial_stale);
+
+        let semantic_enabled = model_manager.is_enabled();
+        let dream_enabled = true;
+        let dream_require_l1_approval = true;
+        let episodic_retention = MemoryEpisodicRetention::Days90;
+
+        let mut initial_status = store.status_snapshot(memory_enabled, memory_sync_enabled)?;
+        initial_status.semantic = model_manager.status();
+        initial_status.episodic_retention = episodic_retention;
+        initial_status.dream_enabled = dream_enabled;
+        initial_status.dream_require_l1_approval = dream_require_l1_approval;
+        initial_status.dream_stage = dream.current_stage().map(|s| s.as_str().to_owned());
+
         let (status_tx, _) = watch::channel(initial_status);
         let (sync_triggers, _) = broadcast::channel(64);
         Ok(Arc::new(Self {
@@ -147,16 +311,53 @@ impl MemoryService {
             tombstone_ack_lock: Mutex::new(()),
             enabled: AtomicBool::new(memory_enabled),
             sync_enabled: AtomicBool::new(memory_sync_enabled),
-            dream_enabled: AtomicBool::new(true),
-            dream_require_l1_approval: AtomicBool::new(true),
-            semantic_enabled: AtomicBool::new(true),
-            episodic_retention: Mutex::new(MemoryEpisodicRetention::Days90),
+            dream_enabled: AtomicBool::new(dream_enabled),
+            dream_require_l1_approval: AtomicBool::new(dream_require_l1_approval),
+            semantic_enabled: AtomicBool::new(semantic_enabled),
+            episodic_retention: Mutex::new(episodic_retention),
             ceilings: Mutex::new(HashMap::new()),
             status_tx,
             status_dirty: Arc::new(Notify::new()),
             sync_triggers,
             background_started: AtomicBool::new(false),
+            download_in_flight: Arc::new(AtomicBool::new(false)),
+            prewarm_in_flight: Arc::new(AtomicBool::new(false)),
+            rebuild_cancel: Arc::new(AtomicBool::new(false)),
+            auto_download_on_startup: AtomicBool::new(false),
         }))
+    }
+
+    /// Overrides whether [`Self::start_background`] triggers an automatic non-blocking Bekko model
+    /// download when semantic search is enabled and artifacts are missing on disk.
+    pub fn set_auto_download_on_startup(&self, enabled: bool) {
+        self.auto_download_on_startup
+            .store(enabled, Ordering::SeqCst);
+    }
+
+    /// Records that an engine session started, keeping the Bekko embedder warm while active and
+    /// triggering a non-blocking single-flight background prewarm if artifacts are already on disk
+    /// (recovering automatically after a 10-minute idle auto-unload).
+    pub fn on_session_started(&self) {
+        self.model_manager.on_session_started();
+        self.maybe_schedule_background_prewarm();
+    }
+
+    /// Records that an engine session ended, starting the 10-minute idle auto-unload countdown when 0 active.
+    pub fn on_session_ended(&self) {
+        self.model_manager.on_session_ended();
+    }
+
+    fn maybe_schedule_background_prewarm(&self) {
+        if self.is_enabled()
+            && self.is_semantic_enabled()
+            && !self.model_manager.is_vector_ready()
+            && self.model_manager.status().state
+                == goat2_contracts::MemorySemanticState::ReadyUnloaded
+            && self.model_manager.is_installed_on_disk()
+            && !self.rebuild_cancel.load(Ordering::Relaxed)
+        {
+            self.spawn_prewarm_and_sync_vectors();
+        }
     }
 
     /// Attaches or clears the live Pen [`crate::ws::peer::PeerAccess`] table for fail-closed
@@ -499,6 +700,8 @@ impl MemoryService {
                 drop(ex);
             }
         }
+        self.rebuild_cancel.store(true, Ordering::SeqCst);
+        self.model_manager.cancel_download();
         let _ = self.model_manager.unload();
     }
 
@@ -530,6 +733,10 @@ impl MemoryService {
                 Err(_) => {}
             }
         }
+        if !res.restored_files.is_empty() {
+            self.model_manager
+                .mark_files_stale(u32::try_from(res.restored_files.len()).unwrap_or(u32::MAX));
+        }
         self.mark_status_dirty();
         let _ = self.sync_triggers.send(SyncTrigger::LocalWrite);
         Ok(res)
@@ -560,29 +767,33 @@ impl MemoryService {
             })
             .await?;
         self.notify_watcher_internal_write(&removed_path, "");
+        self.model_manager.mark_files_stale(1);
         self.mark_status_dirty();
         let _ = self.sync_triggers.send(SyncTrigger::LocalWrite);
         Ok(run)
     }
 
-    /// Executes a semantic model lifecycle action (`download | prewarm | unload | rebuild`).
+    /// Executes a semantic model lifecycle action (`download | prewarm | unload | rebuild | cancel`).
     pub async fn handle_semantic_action(
         &self,
         action: &str,
     ) -> Result<MemorySemanticStatus, MemoryError> {
         match action.trim() {
-            "download" => {
-                let mm = Arc::clone(&self.model_manager);
-                let res = mm.download_forced().await;
-                let status = match res {
-                    Ok(s) => s,
-                    Err(_) => mm.status(),
-                };
+            "download" => Ok(self.spawn_background_download(true)),
+            "cancel" => {
+                self.model_manager.cancel_download();
                 self.mark_status_dirty();
-                Ok(status)
+                Ok(self.model_manager.status())
             }
             "prewarm" => {
-                let status = self.model_manager.prewarm();
+                let mm = Arc::clone(&self.model_manager);
+                let status = tokio::task::spawn_blocking(move || mm.prewarm())
+                    .await
+                    .map_err(|e| {
+                        MemoryError::Io(std::io::Error::other(format!(
+                            "memory semantic prewarm worker failed: {e}"
+                        )))
+                    })?;
                 self.mark_status_dirty();
                 Ok(status)
             }
@@ -592,16 +803,203 @@ impl MemoryService {
                 Ok(status)
             }
             "rebuild" => {
-                let rebuilt = self.rebuild_index().await?;
-                self.model_manager
-                    .update_index_counts(rebuilt.indexed_files, 0);
-                let status = self.model_manager.status();
-                Ok(status)
+                self.rebuild_fts_and_vectors().await?;
+                Ok(self.model_manager.status())
             }
             other => Err(MemoryError::InvalidRequest(format!(
                 "unsupported memory semantic action: {other}"
             ))),
         }
+    }
+
+    fn spawn_background_download(&self, force_on_metered: bool) -> MemorySemanticStatus {
+        if !self.model_manager.is_enabled() {
+            return self.model_manager.status();
+        }
+        if self.model_manager.is_installed_on_disk() {
+            if !self.model_manager.is_vector_ready() {
+                self.spawn_prewarm_and_sync_vectors();
+            }
+            return self.model_manager.status();
+        }
+        if self
+            .download_in_flight
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return self.model_manager.status();
+        }
+
+        let flag_guard = AtomicFlagResetGuard(Arc::clone(&self.download_in_flight));
+        let cancel_rx = self.model_manager.prepare_cancel_receiver();
+        if !self.model_manager.is_enabled() || self.rebuild_cancel.load(Ordering::Relaxed) {
+            drop(flag_guard);
+            return self.model_manager.status();
+        }
+
+        let status = if force_on_metered {
+            self.model_manager.mark_download_starting()
+        } else {
+            self.model_manager.status()
+        };
+        self.mark_status_dirty();
+
+        let mm = Arc::clone(&self.model_manager);
+        let store = Arc::clone(&self.store);
+        let status_dirty = Arc::clone(&self.status_dirty);
+        let rebuild_cancel = Arc::clone(&self.rebuild_cancel);
+        tokio::spawn(async move {
+            let _guard = flag_guard;
+            let download_res = mm.download_with_cancel(cancel_rx, force_on_metered).await;
+            if download_res.is_ok() && mm.is_enabled() && !rebuild_cancel.load(Ordering::Relaxed) {
+                let mm_for_prewarm = Arc::clone(&mm);
+                let _ = tokio::task::spawn_blocking(move || mm_for_prewarm.prewarm()).await;
+                if mm.is_vector_ready() && !rebuild_cancel.load(Ordering::Relaxed) {
+                    let mm_for_vec = Arc::clone(&mm);
+                    let store_for_vec = Arc::clone(&store);
+                    let cancel_for_vec = Arc::clone(&rebuild_cancel);
+                    let vec_res = tokio::task::spawn_blocking(move || {
+                        rebuild_vectors_unlocked(
+                            &store_for_vec,
+                            &mm_for_vec,
+                            &cancel_for_vec,
+                            false,
+                        )
+                    })
+                    .await;
+                    match vec_res {
+                        Ok(Ok(VectorRebuildOutcome::Committed {
+                            chunks,
+                            cleared_stale,
+                        })) => {
+                            mm.record_vector_rebuild_complete(chunks, cleared_stale);
+                        }
+                        Ok(Ok(VectorRebuildOutcome::UpToDate { chunks })) => {
+                            let stale = mm.status().stale_files;
+                            mm.update_index_counts(chunks, stale);
+                        }
+                        Ok(Ok(
+                            VectorRebuildOutcome::Superseded | VectorRebuildOutcome::Skipped,
+                        )) => {}
+                        Ok(Err(err)) => {
+                            tracing::warn!(%err, "failed to build semantic vector index after Bekko download");
+                        }
+                        Err(err) => {
+                            tracing::warn!(%err, "semantic vector index worker failed after Bekko download");
+                        }
+                    }
+                }
+            }
+            status_dirty.notify_one();
+        });
+        status
+    }
+
+    fn spawn_prewarm_and_sync_vectors(&self) {
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        if self
+            .prewarm_in_flight
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        let flag_guard = AtomicFlagResetGuard(Arc::clone(&self.prewarm_in_flight));
+        let mm = Arc::clone(&self.model_manager);
+        let store = Arc::clone(&self.store);
+        let status_dirty = Arc::clone(&self.status_dirty);
+        let rebuild_cancel = Arc::clone(&self.rebuild_cancel);
+        rt.spawn(async move {
+            let _guard = flag_guard;
+            if !mm.is_enabled() || rebuild_cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            if !mm.is_vector_ready() {
+                let mm_for_prewarm = Arc::clone(&mm);
+                let _ = tokio::task::spawn_blocking(move || mm_for_prewarm.prewarm()).await;
+            }
+            if mm.is_vector_ready() && !rebuild_cancel.load(Ordering::Relaxed) {
+                let mm_for_vec = Arc::clone(&mm);
+                let store_for_vec = Arc::clone(&store);
+                let cancel_for_vec = Arc::clone(&rebuild_cancel);
+                let vec_res = tokio::task::spawn_blocking(move || {
+                    rebuild_vectors_unlocked(&store_for_vec, &mm_for_vec, &cancel_for_vec, true)
+                })
+                .await;
+                match vec_res {
+                    Ok(Ok(VectorRebuildOutcome::Committed {
+                        chunks,
+                        cleared_stale,
+                    })) => {
+                        mm.record_vector_rebuild_complete(chunks, cleared_stale);
+                    }
+                    Ok(Ok(VectorRebuildOutcome::UpToDate { chunks })) => {
+                        let stale = mm.status().stale_files;
+                        mm.update_index_counts(chunks, stale);
+                    }
+                    Ok(Ok(VectorRebuildOutcome::Superseded | VectorRebuildOutcome::Skipped)) => {}
+                    Ok(Err(err)) => {
+                        tracing::warn!(%err, "failed to sync semantic vector index after prewarm");
+                    }
+                    Err(err) => {
+                        tracing::warn!(%err, "semantic vector index worker failed after prewarm");
+                    }
+                }
+            }
+            status_dirty.notify_one();
+        });
+    }
+
+    async fn rebuild_fts_and_vectors(
+        &self,
+    ) -> Result<(MemoryRebuildIndexResult, u32), MemoryError> {
+        if self.is_semantic_enabled()
+            && !self.model_manager.is_vector_ready()
+            && self.model_manager.is_installed_on_disk()
+        {
+            let mm_prewarm = Arc::clone(&self.model_manager);
+            let _ = tokio::task::spawn_blocking(move || mm_prewarm.prewarm()).await;
+        }
+        let fts = self.run_blocking(|s| s.rebuild_index()).await?;
+        let mm = Arc::clone(&self.model_manager);
+        let store = Arc::clone(&self.store);
+        let cancel = Arc::clone(&self.rebuild_cancel);
+        let vec_outcome = tokio::task::spawn_blocking(move || {
+            rebuild_vectors_unlocked(&store, &mm, &cancel, false)
+        })
+        .await
+        .map_err(|e| {
+            MemoryError::Io(std::io::Error::other(format!(
+                "memory vector rebuild worker failed: {e}"
+            )))
+        })??;
+        let vec_chunks = match vec_outcome {
+            VectorRebuildOutcome::Committed {
+                chunks,
+                cleared_stale,
+            } => {
+                self.model_manager
+                    .record_vector_rebuild_complete(chunks, cleared_stale);
+                chunks
+            }
+            VectorRebuildOutcome::UpToDate { chunks } => {
+                let stale = self.model_manager.status().stale_files;
+                self.model_manager.update_index_counts(chunks, stale);
+                chunks
+            }
+            VectorRebuildOutcome::Superseded | VectorRebuildOutcome::Skipped => {
+                let existing = self
+                    .run_blocking(|s| Ok(s.vector_index().chunk_count()))
+                    .await?;
+                let stale = self.model_manager.status().stale_files;
+                self.model_manager.update_index_counts(existing, stale);
+                existing
+            }
+        };
+        self.mark_status_dirty();
+        Ok((fts, vec_chunks))
     }
 
     /// Returns the current wire [`MemorySemanticStatus`].
@@ -629,6 +1027,7 @@ impl MemoryService {
         &self,
         req: HybridSearchV2Request,
     ) -> Result<HybridSearchV2Result, MemoryError> {
+        self.maybe_schedule_background_prewarm();
         let mm = Arc::clone(&self.model_manager);
         self.run_blocking(move |s| mm.with_ready_embedder(|embedder| s.search_v2(req, embedder)))
             .await
@@ -639,6 +1038,7 @@ impl MemoryService {
         &self,
         reqs: Vec<HybridSearchV2Request>,
     ) -> Result<Vec<HybridSearchV2Result>, MemoryError> {
+        self.maybe_schedule_background_prewarm();
         let mm = Arc::clone(&self.model_manager);
         self.run_blocking(move |s| {
             mm.with_ready_embedder(|embedder| s.search_v2_batch(reqs, embedder))
@@ -842,9 +1242,7 @@ impl MemoryService {
                 let Some(svc) = weak.upgrade() else {
                     return;
                 };
-                if let Ok(snap) = svc.refresh_status_now().await {
-                    let _ = svc.status_tx.send(snap);
-                }
+                let _ = svc.refresh_status_now().await;
             }
         });
 
@@ -869,6 +1267,28 @@ impl MemoryService {
             self.model_manager
                 .start_idle_reaper(BEKKO_IDLE_REAPER_INTERVAL),
         );
+
+        // Bridge Bekko model status updates (download progress %, ReadyWarm, ReadyUnloaded,
+        // Error) into the debounced MemoryStatusSnapshot feed.
+        let weak_sem = Arc::downgrade(self);
+        let mut sem_rx = self.model_manager.watch_status();
+        tokio::spawn(async move {
+            while sem_rx.changed().await.is_ok() {
+                let Some(svc) = weak_sem.upgrade() else {
+                    return;
+                };
+                svc.mark_status_dirty();
+            }
+        });
+
+        // Startup prewarm / non-blocking auto-download for local semantic search.
+        if self.is_enabled() && self.is_semantic_enabled() {
+            if self.model_manager.is_installed_on_disk() {
+                self.spawn_prewarm_and_sync_vectors();
+            } else if self.auto_download_on_startup.load(Ordering::SeqCst) {
+                let _ = self.spawn_background_download(false);
+            }
+        }
     }
 
     /// Current `memory_enabled` host setting.
@@ -1003,9 +1423,20 @@ impl MemoryService {
     pub async fn refresh_status_now(&self) -> Result<MemoryStatusSnapshot, MemoryError> {
         let en = self.is_enabled();
         let sync_en = self.is_sync_enabled();
-        let snap = self
-            .run_blocking(move |s| s.status_snapshot(en, sync_en))
+        let (mut snap, vec_chunks) = self
+            .run_blocking(move |s| {
+                let snap = s.status_snapshot(en, sync_en)?;
+                let vec_chunks = s.vector_index().chunk_count();
+                Ok((snap, vec_chunks))
+            })
             .await?;
+        let mut sem = self.model_manager.status();
+        sem.indexed_chunks = vec_chunks;
+        snap.semantic = sem;
+        snap.episodic_retention = self.episodic_retention();
+        snap.dream_enabled = self.is_dream_enabled();
+        snap.dream_require_l1_approval = self.dream_require_l1_approval();
+        snap.dream_stage = self.current_dream_stage().map(|s| s.as_str().to_owned());
         let _ = self.status_tx.send(snap.clone());
         Ok(snap)
     }
@@ -1047,6 +1478,7 @@ impl MemoryService {
             .run_blocking(move |s| s.write_file_v2(req, opts))
             .await?;
         self.notify_watcher_internal_write(&path_for_watcher, &content_for_watcher);
+        self.model_manager.mark_files_stale(1);
         self.mark_status_dirty();
         let _ = self.sync_triggers.send(SyncTrigger::LocalWrite);
         Ok(res)
@@ -1086,6 +1518,7 @@ impl MemoryService {
         {
             w.notify_internal_write(&res.path, &doc.content);
         }
+        self.model_manager.mark_files_stale(1);
         self.mark_status_dirty();
         let _ = self.sync_triggers.send(SyncTrigger::LocalWrite);
         Ok(res)
@@ -1124,9 +1557,7 @@ impl MemoryService {
     }
 
     pub async fn rebuild_index(&self) -> Result<MemoryRebuildIndexResult, MemoryError> {
-        let res = self.run_blocking(|s| s.rebuild_index()).await?;
-        self.mark_status_dirty();
-        Ok(res)
+        self.rebuild_fts_and_vectors().await.map(|(fts, _)| fts)
     }
 
     pub async fn build_l1_context_block(&self) -> Result<Option<String>, MemoryError> {
@@ -1446,6 +1877,24 @@ mod tests {
             .expect("open service");
         let caller = test_caller("thread-receipt-e2e", "run-alpha");
 
+        for scope in [
+            serde_json::json!({"kind":"thread", "thread":"other-thread"}),
+            serde_json::json!({"kind":"thread", "thread":{"environmentId":"other-device", "threadId":"thread-receipt-e2e"}}),
+        ] {
+            let args =
+                serde_json::from_value(serde_json::json!({"query":"test", "scope":scope})).unwrap();
+            let SurfaceResult::Error { error } = mcp::handle_search(&svc, &caller, args).await
+            else {
+                panic!("foreign scope must be denied")
+            };
+            assert_eq!(error.code, crate::api::ErrorCode::PermissionDenied);
+        }
+        let args = serde_json::from_value(serde_json::json!({"query":"test", "scope":{"kind":"thread", "thread":{"environmentId":"dev-test", "threadId":"thread-receipt-e2e"}}})).unwrap();
+        assert!(matches!(
+            mcp::handle_search(&svc, &caller, args).await,
+            SurfaceResult::Ok { .. }
+        ));
+
         // 1. Remember a durable fact -> Write receipt captured under caller.run_id.
         let rem = mcp::handle_remember(
             &svc,
@@ -1486,6 +1935,7 @@ mod tests {
                 project_key: None,
                 thread_id: None,
                 limit: Some(5),
+                scope_environment_id: None,
             },
         )
         .await;
@@ -1567,6 +2017,14 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+        let wire_receipt = crate::memory::commands::turn_receipt(
+            &svc,
+            caller.thread_id.clone(),
+            "run-alpha".to_owned(),
+        )
+        .await
+        .expect("turn_receipt command");
+        assert_eq!(wire_receipt.memory_turn_receipt, Some(Box::new(receipt)));
     }
 
     #[tokio::test]
@@ -2016,5 +2474,861 @@ mod tests {
             .await
             .expect("effective_prompt");
         assert!(prompt_val.memory_effective_prompt.is_some());
+
+        let pending = crate::memory::commands::dream_pending(&svc)
+            .await
+            .expect("dream_pending");
+        assert!(pending.memory_dream_pending.is_none());
+        let resolved = crate::memory::commands::resolve_dream(&svc, true, None)
+            .await
+            .expect("resolve without pending");
+        assert_eq!(resolved.memory_dream_resolved, Some(false));
+        let missing = crate::memory::commands::turn_receipt(
+            &svc,
+            ThreadId::new("thread-missing"),
+            "run-missing".to_owned(),
+        )
+        .await
+        .expect("missing turn receipt");
+        assert!(missing.memory_turn_receipt.is_none());
+    }
+
+    struct GatedMockByteSource {
+        files: HashMap<String, Vec<u8>>,
+        open_calls: std::sync::atomic::AtomicUsize,
+        gate: watch::Receiver<bool>,
+        entered_tx: watch::Sender<usize>,
+    }
+
+    impl GatedMockByteSource {
+        fn new(
+            files: HashMap<String, Vec<u8>>,
+            gate: watch::Receiver<bool>,
+        ) -> (Arc<Self>, watch::Receiver<usize>) {
+            let (entered_tx, entered_rx) = watch::channel(0usize);
+            (
+                Arc::new(Self {
+                    files,
+                    open_calls: std::sync::atomic::AtomicUsize::new(0),
+                    gate,
+                    entered_tx,
+                }),
+                entered_rx,
+            )
+        }
+
+        fn calls(&self) -> usize {
+            self.open_calls.load(Ordering::SeqCst)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl super::super::model_manager::BekkoByteSource for GatedMockByteSource {
+        async fn open(
+            &self,
+            url: &str,
+            range_start: u64,
+        ) -> Result<
+            super::super::model_manager::BekkoByteStream,
+            super::super::model_manager::BekkoDownloadError,
+        > {
+            let count = self.open_calls.fetch_add(1, Ordering::SeqCst) + 1;
+            let _ = self.entered_tx.send(count);
+            let mut gate_rx = self.gate.clone();
+            let _ = gate_rx.wait_for(|released| *released).await;
+            let Some(bytes) = self.files.get(url) else {
+                return Err(
+                    super::super::model_manager::BekkoDownloadError::HttpStatus {
+                        status: 404,
+                        url: url.to_owned(),
+                    },
+                );
+            };
+            let start = (range_start as usize).min(bytes.len());
+            Ok(super::super::model_manager::BekkoByteStream {
+                start_offset: start as u64,
+                total_bytes: Some(bytes.len() as u64),
+                reader: Box::pin(std::io::Cursor::new(bytes[start..].to_vec())),
+            })
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeSemanticBackend {
+        loaded: AtomicBool,
+        embedder: goat2_memory::semantic::DeterministicHashEmbedder,
+    }
+
+    impl goat2_memory::semantic::BekkoInferenceBackend for FakeSemanticBackend {
+        fn load(&self, _model: &Path, _tokenizer: &Path) -> Result<u64, MemoryError> {
+            self.loaded.store(true, Ordering::SeqCst);
+            Ok(super::super::model_manager::BEKKO_ESTIMATED_RAM_BYTES)
+        }
+
+        fn unload(&self) {
+            self.loaded.store(false, Ordering::SeqCst);
+        }
+
+        fn is_loaded(&self) -> bool {
+            self.loaded.load(Ordering::SeqCst)
+        }
+
+        fn embed_batch(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, MemoryError> {
+            use goat2_memory::semantic::Embedder as _;
+            self.embedder.embed(texts)
+        }
+    }
+
+    fn build_mock_bekko_fixture() -> (
+        super::super::model_manager::BekkoModelManifest,
+        HashMap<String, Vec<u8>>,
+    ) {
+        use super::super::model_manager::{
+            BEKKO_DEFAULT_REVISION, BEKKO_LICENSE, BEKKO_MODEL_ID, BekkoArtifactSpec,
+            BekkoModelManifest, sha256_hex,
+        };
+        let model_bytes = vec![0x5Au8; 24 * 1024];
+        let tok_bytes = b"{\"version\":\"1.0\"}".to_vec();
+        let manifest = BekkoModelManifest {
+            model_id: BEKKO_MODEL_ID.to_owned(),
+            revision: BEKKO_DEFAULT_REVISION.to_owned(),
+            license: BEKKO_LICENSE.to_owned(),
+            artifacts: vec![
+                BekkoArtifactSpec {
+                    filename: "model_quantized.onnx".to_owned(),
+                    url: "https://example.test/bekko/model_quantized.onnx".to_owned(),
+                    sha256: sha256_hex(&model_bytes),
+                    size_bytes: model_bytes.len() as u64,
+                },
+                BekkoArtifactSpec {
+                    filename: "tokenizer.json".to_owned(),
+                    url: "https://example.test/bekko/tokenizer.json".to_owned(),
+                    sha256: sha256_hex(&tok_bytes),
+                    size_bytes: tok_bytes.len() as u64,
+                },
+            ],
+        };
+        let mut files = HashMap::new();
+        files.insert(manifest.artifacts[0].url.clone(), model_bytes);
+        files.insert(manifest.artifacts[1].url.clone(), tok_bytes);
+        (manifest, files)
+    }
+
+    #[tokio::test]
+    async fn ws_download_is_non_blocking_streams_progress_prewarms_indexes_vectors_and_is_idempotent()
+     {
+        use goat2_contracts::MemorySemanticState;
+        use goat2_memory::paths::INDEX_DIR;
+        use goat2_memory::semantic::{VECTOR_INDEX_BIN_FILE, VECTOR_INDEX_META_FILE};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (manifest, files) = build_mock_bekko_fixture();
+        let (gate_tx, gate_rx) = watch::channel(false);
+        let (source, mut entered_rx) = GatedMockByteSource::new(files, gate_rx);
+
+        let mgr = BekkoModelManager::with_manifest_and_source(
+            dir.path().to_path_buf(),
+            true,
+            manifest,
+            source.clone(),
+            Duration::from_secs(goat2_contracts::limits::MEMORY_SEMANTIC_IDLE_UNLOAD_SECS),
+        );
+        mgr.set_inference_backend(Arc::new(FakeSemanticBackend::default()));
+
+        let svc = MemoryService::open_with_model_manager(
+            dir.path().to_path_buf(),
+            "home-mac",
+            true,
+            false,
+            mgr,
+        )
+        .expect("open service");
+
+        svc.write_file(EditRequest {
+            path: "projects/bekko.md".to_owned(),
+            content: "# Bekko\n\n## Current\n- Folder-first Markdown memory with local semantic vectors.\n"
+                .to_owned(),
+            base_revision: None,
+            require_base_if_exists: false,
+            allow_shrink: false,
+            actor: "ui".to_owned(),
+            source: None,
+        })
+        .await
+        .expect("write memory file");
+
+        let mut status_rx = svc.watch_status();
+        let mut sem_rx = svc.model_manager().watch_status();
+        svc.start_background();
+
+        // Explicit WS `"download"` must return immediately with `Downloading` while gate is closed.
+        let first = tokio::time::timeout(
+            Duration::from_secs(1),
+            svc.handle_semantic_action("download"),
+        )
+        .await
+        .expect("WS download must not block")
+        .expect("download action");
+        assert_eq!(first.state, MemorySemanticState::Downloading);
+        assert_eq!(first.download_percent, Some(0));
+
+        // Wait until the background task actually enters the gated byte source.
+        tokio::time::timeout(Duration::from_secs(5), entered_rx.wait_for(|&n| n >= 1))
+            .await
+            .expect("background download started")
+            .expect("entered channel open");
+
+        // Concurrent `"download"` call must be idempotent and return immediately without spawning a second fetch.
+        let second = tokio::time::timeout(
+            Duration::from_secs(1),
+            svc.handle_semantic_action("download"),
+        )
+        .await
+        .expect("second WS download must not block")
+        .expect("second download action");
+        assert_eq!(second.state, MemorySemanticState::Downloading);
+        assert_eq!(source.calls(), 1);
+
+        // Release the gate: background download completes, auto-prewarms, and builds vector index.
+        let _ = gate_tx.send(true);
+
+        let final_sem = tokio::time::timeout(
+            Duration::from_secs(5),
+            sem_rx
+                .wait_for(|st| st.state == MemorySemanticState::ReadyWarm && st.indexed_chunks > 0),
+        )
+        .await
+        .expect("model reaches ReadyWarm with indexed vectors")
+        .expect("semantic watch channel open")
+        .clone();
+        assert_eq!(final_sem.download_percent, Some(100));
+        assert!(final_sem.ram_bytes > 0);
+        assert_eq!(source.calls(), 2, "must fetch each artifact exactly once");
+
+        // Debounced HostFrame::MemoryStatus feed must also receive the ReadyWarm + indexed_chunks update.
+        let live_snap = tokio::time::timeout(
+            Duration::from_secs(5),
+            status_rx.wait_for(|snap| {
+                snap.semantic.state == MemorySemanticState::ReadyWarm
+                    && snap.semantic.indexed_chunks > 0
+            }),
+        )
+        .await
+        .expect("status feed receives live semantic update")
+        .expect("status channel open")
+        .clone();
+        assert_eq!(live_snap.semantic.ram_bytes, final_sem.ram_bytes);
+        assert!(live_snap.dream_enabled);
+
+        assert!(
+            svc.memory_root()
+                .join(INDEX_DIR)
+                .join(VECTOR_INDEX_BIN_FILE)
+                .is_file()
+        );
+        assert!(
+            svc.memory_root()
+                .join(INDEX_DIR)
+                .join(VECTOR_INDEX_META_FILE)
+                .is_file()
+        );
+        svc.shutdown();
+    }
+
+    #[tokio::test]
+    async fn startup_auto_download_respects_guard_runs_non_blockingly_and_cancels_on_shutdown() {
+        use goat2_contracts::MemorySemanticState;
+
+        // 1. Default in tests: auto-download on startup is OFF.
+        let dir_off = tempfile::tempdir().expect("tempdir");
+        let (manifest_off, files_off) = build_mock_bekko_fixture();
+        let (_gate_off_tx, gate_off_rx) = watch::channel(false);
+        let (source_off, _entered_off_rx) = GatedMockByteSource::new(files_off, gate_off_rx);
+        let mgr_off = BekkoModelManager::with_manifest_and_source(
+            dir_off.path().to_path_buf(),
+            true,
+            manifest_off,
+            source_off.clone(),
+            Duration::from_secs(goat2_contracts::limits::MEMORY_SEMANTIC_IDLE_UNLOAD_SECS),
+        );
+        let svc_off = MemoryService::open_with_model_manager(
+            dir_off.path().to_path_buf(),
+            "home-mac",
+            true,
+            false,
+            mgr_off,
+        )
+        .expect("open service off");
+        svc_off.start_background();
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        assert_eq!(source_off.calls(), 0);
+        assert_eq!(
+            svc_off.semantic_status().state,
+            MemorySemanticState::NotDownloaded
+        );
+        svc_off.shutdown();
+
+        // 2. Enabled explicitly: `start_background` kicks off non-blocking download and `shutdown` cancels cleanly.
+        let dir_on = tempfile::tempdir().expect("tempdir");
+        let (manifest_on, files_on) = build_mock_bekko_fixture();
+        let (_gate_on_tx, gate_on_rx) = watch::channel(false);
+        let (source_on, mut entered_on_rx) = GatedMockByteSource::new(files_on, gate_on_rx);
+        let mgr_on = BekkoModelManager::with_manifest_and_source(
+            dir_on.path().to_path_buf(),
+            true,
+            manifest_on,
+            source_on,
+            Duration::from_secs(goat2_contracts::limits::MEMORY_SEMANTIC_IDLE_UNLOAD_SECS),
+        );
+        let svc_on = MemoryService::open_with_model_manager(
+            dir_on.path().to_path_buf(),
+            "home-mac",
+            true,
+            false,
+            mgr_on,
+        )
+        .expect("open service on");
+        svc_on.set_auto_download_on_startup(true);
+        svc_on.start_background();
+
+        tokio::time::timeout(Duration::from_secs(5), entered_on_rx.wait_for(|&n| n >= 1))
+            .await
+            .expect("startup auto-download entered source")
+            .expect("entered channel open");
+        assert_eq!(
+            svc_on.semantic_status().state,
+            MemorySemanticState::Downloading
+        );
+
+        svc_on.shutdown();
+
+        // Wait until the RAII drop guard clears `download_in_flight`.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while svc_on.download_in_flight.load(Ordering::SeqCst) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for cancelled startup download to stop"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_ne!(
+            svc_on.semantic_status().state,
+            MemorySemanticState::Downloading
+        );
+        assert!(!svc_on.model_manager().is_installed_on_disk());
+    }
+
+    #[tokio::test]
+    async fn hybrid_rebuild_rebuilds_fts_and_vectors_and_ui_command_search_uses_v2_hybrid() {
+        use goat2_contracts::{MemoryMatchKind, MemorySemanticState};
+        use goat2_memory::paths::INDEX_DIR;
+        use goat2_memory::semantic::{VECTOR_INDEX_BIN_FILE, VECTOR_INDEX_META_FILE};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (manifest, files) = build_mock_bekko_fixture();
+        let (_gate_tx, gate_rx) = watch::channel(true);
+        let (source, _entered_rx) = GatedMockByteSource::new(files, gate_rx);
+
+        let mgr = BekkoModelManager::with_manifest_and_source(
+            dir.path().to_path_buf(),
+            true,
+            manifest,
+            source,
+            Duration::from_secs(goat2_contracts::limits::MEMORY_SEMANTIC_IDLE_UNLOAD_SECS),
+        );
+        mgr.download().await.expect("pre-install mock artifacts");
+        mgr.set_inference_backend(Arc::new(FakeSemanticBackend::default()));
+        // Intentionally leave unloaded (`ReadyUnloaded`) to verify rebuild auto-prewarms first.
+        assert_eq!(mgr.status().state, MemorySemanticState::ReadyUnloaded);
+
+        let svc = MemoryService::open_with_model_manager(
+            dir.path().to_path_buf(),
+            "home-mac",
+            true,
+            false,
+            mgr,
+        )
+        .expect("open service");
+
+        svc.write_file(EditRequest {
+            path: "projects/bekko.md".to_owned(),
+            content: "# Bekko\n\n## Current\n- 병준은 마크다운 기반 로컬 메모리와 시맨틱 검색을 사용한다.\n"
+                .to_owned(),
+            base_revision: None,
+            require_base_if_exists: false,
+            allow_shrink: false,
+            actor: "ui".to_owned(),
+            source: None,
+        })
+        .await
+        .expect("write project memory");
+
+        let bin_path = svc
+            .memory_root()
+            .join(INDEX_DIR)
+            .join(VECTOR_INDEX_BIN_FILE);
+        let meta_path = svc
+            .memory_root()
+            .join(INDEX_DIR)
+            .join(VECTOR_INDEX_META_FILE);
+        assert!(!bin_path.exists());
+
+        // WS `memory_semantic_action("rebuild")` must auto-prewarm and rebuild BOTH FTS + vectors.
+        let sem_cmd = crate::memory::commands::semantic_action(&svc, "rebuild".to_owned())
+            .await
+            .expect("semantic rebuild command");
+        let sem_status = sem_cmd.memory_semantic.expect("semantic status");
+        assert_eq!(sem_status.state, MemorySemanticState::ReadyWarm);
+        assert!(sem_status.indexed_chunks > 0);
+        assert_eq!(sem_status.stale_files, 0);
+        assert!(bin_path.is_file());
+        assert!(meta_path.is_file());
+
+        // UI `commands::search` must route through Memory v2 hybrid search (FTS + Bekko vectors).
+        let search_cmd = crate::memory::commands::search(
+            &svc,
+            "병준 로컬 메모리 시맨틱 검색".to_owned(),
+            None,
+            None,
+            None,
+            Some(5),
+        )
+        .await
+        .expect("ui commands::search");
+        let search_res = search_cmd.memory_search.expect("memory_search payload");
+        assert!(
+            !search_res.hits.is_empty(),
+            "expected Memory v2 hybrid search hit for Korean semantic query"
+        );
+        assert_eq!(search_res.hits[0].path, "projects/bekko.md");
+        assert!(matches!(
+            search_res.hits[0].match_kind,
+            MemoryMatchKind::Hybrid | MemoryMatchKind::Semantic | MemoryMatchKind::Fts
+        ));
+
+        let snap = svc.refresh_status_now().await.expect("refresh status");
+        assert_eq!(snap.semantic.state, MemorySemanticState::ReadyWarm);
+        assert_eq!(snap.semantic.indexed_chunks, sem_status.indexed_chunks);
+    }
+
+    #[tokio::test]
+    async fn memory_service_open_attaches_default_onnx_backend_when_available() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, false)
+            .expect("open service");
+        let default_available = goat2_memory::semantic::default_onnx_backend().is_some();
+        assert_eq!(
+            svc.model_manager().has_inference_backend(),
+            default_available
+        );
+        assert!(
+            default_available,
+            "expected goat2_memory::semantic::default_onnx_backend() to be Some when semantic-onnx is active"
+        );
+    }
+
+    #[tokio::test]
+    async fn idle_unload_followed_by_session_start_auto_reprewarms_to_ready_warm() {
+        use goat2_contracts::MemorySemanticState;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (manifest, files) = build_mock_bekko_fixture();
+        let (_gate_tx, gate_rx) = watch::channel(true);
+        let (source, _entered_rx) = GatedMockByteSource::new(files, gate_rx);
+        let mm = BekkoModelManager::with_manifest_and_source(
+            dir.path().to_path_buf(),
+            true,
+            manifest,
+            source,
+            Duration::from_secs(600),
+        );
+        mm.set_inference_backend(Arc::new(FakeSemanticBackend::default()));
+        mm.download().await.expect("install test model");
+
+        let svc = MemoryService::open_with_model_manager(
+            dir.path().to_path_buf(),
+            "home-mac",
+            true,
+            false,
+            Arc::clone(&mm),
+        )
+        .expect("open service");
+
+        // Prewarm -> ReadyWarm, then simulate 10-minute idle unload -> ReadyUnloaded.
+        let warm = svc
+            .handle_semantic_action("prewarm")
+            .await
+            .expect("prewarm");
+        assert_eq!(warm.state, MemorySemanticState::ReadyWarm);
+        let unloaded = svc.handle_semantic_action("unload").await.expect("unload");
+        assert_eq!(unloaded.state, MemorySemanticState::ReadyUnloaded);
+        assert!(!svc.model_manager().is_vector_ready());
+
+        // Starting a new session must automatically re-prewarm in the background back to ReadyWarm!
+        let mut sem_rx = svc.model_manager().watch_status();
+        svc.on_session_started();
+        assert_eq!(svc.model_manager().active_sessions(), 1);
+        let rewarmed = tokio::time::timeout(
+            Duration::from_secs(5),
+            sem_rx.wait_for(|st| st.state == MemorySemanticState::ReadyWarm),
+        )
+        .await
+        .expect("on_session_started must re-prewarm unloaded Bekko model to ReadyWarm")
+        .expect("status channel open")
+        .clone();
+        assert_eq!(rewarmed.state, MemorySemanticState::ReadyWarm);
+        assert!(svc.model_manager().is_vector_ready());
+        svc.on_session_ended();
+        assert_eq!(svc.model_manager().active_sessions(), 0);
+    }
+
+    #[tokio::test]
+    async fn ui_commands_search_handles_short_queries_and_deduplicates_per_file_and_tracks_stale() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, false)
+            .expect("open service");
+
+        let _ = svc
+            .write_file(EditRequest {
+                path: "concepts/tooling.md".to_owned(),
+                content: "# Tooling\n\n## Current\n- CI pipeline runs Go checks.\n\n## More\n- CI pipeline caches Go modules and rust crates.\n"
+                    .to_owned(),
+                base_revision: None,
+                require_base_if_exists: false,
+                allow_shrink: false,
+                actor: "ui".to_owned(),
+                source: None,
+            })
+            .await
+            .expect("write tooling");
+
+        // Writing without a warm embedder marks files stale; rebuild without embedder must NOT
+        // silently zero out stale_files!
+        assert!(svc.semantic_status().stale_files >= 1);
+        let sem_after = svc
+            .handle_semantic_action("rebuild")
+            .await
+            .expect("fts rebuild");
+        assert!(
+            sem_after.stale_files >= 1,
+            "rebuild without a warm vector embedder must preserve stale_files"
+        );
+
+        // Short 2-char ASCII queries ("CI", "Go") must still match via UI commands::search.
+        let ci_res =
+            crate::memory::commands::search(&svc, "CI".to_owned(), None, None, None, Some(5))
+                .await
+                .expect("short query CI")
+                .memory_search
+                .expect("search payload");
+        assert!(
+            ci_res.hits.iter().any(|h| h.path == "concepts/tooling.md"),
+            "expected short query 'CI' to match concepts/tooling.md: {ci_res:?}"
+        );
+
+        // Multi-chunk matches in one file must deduplicate to one best hit per file path.
+        let multi_res = crate::memory::commands::search(
+            &svc,
+            "pipeline".to_owned(),
+            None,
+            None,
+            None,
+            Some(10),
+        )
+        .await
+        .expect("multi chunk query")
+        .memory_search
+        .expect("search payload");
+        let matching_paths: Vec<&str> = multi_res
+            .hits
+            .iter()
+            .filter(|h| h.path == "concepts/tooling.md")
+            .map(|h| h.path.as_str())
+            .collect();
+        assert_eq!(
+            matching_paths.len(),
+            1,
+            "UI commands::search must deduplicate multiple chunk hits per file: {multi_res:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn vector_rebuild_respects_shutdown_cancel_flag() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (manifest, files) = build_mock_bekko_fixture();
+        let (_gate_tx, gate_rx) = watch::channel(true);
+        let (source, _entered_rx) = GatedMockByteSource::new(files, gate_rx);
+        let mm = BekkoModelManager::with_manifest_and_source(
+            dir.path().to_path_buf(),
+            true,
+            manifest,
+            source,
+            Duration::from_secs(600),
+        );
+        mm.set_inference_backend(Arc::new(FakeSemanticBackend::default()));
+        mm.download().await.expect("install model");
+        mm.prewarm();
+
+        let svc = MemoryService::open_with_model_manager(
+            dir.path().to_path_buf(),
+            "home-mac",
+            true,
+            false,
+            Arc::clone(&mm),
+        )
+        .expect("open service");
+        let _ = svc
+            .write_file(EditRequest {
+                path: "concepts/cancel.md".to_owned(),
+                content: "## Current\n- Cancellation test entry.\n".to_owned(),
+                base_revision: None,
+                require_base_if_exists: false,
+                allow_shrink: false,
+                actor: "ui".to_owned(),
+                source: None,
+            })
+            .await
+            .expect("write");
+
+        let cancel = AtomicBool::new(true);
+        let outcome = rebuild_vectors_unlocked(&svc.store, &svc.model_manager, &cancel, false);
+        assert_eq!(outcome.unwrap(), VectorRebuildOutcome::Skipped);
+        // Also verify VectorIndex::build_in_memory_batched stops cleanly when cancel is armed.
+        let chunks = svc
+            .run_blocking(|s| s.collect_vector_chunks())
+            .await
+            .expect("chunks");
+        let built = goat2_memory::semantic::VectorIndex::build_in_memory_batched(
+            svc.memory_root(),
+            "test-model",
+            "test-sha",
+            goat2_memory::semantic::BEKKO_EMBEDDING_DIM,
+            &chunks,
+            Some(&cancel),
+            |texts| {
+                svc.model_manager()
+                    .with_ready_embedder(|emb| emb.expect("warm embedder").embed(texts))
+            },
+        );
+        assert!(matches!(built, Err(MemoryError::IndexUnavailable(_))));
+    }
+
+    #[tokio::test]
+    async fn permanent_forget_mid_unlocked_rebuild_never_resurrects_vectors_on_disk_or_in_memory() {
+        use goat2_memory::paths::INDEX_DIR;
+        use goat2_memory::semantic::VECTOR_INDEX_META_FILE;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (manifest, files) = build_mock_bekko_fixture();
+        let (_gate_tx, gate_rx) = watch::channel(true);
+        let (source, _entered_rx) = GatedMockByteSource::new(files, gate_rx);
+        let mm = BekkoModelManager::with_manifest_and_source(
+            dir.path().to_path_buf(),
+            true,
+            manifest,
+            source,
+            Duration::from_secs(600),
+        );
+        mm.set_inference_backend(Arc::new(FakeSemanticBackend::default()));
+        mm.download().await.expect("install model");
+        mm.prewarm();
+
+        let svc = MemoryService::open_with_model_manager(
+            dir.path().to_path_buf(),
+            "home-mac",
+            true,
+            false,
+            Arc::clone(&mm),
+        )
+        .expect("open service");
+
+        svc.write_file(EditRequest {
+            path: "projects/secret-terrace.md".to_owned(),
+            content: "# Secret\n\n## Secret Bamboo Terrace\n- Confidential location note.\n"
+                .to_owned(),
+            base_revision: None,
+            require_base_if_exists: false,
+            allow_shrink: false,
+            actor: "ui".to_owned(),
+            source: None,
+        })
+        .await
+        .expect("write secret page");
+        svc.write_file(EditRequest {
+            path: "projects/public-keep.md".to_owned(),
+            content: "# Keep\n\n## Public Keep\n- Regular engineering decision.\n".to_owned(),
+            base_revision: None,
+            require_base_if_exists: false,
+            allow_shrink: false,
+            actor: "ui".to_owned(),
+            source: None,
+        })
+        .await
+        .expect("write keep page");
+
+        // Initial clean rebuild so `.index/bekko-vectors.*` exists on disk.
+        svc.handle_semantic_action("rebuild")
+            .await
+            .expect("initial rebuild");
+
+        // 1. Snapshot chunks & mutation_epoch before a concurrent Permanent Forget.
+        let (snapshot_epoch, pre_forget_chunks) = svc
+            .run_blocking(|s| Ok((s.mutation_epoch(), s.collect_vector_chunks()?)))
+            .await
+            .expect("snapshot");
+        assert!(
+            pre_forget_chunks
+                .iter()
+                .any(|c| c.path == "projects/secret-terrace.md")
+        );
+
+        // 2. Permanent Forget lands while unlocked embedding is in flight.
+        let forget_res = svc
+            .forget(ForgetRequest {
+                path: Some("projects/secret-terrace.md".to_owned()),
+                actor: "ui".to_owned(),
+                ..ForgetRequest::default()
+            })
+            .await
+            .expect("permanent forget");
+        assert!(!forget_res.noop);
+
+        // 3. Stale in-memory build completes from pre-forget chunks — MUST NOT touch disk yet!
+        let (model_id, model_sha, dim) = svc.model_manager().with_ready_embedder(|emb| {
+            let e = emb.expect("warm embedder");
+            (
+                e.model_id().to_owned(),
+                e.model_sha256().to_owned(),
+                e.dimension(),
+            )
+        });
+        let stale_built = goat2_memory::semantic::VectorIndex::build_in_memory_batched(
+            svc.memory_root(),
+            &model_id,
+            &model_sha,
+            dim,
+            &pre_forget_chunks,
+            None,
+            |texts| {
+                svc.model_manager()
+                    .with_ready_embedder(|emb| emb.expect("warm embedder").embed(texts))
+            },
+        )
+        .expect("build stale in-memory index");
+
+        // 4. Commit under store lock MUST detect epoch mismatch and discard stale build!
+        let committed = svc
+            .run_blocking(move |s| s.commit_rebuilt_vector_index(snapshot_epoch, stale_built))
+            .await
+            .expect("commit check");
+        assert_eq!(
+            committed, None,
+            "stale pre-forget vector build must be rejected by mutation_epoch"
+        );
+
+        // 5. Verify NEITHER in-memory index NOR on-disk `.index/bekko-vectors.meta.json` contains
+        //    any trace of the forgotten page!
+        let in_memory_has_forgotten = svc
+            .run_blocking(|s| {
+                Ok(s.vector_index().meta().is_some_and(|m| {
+                    m.entries.iter().any(|e| {
+                        e.path == "projects/secret-terrace.md" || e.section_title.contains("Bamboo")
+                    })
+                }))
+            })
+            .await
+            .expect("inspect memory index");
+        assert!(
+            !in_memory_has_forgotten,
+            "in-memory vector index must never resurrect forgotten content"
+        );
+
+        let meta_json = fs::read_to_string(
+            svc.memory_root()
+                .join(INDEX_DIR)
+                .join(VECTOR_INDEX_META_FILE),
+        )
+        .expect("read meta json");
+        assert!(
+            !meta_json.contains("secret-terrace") && !meta_json.contains("Bamboo"),
+            "on-disk bekko-vectors.meta.json must never resurrect forgotten content: {meta_json}"
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_prewarm_error_state_is_not_retried_on_session_start_or_search() {
+        use goat2_contracts::MemorySemanticState;
+        use std::sync::atomic::AtomicUsize;
+
+        struct CountingFailBackend {
+            loads: Arc<AtomicUsize>,
+        }
+
+        impl goat2_memory::semantic::BekkoInferenceBackend for CountingFailBackend {
+            fn load(&self, _model: &Path, _tokenizer: &Path) -> Result<u64, MemoryError> {
+                self.loads.fetch_add(1, Ordering::SeqCst);
+                Err(MemoryError::IndexUnavailable(
+                    "simulated corrupt onnx".to_owned(),
+                ))
+            }
+            fn unload(&self) {}
+            fn is_loaded(&self) -> bool {
+                false
+            }
+            fn embed_batch(&self, _texts: &[String]) -> Result<Vec<Vec<f32>>, MemoryError> {
+                Err(MemoryError::IndexUnavailable("not loaded".to_owned()))
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (manifest, files) = build_mock_bekko_fixture();
+        let (_gate_tx, gate_rx) = watch::channel(true);
+        let (source, _entered_rx) = GatedMockByteSource::new(files, gate_rx);
+        let loads = Arc::new(AtomicUsize::new(0));
+        let mm = BekkoModelManager::with_manifest_and_source(
+            dir.path().to_path_buf(),
+            true,
+            manifest,
+            source,
+            Duration::from_secs(600),
+        );
+        mm.set_inference_backend(Arc::new(CountingFailBackend {
+            loads: Arc::clone(&loads),
+        }));
+        mm.download().await.expect("install model");
+
+        let svc = MemoryService::open_with_model_manager(
+            dir.path().to_path_buf(),
+            "home-mac",
+            true,
+            false,
+            Arc::clone(&mm),
+        )
+        .expect("open service");
+
+        // First explicit prewarm fails -> transitions to Error (1 load attempt).
+        let failed = svc
+            .handle_semantic_action("prewarm")
+            .await
+            .expect("prewarm result");
+        assert_eq!(failed.state, MemorySemanticState::Error);
+        assert_eq!(loads.load(Ordering::SeqCst), 1);
+
+        // Subsequent session starts and searches must NOT retry loading in Error state!
+        svc.on_session_started();
+        let _ = svc
+            .search_hybrid(goat2_memory::search::HybridSearchV2Request {
+                query: "hello world".to_owned(),
+                ..Default::default()
+            })
+            .await
+            .expect("search fallback");
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        assert_eq!(
+            loads.load(Ordering::SeqCst),
+            1,
+            "Error state must not retry ONNX load on every session start or search"
+        );
+        svc.on_session_ended();
     }
 }

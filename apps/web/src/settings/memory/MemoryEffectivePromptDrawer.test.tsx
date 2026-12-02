@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MemoryEffectivePromptPreview } from "../../host/memory.ts";
+import { setWebLocaleForTest } from "../../i18n/index.ts";
 import {
   MemoryEffectivePromptDrawer,
   type MemoryEffectivePromptDrawerBot,
@@ -13,6 +14,7 @@ const cleanups: Array<() => void> = [];
 
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
+  setWebLocaleForTest(null);
   document.body.innerHTML = "";
   vi.restoreAllMocks();
 });
@@ -104,6 +106,27 @@ function mountDrawer(options: {
 }
 
 describe("MemoryEffectivePromptDrawer", () => {
+  it("maps live host reason codes to plain language", () => {
+    const { container } = mountDrawer({
+      preview: {
+        ...SAMPLE_PREVIEW,
+        slots: [
+          { slot: "user", path: "USER.md", charsUsed: 0, charsBudget: 2000, truncatedChars: 0, included: false, reason: "excluded_shared_memory" },
+          { slot: "global_rules", path: "MEMORY.md", charsUsed: 0, charsBudget: 2500, truncatedChars: 0, included: false, reason: "read_error" },
+        ],
+      },
+    });
+    expect(container.textContent).toContain("Excluded by bot shared memory isolation");
+    expect(container.textContent).toContain("Could not read this file");
+    expect(container.textContent).not.toContain("excluded_shared_memory");
+    expect(container.textContent).not.toContain("read_error");
+  });
+
+  it("localizes the local estimate label", () => {
+    setWebLocaleForTest("ko");
+    const { container } = mountDrawer({ preview: { ...SAMPLE_PREVIEW, l1Hash: "" } });
+    expect(container.querySelector("[data-memory-prompt-estimate]")?.textContent).toBe("로컬 추정치");
+  });
   it("renders slot budgets, TAXONOMY.md excluded badge, truncation warning, isolation badge, and raw block toggle", () => {
     const { container, onSelectBot, onClose } = mountDrawer({});
 
@@ -124,7 +147,7 @@ describe("MemoryEffectivePromptDrawer", () => {
 
     // Truncation warning
     expect(container.querySelector('[data-memory-slot-truncated="global_rules"]')?.textContent).toContain(
-      "Truncated by 320 chars; agent can call memory.read for full file.",
+      "This preview omits 320 characters. The agent can read the full file.",
     );
 
     // TAXONOMY.md excluded badge + filing guide reason

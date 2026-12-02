@@ -9,6 +9,7 @@ import {
   MEMORY_SYNC_JOURNAL_TARGET_BYTES,
   type MemoryBudgetSnapshot,
   type MemoryCompactResult,
+  type MemoryDreamPendingApproval,
   type MemoryDreamReport,
   type MemoryEpisodicRetention,
   type MemoryFileDocument,
@@ -21,6 +22,7 @@ import {
   type MemorySemanticActionKind,
   type MemorySemanticStatus,
   type MemorySyncPeerStatus,
+  type TurnMemoryReceipt,
 } from "./memory.ts";
 import {
   buildBaseHistoryRuns,
@@ -40,6 +42,7 @@ import {
   type FakeMemoryFile,
 } from "./fakeMemoryFixtures.ts";
 import type { ClientFrame, CommandError, CommandResult, CommandValue, FrameOf, HostFrame } from "./wire.ts";
+import { applyFakeDreamApproval } from "./fakeMemoryReview.ts";
 
 export { classifyMemoryFileKind };
 
@@ -65,6 +68,9 @@ export type MemoryV2CommandFrame = FrameOf<
   ClientFrame,
   | "memory_dream_now"
   | "memory_cancel_dream"
+  | "memory_dream_pending"
+  | "memory_dream_resolve"
+  | "memory_turn_receipt"
   | "memory_list_history_runs"
   | "memory_revert_run"
   | "memory_semantic_action"
@@ -97,6 +103,8 @@ export class FakeMemory {
   private readonly subscribers = new Set<string>();
   private readonly files = new Map<string, FakeMemoryFile>();
   private readonly pendingSimulatedConflict = new Set<string>();
+  private dreamReview: MemoryDreamPendingApproval | null = null;
+  private readonly turnReceipts = new Map<string, TurnMemoryReceipt>();
   private enabled = true;
   private syncEnabled = true;
   private readonly deviceId = "macbook-pro-main";
@@ -270,6 +278,10 @@ export class FakeMemory {
     this.broadcastStatus();
   }
 
+  setDreamReviewForTest(proposal: MemoryDreamPendingApproval | null): void { this.dreamReview = proposal; this.broadcastStatus(); }
+
+  setTurnReceiptForTest(receipt: TurnMemoryReceipt): void { this.turnReceipts.set(`${receipt.threadId}/${receipt.turnId}`, receipt); }
+
   setHasGitDirForTest(hasGitDir: boolean): void {
     this.hasGitDir = hasGitDir;
     this.broadcastStatus();
@@ -335,6 +347,20 @@ export class FakeMemory {
         this.dreamStage = null;
         this.broadcastStatus();
         return commandOk({});
+      case "memory_dream_pending": return commandOk({ ...(this.dreamReview ? { memoryDreamPending: this.dreamReview } : {}) });
+      case "memory_dream_resolve": {
+        if (!this.dreamReview) return commandOk({ memoryDreamResolved: false });
+        if (frame.expectedRunId !== undefined && frame.expectedRunId !== this.dreamReview.runId) return commandOk({ memoryDreamResolved: false });
+        if (frame.approve) {
+          applyFakeDreamApproval(this.files, this.dreamReview, this.hooks.now());
+        }
+        this.dreamReview = null; this.broadcastStatus();
+        return commandOk({ memoryDreamResolved: true });
+      }
+      case "memory_turn_receipt": {
+        const receipt = this.turnReceipts.get(`${frame.threadId}/${frame.turnId}`);
+        return commandOk({ ...(receipt ? { memoryTurnReceipt: receipt } : {}) });
+      }
       case "memory_list_history_runs": return this.handleListHistoryRuns(frame.limit, frame.kind);
       case "memory_revert_run": return this.handleRevertRun(frame.runId, frame.path);
       case "memory_semantic_action":

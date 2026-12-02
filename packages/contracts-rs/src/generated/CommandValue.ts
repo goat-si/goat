@@ -29,6 +29,7 @@ import type { McpAppReadResourceResult } from "./McpAppReadResourceResult.ts";
 import type { McpAppToolInfo } from "./McpAppToolInfo.ts";
 import type { McpServerConfig } from "./McpServerConfig.ts";
 import type { MemoryCompactResult } from "./MemoryCompactResult.ts";
+import type { MemoryDreamPendingApproval } from "./MemoryDreamPendingApproval.ts";
 import type { MemoryDreamReport } from "./MemoryDreamReport.ts";
 import type { MemoryEditResult } from "./MemoryEditResult.ts";
 import type { MemoryEffectivePromptPreview } from "./MemoryEffectivePromptPreview.ts";
@@ -68,6 +69,7 @@ import type { ThreadSearchResults } from "./ThreadSearchResults.ts";
 import type { ThreadWorkspaceRestoreResult } from "./ThreadWorkspaceRestoreResult.ts";
 import type { ThreadWorkspaceStatus } from "./ThreadWorkspaceStatus.ts";
 import type { TurnItem } from "./TurnItem.ts";
+import type { TurnMemoryReceipt } from "./TurnMemoryReceipt.ts";
 import type { UsageLedgerSnapshot } from "./UsageLedgerSnapshot.ts";
 import type { VcsListRefsResult } from "./VcsListRefsResult.ts";
 import type { WorkspaceFile } from "./WorkspaceFile.ts";
@@ -282,6 +284,18 @@ memoryDream?: MemoryDreamReport,
  * Result of `memory_cancel_dream`.
  */
 memoryDreamCancelled?: boolean,
+/**
+ * Result of `memory_dream_pending`: the staged proposal, or absent when none is pending.
+ */
+memoryDreamPending?: MemoryDreamPendingApproval,
+/**
+ * Result of `memory_dream_resolve`: whether a pending proposal was resolved.
+ */
+memoryDreamResolved?: boolean,
+/**
+ * Result of `memory_turn_receipt`: the receipt, or absent when none was recorded.
+ */
+memoryTurnReceipt?: TurnMemoryReceipt,
 /**
  * Result of `memory_list_history_runs`.
  */

@@ -1,8 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
 import { defaultSelection, startableSelection } from "../providers/ModelChip.tsx";
-import { knownRemoteThread, selectionForMachine } from "./newThreadRemote.ts";
+import { knownRemoteThread, selectionForMachine, waitForRemoteThread } from "./newThreadRemote.ts";
 
 describe("remote new-thread selection", () => {
   it("drops a selection from a different machine and blocks until its catalog arrives", () => {
@@ -22,5 +22,30 @@ describe("remote new-thread selection", () => {
     expect(knownRemoteThread({}, "thread", remote)).toBe(false);
     expect(knownRemoteThread({ thread: { ...card, machine: { nodeId: "other", name: "Other" } } }, "thread", remote)).toBe(false);
     expect(knownRemoteThread({ thread: card }, "thread", remote)).toBe(true);
+  });
+
+  it("waits for a matching remote card and stops after eight seconds or unmount", async () => {
+    vi.useFakeTimers();
+    try {
+      const remote = { nodeId: "studio", name: "Studio" };
+      let cards: Record<string, ThreadCard> = {};
+      const pending = waitForRemoteThread(() => cards, "thread", remote, () => true);
+      await vi.advanceTimersByTimeAsync(500);
+      cards = { thread: { machine: remote } as ThreadCard };
+      await vi.advanceTimersByTimeAsync(250);
+      await expect(pending).resolves.toBe("thread");
+
+      const missing = waitForRemoteThread(() => ({}), "thread", remote, () => true);
+      await vi.advanceTimersByTimeAsync(8000);
+      await expect(missing).resolves.toBeNull();
+
+      let mounted = true;
+      const cancelled = waitForRemoteThread(() => ({}), "thread", remote, () => mounted);
+      mounted = false;
+      await vi.advanceTimersByTimeAsync(250);
+      await expect(cancelled).resolves.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

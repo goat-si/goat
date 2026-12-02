@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "A staged MEMORY.md dreaming update awaiting a person's review.",
+  "properties": {
+    "at": {
+      "type": "string"
+    },
+    "baseSha256": {
+      "type": "string"
+    },
+    "proposedContent": {
+      "type": "string"
+    },
+    "runId": {
+      "type": "string"
+    },
+    "unifiedDiff": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "runId",
+    "at",
+    "baseSha256",
+    "proposedContent",
+    "unifiedDiff"
+  ],
+  "title": "MemoryDreamPendingApproval",
+  "type": "object"
+}

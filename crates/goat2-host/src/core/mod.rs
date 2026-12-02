@@ -7,6 +7,7 @@
 
 pub mod actor;
 mod card_forward;
+pub(crate) mod command_receipts;
 pub mod commands;
 pub(crate) mod fork;
 pub(crate) mod handoff;
@@ -16,6 +17,8 @@ pub mod mcp_ops;
 mod mcp_terminal;
 #[cfg(all(test, unix))]
 mod mcp_terminal_tests;
+pub(crate) mod pr_watch;
+pub(crate) mod queue_policy;
 pub mod sched;
 pub(crate) mod secret_ledger;
 pub mod settle;
@@ -291,6 +294,11 @@ pub struct HostOptions {
     /// Optional clock override for the host's [crate::scheduled_tasks::ScheduledTaskService];
     /// `None` uses the system clock. Tests inject one to advance time deterministically.
     pub schedule_clock: Option<crate::scheduled_tasks::ScheduleClock>,
+    /// Whether `MemoryService::start_background` automatically downloads missing Bekko semantic
+    /// model artifacts on startup. Defaults to `false` in `HostOptions::new` so unit/integration
+    /// tests and fake-engine runs never hit the network; enabled by `server::start` for real
+    /// production hosts unless `GOAT2_MEMORY_AUTO_DOWNLOAD=0` or `GOAT2_OFFLINE=1`.
+    pub memory_auto_download: bool,
 }
 
 impl std::fmt::Debug for HostOptions {
@@ -398,6 +406,7 @@ impl HostOptions {
             grant_wait: crate::grants::DEFAULT_GRANT_WAIT,
             usage_ledger_config: None,
             schedule_clock: None,
+            memory_auto_download: false,
         }
     }
 
@@ -760,6 +769,7 @@ pub(crate) struct Inner {
     pub checkpoints: Arc<crate::checkpoint::CheckpointService>,
     /// Forge, PR, and local Git actions coordinator (lane P3-G).
     pub forge: Arc<crate::forge::host::ForgeHost>,
+    pub(crate) pr_watch_lock: tokio::sync::Mutex<()>,
     /// Files a thread keeps for its frames and the URLs that serve them (P3-R).
     pub assets: Arc<crate::assets::AssetService>,
     /// Attachment uploads (C5-36): upload records, the PUT and send_input's resolution.
@@ -1008,6 +1018,7 @@ impl Host {
             initial_settings.memory_sync_enabled,
         )
         .map_err(|e| crate::store::StoreError::Io(std::io::Error::other(e.to_string())))?;
+        memory.set_auto_download_on_startup(opts.memory_auto_download);
         memory.update_settings_v2(
             initial_settings.memory_enabled,
             initial_settings.memory_sync_enabled,
@@ -1298,6 +1309,7 @@ impl Host {
                 cursor_phases,
                 checkpoints,
                 forge,
+                pr_watch_lock: tokio::sync::Mutex::new(()),
                 assets,
                 uploads,
                 html_renders: Default::default(),
@@ -1661,6 +1673,15 @@ impl Host {
         crate::bot::start(self);
         inbox_feed::start(self).await;
         commands::rebuild_dedupe(self).await;
+        if let Err(err) = fork::merge_receipt::reconcile_startup(
+            &self.keys(),
+            self.inner.store.clone(),
+            crate::thread_actions::now_ms(),
+        )
+        .await
+        {
+            tracing::warn!(?err, "merge-back receipt reconciliation failed");
+        }
         self.spawn_memory_sampler();
         crate::thread_actions::timers::start(self);
         self.spawn_pressure_monitor();
@@ -1686,6 +1707,7 @@ impl Host {
         self.start_memory_v2_subsystems();
         self.inner.usage_ledger.start_background();
         self.inner.scheduled_tasks.start_background(self);
+        pr_watch::start(self);
         self.spawn_memory_sync_trigger_loop();
         self.spawn_stray_scan_loop();
         let host = self.clone();
@@ -2376,6 +2398,20 @@ impl Host {
             self.track(&probes);
         }
         rx
+    }
+
+    /// The providers list for a caller that needs it now (agent paths, CLI control): starts the
+    /// initial probes when nothing subscribed yet (a headless host has no UI that would) and
+    /// waits up to `within` for the first list. `None` while the first probes are still running.
+    pub(crate) async fn providers_ready(
+        &self,
+        within: std::time::Duration,
+    ) -> crate::providers::ProviderList {
+        let mut rx = self.providers_subscribe();
+        match tokio::time::timeout(within, rx.wait_for(Option::is_some)).await {
+            Ok(Ok(list)) => list.clone(),
+            _ => self.inner.providers.current(),
+        }
     }
 
     /// Append and broadcast. Every log write goes through here.

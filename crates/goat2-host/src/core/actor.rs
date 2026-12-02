@@ -478,6 +478,7 @@ pub enum Msg {
     /// A host-internal wake (a lost child result found at restart): queued like a child's
     /// report, also while the session's terminal UI holds the thread, so it is never lost.
     Wake(NewInput, Reply<InputAck>),
+    CancelWatchWakes(Vec<String>, Reply<()>),
     OpenTui((u16, u16), Reply<TerminalInfo>),
     /// A terminal of this host may have finished, or the hold's fallback re-check is due: queued
     /// work waiting for the session's terminal UI tries again.
@@ -606,6 +607,7 @@ impl std::fmt::Debug for Msg {
             Msg::ReleaseForkHead { .. } => "release_fork_head",
             Msg::Input(..) => "input",
             Msg::Wake(..) => "wake",
+            Msg::CancelWatchWakes(..) => "cancel_watch_wakes",
             Msg::OpenTui(..) => "open_tui",
             Msg::TuiReleased => "tui_released",
             Msg::SwitchProvider { .. } => "switch_provider",
@@ -913,6 +915,10 @@ struct Actor {
     pgen: u64,
     held: bool,
     fork_holds: std::collections::HashSet<String>,
+    /// Wait-mode children with live waiters stopped when this parent's run stopped: maps child
+    /// thread id to the active run id observed at stop time (None if still starting), so only that
+    /// exact interrupted attempt skips enqueuing a spurious wake input.
+    stopped_wait_children: std::collections::HashMap<ThreadId, Option<RunId>>,
     /// The run's shared hold on its working folder (worktree/lease.rs): from just before the
     /// engine starts the run until the run ends, so cleanup never moves the folder under it.
     workspace_hold: Option<crate::worktree::lease::SharedHold>,
@@ -994,6 +1000,14 @@ struct Actor {
     deferred_bot_switch: Option<goat2_contracts::ModelSelection>,
 }
 
+impl Drop for Actor {
+    fn drop(&mut self) {
+        if self.session.take().is_some() {
+            self.host.inner.memory.on_session_ended();
+        }
+    }
+}
+
 pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let parent = card.parent.as_ref().map(|p| p.thread_id.clone());
@@ -1029,6 +1043,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         pgen: 0,
         held,
         fork_holds: std::collections::HashSet::new(),
+        stopped_wait_children: std::collections::HashMap::new(),
         workspace_hold: None,
         portable_delivered: false,
         start_only: None,
@@ -1372,7 +1387,7 @@ impl Actor {
                 .filter(|q| q.input_id == *only)
                 .cloned()
                 .collect(),
-            None => take_batch(pending),
+            None => super::queue_policy::take_batch(pending),
         }
     }
 
@@ -1698,8 +1713,47 @@ impl Actor {
                 let _ = reply.send(result);
             }
             Msg::Wake(input, reply) => {
-                let result = self.accept(input).await;
+                let automatic = input.client_request_id.starts_with("pr-watch:");
+                // Concurrent sweeps can both find the same persisted pending wake. The actor
+                // serializes this check with admission, so replay never appends it twice.
+                let prior = if automatic {
+                    let store = self.host.store().clone();
+                    let thread = self.id.clone();
+                    let request = input.client_request_id.clone();
+                    tokio::task::spawn_blocking(move || {
+                        store.read_after(&thread, 0).map(|lines| {
+                            lines.into_iter().find_map(|line| match line.event {
+                                LogEvent::InputAccepted(accepted)
+                                    if accepted.client_request_id == request =>
+                                {
+                                    Some(InputAck {
+                                        input_id: accepted.input_id,
+                                        run_id: None,
+                                    })
+                                }
+                                _ => None,
+                            })
+                        })
+                    })
+                    .await
+                    .map_err(|_| Refusal::new(Reason::Internal, "failed to check watch wake"))
+                    .and_then(|result| {
+                        result.map_err(|_| {
+                            Refusal::new(Reason::Internal, "failed to read watch wake")
+                        })
+                    })
+                } else {
+                    Ok(None)
+                };
+                let result = match prior {
+                    Ok(Some(ack)) => Ok(ack),
+                    Ok(None) => self.accept_with(input, Vec::new(), automatic).await,
+                    Err(error) => Err(error),
+                };
                 let _ = reply.send(result);
+            }
+            Msg::CancelWatchWakes(ids, reply) => {
+                let _ = reply.send(self.cancel_watch_wakes(Some(&ids)));
             }
             Msg::TuiReleased => {
                 self.tui_wait_armed = false;
@@ -1737,6 +1791,12 @@ impl Actor {
             }
             Msg::Stop { hold, reply } => {
                 let stopped = self.stop(hold).await;
+                if let Err(error) = super::pr_watch::end_thread(&self.host, &self.id).await {
+                    tracing::warn!(thread = %self.id, %error, "could not stop pull request watches");
+                }
+                if let Err(error) = self.cancel_watch_wakes(None) {
+                    tracing::warn!(thread = %self.id, error = %error.message, "could not cancel pull request wakes");
+                }
                 if let Some(reply) = reply {
                     let _ = reply.send(Ok(stopped));
                 }
@@ -1769,6 +1829,21 @@ impl Actor {
             }
             Msg::Organize(op, reply) => {
                 let result = self.organize(op).await;
+                if result
+                    .as_ref()
+                    .is_ok_and(|card| !super::pr_watch::eligible(Some(card)))
+                {
+                    match super::pr_watch::end_thread(&self.host, &self.id).await {
+                        Ok(ids) => {
+                            if let Err(error) = self.cancel_watch_wakes(Some(&ids)) {
+                                tracing::warn!(thread = %self.id, error = %error.message, "could not cancel pull request wakes");
+                            }
+                        }
+                        Err(error) => {
+                            tracing::warn!(thread = %self.id, %error, "could not stop pull request watches")
+                        }
+                    }
+                }
                 let _ = reply.send(result);
                 self.apply_deferred_bot_switch().await;
                 self.maybe_start();
@@ -1867,6 +1942,18 @@ impl Actor {
                 let settled = self.host.inner.store.card(&self.id).is_some_and(|c| {
                     c.settled_override == Some(goat2_contracts::SettledOverride::Settled)
                 });
+                if settled {
+                    match super::pr_watch::end_thread(&self.host, &self.id).await {
+                        Ok(ids) => {
+                            if let Err(error) = self.cancel_watch_wakes(Some(&ids)) {
+                                tracing::warn!(thread = %self.id, error = %error.message, "could not cancel pull request wakes");
+                            }
+                        }
+                        Err(error) => {
+                            tracing::warn!(thread = %self.id, %error, "could not stop pull request watches")
+                        }
+                    }
+                }
                 if settled && matches!(self.phase, Phase::Idle) && self.session.is_some() {
                     self.stop_session("settled").await;
                 }
@@ -2119,6 +2206,27 @@ impl Actor {
         automatic: bool,
         title_candidate: bool,
     ) -> Result<(), Refusal> {
+        // No await while holding this lock. Contention leaves the persisted wake pending for a
+        // later sweep; successful admission and unwatch are serialized around the log append.
+        let _watch_guard = if automatic && accepted.client_request_id.starts_with("pr-watch:") {
+            let guard =
+                self.host.inner.pr_watch_lock.try_lock().map_err(|_| {
+                    Refusal::new(Reason::NotAvailable, "pull request watch is busy")
+                })?;
+            if !super::pr_watch::pending_wake(&self.host, &self.id, &accepted.client_request_id)
+                .map_err(|_| {
+                    Refusal::new(Reason::Internal, "could not read pull request watches")
+                })?
+            {
+                return Err(Refusal::new(
+                    Reason::NotAllowed,
+                    "pull request watch has ended",
+                ));
+            }
+            Some(guard)
+        } else {
+            None
+        };
         let title_request = title_candidate.then(|| {
             (
                 RequestId::new(format!("title_{}", uuid::Uuid::new_v4().simple())),
@@ -2130,30 +2238,51 @@ impl Actor {
             .map(|_| self.host.inner.title_running.lock().expect("title jobs"))
             .filter(|running| !running.contains(&self.id));
         let title_started: std::cell::RefCell<Option<String>> = Default::default();
-        let appended = self.write_on_card(|card| {
-            let mut events = pre.to_vec();
-            if let Some(change) = crate::thread_actions::on_input_accepted(
-                card,
-                automatic,
-                crate::thread_actions::now_ms(),
-            ) {
-                events.push(LogEvent::ThreadChanged(Box::new(change)));
-            }
-            events.push(LogEvent::InputAccepted(accepted.clone()));
-            *title_started.borrow_mut() = None;
-            if let (Some(_), Some((request_id, now))) = (&title_jobs, &title_request)
-                && let Some(change) = crate::thread_actions::title::initial_title_request(
+        let refused_watch = std::cell::Cell::new(false);
+        let appended = self
+            .write_on_card(|card| {
+                // This check and the input append share the card's write lock. A sweep's earlier
+                // snapshot cannot protect against an archive or settle racing with this wake.
+                if automatic
+                    && accepted.client_request_id.starts_with("pr-watch:")
+                    && !super::pr_watch::eligible(Some(card))
+                {
+                    refused_watch.set(true);
+                    return Vec::new();
+                }
+                let mut events = pre.to_vec();
+                if let Some(change) = crate::thread_actions::on_input_accepted(
                     card,
-                    &accepted.text,
-                    request_id,
-                    now,
-                )
-            {
-                *title_started.borrow_mut() = Some(card.title.clone());
-                events.push(LogEvent::ThreadChanged(Box::new(change)));
-            }
-            events
-        })?;
+                    automatic,
+                    crate::thread_actions::now_ms(),
+                ) {
+                    events.push(LogEvent::ThreadChanged(Box::new(change)));
+                }
+                events.push(LogEvent::InputAccepted(accepted.clone()));
+                *title_started.borrow_mut() = None;
+                if let (Some(_), Some((request_id, now))) = (&title_jobs, &title_request)
+                    && let Some(change) = crate::thread_actions::title::initial_title_request(
+                        card,
+                        &accepted.text,
+                        request_id,
+                        now,
+                    )
+                {
+                    *title_started.borrow_mut() = Some(card.title.clone());
+                    events.push(LogEvent::ThreadChanged(Box::new(change)));
+                }
+                events
+            })
+            .map_err(|error| {
+                if refused_watch.get() {
+                    Refusal::new(
+                        Reason::NotAllowed,
+                        "pull request watch target is archived or done",
+                    )
+                } else {
+                    error
+                }
+            })?;
         if let (Some(mut running), Some((request_id, _)), Some(start_title)) =
             (title_jobs.take(), title_request, title_started.into_inner())
         {
@@ -2216,7 +2345,8 @@ impl Actor {
         }
         // A person's input or a parent's `thread.send` releases a Stop hold (v1: the next send
         // releases it); child results and answers do not.
-        let releases_hold = (input.from.is_human() || matches!(input.from, InputSource::System))
+        let releases_hold = !automatic
+            && (input.from.is_human() || matches!(input.from, InputSource::System))
             && !input.client_request_id.starts_with(CONTINUATION_PREFIX)
             && input.kind != Some(InputKind::MergeBack);
         let input_id = InputId::new(new_id("in"));
@@ -2730,6 +2860,42 @@ impl Actor {
         if !events.is_empty() {
             self.append(events);
         }
+    }
+
+    fn cancel_watch_wakes(&self, wake_ids: Option<&[String]>) -> Result<(), Refusal> {
+        if wake_ids.is_some_and(|ids| ids.is_empty()) {
+            return Ok(());
+        }
+        let lines = self
+            .host
+            .store()
+            .read_after(&self.id, 0)
+            .map_err(|_| Refusal::new(Reason::Internal, "could not read pull request wakes"))?;
+        let pending = self.pending();
+        let events: Vec<_> = lines
+            .into_iter()
+            .filter_map(|line| match line.event {
+                LogEvent::InputAccepted(input)
+                    if input.client_request_id.starts_with("pr-watch:")
+                        && wake_ids.is_none_or(|ids| ids.contains(&input.client_request_id))
+                        && pending.iter().any(|q| q.input_id == input.input_id) =>
+                {
+                    Some(LogEvent::InputChanged(InputChanged {
+                        input_id: input.input_id,
+                        text: None,
+                        mode: None,
+                        cancelled: Some(true),
+                        position: None,
+                        starts_run: None,
+                    }))
+                }
+                _ => None,
+            })
+            .collect();
+        if !events.is_empty() {
+            self.write_durable(events)?;
+        }
+        Ok(())
     }
 
     /// `SessionRequestOpened`: a request the engine raised outside any GOAT turn, filed with no
@@ -3524,11 +3690,8 @@ impl Actor {
             return;
         }
         let pending = self.pending();
-        let head = match &self.start_only {
-            Some(only) => pending.iter().find(|q| q.input_id == *only),
-            None => pending.first(),
-        };
-        let Some(head) = head else {
+        let batch = self.batch_from(&pending);
+        let Some(head) = batch.first() else {
             // A queued start's input left the queue while it waited: nothing starts.
             self.start_only = None;
             return;
@@ -4102,24 +4265,30 @@ impl Actor {
                         last_user_message: last_user_message.clone(),
                     },
                 );
-                self.session = Some(Session {
-                    pgen,
-                    session,
-                    cwd,
-                    engine_ref: handle.engine_ref.clone(),
-                    driver: handle.engine_ref.driver.clone(),
-                    usage_epoch,
-                    has_goat_tools: capabilities.has_goat_tools,
-                    screen_capable: capabilities.screen_capable,
-                    provider_instance_id: capabilities.provider_instance_id,
-                    injected_caps: capabilities.initial_caps,
-                    _secret_guards: approval_guards,
-                    frozen_l1,
-                    provided_receipt_recorded,
-                    recalled_chunks,
-                    recalled_turns_count,
-                    last_user_message,
-                });
+                if self
+                    .session
+                    .replace(Session {
+                        pgen,
+                        session,
+                        cwd,
+                        engine_ref: handle.engine_ref.clone(),
+                        driver: handle.engine_ref.driver.clone(),
+                        usage_epoch,
+                        has_goat_tools: capabilities.has_goat_tools,
+                        screen_capable: capabilities.screen_capable,
+                        provider_instance_id: capabilities.provider_instance_id,
+                        injected_caps: capabilities.initial_caps,
+                        _secret_guards: approval_guards,
+                        frozen_l1,
+                        provided_receipt_recorded,
+                        recalled_chunks,
+                        recalled_turns_count,
+                        last_user_message,
+                    })
+                    .is_none()
+                {
+                    self.host.inner.memory.on_session_started();
+                }
                 let mut events = handle.events;
                 let tx = self.tx.clone();
                 let (host, thread) = (self.host.clone(), self.id.clone());
@@ -6335,6 +6504,14 @@ impl Actor {
                 .await;
             return;
         }
+        if let Some(expected_run) = self.stopped_wait_children.remove(&outcome.child_thread_id) {
+            let matches_stopped_run =
+                expected_run.is_none() || expected_run == outcome.child_run_id;
+            if matches_stopped_run && outcome.status == ChildResultStatus::Interrupted {
+                let _ = self.append(vec![LogEvent::ChildReported(reported)]);
+                return;
+            }
+        }
         let _ = self
             .accept_with(
                 wake_input(&outcome, &child_title),
@@ -6346,8 +6523,12 @@ impl Actor {
 
     // ------------------------------------------------------------------ stop / requests / queue
 
-    fn stop_wait_children(&self, run_id: &RunId) {
+    fn stop_wait_children(&mut self, run_id: &RunId) {
         for child in self.host.wait_mode_children(run_id) {
+            if self.host.has_live_waiter(&child) {
+                let active_run = self.host.runtime_of(&child).and_then(|rt| rt.active_run);
+                self.stopped_wait_children.insert(child.clone(), active_run);
+            }
             self.host.send(
                 &child,
                 Msg::Stop {
@@ -7126,9 +7307,11 @@ impl Actor {
         };
         let events = match edit {
             QueueEdit::Edit { input_id, text } => {
-                if !is_queued(&input_id) {
-                    return Err(not_queued());
-                }
+                let q = pending
+                    .iter()
+                    .find(|q| q.input_id == input_id)
+                    .ok_or_else(not_queued)?;
+                super::queue_policy::editable(q, Some(&text))?;
                 if continuation(&input_id) {
                     return Err(Refusal::new(
                         Reason::NotAllowed,
@@ -7141,9 +7324,11 @@ impl Actor {
                 })]
             }
             QueueEdit::Cancel { input_id } => {
-                if !is_queued(&input_id) {
-                    return Err(not_queued());
-                }
+                let q = pending
+                    .iter()
+                    .find(|q| q.input_id == input_id)
+                    .ok_or_else(not_queued)?;
+                super::queue_policy::editable(q, None)?;
                 let events = vec![LogEvent::InputChanged(InputChanged {
                     cancelled: Some(true),
                     ..change(input_id.clone())
@@ -7172,9 +7357,10 @@ impl Actor {
                     .map(|q| q.input_id.clone())
                     .filter(|id| fold.starting_input_ids.contains(id) && !input_ids.contains(id))
                     .collect();
-                starting
+                let moved: Vec<_> = starting.into_iter().chain(input_ids).collect();
+                super::queue_policy::reorder(&pending, &moved)?;
+                moved
                     .into_iter()
-                    .chain(input_ids)
                     .enumerate()
                     .map(|(i, id)| {
                         LogEvent::InputChanged(InputChanged {
@@ -7185,27 +7371,42 @@ impl Actor {
                     .collect()
             }
             QueueEdit::PromoteToSteer { input_id } => {
-                let Some(q) = pending.iter().find(|q| q.input_id == input_id).cloned() else {
-                    return Err(not_queued());
+                let run = match &self.phase {
+                    Phase::Running(run) => Some(run),
+                    _ => None,
                 };
-                if continuation(&input_id) {
-                    return Err(Refusal::new(
-                        Reason::SteerRefused,
-                        "an engine continuation runs only as its own turn",
-                    ));
-                }
-                if !matches!(self.phase, Phase::Running(_)) {
-                    return Err(Refusal::new(Reason::SteerRefused, "no run to steer into"));
-                }
-                self.write(vec![LogEvent::InputChanged(InputChanged {
-                    mode: Some(InputMode::Steer),
-                    ..change(input_id)
-                })])?;
-                self.steer_now(&QueuedInput {
-                    mode: InputMode::Steer,
-                    ..q
-                })
-                .await?;
+                let steerable = self.session.is_some()
+                    && self
+                        .host
+                        .inner
+                        .store
+                        .card(&self.id)
+                        .and_then(|card| {
+                            self.host
+                                .inner
+                                .providers
+                                .factory_for_start(card.engine.provider_instance_id.as_str())
+                                .ok()
+                        })
+                        .is_some_and(|(factory, _, _)| {
+                            factory.capabilities().turns.supports_active_steering
+                        });
+                let q = pending.iter().find(|q| q.input_id == input_id);
+                super::queue_policy::promote(
+                    q,
+                    super::queue_policy::PromoteState {
+                        continuation: continuation(&input_id),
+                        running: run.is_some(),
+                        stopping: run.is_some_and(|run| run.stopping),
+                        resend_blocked: self.resend_blocked(),
+                        steerable,
+                        turn_ready: run.is_some_and(|run| !run.turn_id.is_empty()),
+                    },
+                )?;
+                // InputSteering persists the send boundary. A decline restores the original
+                // input and mode, while an accepted steer is removed by InputDelivered.
+                self.steer_now(q.expect("promote checked queued input"))
+                    .await?;
                 return Ok(());
             }
         };
@@ -7330,6 +7531,7 @@ impl Actor {
         let continuations: Vec<InputId> = self.continuations.drain(..).map(|(id, _)| id).collect();
         self.cancel_queued(&continuations);
         if let Some(s) = self.session.take() {
+            self.host.inner.memory.on_session_ended();
             let mut sessions = self.host.inner.sessions.lock().expect("sessions");
             if sessions.get(&self.id).is_some_and(|(p, _)| *p == s.pgen) {
                 sessions.remove(&self.id);
@@ -7652,27 +7854,6 @@ fn resend_blocked_in(fold: &goat2_contracts::Fold) -> bool {
             .open_requests
             .iter()
             .any(|r| r.kind == RequestKind::Resend)
-}
-
-/// Inputs for the next run: an interrupt input alone; else the head, plus following child
-/// results (coalesced wake) or following collect inputs.
-fn take_batch(pending: &[QueuedInput]) -> Vec<QueuedInput> {
-    if let Some(q) = pending.iter().find(|q| q.mode == InputMode::Interrupt) {
-        return vec![q.clone()];
-    }
-    let Some(head) = pending.first() else {
-        return Vec::new();
-    };
-    let same: fn(&QueuedInput, &QueuedInput) -> bool = match (&head.source, &head.mode) {
-        (InputSource::Child { .. }, _) => |_, q| matches!(q.source, InputSource::Child { .. }),
-        (_, InputMode::Collect) => |_, q| q.mode == InputMode::Collect,
-        _ => return vec![head.clone()],
-    };
-    pending
-        .iter()
-        .take_while(|q| same(head, q))
-        .cloned()
-        .collect()
 }
 
 #[cfg(test)]
@@ -8973,6 +9154,11 @@ mod switch_blocker_tests {
         })
         .await
         .expect("turn 2 active");
+        assert_eq!(
+            host.inner.memory.model_manager().active_sessions(),
+            1,
+            "second turn on same engine session must not double-increment Bekko active_sessions"
+        );
 
         // Still the exact same 1 engine session (prompt cache frozen, zero L1 reload).
         assert_eq!(fake.start_instructions().len(), 1);
@@ -9406,6 +9592,11 @@ mod switch_blocker_tests {
         })
         .await
         .expect("turn 1 active");
+        assert_eq!(
+            host.inner.memory.model_manager().active_sessions(),
+            1,
+            "active engine session must increment Bekko active_sessions"
+        );
         assert!(fake.turn_texts(&tid)[0].contains("port 9443"));
         assert!(fake.finish_turn(&tid, "Port 9443."));
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -9457,6 +9648,11 @@ mod switch_blocker_tests {
         })
         .await
         .expect("turn 2 active");
+        assert_eq!(
+            host.inner.memory.model_manager().active_sessions(),
+            1,
+            "resumed engine session must increment Bekko active_sessions"
+        );
 
         let starts = fake.start_instructions();
         assert_eq!(starts.len(), 2, "resumed engine started second process");
@@ -9475,7 +9671,27 @@ mod switch_blocker_tests {
             fake.turn_texts(&tid)[1]
         );
         assert!(fake.finish_turn(&tid, "Confirmed."));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while host.store().card(&tid).unwrap().status != ThreadStatus::Idle {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("turn 2 settled");
+        assert!(fake.crash(&tid, "session ended"));
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while host.inner.memory.model_manager().active_sessions() != 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("exited session must decrement Bekko active_sessions back to 0");
         host.shutdown().await;
+        assert_eq!(
+            host.inner.memory.model_manager().active_sessions(),
+            0,
+            "host shutdown must leave zero leaked Bekko active_sessions"
+        );
     }
 
     #[tokio::test]

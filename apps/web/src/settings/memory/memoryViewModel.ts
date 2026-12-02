@@ -4,7 +4,7 @@ import {
   MEMORY_BOT_L1_MAX_CHARS,
   MEMORY_EPISODIC_SHARD_MAX_BYTES,
   MEMORY_FOLDERS,
-  MEMORY_HISTORY_MAX_BYTES_PER_FILE,
+  MEMORY_HISTORY_GLOBAL_MAX_BYTES,
   MEMORY_L1_FILE_MAX_BYTES,
   MEMORY_L1_FILES,
   MEMORY_PAGE_MAX_BYTES,
@@ -26,6 +26,7 @@ import {
   type MemorySyncPeerState,
   type MemorySyncPeerStatus,
 } from "../../host/memory.ts";
+import { getWebLocale, webT, type WebTranslationKey } from "../../i18n/index.ts";
 
 const UTF8_ENCODER = new TextEncoder();
 const L1_FILE_SET: ReadonlySet<string> = new Set<string>(MEMORY_L1_FILES);
@@ -132,18 +133,18 @@ export interface MemoryPeerDisplay {
   readonly errorText: string | null;
 }
 
-const FOLDER_LABELS: Readonly<Record<(typeof MEMORY_FOLDERS)[number], string>> = {
-  "projects/": "Projects",
-  "machines/": "Machines",
-  "companies/": "Companies",
-  "concepts/": "Concepts",
-  "agent/": "Agent",
-  "people/": "People",
-  "sites/": "Sites",
-  "bots/": "Bots",
-  "episodic/": "Recent notes",
-  "threads/": "Threads",
-  "conflicts/": "Conflicts",
+const FOLDER_LABEL_KEYS: Readonly<Record<(typeof MEMORY_FOLDERS)[number], WebTranslationKey>> = {
+  "projects/": "settings.memory.tree.group.projects",
+  "machines/": "settings.memory.tree.group.machines",
+  "companies/": "settings.memory.tree.group.companies",
+  "concepts/": "settings.memory.tree.group.concepts",
+  "agent/": "settings.memory.tree.group.agent",
+  "people/": "settings.memory.tree.group.people",
+  "sites/": "settings.memory.tree.group.sites",
+  "bots/": "settings.memory.tree.group.bots",
+  "episodic/": "settings.memory.tree.group.episodic",
+  "threads/": "settings.memory.tree.group.threads",
+  "conflicts/": "settings.memory.tree.group.conflicts",
 };
 
 function normalizePath(path: string): string {
@@ -211,7 +212,7 @@ export function evaluateFileSize(
     overByBytes,
     overCap,
     label: `${formatMemoryBytes(bytes)} / ${formatMemoryBytes(capBytes)}`,
-    errorText: overCap ? `Too long by ${formatMemoryBytes(overByBytes)}` : null,
+    errorText: overCap ? webT("settings.memory.editor.tooLongBy", { size: formatMemoryBytes(overByBytes) }) : null,
   };
 }
 
@@ -229,14 +230,14 @@ export function formatRelativeMemoryTime(
   iso: string | null | undefined,
   nowMs: number = Date.now(),
 ): string {
-  if (!iso) return "Never";
+  if (!iso) return webT("settings.memory.time.never");
   const parsedMs = Date.parse(iso);
-  if (!Number.isFinite(parsedMs)) return "Unknown";
+  if (!Number.isFinite(parsedMs)) return webT("settings.memory.time.unknown");
   const diffSec = Math.round((nowMs - parsedMs) / 1000);
-  if (diffSec < 45) return "Just now";
-  if (diffSec < 3600) return `${Math.max(1, Math.round(diffSec / 60))}m ago`;
-  if (diffSec < 86_400) return `${Math.max(1, Math.round(diffSec / 3600))}h ago`;
-  if (diffSec < 86_400 * 30) return `${Math.max(1, Math.round(diffSec / 86_400))}d ago`;
+  if (diffSec < 45) return webT("settings.memory.time.justNow");
+  if (diffSec < 3600) return webT("settings.memory.time.minutesAgo", { count: Math.max(1, Math.round(diffSec / 60)) });
+  if (diffSec < 86_400) return webT("settings.memory.time.hoursAgo", { count: Math.max(1, Math.round(diffSec / 3600)) });
+  if (diffSec < 86_400 * 30) return webT("settings.memory.time.daysAgo", { count: Math.max(1, Math.round(diffSec / 86_400)) });
   return iso.slice(0, 10);
 }
 
@@ -298,7 +299,7 @@ export function groupMemoryFiles(
     });
     groups.push({
       id: "core",
-      label: "Core memory",
+      label: webT("settings.memory.tree.group.coreMemory"),
       prefix: null,
       files: coreFiles,
       isConflictGroup: false,
@@ -310,7 +311,7 @@ export function groupMemoryFiles(
     conflictFiles.sort((a, b) => a.path.localeCompare(b.path));
     groups.push({
       id: "conflicts",
-      label: FOLDER_LABELS["conflicts/"],
+      label: webT(FOLDER_LABEL_KEYS["conflicts/"]),
       prefix: "conflicts/",
       files: conflictFiles,
       isConflictGroup: true,
@@ -324,7 +325,7 @@ export function groupMemoryFiles(
     bucket.sort((a, b) => a.path.localeCompare(b.path));
     groups.push({
       id: folder.slice(0, -1),
-      label: FOLDER_LABELS[folder],
+      label: webT(FOLDER_LABEL_KEYS[folder]),
       prefix: folder,
       files: bucket,
       isConflictGroup: false,
@@ -335,7 +336,7 @@ export function groupMemoryFiles(
     otherFiles.sort((a, b) => a.path.localeCompare(b.path));
     groups.push({
       id: "other",
-      label: "Other",
+      label: webT("settings.memory.tree.group.other"),
       prefix: null,
       files: otherFiles,
       isConflictGroup: false,
@@ -402,15 +403,15 @@ export function describeIndexState(
 } {
   switch (indexState) {
     case "ready":
-      return { label: "Ready", isBuilding: false, isError: false, errorText: null };
+      return { label: webT("settings.memory.index.ready"), isBuilding: false, isError: false, errorText: null };
     case "building":
-      return { label: "Indexing...", isBuilding: true, isError: false, errorText: null };
+      return { label: webT("settings.memory.index.indexing"), isBuilding: true, isError: false, errorText: null };
     case "stale":
-      return { label: "Needs refresh", isBuilding: false, isError: false, errorText: null };
+      return { label: webT("settings.memory.index.needsRefresh"), isBuilding: false, isError: false, errorText: null };
     case "error": {
       const trimmed = indexError?.trim() ?? "";
       return {
-        label: "Needs rebuild",
+        label: webT("settings.memory.index.needsRebuild"),
         isBuilding: false,
         isError: true,
         errorText: trimmed.length > 0 ? trimmed : null,
@@ -433,7 +434,7 @@ export function deriveStorageMeters(status: MemoryStatusSnapshot): {
       ? "warn"
       : "normal";
 
-  const historyCap = Math.max(status.fileCount, 1) * MEMORY_HISTORY_MAX_BYTES_PER_FILE;
+  const historyCap = MEMORY_HISTORY_GLOBAL_MAX_BYTES;
   const historyPercent = computePercent(budget.historyBytes, historyCap);
   const historyTone: MemoryStorageBarItem["tone"] =
     historyCap > 0 && budget.historyBytes >= historyCap
@@ -462,31 +463,30 @@ export function deriveStorageMeters(status: MemoryStatusSnapshot): {
         ? "warn"
         : "normal";
 
-  const fileNoun = status.fileCount === 1 ? "file" : "files";
-  const pendingSuffix = totalPendingOps > 0 ? ` · ${totalPendingOps} pending` : "";
+  const pendingSuffix = totalPendingOps > 0 ? webT("settings.memory.storage.pendingSuffix", { count: totalPendingOps }) : "";
 
   const bars: readonly MemoryStorageBarItem[] = [
     {
       id: "files",
-      label: "Memory files",
+      label: webT("settings.memory.storage.files"),
       usedBytes: budget.filesBytes,
       capBytes: filesCap,
       percent: computePercent(budget.filesBytes, filesCap),
       tone: filesTone,
-      detail: `${formatMemoryBytes(budget.filesBytes)} of ${formatMemoryBytes(filesCap)} (${status.fileCount} ${fileNoun})`,
+      detail: webT("settings.memory.storage.usedOfCapWithFiles", { used: formatMemoryBytes(budget.filesBytes), cap: formatMemoryBytes(filesCap), count: status.fileCount }),
     },
     {
       id: "history",
-      label: "Change history",
+      label: webT("settings.memory.storage.history"),
       usedBytes: budget.historyBytes,
       capBytes: historyCap,
       percent: historyPercent,
       tone: historyTone,
-      detail: `${formatMemoryBytes(budget.historyBytes)} of ${formatMemoryBytes(historyCap)}`,
+      detail: webT("settings.memory.storage.usedOfCap", { used: formatMemoryBytes(budget.historyBytes), cap: formatMemoryBytes(historyCap) }),
     },
     {
       id: "index",
-      label: "Search index",
+      label: webT("settings.memory.storage.index"),
       usedBytes: budget.indexBytes,
       capBytes: indexCap,
       percent: computePercent(budget.indexBytes, indexCap),
@@ -495,19 +495,19 @@ export function deriveStorageMeters(status: MemoryStatusSnapshot): {
     },
     {
       id: "sync_queue",
-      label: "Sync queue",
+      label: webT("settings.memory.storage.syncQueue"),
       usedBytes: budget.syncJournalBytes,
       capBytes: syncCap,
       percent: syncPercent,
       tone: syncTone,
-      detail: `${formatMemoryBytes(budget.syncJournalBytes)} of ${formatMemoryBytes(syncCap)}${pendingSuffix}`,
+      detail: `${webT("settings.memory.storage.usedOfCap", { used: formatMemoryBytes(budget.syncJournalBytes), cap: formatMemoryBytes(syncCap) })}${pendingSuffix}`,
     },
   ];
 
   return {
     bars,
     isBudgetFull,
-    fullBannerText: isBudgetFull ? MEMORY_FULL_BANNER : null,
+    fullBannerText: isBudgetFull ? webT("settings.memory.storage.fullBanner") : null,
   };
 }
 
@@ -516,13 +516,13 @@ export function describePeerState(state: MemorySyncPeerState): {
   readonly tone: "ok" | "warn" | "danger" | "muted";
 } {
   switch (state) {
-    case "caught_up": return { label: "Up to date", tone: "ok" };
-    case "idle": return { label: "Idle", tone: "ok" };
-    case "connecting": return { label: "Connecting", tone: "warn" };
-    case "syncing": return { label: "Syncing", tone: "warn" };
-    case "snapshot_required": return { label: "Needs full refresh", tone: "warn" };
-    case "error": return { label: "Sync error", tone: "danger" };
-    case "disabled": return { label: "Disabled", tone: "muted" };
+    case "caught_up": return { label: webT("settings.memory.peer.upToDate"), tone: "ok" };
+    case "idle": return { label: webT("settings.memory.peer.idle"), tone: "ok" };
+    case "connecting": return { label: webT("settings.memory.peer.connecting"), tone: "warn" };
+    case "syncing": return { label: webT("settings.memory.peer.syncing"), tone: "warn" };
+    case "snapshot_required": return { label: webT("settings.memory.peer.needsFullRefresh"), tone: "warn" };
+    case "error": return { label: webT("settings.memory.peer.error"), tone: "danger" };
+    case "disabled": return { label: webT("settings.memory.peer.disabled"), tone: "muted" };
   }
 }
 
@@ -530,17 +530,17 @@ function describePeerSyncSummary(peer: MemorySyncPeerStatus): string {
   const pending = Math.max(0, Math.round(peer.pendingOps));
   if (peer.snapshotNeeded || peer.state === "snapshot_required") {
     return pending > 0
-      ? `Needs full refresh · ${pending} ${pending === 1 ? "change" : "changes"} waiting`
-      : "Needs full refresh";
+      ? webT("settings.memory.peer.fullRefreshPending", { count: pending })
+      : webT("settings.memory.peer.needsFullRefresh");
   }
   if (pending > 0) {
-    return `${pending} ${pending === 1 ? "change" : "changes"} pending`;
+    return webT("settings.memory.peer.changesPending", { count: pending });
   }
-  if (peer.state === "caught_up") return "All changes synced";
-  if (peer.state === "connecting") return "Connecting to device";
-  if (peer.state === "syncing") return "Syncing changes";
-  if (peer.state === "disabled") return "Sync disabled";
-  return "No pending changes";
+  if (peer.state === "caught_up") return webT("settings.memory.peer.allSynced");
+  if (peer.state === "connecting") return webT("settings.memory.peer.connectingDevice");
+  if (peer.state === "syncing") return webT("settings.memory.peer.syncingChanges");
+  if (peer.state === "disabled") return webT("settings.memory.peer.syncDisabled");
+  return webT("settings.memory.peer.noPending");
 }
 
 export function derivePeerRows(
@@ -571,6 +571,11 @@ export function containsForbiddenJargon(text: string): boolean {
 }
 
 const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
+const MONTH_NAMES_KO = ["1월", "2월", "3월", "4월", "5월", "6월", "7월", "8월", "9월", "10월", "11월", "12월"] as const;
+
+function monthName(index: number): string | undefined {
+  return getWebLocale() === "ko" ? MONTH_NAMES_KO[index] : MONTH_NAMES[index];
+}
 
 export function groupEpisodicByMonth(
   files: readonly MemoryFileEntry[],
@@ -592,12 +597,12 @@ export function groupEpisodicByMonth(
   });
   return keys.map((monthKey) => {
     const bucket = (buckets.get(monthKey) ?? []).slice().sort((a, b) => b.path.localeCompare(a.path));
-    let label = "Other notes";
+    let label = webT("settings.memory.group.otherNotes");
     const parts = /^(\d{4})-(\d{2})$/.exec(monthKey);
     if (parts) {
       const monthIdx = Number(parts[2]) - 1;
-      const monthName = MONTH_NAMES[monthIdx];
-      if (monthName) label = `${monthName} ${parts[1]}`;
+      const name = monthName(monthIdx);
+      if (name) label = getWebLocale() === "ko" ? `${parts[1]}년 ${name}` : `${name} ${parts[1]}`;
     }
     return { monthKey, label, files: bucket };
   });
@@ -802,9 +807,11 @@ function utcDayKey(ms: number): string {
 function formatCalendarDay(dayKey: string): string {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dayKey);
   if (!match) return dayKey;
-  const monthName = MONTH_NAMES[Number(match[2]) - 1];
+  const month = Number(match[2]);
   const dayNum = Number(match[3]);
-  return monthName ? `${monthName} ${dayNum}, ${match[1]}` : dayKey;
+  const name = monthName(month - 1);
+  if (!name) return dayKey;
+  return getWebLocale() === "ko" ? `${match[1]}년 ${month}월 ${dayNum}일` : `${name} ${dayNum}, ${match[1]}`;
 }
 
 export function groupHistoryRunsByDay(
@@ -827,9 +834,9 @@ export function groupHistoryRunsByDay(
     const dateLabel = formatCalendarDay(dayKey);
     const label =
       dayKey === todayKey
-        ? `Today · ${dateLabel}`
+        ? webT("settings.memory.history.today", { date: dateLabel })
         : dayKey === yesterdayKey
-          ? `Yesterday · ${dateLabel}`
+          ? webT("settings.memory.history.yesterday", { date: dateLabel })
           : dateLabel;
     return { dayKey, label, runs: sortedRuns };
   });
@@ -845,8 +852,7 @@ export function formatRunFactsSummary(run: MemoryHistoryRun): string {
     removed += Math.max(0, file.factsRemoved);
   }
   if (run.files.length > 0 && (added > 0 || moved > 0 || removed > 0)) {
-    const noun = added === 1 ? "fact" : "facts";
-    return `+${added} ${noun} added, ${moved} moved to History, ${removed} removed`;
+    return webT("settings.memory.history.factsSummary", { added, moved, removed });
   }
   return run.summary;
 }
@@ -860,21 +866,21 @@ export function describeSemanticStatus(semantic: MemorySemanticStatus): {
 } {
   switch (semantic.state) {
     case "ready_warm":
-      return { label: "Ready · Warm", detail: `${formatMemoryBytes(semantic.ramBytes)} in memory`, tone: "ok", canDownload: false, canRebuild: true };
+      return { label: webT("settings.memory.semantic.readyWarm"), detail: webT("settings.memory.semantic.inMemory", { size: formatMemoryBytes(semantic.ramBytes) }), tone: "ok", canDownload: false, canRebuild: true };
     case "ready_unloaded":
-      return { label: "Ready · Idle", detail: "Loads automatically when needed", tone: "ok", canDownload: false, canRebuild: true };
+      return { label: webT("settings.memory.semantic.readyIdle"), detail: webT("settings.memory.semantic.loadsOnDemand"), tone: "ok", canDownload: false, canRebuild: true };
     case "downloading": {
       const pct = Math.max(0, Math.min(100, Math.round(semantic.downloadPercent ?? 0)));
-      return { label: `Downloading ${pct}%`, detail: "Local search model download in progress", tone: "warn", canDownload: false, canRebuild: false };
+      return { label: webT("settings.memory.semantic.downloading", { percent: pct }), detail: webT("settings.memory.semantic.downloadInProgress"), tone: "warn", canDownload: false, canRebuild: false };
     }
     case "not_downloaded":
-      return { label: "Not downloaded", detail: "Download local search model for semantic recall", tone: "muted", canDownload: true, canRebuild: false };
+      return { label: webT("settings.memory.semantic.notDownloaded"), detail: webT("settings.memory.semantic.downloadForRecall"), tone: "muted", canDownload: true, canRebuild: false };
     case "fallback_fts_only":
-      return { label: "Keyword search only", detail: "Using exact and keyword search until semantic model is ready", tone: "warn", canDownload: true, canRebuild: true };
+      return { label: webT("settings.memory.semantic.keywordOnly"), detail: webT("settings.memory.semantic.keywordDetail"), tone: "warn", canDownload: true, canRebuild: true };
     case "disabled":
-      return { label: "Disabled", detail: "Semantic recall is turned off", tone: "muted", canDownload: false, canRebuild: false };
+      return { label: webT("settings.memory.semantic.disabled"), detail: webT("settings.memory.semantic.disabledDetail"), tone: "muted", canDownload: false, canRebuild: false };
     case "error":
-      return { label: "Error", detail: semantic.error?.trim() || "Local search model could not be loaded", tone: "danger", canDownload: true, canRebuild: true };
+      return { label: webT("settings.memory.semantic.error"), detail: semantic.error?.trim() || webT("settings.memory.semantic.loadError"), tone: "danger", canDownload: true, canRebuild: true };
   }
 }
 

@@ -6,11 +6,14 @@
 //! readPageFile :498-553, rejectViewportHeight :111-126, inlineLocalImages :318-405, errors
 //! :55-137) and apps/server/src/htmlRender/htmlPagePath.ts (resolveLocalPagePath).
 //!
-//! Not ported: measuring the page's heights in headless Chrome (v1 publishes without heights when
-//! measuring fails, as GOAT 2 always does until it has a preview browser), html.preview and
-//! html.list, and v1's recordHtmlRender reconciliation (the MCP layer's clientRequestId replay
+//! Not ported: measuring published pages at multiple widths (GOAT 2 publishes without measured
+//! heights) and v1's recordHtmlRender reconciliation (the MCP layer's clientRequestId replay
 //! answers a retry with the first result).
 
+pub mod browser_capture;
+pub mod browser_install;
+pub mod preview;
+pub mod public_proxy;
 pub mod recover;
 mod scan;
 

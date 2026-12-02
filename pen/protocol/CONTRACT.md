@@ -892,7 +892,7 @@ A relay may meter traffic per account. Until accounts exist at the relay, each n
 
 ## Relay allowlist
 
-Each build carries the list of relays its clients may dial (`pen/internal/relays`): `release.txt` for release and `dev.txt` for Dev, one URL per line, `#` starting a comment, blank lines skipped. Every entry is `https` on port 443 with no path and at most 64 bytes. A phone refuses a pairing code that names a relay outside its channel's list, and a host builds pairing codes only from its own list. Both lists currently hold `https://goat2-pen-relay.pos090001.workers.dev`.
+Each build carries the list of relays its clients may dial (`pen/internal/relays`): `release.txt` for release and `dev.txt` for Dev, one URL per line, `#` starting a comment, blank lines skipped. Every entry is `https` on port 443 with no path and at most 64 bytes. A phone refuses a pairing code that names a relay outside its channel's list, and a host builds pairing codes only from its own list. Both lists currently hold `https://goat2-pen-relay.pos090001.workers.dev` and `https://pen-relay.pos090001.workers.dev` (the relay the owner's mesh runs on; GOAT 1's phone allowlist holds it too).
 
 ## Test vectors
 

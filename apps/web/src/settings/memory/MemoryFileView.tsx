@@ -2,7 +2,7 @@ import { useState, type CSSProperties } from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { MemoryFileDocument } from "../../host/memory.ts";
-import { useWebT } from "../../i18n/index.ts";
+import { useWebT, webT } from "../../i18n/index.ts";
 import { Button, FAINT, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
 import {
   AlertTriangleIcon,
@@ -143,7 +143,7 @@ const MARKDOWN_COMPONENTS: Components = {
     </a>
   ),
   img: ({ alt, src }) => {
-    const label = alt?.trim() ? `Image: ${alt.trim()}` : "External image";
+    const label = alt?.trim() ? webT("settings.memory.image.alt", { alt: alt.trim() }) : webT("settings.memory.image.external");
     const safeHref = typeof src === "string" && /^https?:\/\//i.test(src) ? src : null;
     if (safeHref) {
       return (
@@ -247,7 +247,7 @@ function SectionLineList({
         <span style={{ ...text(12, FAINT, 600), letterSpacing: "0.02em", textTransform: "uppercase" }}>
           {title}
         </span>
-        <span style={{ ...text(11, MUTED, 600), ...COUNT_PILL_STYLE }}>{lines.length}</span>
+        <span style={{ ...text(12, MUTED, 600), ...COUNT_PILL_STYLE }}>{lines.length}</span>
       </div>
       <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
         {lines.map((line) => {
@@ -296,14 +296,12 @@ function SectionLineList({
                   cursor: "pointer",
                   flexShrink: 0,
                   opacity: highlighted ? 1 : 0.78,
-                  boxShadow: highlighted
-                    ? "var(--goat2-danger, #D83A3A) 0px 0px 0px 1px inset"
-                    : "var(--goat2-border-strong, #DADADA) 0px 0px 0px 1px inset",
+                  boxShadow: "var(--goat2-border-strong, #DADADA) 0px 0px 0px 1px inset",
                 }}
               >
                 <span
                   style={{
-                    ...text(11, highlighted ? "var(--goat2-danger, #D83A3A)" : MUTED, 500),
+                    ...text(12, MUTED, 500),
                     whiteSpace: "nowrap",
                   }}
                 >
@@ -486,14 +484,14 @@ export function MemoryFileView({
             onClick={onForgetFile}
             style={{
               ...ACTION_CHIP_STYLE,
-              color: "var(--goat2-danger, #D83A3A)",
-              boxShadow: "var(--goat2-danger-border, #F2C9C9) 0px 0px 0px 1px inset",
+              color: INK,
+              boxShadow: "var(--goat2-border-strong, #DADADA) 0px 0px 0px 1px inset",
             }}
           >
             <BanIcon size={13} />
             <span
               style={{
-                ...text(12, "var(--goat2-danger, #D83A3A)", 500),
+                ...text(12, INK, 500),
                 lineHeight: "16px",
                 whiteSpace: "nowrap",
               }}
@@ -681,7 +679,7 @@ export function MemoryFileView({
               {webT("settings.memory.file.savedChanges")}
             </span>
             {savedHistoryEntries.length > 0 ? (
-              <span style={{ ...text(11, MUTED, 600), ...COUNT_PILL_STYLE }}>
+              <span style={{ ...text(12, MUTED, 600), ...COUNT_PILL_STYLE }}>
                 {savedHistoryEntries.length}
               </span>
             ) : null}
@@ -719,13 +717,13 @@ export function MemoryFileView({
                     >
                       <code
                         style={{
-                          ...text(11, INK, 600),
+                          ...text(12, INK, 600),
                           fontFamily: "var(--font-mono, ui-monospace, monospace)",
                         }}
                       >
                         {entry.revision}
                       </code>
-                      <span style={{ ...text(11, FAINT), fontVariantNumeric: "tabular-nums" }}>
+                      <span style={{ ...text(12, FAINT), fontVariantNumeric: "tabular-nums" }}>
                         {formatRelativeMemoryTime(entry.at, nowMs)} · {entry.actor}
                       </span>
                     </div>

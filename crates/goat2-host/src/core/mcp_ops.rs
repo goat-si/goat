@@ -24,11 +24,11 @@ use super::commands::{NewThread, ask, create_thread};
 use super::{ChildOutcome, Host};
 use crate::api::{
     AskKind, Caller, DecisionRequestArgs, ErrorCode, Handoff, HandoffObservation,
-    HandoffWithdrawArgs, HtmlRenderArgs, ListDetail, McpGrant, McpHost, NextCall, ProjectListArgs,
-    QueuedRunStartArgs, ReportResultArgs, RequestAskArgs, SurfaceError, SurfaceResult,
-    TaskCancelArgs, TaskReadArgs, ThreadListArgs, ThreadReadArgs, ThreadSearchArgs, ThreadSendArgs,
-    ThreadStartMcpInput, ThreadStopArgs, ThreadUnwatchArgs, ThreadWaitArgs, UserSendArgs,
-    WorkspaceListArgs, WorkspaceReadArgs, WorkspaceSearchArgs, WorkspaceWriteArgs,
+    HandoffWithdrawArgs, HtmlListArgs, HtmlRenderArgs, ListDetail, McpGrant, McpHost, NextCall,
+    ProjectListArgs, QueuedRunStartArgs, ReportResultArgs, RequestAskArgs, SurfaceError,
+    SurfaceResult, TaskCancelArgs, TaskReadArgs, ThreadListArgs, ThreadReadArgs, ThreadSearchArgs,
+    ThreadSendArgs, ThreadStartMcpInput, ThreadStopArgs, ThreadUnwatchArgs, ThreadWaitArgs,
+    UserSendArgs, WorkspaceListArgs, WorkspaceReadArgs, WorkspaceSearchArgs, WorkspaceWriteArgs,
 };
 use crate::mcp::outbound::MCP_LIST_PAGE_MAX_BYTES;
 use crate::util::new_id;
@@ -309,22 +309,6 @@ fn card_json(card: &ThreadCard) -> serde_json::Value {
         value["fenced"] = json!(fenced);
     }
     value
-}
-
-fn authorize_worktree_preview(
-    _: &Caller,
-    args: &crate::api::WorktreeCleanupArgs,
-) -> Result<(), Box<SurfaceError>> {
-    if args.dry_run {
-        Ok(())
-    } else {
-        Err(Box::new(SurfaceError::new(
-            ErrorCode::Unavailable,
-            "not_available",
-            "Worktree removal is not available yet",
-            false,
-        )))
-    }
 }
 
 fn inventory_error(error: crate::worktree::inventory::InventoryError) -> SurfaceResult {
@@ -1986,11 +1970,14 @@ impl McpHost for Host {
                 "calling thread not found",
             );
         };
-        let Some(providers) = self.inner.providers.current() else {
+        let Some(providers) = self
+            .providers_ready(crate::providers::FIRST_LIST_WAIT)
+            .await
+        else {
             return SurfaceResult::err(
                 ErrorCode::Unavailable,
                 "providers_unavailable",
-                "Provider catalog is not available yet",
+                "Provider checks are still running; call again in a minute",
                 true,
             );
         };
@@ -2481,6 +2468,7 @@ impl McpHost for Host {
             force: args.force.unwrap_or(false),
             delete_branch: args.delete_branch.unwrap_or(false),
             delete_unsaved_branch: args.delete_unsaved_branch.unwrap_or(false),
+            cleanup: false,
             // P5-W's host receipt is for the UI's keyed command; MCP settles through its own
             // durable router key (a removal stopped mid-way replays as unknown from that row).
             pending: None,
@@ -2541,16 +2529,29 @@ impl McpHost for Host {
         caller: &Caller,
         args: &crate::api::WorktreeCleanupArgs,
     ) -> Result<(), SurfaceError> {
-        authorize_worktree_preview(caller, args).map_err(|error| *error)
+        if args.dry_run {
+            Ok(())
+        } else {
+            self.authorize_worktree_remover(caller)
+                .map_err(|error| *error)
+        }
     }
     async fn worktree_cleanup(
         &self,
         caller: &Caller,
         args: crate::api::WorktreeCleanupArgs,
     ) -> SurfaceResult {
-        if let Err(error) = authorize_worktree_preview(caller, &args) {
-            return (*error).into();
-        }
+        let _guard = if args.dry_run {
+            None
+        } else {
+            if let Err(error) = self.authorize_worktree_remover(caller) {
+                return (*error).into();
+            }
+            match self.fence(caller).await {
+                Ok(guard) => Some(guard),
+                Err(error) => return *error,
+            }
+        };
         let repo = args.repo.as_deref().map(std::path::Path::new);
         let ctx = match self.caller_inventory_context(caller, repo) {
             Ok(ctx) => ctx,
@@ -2558,10 +2559,38 @@ impl McpHost for Host {
         };
         let git = crate::worktree::git::Git::default();
         match crate::worktree::inventory::cleanup_preview(&git, &ctx, repo).await {
-            Ok(preview) => {
+            Ok(mut preview) => {
+                if !args.dry_run {
+                    let candidates = std::mem::take(&mut preview.removed);
+                    for mut candidate in candidates {
+                        let request = crate::worktree::remove_host::RemoveRequest {
+                            path: Some(candidate.path.clone()),
+                            cleanup: true,
+                            ..Default::default()
+                        };
+                        match crate::worktree::remove_host::host_remove_worktree(self, &request)
+                            .await
+                        {
+                            Ok(result) if result.recoverable_path.is_none() => {
+                                preview.removed.push(candidate)
+                            }
+                            Ok(result) => {
+                                candidate.reason = format!(
+                                    "folder retained at {}",
+                                    result.recoverable_path.unwrap().as_str()
+                                );
+                                preview.kept.push(candidate);
+                            }
+                            Err(error) => {
+                                candidate.reason = format!("{error:?}");
+                                preview.kept.push(candidate);
+                            }
+                        }
+                    }
+                }
                 // Unconverted for the same reason as worktree_inventory.
                 SurfaceResult::ok(json!({
-                    "dryRun": true,
+                    "dryRun": args.dry_run,
                     "removed": preview.removed,
                     "kept": preview.kept,
                     "remaining": 0,
@@ -4075,6 +4104,84 @@ impl McpHost for Host {
             })),
             Err(r) => err(ErrorCode::Conflict, "thread_not_sendable", r.message),
         }
+    }
+
+    // v1 `ThreadDiffMcpService.ts:38-56`: authorize before checking the range.
+    async fn thread_turn_diff(
+        &self,
+        caller: &Caller,
+        args: crate::api::ThreadTurnDiffArgs,
+    ) -> SurfaceResult {
+        let card = if args.thread_id == caller.thread_id {
+            match self.inner.store.card(&caller.thread_id) {
+                Some(card) => card,
+                None => {
+                    return err(
+                        ErrorCode::NotFound,
+                        "thread_not_found",
+                        format!("no thread {}", args.thread_id),
+                    );
+                }
+            }
+        } else {
+            match self.own_child_or_launch(caller, &args.thread_id) {
+                Ok(card) => card,
+                Err(e) => return *e,
+            }
+        };
+        if args.from_turn_count > args.to_turn_count {
+            return err(
+                ErrorCode::InvalidRequest,
+                "invalid_request",
+                "fromTurnCount must be at most toTurnCount.",
+            );
+        }
+        if args.from_turn_count == 0 && args.to_turn_count == 0 {
+            return SurfaceResult::ok(json!({"threadId": args.thread_id, "fromTurnCount": 0,
+                "toTurnCount": 0, "diff": "", "truncated": false}));
+        }
+        let (patch, source_truncated) = match self
+            .inner
+            .checkpoints
+            .turn_range_patch(
+                &args.thread_id,
+                &card.engine.cwd,
+                args.from_turn_count,
+                args.to_turn_count,
+                args.ignore_whitespace.unwrap_or(true),
+            )
+            .await
+        {
+            Ok(patch) => patch,
+            Err(e) => {
+                return err(
+                    ErrorCode::Unavailable,
+                    "orchestration_error",
+                    format!("Unable to read the thread's diff: {e}"),
+                );
+            }
+        };
+        // v1 `readBudget.ts:43-56`: cap JSON-escaped bytes, preserving UTF-8 boundaries.
+        let mut value = json!({"threadId": args.thread_id, "fromTurnCount": args.from_turn_count,
+            "toTurnCount": args.to_turn_count, "diff": "", "truncated": false});
+        let budget =
+            (256 * 1024usize).saturating_sub(serde_json::to_vec(&value).expect("JSON value").len());
+        let mut used = 0;
+        let mut end = 0;
+        for (at, ch) in patch.char_indices() {
+            let size = serde_json::to_string(&ch.to_string())
+                .expect("string")
+                .len()
+                - 2;
+            if used + size > budget {
+                break;
+            }
+            used += size;
+            end = at + ch.len_utf8();
+        }
+        value["diff"] = json!(&patch[..end]);
+        value["truncated"] = json!(source_truncated || end < patch.len());
+        SurfaceResult::ok(value)
     }
 
     async fn thread_read(&self, caller: &Caller, args: ThreadReadArgs) -> SurfaceResult {
@@ -5811,6 +5918,31 @@ impl McpHost for Host {
     /// own thread only; exactly one of html and path; a path only from a full-access thread
     /// (the host reads the file for the caller, so a supervised thread passes the HTML its
     /// provider already let it read).
+    async fn html_list(&self, caller: &Caller, args: HtmlListArgs) -> SurfaceResult {
+        if args.limit.is_some_and(|n| !(1..=100).contains(&n)) {
+            return err(
+                ErrorCode::InvalidRequest,
+                "invalid_request",
+                "limit must be between 1 and 100.",
+            );
+        }
+        let assets = self.inner.assets.clone();
+        let thread = caller.thread_id.clone();
+        match tokio::task::spawn_blocking(move || {
+            assets.list_html(&thread, args.cursor.as_deref(), args.limit.unwrap_or(20))
+        })
+        .await
+        {
+            Ok(Ok(pages)) => SurfaceResult::ok(pages),
+            _ => SurfaceResult::err(
+                ErrorCode::Internal,
+                "orchestration_error",
+                "The saved HTML pages could not be listed.",
+                false,
+            ),
+        }
+    }
+
     async fn html_render(&self, caller: &Caller, args: HtmlRenderArgs) -> SurfaceResult {
         let source = match (args.html, args.path) {
             (Some(html), None) => crate::html_render::Source::Html(html),
@@ -7464,6 +7596,18 @@ impl McpHost for Host {
         crate::control::provider::set_default(self, caller, args).await
     }
 
+    async fn provider_diagnose(
+        &self,
+        _caller: &Caller,
+        args: crate::api::ProviderDiagnoseArgs,
+    ) -> SurfaceResult {
+        crate::control::provider_diagnosis::diagnose(self, args).await
+    }
+
+    async fn provider_addable_list(&self, _caller: &Caller) -> SurfaceResult {
+        crate::control::provider_diagnosis::addable_list(self).await
+    }
+
     async fn provider_check(
         &self,
         caller: &Caller,
@@ -8344,7 +8488,7 @@ fn card_matches_statuses(card: &ThreadCard, busy: bool, wanted: &[String]) -> bo
 }
 
 /// Pages prepared at once across the host (html.render; lane E review of 8c583c014a).
-fn render_permits() -> &'static std::sync::Arc<tokio::sync::Semaphore> {
+pub(crate) fn render_permits() -> &'static std::sync::Arc<tokio::sync::Semaphore> {
     static PERMITS: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> =
         std::sync::OnceLock::new();
     PERMITS.get_or_init(|| {
@@ -10489,6 +10633,10 @@ mod mcp3b_contract_tests {
 
     fn make_host() -> (tempfile::TempDir, Host, ThreadId, Caller) {
         let dir = tempfile::tempdir().unwrap();
+        make_host_in(dir)
+    }
+
+    fn make_host_in(dir: tempfile::TempDir) -> (tempfile::TempDir, Host, ThreadId, Caller) {
         let store: Arc<dyn ThreadStore> = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
         let opts = HostOptions::new(
             dir.path().to_path_buf(),
@@ -10537,6 +10685,99 @@ mod mcp3b_contract_tests {
             kind: ThreadKind::User,
         };
         (dir, host, card.id, caller)
+    }
+
+    #[tokio::test]
+    async fn thread_turn_diff_reads_checkpoints_and_enforces_access_and_budget() {
+        let scratch = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+            .join(".cache/goat2/scratch/l4/turn-diff");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let (dir, host, id, caller) = make_host_in(tempfile::tempdir_in(&scratch).unwrap());
+        let empty = crate::api::ThreadTurnDiffArgs {
+            thread_id: id.clone(),
+            from_turn_count: 0,
+            to_turn_count: 0,
+            ignore_whitespace: None,
+        };
+        assert!(host.thread_turn_diff(&caller, empty).await.is_ok());
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(dir.path())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "test@example.invalid"]);
+        git(&["config", "user.name", "Test"]);
+        let commit = |turn: u32, content: &str| {
+            std::fs::write(dir.path().join("file.txt"), content).unwrap();
+            git(&["add", "file.txt"]);
+            let message = if turn == 0 {
+                "checkpoint".to_owned()
+            } else {
+                format!("checkpoint\n\nGOAT-Start-Turn: {}", turn - 1)
+            };
+            git(&["commit", "-q", "-m", &message]);
+            let reference = crate::checkpoint::diff::checkpoint_ref(id.as_str(), turn);
+            git(&["update-ref", &reference, "HEAD"]);
+        };
+        commit(0, "before\n");
+        commit(1, "after\n");
+        commit(
+            2,
+            &format!("after\n{}", "quote \" and café\n".repeat(30000)),
+        );
+        let args = |thread: &ThreadId, from: u32, to: u32| crate::api::ThreadTurnDiffArgs {
+            thread_id: thread.clone(),
+            from_turn_count: from,
+            to_turn_count: to,
+            ignore_whitespace: None,
+        };
+        let SurfaceResult::Ok { value, .. } = host.thread_turn_diff(&caller, args(&id, 0, 1)).await
+        else {
+            panic!("diff failed")
+        };
+        assert!(value["diff"].as_str().unwrap().contains("-before\n+after"));
+        assert_eq!(value["truncated"], false);
+        let SurfaceResult::Ok { value, .. } = host.thread_turn_diff(&caller, args(&id, 1, 2)).await
+        else {
+            panic!("large diff failed")
+        };
+        assert_eq!(value["truncated"], true);
+        assert!(serde_json::to_vec(&value).unwrap().len() <= 256 * 1024);
+        assert!(
+            host.thread_turn_diff(&caller, args(&id, 2, 1))
+                .await
+                .is_error()
+        );
+        assert!(
+            host.thread_turn_diff(&caller, args(&id, 0, 3))
+                .await
+                .is_error()
+        );
+        let other = make_top_level(&host, &dir, "other", None);
+        assert!(
+            host.thread_turn_diff(&caller, args(&other, 0, 0))
+                .await
+                .is_error()
+        );
+        assert!(
+            host.thread_turn_diff(&caller, args(&ThreadId::new("remote-only"), 0, 0))
+                .await
+                .is_error()
+        );
+        assert!(
+            serde_json::from_value::<crate::api::ThreadTurnDiffArgs>(json!({
+                "threadId": id, "fromTurnCount": 0, "toTurnCount": 1, "host": "remote"
+            }))
+            .is_err()
+        );
     }
 
     fn make_child(
@@ -11208,6 +11449,33 @@ mod mcp3b_contract_tests {
         assert_eq!(error.code, ErrorCode::Conflict);
         assert_eq!(error.reason, "idempotency_mismatch");
 
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn task_create_exposes_child_task_identity() {
+        let (_dir, host, _parent_id, caller) = make_host();
+        let args: crate::api::TaskCreateArgs = serde_json::from_value(json!({
+            "task": "Inspect the bounded task", "title": "Task identity", "clientRequestId": "task-shape"
+        })).unwrap();
+        let SurfaceResult::Ok { value, .. } = host.task_create(&caller, args).await else {
+            panic!("task.create failed")
+        };
+        let task_id = value["taskId"].as_str().expect("taskId");
+        assert_eq!(value["childThreadId"], task_id);
+        assert_eq!(value["started"]["childThreadId"], task_id);
+        assert_eq!(value["link"], value["started"]["link"]);
+        assert!(matches!(
+            host.task_read(
+                &caller,
+                TaskReadArgs {
+                    task_id: ThreadId::new(task_id),
+                    host: None
+                }
+            )
+            .await,
+            SurfaceResult::Ok { .. }
+        ));
         host.shutdown().await;
     }
 

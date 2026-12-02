@@ -119,6 +119,7 @@ func (r *SleepDrainResult) LastError() string {
 // scalar copy until GC).
 type SleepIngressQueue struct {
 	mu              sync.Mutex
+	ackMu           sync.Mutex
 	ctx             context.Context
 	cancel          context.CancelFunc
 	priv            *ecdh.PrivateKey
@@ -131,6 +132,9 @@ type SleepIngressQueue struct {
 	requireAuth     bool
 	seenDigests     map[[sha256.Size]byte]struct{}
 	seenDigestOrder [][sha256.Size]byte
+	seenAt          map[[sha256.Size]byte]int64
+	leases          map[[sha256.Size]byte]sleepIngressLease
+	leaseDuration   time.Duration
 	stopped         bool
 }
 
@@ -545,9 +549,14 @@ func (q *SleepIngressQueue) recordDigestLocked(digest [sha256.Size]byte) {
 		copy(q.seenDigestOrder, q.seenDigestOrder[1:])
 		q.seenDigestOrder = q.seenDigestOrder[:len(q.seenDigestOrder)-1]
 		delete(q.seenDigests, oldest)
+		delete(q.seenAt, oldest)
 	}
 	q.seenDigests[digest] = struct{}{}
 	q.seenDigestOrder = append(q.seenDigestOrder, digest)
+	if q.seenAt == nil {
+		q.seenAt = make(map[[sha256.Size]byte]int64)
+	}
+	q.seenAt[digest] = time.Now().UnixMilli()
 }
 
 // DrainNext pops and decrypts the next queued envelope, returning io.EOF when empty.
@@ -653,6 +662,8 @@ func (q *SleepIngressQueue) Stop() {
 	q.seenDigests = nil
 	clear(q.seenDigestOrder)
 	q.seenDigestOrder = nil
+	clear(q.seenAt)
+	clear(q.leases)
 	for i := range q.queue {
 		zeroBytes(q.queue[i])
 		q.queue[i] = nil
@@ -1043,27 +1054,10 @@ func PostSealedSleepEnvelope(id *Identity, baseURL, accountID, deviceID string, 
 	return res, nil
 }
 
-// AckRelaySleepEnvelopes acknowledges comma-separated envelope IDs at
-// POST /v1/sleep-ingress/{deviceId}/ack using an Ed25519-signed request.
+// AckRelaySleepEnvelopes is the legacy unbound ACK. It fails explicitly because it cannot
+// update a queue's replay state; use SleepIngressQueue.AckRelay with delivered digests.
 func AckRelaySleepEnvelopes(id *Identity, baseURL, accountID, deviceID, ackIDsCSV string, timeoutMs int) error {
-	if id == nil || id.id == nil {
-		return errors.New("mobile: identity is required")
-	}
-	base, err := validSleepIngressBaseURL(baseURL)
-	if err != nil {
-		return err
-	}
-	if !validAccountID(accountID) {
-		return errors.New("mobile: invalid account id")
-	}
-	if !validPushDeviceID(deviceID) {
-		return errors.New("mobile: invalid sleep ingress device id")
-	}
-	ids, err := parseSleepAckIDs(ackIDsCSV)
-	if err != nil {
-		return err
-	}
-	return ackRelaySleepEnvelopesCtx(context.Background(), id, base, accountID, deviceID, ids, timeoutMs)
+	return errors.New("mobile: unbound sleep ingress ACK is unsupported; use queue-bound ACK v2")
 }
 
 func ackRelaySleepEnvelopesCtx(parent context.Context, id *Identity, base, accountID, deviceID string, ids []string, timeoutMs int) error {
@@ -1125,7 +1119,8 @@ func ackRelaySleepEnvelopesCtx(parent context.Context, id *Identity, base, accou
 // P-256 keypair and configured trusted Ed25519 senders (refusing to run unless at least one trusted
 // sender is configured), rejects replayed envelope digests, and optionally acknowledges only the
 // verified envelope IDs when autoAck is true. Callers should pass autoAck=false by default for
-// at-least-once delivery and call AckRelaySleepEnvelopes explicitly after persisting decrypted items.
+// at-least-once delivery and call q.AckRelay after persisting decrypted items idempotently by digest.
+// autoAck is at-most-once: it acknowledges before returning payloads to the caller.
 // A single malformed, tampered, replayed, or untrusted envelope never drops valid items. If autoAck
 // fails after decryption succeeds, the decrypted items are still returned and AckError() carries the
 // acknowledgement failure so callers never lose decrypted data and can retry acking.
@@ -1278,6 +1273,7 @@ func (q *SleepIngressQueue) PullFromRelay(id *Identity, baseURL, accountID, devi
 			}
 			return nil, ErrSleepQueueStopped
 		}
+		q.pruneConsumedLocked(time.Now())
 		if q.isDigestSeenLocked(digest) {
 			q.mu.Unlock()
 			zeroBytes(raw)
@@ -1286,9 +1282,46 @@ func (q *SleepIngressQueue) PullFromRelay(id *Identity, baseURL, accountID, devi
 			res.lastErr = ErrSleepEnvelopeReplay.Error()
 			continue
 		}
+		if lease, exists := q.leases[digest]; exists {
+			if lease.base != base || lease.account != accountID || lease.device != deviceID || lease.identity != id.SignPub() {
+				q.mu.Unlock()
+				zeroBytes(raw)
+				res.rejected++
+				res.rejectedIDs = append(res.rejectedIDs, wireEnv.ID)
+				res.lastErr = "mobile: sleep ingress lease belongs to another queue or identity"
+				continue
+			}
+			if lease.acking || time.Now().Before(lease.until) {
+				q.mu.Unlock()
+				zeroBytes(raw)
+				continue
+			}
+		}
+		if len(q.leases) >= maxSleepSeenDigests {
+			for d, lease := range q.leases {
+				if !lease.acking && !time.Now().Before(lease.until) {
+					delete(q.leases, d)
+				}
+			}
+		}
+		if len(q.leases) >= maxSleepSeenDigests {
+			q.mu.Unlock()
+			zeroBytes(raw)
+			res.rejected++
+			res.rejectedIDs = append(res.rejectedIDs, wireEnv.ID)
+			res.lastErr = "mobile: sleep ingress lease limit reached"
+			continue
+		}
 		pt, senderPub, openErr := q.openEnvelopeLocked(raw)
 		if openErr == nil {
-			q.recordDigestLocked(digest)
+			if q.leases == nil {
+				q.leases = make(map[[sha256.Size]byte]sleepIngressLease)
+			}
+			duration := q.leaseDuration
+			if duration == 0 {
+				duration = defaultSleepIngressLease
+			}
+			q.leases[digest] = sleepIngressLease{base: base, account: accountID, device: deviceID, identity: id.SignPub(), relayID: wireEnv.ID, until: time.Now().Add(duration)}
 		}
 		q.mu.Unlock()
 		zeroBytes(raw)
@@ -1312,7 +1345,7 @@ func (q *SleepIngressQueue) PullFromRelay(id *Identity, baseURL, accountID, devi
 			}
 			return nil, ErrSleepQueueStopped
 		}
-		if err := ackRelaySleepEnvelopesCtx(qCtx, id, base, accountID, deviceID, res.envelopeIDs, timeoutMs); err != nil {
+		if err := q.AckRelay(id, base, accountID, deviceID, sleepDigestCSV(res.envelopeDigests), timeoutMs); err != nil {
 			if q.isStopped() {
 				for i := range res.items {
 					zeroBytes(res.items[i])
@@ -1385,7 +1418,8 @@ func (c *SleepIngressClient) Pull(id *Identity, q *SleepIngressQueue, cursor str
 	return q.PullFromRelay(id, c.baseURL, c.accountID, c.deviceID, cursor, limit, autoAck, c.timeoutMs)
 }
 
-// Ack acknowledges comma-separated envelope IDs on the relay-hosted sealed queue.
+// Ack returns an explicit error because the legacy unbound ACK is unsupported.
+// Use SleepIngressQueue.AckRelay (queue-bound ACK v2) with delivered digests instead.
 func (c *SleepIngressClient) Ack(id *Identity, ackIDsCSV string) error {
 	if c == nil {
 		return errors.New("mobile: nil sleep ingress client")

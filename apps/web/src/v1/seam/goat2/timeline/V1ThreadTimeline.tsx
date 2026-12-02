@@ -109,6 +109,7 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput {
   readonly onRunShellCommand?: ((command: string) => void) | undefined;
   /** Override turn diff opener (defaults to opening the right-panel Diff surface when cwd is present). */
   readonly onOpenTurnDiff?: ((runId: string, filePath?: string) => void) | undefined;
+  readonly onShowTurnDiff?: (() => void) | undefined;
   /** Wave B-2: override "Fork from this response" action; defaults to host-backed TurnForkMenu + fork_thread. */
   readonly onForkFromRun?:
     | ((input: {
@@ -252,6 +253,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     onRetryWorkspacePreparation,
     onRunShellCommand,
     onOpenTurnDiff: onOpenTurnDiffProp,
+    onShowTurnDiff,
     onForkFromRun: onForkFromRunProp,
     enableTurnFork,
     enableCheckpointRollback,
@@ -550,10 +552,11 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
         useDiffPanelStore.getState().selectTurn(threadRef, runId, filePath);
       }
       useRightPanelStore.getState().open(threadRef, "diff");
+      onShowTurnDiff?.();
     },
-    [onOpenTurnDiffProp, threadKey, threadRef],
+    [onOpenTurnDiffProp, onShowTurnDiff, threadKey, threadRef],
   );
-  const effectiveOpenTurnDiff = onOpenTurnDiffProp !== undefined || (variant === "thread" && Boolean(cwd))
+  const effectiveOpenTurnDiff = onOpenTurnDiffProp !== undefined || ((variant === "thread" || onShowTurnDiff !== undefined) && Boolean(cwd))
     ? openTurnDiff
     : undefined;
 
@@ -676,7 +679,8 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     const hostTurn = hostCheckpoints.turns.find((t) => t.turn === targetTurnCount);
     const filesSummary =
       hostTurn?.files ??
-      (summary?.filesTotal && summary.filesTotal.count > 0 ? summary.filesTotal : null);
+      (summary?.filesTotal && summary.filesTotal.count > 0 && summary.filesTotal.additions !== undefined && summary.filesTotal.deletions !== undefined
+        ? { count: summary.filesTotal.count, additions: summary.filesTotal.additions, deletions: summary.filesTotal.deletions } : null);
     setRollbackDialog({
       threadId,
       turn: targetTurnCount,

@@ -163,6 +163,14 @@ function MobileBotAlertSettingsRows({
   );
 }
 
+async function runMemberLifecycleAction(action: () => Promise<unknown>, finish: () => void) {
+  try {
+    await action();
+  } finally {
+    finish();
+  }
+}
+
 /**
  * The main bot's name, avatar and purpose on its home computer. Offline it shows what the roster
  * last read there and stays closed; refused or removed, it shows nothing from that computer.
@@ -207,18 +215,13 @@ function GoatBotProfileSection({
   const loadFailed = startingOver
     ? profiles.error !== null && !profiles.isPending
     : !readable || profiles.error !== null;
-  const runMemberLifecycle = async (bot: BotProfile, action: "archive" | "restore") => {
+  const runMemberLifecycle = (bot: BotProfile, action: "archive" | "restore") => {
     if (!isComputerReadable(registry, environmentId)) return;
     setBusyBotId(bot.botId);
-    try {
-      if (action === "restore") {
-        await manage.restore(bot);
-      } else {
-        await manage.remove(bot);
-      }
-    } finally {
-      setBusyBotId((current) => (current === bot.botId ? null : current));
-    }
+    return runMemberLifecycleAction(
+      () => (action === "restore" ? manage.restore(bot) : manage.remove(bot)),
+      () => setBusyBotId((current) => (current === bot.botId ? null : current)),
+    );
   };
   const onPressMemberLifecycle = (bot: BotProfile) => {
     if (bot.state === "deleted") {

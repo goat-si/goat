@@ -40,6 +40,7 @@ import {
   getGoat2CheckpointTurn,
   getGoat2Subagent,
   getGoat2ThreadQueue,
+  getGoat2ThreadFollowUpMode,
   getGoat2ThreadSeq,
 } from "./threadRegistry.ts";
 import {
@@ -73,11 +74,15 @@ const dispatchError = (input: OrchestrationV2Command, message: string, detail?: 
     ...(cause !== undefined ? { cause } : {}),
   });
 
-function mapSendInputMode(input: DispatchMessageCommand): InputModeKnown {
+function mapSendInputMode(wire: Wire, input: DispatchMessageCommand): InputModeKnown {
   if (input.dispatchMode.type === "steer_active") return "steer";
   if (input.dispatchMode.type === "restart_active") return "interrupt";
   if (input.deliveryIntent === "steer") return "steer";
   if (input.deliveryIntent === "restart") return "interrupt";
+  if (input.dispatchMode.type === "start_immediately") {
+    const mode = getGoat2ThreadFollowUpMode(wire, input.threadId);
+    if (mode === "steer" || mode === "collect") return mode;
+  }
   return "followup";
 }
 
@@ -221,7 +226,7 @@ function buildCommandBody(
             type: "send_input",
             threadId: input.threadId,
             text: input.text,
-            mode: mapSendInputMode(input),
+            mode: mapSendInputMode(wire, input),
             ...(attachments !== undefined ? { attachments } : {}),
             ...(workspaceStrategy !== undefined ? { workspaceStrategy } : {}),
           };

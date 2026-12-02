@@ -117,6 +117,15 @@ vi.mock("../../components/ui/AndroidScreenHeader", () => ({
 vi.mock("../../components/ui/AppSymbol", () => ({
   SymbolView: (props: { name: string }) => <span data-symbol={props.name} />,
 }));
+// MachinePill renders the glass Chip (expo-glass-effect is native-only)
+vi.mock("../../components/ui/Chip", () => ({
+  Chip: (props: { label: string; leadingContent?: ReactNode }) => (
+    <span>
+      {props.leadingContent}
+      {props.label}
+    </span>
+  ),
+}));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: (props: { children?: ReactNode }) => <span>{props.children}</span>,
   AppTextInput: (props: { value?: string; onChangeText?: (value: string) => void }) => (

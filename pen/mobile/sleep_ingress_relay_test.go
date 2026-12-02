@@ -380,7 +380,7 @@ func TestSleepIngressRelayPullMixedBatchAckAndPagination(t *testing.T) {
 	}
 
 	// Explicit Ack of page1's valid ID removes it from the relay.
-	if err := client.Ack(phone, page1.EnvelopeID(0)); err != nil {
+	if err := q.AckRelay(phone, fr.srv.URL, accountID, deviceID, page1.EnvelopeDigest(0), 5000); err != nil {
 		t.Fatalf("explicit Ack: %v", err)
 	}
 
@@ -399,6 +399,105 @@ func TestSleepIngressRelayPullMixedBatchAckAndPagination(t *testing.T) {
 	}
 	if resFailAck.Count() != 1 || string(resFailAck.Item(0)) != "job-3" || resFailAck.AckedCount() != 0 || resFailAck.AckError() == "" {
 		t.Fatalf("unexpected ack-fail pull result: count=%d acked=%d ackErr=%q", resFailAck.Count(), resFailAck.AckedCount(), resFailAck.AckError())
+	}
+}
+
+func TestSleepIngressManualAckRedeliversAfterConsumerFailure(t *testing.T) {
+	fr := newFakeSleepRelay(t)
+	phone, err := NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sender, err := NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := NewSleepIngressQueue(8, 256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Stop()
+	if err := q.AddTrustedSender(sender.id.SignPub); err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := SealSleepEnvelopeSigned(q.PublicKey(), sender, []byte("retry-me"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := NewSleepIngressClient(fr.srv.URL, "acct_retry", "dev_retry", 5000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	posted, err := client.PostEnvelope(sender, sealed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := client.Pull(phone, q, "", 8, false)
+	if err != nil || first.Count() != 1 || first.EnvelopeID(0) != posted.EnvelopeID || string(first.Item(0)) != "retry-me" {
+		t.Fatalf("first pull: result=%+v err=%v", first, err)
+	}
+	// The consumer failed before persistence, so it does not send an ACK.
+	if err := q.ReleaseRelayLease(first.EnvelopeDigest(0)); err != nil {
+		t.Fatal(err)
+	}
+	redelivered, err := client.Pull(phone, q, "", 8, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if redelivered.Count() != 1 || redelivered.EnvelopeID(0) != posted.EnvelopeID || string(redelivered.Item(0)) != "retry-me" {
+		t.Fatalf("unacknowledged message was not redelivered: count=%d rejected=%d lastError=%q", redelivered.Count(), redelivered.RejectedCount(), redelivered.LastError())
+	}
+}
+
+func TestSleepIngressAutoAckFailureRedelivers(t *testing.T) {
+	fr := newFakeSleepRelay(t)
+	phone, err := NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sender, err := NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := NewSleepIngressQueue(8, 256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Stop()
+	if err := q.AddTrustedSender(sender.id.SignPub); err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := SealSleepEnvelopeSigned(q.PublicKey(), sender, []byte("one-time"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := NewSleepIngressClient(fr.srv.URL, "acct_restart", "dev_restart", 5000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	posted, err := client.PostEnvelope(sender, sealed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fr.mu.Lock()
+	fr.failAck = true
+	fr.mu.Unlock()
+	first, err := client.Pull(phone, q, "", 8, true)
+	if err != nil || first.Count() != 1 || first.AckedCount() != 0 || first.AckError() == "" {
+		t.Fatalf("initial failed ACK: result=%+v err=%v", first, err)
+	}
+	redelivered, err := client.Pull(phone, q, "", 8, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if redelivered.Count() != 1 || redelivered.EnvelopeID(0) != posted.EnvelopeID || string(redelivered.Item(0)) != "one-time" {
+		t.Fatalf("message lost after failed auto ACK: count=%d rejected=%d lastError=%q", redelivered.Count(), redelivered.RejectedCount(), redelivered.LastError())
+	}
+	fr.mu.Lock()
+	fr.failAck = false
+	fr.mu.Unlock()
+	if err := q.AckRelay(phone, fr.srv.URL, "acct_restart", "dev_restart", redelivered.EnvelopeDigest(0), 5000); err != nil {
+		t.Fatalf("retry ACK after auto ACK failure: %v", err)
 	}
 }
 
@@ -480,7 +579,7 @@ func TestSleepIngressRelayAuthByDefaultReplayProtectionRedirectsAndErrorTruncati
 	if _, err := q.PullFromRelay(phone, redirectSrv.URL, "acct_1", "dev_1", "", 4, false, 5000); err == nil || !strings.Contains(err.Error(), "redirects are refused") {
 		t.Fatalf("GET redirect err = %v, want redirect refusal", err)
 	}
-	if err := AckRelaySleepEnvelopes(phone, redirectSrv.URL, "acct_1", "dev_1", "env_1", 5000); err == nil || !strings.Contains(err.Error(), "redirects are refused") {
+	if err := ackRelaySleepEnvelopesCtx(q.ctx, phone, redirectSrv.URL, "acct_1", "dev_1", []string{"env_1"}, 5000); err == nil || !strings.Contains(err.Error(), "redirects are refused") {
 		t.Fatalf("ACK redirect err = %v, want redirect refusal", err)
 	}
 	if redirectHits != 0 {
@@ -600,4 +699,302 @@ func TestSleepIngressRelayErrorsURLValidationAndConcurrentStop(t *testing.T) {
 		t.Fatalf("stopped pull unexpectedly acked envelopes: %v", fr.acked)
 	}
 	fr.mu.Unlock()
+}
+
+func TestSleepIngressLeaseAckAndRestore(t *testing.T) {
+	fr := newFakeSleepRelay(t)
+	phone, _ := NewIdentity()
+	otherPhone, _ := NewIdentity()
+	sender, _ := NewIdentity()
+	q, _ := NewSleepIngressQueue(8, 256)
+	defer q.Stop()
+	otherQueue, _ := NewSleepIngressQueue(8, 256)
+	defer otherQueue.Stop()
+	if err := q.AddTrustedSender(sender.id.SignPub); err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := SealSleepEnvelopeSigned(q.PublicKey(), sender, []byte("persisted"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, _ := NewSleepIngressClient(fr.srv.URL, "acct_lease", "dev_lease", 5000)
+	posted, err := client.PostEnvelope(sender, sealed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := client.Pull(phone, q, "", 8, false)
+	if err != nil || first.Count() != 1 {
+		t.Fatalf("first pull: %+v %v", first, err)
+	}
+	digest := first.EnvelopeDigest(0)
+	if err := otherQueue.AckRelay(phone, fr.srv.URL, "acct_lease", "dev_lease", digest, 5000); err == nil {
+		t.Fatal("wrong queue ACK succeeded")
+	}
+	if err := q.AckRelay(otherPhone, fr.srv.URL, "acct_lease", "dev_lease", digest, 5000); err == nil {
+		t.Fatal("wrong identity ACK succeeded")
+	}
+	if err := q.AckRelay(phone, fr.srv.URL, "acct_lease", "wrong_device", digest, 5000); err == nil {
+		t.Fatal("wrong device ACK succeeded")
+	}
+	leased, err := client.Pull(phone, q, "", 8, false)
+	if err != nil || leased.Count() != 0 {
+		t.Fatalf("leased item returned: %+v %v", leased, err)
+	}
+	// Expire the lease deterministically without a wall-clock sleep.
+	q.mu.Lock()
+	for d, l := range q.leases {
+		l.until = time.Time{}
+		q.leases[d] = l
+	}
+	q.mu.Unlock()
+	wrongIdentity, err := client.Pull(otherPhone, q, "", 8, false)
+	if err != nil || wrongIdentity.Count() != 0 || wrongIdentity.RejectedCount() != 1 {
+		t.Fatalf("expired lease transferred to another identity: %+v %v", wrongIdentity, err)
+	}
+	retry, err := client.Pull(phone, q, "", 8, false)
+	if err != nil || retry.Count() != 1 || retry.EnvelopeID(0) != posted.EnvelopeID || retry.EnvelopeDigest(0) != digest || string(retry.Item(0)) != "persisted" {
+		t.Fatalf("retry: %+v %v", retry, err)
+	}
+	fr.mu.Lock()
+	fr.failAck = true
+	fr.mu.Unlock()
+	if err := q.AckRelay(phone, fr.srv.URL, "acct_lease", "dev_lease", digest, 5000); err == nil {
+		t.Fatal("expected ACK failure")
+	}
+	failed, err := client.Pull(phone, q, "", 8, false)
+	if err != nil || failed.Count() != 1 || failed.EnvelopeDigest(0) != digest {
+		t.Fatalf("failed ACK lost item: %+v %v", failed, err)
+	}
+	fr.mu.Lock()
+	fr.failAck = false
+	fr.mu.Unlock()
+	if err := q.AckRelay(phone, fr.srv.URL, "acct_lease", "dev_lease", digest, 5000); err != nil {
+		t.Fatal(err)
+	}
+	state, err := q.ExportState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := SleepIngressQueueFromState(state, 8, 256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Stop()
+	if err := restored.AddTrustedSender(sender.id.SignPub); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.PostEnvelope(sender, sealed); err != nil {
+		t.Fatal(err)
+	}
+	replay, err := client.Pull(phone, restored, "", 8, false)
+	if err != nil || replay.Count() != 0 || replay.RejectedCount() != 1 || !strings.Contains(replay.LastError(), ErrSleepEnvelopeReplay.Error()) {
+		t.Fatalf("restored replay: %+v %v", replay, err)
+	}
+}
+
+func TestSleepIngressAckAfterLeaseRedelivery(t *testing.T) {
+	fr := newFakeSleepRelay(t)
+	phone, _ := NewIdentity()
+	otherPhone, _ := NewIdentity()
+	sender, _ := NewIdentity()
+	q, _ := NewSleepIngressQueue(8, 256)
+	defer q.Stop()
+	if err := q.AddTrustedSender(sender.id.SignPub); err != nil {
+		t.Fatal(err)
+	}
+	client, _ := NewSleepIngressClient(fr.srv.URL, "acct_lease", "dev_lease", 5000)
+	post := func(payload string) {
+		t.Helper()
+		sealed, err := SealSleepEnvelopeSigned(q.PublicKey(), sender, []byte(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := client.PostEnvelope(sender, sealed); err != nil {
+			t.Fatal(err)
+		}
+	}
+	post("first")
+	first, err := client.Pull(phone, q, "", 8, false)
+	if err != nil || first.Count() != 1 {
+		t.Fatalf("consumer A pull: %+v %v", first, err)
+	}
+	digest := first.EnvelopeDigest(0)
+	if err := q.ReleaseRelayLease(digest); err != nil {
+		t.Fatal(err)
+	}
+	second, err := client.Pull(phone, q, "", 8, false)
+	if err != nil || second.Count() != 1 || second.EnvelopeDigest(0) != digest {
+		t.Fatalf("consumer B redelivery: %+v %v", second, err)
+	}
+	if err := q.AckRelay(phone, fr.srv.URL, "acct_lease", "dev_lease", digest, 5000); err != nil {
+		t.Fatalf("consumer A ACK: %v", err)
+	}
+	if err := q.AckRelay(phone, fr.srv.URL, "acct_lease", "dev_lease", second.EnvelopeDigest(0), 5000); err != nil {
+		t.Fatalf("consumer B ACK: %v", err)
+	}
+	fr.mu.Lock()
+	acked := len(fr.acked)
+	fr.mu.Unlock()
+	if acked != 1 {
+		t.Fatalf("repeated ACK sent to relay: got %d acknowledgements", acked)
+	}
+	post("second")
+	pending, err := client.Pull(phone, q, "", 8, false)
+	if err != nil || pending.Count() != 1 {
+		t.Fatalf("pending pull: %+v %v", pending, err)
+	}
+	mixed := digest + "," + pending.EnvelopeDigest(0)
+	if err := q.AckRelay(otherPhone, fr.srv.URL, "acct_lease", "dev_lease", mixed, 5000); err == nil {
+		t.Fatal("wrong identity ACK of unconsumed digest succeeded")
+	}
+	if err := q.AckRelay(phone, fr.srv.URL, "acct_lease", "dev_lease", mixed, 5000); err != nil {
+		t.Fatalf("mixed consumed and pending ACK: %v", err)
+	}
+}
+
+func TestSleepIngressStateClampsFutureTimestamp(t *testing.T) {
+	q, err := NewSleepIngressQueue(8, 256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Stop()
+	var digest [sha256.Size]byte
+	digest[0] = 1
+	state := sleepIngressState{Version: 2, PrivateKey: q.PrivateKey(), Consumed: []sleepIngressConsumed{{
+		Digest: ident.B64.EncodeToString(digest[:]), At: time.Now().Add(24 * time.Hour).UnixMilli(),
+	}}}
+	raw, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := time.Now().UnixMilli()
+	restored, err := SleepIngressQueueFromState(raw, 8, 256)
+	if err != nil {
+		t.Fatalf("restore future timestamp: %v", err)
+	}
+	defer restored.Stop()
+	after := time.Now().UnixMilli()
+	if !bytes.Equal(restored.PublicKey(), q.PublicKey()) || !restored.isDigestSeenLocked(digest) {
+		t.Fatal("restore lost key or consumed digest")
+	}
+	if at := restored.seenAt[digest]; at < before || at > after {
+		t.Fatalf("timestamp not clamped to restore time: %d outside [%d, %d]", at, before, after)
+	}
+}
+
+func TestSleepIngressConcurrentPullLeasesOnce(t *testing.T) {
+	fr := newFakeSleepRelay(t)
+	phone, _ := NewIdentity()
+	sender, _ := NewIdentity()
+	q, _ := NewSleepIngressQueue(8, 256)
+	defer q.Stop()
+	if err := q.AddTrustedSender(sender.id.SignPub); err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := SealSleepEnvelopeSigned(q.PublicKey(), sender, []byte("concurrent"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, _ := NewSleepIngressClient(fr.srv.URL, "acct_concurrent", "dev_concurrent", 5000)
+	if _, err := client.PostEnvelope(sender, sealed); err != nil {
+		t.Fatal(err)
+	}
+	start := make(chan struct{})
+	type outcome struct {
+		count int
+		err   error
+	}
+	out := make(chan outcome, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			<-start
+			res, err := client.Pull(phone, q, "", 8, false)
+			if err != nil {
+				out <- outcome{err: err}
+				return
+			}
+			out <- outcome{count: res.Count()}
+		}()
+	}
+	close(start)
+	a, b := <-out, <-out
+	if a.err != nil || b.err != nil || a.count+b.count != 1 {
+		t.Fatalf("concurrent results: %+v %+v", a, b)
+	}
+}
+
+func TestSleepIngressRestartBeforeAckRedelivers(t *testing.T) {
+	fr := newFakeSleepRelay(t)
+	phone, _ := NewIdentity()
+	sender, _ := NewIdentity()
+	q, _ := NewSleepIngressQueue(8, 256)
+	defer q.Stop()
+	if err := q.AddTrustedSender(sender.id.SignPub); err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := SealSleepEnvelopeSigned(q.PublicKey(), sender, []byte("restart"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, _ := NewSleepIngressClient(fr.srv.URL, "acct_restart", "dev_restart", 5000)
+	if _, err := client.PostEnvelope(sender, sealed); err != nil {
+		t.Fatal(err)
+	}
+	first, err := client.Pull(phone, q, "", 8, false)
+	if err != nil || first.Count() != 1 {
+		t.Fatalf("first: %+v %v", first, err)
+	}
+	state, err := q.ExportState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := SleepIngressQueueFromState(state, 8, 256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Stop()
+	if err := restored.AddTrustedSender(sender.id.SignPub); err != nil {
+		t.Fatal(err)
+	}
+	retry, err := client.Pull(phone, restored, "", 8, false)
+	if err != nil || retry.Count() != 1 || retry.EnvelopeDigest(0) != first.EnvelopeDigest(0) {
+		t.Fatalf("restart retry: %+v %v", retry, err)
+	}
+}
+
+func TestSleepIngressStateBoundsAndExpiry(t *testing.T) {
+	q, err := NewSleepIngressQueue(8, 256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Stop()
+	var old, recent [sha256.Size]byte
+	old[0], recent[0] = 1, 2
+	state := sleepIngressState{Version: 2, PrivateKey: q.PrivateKey(), Consumed: []sleepIngressConsumed{
+		{Digest: ident.B64.EncodeToString(old[:]), At: time.Now().Add(-sleepIngressConsumedTTL - time.Hour).UnixMilli()},
+		{Digest: ident.B64.EncodeToString(recent[:]), At: time.Now().UnixMilli()},
+	}}
+	raw, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := SleepIngressQueueFromState(raw, 8, 256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Stop()
+	if restored.isDigestSeenLocked(old) || !restored.isDigestSeenLocked(recent) {
+		t.Fatal("expired digest retained or recent digest lost")
+	}
+	state.Consumed = make([]sleepIngressConsumed, maxSleepSeenDigests+1)
+	raw, err = json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SleepIngressQueueFromState(raw, 8, 256); err == nil {
+		t.Fatal("oversized digest set accepted")
+	}
+	if _, err := SleepIngressQueueFromState(bytes.Repeat([]byte("x"), maxSleepIngressStateBytes+1), 8, 256); err == nil {
+		t.Fatal("oversized state accepted")
+	}
 }

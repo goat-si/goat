@@ -1,0 +1,41 @@
+import { expect, test } from "@playwright/test";
+
+test("Enter sends the latest query when the suggestion menu has not rerendered", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?fake=1NEM-1");
+  await page.getByTestId("sidebar-settled-shelf-toggle").click();
+  await page.locator('[data-sidebar-row="goat2-local:t-copy"][data-testid=sidebar-row-card]').click();
+  const input = page.locator('[data-chat-column] [role="textbox"][aria-label="Message"]');
+  const timeline = page.locator('[data-timeline="t-copy"]');
+  await expect(timeline).toBeVisible();
+  await input.fill("/model");
+  await expect(page.locator('[data-composer-trigger-menu="true"] [role="option"]').first()).toBeVisible();
+
+  // The document update and keydown run before React commits the new query's menu.
+  await input.evaluate((element) => {
+    const editor = (element as HTMLElement & { editor: { commands: { insertContent: (text: string) => void } } }).editor;
+    editor.commands.insertContent("-unmatched-query");
+    element.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 13, bubbles: true, cancelable: true }));
+  });
+  await expect(timeline).toContainText("/model-unmatched-query");
+});
+
+test("Enter right after picking a suggestion with Enter sends the message", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?fake=1NEM-1");
+  await page.getByTestId("sidebar-settled-shelf-toggle").click();
+  await page.locator('[data-sidebar-row="goat2-local:t-copy"][data-testid=sidebar-row-card]').click();
+  const input = page.locator('[data-chat-column] [role="textbox"][aria-label="Message"]');
+  const timeline = page.locator('[data-timeline="t-copy"]');
+  await expect(timeline).toBeVisible();
+  await input.click();
+  await input.pressSequentially("check $goat-do");
+  await expect(page.locator('[data-composer-trigger-menu="true"] [role="option"]').first()).toBeVisible();
+  // Pick with Enter, then a second Enter 100 ms later sends (GOAT 1 sends; a 500 ms guard swallowed it).
+  await input.press("Enter");
+  await expect(page.locator('[data-composer-trigger-menu="true"]')).toHaveCount(0);
+  await page.waitForTimeout(100);
+  await input.press("Enter");
+  await expect(timeline).toContainText("goat-docs");
+  await expect(input).toHaveText("");
+});

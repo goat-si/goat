@@ -439,6 +439,7 @@ type MessagesTimelineRowContent =
       status: TurnFoldStatus;
       duration: string | null;
       expanded: boolean;
+      turnDiffSummary?: TurnDiffSummary | undefined;
     }
   | {
       kind: "attempt-fold";
@@ -474,7 +475,6 @@ type MessagesTimelineRowContent =
       suppressEmptyResponse?: boolean;
       showAssistantCopyButton: boolean;
       assistantCopyStreaming: boolean;
-      assistantTurnDiffSummary?: TurnDiffSummary | undefined;
       revertTurnCount?: number | undefined;
     }
   | {
@@ -1223,12 +1223,7 @@ export function deriveMessagesTimelineRows(input: {
       embeddedResultRunIds.add(entry.runId);
     }
   }
-  const turnDiffSummaryByAssistantMessageId = new Map<MessageId, TurnDiffSummary>();
-  for (const summary of input.turnDiffSummaries) {
-    if (summary.assistantMessageId) {
-      turnDiffSummaryByAssistantMessageId.set(summary.assistantMessageId, summary);
-    }
-  }
+  const turnDiffSummaryByRunId = new Map(input.turnDiffSummaries.map((summary) => [summary.runId, summary]));
   const unsettledRunId = deriveUnsettledRunId(input.latestRun ?? null, input.runningRunId ?? null);
   const revertTurnCountByUserMessageId = input.supportsConversationRollback
     ? deriveRevertTurnCountByUserMessageId({
@@ -1496,6 +1491,7 @@ export function deriveMessagesTimelineRows(input: {
     );
   };
 
+  const runsWithFold = new Set([...foldsByAnchorEntryId.values()].map((fold) => fold.runId));
   for (let index = 0; index < timelineEntries.length; index += 1) {
     const timelineEntry = timelineEntries[index];
     if (!timelineEntry) {
@@ -1518,6 +1514,18 @@ export function deriveMessagesTimelineRows(input: {
     }
 
     const turnFold = foldsByAnchorEntryId.get(timelineEntry.id);
+    const entryRunId = timelineEntryRunId(timelineEntry);
+    const summaryWithoutFold = entryRunId === null || runsWithFold.has(entryRunId)
+      ? undefined : turnDiffSummaryByRunId.get(entryRunId);
+    if (entryRunId !== null && summaryWithoutFold && summaryWithoutFold.files.length > 0 &&
+        !(timelineEntry.kind === "message" && timelineEntry.message.role === "user")) {
+      runsWithFold.add(entryRunId);
+      nextRows.push({
+        kind: "turn-fold", id: `turn-fold:${entryRunId}`, createdAt: timelineEntry.createdAt,
+        runId: entryRunId, status: input.latestRun?.runId === entryRunId && input.latestRun.status === "interrupted" ? "stopped" : "worked", duration: null,
+        expanded: input.expandedRunIds?.has(entryRunId) ?? false, turnDiffSummary: summaryWithoutFold,
+      });
+    }
     if (turnFold) {
       const deferredWorkItemIds = [...turnFold.entryIds].flatMap((entryId) => {
         const entry = timelineEntryById.get(entryId);
@@ -1536,6 +1544,7 @@ export function deriveMessagesTimelineRows(input: {
         status: turnFold.status,
         duration: turnFold.duration,
         expanded: input.expandedRunIds?.has(turnFold.runId) ?? false,
+        turnDiffSummary: turnDiffSummaryByRunId.get(turnFold.runId),
       });
     }
 
@@ -1892,10 +1901,6 @@ export function deriveMessagesTimelineRows(input: {
         embeddedResultRunIds.has(timelineEntry.message.runId),
       showAssistantCopyButton: showAssistantMeta,
       assistantCopyStreaming: timelineEntry.message.streaming || assistantResponseStillInProgress,
-      assistantTurnDiffSummary:
-        timelineEntry.message.role === "assistant"
-          ? turnDiffSummaryByAssistantMessageId.get(timelineEntry.message.id)
-          : undefined,
       revertTurnCount:
         timelineEntry.message.role === "user"
           ? revertTurnCountByUserMessageId.get(timelineEntry.message.id)
@@ -2187,7 +2192,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       return (
         a.createdAt === bf.createdAt &&
         (a.kind === "turn-fold" && bf.kind === "turn-fold"
-          ? a.status === bf.status && a.duration === bf.duration
+          ? a.status === bf.status && a.duration === bf.duration && a.turnDiffSummary === bf.turnDiffSummary
           : a.kind === "attempt-fold" && bf.kind === "attempt-fold" && a.label === bf.label) &&
         a.expanded === bf.expanded &&
         anchors.length === nextAnchors.length &&
@@ -2297,7 +2302,6 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.suppressEmptyResponse === bm.suppressEmptyResponse &&
         a.showAssistantCopyButton === bm.showAssistantCopyButton &&
         a.assistantCopyStreaming === bm.assistantCopyStreaming &&
-        a.assistantTurnDiffSummary === bm.assistantTurnDiffSummary &&
         a.revertTurnCount === bm.revertTurnCount
       );
     }

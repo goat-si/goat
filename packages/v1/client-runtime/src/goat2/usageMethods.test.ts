@@ -22,11 +22,13 @@ import { aggregateThreadTokenUsage } from "@goat2/usage-model";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { Goat2PenConnectionTarget, type PreparedConnection } from "../connection/model.ts";
 import { makeGoat2RpcSession } from "./session.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
 import { buildUsageSummaryFromLedgerSnapshot } from "./usageMethods.ts";
+import { makeGoat2Wire } from "./wire.ts";
 
 const CHECKED_AT = "2026-12-01T12:00:00.000Z";
 const EMPTY_CAPS = {} as ProviderCapabilities;
@@ -796,8 +798,26 @@ it("preserves full host totals when >50 sessions are truncated on the wire and n
     pricedEventCount: 75,
     unpricedEventCount: 0,
   };
-  const modelA = { ...total75, eventCount: 45, inputTokens: 31_500, outputTokens: 13_500, totalTokens: 45_000, estimatedCostUsd: 45, effectiveCostUsd: 45, pricedEventCount: 45 };
-  const modelB = { ...total75, eventCount: 30, inputTokens: 21_000, outputTokens: 9_000, totalTokens: 30_000, estimatedCostUsd: 30, effectiveCostUsd: 30, pricedEventCount: 30 };
+  const modelA = {
+    ...total75,
+    eventCount: 45,
+    inputTokens: 31_500,
+    outputTokens: 13_500,
+    totalTokens: 45_000,
+    estimatedCostUsd: 45,
+    effectiveCostUsd: 45,
+    pricedEventCount: 45,
+  };
+  const modelB = {
+    ...total75,
+    eventCount: 30,
+    inputTokens: 21_000,
+    outputTokens: 9_000,
+    totalTokens: 30_000,
+    estimatedCostUsd: 30,
+    effectiveCostUsd: 30,
+    pricedEventCount: 30,
+  };
   const wire50Sessions = Array.from({ length: 50 }, (_, idx) => ({
     provider: "codex" as const,
     sessionId: `sess-${idx + 1}`,
@@ -822,15 +842,38 @@ it("preserves full host totals when >50 sessions are truncated on the wire and n
   };
   const snapshot: UsageLedgerSnapshot = {
     generatedAt: CHECKED_AT,
-    today: { window: "today", totals: emptyAgg, byProvider: [], byModel: [], byDay: [], bySession: [] },
+    today: {
+      window: "today",
+      totals: emptyAgg,
+      byProvider: [],
+      byModel: [],
+      byDay: [],
+      bySession: [],
+    },
     week7d: { ...bucket75, window: "week7d" },
     month30d: { ...bucket75, window: "month30d" },
     all: bucket75,
   };
+  const subscriptionHost = makeHostDouble({
+    subscriptions: { subscribe_usage: [{ type: "usage", snapshot }] },
+  });
+  const usageFrame = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const wire = yield* makeGoat2Wire(subscriptionHost.socket);
+        yield* wire.hello;
+        const frames = yield* Stream.runCollect(
+          wire.subscribe({ type: "subscribe_usage" }).pipe(Stream.take(1)),
+        );
+        return Array.from(frames)[0];
+      }),
+    ),
+  );
+  if (usageFrame?.type !== "usage") throw new Error("expected usage snapshot frame");
+
   const host = makeHostDouble({
     queryUsage: () => ({ type: "command_result", ok: true, value: { usageLedger: snapshot } }),
   });
-
   const summary = await Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
@@ -841,15 +884,46 @@ it("preserves full host totals when >50 sessions are truncated on the wire and n
       }),
     ),
   );
+  const projected = buildUsageSummaryFromLedgerSnapshot({
+    snapshot: usageFrame.snapshot,
+    hostId: "machine",
+    now: Date.parse(CHECKED_AT),
+    timeZone: "UTC",
+  });
   const merged = mergeUsage(
-    [{ environmentId: EnvironmentId.make("machine"), label: "Machine", summary }],
+    [{ environmentId: EnvironmentId.make("machine"), label: "Machine", summary: projected }],
     USAGE_CONTRACT_VERSION,
   );
   expect(merged.totalTokens).toBe(75_000);
   expect(merged.costUsd).toBeCloseTo(75, 6);
   expect(merged.records).toBe(75);
-  // Two model buckets (not split into synthetic 2x2=4 buckets).
-  expect(summary.buckets).toHaveLength(2);
+  expect(merged.daily.map(({ day, totalTokens }) => ({ day, totalTokens }))).toEqual([
+    { day: "2026-11-30", totalTokens: 30_000 },
+    { day: "2026-12-01", totalTokens: 45_000 },
+  ]);
+  expect(merged.models.map(({ model, totalTokens }) => ({ model, totalTokens }))).toEqual([
+    { model: "gpt-5.4", totalTokens: 45_000 },
+    { model: "gpt-5.4-mini", totalTokens: 30_000 },
+  ]);
+  expect(summary.buckets.map(({ day, model }) => ({ day, model }))).toEqual([
+    { day: "2026-11-30", model: "All models" },
+    { day: "2026-12-01", model: "All models" },
+  ]);
+  expect(projected.buckets).toEqual(summary.buckets);
+  const noDays = buildUsageSummaryFromLedgerSnapshot({
+    snapshot: { ...snapshot, all: { ...bucket75, byDay: [] } },
+    hostId: "machine",
+    now: Date.parse(CHECKED_AT),
+    timeZone: "UTC",
+  });
+  const noDaysMerged = mergeUsage(
+    [{ environmentId: EnvironmentId.make("machine"), label: "Machine", summary: noDays }],
+    USAGE_CONTRACT_VERSION,
+  );
+  expect(noDaysMerged.daily).toEqual([]);
+  expect(noDaysMerged.totalTokens).toBe(75_000);
+  expect(noDaysMerged.models.map(({ model }) => model)).toEqual(["gpt-5.4", "gpt-5.4-mini"]);
+  expect(noDays.sources[0]?.status).toBe("partial");
 });
 
 it("falls back to cached query_usage on refresh timeout without switching to subscribe_cards", async () => {
@@ -883,9 +957,30 @@ it("falls back to cached query_usage on refresh timeout without switching to sub
   };
   const cachedSnapshot: UsageLedgerSnapshot = {
     generatedAt: CHECKED_AT,
-    today: { window: "today", totals: emptyAgg, byProvider: [], byModel: [], byDay: [], bySession: [] },
-    week7d: { window: "week7d", totals: emptyAgg, byProvider: [], byModel: [], byDay: [], bySession: [] },
-    month30d: { window: "month30d", totals: emptyAgg, byProvider: [], byModel: [], byDay: [], bySession: [] },
+    today: {
+      window: "today",
+      totals: emptyAgg,
+      byProvider: [],
+      byModel: [],
+      byDay: [],
+      bySession: [],
+    },
+    week7d: {
+      window: "week7d",
+      totals: emptyAgg,
+      byProvider: [],
+      byModel: [],
+      byDay: [],
+      bySession: [],
+    },
+    month30d: {
+      window: "month30d",
+      totals: emptyAgg,
+      byProvider: [],
+      byModel: [],
+      byDay: [],
+      bySession: [],
+    },
     all: {
       window: "all",
       totals: agg,
@@ -983,7 +1078,14 @@ it("never reports tokens outside the requested window for 24h, historical, or em
   };
   const snapshot: UsageLedgerSnapshot = {
     generatedAt: "2026-12-02T12:00:00.000Z",
-    today: { window: "today", totals: emptyAgg, byProvider: [], byModel: [], byDay: [], bySession: [] },
+    today: {
+      window: "today",
+      totals: emptyAgg,
+      byProvider: [],
+      byModel: [],
+      byDay: [],
+      bySession: [],
+    },
     week7d: weekBucket,
     month30d: { ...weekBucket, window: "month30d" },
     all: { ...weekBucket, window: "all" },
@@ -1005,7 +1107,9 @@ it("never reports tokens outside the requested window for 24h, historical, or em
     USAGE_CONTRACT_VERSION,
   );
   expect(weekMerged.totalTokens).toBe(7_000);
-  expect(weekSummary.buckets.map((b) => b.model).sort()).toEqual([
+  expect(weekSummary.buckets.map((b) => b.day)).toEqual(days);
+  expect(weekSummary.buckets.every((b) => b.model === "All models")).toBe(true);
+  expect(weekMerged.models.map((b) => b.model).sort()).toEqual([
     "claude-opus-4-6",
     "claude-sonnet-4-6",
   ]);
@@ -1202,9 +1306,30 @@ it("selects quarter90d and applies modelFilter on buildUsageSummaryFromLedgerSna
   };
   const snapshot: UsageLedgerSnapshot = {
     generatedAt: "2026-12-01T12:00:00.000Z",
-    today: { window: "today", totals: emptyAgg, byProvider: [], byModel: [], byDay: [], bySession: [] },
-    week7d: { window: "week7d", totals: emptyAgg, byProvider: [], byModel: [], byDay: [], bySession: [] },
-    month30d: { window: "month30d", totals: emptyAgg, byProvider: [], byModel: [], byDay: [], bySession: [] },
+    today: {
+      window: "today",
+      totals: emptyAgg,
+      byProvider: [],
+      byModel: [],
+      byDay: [],
+      bySession: [],
+    },
+    week7d: {
+      window: "week7d",
+      totals: emptyAgg,
+      byProvider: [],
+      byModel: [],
+      byDay: [],
+      bySession: [],
+    },
+    month30d: {
+      window: "month30d",
+      totals: emptyAgg,
+      byProvider: [],
+      byModel: [],
+      byDay: [],
+      bySession: [],
+    },
     quarter90d: q90Bucket,
     all: { ...q90Bucket, window: "all" },
   };
@@ -1223,9 +1348,20 @@ it("selects quarter90d and applies modelFilter on buildUsageSummaryFromLedgerSna
     },
   });
 
-  expect(filtered.buckets).toHaveLength(1);
-  expect(filtered.buckets[0]?.model).toBe("claude-opus-4-6");
-  expect(filtered.buckets[0]?.totals.uncachedInputTokens).toBe(2_100);
+  expect(filtered.buckets).toHaveLength(0);
+  expect(filtered.periodModels).toHaveLength(1);
+  expect(filtered.periodModels?.[0]?.model).toBe("claude-opus-4-6");
+  expect(filtered.periodModels?.[0]?.totals.uncachedInputTokens).toBe(2_100);
+  const merged = mergeUsage(
+    [{ environmentId: EnvironmentId.make("machine"), label: "Machine", summary: filtered }],
+    USAGE_CONTRACT_VERSION,
+  );
+  expect(merged.totalTokens).toBe(3_000);
+  expect(merged.daily).toEqual([]);
+  expect(merged.models.map(({ model, totalTokens }) => ({ model, totalTokens }))).toEqual([
+    { model: "claude-opus-4-6", totalTokens: 3_000 },
+  ]);
+  expect(filtered.sources[0]?.status).toBe("partial");
   expect(filtered.modelFilter).toEqual({
     include: [{ provider: "claude", model: "claude-opus-4-6" }],
   });

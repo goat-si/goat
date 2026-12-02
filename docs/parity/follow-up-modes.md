@@ -4,6 +4,8 @@ This is a source-reading specification of v1 admission, provider delivery, queue
 
 Pinned v1 commit: `916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4` (read-only export of that commit).
 
+GOAT 2 queue & promote policy (implemented): child-completion wakes queued during a run take priority and coalesce into one subsequent wake run, followed immediately by the oldest queued human follow-up. A human steer remains eligible for the active run; Stop holds the queue. Promoting a queued message after Stop, while resend is pending, without a steerable active provider turn, or when the item is a child wake returns `steer_refused` without changing the queued input or writing `input.changed`. The UI explains a refusal and offers an explicit “Send on next turn” action; it does not resume automatically. See [queue policy](queue.md#goat-2-queue-policy-implemented).
+
 ## Rules
 
 ### R1. Wire and recorded input vocabulary

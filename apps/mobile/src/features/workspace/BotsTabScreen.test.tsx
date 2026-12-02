@@ -33,7 +33,14 @@ const mocks = vi.hoisted(() => ({
   },
   roster: {
     bots: [{ kind: "main" as const, profile: null }] as Array<
-      | { readonly kind: "main"; readonly profile: { readonly name: string; readonly environmentId?: string; readonly sessionThreadId?: string } | null }
+      | {
+          readonly kind: "main";
+          readonly profile: {
+            readonly name: string;
+            readonly environmentId?: string;
+            readonly sessionThreadId?: string;
+          } | null;
+        }
       | {
           readonly kind: "member";
           readonly profile: {
@@ -52,6 +59,27 @@ const mocks = vi.hoisted(() => ({
   inboxSummaryAtom: Symbol("inboxSummaryAtom"),
   threadsAtom: Symbol("threadsAtom"),
   allThreadShellsAtom: Symbol("allThreadShellsAtom"),
+}));
+
+vi.mock("../../components/ui/Chip", () => ({
+  Chip: (props: {
+    label: string;
+    leadingContent?: ReactNode;
+    selected?: boolean;
+    glass?: boolean;
+    trailingIcon?: string;
+    maxFontSizeMultiplier?: number;
+  }) => (
+    <span
+      data-chip-glass={String(props.glass)}
+      data-chip-selected={String(props.selected)}
+      data-font-scale={props.maxFontSizeMultiplier}
+    >
+      {props.leadingContent}
+      {props.label}
+      <span data-symbol={props.trailingIcon} />
+    </span>
+  ),
 }));
 
 vi.mock("react-native", () => ({
@@ -481,6 +509,7 @@ describe("BotsTabScreen live production data", () => {
     const text = host.textContent ?? "";
 
     expect(text).toContain("Pair your GOAT machine");
+    expect(text).toContain("Settings → Machines → Devices, select Pair a device");
     const scanButton = host.querySelector(
       'button[aria-label="Scan pairing QR code"]',
     ) as HTMLButtonElement | null;

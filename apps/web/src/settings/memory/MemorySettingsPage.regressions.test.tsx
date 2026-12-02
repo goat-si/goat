@@ -72,7 +72,7 @@ function makeLegacyStatus(overrides?: Partial<MemoryStatusSnapshot>): MemoryStat
 describe("Settings > Memory P1/P2 regression proofs", () => {
   it("P1-4: memoryStyles.css forces !important on :focus-visible outline and outline-offset so inline all: unset never hides focus rings", () => {
     const css = fs.readFileSync(path.resolve(__dirname, "./memoryStyles.css"), "utf8");
-    expect(css).toMatch(/:focus-visible[\s\S]*outline:\s*2px solid var\(--goat2-focus-ring,\s*#2F6FED\)\s*!important;/);
+    expect(css).toMatch(/:focus-visible[\s\S]*outline:\s*2px solid var\(--goat2-focus-ring\)\s*!important;/);
     expect(css).toMatch(/:focus-visible[\s\S]*outline-offset:\s*2px\s*!important;/);
   });
 

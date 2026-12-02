@@ -245,6 +245,7 @@ async fn mcp_memory_tools_full_lifecycle_and_optimistic_concurrency() {
                 project_key: Some("goat-core".into()),
                 thread_id: None,
                 limit: Some(10),
+                scope_environment_id: None,
             },
         )
         .await
@@ -287,6 +288,7 @@ async fn mcp_memory_tools_full_lifecycle_and_optimistic_concurrency() {
                 project_key: None,
                 thread_id: None,
                 limit: Some(10),
+                scope_environment_id: None,
             },
         )
         .await
@@ -467,6 +469,7 @@ async fn server_side_ceilings_disabled_toggle_and_thread_isolation_enforced() {
                 project_key: None,
                 thread_id: None,
                 limit: Some(10),
+                scope_environment_id: None,
             },
         )
         .await
@@ -508,6 +511,7 @@ async fn server_side_ceilings_disabled_toggle_and_thread_isolation_enforced() {
                 project_key: None,
                 thread_id: None,
                 limit: None,
+                scope_environment_id: None,
             },
         )
         .await

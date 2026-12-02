@@ -294,8 +294,7 @@ pub fn worktree_and_disk(listed: impl Fn(&str) -> bool) -> Option<String> {
 }
 
 /// Pull-request workflow section (ported from v1 `GOAT_PULL_REQUEST_INSTRUCTIONS`), gated
-/// strictly on the implemented `pull_request.*` paths this host serves (`pull_request.watch` and
-/// `pull_request.unwatch` remain unwired stubs and are intentionally omitted).
+/// strictly on the implemented `pull_request.*` paths this host serves.
 pub fn pull_requests(listed: impl Fn(&str) -> bool) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
     if listed("pull_request.link") {
@@ -303,6 +302,9 @@ pub fn pull_requests(listed: impl Fn(&str) -> bool) -> Option<String> {
             "Link each PR you create, take over, or push to with `pull_request.link` (full URL, each stack layer). If linking fails, say so. Skip PRs you only read or review."
                 .to_owned(),
         );
+    }
+    if listed("pull_request.watch") && listed("pull_request.unwatch") {
+        parts.push("Call `pull_request.watch` when asked to monitor a PR or when work waits on checks or reviews; end the turn and wait for a wake. Call `pull_request.unwatch` when handing the work back. Children do not watch.".to_owned());
     }
     let read_paths: Vec<&str> = [
         "pull_request.list",
@@ -349,6 +351,7 @@ const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
             "thread.status",
             "thread.read",
             "thread.diff",
+            "thread.turn_diff",
             "thread.list",
             "thread.search",
             "thread.send",
@@ -442,6 +445,8 @@ const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
             "terminal.clear",
             "terminal.restart",
             "terminal.close",
+            "html.list",
+            "html.preview",
             "html.render",
             "attachment.prepare_upload",
             "attachment.pending_list",
@@ -509,6 +514,8 @@ const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
             "environment.usage",
             "provider.list",
             "provider.check",
+            "provider.diagnose",
+            "provider.addable_list",
             "provider.set_enabled",
             "provider.update",
             "provider.set_default",
@@ -556,7 +563,6 @@ pub fn mcp_catalog_with_options(
         group.paths.iter().copied().any(|path| match path {
             "screen.run" => include_screen && listed(path),
             "code.run" => include_code_mode && listed(path),
-            "pull_request.watch" | "pull_request.unwatch" => false,
             _ => listed(path),
         })
     });
@@ -1178,6 +1184,7 @@ mod tests {
             "request.ask",
             "environment.settings_read",
             "environment.settings_update",
+            "html.preview",
             "html.render",
             "decision.request",
             "docs.search",
@@ -1189,12 +1196,10 @@ mod tests {
                 "real surface should include `{expected}`: {real}"
             );
         }
-        for unlisted in ["memory.recall", "html.preview"] {
-            assert!(
-                !real.contains(unlisted),
-                "real surface must not include unlisted `{unlisted}`: {real}"
-            );
-        }
+        assert!(
+            !real.contains("memory.recall"),
+            "real surface must not include unlisted `memory.recall`: {real}"
+        );
     }
 
     #[test]
@@ -1403,15 +1408,15 @@ mod tests {
         assert!(minimal.contains("worktree.status"));
         assert!(minimal.contains("worktree.handoff"));
         assert!(minimal.contains("pull_request.link"));
-        assert!(!minimal.contains("pull_request.watch"));
-        assert!(!minimal.contains("pull_request.unwatch"));
+        assert!(minimal.contains("pull_request.watch"));
+        assert!(minimal.contains("pull_request.unwatch"));
         assert!(minimal.contains("pull_request.list"));
         assert!(minimal.contains("pull_request.read"));
         assert!(minimal.contains("pull_request.checks"));
         assert!(minimal.contains("pull_request.activity"));
         // Never claims unlisted tools, session-disabled cell tools or unimplemented worktree isolation options.
         assert!(!minimal.contains("memory.recall"));
-        assert!(!minimal.contains("html.preview"));
+        assert!(minimal.contains("html.preview"));
         assert!(!minimal.contains("`screen.run`"));
         assert!(!minimal.contains("`code.run`"));
         // MCP-3b serves decision.request, so its lane rule is listed.
@@ -1549,17 +1554,10 @@ mod tests {
         for path in &catalog_paths {
             if path.starts_with("pull_request.") {
                 let needle = format!("`{path}`");
-                if matches!(path.as_str(), "pull_request.watch" | "pull_request.unwatch") {
-                    assert!(
-                        !pr_section.contains(&needle),
-                        "pull_requests() must omit unwired stub `{path}`"
-                    );
-                } else {
-                    assert!(
-                        pr_section.contains(&needle),
-                        "pull_requests() missing implemented path `{path}`"
-                    );
-                }
+                assert!(
+                    pr_section.contains(&needle),
+                    "pull_requests() missing implemented path `{path}`"
+                );
             }
         }
 
@@ -1889,25 +1887,11 @@ mod tests {
             memory_block: None,
         };
         let composed = compose_session_instructions(&full_ctx, crate::mcp::listed);
-        for broken in [
-            "pull_request.watch",
-            "pull_request.unwatch",
-            "goat_pull_request_watch",
-            "goat_pull_request_unwatch",
-        ] {
-            assert!(
-                !live_prs.contains(broken),
-                "pull_requests() must not advise broken stub `{broken}`: {live_prs}"
-            );
-            assert!(
-                !live_catalog.contains(broken),
-                "mcp_catalog() must not advertise broken stub `{broken}`: {live_catalog}"
-            );
-            assert!(
-                !composed.contains(broken),
-                "compose_session_instructions() must not advise broken stub `{broken}`"
-            );
+        for path in ["pull_request.watch", "pull_request.unwatch"] {
+            assert!(live_prs.contains(path));
+            assert!(composed.contains(path));
         }
+        assert!(live_catalog.contains("goat_describe"));
 
         // Dead `listed("memory.recall")` branch removed; `memory.search` is the canonical listed path.
         let all = orchestration(|_| true);

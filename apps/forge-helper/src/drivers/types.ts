@@ -1,7 +1,7 @@
 import type { PullRequestSummary } from "@goat2/contracts-rs";
 
 import type {
-  CredentialSnapshot, ForgeProviderStatus, PullRequestDetail, PullRequestKey, Pause,
+  CredentialSnapshot, ForgeProviderStatus, PullRequestActivity, PullRequestDetail, PullRequestKey, Pause,
 } from "../protocol.ts";
 import type { ProviderRuntime } from "./runtime.ts";
 
@@ -26,6 +26,7 @@ export interface ProviderAdapter {
   status(request: ProviderStatusRequest, signal: AbortSignal): Promise<ForgeProviderStatus>;
   getPullRequest(key: PullRequestKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<PullRequestSummary>;
   getPullRequestDetail(key: PullRequestKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<PullRequestDetail>;
+  getPullRequestActivity?(key: PullRequestKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<PullRequestActivity>;
 }
 
 /** Called once per helper generation; build the v1 driver through runtime.build. */

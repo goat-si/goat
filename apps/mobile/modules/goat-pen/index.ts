@@ -141,9 +141,12 @@ export interface SleepDrainResult {
   lastError: string;
 }
 export interface SleepRelayPulledItem {
+  /** Queue handle that leased this item; pass it to the v2 ACK. */
+  handleId: string;
   id: string;
   payload: string;
   senderPub: string;
+  /** Stable idempotency key. Atomically persist this digest with the applied payload before ACK. */
   envelopeDigest: string;
 }
 export type SleepRelayItem = SleepRelayPulledItem;
@@ -151,8 +154,7 @@ export interface SleepRelayPullResult {
   items: SleepRelayPulledItem[];
   /**
    * Envelope IDs rejected during decrypt/auth/replay validation.
-   * Do NOT acknowledge rejectedIds blindly: with autoAck=false, an unacknowledged
-   * envelope redelivered in the same process session is flagged as a replay until restart.
+   * Do not acknowledge rejected IDs blindly.
    */
   rejectedIds: string[];
   rejectedCount: number;
@@ -175,10 +177,13 @@ export interface PullSleepIngressOptions {
   deviceId: string;
   cursor?: string;
   limit?: number;
+  /** At-most-once: ACK happens before this result reaches the consumer. Prefer manual ACK. */
   autoAck?: boolean;
   timeoutMs?: number;
 }
 export interface AckSleepIngressOptions {
+  /** With a handle, ackIds are envelope digests and ACK is bound to this queue (v2). */
+  handleId?: string;
   noiseKey: string;
   baseUrl: string;
   accountId: string;
@@ -231,6 +236,11 @@ interface NativePen {
   drainSleepIngress(handleId: string): Promise<string>;
   pullSleepIngressFromRelay(options: { handleId: string; noiseKey: string; baseUrl: string; accountId: string; deviceId: string; cursor: string; limit: number; autoAck: boolean; timeoutMs: number }): Promise<string>;
   ackSleepIngressRelay(options: { noiseKey: string; baseUrl: string; accountId: string; deviceId: string; ackIdsCsv: string; timeoutMs: number }): Promise<void>;
+  ackSleepIngressRelayV2?(options: { handleId: string; noiseKey: string; baseUrl: string; accountId: string; deviceId: string; ackIdsCsv: string; timeoutMs: number }): Promise<void>;
+  sleepIngressAckVersion?(): Promise<number>;
+  exportSleepIngressState?(handleId: string): Promise<string>;
+  setSleepIngressLeaseDuration?(handleId: string, durationMs: number): Promise<void>;
+  releaseSleepIngressLease?(handleId: string, digest: string): Promise<void>;
   postSealedSleepEnvelope(options: { noiseKey: string; baseUrl: string; accountId: string; deviceId: string; envelope: string; timeoutMs: number }): Promise<string>;
   sealSleepEnvelope(recipientPub: string, plaintext: string): Promise<string>;
   sealSleepEnvelopeSigned(recipientPub: string, noiseKey: string, plaintext: string): Promise<string>;
@@ -935,6 +945,40 @@ export function restoreSleepIngress(privateKey: string, maxDepth = 64, maxPayloa
   return native.restoreSleepIngress(privateKey, maxDepth, maxPayload);
 }
 
+/** Version 2 supports leased digest IDs, queue-bound ACK and exported replay state. */
+export function sleepIngressAckVersion(): Promise<number> {
+  return native.sleepIngressAckVersion?.() ?? Promise.resolve(1);
+}
+
+/** Contains private key material. Store securely after ACK; replay history is capped at 4096 digests and 30 days. */
+export function exportSleepIngressState(handleId: string): Promise<string> {
+  if (!handleId) throw new TypeError("handleId is required");
+  if (!native.exportSleepIngressState) throw new Error("sleep ingress ACK v2 is unavailable");
+  return native.exportSleepIngressState(handleId);
+}
+
+export function restoreSleepIngressState(state: string, maxDepth = 64, maxPayload = 16384): Promise<RestoredSleepIngressHandle> {
+  checkBase64Url(state, "sleep ingress state");
+  if (!Number.isInteger(maxDepth) || maxDepth < 1 || maxDepth > 256) throw new RangeError("maxDepth must be 1..256");
+  if (!Number.isInteger(maxPayload) || maxPayload < 1 || maxPayload > 65536) throw new RangeError("maxPayload must be 1..65536");
+  if (!native.exportSleepIngressState) throw new Error("sleep ingress ACK v2 is unavailable");
+  return native.restoreSleepIngress(state, maxDepth, maxPayload);
+}
+
+export function setSleepIngressLeaseDuration(handleId: string, durationMs: number): Promise<void> {
+  if (!handleId) throw new TypeError("handleId is required");
+  if (!Number.isInteger(durationMs) || durationMs < 0 || durationMs > 3600000) throw new RangeError("durationMs must be 0..3600000");
+  if (!native.setSleepIngressLeaseDuration) throw new Error("sleep ingress ACK v2 is unavailable");
+  return native.setSleepIngressLeaseDuration(handleId, durationMs);
+}
+
+export function releaseSleepIngressLease(handleId: string, digest: string): Promise<void> {
+  if (!handleId) throw new TypeError("handleId is required");
+  checkKey(digest, 32);
+  if (!native.releaseSleepIngressLease) throw new Error("sleep ingress ACK v2 is unavailable");
+  return native.releaseSleepIngressLease(handleId, digest);
+}
+
 export function addSleepIngressTrustedSender(handleId: string, ed25519Pub: string): Promise<void> {
   if (!handleId) throw new TypeError("handleId is required");
   checkKey(ed25519Pub, 32);
@@ -982,9 +1026,13 @@ export function pullSleepIngressFromRelay(options: PullSleepIngressOptions): Pro
     limit,
     autoAck: options.autoAck ?? false,
     timeoutMs,
-  }).then((raw) => JSON.parse(raw) as SleepRelayPullResult);
+  }).then((raw) => {
+    const result = JSON.parse(raw) as SleepRelayPullResult;
+    return { ...result, items: result.items.map((item) => ({ ...item, handleId: options.handleId })) };
+  });
 }
 
+/** Without a handle, the legacy native ACK is used; v2 native modules reject it clearly. */
 export function ackSleepIngressRelay(options: AckSleepIngressOptions): Promise<void> {
   checkKey(options.noiseKey, 32);
   checkHttpBaseUrl(options.baseUrl, "sleep ingress baseUrl");
@@ -999,14 +1047,21 @@ export function ackSleepIngressRelay(options: AckSleepIngressOptions): Promise<v
     }
   }
   const timeoutMs = checkTimeout(options.timeoutMs);
-  return native.ackSleepIngressRelay({
+  const args = {
     noiseKey: options.noiseKey,
     baseUrl: options.baseUrl.trim(),
     accountId: options.accountId,
     deviceId: options.deviceId,
     ackIdsCsv: options.ackIds.join(","),
     timeoutMs,
-  });
+  };
+  if (options.handleId !== undefined) {
+    if (!options.handleId) throw new TypeError("handleId is required");
+    for (const id of options.ackIds) checkKey(id, 32);
+    if (!native.ackSleepIngressRelayV2) throw new Error("sleep ingress ACK v2 is unavailable");
+    return native.ackSleepIngressRelayV2({ ...args, handleId: options.handleId });
+  }
+  return native.ackSleepIngressRelay(args);
 }
 
 export function postSealedSleepEnvelope(options: PostSealedSleepEnvelopeOptions): Promise<SleepPostResult> {

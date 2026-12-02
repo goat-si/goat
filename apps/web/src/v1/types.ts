@@ -97,8 +97,15 @@ export interface ProposedPlan {
   readonly createdAt: string;
   readonly updatedAt: string;
 }
-export type TurnDiffFileChange = ThreadCheckpointSummary["files"][number];
-export type TurnDiffSummary = ThreadCheckpointSummary;
+export type TurnDiffFileChange = Omit<ThreadCheckpointSummary["files"][number], "additions" | "deletions"> & {
+  readonly additions?: number | undefined;
+  readonly deletions?: number | undefined;
+};
+export type TurnDiffTotals = { readonly count: number; readonly additions?: number | undefined; readonly deletions?: number | undefined };
+export type TurnDiffSummary = Omit<ThreadCheckpointSummary, "files" | "filesTotal"> & {
+  readonly files: ReadonlyArray<TurnDiffFileChange>;
+  readonly filesTotal?: TurnDiffTotals | undefined;
+};
 
 export type Project = EnvironmentProject;
 export type Thread = EnvironmentThreadShell;

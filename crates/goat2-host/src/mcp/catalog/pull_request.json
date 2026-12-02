@@ -80,7 +80,7 @@
     "name": "goat_pull_request_watch",
     "aliases": ["watch_pull_request"],
     "summary": "Watch a linked or specified pull request for updates",
-    "description": "Persist a watch subscription for a thread's linked pull request or an explicit PR URL and warm its forge surface when available.",
+    "description": "Watch a linked or specified pull request and wake the thread when checks finish, reviews or comments arrive, a conflict appears, or the pull request closes or merges.",
     "effect": "write",
     "capability": "none",
     "capabilityReason": "Subscribes this thread to pull request status updates without mutating remote repositories.",
@@ -106,7 +106,7 @@
         }
       }
     ],
-    "guide": "Start watching a pull request on your thread or a child thread. Pass url explicitly or omit url to watch the PR already linked to the thread. Reconcile with pull_request.list.",
+    "guide": "Pass url or omit it to watch the linked PR. GitHub activity is supported; other providers return unavailable. Read existing checks and comments first; a new watch starts from the current state. Watches survive host restarts and stop on merge, close, or unwatch. Reconcile with pull_request.list.",
     "annotations": {
       "title": "Watch a pull request",
       "idempotentHint": true,
@@ -225,8 +225,8 @@
   {
     "path": "pull_request.activity",
     "name": "goat_pull_request_activity",
-    "summary": "Read review decision and reviewer activity for a pull request",
-    "description": "Query the host forge backend for a pull request's review decision, state, timestamps, and reviewers.",
+    "summary": "Read pull request review and comment activity",
+    "description": "Read reviews, issue comments, review comments and checks from the host forge backend, including activity completeness flags.",
     "effect": "read",
     "requires": "thread",
     "inputSchema": {
@@ -251,7 +251,7 @@
         }
       }
     ],
-    "guide": "Inspect review status and reviewer activity for a pull request using url, repository + number, or the target thread's linked PR.",
+    "guide": "Inspect GitHub reviews, comments and checks using url, repository + number, or the target thread's linked PR. Other providers return unavailable. Truncation flags indicate that the activity is incomplete.",
     "annotations": {
       "title": "Read pull request activity",
       "idempotentHint": true,
