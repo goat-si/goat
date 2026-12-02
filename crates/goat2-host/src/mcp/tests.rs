@@ -5283,3 +5283,60 @@ async fn provider_diagnosis_argument_validation() {
         assert_eq!(result["error"]["reason"], "invalid_params", "{result}");
     }
 }
+
+#[test]
+fn memory_search_scope_v1_and_v2_decode() {
+    use goat2_contracts::MemoryScope;
+    let entry = entry("memory.search").unwrap();
+    let schema = jsonschema::validator_for(&entry["inputSchema"]).unwrap();
+    for scope in [
+        json!("thread"),
+        json!({"kind":"user"}),
+        json!({"kind":"project", "projectKey":{"kind":"repository", "groupingKey":"repo"}}),
+        json!({"kind":"thread", "thread":{"environmentId":"local", "threadId":"own"}}),
+    ] {
+        assert!(schema.is_valid(&json!({"query":"x", "scope":scope})));
+    }
+    for scope in [json!("user"), json!({"kind":"user"})] {
+        let args: api::MemorySearchArgs =
+            serde_json::from_value(json!({"query":"x", "scope":scope})).unwrap();
+        assert_eq!(args.scope, Some(MemoryScope::User));
+    }
+    for key in [
+        json!("repo"),
+        json!({"kind":"repository", "groupingKey":"repo"}),
+        json!({"kind":"explicit", "sharedProjectId":"repo"}),
+    ] {
+        let args: api::MemorySearchArgs = serde_json::from_value(
+            json!({"query":"x", "scope":{"kind":"project", "projectKey":key}}),
+        )
+        .unwrap();
+        assert_eq!(args.scope, Some(MemoryScope::Project));
+        assert_eq!(args.project_key.as_deref(), Some("repo"));
+    }
+    for thread in [
+        json!("own"),
+        json!({"environmentId":"local", "threadId":"own"}),
+    ] {
+        let args: api::MemorySearchArgs = serde_json::from_value(
+            json!({"query":"x", "scope":{"kind":"thread", "thread":thread, "projectKey":"repo"}}),
+        )
+        .unwrap();
+        assert_eq!(args.scope, Some(MemoryScope::Thread));
+        assert_eq!(args.thread_id.as_deref(), Some("own"));
+        assert_eq!(args.project_key.as_deref(), Some("repo"));
+    }
+    let args: api::MemorySearchArgs =
+        serde_json::from_value(json!({"query":"x", "scope":"thread", "threadId":"own"})).unwrap();
+    assert_eq!(args.thread_id.as_deref(), Some("own"));
+    assert!(
+        serde_json::from_value::<api::MemorySearchArgs>(
+            json!({"query":"x", "scope":{"kind":"thread", "thread":"other"}, "threadId":"own"})
+        )
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<api::MemorySearchArgs>(json!({"query":"x", "mode":"substring"}))
+            .is_err()
+    );
+}

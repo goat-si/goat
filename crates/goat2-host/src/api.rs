@@ -2700,7 +2700,7 @@ pub trait McpHost: Send + Sync + 'static {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AppearanceThemeReadArgs {}
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MemorySearchArgs {
     pub query: String,
@@ -2712,7 +2712,11 @@ pub struct MemorySearchArgs {
     pub thread_id: Option<String>,
     #[serde(default)]
     pub limit: Option<u32>,
+    #[serde(skip)]
+    pub scope_environment_id: Option<String>,
 }
+
+mod memory_search;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

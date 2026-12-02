@@ -11402,6 +11402,33 @@ mod mcp3b_contract_tests {
     }
 
     #[tokio::test]
+    async fn task_create_exposes_child_task_identity() {
+        let (_dir, host, _parent_id, caller) = make_host();
+        let args: crate::api::TaskCreateArgs = serde_json::from_value(json!({
+            "task": "Inspect the bounded task", "title": "Task identity", "clientRequestId": "task-shape"
+        })).unwrap();
+        let SurfaceResult::Ok { value, .. } = host.task_create(&caller, args).await else {
+            panic!("task.create failed")
+        };
+        let task_id = value["taskId"].as_str().expect("taskId");
+        assert_eq!(value["childThreadId"], task_id);
+        assert_eq!(value["started"]["childThreadId"], task_id);
+        assert_eq!(value["link"], value["started"]["link"]);
+        assert!(matches!(
+            host.task_read(
+                &caller,
+                TaskReadArgs {
+                    task_id: ThreadId::new(task_id),
+                    host: None
+                }
+            )
+            .await,
+            SurfaceResult::Ok { .. }
+        ));
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn task_read_and_task_cancel_operate_on_child_task() {
         let (dir, host, parent_id, caller) = make_host();
         let child_id = make_child(&host, &dir, &parent_id, "Bounded Task", None);

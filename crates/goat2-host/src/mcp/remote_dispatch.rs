@@ -1844,6 +1844,7 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
         model: t.model,
         options: t.options,
     });
+    let role = args.role;
     let input = ThreadStartMcpInput {
         task: args.task,
         title: args.title,
@@ -1851,7 +1852,7 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
         model: args.model,
         target,
         runtime_mode: args.runtime_mode,
-        role: args.role,
+        role,
         continue_from: args.continue_from,
         isolation: args.isolation,
         mode: args.mode.or(Some(StartMode::Async)),
@@ -1859,7 +1860,109 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
         client_request_id: args.client_request_id,
         machine: args.machine,
     };
-    crate::api::McpHost::thread_start(host, caller, input).await
+    let result = crate::api::McpHost::thread_start(host, caller, input).await;
+    let mut result = local_task_result(result, role);
+    if let SurfaceResult::Ok {
+        value: Value::Object(ref mut out),
+        ..
+    } = result
+        && out.get("deduplicated").and_then(Value::as_bool) == Some(true)
+        && out.get("released").is_none()
+        && out.get("wait").is_none()
+        && let Some(id) = out
+            .get("childThreadId")
+            .and_then(Value::as_str)
+            .map(ThreadId::new)
+        && !host.runtime_of(&id).is_some_and(|rt| rt.busy)
+        && let Some(card) = host.inner.store.card(&id)
+        && !matches!(card.status, ThreadStatus::Running | ThreadStatus::Queued)
+        && let Some(outcome) = card.latest_run_outcome
+    {
+        let status = match outcome {
+            goat2_contracts::LatestRunOutcome::StoppedByPerson => json!("cancelled"),
+            other => json!(other),
+        };
+        out.insert("status".into(), status);
+        out.remove("next");
+    }
+    result
+}
+
+// v1 apps/server/src/mcp/OrchestratorMcpService.ts:1280-1294,1337-1340;
+// packages/contracts/src/orchestratorMcp.ts:246-248. A local task is keyed by child thread ID.
+fn local_task_result(
+    mut result: SurfaceResult,
+    role: Option<goat2_contracts::ThreadStartMcpRole>,
+) -> SurfaceResult {
+    if let SurfaceResult::Ok {
+        value: Value::Object(ref mut out),
+        ..
+    } = result
+        && let Some(started) = out.get("started").and_then(Value::as_object).cloned()
+        && let Some(id) = started.get("childThreadId").cloned()
+    {
+        out.insert("taskId".into(), id.clone());
+        out.insert("childThreadId".into(), id);
+        for key in ["link", "providerInstanceId", "model", "options"] {
+            if let Some(value) = started.get(key) {
+                out.insert(key.into(), value.clone());
+            }
+        }
+        if let Some(role) = role {
+            out.insert("role".into(), json!(role));
+        }
+        let wait = out.get("wait").unwrap_or(&Value::Null);
+        let released = out
+            .get("released")
+            .or_else(|| wait.get("released"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let child_result = out.get("result").or_else(|| wait.get("result"));
+        let status = match released.as_deref() {
+            Some("completed") => child_result
+                .and_then(|r| r.get("status"))
+                .cloned()
+                .unwrap_or(json!("completed")),
+            Some("cancelled") => json!("cancelled"),
+            _ => json!("running"),
+        };
+        if let Some(run_id) = child_result.and_then(|r| r.get("childRunId")).cloned() {
+            out.insert("childRunId".into(), run_id);
+        }
+        out.insert("status".into(), status);
+        if !matches!(released.as_deref(), Some("completed" | "cancelled")) {
+            out.insert("next".into(), json!("Completion wakes this thread. Do not wait on it or poll it. Continue other work, and end your turn when none is left."));
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+#[test]
+fn task_create_v1_shape_preserves_started_and_wait_results() {
+    let started = json!({"childThreadId":"child-1", "link":"[Child](goat-thread://v1/child-1)", "providerInstanceId":"p", "model":"m"});
+    let SurfaceResult::Ok { value, .. } =
+        local_task_result(SurfaceResult::ok(json!({"started":started})), None)
+    else {
+        panic!("expected success")
+    };
+    assert_eq!(value["taskId"], "child-1");
+    assert_eq!(value["childThreadId"], "child-1");
+    assert_eq!(value["link"], started["link"]);
+    assert_eq!(value["started"], started);
+    assert_eq!(value["status"], "running");
+    assert!(value["next"].as_str().unwrap().contains("Do not wait"));
+    let SurfaceResult::Ok { value, .. } = local_task_result(
+        SurfaceResult::ok(
+            json!({"started":started, "released":"completed", "result":{"childRunId":"run-1", "status":"failed"}}),
+        ),
+        None,
+    ) else {
+        panic!("expected success")
+    };
+    assert_eq!(value["status"], "failed");
+    assert_eq!(value["childRunId"], "run-1");
+    assert!(value.get("next").is_none());
 }
 
 fn options_to_vec(opts: &ThreadStartMcpOptions) -> Vec<ProviderOptionSelection> {
