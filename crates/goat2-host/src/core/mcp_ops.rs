@@ -1986,11 +1986,14 @@ impl McpHost for Host {
                 "calling thread not found",
             );
         };
-        let Some(providers) = self.inner.providers.current() else {
+        let Some(providers) = self
+            .providers_ready(crate::providers::FIRST_LIST_WAIT)
+            .await
+        else {
             return SurfaceResult::err(
                 ErrorCode::Unavailable,
                 "providers_unavailable",
-                "Provider catalog is not available yet",
+                "Provider checks are still running; call again in a minute",
                 true,
             );
         };

@@ -2378,6 +2378,20 @@ impl Host {
         rx
     }
 
+    /// The providers list for a caller that needs it now (agent paths, CLI control): starts the
+    /// initial probes when nothing subscribed yet (a headless host has no UI that would) and
+    /// waits up to `within` for the first list. `None` while the first probes are still running.
+    pub(crate) async fn providers_ready(
+        &self,
+        within: std::time::Duration,
+    ) -> crate::providers::ProviderList {
+        let mut rx = self.providers_subscribe();
+        match tokio::time::timeout(within, rx.wait_for(Option::is_some)).await {
+            Ok(Ok(list)) => list.clone(),
+            _ => self.inner.providers.current(),
+        }
+    }
+
     /// Append and broadcast. Every log write goes through here.
     pub(crate) fn append(&self, id: &ThreadId, events: Vec<LogEvent>) -> StoreResult<Appended> {
         self.append_with(id, events, false)
