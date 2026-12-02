@@ -1240,6 +1240,12 @@ export class FakeHost implements Transport {
   private run(frame: Exclude<FakeCommandFrame, { type: "terminal_open" | "workspace_list_entries" | "workspace_read_file" | "workspace_write_file" | "workspace_asset_url" | "workspace_git_status" }>): Omit<CommandResult, "reqId"> {
     const now = this.opts.now();
     switch (frame.type) {
+      // Answered before dispatch (fleet updater / SSH prepare RPCs); unreachable here.
+      case "fleet_update_check":
+      case "fleet_update_apply":
+      case "opencodex_sync":
+      case "ssh_host_prepare":
+        return this.fail("not_available", "Handled before command dispatch.");
       case "fork_thread": {
         const source = this.world.threads[frame.threadId];
         if (!source) return this.fail("thread_not_found", "No such thread.");
