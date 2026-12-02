@@ -106,9 +106,29 @@
           "description": "Configured external MCP servers (W4-3). Carries metadata and redacted secret slots only;\nraw secret values live exclusively in `<dataDir>/secrets` via `FileSecretStore`.",
           "type": "object"
         },
+        "memoryDreamEnabled": {
+          "default": true,
+          "description": "Whether scheduled background memory dreaming consolidation is enabled (default true).",
+          "type": "boolean"
+        },
+        "memoryDreamRequireL1Approval": {
+          "default": true,
+          "description": "Whether memory dreaming proposals affecting L1 require user approval (default true).",
+          "type": "boolean"
+        },
         "memoryEnabled": {
           "default": true,
           "description": "Whether the local memory layer is enabled on this host (default true).",
+          "type": "boolean"
+        },
+        "memoryEpisodicRetention": {
+          "$ref": "#/$defs/MemoryEpisodicRetention",
+          "default": "90d",
+          "description": "Retention policy for daily episodic memory shards (default `90d`)."
+        },
+        "memorySemanticEnabled": {
+          "default": true,
+          "description": "Whether local semantic memory embeddings are enabled on this host (default true).",
           "type": "boolean"
         },
         "memorySyncEnabled": {
@@ -311,6 +331,15 @@
           "type": "object"
         }
       ]
+    },
+    "MemoryEpisodicRetention": {
+      "description": "Retention window for daily episodic memory shards.",
+      "enum": [
+        "never",
+        "30d",
+        "90d"
+      ],
+      "type": "string"
     },
     "ModelSelection": {
       "description": "v1 `ModelSelection`: provider instance, model and model options.",

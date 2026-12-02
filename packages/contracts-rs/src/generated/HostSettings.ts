@@ -3,6 +3,7 @@ import type { AgentToolListing } from "./AgentToolListing.ts";
 import type { CursorNameLabel } from "./CursorNameLabel.ts";
 import type { GoatBotAlerts } from "./GoatBotAlerts.ts";
 import type { McpServerConfig } from "./McpServerConfig.ts";
+import type { MemoryEpisodicRetention } from "./MemoryEpisodicRetention.ts";
 import type { ModelSelection } from "./ModelSelection.ts";
 import type { SnoozePreset } from "./SnoozePreset.ts";
 import type { StorageCleanupSettings } from "./StorageCleanupSettings.ts";
@@ -130,4 +131,20 @@ memoryEnabled?: boolean,
 /**
  * Whether multi-device memory sync over Pen is enabled on this host (default false).
  */
-memorySyncEnabled?: boolean, };
+memorySyncEnabled?: boolean,
+/**
+ * Retention policy for daily episodic memory shards (default `90d`).
+ */
+memoryEpisodicRetention?: MemoryEpisodicRetention,
+/**
+ * Whether scheduled background memory dreaming consolidation is enabled (default true).
+ */
+memoryDreamEnabled?: boolean,
+/**
+ * Whether memory dreaming proposals affecting L1 require user approval (default true).
+ */
+memoryDreamRequireL1Approval?: boolean,
+/**
+ * Whether local semantic memory embeddings are enabled on this host (default true).
+ */
+memorySemanticEnabled?: boolean, };
