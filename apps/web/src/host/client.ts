@@ -414,7 +414,10 @@ export class HostClient {
     const cached = opts.cache?.load() ?? null;
     const state = emptyState();
     if (cached) {
-      state.cards = cached.cards; state.bots = cached.bots;
+      // A cache written before machine-scoped keys (L1 S2) holds remote cards under their bare id: re-key them so a
+      // remote card can never stand in for a local thread with the same id.
+      state.cards = Object.fromEntries(Object.entries(cached.cards).map(([key, card]) => [card.machine && key === card.id ? threadKey(card.id, card.machine) : key, card]));
+      state.bots = cached.bots;
       for (const [threadId, lines] of Object.entries(cached.lines ?? {})) {
         const card = cached.cards[threadId];
         const last = lines.at(-1);

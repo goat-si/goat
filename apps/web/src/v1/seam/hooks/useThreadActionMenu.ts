@@ -1,6 +1,7 @@
 // Seam (G20) for v1 apps/web/src/hooks/useThreadActionMenu.ts @916b5ccc1b2:
 // Bridges per-thread CommandPalette actions onto GOAT 2's live host commands, reusing sidebar/threadMenu.ts.
 import { useLayoutEffect, useSyncExternalStore } from "react";
+import { findThreadCard } from "../../../host/threadIdentity.ts";
 import type { ContextMenuItem, ScopedThreadRef } from "@goat/contracts";
 import { pinOrderKeyBetween } from "@goat/client-runtime/state/thread-sort";
 import type { ThreadCard } from "@goat2/contracts-rs";
@@ -148,7 +149,7 @@ export function useThreadActionMenu(input: {
 
   const hostCard = useSyncExternalStore(
     client ? client.subscribe : NO_SUBSCRIBE,
-    client && threadId !== null ? () => client.getSnapshot().state.cards[threadId] ?? null : READ_NULL,
+    client && threadId !== null ? () => findThreadCard(client.getSnapshot().state.cards, threadId) : READ_NULL,
     READ_NULL,
   );
   const hostConnected = useSyncExternalStore(
