@@ -385,6 +385,14 @@ test("R4-P1-1: same-doc history entry (L1, e4 -> L1, e5 -> L2, e6 -> L3, e5) re-
           // Same-document fragment navigation: loaderId stays L1, historyEntryId advances to 5!
           historyEntryId = 5;
           setState(id, makeState(id, url));
+        } else if (url.includes("#y")) {
+          // Same-document fragment navigation on a restored document (R5-P1-1): loaderId stays L3, historyEntryId -> 9!
+          historyEntryId = 9;
+          setState(id, makeState(id, url));
+        } else if (url.includes("/other2")) {
+          loaderId = "L5";
+          historyEntryId = 10;
+          setState(id, makeState(id, url));
         } else {
           // Cross-document navigation: loaderId changes to L2, historyEntryId advances to 6!
           loaderId = "L2";
@@ -393,10 +401,17 @@ test("R4-P1-1: same-doc history entry (L1, e4 -> L1, e5 -> L2, e6 -> L3, e5) re-
         }
       },
       goBack: async (id) => {
-        // Returning to entry 5 with brand-new loaderId L3!
-        loaderId = "L3";
-        historyEntryId = 5;
-        setState(id, makeState(id, "https://shop.example.test/pay#x"));
+        if (historyEntryId === 10) {
+          // Back from /other2 to restored same-doc entry 9 with brand-new loaderId L6!
+          loaderId = "L6";
+          historyEntryId = 9;
+          setState(id, makeState(id, "https://shop.example.test/pay#y"));
+        } else {
+          // Returning to entry 5 with brand-new loaderId L3!
+          loaderId = "L3";
+          historyEntryId = 5;
+          setState(id, makeState(id, "https://shop.example.test/pay#x"));
+        }
       },
       goForward: async () => undefined,
       mainFrameLoaderId: async () => loaderId,
@@ -463,6 +478,26 @@ test("R4-P1-1: same-doc history entry (L1, e4 -> L1, e5 -> L2, e6 -> L3, e5) re-
   const matchBlocked = await port.matchElementValue!(ref, 70, "987");
   assert.equal("kind" in matchBlocked && matchBlocked.reason, "redaction_refused");
 
+  // R5-P1-1: same-doc fragment nav AFTER restore to (L3, e5) -> (L3, e9) MUST stay fenced!
+  assert.equal((await serveRequest(port, reqId(50), { op: "navigate", tabRef: ref, url: "https://shop.example.test/pay#y" }, 60_000, () => 0)).kind, "ok");
+  assert.deepEqual(
+    await serveRequest(port, reqId(51), { op: "evaluate", tabRef: ref, expression: "1" }, 60_000, () => 0),
+    { kind: "refused", reason: "redaction_refused" },
+  );
+  assert.deepEqual(
+    await serveRequest(port, reqId(52), { op: "screenshot", tabRef: ref }, 60_000, () => 0),
+    { kind: "refused", reason: "redaction_refused" },
+  );
+  // Leaving (L3, e9) to /other2 lifts fence; going back to (L6, e9) re-engages fence!
+  assert.equal((await serveRequest(port, reqId(53), { op: "navigate", tabRef: ref, url: "https://shop.example.test/other2" }, 60_000, () => 0)).kind, "ok");
+  assert.equal((await serveRequest(port, reqId(54), { op: "screenshot", tabRef: ref }, 60_000, () => 0)).kind, "ok");
+  assert.equal(captureCalls, 2);
+  assert.equal((await serveRequest(port, reqId(55), { op: "history", tabRef: ref, direction: "back" }, 60_000, () => 0)).kind, "ok");
+  assert.deepEqual(
+    await serveRequest(port, reqId(56), { op: "evaluate", tabRef: ref, expression: "1" }, 60_000, () => 0),
+    { kind: "refused", reason: "redaction_refused" },
+  );
+
   // Returning to CDP-learned pushState entry (L4, e55) ALSO stays fenced!
   loaderId = "L4";
   historyEntryId = 55;
@@ -471,8 +506,129 @@ test("R4-P1-1: same-doc history entry (L1, e4 -> L1, e5 -> L2, e6 -> L3, e5) re-
     { kind: "refused", reason: "redaction_refused" },
   );
   assert.equal(evalCalls, 0);
-  assert.equal(captureCalls, 1);
+  assert.equal(captureCalls, 2);
   assert.equal(matchCalls, 0);
+  ports.destroy();
+});
+
+test("R5-P1-1 & R5-P2-1: restored doc without intervening evaluate stays fenced across same-doc nav and Page.frameNavigated, and transient read error during learning does not permanently failClosed", async () => {
+  const states = new Map<string, DesktopPreviewTabState>();
+  const subs = new Set<(id: string, state: DesktopPreviewTabState) => void>();
+  const cdpEvents = new Set<(method: string, params: unknown) => void>();
+  let loaderId: string | null = "L1";
+  let historyEntryId: number | null = 4;
+  let evalCalls = 0;
+
+  const setState = (id: string, state: DesktopPreviewTabState) => {
+    states.set(id, state);
+    for (const l of [...subs]) l(id, state);
+  };
+
+  const ports = createAutomationPorts({
+    epoch: EPOCH,
+    newTabId: () => "r5-tab",
+    renderer: {
+      open: ({ threadKey, tabId, url }) => {
+        const rt = runtimeTabIdFor(threadKey, tabId)!;
+        queueMicrotask(() => setState(rt, makeState(rt, url)));
+      },
+      close: () => undefined,
+    },
+    tabs: {
+      state: (id) => states.get(id) ?? null,
+      subscribe: (l) => (subs.add(l), () => subs.delete(l)),
+      navigate: async (id, url) => {
+        if (url.includes("#y")) {
+          historyEntryId = 9;
+          setState(id, makeState(id, url));
+        } else {
+          loaderId = "L2";
+          historyEntryId = 6;
+          setState(id, makeState(id, url));
+        }
+      },
+      goBack: async (id) => {
+        loaderId = "L3";
+        historyEntryId = 4;
+        setState(id, makeState(id, "https://shop.example.test/pay"));
+      },
+      goForward: async () => undefined,
+      mainFrameLoaderId: async () => loaderId,
+      mainFrameHistoryEntryId: async () => historyEntryId,
+      observeSources: async () => makeMinimalObserveSources("https://shop.example.test/pay"),
+      cdp: async () => ({
+        devtoolsOpen: () => false,
+        send: async () => ({}),
+        onEvent: (l) => (cdpEvents.add(l), () => cdpEvents.delete(l)),
+        onDetach: () => () => undefined,
+      }),
+      fillCardFields: async () => ({ delivery: "complete", filledFields: ["number", "cvc"] }),
+      evaluateExpression: async () => {
+        evalCalls += 1;
+        return { value: "ok" };
+      },
+    },
+  });
+
+  const port = ports.portFor(THREAD);
+  const open = await serveRequest(port, reqId(70), { op: "open", url: "https://shop.example.test/pay" }, 60_000, () => 0);
+  assert.equal(open.kind, "ok");
+  const ref = open.tabRef!;
+  await serveRequest(port, reqId(71), { op: "logs", tabRef: ref, since: 0 }, 60_000, () => 0);
+
+  // Fill card on (L1, e4), navigate away to /other (L2, e6), go back to (L3, e4),
+  // then IMMEDIATELY navigate to /pay#y (L3, e9) WITHOUT calling evaluate in between!
+  assert.equal(
+    (await serveRequest(port, reqId(72), { op: "fill_card", tabRef: ref, origin: "https://shop.example.test", target: { kind: "ref", elementRef: { backendNodeId: 70 } }, number: "4242424242424242", cvc: "987" }, 60_000, () => 0)).kind,
+    "ok",
+  );
+  assert.equal((await serveRequest(port, reqId(73), { op: "navigate", tabRef: ref, url: "https://shop.example.test/other" }, 60_000, () => 0)).kind, "ok");
+  assert.equal((await serveRequest(port, reqId(74), { op: "history", tabRef: ref, direction: "back" }, 60_000, () => 0)).kind, "ok");
+  assert.equal((await serveRequest(port, reqId(75), { op: "navigate", tabRef: ref, url: "https://shop.example.test/pay#y" }, 60_000, () => 0)).kind, "ok");
+  assert.deepEqual(
+    await serveRequest(port, reqId(76), { op: "evaluate", tabRef: ref, expression: "1" }, 60_000, () => 0),
+    { kind: "refused", reason: "redaction_refused" },
+  );
+
+  // Page-driven restore via Page.frameNavigated (L7, e4) -> Page.navigatedWithinDocument (L7, e11) stays fenced!
+  loaderId = "L7";
+  historyEntryId = 4;
+  for (const l of cdpEvents) l("Page.frameNavigated", { frame: { id: "main", loaderId: "L7" } });
+  await new Promise((r) => setImmediate(r));
+  historyEntryId = 11;
+  for (const l of cdpEvents) l("Page.navigatedWithinDocument", { url: "https://shop.example.test/pay#z" });
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(
+    await serveRequest(port, reqId(77), { op: "evaluate", tabRef: ref, expression: "1" }, 60_000, () => 0),
+    { kind: "refused", reason: "redaction_refused" },
+  );
+
+  // R5-P2-1: transient CDP outage during learning on URL change does NOT permanently set failClosed.
+  loaderId = null;
+  historyEntryId = null;
+  setState(ref.tabId, makeState(ref.tabId, "https://shop.example.test/transient"));
+  await new Promise((r) => setImmediate(r));
+  // While CDP is unreadable, evaluate fails closed temporarily
+  assert.deepEqual(
+    await serveRequest(port, reqId(78), { op: "evaluate", tabRef: ref, expression: "1" }, 60_000, () => 0),
+    { kind: "refused", reason: "redaction_refused" },
+  );
+  // Once CDP recovers on a clean different document (L8, e20), evaluate works again!
+  loaderId = "L8";
+  historyEntryId = 20;
+  assert.equal(
+    (await serveRequest(port, reqId(79), { op: "evaluate", tabRef: ref, expression: "1" }, 60_000, () => 0)).kind,
+    "ok",
+  );
+  assert.equal(evalCalls, 1);
+  // Returning to fenced entry (L9, e4) STILL re-engages the fence!
+  loaderId = "L9";
+  historyEntryId = 4;
+  assert.deepEqual(
+    await serveRequest(port, reqId(80), { op: "evaluate", tabRef: ref, expression: "1" }, 60_000, () => 0),
+    { kind: "refused", reason: "redaction_refused" },
+  );
+  assert.equal(evalCalls, 1);
   ports.destroy();
 });
 

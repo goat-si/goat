@@ -139,10 +139,8 @@ export interface SecretFence {
     readonly docs: ReadonlyArray<{ readonly runtimeTabId: string; readonly loaderId: string | null; readonly historyEntryId: number | null }>;
   }): void;
   hasTabFence(runtimeTabId: string): boolean;
-  /** Learns current same-document history entry id before unload (never fails closed on a genuinely different loaderId). */
-  learnCurrentDoc(runtimeTabId: string, readDoc: DocIdentityReader, historyWired: boolean): Promise<void>;
-  /** Called on Page.navigatedWithinDocument: learns the new same-doc history entry id (fails closed if unreadable). */
-  onSameDocumentNavigation(runtimeTabId: string, readDoc: DocIdentityReader, historyWired: boolean): Promise<void>;
+  /** Learns current doc's loaderId/historyEntryId symmetrically without mutating failClosed on read errors. */
+  learnCurrentDoc(runtimeTabId: string, readDoc: DocIdentityReader): Promise<void>;
   /** Called on tab close: removes all fence & taint state for this tab. */
   onTabClosed(runtimeTabId: string): void;
   /** Called on guest_replaced: clears old guest's loaderIds & failClosed while preserving session historyEntryIds. */
@@ -185,13 +183,12 @@ function mergeDocRecord(
 /**
  * Evaluates whether a persistent fence/taint record currently applies to runtimeTabId without
  * deleting loaderIds or historyEntryIds (so bfcache restores and back/forward history returns re-engage it!),
- * and lazily learns any new same-document historyEntryId observed on an active loaderId (R4-P1-1).
+ * and symmetrically learns new loaderIds (on historyEntryId match) and historyEntryIds (on loaderId match) (R4-P1-1, R5-P1-1).
  */
 async function isRecordCurrentlyActive(
   runtimeTabId: string,
   record: DocRecord,
   readDoc: DocIdentityReader,
-  historyWired: boolean,
 ): Promise<boolean> {
   if (record.failClosed) return true;
   let current: DocIdentity;
@@ -203,24 +200,24 @@ async function isRecordCurrentlyActive(
   if (current.loaderId === null || current.loaderId.length === 0) return true;
   if (record.loaderIds.has(current.loaderId)) {
     if (current.historyEntryId !== null) record.historyEntryIds.add(current.historyEntryId);
-    else if (historyWired) record.failClosed = true;
     return true;
   }
   if (record.historyEntryIds.size > 0) {
     if (current.historyEntryId === null) return true;
-    if (record.historyEntryIds.has(current.historyEntryId)) return true;
+    if (record.historyEntryIds.has(current.historyEntryId)) {
+      record.loaderIds.add(current.loaderId);
+      return true;
+    }
   }
   return false;
 }
 
-function learnIntoRecord(record: DocRecord, current: DocIdentity, historyWired: boolean): void {
-  if (current.loaderId === null || current.loaderId.length === 0) {
-    record.failClosed = true;
-    return;
-  }
+function learnIntoRecord(record: DocRecord, current: DocIdentity): void {
+  if (current.loaderId === null || current.loaderId.length === 0) return;
   if (record.loaderIds.has(current.loaderId)) {
     if (current.historyEntryId !== null) record.historyEntryIds.add(current.historyEntryId);
-    else if (historyWired) record.failClosed = true;
+  } else if (current.historyEntryId !== null && record.historyEntryIds.has(current.historyEntryId)) {
+    record.loaderIds.add(current.loaderId);
   }
 }
 
@@ -352,28 +349,16 @@ export function createSecretFence(): SecretFence {
       return tabFences.has(runtimeTabId) || taintedByTab.has(runtimeTabId);
     },
 
-    async learnCurrentDoc(runtimeTabId: string, readDoc: DocIdentityReader, historyWired: boolean): Promise<void> {
+    async learnCurrentDoc(runtimeTabId: string, readDoc: DocIdentityReader): Promise<void> {
       const recs = recordsForTab(runtimeTabId);
       if (recs.length === 0) return;
       let current: DocIdentity;
       try {
         current = await readDoc(runtimeTabId);
       } catch {
-        current = { loaderId: null, historyEntryId: null };
+        return;
       }
-      for (const rec of recs) learnIntoRecord(rec, current, historyWired);
-    },
-
-    async onSameDocumentNavigation(runtimeTabId: string, readDoc: DocIdentityReader, historyWired: boolean): Promise<void> {
-      const recs = recordsForTab(runtimeTabId);
-      if (recs.length === 0) return;
-      let current: DocIdentity;
-      try {
-        current = await readDoc(runtimeTabId);
-      } catch {
-        current = { loaderId: null, historyEntryId: null };
-      }
-      for (const rec of recs) learnIntoRecord(rec, current, historyWired);
+      for (const rec of recs) learnIntoRecord(rec, current);
     },
 
     onTabClosed(runtimeTabId: string): void {
@@ -418,14 +403,13 @@ export function createSecretFence(): SecretFence {
       threadKey: string,
       liveOrigin: string | null,
       readDoc: DocIdentityReader,
-      historyWired = false,
     ): Promise<boolean> {
       const own = tabFences.get(runtimeTabId);
-      if (own !== undefined && (await isRecordCurrentlyActive(runtimeTabId, own.doc, readDoc, historyWired))) return true;
+      if (own !== undefined && (await isRecordCurrentlyActive(runtimeTabId, own.doc, readDoc))) return true;
       if (liveOrigin !== null) {
         for (const [id, entry] of [...tabFences.entries()]) {
           if (entry.threadKey !== threadKey || !entry.origins.has(liveOrigin)) continue;
-          if (await isRecordCurrentlyActive(id, entry.doc, readDoc, historyWired)) return true;
+          if (await isRecordCurrentlyActive(id, entry.doc, readDoc)) return true;
         }
       }
       return false;
@@ -436,14 +420,13 @@ export function createSecretFence(): SecretFence {
       threadKey: string,
       origin: string,
       readDoc: DocIdentityReader,
-      historyWired = false,
     ): Promise<boolean> {
       const own = taintedByTab.get(runtimeTabId);
-      if (own !== undefined && (await isRecordCurrentlyActive(runtimeTabId, own, readDoc, historyWired))) return true;
+      if (own !== undefined && (await isRecordCurrentlyActive(runtimeTabId, own, readDoc))) return true;
       const map = taintedByOrigin.get(originKey(threadKey, origin));
       if (map) {
         for (const [docTabId, rec] of [...map.entries()]) {
-          if (await isRecordCurrentlyActive(docTabId, rec, readDoc, historyWired)) return true;
+          if (await isRecordCurrentlyActive(docTabId, rec, readDoc)) return true;
         }
       }
       return false;
@@ -453,12 +436,11 @@ export function createSecretFence(): SecretFence {
       runtimeTabId: string,
       backendNodeId: number,
       readDoc: DocIdentityReader,
-      historyWired = false,
     ): Promise<boolean> {
       const entry = tabFences.get(runtimeTabId);
       const nodeRec = entry?.filledNodes.get(backendNodeId);
       if (!nodeRec) return false;
-      return isRecordCurrentlyActive(runtimeTabId, nodeRec, readDoc, historyWired);
+      return isRecordCurrentlyActive(runtimeTabId, nodeRec, readDoc);
     },
 
     secretsForThread(threadKey: string): ReadonlyArray<string> {

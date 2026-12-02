@@ -293,7 +293,6 @@ export function createAutomationPorts(deps: {
   /** Post-fill fence (R1-P1-1): blocks evaluate/screenshots after secret fills until navigation. */
   const fence = createSecretFence();
   const readDoc = createDocIdentityReader(deps.tabs);
-  const historyWired = typeof deps.tabs.mainFrameHistoryEntryId === "function";
 
   /** Starts (or keeps) an agent tab's log collector on its debugger; otherwise why it could not. */
   const startLogs = async (runtimeTabId: string, tab: AgentTab): Promise<true | "devtools_open" | "unavailable"> => {
@@ -338,7 +337,12 @@ export function createAutomationPorts(deps: {
         if (request && p["canceled"] !== true) add("network_failed", cut(String(p["errorText"] ?? "failed")), now(), { method: request.method, url: request.url });
       } else if (method === "Network.loadingFinished") requests.delete(String(p["requestId"]));
       else if (method === "Page.navigatedWithinDocument" && fence.hasTabFence(runtimeTabId)) {
-        void fence.onSameDocumentNavigation(runtimeTabId, readDoc, historyWired);
+        void fence.learnCurrentDoc(runtimeTabId, readDoc);
+      } else if (method === "Page.frameNavigated" && fence.hasTabFence(runtimeTabId)) {
+        const frame = p["frame"] as { parentId?: unknown } | undefined;
+        if (!frame || frame.parentId === undefined || frame.parentId === null || frame.parentId === "") {
+          void fence.learnCurrentDoc(runtimeTabId, readDoc);
+        }
       }
     });
     const offDetach = session.onDetach(() => {
@@ -434,8 +438,8 @@ export function createAutomationPorts(deps: {
       reset = "navigated";
     }
     tab.url = url;
-    if (urlChanged && !tab.closed && fence.hasTabFence(runtimeTabId)) {
-      void fence.learnCurrentDoc(runtimeTabId, readDoc, historyWired);
+    if ((urlChanged || state.navStatus.kind === "Success") && !tab.closed && fence.hasTabFence(runtimeTabId)) {
+      void fence.learnCurrentDoc(runtimeTabId, readDoc);
     }
     emit(runtimeTabId, tab, state, reset);
     // (Re)start the collector whenever the tab has a guest and none runs: after the first attach and after a
@@ -627,8 +631,12 @@ export function createAutomationPorts(deps: {
           `navigate|${ref.tabId}|${url}`,
           ref,
           async () => {
-            if (fence.hasTabFence(ref.tabId)) await fence.learnCurrentDoc(ref.tabId, readDoc, historyWired);
-            await deps.tabs.navigate(ref.tabId, url, deadlineAt);
+            if (fence.hasTabFence(ref.tabId)) await fence.learnCurrentDoc(ref.tabId, readDoc);
+            try {
+              await deps.tabs.navigate(ref.tabId, url, deadlineAt);
+            } finally {
+              if (fence.hasTabFence(ref.tabId)) await fence.learnCurrentDoc(ref.tabId, readDoc);
+            }
           },
           deadlineAt,
         );
@@ -644,8 +652,12 @@ export function createAutomationPorts(deps: {
           `history|${ref.tabId}|${direction}`,
           ref,
           async () => {
-            if (fence.hasTabFence(ref.tabId)) await fence.learnCurrentDoc(ref.tabId, readDoc, historyWired);
-            await (direction === "back" ? deps.tabs.goBack(ref.tabId, deadlineAt) : deps.tabs.goForward(ref.tabId, deadlineAt));
+            if (fence.hasTabFence(ref.tabId)) await fence.learnCurrentDoc(ref.tabId, readDoc);
+            try {
+              await (direction === "back" ? deps.tabs.goBack(ref.tabId, deadlineAt) : deps.tabs.goForward(ref.tabId, deadlineAt));
+            } finally {
+              if (fence.hasTabFence(ref.tabId)) await fence.learnCurrentDoc(ref.tabId, readDoc);
+            }
           },
           deadlineAt,
         );
