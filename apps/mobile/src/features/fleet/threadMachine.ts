@@ -17,6 +17,17 @@ export function machineTransportId(key: EnvironmentId): EnvironmentId {
   }
 }
 
+export function parseRemoteMachineKey(key: EnvironmentId): { environmentId: string; nodeId: string } | null {
+  if (!key.startsWith(PREFIX)) return null;
+  const separator = key.indexOf(":", PREFIX.length);
+  if (separator < 0) return null;
+  try {
+    return { environmentId: decodeURIComponent(key.slice(PREFIX.length, separator)), nodeId: decodeURIComponent(key.slice(separator + 1)) };
+  } catch {
+    return null;
+  }
+}
+
 export function threadMachineKey(thread: {
   readonly environmentId: EnvironmentId;
   readonly id: string;
