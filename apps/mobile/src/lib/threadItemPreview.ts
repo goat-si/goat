@@ -1,4 +1,5 @@
 import { providerErrorPresentation } from "@goat/client-runtime/work-log/provider-error";
+import type { useGT } from "../i18n/I18nProvider";
 import type { OrchestrationV2TurnItem } from "@goat/contracts";
 
 export function itemPreview(item: OrchestrationV2TurnItem): string | null {
@@ -52,4 +53,21 @@ export function itemPreview(item: OrchestrationV2TurnItem): string | null {
     case "assistant_message":
       return item.text || null;
   }
+}
+
+/** Usage limits carry a local reset time; other errors keep the provider's title and detail. */
+export function failureNoticeLabel(
+  item: Extract<OrchestrationV2TurnItem, { type: "error" }>,
+  gt: ReturnType<typeof useGT>,
+): string {
+  if (item.failure.class !== "usage_limit") return providerErrorPresentation(item, gt).label;
+  if (!item.failure.resetAt) return gt("Usage limit reached.");
+  const date = new Date(item.failure.resetAt).toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+  const zone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return gt("Usage limit reached. Retry after {time}.", { time: `${date} (${zone})` });
 }

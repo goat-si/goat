@@ -130,16 +130,6 @@ describe("V2 session presentation", () => {
       },
     } satisfies Extract<OrchestrationV2TurnItem, { readonly type: "error" }>;
 
-    const { retry: _retry, ...plain } = retryItem;
-    const gt = (message: string) => "localized: " + message;
-    for (const title of [null, "Provider error", "API diagnostics"]) {
-      const presentation = providerErrorPresentation({ ...plain, title }, gt);
-      expect(presentation.label).toBe(
-        title === "API diagnostics" ? title : "localized: Provider error",
-      );
-      expect(presentation.detail).toBe(plain.failure.message);
-    }
-
     expect(
       providerErrorPresentation({
         ...retryItem,

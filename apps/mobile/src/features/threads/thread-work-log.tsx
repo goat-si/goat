@@ -1,5 +1,6 @@
 import { providerErrorPresentation } from "@goat/client-runtime/work-log/provider-error";
 import { useGT } from "../../i18n/I18nProvider";
+import { failureNoticeLabel } from "../../lib/threadItemPreview";
 import { workRowSymbolName } from "./thread-work-log-icons";
 import { Button } from "../../components/ui/Button";
 import { ThreadSubagentGroup } from "./thread-subagent-group";
@@ -815,21 +816,7 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
   if (failureItem.type === "error" && failureItem.status === "failed") {
     const warning = failureItem.failure.class === "usage_limit";
     const timestamp = new Date(row.createdAt);
-    const resetAt = failureItem.failure.resetAt;
-    // The reset time is the viewer's local time; naming the zone keeps it unambiguous.
-    const resetTime = resetAt
-      ? `${new Date(resetAt).toLocaleString(undefined, {
-          month: "short",
-          day: "numeric",
-          hour: "numeric",
-          minute: "2-digit",
-        })} (${new Intl.DateTimeFormat().resolvedOptions().timeZone})`
-      : null;
-    const label = warning
-      ? resetTime
-        ? gt("Usage limit reached. Retry after {time}.", { time: resetTime })
-        : gt("Usage limit reached.")
-      : providerErrorPresentation(failureItem, gt).label;
+    const label = failureNoticeLabel(failureItem, gt);
     return (
       <WorkLogPressable
         accessibilityLabel={warning ? label : `${label}: ${failureItem.failure.message}`}
