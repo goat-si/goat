@@ -167,13 +167,29 @@ test("D15 supervised mode requires approval before a shell write", async ({ page
     await page.getByLabel("Runtime mode", { exact: true }).click();
     await page.getByRole("option", { name: /Supervised/ }).click();
     await expect(page.getByLabel("Runtime mode", { exact: true })).toContainText("Supervised");
-    await sendComposerMessage(page, "Run shell command: echo ACC_D15_WRITTEN > acc_d15.txt, then reply ACC_D15_DONE.");
+    await sendComposerMessage(page, "Run shell command: echo ACC_D15_WRITTEN > acc_d15.txt, then reply ACC_D15_DONE. If read-only sandbox blocks it, retry with escalated permissions.");
     const approval = page.getByRole("group", { name: "Command approval" });
     await expect(approval).toBeVisible({ timeout: 90_000 });
     await expect(approval).toContainText("acc_d15.txt");
     expect(existsSync(join(project, "acc_d15.txt"))).toBe(false);
     await page.getByRole("button", { name: "Approve", exact: true }).click();
-    await expect.poll(() => existsSync(join(project, "acc_d15.txt")) ? readFileSync(join(project, "acc_d15.txt"), "utf8").trim() : "", { timeout: 60_000 }).toBe("ACC_D15_WRITTEN");
+    // In Supervised mode (untrusted + readOnly sandbox), Codex may first ask to run inside the
+    // read-only sandbox (which fails EROFS) and then ask a second escalated approval to write.
+    const deadline = Date.now() + 60_000;
+    let approvalsClicked = 1;
+    while (Date.now() < deadline) {
+      if (existsSync(join(project, "acc_d15.txt")) && readFileSync(join(project, "acc_d15.txt"), "utf8").trim() === "ACC_D15_WRITTEN") {
+        break;
+      }
+      const approveBtn = page.getByRole("button", { name: "Approve", exact: true });
+      if (await approveBtn.isVisible().catch(() => false)) {
+        await approveBtn.click();
+        approvalsClicked++;
+      }
+      await page.waitForTimeout(500);
+    }
+    console.log(`D15_APPROVALS_CLICKED=${approvalsClicked}`);
+    expect(existsSync(join(project, "acc_d15.txt")) ? readFileSync(join(project, "acc_d15.txt"), "utf8").trim() : "").toBe("ACC_D15_WRITTEN");
     await reply(page, "ACC_D15_DONE");
   } catch (err) {
     await saveFailureArtifacts(page, host, "D15", String(err));

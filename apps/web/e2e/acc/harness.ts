@@ -408,7 +408,7 @@ export async function sendComposerMessage(page: Page, text: string): Promise<voi
 }
 
 export async function waitForRunToFinish(page: Page, timeoutMs = 120_000): Promise<void> {
-  const stopBtn = page.getByRole("button", { name: "Stop" });
+  const stopBtn = page.getByRole("button", { name: "Stop", exact: true });
   // Wait briefly for Stop to appear (fast runs might already finish, so don't fail if it already ended)
   await stopBtn.waitFor({ state: "visible", timeout: 15_000 }).catch(() => {});
   await expect(stopBtn).toHaveCount(0, { timeout: timeoutMs });
