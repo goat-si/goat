@@ -293,6 +293,11 @@ pub struct HostOptions {
     /// Optional clock override for the host's [crate::scheduled_tasks::ScheduledTaskService];
     /// `None` uses the system clock. Tests inject one to advance time deterministically.
     pub schedule_clock: Option<crate::scheduled_tasks::ScheduleClock>,
+    /// Whether `MemoryService::start_background` automatically downloads missing Bekko semantic
+    /// model artifacts on startup. Defaults to `false` in `HostOptions::new` so unit/integration
+    /// tests and fake-engine runs never hit the network; enabled by `server::start` for real
+    /// production hosts unless `GOAT2_MEMORY_AUTO_DOWNLOAD=0` or `GOAT2_OFFLINE=1`.
+    pub memory_auto_download: bool,
 }
 
 impl std::fmt::Debug for HostOptions {
@@ -400,6 +405,7 @@ impl HostOptions {
             grant_wait: crate::grants::DEFAULT_GRANT_WAIT,
             usage_ledger_config: None,
             schedule_clock: None,
+            memory_auto_download: false,
         }
     }
 
@@ -1010,6 +1016,7 @@ impl Host {
             initial_settings.memory_sync_enabled,
         )
         .map_err(|e| crate::store::StoreError::Io(std::io::Error::other(e.to_string())))?;
+        memory.set_auto_download_on_startup(opts.memory_auto_download);
         memory.update_settings_v2(
             initial_settings.memory_enabled,
             initial_settings.memory_sync_enabled,

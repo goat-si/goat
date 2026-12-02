@@ -12,9 +12,8 @@ name = "goat2_memory"
 path = "src/lib.rs"
 
 [features]
-default = []
-# Feature gate reserved for concrete ONNX Runtime (`ort` + `tokenizers`) wiring in M3 (`goat2-host`).
-semantic-onnx = []
+default = ["semantic-onnx"]
+semantic-onnx = ["dep:ort", "dep:tokenizers"]
 
 [dependencies]
 goat2-contracts = { path = "../goat2-contracts" }
@@ -29,6 +28,8 @@ regex = "1"
 uuid = { version = "1", features = ["v4"] }
 unicode-normalization = "0.1"
 unicode-general-category = "1"
+ort = { version = "2.0.0-rc.15", optional = true, default-features = false, features = ["std", "download-binaries", "tls-rustls", "api-31"] }
+tokenizers = { version = "0.22.2", optional = true, default-features = false, features = ["fancy-regex"] }
 
 [dev-dependencies]
 tempfile = "3"

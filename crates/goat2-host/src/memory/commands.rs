@@ -15,10 +15,13 @@
 //! - `memory_semantic_action`
 //! - `memory_effective_prompt`
 
+use std::collections::HashSet;
+
 use goat2_contracts::{
     CommandError, CommandValue, HostFrame, MemoryHistoryRunKind, MemoryScope, MemoryStatusSnapshot,
     ThreadId,
 };
+use goat2_memory::search::HybridSearchV2Request;
 use goat2_memory::{EditRequest, ForgetRequest, MemoryError, SearchRequest};
 use serde_json::json;
 use tokio::sync::watch;
@@ -203,16 +206,54 @@ pub async fn search(
     thread_id: Option<ThreadId>,
     limit: Option<u32>,
 ) -> CommandReply {
-    let req = SearchRequest {
-        query,
+    let thread_id_str = thread_id.map(|t| t.as_str().to_owned());
+    let requested_limit = limit.map(|l| l as usize);
+    // Over-fetch before per-file deduplication so multiple chunks matching in one file don't
+    // reduce the number of distinct files returned below the caller's requested limit.
+    let v2_fetch_limit = requested_limit.map(|l| {
+        l.saturating_mul(4)
+            .min(goat2_contracts::limits::MEMORY_SEARCH_MAX_LIMIT)
+    });
+    let req = HybridSearchV2Request {
+        query: query.clone(),
         scope,
-        project_key,
-        thread_id: thread_id.map(|t| t.as_str().to_owned()),
-        limit: limit.map(|l| l as usize),
+        project_key: project_key.clone(),
+        thread_id: thread_id_str.clone(),
+        bot_id: None,
+        exclude_shared_memory: false,
+        include_bots: true,
+        include_history: true,
+        limit: v2_fetch_limit,
         time_budget_ms: None,
         byte_budget: None,
     };
-    let res = service.search(req).await.map_err(map_cmd_err)?;
+    let v2 = service.search_hybrid(req).await.map_err(map_cmd_err)?;
+    // When an explicit UI query consists solely of short/filler tokens (e.g. "CI", "UI", "Go",
+    // "DB") that v2's per-turn recall stopword filter dropped before scanning any file, fall back
+    // to exact/FTS substring search so explicit Settings searches still find matching files.
+    let res = if v2.hits.is_empty() && v2.scanned_files == 0 && !query.trim().is_empty() {
+        let fallback_req = SearchRequest {
+            query,
+            scope,
+            project_key,
+            thread_id: thread_id_str,
+            limit: requested_limit,
+            time_budget_ms: None,
+            byte_budget: None,
+        };
+        service.search(fallback_req).await.map_err(map_cmd_err)?
+    } else {
+        let mut projected = v2.to_memory_search_result();
+        // Keep the highest-ranked hit per file path (matching recall.rs and legacy best_by_path).
+        let mut seen_paths = HashSet::new();
+        projected
+            .hits
+            .retain(|hit| seen_paths.insert(hit.path.clone()));
+        if let Some(lim) = requested_limit {
+            projected.hits.truncate(lim);
+        }
+        projected
+    };
     Ok(CommandValue {
         memory_search: Some(res),
         ..CommandValue::default()

@@ -382,7 +382,7 @@ pub struct BekkoModelManager {
     source: Arc<dyn BekkoByteSource>,
     enabled: AtomicBool,
     active_sessions: AtomicUsize,
-    metered_network: AtomicBool,
+    metered_override: Mutex<Option<bool>>,
     loaded: AtomicBool,
     last_used_at: Mutex<Instant>,
     idle_unload_after: Duration,
@@ -390,6 +390,8 @@ pub struct BekkoModelManager {
     cancel_tx: Mutex<watch::Sender<bool>>,
     status_tx: watch::Sender<MemorySemanticStatus>,
     status_state: Mutex<MemorySemanticStatus>,
+    /// Attached ONNX inference backend, if configured via [`Self::set_inference_backend`].
+    backend: Mutex<Option<Arc<dyn BekkoInferenceBackend>>>,
     /// M1 ONNX embedder over `model_dir`; it only reaches `ReadyWarm` once an inference backend
     /// is attached with [`Self::set_inference_backend`] and loads the verified artifacts.
     embedder: Mutex<BekkoOnnxEmbedder>,
@@ -453,14 +455,19 @@ impl BekkoModelManager {
         let (status_tx, _) = watch::channel(initial_status.clone());
         let (cancel_tx, _) = watch::channel(false);
 
-        let model_dir_for_embedder = model_dir.clone();
+        let embedder_config = BekkoOnnxConfig {
+            model_dir: model_dir.clone(),
+            expected_sha256: manifest_onnx_sha256(&manifest),
+            enabled,
+            model_id: manifest.model_id.clone(),
+        };
         Arc::new(Self {
             model_dir,
             manifest,
             source,
             enabled: AtomicBool::new(enabled),
             active_sessions: AtomicUsize::new(0),
-            metered_network: AtomicBool::new(false),
+            metered_override: Mutex::new(None),
             loaded: AtomicBool::new(false),
             last_used_at: Mutex::new(Instant::now()),
             idle_unload_after,
@@ -468,9 +475,8 @@ impl BekkoModelManager {
             cancel_tx: Mutex::new(cancel_tx),
             status_tx,
             status_state: Mutex::new(initial_status),
-            embedder: Mutex::new(BekkoOnnxEmbedder::new(BekkoOnnxConfig::new(
-                model_dir_for_embedder,
-            ))),
+            backend: Mutex::new(None),
+            embedder: Mutex::new(BekkoOnnxEmbedder::new(embedder_config)),
         })
     }
 
@@ -478,12 +484,26 @@ impl BekkoModelManager {
     /// Bekko artifacts into embeddings. Without one, [`Self::prewarm`] reports `FallbackFtsOnly`
     /// and search runs the Exact + FTS5 lanes only.
     pub fn set_inference_backend(&self, backend: Arc<dyn BekkoInferenceBackend>) {
+        *self.backend.lock().unwrap_or_else(|p| p.into_inner()) = Some(Arc::clone(&backend));
+        let config = BekkoOnnxConfig {
+            model_dir: self.model_dir.clone(),
+            expected_sha256: manifest_onnx_sha256(&self.manifest),
+            enabled: self.is_enabled(),
+            model_id: self.manifest.model_id.clone(),
+        };
         let mut guard = self.embedder.lock().unwrap_or_else(|p| p.into_inner());
         guard.unload();
-        *guard =
-            BekkoOnnxEmbedder::with_backend(BekkoOnnxConfig::new(self.model_dir.clone()), backend);
+        *guard = BekkoOnnxEmbedder::with_backend(config, backend);
         drop(guard);
         self.loaded.store(false, Ordering::SeqCst);
+    }
+
+    /// Returns `true` when an ONNX inference backend has been attached.
+    pub fn has_inference_backend(&self) -> bool {
+        self.backend
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_some()
     }
 
     /// Runs `f` with the loaded Bekko embedder when semantic search is enabled and warm, or with
@@ -528,6 +548,26 @@ impl BekkoModelManager {
                 st.error = None;
             });
         } else {
+            let backend = self
+                .backend
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            {
+                let mut guard = self.embedder.lock().unwrap_or_else(|p| p.into_inner());
+                if !guard.config().enabled {
+                    let config = BekkoOnnxConfig {
+                        model_dir: self.model_dir.clone(),
+                        expected_sha256: manifest_onnx_sha256(&self.manifest),
+                        enabled: true,
+                        model_id: self.manifest.model_id.clone(),
+                    };
+                    *guard = match backend {
+                        Some(b) => BekkoOnnxEmbedder::with_backend(config, b),
+                        None => BekkoOnnxEmbedder::new(config),
+                    };
+                }
+            }
             let installed = check_manifest_installed_sync(&self.model_dir, &self.manifest);
             self.update_status(|st| {
                 st.enabled = true;
@@ -551,12 +591,44 @@ impl BekkoModelManager {
 
     /// Sets whether the host is currently on a metered network (defers background downloads).
     pub fn set_metered_network(&self, metered: bool) {
-        self.metered_network.store(metered, Ordering::SeqCst);
+        *self
+            .metered_override
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(metered);
     }
 
-    /// Returns whether metered-network deferral is active.
+    /// Returns the explicit metered-network override if set (defaults to `false` without probing OS).
     pub fn is_metered_network(&self) -> bool {
-        self.metered_network.load(Ordering::SeqCst)
+        self.metered_override
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .unwrap_or(false)
+    }
+
+    /// Evaluates whether the host is currently on a metered network:
+    /// 1. Explicit override from [`Self::set_metered_network`] (used by callers and unit tests).
+    /// 2. `GOAT2_METERED_NETWORK` environment override (`1`/`true`/`yes` vs `0`/`false`/`no`).
+    /// 3. Live OS network probe (Linux NetworkManager `Metered`, macOS `route` + `ifconfig -v`
+    ///    `expensive`/`constrained`/`pdp_ip`, Windows `netsh wlan` Cost), bounded by a 2s timeout.
+    pub async fn is_metered_network_live(&self) -> bool {
+        if let Some(explicit) = *self
+            .metered_override
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+        {
+            return explicit;
+        }
+        if let Ok(raw) = std::env::var("GOAT2_METERED_NETWORK") {
+            match raw.trim().to_ascii_lowercase().as_str() {
+                "1" | "true" | "yes" | "on" => return true,
+                "0" | "false" | "no" | "off" => return false,
+                _ => {}
+            }
+        }
+        if cfg!(test) {
+            return false;
+        }
+        detect_os_metered_network().await
     }
 
     /// Records that an engine session became active, preventing idle unload while active.
@@ -590,6 +662,30 @@ impl BekkoModelManager {
         self.is_enabled() && self.loaded.load(Ordering::SeqCst)
     }
 
+    /// Returns `true` when every manifest artifact is present on disk with its expected byte size.
+    pub fn is_installed_on_disk(&self) -> bool {
+        check_manifest_installed_sync(&self.model_dir, &self.manifest)
+    }
+
+    /// Transitions status to `Downloading` immediately (if enabled and not already installed on
+    /// disk) and broadcasts via `status_tx` before a background download starts fetching bytes.
+    pub fn mark_download_starting(&self) -> MemorySemanticStatus {
+        if !self.is_enabled() || self.is_installed_on_disk() {
+            return self.status();
+        }
+        self.update_status(|st| {
+            st.state = MemorySemanticState::Downloading;
+            st.download_percent = st.download_percent.filter(|&p| p < 100).or(Some(0));
+            st.error = None;
+        })
+    }
+
+    /// Resets the cancellation watch channel and returns a fresh receiver so background download
+    /// launchers can arm cancellation synchronously before spawning the download task.
+    pub fn prepare_cancel_receiver(&self) -> watch::Receiver<bool> {
+        self.reset_cancel_channel()
+    }
+
     /// Returns the latest status snapshot.
     pub fn status(&self) -> MemorySemanticStatus {
         self.status_state
@@ -608,6 +704,26 @@ impl BekkoModelManager {
         self.update_status(|st| {
             st.indexed_chunks = indexed_chunks;
             st.stale_files = stale_files;
+        });
+    }
+
+    /// Increments the stale-file counter when markdown memory files change on disk without a
+    /// matching vector index refresh yet.
+    pub fn mark_files_stale(&self, delta: u32) {
+        if delta == 0 {
+            return;
+        }
+        self.update_status(|st| {
+            st.stale_files = st.stale_files.saturating_add(delta);
+        });
+    }
+
+    /// Records a committed vector index rebuild, subtracting only the `cleared_stale` count that
+    /// was snapshotted before the rebuild started so concurrent writes during embedding stay stale.
+    pub fn record_vector_rebuild_complete(&self, indexed_chunks: u32, cleared_stale: u32) {
+        self.update_status(|st| {
+            st.indexed_chunks = indexed_chunks;
+            st.stale_files = st.stale_files.saturating_sub(cleared_stale);
         });
     }
 
@@ -652,12 +768,14 @@ impl BekkoModelManager {
         }
 
         if *cancel.borrow() {
+            self.mark_download_cancelled();
             return Err(BekkoDownloadError::Cancelled);
         }
 
         let _guard = tokio::select! {
             biased;
             () = wait_true(&mut cancel) => {
+                self.mark_download_cancelled();
                 return Err(BekkoDownloadError::Cancelled);
             }
             guard = self.download_lock.lock() => guard,
@@ -684,7 +802,7 @@ impl BekkoModelManager {
             });
         }
 
-        if self.is_metered_network() && !force_on_metered {
+        if !force_on_metered && self.is_metered_network_live().await {
             self.update_status(|st| {
                 if st.enabled {
                     st.state = MemorySemanticState::FallbackFtsOnly;
@@ -737,14 +855,7 @@ impl BekkoModelManager {
                     self.set_download_progress(completed_prefix_bytes, total_manifest_bytes);
                 }
                 Err(BekkoDownloadError::Cancelled) => {
-                    self.update_status(|st| {
-                        st.state = if st.enabled {
-                            MemorySemanticState::FallbackFtsOnly
-                        } else {
-                            MemorySemanticState::Disabled
-                        };
-                        st.error = None;
-                    });
+                    self.mark_download_cancelled();
                     return Err(BekkoDownloadError::Cancelled);
                 }
                 Err(err) => {
@@ -792,11 +903,10 @@ impl BekkoModelManager {
         if check_manifest_installed_sync(&self.model_dir, &self.manifest) {
             let loaded = {
                 let mut guard = self.embedder.lock().unwrap_or_else(|p| p.into_inner());
-                guard.refresh_status();
-                guard
-                    .prewarm()
-                    .map(|()| guard.status_snapshot(0, 0).ram_bytes)
-                    .map_err(|err| err.to_string())
+                match guard.prewarm() {
+                    Ok(()) => Ok(guard.status_snapshot(0, 0).ram_bytes),
+                    Err(err) => Err((guard.semantic_state(), err.to_string())),
+                }
             };
             return match loaded {
                 Ok(ram_bytes) => {
@@ -812,10 +922,17 @@ impl BekkoModelManager {
                         st.error = None;
                     })
                 }
-                Err(err) => {
+                Err((embedder_state, err)) => {
                     self.loaded.store(false, Ordering::SeqCst);
+                    let next_state = if self.has_inference_backend()
+                        && embedder_state == MemorySemanticState::Error
+                    {
+                        MemorySemanticState::Error
+                    } else {
+                        MemorySemanticState::FallbackFtsOnly
+                    };
                     self.update_status(|st| {
-                        st.state = MemorySemanticState::FallbackFtsOnly;
+                        st.state = next_state;
                         st.download_percent = Some(100);
                         st.ram_bytes = 0;
                         st.error = Some(err);
@@ -875,7 +992,46 @@ impl BekkoModelManager {
         true
     }
 
-    /// Spawns a weak-referenced periodic task that calls [`Self::maybe_unload_if_idle`].
+    /// Non-blocking variant of [`Self::maybe_unload_if_idle`] used by the async idle reaper task:
+    /// if the embedder lock is currently contended (e.g. a vector rebuild is in progress), skips
+    /// unloading immediately instead of stalling a Tokio worker thread.
+    pub fn maybe_unload_if_idle_nonblocking(&self) -> bool {
+        if !self.loaded.load(Ordering::SeqCst) {
+            return false;
+        }
+        if self.active_sessions.load(Ordering::SeqCst) > 0 {
+            return false;
+        }
+        let elapsed = self
+            .last_used_at
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .elapsed();
+        if elapsed < self.idle_unload_after {
+            return false;
+        }
+        let Ok(mut guard) = self.embedder.try_lock() else {
+            return false;
+        };
+        self.loaded.store(false, Ordering::SeqCst);
+        guard.unload();
+        drop(guard);
+        let enabled = self.is_enabled();
+        let installed = check_manifest_installed_sync(&self.model_dir, &self.manifest);
+        self.update_status(|st| {
+            st.ram_bytes = 0;
+            st.state = if !enabled {
+                MemorySemanticState::Disabled
+            } else if installed {
+                MemorySemanticState::ReadyUnloaded
+            } else {
+                MemorySemanticState::NotDownloaded
+            };
+        });
+        true
+    }
+
+    /// Spawns a weak-referenced periodic task that calls [`Self::maybe_unload_if_idle_nonblocking`].
     /// Stops automatically when the owning [`Arc<BekkoModelManager>`] is dropped.
     pub fn start_idle_reaper(
         self: &Arc<Self>,
@@ -892,7 +1048,7 @@ impl BekkoModelManager {
                 let Some(mgr) = weak.upgrade() else {
                     break;
                 };
-                mgr.maybe_unload_if_idle();
+                mgr.maybe_unload_if_idle_nonblocking();
             }
         })
     }
@@ -1129,6 +1285,25 @@ impl BekkoModelManager {
         })
     }
 
+    fn mark_download_cancelled(&self) {
+        let installed = check_manifest_installed_sync(&self.model_dir, &self.manifest);
+        let loaded = self.loaded.load(Ordering::SeqCst);
+        self.update_status(|st| {
+            st.state = if !st.enabled {
+                MemorySemanticState::Disabled
+            } else if installed {
+                if loaded {
+                    MemorySemanticState::ReadyWarm
+                } else {
+                    MemorySemanticState::ReadyUnloaded
+                }
+            } else {
+                MemorySemanticState::FallbackFtsOnly
+            };
+            st.error = None;
+        });
+    }
+
     fn record_error_status(&self, err: &BekkoDownloadError) {
         self.update_status(|st| {
             st.state = MemorySemanticState::Error;
@@ -1212,6 +1387,220 @@ pub async fn verify_file_sha256(
 // ---------------------------------------------------------------------------
 // Internal validation, I/O & error classification helpers
 // ---------------------------------------------------------------------------
+
+fn manifest_onnx_sha256(manifest: &BekkoModelManifest) -> Option<String> {
+    manifest
+        .artifacts
+        .iter()
+        .find(|a| a.filename == "model_quantized.onnx")
+        .or_else(|| {
+            manifest
+                .artifacts
+                .iter()
+                .find(|a| a.filename == "model.onnx")
+        })
+        .or_else(|| {
+            manifest
+                .artifacts
+                .iter()
+                .find(|a| a.filename.ends_with(".onnx"))
+        })
+        .map(|a| a.sha256.clone())
+}
+
+const OS_METERED_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Best-effort OS metered-network probe (bounded to 2s, fails open to `false` when the OS probe
+/// utility is unavailable so downloads still work in minimal containers).
+async fn detect_os_metered_network() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let mut cmd = tokio::process::Command::new("busctl");
+        cmd.args([
+            "get-property",
+            "org.freedesktop.NetworkManager",
+            "/org/freedesktop/NetworkManager",
+            "org.freedesktop.NetworkManager",
+            "Metered",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+        let Ok(Ok(out)) = tokio::time::timeout(OS_METERED_PROBE_TIMEOUT, cmd.output()).await else {
+            return false;
+        };
+        if !out.status.success() {
+            return false;
+        }
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        parse_linux_nm_metered_output(&stdout)
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let mut route_cmd = tokio::process::Command::new("route");
+        route_cmd
+            .args(["-n", "get", "default"])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        let Ok(Ok(route_out)) =
+            tokio::time::timeout(OS_METERED_PROBE_TIMEOUT, route_cmd.output()).await
+        else {
+            return false;
+        };
+        if !route_out.status.success() {
+            return false;
+        }
+        let route_text = String::from_utf8_lossy(&route_out.stdout);
+        let Some(iface) = parse_macos_default_interface(&route_text) else {
+            return false;
+        };
+        if iface.starts_with("pdp_ip") {
+            return true;
+        }
+        let mut if_cmd = tokio::process::Command::new("ifconfig");
+        if_cmd
+            .args(["-v", &iface])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        let Ok(Ok(if_out)) = tokio::time::timeout(OS_METERED_PROBE_TIMEOUT, if_cmd.output()).await
+        else {
+            return false;
+        };
+        if !if_out.status.success() {
+            return false;
+        }
+        let if_text = String::from_utf8_lossy(&if_out.stdout);
+        parse_macos_ifconfig_metered(&if_text)
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut if_cmd = tokio::process::Command::new("netsh");
+        if_cmd
+            .args(["wlan", "show", "interfaces"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        let Ok(Ok(if_out)) = tokio::time::timeout(OS_METERED_PROBE_TIMEOUT, if_cmd.output()).await
+        else {
+            return false;
+        };
+        if !if_out.status.success() {
+            return false;
+        }
+        let if_text = String::from_utf8_lossy(&if_out.stdout);
+        let Some(profile) = parse_windows_wlan_profile(&if_text) else {
+            return false;
+        };
+        let mut prof_cmd = tokio::process::Command::new("netsh");
+        prof_cmd
+            .args(["wlan", "show", "profile", &format!("name={profile}")])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        let Ok(Ok(prof_out)) =
+            tokio::time::timeout(OS_METERED_PROBE_TIMEOUT, prof_cmd.output()).await
+        else {
+            return false;
+        };
+        if !prof_out.status.success() {
+            return false;
+        }
+        let prof_text = String::from_utf8_lossy(&prof_out.stdout);
+        parse_windows_netsh_metered(&prof_text)
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        false
+    }
+}
+
+/// Parses `busctl get-property ... Metered` output (`u 1` = YES, `u 3` = GUESS_YES).
+#[cfg(any(target_os = "linux", test))]
+fn parse_linux_nm_metered_output(stdout: &str) -> bool {
+    let mut parts = stdout.split_whitespace();
+    if parts.next() != Some("u") {
+        return false;
+    }
+    matches!(parts.next(), Some("1" | "3"))
+}
+
+/// Parses `route -n get default` output on macOS to extract the default route interface name.
+#[cfg(any(target_os = "macos", test))]
+fn parse_macos_default_interface(stdout: &str) -> Option<String> {
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("interface:") {
+            let iface = rest.trim();
+            if !iface.is_empty()
+                && iface.len() <= 32
+                && iface
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+            {
+                return Some(iface.to_owned());
+            }
+        }
+    }
+    None
+}
+
+/// Parses `ifconfig -v <iface>` output on macOS for kernel `expensive`/`constrained`/Cellular flags.
+#[cfg(any(target_os = "macos", test))]
+fn parse_macos_ifconfig_metered(stdout: &str) -> bool {
+    for line in stdout.lines() {
+        let lower = line.to_ascii_lowercase();
+        if lower.contains("type: cellular") {
+            return true;
+        }
+        if lower
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|tok| matches!(tok, "expensive" | "constrained"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Extracts the active WLAN profile name from `netsh wlan show interfaces`.
+#[cfg(any(target_os = "windows", test))]
+fn parse_windows_wlan_profile(stdout: &str) -> Option<String> {
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if let Some((key, val)) = trimmed.split_once(':')
+            && key.trim().eq_ignore_ascii_case("Profile")
+        {
+            let name = val.trim();
+            if !name.is_empty() && !name.contains(['\r', '\n']) {
+                return Some(name.to_owned());
+            }
+        }
+    }
+    None
+}
+
+/// Parses `netsh wlan show profile name=<profile>` for metered Cost (`Fixed` or `Variable`).
+#[cfg(any(target_os = "windows", test))]
+fn parse_windows_netsh_metered(stdout: &str) -> bool {
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if let Some((key, val)) = trimmed.split_once(':')
+            && key.trim().eq_ignore_ascii_case("Cost")
+        {
+            let cost = val.trim().to_ascii_lowercase();
+            return matches!(cost.as_str(), "fixed" | "variable");
+        }
+    }
+    false
+}
 
 fn check_manifest_installed_sync(model_dir: &Path, manifest: &BekkoModelManifest) -> bool {
     if manifest.validate().is_err() {
@@ -2055,6 +2444,134 @@ mod tests {
         assert!(matches!(
             bad.validate(),
             Err(BekkoDownloadError::InvalidManifest(_))
+        ));
+    }
+
+    struct FailingInferenceBackend;
+
+    impl BekkoInferenceBackend for FailingInferenceBackend {
+        fn load(&self, _model: &Path, _tokenizer: &Path) -> Result<u64, goat2_memory::MemoryError> {
+            Err(goat2_memory::MemoryError::IndexUnavailable(
+                "simulated ONNX Runtime session load failure".to_owned(),
+            ))
+        }
+        fn unload(&self) {}
+        fn is_loaded(&self) -> bool {
+            false
+        }
+        fn embed_batch(
+            &self,
+            _texts: &[String],
+        ) -> Result<Vec<Vec<f32>>, goat2_memory::MemoryError> {
+            Err(goat2_memory::MemoryError::IndexUnavailable(
+                "not loaded".to_owned(),
+            ))
+        }
+    }
+
+    #[tokio::test]
+    async fn prewarm_surfaces_error_when_attached_backend_fails_and_helpers_track_install_state() {
+        let dir = tempdir().unwrap();
+        let model_bytes = b"fake-onnx-model-bytes".to_vec();
+        let tok_bytes = b"{\"version\":\"1.0\"}".to_vec();
+        let notice_bytes = b"MIT".to_vec();
+        let manifest = build_test_manifest(&model_bytes, &tok_bytes, &notice_bytes);
+
+        let mut files = HashMap::new();
+        files.insert(
+            manifest.artifacts[0].url.clone(),
+            MockArtifactData {
+                bytes: model_bytes,
+                fail_after_first_open: None,
+            },
+        );
+        files.insert(
+            manifest.artifacts[1].url.clone(),
+            MockArtifactData {
+                bytes: tok_bytes,
+                fail_after_first_open: None,
+            },
+        );
+        files.insert(
+            manifest.artifacts[2].url.clone(),
+            MockArtifactData {
+                bytes: notice_bytes,
+                fail_after_first_open: None,
+            },
+        );
+
+        let mgr = BekkoModelManager::with_manifest_and_source(
+            dir.path().to_path_buf(),
+            true,
+            manifest,
+            Arc::new(MockByteSource::new(files)),
+            Duration::from_secs(goat2_contracts::limits::MEMORY_SEMANTIC_IDLE_UNLOAD_SECS),
+        );
+        assert!(!mgr.has_inference_backend());
+        assert!(!mgr.is_installed_on_disk());
+
+        let starting = mgr.mark_download_starting();
+        assert_eq!(starting.state, MemorySemanticState::Downloading);
+        assert_eq!(starting.download_percent, Some(0));
+        assert!(starting.error.is_none());
+
+        mgr.download().await.unwrap();
+        assert!(mgr.is_installed_on_disk());
+
+        // When a backend IS attached and fails to load into ONNX Runtime, prewarm must report
+        // `Error` instead of silently downgrading to `FallbackFtsOnly`.
+        mgr.set_inference_backend(Arc::new(FailingInferenceBackend));
+        assert!(mgr.has_inference_backend());
+        let failed = mgr.prewarm();
+        assert_eq!(failed.state, MemorySemanticState::Error);
+        assert_eq!(failed.ram_bytes, 0);
+        assert!(
+            failed
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("simulated ONNX Runtime session load failure"))
+        );
+        assert!(!mgr.is_vector_ready());
+    }
+
+    #[test]
+    fn os_metered_network_parsers_classify_linux_macos_and_windows_outputs() {
+        assert!(parse_linux_nm_metered_output("u 1\n"));
+        assert!(parse_linux_nm_metered_output("u 3\n"));
+        assert!(!parse_linux_nm_metered_output("u 2\n"));
+        assert!(!parse_linux_nm_metered_output("u 4\n"));
+        assert!(!parse_linux_nm_metered_output("u 0\n"));
+
+        assert_eq!(
+            parse_macos_default_interface("   route to: default\n  interface: en0\n").as_deref(),
+            Some("en0")
+        );
+        assert!(parse_macos_ifconfig_metered(
+            "en0: flags=8863<UP,BROADCAST>\n\tstate availability: 0 (true)\n\tconstrained\n"
+        ));
+        assert!(parse_macos_ifconfig_metered(
+            "en0: flags=8863<UP>\n\texpensive\n"
+        ));
+        assert!(parse_macos_ifconfig_metered(
+            "pdp_ip0: flags=8051<UP>\n\ttype: Cellular\n"
+        ));
+        assert!(!parse_macos_ifconfig_metered(
+            "en0: flags=8863<UP,BROADCAST,SMART,RUNNING>\n\ttype: Wi-Fi\n\tstatus: active\n"
+        ));
+
+        assert_eq!(
+            parse_windows_wlan_profile("    State : connected\n    Profile : Office-5G\n")
+                .as_deref(),
+            Some("Office-5G")
+        );
+        assert!(parse_windows_netsh_metered(
+            "    Cost                   : Fixed\n"
+        ));
+        assert!(parse_windows_netsh_metered(
+            "    Cost                   : Variable\n"
+        ));
+        assert!(!parse_windows_netsh_metered(
+            "    Cost                   : Unrestricted\n"
         ));
     }
 }

@@ -998,6 +998,14 @@ struct Actor {
     deferred_bot_switch: Option<goat2_contracts::ModelSelection>,
 }
 
+impl Drop for Actor {
+    fn drop(&mut self) {
+        if self.session.take().is_some() {
+            self.host.inner.memory.on_session_ended();
+        }
+    }
+}
+
 pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let parent = card.parent.as_ref().map(|p| p.thread_id.clone());
@@ -4104,24 +4112,30 @@ impl Actor {
                         last_user_message: last_user_message.clone(),
                     },
                 );
-                self.session = Some(Session {
-                    pgen,
-                    session,
-                    cwd,
-                    engine_ref: handle.engine_ref.clone(),
-                    driver: handle.engine_ref.driver.clone(),
-                    usage_epoch,
-                    has_goat_tools: capabilities.has_goat_tools,
-                    screen_capable: capabilities.screen_capable,
-                    provider_instance_id: capabilities.provider_instance_id,
-                    injected_caps: capabilities.initial_caps,
-                    _secret_guards: approval_guards,
-                    frozen_l1,
-                    provided_receipt_recorded,
-                    recalled_chunks,
-                    recalled_turns_count,
-                    last_user_message,
-                });
+                if self
+                    .session
+                    .replace(Session {
+                        pgen,
+                        session,
+                        cwd,
+                        engine_ref: handle.engine_ref.clone(),
+                        driver: handle.engine_ref.driver.clone(),
+                        usage_epoch,
+                        has_goat_tools: capabilities.has_goat_tools,
+                        screen_capable: capabilities.screen_capable,
+                        provider_instance_id: capabilities.provider_instance_id,
+                        injected_caps: capabilities.initial_caps,
+                        _secret_guards: approval_guards,
+                        frozen_l1,
+                        provided_receipt_recorded,
+                        recalled_chunks,
+                        recalled_turns_count,
+                        last_user_message,
+                    })
+                    .is_none()
+                {
+                    self.host.inner.memory.on_session_started();
+                }
                 let mut events = handle.events;
                 let tx = self.tx.clone();
                 let (host, thread) = (self.host.clone(), self.id.clone());
@@ -7364,6 +7378,7 @@ impl Actor {
         let continuations: Vec<InputId> = self.continuations.drain(..).map(|(id, _)| id).collect();
         self.cancel_queued(&continuations);
         if let Some(s) = self.session.take() {
+            self.host.inner.memory.on_session_ended();
             let mut sessions = self.host.inner.sessions.lock().expect("sessions");
             if sessions.get(&self.id).is_some_and(|(p, _)| *p == s.pgen) {
                 sessions.remove(&self.id);
@@ -8986,6 +9001,11 @@ mod switch_blocker_tests {
         })
         .await
         .expect("turn 2 active");
+        assert_eq!(
+            host.inner.memory.model_manager().active_sessions(),
+            1,
+            "second turn on same engine session must not double-increment Bekko active_sessions"
+        );
 
         // Still the exact same 1 engine session (prompt cache frozen, zero L1 reload).
         assert_eq!(fake.start_instructions().len(), 1);
@@ -9419,6 +9439,11 @@ mod switch_blocker_tests {
         })
         .await
         .expect("turn 1 active");
+        assert_eq!(
+            host.inner.memory.model_manager().active_sessions(),
+            1,
+            "active engine session must increment Bekko active_sessions"
+        );
         assert!(fake.turn_texts(&tid)[0].contains("port 9443"));
         assert!(fake.finish_turn(&tid, "Port 9443."));
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -9470,6 +9495,11 @@ mod switch_blocker_tests {
         })
         .await
         .expect("turn 2 active");
+        assert_eq!(
+            host.inner.memory.model_manager().active_sessions(),
+            1,
+            "resumed engine session must increment Bekko active_sessions"
+        );
 
         let starts = fake.start_instructions();
         assert_eq!(starts.len(), 2, "resumed engine started second process");
@@ -9488,7 +9518,27 @@ mod switch_blocker_tests {
             fake.turn_texts(&tid)[1]
         );
         assert!(fake.finish_turn(&tid, "Confirmed."));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while host.store().card(&tid).unwrap().status != ThreadStatus::Idle {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("turn 2 settled");
+        assert!(fake.crash(&tid, "session ended"));
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while host.inner.memory.model_manager().active_sessions() != 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("exited session must decrement Bekko active_sessions back to 0");
         host.shutdown().await;
+        assert_eq!(
+            host.inner.memory.model_manager().active_sessions(),
+            0,
+            "host shutdown must leave zero leaked Bekko active_sessions"
+        );
     }
 
     #[tokio::test]
