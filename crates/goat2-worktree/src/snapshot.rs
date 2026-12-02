@@ -821,7 +821,7 @@ impl SnapshotStore {
 /// After a successful rename: sync the folder so the new name survives a power loss (Unix only:
 /// Windows cannot open a folder this way); a failure is only logged, the file is already written
 /// (lane E P2, as settings.rs).
-pub(crate) fn sync_dir_after_rename(dir: &std::path::Path) {
+pub fn sync_dir_after_rename(dir: &std::path::Path) {
     #[cfg(unix)]
     if let Err(error) = std::fs::File::open(dir).and_then(|d| d.sync_all()) {
         tracing::warn!(%error, dir = %dir.display(), "saved, but the folder sync failed");

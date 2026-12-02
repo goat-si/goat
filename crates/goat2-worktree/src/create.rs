@@ -273,7 +273,7 @@ fn longest_first(remotes: &[String]) -> Vec<String> {
 
 /// v1 `findPrimaryRemoteName` (`GitVcsDriverCore.ts:1056-1063`): `origin` when it exists, else
 /// the first remote git lists.
-pub(crate) fn primary_remote(remotes: &[String]) -> Option<String> {
+pub fn primary_remote(remotes: &[String]) -> Option<String> {
     if remotes.iter().any(|r| r == "origin") {
         Some("origin".into())
     } else {

@@ -262,7 +262,7 @@ async fn verify(git: &Git, cwd: &Path, entries: &[Entry]) -> Result<(), GitComma
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::worktree::carry::capture::capture_snapshot;
+    use crate::carry::capture::capture_snapshot;
     use std::fs;
 
     async fn git(cwd: &Path, args: &[&str]) -> Vec<u8> {

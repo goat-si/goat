@@ -1144,6 +1144,7 @@ dependencies = [
  "goat2-mesh",
  "goat2-secret-redaction",
  "goat2-thread-store",
+ "goat2-worktree",
  "hmac",
  "ignore",
  "jsonschema",
@@ -1271,6 +1272,27 @@ dependencies = [
  "time",
  "uuid",
  "zstd",
+]
+
+[[package]]
+name = "goat2-worktree"
+version = "0.0.0"
+dependencies = [
+ "chrono",
+ "goat2-contracts",
+ "goat2-engine-api",
+ "goat2-secret-redaction",
+ "libc",
+ "rand 0.9.5",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

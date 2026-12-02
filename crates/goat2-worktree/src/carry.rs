@@ -1,27 +1,29 @@
 //! Materialize a published snapshot into a newly created worktree.
 
-pub(crate) mod capture;
+pub mod capture;
 pub(crate) mod materialize;
 
 use std::path::Path;
 
 use super::git::{Git, GitCommandError, LineSink};
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-hooks"))]
 static FAIL_DESTINATIONS: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashSet<std::path::PathBuf>>,
 > = std::sync::LazyLock::new(Default::default);
 
-#[cfg(test)]
-pub(crate) fn fail_after_materialize(destination: &Path) {
+#[cfg(any(test, feature = "test-hooks"))]
+#[doc(hidden)]
+pub fn fail_after_materialize(destination: &Path) {
     FAIL_DESTINATIONS
         .lock()
         .unwrap()
         .insert(destination.to_owned());
 }
 
-#[cfg(test)]
-pub(crate) fn take_materialize_failure(destination: &Path) -> bool {
+#[cfg(any(test, feature = "test-hooks"))]
+#[doc(hidden)]
+pub fn take_materialize_failure(destination: &Path) -> bool {
     FAIL_DESTINATIONS.lock().unwrap().remove(destination)
 }
 
@@ -37,7 +39,7 @@ pub(crate) async fn carry_uncommitted(
         capture::Snapshot::load_published(git, destination, ref_name, expected_oid).await?;
     snapshot.retain();
     let result = materialize::materialize_snapshot(git, destination, &snapshot).await;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-hooks"))]
     {
         let pause = test_hooks::AFTER_MATERIALIZE
             .lock()
@@ -48,7 +50,7 @@ pub(crate) async fn carry_uncommitted(
             pause.release.notified().await;
         }
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-hooks"))]
     let result = if result.is_ok() && FAIL_DESTINATIONS.lock().unwrap().remove(destination) {
         Err(GitCommandError::new(
             "carry snapshot",
@@ -70,17 +72,18 @@ pub(crate) async fn carry_uncommitted(
     Ok(oid)
 }
 
-#[cfg(test)]
-pub(crate) mod test_hooks {
+#[cfg(any(test, feature = "test-hooks"))]
+#[doc(hidden)]
+pub mod test_hooks {
     use std::{
         collections::HashMap,
         path::PathBuf,
         sync::{Arc, LazyLock, Mutex},
     };
-    pub(crate) struct Pause {
+    pub struct Pause {
         pub ready: tokio::sync::Notify,
         pub release: tokio::sync::Notify,
     }
-    pub(crate) static AFTER_MATERIALIZE: LazyLock<Mutex<HashMap<PathBuf, Arc<Pause>>>> =
+    pub static AFTER_MATERIALIZE: LazyLock<Mutex<HashMap<PathBuf, Arc<Pause>>>> =
         LazyLock::new(Default::default);
 }

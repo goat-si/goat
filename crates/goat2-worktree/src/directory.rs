@@ -60,7 +60,7 @@ fn expand_home(setting: &str, home: Option<&Path>) -> PathBuf {
 }
 
 /// Node's `path.resolve` for an absolute path: `.` and `..` applied lexically.
-pub(crate) fn normalize(path: &Path) -> PathBuf {
+pub fn normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in path.components() {
         match c {
@@ -448,7 +448,7 @@ pub async fn ensure_unindexed(dir: &Path) {
 
 /// `tmutil addexclusion`, in the background: tmutil can take seconds and a worktree never waits
 /// for it.
-#[cfg(all(target_os = "macos", not(test)))]
+#[cfg(all(target_os = "macos", not(any(test, feature = "test-hooks"))))]
 fn exclude_from_time_machine(dir: &Path) {
     let dir = dir.to_path_buf();
     tokio::spawn(async move {
@@ -469,5 +469,5 @@ fn exclude_from_time_machine(dir: &Path) {
 }
 
 /// Unit tests and other systems leave Time Machine alone.
-#[cfg(not(all(target_os = "macos", not(test))))]
+#[cfg(not(all(target_os = "macos", not(any(test, feature = "test-hooks")))))]
 fn exclude_from_time_machine(_dir: &Path) {}

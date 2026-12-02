@@ -42,7 +42,7 @@ impl StorageCleanup {
         self.wake.notify_one();
     }
 
-    pub(crate) fn wake(&self) -> Arc<Notify> {
+    pub fn wake(&self) -> Arc<Notify> {
         self.wake.clone()
     }
 

@@ -18,6 +18,7 @@ members = [
   "crates/goat2-memory",
   "crates/goat2-screen-cell",
   "crates/goat2-sandbox",
+  "crates/goat2-worktree",
 ]
 
 [workspace.package]

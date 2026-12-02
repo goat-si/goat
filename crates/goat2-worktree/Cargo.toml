@@ -1,0 +1,33 @@
+[package]
+name = "goat2-worktree"
+version = "0.0.0"
+description = "GOAT 2 pure git worktree management (create, remove, carry, snapshots, setup scripts)."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# Enables test-only fault-injection and synchronization hooks used by goat2-host integration tests.
+test-hooks = []
+
+[dependencies]
+goat2-contracts = { path = "../goat2-contracts" }
+goat2-engine-api = { path = "../goat2-engine-api" }
+goat2-secret-redaction = { path = "../goat2-secret-redaction" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+rand = "0.9"
+regex = "1"
+sha2 = "0.10"
+tracing = "0.1"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
