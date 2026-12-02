@@ -447,8 +447,49 @@ func TestSleepIngressBridgeRelayPullOpenAndStop(t *testing.T) {
 	if string(decodedPayload) != "hello-from-relay" {
 		t.Fatalf("pulled payload = %q", decodedPayload)
 	}
-	if err := AckSleepIngressRelay(phoneID, srv.URL, "acct_s1", "dev_s1", "e-1", 5000); err != nil {
-		t.Fatalf("AckSleepIngressRelay: %v", err)
+	if err := AckSleepIngressRelay(phoneID, srv.URL, "acct_s1", "dev_s1", "e-1", 5000); err == nil || !strings.Contains(err.Error(), "unbound") {
+		t.Fatalf("legacy ACK should fail clearly: %v", err)
+	}
+	second, err := SealSleepEnvelopeSigned(ing.PublicKey(), nodeID, []byte("manual"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PostSealedSleepEnvelopeJSON(nodeID, srv.URL, "acct_s1", "dev_s1", second, 5000); err != nil {
+		t.Fatal(err)
+	}
+	manualRaw, err := PullSleepIngressFromRelayJSON(ing, phoneID, srv.URL, "acct_s1", "dev_s1", "", 10, false, 5000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manual sleepRelayPullJSON
+	if err := json.Unmarshal([]byte(manualRaw), &manual); err != nil || len(manual.Items) != 1 {
+		t.Fatalf("manual pull: %s %v", manualRaw, err)
+	}
+	if err := AckSleepIngressRelayV2(restored, phoneID, srv.URL, "acct_s1", "dev_s1", manual.Items[0].EnvelopeDigest, 5000); err == nil {
+		t.Fatal("wrong queue ACK succeeded")
+	}
+	if err := AckSleepIngressRelayV2(ing, phoneID, srv.URL, "acct_s1", "dev_s1", manual.Items[0].EnvelopeDigest, 5000); err != nil {
+		t.Fatal(err)
+	}
+	state, err := ing.ExportState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateRestored, err := RestoreSleepIngress(state, 16, 512)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stateRestored.Stop()
+	if err := stateRestored.AddTrustedSender(nodeSignPub); err != nil {
+		t.Fatal(err)
+	}
+	replayRaw, err := PullSleepIngressFromRelayJSON(stateRestored, phoneID, srv.URL, "acct_s1", "dev_s1", "", 10, false, 5000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var replay sleepRelayPullJSON
+	if err := json.Unmarshal([]byte(replayRaw), &replay); err != nil || len(replay.Items) != 0 || replay.RejectedCount != 2 {
+		t.Fatalf("restored replay: %s %v", replayRaw, err)
 	}
 
 	ing.Stop()

@@ -479,6 +479,19 @@ class GoatPenModule : Module() {
       val ingress = synchronized(lock) { sleepIngresses[handleId] } ?: error("unknown sleep ingress handle")
       ingress.drainJSON()
     }
+    AsyncFunction("sleepIngressAckVersion") { 2 }
+    AsyncFunction("exportSleepIngressState") { handleId: String ->
+      val ingress = synchronized(lock) { sleepIngresses[handleId] } ?: error("unknown sleep ingress handle")
+      encode(ingress.exportState())
+    }
+    AsyncFunction("setSleepIngressLeaseDuration") { handleId: String, durationMs: Int ->
+      val ingress = synchronized(lock) { sleepIngresses[handleId] } ?: error("unknown sleep ingress handle")
+      ingress.setRelayLeaseDuration(durationMs.toLong())
+    }
+    AsyncFunction("releaseSleepIngressLease") { handleId: String, digest: String ->
+      val ingress = synchronized(lock) { sleepIngresses[handleId] } ?: error("unknown sleep ingress handle")
+      ingress.releaseRelayLease(digest)
+    }
     AsyncFunction("pullSleepIngressFromRelay") { options: Map<String, Any>, promise: Promise ->
       ioExecutor.execute {
         try {
@@ -509,6 +522,19 @@ class GoatPenModule : Module() {
           val ackIdsCsv = options["ackIdsCsv"] as String
           val timeoutMs = ((options["timeoutMs"] as? Number) ?: 15000).toLong()
           Penbridge.ackSleepIngressRelay(identity, baseUrl, accountId, deviceId, ackIdsCsv, timeoutMs)
+          promise.resolve(null)
+        } catch (e: Exception) {
+          promise.reject("ERR_PEN_SLEEP_INGRESS", e.message, e)
+        }
+      }
+    }
+    AsyncFunction("ackSleepIngressRelayV2") { options: Map<String, Any>, promise: Promise ->
+      ioExecutor.execute {
+        try {
+          val ingress = synchronized(lock) { sleepIngresses[options["handleId"] as String] } ?: error("unknown sleep ingress handle")
+          val identity = makeIdentity(decode(options["noiseKey"] as String))
+          val timeoutMs = ((options["timeoutMs"] as? Number) ?: 15000).toLong()
+          Penbridge.ackSleepIngressRelayV2(ingress, identity, options["baseUrl"] as String, options["accountId"] as String, options["deviceId"] as String, options["ackIdsCsv"] as String, timeoutMs)
           promise.resolve(null)
         } catch (e: Exception) {
           promise.reject("ERR_PEN_SLEEP_INGRESS", e.message, e)
