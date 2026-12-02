@@ -193,6 +193,7 @@ impl ProjectFrame {
                         "Creating a project does not set its default model; set defaultModelSelection afterwards with update_project.",
                     ));
                 }
+                let has_explicit_scripts = input.scripts.is_some();
                 let project = projects
                     .create(ProjectCreate {
                         project_id,
@@ -205,19 +206,25 @@ impl ProjectFrame {
                         key: Some(key),
                     })
                     .map_err(|e| Box::new(project_error(e)))?;
+                if has_explicit_scripts {
+                    projects.sync_setup_script_approval(&project);
+                }
                 Ok(FrameAnswer::Created(ProjectCreateResult {
                     project,
                     commit_error: None,
                 }))
             }
             Self::Update { input, key } => {
+                let has_explicit_scripts = input.scripts.is_some();
                 let mut patch = ProjectPatch::from(input);
                 patch.key = Some(key);
-                Ok(FrameAnswer::Project(
-                    projects
-                        .update(patch)
-                        .map_err(|e| Box::new(project_error(e)))?,
-                ))
+                let project = projects
+                    .update(patch)
+                    .map_err(|e| Box::new(project_error(e)))?;
+                if has_explicit_scripts {
+                    projects.sync_setup_script_approval(&project);
+                }
+                Ok(FrameAnswer::Project(project))
             }
             Self::Delete { input, key } => {
                 let force = input.force.unwrap_or(false);

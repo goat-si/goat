@@ -979,8 +979,7 @@ impl Projects {
             })?;
         let workspace_root =
             self.normalize(raw.as_str(), input.create_workspace_root_if_missing)?;
-        let has_explicit_scripts = input.scripts.is_some();
-        let project = self.commit(
+        self.commit(
             ProjectCommand::Create {
                 project_id: input.project_id,
                 title: input.title,
@@ -988,14 +987,14 @@ impl Projects {
                 scripts: input.scripts,
             },
             input.key.as_ref(),
-        )?;
-        if has_explicit_scripts {
-            self.sync_setup_script_approval(&project);
-        }
-        Ok(project)
+        )
     }
 
-    fn sync_setup_script_approval(&self, project: &Project) {
+    /// Synchronizes SHA-256 setup script approvals for a person-configured project.
+    ///
+    /// Must ONLY be called from person-authenticated UI paths (`projects/frames.rs`), never from
+    /// agent/bot MCP paths (`core/mcp_ops.rs`), so agents cannot self-approve their own scripts.
+    pub(crate) fn sync_setup_script_approval(&self, project: &Project) {
         let Some(data_dir) = self.options.path.parent() else {
             return;
         };
@@ -1168,12 +1167,7 @@ impl Projects {
             })?;
             patch.workspace_root = Some(self.normalize(raw.as_str(), false)?);
         }
-        let has_explicit_scripts = patch.scripts.is_some();
-        let project = self.commit(ProjectCommand::MetaUpdate(Box::new(patch)), key.as_ref())?;
-        if has_explicit_scripts {
-            self.sync_setup_script_approval(&project);
-        }
-        Ok(project)
+        self.commit(ProjectCommand::MetaUpdate(Box::new(patch)), key.as_ref())
     }
 
     /// ProjectService.delete (ProjectService.ts:589-662): a project with threads needs `force`, and its

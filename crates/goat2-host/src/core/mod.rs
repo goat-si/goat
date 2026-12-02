@@ -1461,6 +1461,18 @@ impl Host {
         self.spawn_upload_sweep();
         let _ = self.secret_requests();
         self.spawn_secret_sweep();
+        if let Ok(projects) = &self.inner.projects {
+            let live = projects.list(false);
+            if let Err(err) = crate::worktree::setup_script::seed_existing_project_approvals_once(
+                &self.inner.opts.data_dir,
+                &live,
+            ) {
+                tracing::warn!(
+                    %err,
+                    "could not seed initial setup-script SHA-256 approvals for existing projects"
+                );
+            }
+        }
         self.spawn_auto_pull_sweep();
         crate::worktree::cleanup_run::start_schedule(self);
         self.inner.memory.start_background();

@@ -2730,7 +2730,10 @@ impl Actor {
                     if let Some(pid) = project_id.as_ref()
                         && matches!(
                             request.strategy,
-                            goat2_contracts::WorkspaceStrategy::Worktree { .. }
+                            goat2_contracts::WorkspaceStrategy::Worktree {
+                                start_from_origin: Some(false),
+                                ..
+                            }
                         )
                     {
                         let _ = crate::projects::auto_pull::run_auto_pull_for_project_id(
@@ -6911,27 +6914,21 @@ fn native_subagent_limit(kind: &goat2_contracts::ThreadKind, max_children: usize
     }
 }
 
-/// Resolves the per-worktree / per-thread scratch directory (`GOAT_SCRATCH`) consistently with
+/// Resolves the per-worktree scratch directory (`GOAT_SCRATCH`) consistently with
 /// `crate::worktree::directory::resolve_worktree_scratch_dir`.
+///
+/// Scoped to threads with an explicit `worktree_path` so non-worktree threads (e.g. `$HOME`) do
+/// not create unmanaged scratch directories that worktree cleanup would never reclaim.
 pub(crate) fn resolve_thread_scratch_dir(
     workspace: Option<&goat2_contracts::ThreadWorkspace>,
-    cwd: &str,
+    _cwd: &str,
     home: Option<&std::path::Path>,
     data_dir: &std::path::Path,
 ) -> Option<std::path::PathBuf> {
     let target = workspace
         .and_then(|w| w.worktree_path.as_deref())
         .map(str::trim)
-        .filter(|p| !p.is_empty())
-        .or_else(|| {
-            workspace
-                .map(|w| w.root.as_str().trim())
-                .filter(|p| !p.is_empty())
-        })
-        .or_else(|| {
-            let trimmed = cwd.trim();
-            (!trimmed.is_empty()).then_some(trimmed)
-        })?;
+        .filter(|p| !p.is_empty())?;
     crate::worktree::directory::resolve_worktree_scratch_dir(
         home,
         &data_dir.join("worktrees"),
@@ -8115,6 +8112,12 @@ mod switch_blocker_tests {
             Some(expected.to_string_lossy().as_ref())
         );
         assert!(expected.is_dir());
+
+        // Non-worktree threads (no worktree_path) must not create unmanaged scratch dirs.
+        assert_eq!(
+            resolve_thread_scratch_dir(None, home.to_str().unwrap(), Some(&home), &data),
+            None
+        );
 
         host.shutdown().await;
     }

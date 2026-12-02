@@ -167,6 +167,37 @@ impl TrackedScriptHandle {
         stop_tracked_child(&self.child, self.pgid, &self.reaped).await
     }
 
+    /// Waits cooperatively until the tracked child exits (or is stopped and reaped by
+    /// `stop_and_reap`), returning its exit code if observed before external reaping.
+    pub async fn wait_exit(&self) -> Option<i32> {
+        loop {
+            if self.reaped.load(Ordering::SeqCst) {
+                return None;
+            }
+            {
+                let mut guard = self.child.lock().unwrap_or_else(|p| p.into_inner());
+                let Some(child) = guard.as_mut() else {
+                    self.reaped.store(true, Ordering::SeqCst);
+                    return None;
+                };
+                match child.try_wait() {
+                    Ok(Some(status)) => {
+                        *guard = None;
+                        self.reaped.store(true, Ordering::SeqCst);
+                        return status.code();
+                    }
+                    Ok(None) => {}
+                    Err(_) => {
+                        *guard = None;
+                        self.reaped.store(true, Ordering::SeqCst);
+                        return None;
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
     /// Waits (bounded by `timeout`) for this child to reach the exited-unreaped state using
     /// POSIX `waitid(..., WEXITED | WNOHANG | WNOWAIT)` so tests on both Linux and macOS can
     /// prove exit without reaping the child or relying on fixed sleeps.
@@ -1027,6 +1058,7 @@ pub(crate) async fn run_settle_script_for_thread(host: &Host, thread_id: &Thread
         &project_root,
         Some(&wt_path),
         &wt_path,
+        &host.inner.opts.data_dir,
         None,
         None,
         false,
@@ -1259,6 +1291,7 @@ async fn observe_completed_run(host: &Host, thread_id: &ThreadId, run_id: &RunId
         &project_root,
         env_worktree.as_deref(),
         &cwd,
+        &host.inner.opts.data_dir,
         Some(on_line),
         Some(timeout),
         timeout_after_output,
@@ -1336,6 +1369,7 @@ async fn run_shell_script(
     project_root: &Path,
     worktree: Option<&Path>,
     cwd: &Path,
+    data_dir: &Path,
     on_line: Option<LineSink>,
     timeout: Option<Duration>,
     timeout_after_output: bool,
@@ -1351,7 +1385,7 @@ async fn run_shell_script(
     let scratch_target = worktree.unwrap_or(cwd);
     let scratch_dir = crate::worktree::directory::resolve_worktree_scratch_dir(
         home.as_deref(),
-        &project_root.join("worktrees"),
+        &data_dir.join("worktrees"),
         scratch_target,
     )
     .ok();
@@ -1488,6 +1522,7 @@ async fn run_shell_script(
     _project_root: &Path,
     _worktree: Option<&Path>,
     _cwd: &Path,
+    _data_dir: &Path,
     _on_line: Option<LineSink>,
     _timeout: Option<Duration>,
     _timeout_after_output: bool,

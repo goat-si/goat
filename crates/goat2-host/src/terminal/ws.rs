@@ -485,12 +485,9 @@ fn workspace_env_for_data_dir(
 
 pub(crate) fn workspace_env(
     workspace: Option<goat2_contracts::ThreadWorkspace>,
+    data_dir: &std::path::Path,
 ) -> std::collections::BTreeMap<String, String> {
-    let fallback_data_dir = workspace
-        .as_ref()
-        .map(|w| std::path::PathBuf::from(&w.root))
-        .unwrap_or_else(std::env::temp_dir);
-    workspace_env_for_data_dir(workspace, &fallback_data_dir)
+    workspace_env_for_data_dir(workspace, data_dir)
 }
 
 #[allow(clippy::too_many_arguments)]

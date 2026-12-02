@@ -758,10 +758,12 @@ async fn run_setup(
     let data_dir = req.default_dir.parent().unwrap_or(&req.default_dir);
     let verified_digest = match approval {
         SetupScriptApproval::FromDataDir => {
-            let loaded =
-                ApprovedScriptDigests::load_from_data_dir_optional(data_dir).map_err(gate_err)?;
-            match loaded {
-                Some(approved) => Some(
+            if !setup_script_digest_enforcement_env_enabled() {
+                None
+            } else {
+                let approved =
+                    ApprovedScriptDigests::load_from_data_dir(data_dir).map_err(gate_err)?;
+                Some(
                     verify_setup_script_digest_for_project(
                         &req.project_root,
                         worktree,
@@ -769,20 +771,7 @@ async fn run_setup(
                         &approved,
                     )
                     .map_err(gate_err)?,
-                ),
-                None if setup_script_digest_enforcement_env_enabled() => {
-                    let empty = ApprovedScriptDigests::new();
-                    Some(
-                        verify_setup_script_digest_for_project(
-                            &req.project_root,
-                            worktree,
-                            &script,
-                            &empty,
-                        )
-                        .map_err(gate_err)?,
-                    )
-                }
-                None => None,
+                )
             }
         }
         SetupScriptApproval::StrictFromDataDir => {

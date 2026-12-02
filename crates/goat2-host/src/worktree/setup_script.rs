@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -171,12 +171,21 @@ pub fn setup_script_env_with_options(
 
 /// File storing SHA-256 approved setup script digests under `<data_dir>`.
 pub const APPROVED_SETUP_SCRIPTS_FILE: &str = "approved-setup-scripts.json";
-/// Environment variable controlling fail-closed SHA-256 enforcement when
-/// `approved-setup-scripts.json` has not been created yet.
-/// Defaults to enabled (`true`); set to `"0"` or `"false"` to explicitly opt out when no
-/// approval store file is present.
+/// Environment variable controlling fail-closed SHA-256 enforcement for worktree setup scripts.
+/// Defaults to enabled (`true`); set to `"0"` or `"false"` to explicitly opt out.
 pub const ENFORCE_SETUP_SCRIPT_DIGEST_ENV: &str = "GOAT2_ENFORCE_SETUP_SCRIPT_DIGEST";
+/// Environment variable enabling strict fail-closed SHA-256 enforcement for unapproved repository
+/// git hooks (e.g. `post-checkout`) during `git worktree add`.
+///
+/// Even when unset (`false`), any hook that ALREADY has an approved digest recorded in
+/// `approved-setup-scripts.json` is always verified fail-closed on tamper. Setting this to `"1"`
+/// or `"true"` also refuses unapproved hooks.
+pub const ENFORCE_WORKTREE_HOOK_DIGEST_ENV: &str = "GOAT2_ENFORCE_WORKTREE_HOOK_DIGEST";
 const APPROVED_SETUP_SCRIPTS_VERSION: u32 = 1;
+
+/// Process-wide mutex serializing read-modify-write updates to `approved-setup-scripts.json` so
+/// concurrent approvals/revocations never clobber one another.
+static APPROVAL_STORE_LOCK: Mutex<()> = Mutex::new(());
 
 /// Returns `true` (fail-closed) unless `GOAT2_ENFORCE_SETUP_SCRIPT_DIGEST` is explicitly set to
 /// `"0"` or `"false"`.
@@ -188,6 +197,18 @@ pub fn setup_script_digest_enforcement_env_enabled() -> bool {
         }
         Err(_) => true,
     }
+}
+
+/// Returns `true` when `GOAT2_ENFORCE_WORKTREE_HOOK_DIGEST` is explicitly set to `"1"` or
+/// `"true"`. Defaults to `false` so repos using standard `post-checkout` hooks (e.g. `git-lfs`,
+/// `husky`) keep working until hooks are explicitly approved or strict hook mode is enabled.
+pub fn worktree_hook_digest_enforcement_env_enabled() -> bool {
+    std::env::var(ENFORCE_WORKTREE_HOOK_DIGEST_ENV)
+        .ok()
+        .is_some_and(|v| {
+            let trimmed = v.trim();
+            trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
+        })
 }
 
 fn format_sha256_hex(bytes: &[u8]) -> String {
@@ -625,7 +646,7 @@ impl std::fmt::Display for ScriptDigestError {
                 digest,
             } => write!(
                 f,
-                "setup script \"{script_name}\" (sha256:{digest}) is not approved for execution"
+                "setup script \"{script_name}\" (sha256:{digest}) is not approved for execution (save the project's scripts in Project Settings to approve this digest, or set {ENFORCE_SETUP_SCRIPT_DIGEST_ENV}=0 to opt out)"
             ),
             Self::DigestMismatch {
                 script_name,
@@ -633,7 +654,7 @@ impl std::fmt::Display for ScriptDigestError {
                 actual,
             } => write!(
                 f,
-                "setup script \"{script_name}\" SHA-256 mismatch (expected {expected}, got {actual})"
+                "setup script \"{script_name}\" SHA-256 mismatch (expected {expected}, got {actual}; re-save the project's scripts in Project Settings to approve the updated digest)"
             ),
             Self::StoreUnreadable { detail } => {
                 write!(f, "setup script digest verification failed: {detail}")
@@ -878,6 +899,10 @@ pub fn hook_approval_key(hook_name: &str) -> String {
     format!("hook:{hook_name}")
 }
 
+fn is_hook_approval_key(key: &str) -> bool {
+    key.starts_with("hook:")
+}
+
 /// Approves a project's setup script (hashing command metadata plus any local relative script
 /// files in `worktree`) and persists it to `<data_dir>/approved-setup-scripts.json`.
 pub fn approve_project_setup_script(
@@ -886,6 +911,9 @@ pub fn approve_project_setup_script(
     worktree: &Path,
     script: &ProjectScriptSpec,
 ) -> Result<String, ScriptDigestError> {
+    let _guard = APPROVAL_STORE_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
     let mut approved = ApprovedScriptDigests::load_from_data_dir(data_dir)?;
     let digest = approved.approve_project_script(project_root, worktree, script)?;
     approved
@@ -907,6 +935,9 @@ pub fn approve_project_worktree_hook(
     hook_name: &str,
     hook_path: &Path,
 ) -> Result<String, ScriptDigestError> {
+    let _guard = APPROVAL_STORE_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
     let mut approved = ApprovedScriptDigests::load_from_data_dir(data_dir)?;
     let digest = approved.approve_project_hook(project_root, hook_name, hook_path)?;
     approved
@@ -920,8 +951,28 @@ pub fn approve_project_worktree_hook(
     Ok(digest)
 }
 
-/// Approves the first `runOnWorktreeCreate` script from a person-configured project script list
-/// and persists it to `<data_dir>/approved-setup-scripts.json`.
+fn revoke_project_setup_scripts_in_memory(
+    approved: &mut ApprovedScriptDigests,
+    project_root: &Path,
+) -> bool {
+    let key = project_root_key(project_root);
+    let Some(entries) = approved.projects.get_mut(&key) else {
+        return false;
+    };
+    let before = entries.len();
+    entries.retain(|name, _| is_hook_approval_key(name));
+    let changed = entries.len() != before;
+    if entries.is_empty() {
+        approved.projects.remove(&key);
+    }
+    changed
+}
+
+/// Synchronizes a person-configured project's setup script approval in
+/// `<data_dir>/approved-setup-scripts.json`: revokes stale non-hook setup script approvals for
+/// `project_root` and, if a `runOnWorktreeCreate` script is present, approves its current digest.
+///
+/// Must ONLY be called from person-authenticated UI paths (never from agent/bot MCP paths).
 pub fn sync_project_setup_script_approval(
     data_dir: &Path,
     project_root: &Path,
@@ -937,11 +988,80 @@ pub fn sync_project_setup_script_approval(
             run_async: s.run_async,
         })
         .collect();
-    let Some(setup) = setup_project_script(&specs) else {
-        return Ok(None);
+    let _guard = APPROVAL_STORE_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let mut approved = ApprovedScriptDigests::load_from_data_dir(data_dir)?;
+    let revoked = revoke_project_setup_scripts_in_memory(&mut approved, project_root);
+    let digest = match setup_project_script(&specs) {
+        Some(setup) => Some(approved.approve_project_script(project_root, project_root, setup)?),
+        None => None,
     };
-    let digest = approve_project_setup_script(data_dir, project_root, project_root, setup)?;
-    Ok(Some(digest))
+    if revoked || digest.is_some() {
+        approved
+            .save_to_data_dir(data_dir)
+            .map_err(|err| ScriptDigestError::StoreUnreadable {
+                detail: format!(
+                    "could not persist {}: {err}",
+                    data_dir.join(APPROVED_SETUP_SCRIPTS_FILE).display()
+                ),
+            })?;
+    }
+    Ok(digest)
+}
+
+/// One-time startup migration: if `<data_dir>/approved-setup-scripts.json` does not exist yet,
+/// seeds approvals for already-persisted person-configured projects in `projects.json` (their
+/// explicit `project.scripts` only — never scanning repo `goat.json` files).
+pub fn seed_existing_project_approvals_once(
+    data_dir: &Path,
+    projects: &[goat2_contracts::Project],
+) -> Result<usize, ScriptDigestError> {
+    let _guard = APPROVAL_STORE_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    if ApprovedScriptDigests::load_from_data_dir_optional(data_dir)?.is_some() {
+        return Ok(0);
+    }
+    let mut approved = ApprovedScriptDigests::new();
+    let mut seeded = 0usize;
+    for project in projects {
+        if project.deleted_at.is_some() || project.archived_at.is_some() {
+            continue;
+        }
+        let specs: Vec<ProjectScriptSpec> = project
+            .scripts
+            .iter()
+            .map(|s| ProjectScriptSpec {
+                id: s.id.as_str().to_owned(),
+                name: s.name.as_str().to_owned(),
+                command: s.command.as_str().to_owned(),
+                run_on_worktree_create: s.run_on_worktree_create,
+                run_async: s.run_async,
+            })
+            .collect();
+        let Some(setup) = setup_project_script(&specs) else {
+            continue;
+        };
+        let root = Path::new(project.workspace_root.as_str());
+        if !root.is_dir() {
+            continue;
+        }
+        if approved.approve_project_script(root, root, setup).is_ok() {
+            seeded += 1;
+        }
+    }
+    if seeded > 0 {
+        approved
+            .save_to_data_dir(data_dir)
+            .map_err(|err| ScriptDigestError::StoreUnreadable {
+                detail: format!(
+                    "could not persist {}: {err}",
+                    data_dir.join(APPROVED_SETUP_SCRIPTS_FILE).display()
+                ),
+            })?;
+    }
+    Ok(seeded)
 }
 
 /// Policy controlling where setup script SHA-256 approvals are loaded from.

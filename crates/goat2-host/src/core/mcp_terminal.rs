@@ -156,7 +156,7 @@ fn permit_for(host: &Host, caller: &Caller) -> Result<TerminalPermit, SurfaceRes
         .or_else(|| (!card.engine.cwd.is_empty()).then(|| card.engine.cwd.clone()))
         .ok_or_else(|| invalid("The calling thread has no workspace directory."))?;
     let owner = format!("thread:{}", caller.thread_id.as_str());
-    let env = workspace_env(card.workspace);
+    let env = workspace_env(card.workspace, &host.inner.opts.data_dir);
     Ok(TerminalPermit { owner, root, env })
 }
 

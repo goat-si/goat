@@ -1486,9 +1486,7 @@ async fn verify_post_checkout_hook_before_add(
     git: &Git,
     input: &CreateWorktreeInput,
 ) -> Result<(), GitCommandError> {
-    use super::setup_script::{
-        ApprovedScriptDigests, compute_file_sha256, setup_script_digest_enforcement_env_enabled,
-    };
+    use super::setup_script::{ApprovedScriptDigests, compute_file_sha256};
 
     const HOOK_NAME: &str = "post-checkout";
     let cwd = input.cwd.as_path();
@@ -1556,18 +1554,23 @@ async fn verify_post_checkout_hook_before_add(
     let data_dir = input.default_dir.parent().unwrap_or(&input.default_dir);
     let loaded = ApprovedScriptDigests::load_from_data_dir_optional(data_dir)
         .map_err(|err| refused(err.to_string()))?;
-    let approved = match loaded {
-        Some(store) => store,
-        None if setup_script_digest_enforcement_env_enabled() => ApprovedScriptDigests::default(),
-        None => return Ok(()),
-    };
-    let Some(expected) = approved.expected_project_hook_digest(&repo.worktree_root, HOOK_NAME)
-    else {
+    let expected = loaded
+        .as_ref()
+        .and_then(|store| store.expected_project_hook_digest(&repo.worktree_root, HOOK_NAME));
+    let Some(expected) = expected else {
+        if !super::setup_script::worktree_hook_digest_enforcement_env_enabled() {
+            tracing::debug!(
+                hook = %hook_path.display(),
+                "skipping unapproved worktree post-checkout hook digest gate (no approved hook digest and GOAT2_ENFORCE_WORKTREE_HOOK_DIGEST is not enabled)"
+            );
+            return Ok(());
+        }
         let actual = compute_file_sha256(&hook_path)
             .map_err(|err| refused(format!("could not hash {}: {err}", hook_path.display())))?;
         return Err(refused(format!(
-            "hook \"{}\" (sha256:{actual}) is not approved for execution",
-            hook_path.display()
+            "hook \"{}\" (sha256:{actual}) is not approved for execution (approve this hook digest or unset {})",
+            hook_path.display(),
+            super::setup_script::ENFORCE_WORKTREE_HOOK_DIGEST_ENV,
         )));
     };
     verify_worktree_hook_digest(&hook_path, expected)

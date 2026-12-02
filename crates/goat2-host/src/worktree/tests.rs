@@ -6446,13 +6446,16 @@ mod worktree_safety_tests {
         let git = Git::default();
         let (_log, sink) = collect();
 
-        // 1. Unapproved post-checkout hook fails closed without executing.
-        let inp = input(&root, &data_dir, "hook/unapproved");
-        let err = create_worktree(&git, &inp, &sink).await.unwrap_err();
-        assert!(err.detail.contains("not approved"), "{}", err.detail);
-        assert!(!marker.exists(), "unapproved hook must never execute");
+        // 1. Unapproved post-checkout hook does not break worktree creation by default (e.g.
+        //    git-lfs / husky hooks) when no hook approval is recorded and strict hook enforcement
+        //    is not enabled.
+        let inp_default = input(&root, &data_dir, "hook/unapproved-default");
+        let created_default = create_worktree(&git, &inp_default, &sink).await.unwrap();
+        assert!(marker.exists());
+        release_worktree(&git, &root, &created_default).await;
+        std::fs::remove_file(&marker).unwrap();
 
-        // 2. Approving the hook allows create_worktree to succeed and execute it.
+        // 2. Approving the hook records its SHA-256 and allows create_worktree to execute it.
         crate::worktree::setup_script::approve_project_worktree_hook(
             &data_dir,
             &root,
@@ -6466,7 +6469,7 @@ mod worktree_safety_tests {
         release_worktree(&git, &root, &created).await;
         std::fs::remove_file(&marker).unwrap();
 
-        // 3. Tampering with the hook after approval fails closed with SHA-256 mismatch.
+        // 3. Tampering with the hook after approval ALWAYS fails closed with SHA-256 mismatch.
         std::fs::write(
             &hook,
             format!("#!/bin/sh\necho tampered > '{}'\n", marker.display()),
@@ -6481,7 +6484,21 @@ mod worktree_safety_tests {
     }
 
     #[tokio::test]
-    async fn projects_create_and_update_approve_setup_scripts_for_prepare() {
+    async fn person_ws_project_frames_approve_and_revoke_setup_scripts_while_mcp_service_does_not()
+    {
+        struct NoThreads;
+        impl crate::projects::ProjectThreads for NoThreads {
+            fn thread_ids(
+                &self,
+                _: &goat2_contracts::ProjectId,
+            ) -> Result<Vec<goat2_contracts::ThreadId>, String> {
+                Ok(Vec::new())
+            }
+            fn delete_thread(&self, _: &goat2_contracts::ThreadId) -> Result<(), String> {
+                Ok(())
+            }
+        }
+
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
         let data_dir = dir.path().join("data");
@@ -6507,7 +6524,6 @@ mod worktree_safety_tests {
         sh(&root, &["add", "goat.json"]);
         sh(&root, &["commit", "-qm", "add setup"]);
 
-        // Creating the project with an explicit setup script persists its SHA-256 approval.
         let projects = crate::projects::Projects::open(
             crate::projects::ProjectsOptions::for_data_dir(&data_dir),
         )
@@ -6526,9 +6542,11 @@ mod worktree_safety_tests {
             preview_url: None,
             auto_open_preview: None,
         };
+
+        // 1. Direct Projects::create (used by Bot MCP callers) MUST NOT auto-approve setup scripts.
         projects
             .create(crate::projects::ProjectCreate {
-                project_id: goat2_contracts::ProjectId::from("p-setup-approve"),
+                project_id: goat2_contracts::ProjectId::from("p-bot-no-approve"),
                 title: goat2_contracts::ProjectText::parse("Project").unwrap(),
                 workspace_root: root.display().to_string(),
                 create_workspace_root_if_missing: false,
@@ -6543,7 +6561,7 @@ mod worktree_safety_tests {
             strategy: serde_json::from_value(serde_json::json!({
                 "type": "worktree",
                 "baseRef": "main",
-                "branch": "proj-approved-1",
+                "branch": "proj-bot-unapproved",
                 "startFromOrigin": false
             }))
             .unwrap(),
@@ -6555,10 +6573,46 @@ mod worktree_safety_tests {
             resume: None,
             planned_branch: None,
         };
-        prepare(&Git::default(), &req).await.unwrap();
+        let refused = prepare(&Git::default(), &req).await.unwrap_err();
+        assert!(
+            refused.error.contains("not approved"),
+            "bot-created project must remain unapproved: {}",
+            refused.error
+        );
+        assert!(!marker.exists());
+
+        // 2. Person-authenticated WS ProjectFrame::Update approves the configured setup script.
+        let ws_update = crate::projects::frames::ProjectFrame::decode(&serde_json::json!({
+            "type": "update_project",
+            "clientRequestId": "ws-approve-1",
+            "projectId": "p-bot-no-approve",
+            "scripts": [{
+                "id": "setup",
+                "name": "Setup",
+                "command": command,
+                "icon": "play",
+                "runOnWorktreeCreate": true,
+                "async": false
+            }]
+        }))
+        .unwrap()
+        .unwrap();
+        ws_update.run(&projects, &NoThreads).unwrap();
+
+        let req_ok = PrepareRequest {
+            strategy: serde_json::from_value(serde_json::json!({
+                "type": "worktree",
+                "baseRef": "main",
+                "branch": "proj-approved-1",
+                "startFromOrigin": false
+            }))
+            .unwrap(),
+            ..req.clone()
+        };
+        prepare(&Git::default(), &req_ok).await.unwrap();
         assert!(marker.exists());
 
-        // Updating the project with a new setup script updates the persisted SHA-256 approval.
+        // 3. Updating via WS ProjectFrame with a new setup script updates the persisted SHA-256 approval.
         let marker2 = dir.path().join("project-setup-ran-2");
         let command2 = format!("echo ok2 > '{}'", marker2.display());
         std::fs::write(
@@ -6577,23 +6631,22 @@ mod worktree_safety_tests {
         sh(&root, &["add", "goat.json"]);
         sh(&root, &["commit", "-qm", "update setup"]);
 
-        let mut patch =
-            crate::projects::ProjectPatch::new(goat2_contracts::ProjectId::from("p-setup-approve"));
-        patch.scripts = Some(vec![goat2_contracts::ProjectScript {
-            id: goat2_contracts::ProjectText::parse("setup").unwrap(),
-            name: goat2_contracts::ProjectText::parse("Setup").unwrap(),
-            command: goat2_contracts::ProjectText::parse(&command2).unwrap(),
-            icon: goat2_contracts::ProjectScriptIconKnown::Play.into(),
-            run_on_worktree_create: true,
-            run_on_settle: None,
-            stop_on_settle: None,
-            run_as_check: None,
-            check_in_shared_checkout: None,
-            run_async: Some(false),
-            preview_url: None,
-            auto_open_preview: None,
-        }]);
-        projects.update(patch).unwrap();
+        let ws_update2 = crate::projects::frames::ProjectFrame::decode(&serde_json::json!({
+            "type": "update_project",
+            "clientRequestId": "ws-approve-2",
+            "projectId": "p-bot-no-approve",
+            "scripts": [{
+                "id": "setup",
+                "name": "Setup",
+                "command": command2,
+                "icon": "play",
+                "runOnWorktreeCreate": true,
+                "async": false
+            }]
+        }))
+        .unwrap()
+        .unwrap();
+        ws_update2.run(&projects, &NoThreads).unwrap();
 
         let req2 = PrepareRequest {
             strategy: serde_json::from_value(serde_json::json!({
@@ -6603,10 +6656,82 @@ mod worktree_safety_tests {
                 "startFromOrigin": false
             }))
             .unwrap(),
-            ..req
+            ..req.clone()
         };
         prepare(&Git::default(), &req2).await.unwrap();
         assert!(marker2.exists());
+
+        // 4. Removing the setup script via WS ProjectFrame revokes the project's stored approval.
+        let ws_revoke = crate::projects::frames::ProjectFrame::decode(&serde_json::json!({
+            "type": "update_project",
+            "clientRequestId": "ws-revoke-3",
+            "projectId": "p-bot-no-approve",
+            "scripts": []
+        }))
+        .unwrap()
+        .unwrap();
+        ws_revoke.run(&projects, &NoThreads).unwrap();
+
+        let req3 = PrepareRequest {
+            strategy: serde_json::from_value(serde_json::json!({
+                "type": "worktree",
+                "baseRef": "main",
+                "branch": "proj-revoked-3",
+                "startFromOrigin": false
+            }))
+            .unwrap(),
+            ..req
+        };
+        let refused_after_revoke = prepare(&Git::default(), &req3).await.unwrap_err();
+        assert!(
+            refused_after_revoke.error.contains("not approved"),
+            "removed script approval must be revoked: {}",
+            refused_after_revoke.error
+        );
+    }
+
+    #[test]
+    fn concurrent_setup_script_approvals_do_not_clobber_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let roots: Vec<PathBuf> = (0..8)
+            .map(|i| {
+                let p = dir.path().join(format!("proj-{i}"));
+                std::fs::create_dir_all(&p).unwrap();
+                p
+            })
+            .collect();
+
+        let handles: Vec<_> = roots
+            .iter()
+            .enumerate()
+            .map(|(i, root)| {
+                let data_dir = data_dir.clone();
+                let root = root.clone();
+                std::thread::spawn(move || {
+                    let spec = ProjectScriptSpec {
+                        id: format!("setup-{i}"),
+                        name: "Setup".to_owned(),
+                        command: format!("echo ok-{i}"),
+                        run_on_worktree_create: true,
+                        run_async: Some(false),
+                    };
+                    approve_project_setup_script(&data_dir, &root, &root, &spec).unwrap()
+                })
+            })
+            .collect();
+
+        let digests: Vec<String> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        let loaded = ApprovedScriptDigests::load_from_data_dir(&data_dir).unwrap();
+        for (i, (root, expected)) in roots.iter().zip(digests.iter()).enumerate() {
+            assert_eq!(
+                loaded.expected_project_digest(root, "Setup"),
+                Some(expected.as_str()),
+                "concurrent approval for proj-{i} was lost"
+            );
+        }
     }
 }
 

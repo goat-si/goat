@@ -1574,13 +1574,11 @@ pub(crate) fn verify_restore_setup_script(
         ApprovedScriptDigests, setup_script_digest_enforcement_env_enabled,
         verify_setup_script_digest_for_project,
     };
-    let loaded = ApprovedScriptDigests::load_from_data_dir_optional(data_dir)
+    if !setup_script_digest_enforcement_env_enabled() {
+        return Ok(());
+    }
+    let approved = ApprovedScriptDigests::load_from_data_dir(data_dir)
         .map_err(|err| format!("Setup script refused by SHA-256 verification gate: {err}"))?;
-    let approved = match loaded {
-        Some(store) => store,
-        None if setup_script_digest_enforcement_env_enabled() => ApprovedScriptDigests::default(),
-        None => return Ok(()),
-    };
     verify_setup_script_digest_for_project(project_root, worktree_path, script, &approved)
         .map(|_| ())
         .map_err(|err| format!("Setup script refused by SHA-256 verification gate: {err}"))
@@ -1622,7 +1620,7 @@ fn spawn_async_setup(
             return;
         }
         if stop_on_settle {
-            if let Err(e) = host.inner.project_scripts.spawn_tracked_script(
+            match host.inner.project_scripts.spawn_tracked_script(
                 thread_id,
                 worktree_path.to_string_lossy().into_owned(),
                 script.id.clone(),
@@ -1631,12 +1629,28 @@ fn spawn_async_setup(
                 &project_root,
                 true,
             ) {
-                tracing::warn!(
-                    worktree = %worktree_path.display(),
-                    script = %script.name,
-                    error = %e,
-                    "async restore tracked setup script did not start"
-                );
+                Ok(handle) => {
+                    // Hold `_hold` (the shared worktree lease) until the tracked setup script
+                    // exits or is terminated on settle, and log non-zero exits like the
+                    // non-tracked path.
+                    match handle.wait_exit().await {
+                        Some(0) => {}
+                        exit => tracing::warn!(
+                            worktree = %worktree_path.display(),
+                            script = %script.name,
+                            exit = ?exit,
+                            "async restore tracked setup script failed"
+                        ),
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        worktree = %worktree_path.display(),
+                        script = %script.name,
+                        error = %e,
+                        "async restore tracked setup script did not start"
+                    );
+                }
             }
             return;
         }

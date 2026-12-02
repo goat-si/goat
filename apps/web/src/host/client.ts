@@ -9,7 +9,7 @@ import type { ConnectionState, Transport } from "./transport.ts";
 import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
 import type { ClientFrame, CommandBody, CommandResult, DiffList, DiffPatch, FrameOf, HostFrame, HostSettings, InputModeKnown, LogLine, McpServerInput, TerminalCursor, TerminalFrame, ThreadCard, ThreadId, UsageLedgerSnapshot } from "./wire.ts";
 import type { ProviderCommandBody, ServerProviderEntry } from "../providers/wire.ts";
-import type { AgentCursorSnapshot, AttachmentUploadRequest, AttachmentUploadUrl, CommandError, FleetSnapshot, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
+import type { AgentCursorSnapshot, AttachmentUploadRequest, AttachmentUploadUrl, ClientAppearanceSettings, CommandError, FleetSnapshot, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
 import { MachineInterestCoordinator, type ElevatedMachineInterest, type MachineInterestHoldOptions } from "./machineInterest.ts";
 import { PhonesFeedController, type PhonesFeed } from "./phones.ts";
 import { MemoryStatusFeedController, type MemoryStatusFeed } from "./memory.ts";
@@ -301,6 +301,9 @@ export class HostClient {
   /** Host settings feed (subscribe_settings): watchers, the live subscription, and its last answer or refusal. */
   private settingsWatchers = new Set<(settings: HostSettings | null) => void>();
   private settingsSubId: string | null = null;
+  /** Live appearance updates pushed by the host (`appearance_updated` frame). */
+  private appearanceWatchers = new Set<(appearance: ClientAppearanceSettings) => void>();
+  private lastAppearance: ClientAppearanceSettings | null = null;
   /** High-frequency agent cursor frames dispatched outside HostSnapshot to stay within 60fps budgets. */
   private agentCursorWatchers = new Set<(event: AgentCursorFrameEvent) => void>();
   private agentCursorResetWatchers = new Set<(threadId: ThreadId | null) => void>();
@@ -794,6 +797,11 @@ export class HostClient {
       this.lastSettings = frame.settings;
       this.lastExternalMcpInjectionEnabled = frame.externalMcpInjectionEnabled === true;
       for (const cb of this.settingsWatchers) cb(frame.settings);
+      return;
+    }
+    if (frame.type === "appearance_updated") {
+      this.lastAppearance = frame.appearance;
+      for (const cb of [...this.appearanceWatchers]) cb(frame.appearance);
       return;
     }
     if (frame.type === "providers") {
@@ -1782,6 +1790,14 @@ export class HostClient {
       this.settingsSubId = null;
       this.lastSettings = null;
       this.lastExternalMcpInjectionEnabled = false;
+    };
+  }
+  /** Subscribes to live host `appearance_updated` frames (emitted when AppearanceStore mutates). */
+  watchAppearance(cb: (appearance: ClientAppearanceSettings) => void): () => void {
+    this.appearanceWatchers.add(cb);
+    if (this.lastAppearance) cb(this.lastAppearance);
+    return () => {
+      this.appearanceWatchers.delete(cb);
     };
   }
   /** True when the host advertises W4-3 Slice 2 external MCP / agentToolListing engine injection. */
