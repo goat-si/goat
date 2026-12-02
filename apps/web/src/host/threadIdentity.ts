@@ -16,3 +16,22 @@ export function threadKeyParts(key: string): { nodeId: string; threadId: string 
   } catch { /* Not a remote key. */ }
   return null;
 }
+
+/**
+ * The card for a thread id that may be a raw remote id (surfaces such as the timeline and Changes get card.id): the
+ * store keys remote cards by machine (threadKey), so a miss on the raw id falls back to the remote card with that id.
+ * A remote thread must never be mistaken for a local one (rollback and diffs would hit this host).
+ */
+export function findThreadCard<C extends { readonly id: string; readonly machine?: unknown }>(
+  cards: Readonly<Record<string, C>>,
+  threadId: string,
+): C | null {
+  const direct = cards[threadId];
+  if (direct) return direct;
+  if (threadId.startsWith(REMOTE_PREFIX)) return null;
+  for (const key in cards) {
+    const card = cards[key];
+    if (card && card.id === threadId && card.machine != null) return card;
+  }
+  return null;
+}

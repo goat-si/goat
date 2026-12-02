@@ -554,7 +554,14 @@ describe("V1ChangesSurface live invalidation & all-scope file-jump routing", () 
       expect(dialog).not.toBeNull();
       expect(dialog?.textContent).toContain("1 file edited outside GOAT will be overwritten · Show");
 
-      // 4. Remote thread hides Restore button
+      // 4. Remote thread hides Restore button. Remote cards are keyed by machine (L1 S2), so the thread is shown as
+      // remote once only the remote card carries this id.
+      if (cardSub?.type === "subscribe_cards") {
+        await act(async () => {
+          h.emit({ type: "card_removed", subId: cardSub.subId, threadId: activeCard.id, cardSeq: baseCardSeq + 3 } as HostFrame);
+          await new Promise((r) => setTimeout(r, 10));
+        });
+      }
       await emitCard({
         ...activeCard,
         cardSeq: baseCardSeq + 3,
