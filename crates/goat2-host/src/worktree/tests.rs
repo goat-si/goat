@@ -6484,20 +6484,14 @@ mod worktree_safety_tests {
     }
 
     #[tokio::test]
-    async fn person_ws_project_frames_approve_and_revoke_setup_scripts_while_mcp_service_does_not()
-    {
-        struct NoThreads;
-        impl crate::projects::ProjectThreads for NoThreads {
-            fn thread_ids(
-                &self,
-                _: &goat2_contracts::ProjectId,
-            ) -> Result<Vec<goat2_contracts::ThreadId>, String> {
-                Ok(Vec::new())
-            }
-            fn delete_thread(&self, _: &goat2_contracts::ThreadId) -> Result<(), String> {
-                Ok(())
-            }
-        }
+    async fn bot_mcp_and_restart_cannot_self_approve_while_person_ws_can_approve_and_revoke() {
+        use crate::api::{Caller, McpHost, ProjectCreateArgs, ProjectUpdateArgs, WsHost};
+        use crate::core::{Host, HostOptions};
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+        use goat2_contracts::{ClientFrame, ModelSelection, ThreadId, ThreadKind};
+        use std::sync::Arc;
 
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
@@ -6524,36 +6518,126 @@ mod worktree_safety_tests {
         sh(&root, &["add", "goat.json"]);
         sh(&root, &["commit", "-qm", "add setup"]);
 
-        let projects = crate::projects::Projects::open(
-            crate::projects::ProjectsOptions::for_data_dir(&data_dir),
-        )
-        .unwrap();
-        let project_script = goat2_contracts::ProjectScript {
-            id: goat2_contracts::ProjectText::parse("setup").unwrap(),
-            name: goat2_contracts::ProjectText::parse("Setup").unwrap(),
-            command: goat2_contracts::ProjectText::parse(&command).unwrap(),
-            icon: goat2_contracts::ProjectScriptIconKnown::Play.into(),
-            run_on_worktree_create: true,
-            run_on_settle: None,
-            stop_on_settle: None,
-            run_as_check: None,
-            check_in_shared_checkout: None,
-            run_async: Some(false),
-            preview_url: None,
-            auto_open_preview: None,
+        let open_host = |data: &Path| {
+            let (store, _) = LaneAStore::open(data).unwrap();
+            let fake = Arc::new(FakeEngine::new(FakeScript {
+                auto_finish: false,
+                ..FakeScript::default()
+            }));
+            let opts = HostOptions::new(
+                data.to_path_buf(),
+                1,
+                "ui-token".into(),
+                root.display().to_string(),
+            );
+            let host = Host::open(
+                opts,
+                Arc::new(store),
+                fake,
+                StallRecorder::open(data).unwrap(),
+            )
+            .unwrap();
+            host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+            host
         };
 
-        // 1. Direct Projects::create (used by Bot MCP callers) MUST NOT auto-approve setup scripts.
-        projects
-            .create(crate::projects::ProjectCreate {
-                project_id: goat2_contracts::ProjectId::from("p-bot-no-approve"),
-                title: goat2_contracts::ProjectText::parse("Project").unwrap(),
-                workspace_root: root.display().to_string(),
-                create_workspace_root_if_missing: false,
-                scripts: Some(vec![project_script]),
-                key: None,
+        // 1. First Host::start on a fresh data_dir persists an empty approved-setup-scripts.json
+        //    so the one-time startup migration will never re-run and approve future bot writes.
+        let host = open_host(&data_dir);
+        host.start(&[]).await.unwrap();
+        assert!(
+            data_dir
+                .join(crate::worktree::setup_script::APPROVED_SETUP_SCRIPTS_FILE)
+                .is_file(),
+            "first startup must persist empty approval store so migration runs strictly once"
+        );
+
+        // Start a live Bot thread so McpHost::project_create and project_update accept its Caller.
+        let bot_tid = ThreadId::new("thr-bot-mcp-no-approve");
+        let bot_start = host
+            .command(ClientFrame::StartThread {
+                attachments: None,
+                req_id: "r-bot".into(),
+                client_request_id: "bot-start-1".into(),
+                kind: ThreadKind::Bot,
+                title: Some("Bot".into()),
+                bot_id: Some("goat".into()),
+                parent: None,
+                side_chat_of: None,
+                project_id: None,
+                model_selection: Some(ModelSelection {
+                    instance_id: "codex".into(),
+                    model: "test-model".into(),
+                    options: None,
+                }),
+                runtime_mode: None,
+                cwd: Some(root.display().to_string()),
+                text: Some("create project".into()),
+                mode: None,
+                workspace_strategy: None,
+                machine: None,
             })
+            .await
             .unwrap();
+        let bot_id = bot_start.thread_id.unwrap_or(bot_tid);
+        let run_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let active_run = loop {
+            if let Some(run_id) = host.runtime_of(&bot_id).and_then(|rt| rt.active_run) {
+                break run_id;
+            }
+            assert!(
+                std::time::Instant::now() < run_deadline,
+                "bot run did not start"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        };
+        let bot_caller = Caller {
+            thread_id: bot_id.clone(),
+            kind: ThreadKind::Bot,
+            run_id: active_run,
+            process_generation: 1,
+        };
+
+        // 2. Bot MCP project.create AND project.update MUST NOT approve setup scripts.
+        let create_args: ProjectCreateArgs = serde_json::from_value(serde_json::json!({
+            "clientRequestId": "mcp-bot-create-1",
+            "title": "Project",
+            "workspaceRoot": root.display().to_string(),
+            "scripts": [{
+                "id": "setup",
+                "name": "Setup",
+                "command": command,
+                "icon": "play",
+                "runOnWorktreeCreate": true,
+                "async": false
+            }]
+        }))
+        .unwrap();
+        let created_res = host.project_create(&bot_caller, create_args).await;
+        let created_val = match created_res {
+            crate::api::SurfaceResult::Ok { value, .. } => value,
+            other => panic!("expected bot project_create ok, got {other:?}"),
+        };
+        let project_id = created_val["id"].as_str().expect("project id").to_owned();
+
+        let update_args: ProjectUpdateArgs = serde_json::from_value(serde_json::json!({
+            "clientRequestId": "mcp-bot-update-1",
+            "projectId": project_id,
+            "scripts": [{
+                "id": "setup",
+                "name": "Setup",
+                "command": command,
+                "icon": "play",
+                "runOnWorktreeCreate": true,
+                "async": false
+            }]
+        }))
+        .unwrap();
+        let updated_res = host.project_update(&bot_caller, update_args).await;
+        assert!(
+            matches!(updated_res, crate::api::SurfaceResult::Ok { .. }),
+            "expected bot project_update ok, got {updated_res:?}"
+        );
 
         let req = PrepareRequest {
             project_title: "Project".into(),
@@ -6576,16 +6660,40 @@ mod worktree_safety_tests {
         let refused = prepare(&Git::default(), &req).await.unwrap_err();
         assert!(
             refused.error.contains("not approved"),
-            "bot-created project must remain unapproved: {}",
+            "bot MCP project_create/update must NOT approve setup scripts: {}",
             refused.error
         );
         assert!(!marker.exists());
 
-        // 2. Person-authenticated WS ProjectFrame::Update approves the configured setup script.
-        let ws_update = crate::projects::frames::ProjectFrame::decode(&serde_json::json!({
+        // 3. Restarting the host MUST NOT seed/approve the bot-written project script.
+        host.shutdown().await;
+        drop(host);
+        let host = open_host(&data_dir);
+        host.start(&[]).await.unwrap();
+        let req_restart = PrepareRequest {
+            strategy: serde_json::from_value(serde_json::json!({
+                "type": "worktree",
+                "baseRef": "main",
+                "branch": "proj-bot-unapproved-restart",
+                "startFromOrigin": false
+            }))
+            .unwrap(),
+            ..req.clone()
+        };
+        let refused_after_restart = prepare(&Git::default(), &req_restart).await.unwrap_err();
+        assert!(
+            refused_after_restart.error.contains("not approved"),
+            "host restart must NOT auto-approve bot-written scripts: {}",
+            refused_after_restart.error
+        );
+        assert!(!marker.exists());
+
+        // 4. Person-authenticated WS ClientFrame::UpdateProject approves the setup script.
+        let ws_update: ClientFrame = serde_json::from_value(serde_json::json!({
             "type": "update_project",
+            "reqId": "r-ws-approve-1",
             "clientRequestId": "ws-approve-1",
-            "projectId": "p-bot-no-approve",
+            "projectId": project_id,
             "scripts": [{
                 "id": "setup",
                 "name": "Setup",
@@ -6595,9 +6703,8 @@ mod worktree_safety_tests {
                 "async": false
             }]
         }))
-        .unwrap()
         .unwrap();
-        ws_update.run(&projects, &NoThreads).unwrap();
+        host.command(ws_update).await.unwrap();
 
         let req_ok = PrepareRequest {
             strategy: serde_json::from_value(serde_json::json!({
@@ -6612,7 +6719,7 @@ mod worktree_safety_tests {
         prepare(&Git::default(), &req_ok).await.unwrap();
         assert!(marker.exists());
 
-        // 3. Updating via WS ProjectFrame with a new setup script updates the persisted SHA-256 approval.
+        // 5. Updating via person WS with a new setup script updates the persisted SHA-256 approval.
         let marker2 = dir.path().join("project-setup-ran-2");
         let command2 = format!("echo ok2 > '{}'", marker2.display());
         std::fs::write(
@@ -6631,10 +6738,11 @@ mod worktree_safety_tests {
         sh(&root, &["add", "goat.json"]);
         sh(&root, &["commit", "-qm", "update setup"]);
 
-        let ws_update2 = crate::projects::frames::ProjectFrame::decode(&serde_json::json!({
+        let ws_update2: ClientFrame = serde_json::from_value(serde_json::json!({
             "type": "update_project",
+            "reqId": "r-ws-approve-2",
             "clientRequestId": "ws-approve-2",
-            "projectId": "p-bot-no-approve",
+            "projectId": project_id,
             "scripts": [{
                 "id": "setup",
                 "name": "Setup",
@@ -6644,9 +6752,8 @@ mod worktree_safety_tests {
                 "async": false
             }]
         }))
-        .unwrap()
         .unwrap();
-        ws_update2.run(&projects, &NoThreads).unwrap();
+        host.command(ws_update2).await.unwrap();
 
         let req2 = PrepareRequest {
             strategy: serde_json::from_value(serde_json::json!({
@@ -6661,16 +6768,16 @@ mod worktree_safety_tests {
         prepare(&Git::default(), &req2).await.unwrap();
         assert!(marker2.exists());
 
-        // 4. Removing the setup script via WS ProjectFrame revokes the project's stored approval.
-        let ws_revoke = crate::projects::frames::ProjectFrame::decode(&serde_json::json!({
+        // 6. Removing the setup script via person WS revokes the project's stored approval.
+        let ws_revoke: ClientFrame = serde_json::from_value(serde_json::json!({
             "type": "update_project",
+            "reqId": "r-ws-revoke-3",
             "clientRequestId": "ws-revoke-3",
-            "projectId": "p-bot-no-approve",
+            "projectId": project_id,
             "scripts": []
         }))
-        .unwrap()
         .unwrap();
-        ws_revoke.run(&projects, &NoThreads).unwrap();
+        host.command(ws_revoke).await.unwrap();
 
         let req3 = PrepareRequest {
             strategy: serde_json::from_value(serde_json::json!({
@@ -6688,6 +6795,7 @@ mod worktree_safety_tests {
             "removed script approval must be revoked: {}",
             refused_after_revoke.error
         );
+        host.shutdown().await;
     }
 
     #[test]

@@ -5107,11 +5107,29 @@ async fn project_frame(host: &Host, frame: &Command) -> Executed {
         Some(decoded) => decoded.map_err(|e| Refused::from(*e))?,
         None => return Err(command_error(Reason::InvalidRequest, "not a project frame").into()),
     };
+    let sync_scripts = decoded.has_explicit_scripts();
     let threads = HostThreads::new(host.clone());
-    let answer = tokio::task::spawn_blocking(move || decoded.run(&projects, &threads))
-        .await
-        .map_err(|e| command_error(Reason::Internal, e.to_string()))?
-        .map_err(|e| Refused::from(*e))?;
+    let answer = tokio::task::spawn_blocking(move || {
+        let answer = decoded.run(&projects, &threads)?;
+        // Only person-authenticated WS project commands may approve/revoke setup-script digests;
+        // Bot MCP callers in `core/mcp_ops.rs` call `ProjectFrame::run` directly and never pass
+        // through this WS handler.
+        if sync_scripts {
+            match &answer {
+                FrameAnswer::Created(created) => {
+                    projects.sync_setup_script_approval(&created.project);
+                }
+                FrameAnswer::Project(project) => {
+                    projects.sync_setup_script_approval(project);
+                }
+                FrameAnswer::Opened(_) => {}
+            }
+        }
+        Ok(answer)
+    })
+    .await
+    .map_err(|e| command_error(Reason::Internal, e.to_string()))?
+    .map_err(|e: Box<crate::projects::frames::Fail>| Refused::from(*e))?;
     let mut value = CommandValue::default();
     match answer {
         FrameAnswer::Created(created) => value.project_created = Some(created),

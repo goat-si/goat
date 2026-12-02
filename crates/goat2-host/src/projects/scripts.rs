@@ -397,24 +397,97 @@ impl ProjectScripts {
         this
     }
 
+    /// Terminates and reaps every tracked running script owned by `thread_id` (used during thread
+    /// deletion so held [`TrackedScriptHandle`] waiters exit immediately and release worktree
+    /// leases).
+    pub async fn stop_all_for_thread(&self, thread_id: &ThreadId) -> usize {
+        type TrackedChildTarget = (
+            Arc<Mutex<Option<tokio::process::Child>>>,
+            u32,
+            Arc<AtomicBool>,
+        );
+        let doomed: Vec<TrackedChildTarget> = {
+            let mut guard = self
+                .running_scripts
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let mut extracted = Vec::new();
+            let mut remaining = Vec::with_capacity(guard.len());
+            for entry in guard.drain(..) {
+                if &entry.thread_id == thread_id {
+                    extracted.push((entry.child, entry.pgid, entry.reaped));
+                } else if !entry.try_reap_if_exited() {
+                    remaining.push(entry);
+                }
+            }
+            *guard = remaining;
+            extracted
+        };
+
+        let mut stopped = 0usize;
+        for (child, pgid, reaped) in doomed {
+            if stop_tracked_child(&child, pgid, &reaped).await {
+                stopped += 1;
+            }
+        }
+        stopped
+    }
+
     /// Clear in-memory settle dedupe and tracked script entries when a thread is deleted.
+    /// Any remaining tracked child for `thread_id` is terminated so no untracked process or
+    /// worktree lease outlives thread deletion.
     pub fn forget_thread(&self, thread_id: &ThreadId) {
+        type TrackedChildTarget = (
+            Arc<Mutex<Option<tokio::process::Child>>>,
+            u32,
+            Arc<AtomicBool>,
+        );
         self.settle_action_run_at
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(thread_id);
-        let mut guard = self
-            .running_scripts
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        guard.retain(|entry| {
-            if &entry.thread_id == thread_id {
-                let _ = entry.try_reap_if_exited();
-                false
-            } else {
-                !entry.try_reap_if_exited()
+        let doomed: Vec<TrackedChildTarget> = {
+            let mut guard = self
+                .running_scripts
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let mut extracted = Vec::new();
+            let mut remaining = Vec::with_capacity(guard.len());
+            for entry in guard.drain(..) {
+                if &entry.thread_id == thread_id {
+                    if !entry.try_reap_if_exited() {
+                        extracted.push((entry.child, entry.pgid, entry.reaped));
+                    }
+                } else if !entry.try_reap_if_exited() {
+                    remaining.push(entry);
+                }
             }
-        });
+            *guard = remaining;
+            extracted
+        };
+
+        if doomed.is_empty() {
+            return;
+        }
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(async move {
+                for (child, pgid, reaped) in doomed {
+                    let _ = stop_tracked_child(&child, pgid, &reaped).await;
+                }
+            });
+        } else {
+            for (child, pgid, reaped) in doomed {
+                let mut slot = child.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(mut c) = slot.take() {
+                    #[cfg(unix)]
+                    if pgid > 0 && pgid != std::process::id() {
+                        let _ = unsafe { libc::kill(-(pgid as libc::pid_t), libc::SIGKILL) };
+                    }
+                    let _ = c.start_kill();
+                }
+                reaped.store(true, Ordering::SeqCst);
+            }
+        }
     }
 
     /// Spawns a project script command in its own process group, stores its owned

@@ -2545,3 +2545,115 @@ async fn run_project_script_wires_stop_on_settle_and_goat_scratch() {
 
     host.shutdown().await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn deleting_thread_stops_tracked_script_and_releases_held_worktree_lease() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let repo_dir = tmp.path().join("repo");
+    let wt_dir = tmp.path().join("wt-del-lease");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    std::fs::create_dir_all(&wt_dir).unwrap();
+
+    let (store, _) = crate::store::LaneAStore::open(&data).unwrap();
+    let opts =
+        crate::core::HostOptions::new(data.clone(), 1, "t".into(), repo_dir.display().to_string());
+    let host = crate::core::Host::open(
+        opts,
+        std::sync::Arc::new(store),
+        std::sync::Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+        crate::stall::StallRecorder::open(&data).unwrap(),
+    )
+    .unwrap();
+    host.start(&[]).await.unwrap();
+
+    let tid = goat2_contracts::ThreadId::new("thr-del-lease");
+    host.create(
+        &tid,
+        goat2_contracts::ThreadCreated {
+            kind: goat2_contracts::ThreadKind::User,
+            title: "Del Lease".into(),
+            project_id: None,
+            bot_id: None,
+            parent: None,
+            launched_by: None,
+            side_chat_of: None,
+            forked_from: None,
+            engine_ref: None,
+            workspace: Some(goat2_contracts::ThreadWorkspace {
+                mode: goat2_contracts::ThreadEnvMode::Worktree,
+                root: repo_dir.display().to_string(),
+                worktree_path: Some(wt_dir.display().to_string()),
+                branch: Some("feat/del-lease".into()),
+                base_ref: Some("main".into()),
+                managed: true,
+                preparation: None,
+                note: None,
+                repository: None,
+                same_repository: None,
+            }),
+            client_request_id: None,
+            request_hash: None,
+            engine: goat2_contracts::EngineConfig {
+                provider_instance_id: "codex".into(),
+                model_selection: goat2_contracts::ModelSelection {
+                    instance_id: "codex".into(),
+                    model: "m".into(),
+                    options: None,
+                },
+                runtime_mode: goat2_contracts::RuntimeMode::FullAccess,
+                cwd: wt_dir.display().to_string(),
+            },
+            follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+        },
+    )
+    .unwrap();
+
+    let ready = tmp.path().join("del-lease.ready");
+    let hold = crate::worktree::lease::try_share(&wt_dir).unwrap();
+    let handle = host
+        .inner
+        .project_scripts
+        .spawn_tracked_script(
+            tid.clone(),
+            wt_dir.display().to_string(),
+            "dev-server",
+            Path::new("/bin/sh"),
+            &format!("echo ready > '{}'; exec sleep 60", ready.display()),
+            &repo_dir,
+            true,
+        )
+        .unwrap();
+    let waiter_handle = handle.clone();
+    let waiter = tokio::spawn(async move {
+        let _hold = hold;
+        let _ = waiter_handle.wait_exit().await;
+    });
+
+    // Wait for the fake child to prove it started before deleting the thread.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < deadline && !ready.exists() {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(ready.exists(), "tracked child did not start");
+    assert!(
+        crate::worktree::lease::try_lease(&wt_dir).is_none(),
+        "exclusive lease must be blocked while waiter holds shared lease"
+    );
+
+    // Deleting the thread must stop & reap the tracked script so the waiter exits and releases `_hold`.
+    host.delete_thread(&tid).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), waiter)
+        .await
+        .expect("waiter must exit promptly after thread delete")
+        .unwrap();
+    assert!(handle.is_reaped());
+    assert!(
+        crate::worktree::lease::try_lease(&wt_dir).is_some(),
+        "exclusive worktree lease must be acquirable after deleting the thread"
+    );
+
+    host.shutdown().await;
+}

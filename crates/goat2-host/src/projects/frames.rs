@@ -152,6 +152,17 @@ impl ProjectFrame {
         })
     }
 
+    /// Returns `true` when this project frame explicitly specifies `scripts` (used by the
+    /// person-authenticated WS path in `core/commands.rs` to synchronize setup-script SHA-256
+    /// approvals; MCP bot callers NEVER trigger approval sync).
+    pub fn has_explicit_scripts(&self) -> bool {
+        match self {
+            Self::Create { input, .. } => input.scripts.is_some(),
+            Self::Update { input, .. } => input.scripts.is_some(),
+            Self::Delete { .. } | Self::Open { .. } => false,
+        }
+    }
+
     /// Run it (blocking: the service writes and syncs `projects.json`).
     pub fn run(
         self,
@@ -193,7 +204,6 @@ impl ProjectFrame {
                         "Creating a project does not set its default model; set defaultModelSelection afterwards with update_project.",
                     ));
                 }
-                let has_explicit_scripts = input.scripts.is_some();
                 let project = projects
                     .create(ProjectCreate {
                         project_id,
@@ -206,24 +216,17 @@ impl ProjectFrame {
                         key: Some(key),
                     })
                     .map_err(|e| Box::new(project_error(e)))?;
-                if has_explicit_scripts {
-                    projects.sync_setup_script_approval(&project);
-                }
                 Ok(FrameAnswer::Created(ProjectCreateResult {
                     project,
                     commit_error: None,
                 }))
             }
             Self::Update { input, key } => {
-                let has_explicit_scripts = input.scripts.is_some();
                 let mut patch = ProjectPatch::from(input);
                 patch.key = Some(key);
                 let project = projects
                     .update(patch)
                     .map_err(|e| Box::new(project_error(e)))?;
-                if has_explicit_scripts {
-                    projects.sync_setup_script_approval(&project);
-                }
                 Ok(FrameAnswer::Project(project))
             }
             Self::Delete { input, key } => {

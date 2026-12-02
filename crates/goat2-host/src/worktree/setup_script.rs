@@ -1051,16 +1051,17 @@ pub fn seed_existing_project_approvals_once(
             seeded += 1;
         }
     }
-    if seeded > 0 {
-        approved
-            .save_to_data_dir(data_dir)
-            .map_err(|err| ScriptDigestError::StoreUnreadable {
-                detail: format!(
-                    "could not persist {}: {err}",
-                    data_dir.join(APPROVED_SETUP_SCRIPTS_FILE).display()
-                ),
-            })?;
-    }
+    // Always persist the store on the first run (even when `seeded == 0`) so the one-time
+    // migration never re-runs on later restarts and can never approve scripts written later by
+    // Bot MCP callers into `projects.json`.
+    approved
+        .save_to_data_dir(data_dir)
+        .map_err(|err| ScriptDigestError::StoreUnreadable {
+            detail: format!(
+                "could not persist {}: {err}",
+                data_dir.join(APPROVED_SETUP_SCRIPTS_FILE).display()
+            ),
+        })?;
     Ok(seeded)
 }
 

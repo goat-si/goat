@@ -1380,6 +1380,7 @@ impl Host {
         let (seq, result) = self.delete_published(id);
         self.retire_actor(id, &actor);
         if seq.is_some() || result.is_ok() {
+            self.inner.project_scripts.stop_all_for_thread(id).await;
             self.forget_thread(id);
             let terminals = self.inner.terminals.clone();
             let thread_id = id.clone();
@@ -1563,6 +1564,7 @@ impl Host {
         // The host's other state for the thread goes only once its card is gone; after a failed
         // delete the thread is still there, and a fresh actor may already be using it.
         if seq.is_some() || result.is_ok() {
+            self.inner.project_scripts.stop_all_for_thread(id).await;
             self.forget_thread(id);
             let terminals = self.inner.terminals.clone();
             let thread_id = id.clone();
