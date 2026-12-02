@@ -8,6 +8,23 @@ const MAX_TRACKED_THREADS = 128;
 const MAX_IDS_PER_THREAD = 512;
 
 const projectionClientRequestIds = new WeakMap<object, ReadonlySet<string>>();
+const projectionFollowUpModes = new WeakMap<object, string>();
+const threadFollowUpModes = new Map<string, string>();
+
+export function recordGoat2ProjectionFollowUpMode(projection: object, mode: string, environmentId?: string, threadId?: string): void {
+  projectionFollowUpModes.set(projection, mode);
+  if (environmentId && threadId) {
+    const key = threadScopeKey(environmentId, threadId);
+    threadFollowUpModes.delete(key);
+    threadFollowUpModes.set(key, mode);
+    if (threadFollowUpModes.size > MAX_TRACKED_THREADS) threadFollowUpModes.delete(threadFollowUpModes.keys().next().value!);
+  }
+}
+
+export function getGoat2ProjectionFollowUpMode(projection: object | null | undefined, environmentId?: string, threadId?: string): string | undefined {
+  return (projection == null ? undefined : projectionFollowUpModes.get(projection)) ??
+    (environmentId && threadId ? threadFollowUpModes.get(threadScopeKey(environmentId, threadId)) : undefined);
+}
 const threadClientRequestIds = new Map<string, Set<string>>();
 
 function threadScopeKey(environmentId: string, threadId: string): string {

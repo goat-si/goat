@@ -2,6 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 import { COMMAND_OUTPUT_TAIL_UTF16, type LogLine, type ThreadCard, type TurnItem } from "@goat2/contracts-rs";
 import * as DateTime from "effect/DateTime";
 import { hasMissingPendingRequestCard } from "../state/threadPendingRequestCache.ts";
+import { getGoat2ProjectionFollowUpMode } from "./threadConfirmation.ts";
 import {
   appendStream,
   applyItemStarted,
@@ -298,7 +299,10 @@ describe("Goat2ThreadState reducers and projectGoat2Thread", () => {
     });
     expect(state.streaming["shared-id"]).toBe("Run 2 streaming");
 
-    const proj = projectGoat2Thread(state);
+    const proj = projectGoat2Thread(state, { environmentId: "env-mode" });
+    expect(getGoat2ProjectionFollowUpMode(proj)).toBe("steer");
+    expect(getGoat2ProjectionFollowUpMode({ ...proj }, "env-mode", "t-1")).toBe("steer");
+    expect(getGoat2ProjectionFollowUpMode({ ...proj }, "other-env", "t-1")).toBeUndefined();
     expect(proj.thread.title).toBe("My Thread");
     expect(proj.thread.projectId).toBe("goat2-folder:/repo");
     expect(proj.runs.map((r) => ({ id: r.id, ordinal: r.ordinal, status: r.status }))).toEqual([
