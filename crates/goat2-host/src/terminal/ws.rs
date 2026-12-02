@@ -420,7 +420,7 @@ async fn restart(
     let (info, deduped) = service
         .restart_once(client_request_id, terminal_id, cols, rows, |thread_id| {
             let card = host.store().card(&ThreadId::from(thread_id));
-            workspace_env(card.and_then(|card| card.workspace))
+            workspace_env_for_data_dir(card.and_then(|card| card.workspace), service.data_dir())
         })
         .await
         .map_err(command_err)?;
@@ -432,22 +432,65 @@ async fn restart(
     })
 }
 
-/// v1 projectScriptRuntimeEnv on every drawer terminal (useThreadTerminalActions.ts:110), from the
-/// thread's workspace: root is v1's project.workspaceRoot, worktreePath v1's worktreePath. Empty for a
-/// thread without a workspace.
+/// v1 projectScriptRuntimeEnv plus `GOAT_SCRATCH` on every drawer terminal
+/// (`useThreadTerminalActions.ts:110`), from the thread's workspace: root is v1's
+/// `project.workspaceRoot`, `worktreePath` v1's `worktreePath`, and `GOAT_SCRATCH` is resolved
+/// consistently with `worktree/directory.rs`. Empty for a thread without a workspace.
+pub(crate) fn workspace_env_with_options(
+    workspace: Option<goat2_contracts::ThreadWorkspace>,
+    home: Option<&std::path::Path>,
+    data_dir: &std::path::Path,
+) -> std::collections::BTreeMap<String, String> {
+    let Some(w) = workspace else {
+        return std::collections::BTreeMap::new();
+    };
+    let mut env: std::collections::BTreeMap<String, String> =
+        crate::worktree::setup_script::project_script_runtime_env(
+            std::path::Path::new(&w.root),
+            w.worktree_path.as_deref().map(std::path::Path::new),
+        )
+        .into_iter()
+        .collect();
+    let scratch_target = w
+        .worktree_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .unwrap_or(&w.root);
+    if !scratch_target.trim().is_empty()
+        && let Ok(scratch_dir) = crate::worktree::directory::resolve_worktree_scratch_dir(
+            home,
+            &data_dir.join("worktrees"),
+            std::path::Path::new(scratch_target),
+        )
+    {
+        let _ = std::fs::create_dir_all(&scratch_dir);
+        env.insert(
+            "GOAT_SCRATCH".to_owned(),
+            scratch_dir.to_string_lossy().into_owned(),
+        );
+    }
+    env
+}
+
+fn workspace_env_for_data_dir(
+    workspace: Option<goat2_contracts::ThreadWorkspace>,
+    data_dir: &std::path::Path,
+) -> std::collections::BTreeMap<String, String> {
+    let home = std::env::var_os("HOME")
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from);
+    workspace_env_with_options(workspace, home.as_deref(), data_dir)
+}
+
 pub(crate) fn workspace_env(
     workspace: Option<goat2_contracts::ThreadWorkspace>,
 ) -> std::collections::BTreeMap<String, String> {
-    workspace
-        .map(|w| {
-            crate::worktree::setup_script::project_script_runtime_env(
-                std::path::Path::new(&w.root),
-                w.worktree_path.as_deref().map(std::path::Path::new),
-            )
-            .into_iter()
-            .collect()
-        })
-        .unwrap_or_default()
+    let fallback_data_dir = workspace
+        .as_ref()
+        .map(|w| std::path::PathBuf::from(&w.root))
+        .unwrap_or_else(std::env::temp_dir);
+    workspace_env_for_data_dir(workspace, &fallback_data_dir)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -475,7 +518,7 @@ async fn open(
         .card(thread_id)
         .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
     let cwd = cwd.unwrap_or(card.engine.cwd);
-    let env = workspace_env(card.workspace);
+    let env = workspace_env_for_data_dir(card.workspace, service.data_dir());
     let (info, deduped) = service
         .open_once(
             client_request_id,

@@ -1564,7 +1564,7 @@ fn resolve_setup_script(
 
 /// Verifies a restore setup script against the host's SHA-256 setup-script approval store
 /// using the same fail-closed activation policy as worktree preparation (`prepare.rs`).
-fn verify_restore_setup_script(
+pub(crate) fn verify_restore_setup_script(
     data_dir: &Path,
     project_root: &Path,
     worktree_path: &Path,
@@ -1581,18 +1581,26 @@ fn verify_restore_setup_script(
         None if setup_script_digest_enforcement_env_enabled() => ApprovedScriptDigests::default(),
         None => return Ok(()),
     };
-    verify_setup_script_digest_for_project(worktree_path, project_root, script, &approved)
+    verify_setup_script_digest_for_project(project_root, worktree_path, script, &approved)
         .map(|_| ())
         .map_err(|err| format!("Setup script refused by SHA-256 verification gate: {err}"))
 }
 
 fn spawn_async_setup(
+    host: crate::core::Host,
+    thread_id: ThreadId,
     data_dir: PathBuf,
     script: ProjectScriptSpec,
+    stop_on_settle: bool,
     project_root: PathBuf,
     worktree_path: PathBuf,
 ) {
-    let shell = default_shell();
+    let shell = host
+        .inner
+        .opts
+        .project_script_shell
+        .clone()
+        .unwrap_or_else(default_shell);
     tokio::spawn(async move {
         let Ok(_hold) = super::lease::try_share(&worktree_path) else {
             tracing::warn!(
@@ -1611,6 +1619,25 @@ fn spawn_async_setup(
                 reason = %reason,
                 "async restore setup script refused"
             );
+            return;
+        }
+        if stop_on_settle {
+            if let Err(e) = host.inner.project_scripts.spawn_tracked_script(
+                thread_id,
+                worktree_path.to_string_lossy().into_owned(),
+                script.id.clone(),
+                &shell,
+                &script.command,
+                &project_root,
+                true,
+            ) {
+                tracing::warn!(
+                    worktree = %worktree_path.display(),
+                    script = %script.name,
+                    error = %e,
+                    "async restore tracked setup script did not start"
+                );
+            }
             return;
         }
         let on_line: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(|_| {});
@@ -2180,9 +2207,18 @@ async fn restore_in_place(
 
     drop(lease);
     if let Some(script) = async_setup {
+        let stop_on_settle = loaded
+            .project_scripts
+            .iter()
+            .find(|s| s.id.as_str() == script.id)
+            .and_then(|s| s.stop_on_settle)
+            .unwrap_or(false);
         spawn_async_setup(
+            host.clone(),
+            thread_id.clone(),
             host.inner.opts.data_dir.clone(),
             script,
+            stop_on_settle,
             loaded.project_root.clone(),
             loaded.worktree_path.clone(),
         );
@@ -2864,9 +2900,18 @@ async fn start_fresh(
     drop(new_lease);
     drop(_prev_lease);
     if let Some(script) = async_setup {
+        let stop_on_settle = loaded
+            .project_scripts
+            .iter()
+            .find(|s| s.id.as_str() == script.id)
+            .and_then(|s| s.stop_on_settle)
+            .unwrap_or(false);
         spawn_async_setup(
+            host.clone(),
+            thread_id.clone(),
             data_dir.clone(),
             script,
+            stop_on_settle,
             loaded.project_root.clone(),
             new_path.clone(),
         );

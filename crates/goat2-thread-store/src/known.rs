@@ -195,6 +195,9 @@ pub(crate) fn event(e: &LogEvent) -> Option<&'static str> {
             if let Some(v) = &e.follow_up_mode {
                 require_known!(v, "followUpMode");
             }
+            if let Some(v) = &e.kind {
+                require_known!(v, "kind");
+            }
         }
         LogEvent::InputAccepted(e) => {
             require_known!(e.mode, "mode");

@@ -30,6 +30,13 @@ const MAX_WS_FRAME_BYTES: usize = 256 * 1024;
 #[derive(Deserialize)]
 struct AuthQuery {
     token: Option<String>,
+    ticket: Option<String>,
+}
+
+#[derive(Clone)]
+struct SpeechRouteState {
+    service: Arc<SpeechService>,
+    ws_tickets: Option<crate::auth::ws_ticket::WsTicketStore>,
 }
 
 /// Validates a speech `session_id` path parameter (1..=128 ASCII `[A-Za-z0-9._-]`).
@@ -43,30 +50,65 @@ pub fn is_valid_session_id(session_id: &str) -> bool {
 
 /// Builds the Axum router mounting `/ws/speech/{session_id}`.
 pub fn router(service: Arc<SpeechService>) -> Router {
+    router_inner(service, None)
+}
+
+/// Builds the Axum router mounting `/ws/speech/{session_id}` with single-use WebSocket ticket
+/// authentication backed by `tickets`.
+pub fn router_with_tickets(
+    service: Arc<SpeechService>,
+    tickets: crate::auth::ws_ticket::WsTicketStore,
+) -> Router {
+    router_inner(service, Some(tickets))
+}
+
+fn router_inner(
+    service: Arc<SpeechService>,
+    ws_tickets: Option<crate::auth::ws_ticket::WsTicketStore>,
+) -> Router {
     Router::new()
         .route(SPEECH_WS_PATH, get(upgrade))
-        .with_state(service)
+        .with_state(SpeechRouteState {
+            service,
+            ws_tickets,
+        })
 }
 
 async fn upgrade(
-    State(service): State<Arc<SpeechService>>,
+    State(state): State<SpeechRouteState>,
     Path(session_id): Path<String>,
     Query(auth): Query<AuthQuery>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
-    let bearer = headers
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer "));
-    let expected = service.ui_token();
-    let authorized = bearer.is_some_and(|t| constant_time_token_eq(t, expected))
-        || auth
-            .token
-            .as_deref()
-            .is_some_and(|t| constant_time_token_eq(t, expected));
-    if !authorized {
-        return StatusCode::UNAUTHORIZED.into_response();
+    let service = state.service;
+    if let Some(raw_ticket) = auth.ticket.as_deref() {
+        let Some(store) = &state.ws_tickets else {
+            return StatusCode::UNAUTHORIZED.into_response();
+        };
+        let origin = headers
+            .get(axum::http::header::ORIGIN)
+            .and_then(|v| v.to_str().ok());
+        let Ok(principal) = store.consume_for_origin(raw_ticket, origin) else {
+            return StatusCode::UNAUTHORIZED.into_response();
+        };
+        if principal.scope != "ws" {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+    } else {
+        let bearer = headers
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.strip_prefix("Bearer "));
+        let expected = service.ui_token();
+        let authorized = bearer.is_some_and(|t| constant_time_token_eq(t, expected))
+            || auth
+                .token
+                .as_deref()
+                .is_some_and(|t| constant_time_token_eq(t, expected));
+        if !authorized {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
     }
 
     if !is_valid_session_id(&session_id) {

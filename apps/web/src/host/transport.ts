@@ -17,6 +17,25 @@ export interface Transport {
   close(): void;
 }
 
+function deriveWsTicketUrl(wsUrl: string): string | null {
+  try {
+    const u = new URL(wsUrl);
+    if (u.protocol === "ws:") {
+      u.protocol = "http:";
+    } else if (u.protocol === "wss:") {
+      u.protocol = "https:";
+    } else {
+      return null;
+    }
+    u.pathname = "/auth/ws-ticket";
+    u.search = "";
+    u.hash = "";
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+
 /** Real host: `{wsUrl, token}` from preload `window.goat2Host` or `?host=&token=`. Reconnects with backoff. */
 export class WebSocketTransport implements Transport {
   state: ConnectionState = "connecting";
@@ -29,6 +48,8 @@ export class WebSocketTransport implements Transport {
 
   private probe: ReturnType<typeof setTimeout> | null = null;
   private suspended = false;
+  private connectGen = 0;
+  private ticketAbort: AbortController | null = null;
   private readonly url: string;
   private readonly token: string;
 
@@ -38,14 +59,107 @@ export class WebSocketTransport implements Transport {
     this.open();
   }
 
+  private cancelPendingTicket() {
+    if (this.ticketAbort) {
+      this.ticketAbort.abort();
+      this.ticketAbort = null;
+    }
+  }
+
+  private scheduleReconnect() {
+    if (this.closed || this.suspended) return;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.open(), this.backoff);
+    this.backoff = Math.min(this.backoff * 2, 8000);
+  }
+
   private open() {
+    const gen = ++this.connectGen;
+    this.cancelPendingTicket();
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    this.setState("connecting");
+
+    if (this.token.length > 0 && typeof fetch === "function") {
+      const ticketUrl = deriveWsTicketUrl(this.url);
+      if (ticketUrl !== null) {
+        const abort = typeof AbortController === "function" ? new AbortController() : null;
+        this.ticketAbort = abort;
+        void this.mintAndOpen(gen, ticketUrl, abort);
+        return;
+      }
+    }
+
+    this.openSocket(gen, { token: this.token });
+  }
+
+  private async mintAndOpen(gen: number, ticketUrl: string, abort: AbortController | null) {
+    try {
+      const response = await fetch(ticketUrl, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${this.token}`,
+        },
+        ...(abort ? { signal: abort.signal } : {}),
+      });
+      if (this.ticketAbort === abort) {
+        this.ticketAbort = null;
+      }
+      if (this.closed || this.suspended || gen !== this.connectGen) return;
+
+      if (response.ok) {
+        const payload = (await response.json()) as { ticket?: unknown } | null;
+        if (this.closed || this.suspended || gen !== this.connectGen) return;
+        if (typeof payload?.ticket === "string" && payload.ticket.length > 0) {
+          this.openSocket(gen, { ticket: payload.ticket });
+          return;
+        }
+        this.setState("closed");
+        this.scheduleReconnect();
+        return;
+      }
+
+      // Clean backward-compatibility fallback ONLY when talking to an older host without `/auth/ws-ticket`.
+      if (response.status === 404 || response.status === 405 || response.status === 501) {
+        this.openSocket(gen, { token: this.token });
+        return;
+      }
+
+      // Auth failure (401/403), capacity limit (429), or server error (5xx):
+      // never silently leak the long-lived token into the WebSocket query string.
+      this.setState("closed");
+      this.scheduleReconnect();
+    } catch {
+      if (this.ticketAbort === abort) {
+        this.ticketAbort = null;
+      }
+      if (this.closed || this.suspended || gen !== this.connectGen) return;
+      this.setState("closed");
+      this.scheduleReconnect();
+    }
+  }
+
+  private openSocket(gen: number, auth: { ticket?: string; token?: string }) {
+    if (this.closed || this.suspended || gen !== this.connectGen) return;
     const u = new URL(this.url);
-    u.searchParams.set("token", this.token);
+    u.searchParams.delete("token");
+    u.searchParams.delete("ticket");
+    if (auth.ticket !== undefined) {
+      u.searchParams.set("ticket", auth.ticket);
+    } else if (auth.token !== undefined) {
+      u.searchParams.set("token", auth.token);
+    }
     const ws = new WebSocket(u.toString());
     this.ws = ws;
-    this.setState("connecting");
-    ws.onopen = () => { this.backoff = 500; this.setState("open"); };
+    ws.onopen = () => {
+      if (this.ws !== ws) return;
+      this.backoff = 500;
+      this.setState("open");
+    };
     ws.onmessage = (ev) => {
+      if (this.ws !== ws) return;
       if (this.probe) { clearTimeout(this.probe); this.probe = null; }
       let frame: HostFrame;
       try { frame = JSON.parse(String(ev.data)) as HostFrame; } catch { return; }
@@ -56,9 +170,7 @@ export class WebSocketTransport implements Transport {
       this.ws = null;
       if (this.probe) { clearTimeout(this.probe); this.probe = null; }
       this.setState("closed");
-      if (this.closed || this.suspended) return;
-      this.timer = setTimeout(() => this.open(), this.backoff);
-      this.backoff = Math.min(this.backoff * 2, 8000);
+      this.scheduleReconnect();
     };
   }
 
@@ -66,6 +178,8 @@ export class WebSocketTransport implements Transport {
     if (this.closed) return;
     if (reason === "suspend") {
       this.suspended = true;
+      this.connectGen++;
+      this.cancelPendingTicket();
       if (this.timer) { clearTimeout(this.timer); this.timer = null; }
       if (this.probe) { clearTimeout(this.probe); this.probe = null; }
       return;
@@ -103,9 +217,13 @@ export class WebSocketTransport implements Transport {
   onState(cb: (s: ConnectionState) => void) { this.stateCbs.add(cb); return () => { this.stateCbs.delete(cb); }; }
   close() {
     this.closed = true;
-    if (this.timer) clearTimeout(this.timer);
-    if (this.probe) clearTimeout(this.probe);
-    this.ws?.close();
+    this.connectGen++;
+    this.cancelPendingTicket();
+    if (this.timer) { clearTimeout(this.timer); this.timer = null; }
+    if (this.probe) { clearTimeout(this.probe); this.probe = null; }
+    const ws = this.ws;
+    this.ws = null;
+    ws?.close();
   }
 }
 

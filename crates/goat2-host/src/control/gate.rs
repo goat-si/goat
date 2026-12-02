@@ -90,7 +90,7 @@ impl GatePolicy {
                     "This needs a person's {MACHINE_FORGET_SCOPE} approval for {path}. GOAT asked them on the needs-you card; call again once they answer."
                 ),
             }),
-            "appearance.theme_set" => Ok(Self {
+            "appearance.theme_set" | "theme.set" => Ok(Self {
                 scope: SETTINGS_WRITE_SCOPE.to_owned(),
                 full_access_bypass: true,
                 allow_session: true,

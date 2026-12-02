@@ -791,19 +791,21 @@ fn fallback_thread_created_from_card(card: &ThreadCard) -> ThreadCreated {
     }
 }
 
-/// Environment flag enabling 7-day soft-delete recovery snapshots on [`Host::delete_thread`].
-/// Ships off by default until the restore/purge UI surface lands; [`Host::delete_thread_with_receipt`]
-/// always creates a 7-day recovery snapshot and receipt directly.
+/// Environment flag controlling 7-day soft-delete recovery snapshots on [`Host::delete_thread`].
+/// Defaults to enabled (`true`); set `GOAT2_SOFT_DELETE_RECEIPTS=0` or `false` to opt out to
+/// immediate hard deletes. [`Host::delete_thread_with_receipt`] always creates a 7-day recovery
+/// snapshot and receipt directly.
 pub const SOFT_DELETE_RECEIPTS_ENV: &str = "GOAT2_SOFT_DELETE_RECEIPTS";
 
-/// Returns `true` when `GOAT2_SOFT_DELETE_RECEIPTS` is explicitly enabled (`"1"` or `"true"`).
+/// Returns `true` unless `GOAT2_SOFT_DELETE_RECEIPTS` is explicitly disabled (`"0"` or `"false"`).
 pub fn is_soft_delete_receipts_enabled() -> bool {
-    std::env::var(SOFT_DELETE_RECEIPTS_ENV)
-        .ok()
-        .is_some_and(|v| {
+    match std::env::var(SOFT_DELETE_RECEIPTS_ENV) {
+        Ok(v) => {
             let trimmed = v.trim();
-            trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
-        })
+            !(trimmed == "0" || trimmed.eq_ignore_ascii_case("false"))
+        }
+        Err(_) => true,
+    }
 }
 
 /// Persisted soft-delete recovery receipts and thread promotion on [`Host`].
@@ -857,17 +859,27 @@ impl Host {
         false
     }
 
+    /// Promotes a child thread by detaching it from its parent into a top-level thread.
+    ///
+    /// Runs inside the thread's actor so the detach is ordered with runs and queue edits, writes a
+    /// `thread.changed` clearing `parent` (and promoting `kind` from `worker` to `user`), updates
+    /// the host runtime so the detached thread no longer counts against the former parent's child
+    /// budget or wakes/reports to it, and stops any idle worker session.
+    pub async fn promote_thread(&self, id: &ThreadId) -> Result<ThreadCard, Refusal> {
+        crate::core::commands::ask(self, id, Msg::Promote).await
+    }
+
     /// Promotes a thread's worktree branch into a target branch without switching the project
     /// root's checked-out branch.
-    pub async fn promote_thread(
+    pub async fn promote_worktree_branch(
         &self,
         id: &ThreadId,
         req: PromoteRequest,
     ) -> Result<PromoteOutcome, Refusal> {
-        Box::pin(self.promote_thread_inner(id, req)).await
+        Box::pin(self.promote_worktree_branch_inner(id, req)).await
     }
 
-    async fn promote_thread_inner(
+    async fn promote_worktree_branch_inner(
         &self,
         id: &ThreadId,
         req: PromoteRequest,

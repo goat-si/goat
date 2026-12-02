@@ -7571,18 +7571,18 @@ impl McpHost for Host {
 
     async fn appearance_theme_set(
         &self,
-        _caller: &Caller,
+        caller: &Caller,
         args: goat2_contracts::AppearanceThemeSetInput,
     ) -> SurfaceResult {
-        crate::appearance::mcp::theme_set(self, args).await
+        crate::appearance::mcp::theme_set(self, caller, args).await
     }
 
     async fn machine_color_set(
         &self,
-        _caller: &Caller,
+        caller: &Caller,
         args: goat2_contracts::MachineColorSetInput,
     ) -> SurfaceResult {
-        crate::appearance::mcp::machine_color_set(self, args).await
+        crate::appearance::mcp::machine_color_set(self, caller, args).await
     }
 }
 

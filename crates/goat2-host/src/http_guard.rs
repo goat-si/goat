@@ -428,6 +428,7 @@ pub fn log_route_label(path: &str) -> &'static str {
         "/ws" => "/ws",
         "/mcp" => "/mcp",
         MCP_RUNTIME_CHALLENGE_PATH => MCP_RUNTIME_CHALLENGE_PATH,
+        crate::auth::ws_ticket::WS_TICKET_PATH => crate::auth::ws_ticket::WS_TICKET_PATH,
         "/lifecycle" => "/lifecycle",
         "/lifecycle/detach" => "/lifecycle/detach",
         "/lifecycle/stop" => "/lifecycle/stop",
@@ -436,6 +437,7 @@ pub fn log_route_label(path: &str) -> &'static str {
         "/debug/mesh" => "/debug/mesh",
         "/debug/overflow" => "/debug/overflow",
         "/debug/mesh/remove" => "/debug/mesh/remove",
+        _ if path == "/ws/speech" || path.starts_with("/ws/speech/") => "/ws/speech/<session>",
         _ if path == "/api/assets" || path.starts_with("/api/assets/") => "/api/assets/<redacted>",
         _ if path == "/api/attachments/upload" || path.starts_with("/api/attachments/upload/") => {
             "/api/attachments/upload/<redacted>"
@@ -647,8 +649,12 @@ fn is_mcp_path(path: &str) -> bool {
     path == "/mcp" || path.starts_with("/mcp/")
 }
 
+fn is_ws_path(path: &str) -> bool {
+    path == "/ws" || path == "/ws/speech" || path.starts_with("/ws/speech/")
+}
+
 fn is_ws_request(path: &str, headers: &HeaderMap) -> bool {
-    if path == "/ws" {
+    if is_ws_path(path) {
         return true;
     }
     headers
@@ -1841,6 +1847,95 @@ mod tests {
             store
                 .precheck_headers(&ok_headers, token, &Method::POST, "/mcp", true)
                 .is_ok()
+        );
+    }
+
+    #[test]
+    fn ws_ticket_and_speech_ws_routes_are_labeled_and_guarded() {
+        assert_eq!(log_route_label("/auth/ws-ticket"), "/auth/ws-ticket");
+        assert_eq!(
+            log_route_label("/ws/speech/session-secret-123"),
+            "/ws/speech/<session>"
+        );
+        assert_eq!(log_route_label("/ws/speech"), "/ws/speech/<session>");
+
+        let guard = HttpGuard::new(HttpGuardConfig::base(Some(4242), true));
+        let ticket_uri: Uri = "/auth/ws-ticket".parse().unwrap();
+        let speech_uri: Uri = "/ws/speech/sess-1".parse().unwrap();
+
+        // OPTIONS /auth/ws-ticket with allowlisted Origin + cross-site / same-site passes.
+        for (origin, sfs) in [
+            ("goat2://app", "cross-site"),
+            ("http://localhost:5733", "cross-site"),
+            ("http://127.0.0.1:5733", "same-site"),
+        ] {
+            let h = req_headers(&[
+                ("host", "127.0.0.1:4242"),
+                ("origin", origin),
+                ("sec-fetch-site", sfs),
+            ]);
+            assert_eq!(
+                guard.check_request(&Method::OPTIONS, &ticket_uri, &h),
+                Ok(())
+            );
+            assert_eq!(guard.check_request(&Method::POST, &ticket_uri, &h), Ok(()));
+        }
+
+        // Bad origin on OPTIONS and POST /auth/ws-ticket is rejected fail-closed.
+        let bad_origin = req_headers(&[
+            ("host", "127.0.0.1:4242"),
+            ("origin", "https://evil.example"),
+            ("sec-fetch-site", "cross-site"),
+        ]);
+        assert_eq!(
+            guard.check_request(&Method::OPTIONS, &ticket_uri, &bad_origin),
+            Err(GuardRejection::OriginNotAllowed)
+        );
+        assert_eq!(
+            guard.check_request(&Method::POST, &ticket_uri, &bad_origin),
+            Err(GuardRejection::OriginNotAllowed)
+        );
+
+        // POST /auth/ws-ticket with Sec-Fetch-Site: none and no Origin is rejected.
+        let sfs_none = req_headers(&[("host", "127.0.0.1:4242"), ("sec-fetch-site", "none")]);
+        assert_eq!(
+            guard.check_request(&Method::POST, &ticket_uri, &sfs_none),
+            Err(GuardRejection::FetchMetadataRejected)
+        );
+
+        // /ws/speech/{session_id} is treated as a WebSocket path even without Upgrade header:
+        // Sec-Fetch-Site: none without Origin must be rejected.
+        assert_eq!(
+            guard.check_request(&Method::GET, &speech_uri, &sfs_none),
+            Err(GuardRejection::FetchMetadataRejected)
+        );
+        // Cross-site /ws/speech with allowlisted Origin passes; disallowed Origin is rejected.
+        let speech_good = req_headers(&[
+            ("host", "127.0.0.1:4242"),
+            ("origin", "goat2://app"),
+            ("sec-fetch-site", "cross-site"),
+            ("upgrade", "websocket"),
+        ]);
+        assert_eq!(
+            guard.check_request(&Method::GET, &speech_uri, &speech_good),
+            Ok(())
+        );
+        let speech_bad = req_headers(&[
+            ("host", "127.0.0.1:4242"),
+            ("origin", "https://evil.example"),
+            ("sec-fetch-site", "cross-site"),
+            ("upgrade", "websocket"),
+        ]);
+        assert_eq!(
+            guard.check_request(&Method::GET, &speech_uri, &speech_bad),
+            Err(GuardRejection::OriginNotAllowed)
+        );
+        // Cross-site /ws/speech without Origin is rejected.
+        let speech_no_origin =
+            req_headers(&[("host", "127.0.0.1:4242"), ("sec-fetch-site", "cross-site")]);
+        assert_eq!(
+            guard.check_request(&Method::GET, &speech_uri, &speech_no_origin),
+            Err(GuardRejection::CrossSiteRejected)
         );
     }
 }

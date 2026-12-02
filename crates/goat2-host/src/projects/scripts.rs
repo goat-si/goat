@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use super::paths;
 use crate::core::Host;
 use crate::util::now_rfc3339;
-use crate::worktree::setup_script::{default_shell, setup_script_env};
+use crate::worktree::setup_script::default_shell;
 
 /// v1 `OBSERVED_CHECK_TIMEOUT_MS` (`ObservedCheckService.ts:30`): 10 minutes.
 pub const OBSERVED_CHECK_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -406,7 +406,28 @@ impl ProjectScripts {
 
         let mut cmd = tokio::process::Command::new(shell);
         cmd.arg("-c").arg(command).current_dir(&wt_path);
-        for (k, v) in setup_script_env(project_root, Some(&wt_path)) {
+        let home = std::env::var_os("HOME")
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        let data_dir = self.checks_path.parent().unwrap_or(project_root);
+        let scratch_dir = crate::worktree::directory::resolve_worktree_scratch_dir(
+            home.as_deref(),
+            &data_dir.join("worktrees"),
+            &wt_path,
+        )
+        .ok();
+        if let Some(scratch) = &scratch_dir {
+            let _ = fs::create_dir_all(scratch);
+        }
+        let env_opts = crate::worktree::setup_script::SetupScriptEnvOptions {
+            scratch_dir: scratch_dir.as_deref(),
+            home: home.as_deref(),
+        };
+        for (k, v) in crate::worktree::setup_script::setup_script_env_with_options(
+            project_root,
+            Some(&wt_path),
+            &env_opts,
+        ) {
             cmd.env(k, v);
         }
         cmd.stdin(Stdio::null())
@@ -762,6 +783,100 @@ async fn stop_tracked_child(
         let _ = child.wait().await;
         reaped.store(true, Ordering::SeqCst);
         true
+    }
+}
+
+impl Host {
+    /// Starts a configured project script for `thread_id`, tracking its owned child handle in
+    /// [`ProjectScripts`] so scripts with `stop_on_settle == Some(true)` are terminated and
+    /// reaped cleanly when the thread settles.
+    pub fn run_project_script(
+        &self,
+        thread_id: &ThreadId,
+        script_id: &str,
+    ) -> Result<TrackedScriptHandle, crate::core::actor::Refusal> {
+        use crate::api::Reason;
+        use crate::core::actor::Refusal;
+
+        let card = self
+            .inner
+            .store
+            .card(thread_id)
+            .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
+        if card.archived_at.is_some() {
+            return Err(Refusal::new(
+                Reason::NotAllowed,
+                format!("Thread {thread_id} is archived."),
+            ));
+        }
+        let project_id = card.project_id.as_ref().ok_or_else(|| {
+            Refusal::new(
+                Reason::NotAllowed,
+                format!("Thread {thread_id} does not belong to a project."),
+            )
+        })?;
+        let projects = self.inner.projects.as_ref().map_err(|err| {
+            Refusal::new(
+                Reason::NotAvailable,
+                format!("Projects are unavailable: {err}"),
+            )
+        })?;
+        let project = projects.get(project_id, false).ok_or_else(|| {
+            Refusal::new(
+                Reason::InvalidRequest,
+                format!("Project {project_id} was not found."),
+            )
+        })?;
+        let script = project
+            .scripts
+            .iter()
+            .find(|s| s.id.as_str() == script_id)
+            .ok_or_else(|| {
+                Refusal::new(
+                    Reason::InvalidRequest,
+                    format!("Project {project_id} has no script \"{script_id}\"."),
+                )
+            })?;
+
+        let project_root = PathBuf::from(project.workspace_root.as_str());
+        let cwd = card
+            .workspace
+            .as_ref()
+            .and_then(|w| w.worktree_path.as_deref())
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| project.workspace_root.as_str().to_owned());
+        if !Path::new(&cwd).is_dir() {
+            return Err(Refusal::new(
+                Reason::NotAvailable,
+                format!("Script working directory {cwd} does not exist."),
+            ));
+        }
+        let shell = self
+            .inner
+            .opts
+            .project_script_shell
+            .clone()
+            .unwrap_or_else(default_shell);
+
+        self.inner
+            .project_scripts
+            .spawn_tracked_script(
+                thread_id.clone(),
+                cwd,
+                script.id.as_str(),
+                &shell,
+                script.command.as_str(),
+                &project_root,
+                script.stop_on_settle.unwrap_or(false),
+            )
+            .map_err(|err| {
+                Refusal::new(
+                    Reason::Internal,
+                    format!("Could not start project script \"{script_id}\": {err}"),
+                )
+            })
     }
 }
 
@@ -1230,7 +1345,28 @@ async fn run_shell_script(
     let started = Instant::now();
     let mut cmd = tokio::process::Command::new(shell);
     cmd.arg("-l").arg("-c").arg(command).current_dir(cwd);
-    for (k, v) in setup_script_env(project_root, worktree) {
+    let home = std::env::var_os("HOME")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let scratch_target = worktree.unwrap_or(cwd);
+    let scratch_dir = crate::worktree::directory::resolve_worktree_scratch_dir(
+        home.as_deref(),
+        &project_root.join("worktrees"),
+        scratch_target,
+    )
+    .ok();
+    if let Some(scratch) = &scratch_dir {
+        let _ = fs::create_dir_all(scratch);
+    }
+    let env_opts = crate::worktree::setup_script::SetupScriptEnvOptions {
+        scratch_dir: scratch_dir.as_deref(),
+        home: home.as_deref(),
+    };
+    for (k, v) in crate::worktree::setup_script::setup_script_env_with_options(
+        project_root,
+        worktree,
+        &env_opts,
+    ) {
         cmd.env(k, v);
     }
     cmd.stdin(Stdio::null()).kill_on_drop(true);

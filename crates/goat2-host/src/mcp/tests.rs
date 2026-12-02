@@ -5063,4 +5063,50 @@ async fn appearance_and_machine_color_paths_validate_keys_and_replay_idempotentl
     )
     .await;
     assert_eq!(gated_color["status"], "needs_human", "{gated_color}");
+
+    // `theme.set` and `goat_theme_set` resolve as aliases of `appearance.theme_set` across
+    // describe, dispatch, authorization, and idempotency replay.
+    host.control_write_needs_human
+        .store(false, Ordering::SeqCst);
+    for alias in ["theme.set", "goat_theme_set"] {
+        let described = call(&url, "parent", "goat_describe", json!({ "path": alias })).await;
+        assert_eq!(described["status"], "ok", "{alias}: {described}");
+        assert_eq!(described["value"]["entry"]["path"], "appearance.theme_set");
+    }
+
+    let alias_req = json!({
+        "path": "theme.set",
+        "args": {"themeId": "studio", "clientRequestId": "theme-key-1"}
+    });
+    let alias_replay = call(&url, "parent", "goat_call", alias_req).await;
+    assert_eq!(
+        alias_replay, first,
+        "theme.set must share idempotency key domain with appearance.theme_set"
+    );
+
+    let direct_alias = call(
+        &url,
+        "parent",
+        "goat_theme_set",
+        json!({"themeId": "alias-fresh", "clientRequestId": "theme-alias-fresh"}),
+    )
+    .await;
+    assert_eq!(direct_alias["status"], "ok", "{direct_alias}");
+    assert_eq!(
+        host.routes.lock().unwrap().last().copied(),
+        Some("appearance.theme_set")
+    );
+
+    host.control_write_needs_human.store(true, Ordering::SeqCst);
+    let gated_alias = call(
+        &url,
+        "parent",
+        "goat_call",
+        json!({
+            "path": "theme.set",
+            "args": {"themeId": "gated-alias", "clientRequestId": "theme-alias-gated"}
+        }),
+    )
+    .await;
+    assert_eq!(gated_alias["status"], "needs_human", "{gated_alias}");
 }

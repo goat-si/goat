@@ -1,0 +1,12 @@
+{
+  "type": "appearance_updated",
+  "appearance": {
+    "themeMode": "dark",
+    "customThemes": [],
+    "machineColor": {
+      "color": "#0169cc",
+      "label": "cobalt",
+      "updatedAt": "2026-12-02T00:00:00Z"
+    }
+  }
+}

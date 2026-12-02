@@ -3,9 +3,11 @@ import type { FollowUpMode } from "./FollowUpMode.ts";
 import type { ForkedFrom } from "./ForkedFrom.ts";
 import type { LastTitleRegeneration } from "./LastTitleRegeneration.ts";
 import type { ModelSelection } from "./ModelSelection.ts";
+import type { ParentRef } from "./ParentRef.ts";
 import type { ProviderInstanceId } from "./ProviderInstanceId.ts";
 import type { RuntimeMode } from "./RuntimeMode.ts";
 import type { SettledOverride } from "./SettledOverride.ts";
+import type { ThreadKind } from "./ThreadKind.ts";
 import type { ThreadWorkspace } from "./ThreadWorkspace.ts";
 import type { TitleRegeneration } from "./TitleRegeneration.ts";
 import type { TitleSource } from "./TitleSource.ts";
@@ -34,4 +36,12 @@ pinOrderKey?: string | null, workspace?: ThreadWorkspace | null, snoozedUntil?: 
 /**
  * Last snooze wake timestamp; null clears it.
  */
-lastSnoozeWakeAt?: string | null, settledAt?: string | null, unsettledAt?: string | null, settledOverride?: SettledOverride | null, autoSettleDisabledAt?: string | null, forkedFrom?: ForkedFrom | null, titleSource?: TitleSource | null, };
+lastSnoozeWakeAt?: string | null, settledAt?: string | null, unsettledAt?: string | null, settledOverride?: SettledOverride | null, autoSettleDisabledAt?: string | null, forkedFrom?: ForkedFrom | null, titleSource?: TitleSource | null,
+/**
+ * Detached or updated parent link; `Some(None)` promotes a child thread into a top-level thread.
+ */
+parent?: ParentRef | null,
+/**
+ * Updated thread kind (e.g., promoting a `worker` child thread to `user`).
+ */
+kind?: ThreadKind, };

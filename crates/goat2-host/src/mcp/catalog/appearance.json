@@ -29,6 +29,7 @@
   {
     "path": "appearance.theme_set",
     "name": "goat_appearance_theme_set",
+    "aliases": ["theme.set", "goat_theme_set"],
     "summary": "Publish or clear a sanitized environment theme on this host.",
     "description": "Set or clear the host environment theme colors and optional custom CSS. Requires enableAgentThemeWrites to be enabled and enforces CSS sanitization and contrast rules. Requires clientRequestId; reconcile with appearance.theme_read.",
     "guide": "Publish or clear an environment theme on this host. Requires enableAgentThemeWrites (returns AGENT_THEME_DISABLED when off) and validates color contrast, selectors, resource URLs, protected UI rules, and CSS size before persisting. Pass clear: true to remove the environment theme. Reconcile with appearance.theme_read.",

@@ -3464,6 +3464,17 @@
             }
           ]
         },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Updated thread kind (e.g., promoting a `worker` child thread to `user`)."
+        },
         "lastSnoozeWakeAt": {
           "description": "Last snooze wake timestamp; null clears it.",
           "type": [
@@ -3483,6 +3494,17 @@
               "type": "null"
             }
           ]
+        },
+        "parent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ParentRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Detached or updated parent link; `Some(None)` promotes a child thread into a top-level thread."
         },
         "pinOrderKey": {
           "description": "Client-created pin sort key; null clears it (v1 orchestrationV2.ts:2063).",

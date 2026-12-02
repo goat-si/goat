@@ -979,7 +979,8 @@ impl Projects {
             })?;
         let workspace_root =
             self.normalize(raw.as_str(), input.create_workspace_root_if_missing)?;
-        self.commit(
+        let has_explicit_scripts = input.scripts.is_some();
+        let project = self.commit(
             ProjectCommand::Create {
                 project_id: input.project_id,
                 title: input.title,
@@ -987,7 +988,66 @@ impl Projects {
                 scripts: input.scripts,
             },
             input.key.as_ref(),
+        )?;
+        if has_explicit_scripts {
+            self.sync_setup_script_approval(&project);
+        }
+        Ok(project)
+    }
+
+    fn sync_setup_script_approval(&self, project: &Project) {
+        let Some(data_dir) = self.options.path.parent() else {
+            return;
+        };
+        if let Err(err) = crate::worktree::setup_script::sync_project_setup_script_approval(
+            data_dir,
+            Path::new(project.workspace_root.as_str()),
+            &project.scripts,
+        ) {
+            tracing::warn!(
+                project_id = %project.id,
+                %err,
+                "could not persist SHA-256 approval for project setup script"
+            );
+        }
+    }
+
+    /// Explicitly approves a setup script for a live project and persists its SHA-256 digest to
+    /// `<data_dir>/approved-setup-scripts.json`.
+    pub fn approve_setup_script(
+        &self,
+        project_id: &ProjectId,
+        worktree: Option<&Path>,
+        script: &crate::worktree::setup_script::ProjectScriptSpec,
+    ) -> Result<String, ProjectsError> {
+        let _op = self.op_lock();
+        let project = self
+            .get(project_id, false)
+            .ok_or_else(|| ProjectsError::NotFound {
+                project_id: project_id.clone(),
+            })?;
+        let data_dir = self
+            .options
+            .path
+            .parent()
+            .ok_or_else(|| ProjectsError::Operation {
+                operation: "approve-setup-script",
+                project_id: Some(project_id.clone()),
+                detail: "projects.json has no parent directory".to_owned(),
+            })?;
+        let project_root = Path::new(project.workspace_root.as_str());
+        let wt = worktree.unwrap_or(project_root);
+        crate::worktree::setup_script::approve_project_setup_script(
+            data_dir,
+            project_root,
+            wt,
+            script,
         )
+        .map_err(|err| ProjectsError::Operation {
+            operation: "approve-setup-script",
+            project_id: Some(project_id.clone()),
+            detail: err.to_string(),
+        })
     }
 
     /// ProjectService.bootstrap (ProjectService.ts:531-537): the active project of that folder, or a
@@ -1108,7 +1168,12 @@ impl Projects {
             })?;
             patch.workspace_root = Some(self.normalize(raw.as_str(), false)?);
         }
-        self.commit(ProjectCommand::MetaUpdate(Box::new(patch)), key.as_ref())
+        let has_explicit_scripts = patch.scripts.is_some();
+        let project = self.commit(ProjectCommand::MetaUpdate(Box::new(patch)), key.as_ref())?;
+        if has_explicit_scripts {
+            self.sync_setup_script_approval(&project);
+        }
+        Ok(project)
     }
 
     /// ProjectService.delete (ProjectService.ts:589-662): a project with threads needs `force`, and its

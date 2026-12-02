@@ -171,19 +171,23 @@ pub fn setup_script_env_with_options(
 
 /// File storing SHA-256 approved setup script digests under `<data_dir>`.
 pub const APPROVED_SETUP_SCRIPTS_FILE: &str = "approved-setup-scripts.json";
-/// Environment variable that enables fail-closed SHA-256 enforcement even before
-/// `approved-setup-scripts.json` is initialized.
+/// Environment variable controlling fail-closed SHA-256 enforcement when
+/// `approved-setup-scripts.json` has not been created yet.
+/// Defaults to enabled (`true`); set to `"0"` or `"false"` to explicitly opt out when no
+/// approval store file is present.
 pub const ENFORCE_SETUP_SCRIPT_DIGEST_ENV: &str = "GOAT2_ENFORCE_SETUP_SCRIPT_DIGEST";
 const APPROVED_SETUP_SCRIPTS_VERSION: u32 = 1;
 
-/// Returns whether `GOAT2_ENFORCE_SETUP_SCRIPT_DIGEST` is enabled (`"1"` or `"true"`).
+/// Returns `true` (fail-closed) unless `GOAT2_ENFORCE_SETUP_SCRIPT_DIGEST` is explicitly set to
+/// `"0"` or `"false"`.
 pub fn setup_script_digest_enforcement_env_enabled() -> bool {
-    std::env::var(ENFORCE_SETUP_SCRIPT_DIGEST_ENV)
-        .ok()
-        .is_some_and(|v| {
+    match std::env::var(ENFORCE_SETUP_SCRIPT_DIGEST_ENV) {
+        Ok(v) => {
             let trimmed = v.trim();
-            trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
-        })
+            !(trimmed == "0" || trimmed.eq_ignore_ascii_case("false"))
+        }
+        Err(_) => true,
+    }
 }
 
 fn format_sha256_hex(bytes: &[u8]) -> String {
@@ -712,6 +716,31 @@ impl ApprovedScriptDigests {
             .map(String::as_str)
     }
 
+    /// Computes and approves the SHA-256 digest of a repository hook (e.g. `"post-checkout"`)
+    /// scoped to `project_root`, returning the digest.
+    pub fn approve_project_hook(
+        &mut self,
+        project_root: &Path,
+        hook_name: &str,
+        hook_path: &Path,
+    ) -> Result<String, ScriptDigestError> {
+        let digest =
+            compute_file_sha256(hook_path).map_err(|err| ScriptDigestError::StoreUnreadable {
+                detail: format!("could not read hook {}: {err}", hook_path.display()),
+            })?;
+        self.approve_project_digest(project_root, hook_approval_key(hook_name), digest.clone());
+        Ok(digest)
+    }
+
+    /// Returns the approved digest for a repository hook scoped to `project_root`, if present.
+    pub fn expected_project_hook_digest(
+        &self,
+        project_root: &Path,
+        hook_name: &str,
+    ) -> Option<&str> {
+        self.expected_project_digest(project_root, &hook_approval_key(hook_name))
+    }
+
     /// Computes and approves the command-only SHA-256 digest of `script`, returning the digest.
     pub fn approve_script(&mut self, script: &ProjectScriptSpec) -> String {
         let digest = compute_script_sha256(script);
@@ -844,6 +873,11 @@ impl ApprovedScriptDigests {
     }
 }
 
+/// Namespaced approval key stored inside `ApprovedScriptDigests` for a repository hook.
+pub fn hook_approval_key(hook_name: &str) -> String {
+    format!("hook:{hook_name}")
+}
+
 /// Approves a project's setup script (hashing command metadata plus any local relative script
 /// files in `worktree`) and persists it to `<data_dir>/approved-setup-scripts.json`.
 pub fn approve_project_setup_script(
@@ -865,18 +899,63 @@ pub fn approve_project_setup_script(
     Ok(digest)
 }
 
+/// Approves a repository git hook (such as `"post-checkout"`) scoped to `project_root` and
+/// persists its SHA-256 digest to `<data_dir>/approved-setup-scripts.json`.
+pub fn approve_project_worktree_hook(
+    data_dir: &Path,
+    project_root: &Path,
+    hook_name: &str,
+    hook_path: &Path,
+) -> Result<String, ScriptDigestError> {
+    let mut approved = ApprovedScriptDigests::load_from_data_dir(data_dir)?;
+    let digest = approved.approve_project_hook(project_root, hook_name, hook_path)?;
+    approved
+        .save_to_data_dir(data_dir)
+        .map_err(|err| ScriptDigestError::StoreUnreadable {
+            detail: format!(
+                "could not persist {}: {err}",
+                data_dir.join(APPROVED_SETUP_SCRIPTS_FILE).display()
+            ),
+        })?;
+    Ok(digest)
+}
+
+/// Approves the first `runOnWorktreeCreate` script from a person-configured project script list
+/// and persists it to `<data_dir>/approved-setup-scripts.json`.
+pub fn sync_project_setup_script_approval(
+    data_dir: &Path,
+    project_root: &Path,
+    scripts: &[goat2_contracts::ProjectScript],
+) -> Result<Option<String>, ScriptDigestError> {
+    let specs: Vec<ProjectScriptSpec> = scripts
+        .iter()
+        .map(|s| ProjectScriptSpec {
+            id: s.id.as_str().to_owned(),
+            name: s.name.as_str().to_owned(),
+            command: s.command.as_str().to_owned(),
+            run_on_worktree_create: s.run_on_worktree_create,
+            run_async: s.run_async,
+        })
+        .collect();
+    let Some(setup) = setup_project_script(&specs) else {
+        return Ok(None);
+    };
+    let digest = approve_project_setup_script(data_dir, project_root, project_root, setup)?;
+    Ok(Some(digest))
+}
+
 /// Policy controlling where setup script SHA-256 approvals are loaded from.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum SetupScriptApproval {
     /// Load approvals from `<data_dir>/approved-setup-scripts.json`.
     ///
-    /// Fails closed whenever the file exists (including corrupt/unreadable files) or when
-    /// `GOAT2_ENFORCE_SETUP_SCRIPT_DIGEST` is enabled; allows execution when neither is active so
-    /// existing projects keep working until approvals are initialized.
+    /// Fails closed by default (even when `approved-setup-scripts.json` has not been created yet)
+    /// unless `GOAT2_ENFORCE_SETUP_SCRIPT_DIGEST` is explicitly set to `"0"` or `"false"` and
+    /// no approval file exists. Corrupt or unreadable approval files always fail closed.
     #[default]
     FromDataDir,
     /// Load approvals from `<data_dir>/approved-setup-scripts.json` and always enforce
-    /// fail-closed even when the approval file does not exist yet.
+    /// fail-closed even when the approval file does not exist yet or the opt-out env var is set.
     StrictFromDataDir,
     /// Use an explicit in-memory approval set (always fail-closed for unapproved or modified scripts).
     Explicit(ApprovedScriptDigests),

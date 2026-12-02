@@ -2044,3 +2044,71 @@ async fn reap_orphan_terminals_without_running_core_never_spawns_hc() {
         "reap_orphan_terminals must never spawn hc server start when no core is listening"
     );
 }
+
+#[test]
+fn terminal_workspace_env_injects_goat_scratch_for_worktree_and_local_workspaces() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let data_dir = dir.path().join("data");
+    let root = dir.path().join("project");
+    let wt = dir.path().join("worktrees/project/feat-x");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&wt).unwrap();
+
+    // Worktree workspace gets GOAT_SCRATCH matching resolve_worktree_scratch_dir(home, default_dir, wt).
+    let wt_ws = goat2_contracts::ThreadWorkspace {
+        mode: goat2_contracts::ThreadEnvMode::Worktree,
+        root: root.display().to_string(),
+        worktree_path: Some(wt.display().to_string()),
+        branch: Some("feat-x".into()),
+        base_ref: Some("main".into()),
+        managed: true,
+        preparation: None,
+        note: None,
+        repository: None,
+        same_repository: None,
+    };
+    let wt_env = super::ws::workspace_env_with_options(Some(wt_ws), Some(&home), &data_dir);
+    let expected_wt_scratch = crate::worktree::directory::resolve_worktree_scratch_dir(
+        Some(&home),
+        &data_dir.join("worktrees"),
+        &wt,
+    )
+    .unwrap();
+    assert_eq!(
+        wt_env.get("GOAT_SCRATCH").map(String::as_str),
+        Some(expected_wt_scratch.to_string_lossy().as_ref())
+    );
+    assert!(expected_wt_scratch.is_dir());
+
+    // Local workspace (no worktree_path) gets GOAT_SCRATCH derived from root.
+    let local_ws = goat2_contracts::ThreadWorkspace {
+        mode: goat2_contracts::ThreadEnvMode::Local,
+        root: root.display().to_string(),
+        worktree_path: None,
+        branch: None,
+        base_ref: None,
+        managed: false,
+        preparation: None,
+        note: None,
+        repository: None,
+        same_repository: None,
+    };
+    let local_env = super::ws::workspace_env_with_options(Some(local_ws), Some(&home), &data_dir);
+    let expected_local_scratch = crate::worktree::directory::resolve_worktree_scratch_dir(
+        Some(&home),
+        &data_dir.join("worktrees"),
+        &root,
+    )
+    .unwrap();
+    assert_eq!(
+        local_env.get("GOAT_SCRATCH").map(String::as_str),
+        Some(expected_local_scratch.to_string_lossy().as_ref())
+    );
+    assert!(expected_local_scratch.is_dir());
+
+    // Thread without a workspace gets empty env.
+    assert!(super::ws::workspace_env_with_options(None, Some(&home), &data_dir).is_empty());
+}

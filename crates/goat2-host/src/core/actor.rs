@@ -367,6 +367,8 @@ pub enum Msg {
         crate::thread_actions::OrganizeOp,
         Reply<goat2_contracts::ThreadCard>,
     ),
+    /// Promote a child thread by detaching it from its parent into a top-level thread.
+    Promote(Reply<goat2_contracts::ThreadCard>),
     /// The thread's own agent settles it during its turn: arm a settle for when `run_id` ends
     /// (v1 ThreadManagementService.ts:1661-1673). Answers false when that run is not active.
     ArmSettleAfter {
@@ -444,6 +446,7 @@ impl std::fmt::Debug for Msg {
             Msg::Resolve(..) => "resolve",
             Msg::Queue(..) => "queue",
             Msg::Organize(..) => "organize",
+            Msg::Promote(..) => "promote",
             Msg::ArmSettleAfter { .. } => "arm_settle_after",
             Msg::Delete(_) => "delete",
             Msg::Forget => "forget",
@@ -879,6 +882,7 @@ fn refuse_deleted(msg: Msg) {
         Msg::Resolve(_, reply) => drop(reply.send(Err(gone()))),
         Msg::Queue(_, reply) => drop(reply.send(Err(gone()))),
         Msg::Organize(_, reply) => drop(reply.send(Err(gone()))),
+        Msg::Promote(reply) => drop(reply.send(Err(gone()))),
         Msg::ArmSettleAfter { reply, .. } => drop(reply.send(Err(gone()))),
         Msg::Delete(reply) => drop(reply.send(Err(gone()))),
         Msg::StartQueued(_, reply) => drop(reply.send(Err(gone()))),
@@ -1510,6 +1514,10 @@ impl Actor {
                 self.apply_deferred_bot_switch().await;
                 self.maybe_start();
             }
+            Msg::Promote(reply) => {
+                let result = self.promote().await;
+                let _ = reply.send(result);
+            }
             Msg::ArmSettleAfter { run_id, reply } => {
                 // The run is going (or published and still starting: no steer yet). A repeat
                 // re-arms the same run (v1: it settles that run once however often it is
@@ -1770,7 +1778,7 @@ impl Actor {
             .map_err(|message| Refusal::passing(Reason::NotAvailable, message))?;
         // An instance home may be materialized and launch-argument files read: off the runtime.
         let engine = card.engine.clone();
-        let launch =
+        let mut launch =
             tokio::task::spawn_blocking(move || factory.terminal_resume(&target, &native, &engine))
                 .await
                 .map_err(|_| {
@@ -1790,6 +1798,23 @@ impl Actor {
                         "Could not prepare the provider instance's terminal UI.",
                     ),
                 })?;
+        let home = self.host.inner.opts.skills_home_dir.clone().or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|s| !s.is_empty())
+                .map(std::path::PathBuf::from)
+        });
+        if let Some(scratch_dir) = resolve_thread_scratch_dir(
+            card.workspace.as_ref(),
+            &card.engine.cwd,
+            home.as_deref(),
+            &self.host.inner.opts.data_dir,
+        ) {
+            let _ = std::fs::create_dir_all(&scratch_dir);
+            launch
+                .env
+                .entry(std::ffi::OsString::from("GOAT_SCRATCH"))
+                .or_insert_with(|| scratch_dir.into_os_string());
+        }
         self.stop_session("handing off to terminal UI").await;
         if self.is_fenced() {
             return Err(fenced_refusal());
@@ -2691,10 +2716,28 @@ impl Actor {
         let activity = self.host.inner.sched.preparation_activity();
         let tx = self.tx.clone();
         let id = self.id.clone();
+        let prep_host = self.host.clone();
+        let project_id = self
+            .host
+            .inner
+            .store
+            .card(&self.id)
+            .and_then(|c| c.project_id);
         let task = tokio::spawn(async move {
             let _activity = activity;
             let result = match request {
                 Ok(request) => {
+                    if let Some(pid) = project_id.as_ref()
+                        && matches!(
+                            request.strategy,
+                            goat2_contracts::WorkspaceStrategy::Worktree { .. }
+                        )
+                    {
+                        let _ = crate::projects::auto_pull::run_auto_pull_for_project_id(
+                            &prep_host, pid,
+                        )
+                        .await;
+                    }
                     let created_tx = tx.clone();
                     let on_progress = move |progress: crate::worktree::prepare::PrepareProgress| {
                         crate::worktree::wiring::record_progress(&data_dir, &id, &progress)?;
@@ -3426,12 +3469,29 @@ impl Actor {
             > = Vec::new();
             // The thread's provider instance picks the driver (the factory registry).
             let result = match host.inner.providers.factory_for_start(&instance) {
-                Ok((factory, target, driver)) => {
+                Ok((factory, mut target, driver)) => {
                     let mut spec = spec;
                     let has_goat_tools = !spec.mcp.url.is_empty();
                     let screen_capable =
                         screen_capable_driver(&driver) || factory.screen_approval_identity();
                     spec.mcp.bearer_token = host.issue_token(&spec.thread_id, pgen, screen_capable);
+                    let card_workspace = host
+                        .inner
+                        .store
+                        .card(&spec.thread_id)
+                        .and_then(|card| card.workspace);
+                    let scratch_home = host.inner.opts.skills_home_dir.clone().or_else(|| {
+                        std::env::var_os("HOME")
+                            .filter(|s| !s.is_empty())
+                            .map(std::path::PathBuf::from)
+                    });
+                    inject_engine_workspace_env(
+                        &mut target,
+                        card_workspace.as_ref(),
+                        &spec.engine.cwd,
+                        scratch_home.as_deref(),
+                        &host.inner.opts.data_dir,
+                    );
                     spec.instance = Some(target);
                     let settings = host.inner.settings.get();
                     let browser_available = has_goat_tools
@@ -6261,7 +6321,91 @@ impl Actor {
         }
         match appended {
             Some(appended) => Ok(appended.card),
-            None => store
+            None => self
+                .host
+                .inner
+                .store
+                .card(&self.id)
+                .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found")),
+        }
+    }
+
+    /// Promotes a child thread by detaching it from its parent into a top-level thread.
+    async fn promote(&mut self) -> Result<goat2_contracts::ThreadCard, Refusal> {
+        if self.is_fenced() {
+            return Err(fenced_refusal());
+        }
+        let running = !matches!(self.phase, Phase::Idle) || self.preparing;
+        let active_run = self
+            .host
+            .runtime_of(&self.id)
+            .and_then(|rt| rt.active_run)
+            .is_some();
+        let mut outcome: Option<Result<Option<ThreadKind>, Refusal>> = None;
+        let written = self.host.append_decided(&self.id, |card| {
+            if card.archived_at.is_some() {
+                outcome = Some(Err(Refusal::new(
+                    Reason::NotAllowed,
+                    format!("Thread {} is archived.", card.id),
+                )));
+                return Vec::new();
+            }
+            if card.parent.is_none() {
+                outcome = Some(Err(Refusal::new(
+                    Reason::NotAllowed,
+                    format!("Thread {} is already a top-level thread.", card.id),
+                )));
+                return Vec::new();
+            }
+            if running || active_run || card.status == goat2_contracts::ThreadStatus::Running {
+                outcome = Some(Err(Refusal::new(
+                    Reason::NotAllowed,
+                    format!(
+                        "Thread {} is still running. Stop it before promoting.",
+                        card.id
+                    ),
+                )));
+                return Vec::new();
+            }
+            let next_kind = (card.kind == ThreadKind::Worker).then_some(ThreadKind::User);
+            let change = goat2_contracts::ThreadChanged {
+                parent: Some(None),
+                kind: next_kind.clone(),
+                ..goat2_contracts::ThreadChanged::default()
+            };
+            outcome = Some(Ok(next_kind));
+            vec![LogEvent::ThreadChanged(Box::new(change))]
+        });
+        let appended = match written {
+            Ok(appended) => appended,
+            Err(err) => {
+                tracing::error!(thread = %self.id, %err, "write failed: fencing the thread");
+                self.trip_fence();
+                return Err(fenced_refusal());
+            }
+        };
+        let next_kind = match outcome {
+            Some(Ok(kind)) => kind,
+            Some(Err(refusal)) => return Err(refusal),
+            None => return Err(Refusal::new(Reason::ThreadNotFound, "thread not found")),
+        };
+        self.parent = None;
+        self.host.runtime_update(&self.id, |rt| {
+            rt.parent = None;
+            if let Some(kind) = next_kind {
+                rt.kind = Some(kind);
+            }
+        });
+        self.host.detach_child_waiters(&self.id);
+        if matches!(self.phase, Phase::Idle) && self.session.is_some() {
+            self.stop_session("promoted").await;
+        }
+        match appended {
+            Some(appended) => Ok(appended.card),
+            None => self
+                .host
+                .inner
+                .store
                 .card(&self.id)
                 .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found")),
         }
@@ -6765,6 +6909,55 @@ fn native_subagent_limit(kind: &goat2_contracts::ThreadKind, max_children: usize
         goat2_contracts::ThreadKind::Worker => WORKER_NATIVE_SUBAGENTS,
         _ => 0,
     }
+}
+
+/// Resolves the per-worktree / per-thread scratch directory (`GOAT_SCRATCH`) consistently with
+/// `crate::worktree::directory::resolve_worktree_scratch_dir`.
+pub(crate) fn resolve_thread_scratch_dir(
+    workspace: Option<&goat2_contracts::ThreadWorkspace>,
+    cwd: &str,
+    home: Option<&std::path::Path>,
+    data_dir: &std::path::Path,
+) -> Option<std::path::PathBuf> {
+    let target = workspace
+        .and_then(|w| w.worktree_path.as_deref())
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .or_else(|| {
+            workspace
+                .map(|w| w.root.as_str().trim())
+                .filter(|p| !p.is_empty())
+        })
+        .or_else(|| {
+            let trimmed = cwd.trim();
+            (!trimmed.is_empty()).then_some(trimmed)
+        })?;
+    crate::worktree::directory::resolve_worktree_scratch_dir(
+        home,
+        &data_dir.join("worktrees"),
+        std::path::Path::new(target),
+    )
+    .ok()
+}
+
+/// Injects `GOAT_SCRATCH` into an engine provider target's launch environment without overriding
+/// an explicitly configured value.
+pub(crate) fn inject_engine_workspace_env(
+    target: &mut crate::engine::ProviderTarget,
+    workspace: Option<&goat2_contracts::ThreadWorkspace>,
+    cwd: &str,
+    home: Option<&std::path::Path>,
+    data_dir: &std::path::Path,
+) {
+    let Some(scratch_dir) = resolve_thread_scratch_dir(workspace, cwd, home, data_dir) else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(&scratch_dir);
+    let launch = target.launch.get_or_insert_with(Default::default);
+    launch
+        .env
+        .entry("GOAT_SCRATCH".to_owned())
+        .or_insert_with(|| scratch_dir.to_string_lossy().into_owned());
 }
 
 /// Queued inputs no run carries yet.
@@ -7801,6 +7994,128 @@ mod switch_blocker_tests {
             crate::bot::registry::persisted_pending_deferred_switch(&host, &card),
             None
         );
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn engine_start_injects_goat_scratch_into_launch_env() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let home = tmp.path().join("home");
+        let root = tmp.path().join("repo");
+        let wt = tmp.path().join("worktrees/repo/feat-scratch");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&wt).unwrap();
+
+        let (store, _) = crate::store::LaneAStore::open(&data).unwrap();
+        let fake = Arc::new(crate::engine::fake::FakeEngine::new(
+            crate::engine::fake::FakeScript::default(),
+        ));
+        let mut opts =
+            crate::core::HostOptions::new(data.clone(), 1, "t".into(), wt.display().to_string());
+        opts.skills_home_dir = Some(home.clone());
+        let host = crate::core::Host::open(
+            opts,
+            Arc::new(store),
+            fake.clone(),
+            crate::stall::StallRecorder::open(&data).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+
+        let tid = ThreadId::new("thr-engine-scratch");
+        host.create(
+            &tid,
+            goat2_contracts::ThreadCreated {
+                kind: ThreadKind::User,
+                title: "Engine Scratch".into(),
+                project_id: None,
+                bot_id: None,
+                parent: None,
+                launched_by: None,
+                side_chat_of: None,
+                forked_from: None,
+                engine_ref: None,
+                workspace: Some(goat2_contracts::ThreadWorkspace {
+                    mode: goat2_contracts::ThreadEnvMode::Worktree,
+                    root: root.display().to_string(),
+                    worktree_path: Some(wt.display().to_string()),
+                    branch: Some("feat-scratch".into()),
+                    base_ref: Some("main".into()),
+                    managed: true,
+                    preparation: None,
+                    note: None,
+                    repository: None,
+                    same_repository: None,
+                }),
+                client_request_id: None,
+                request_hash: None,
+                engine: goat2_contracts::EngineConfig {
+                    provider_instance_id: "codex".into(),
+                    model_selection: goat2_contracts::ModelSelection {
+                        instance_id: "codex".into(),
+                        model: "m".into(),
+                        options: None,
+                    },
+                    runtime_mode: goat2_contracts::RuntimeMode::FullAccess,
+                    cwd: wt.display().to_string(),
+                },
+                follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+            },
+        )
+        .unwrap();
+
+        let _ack = crate::core::commands::ask(&host, &tid, |tx| {
+            Msg::Input(
+                NewInput {
+                    created_by: None,
+                    sender_thread_id: None,
+                    creation_source: None,
+                    from: InputSource::User,
+                    kind: None,
+                    source: None,
+                    request_hash: None,
+                    mode: Some(InputMode::Followup),
+                    text: "check scratch".into(),
+                    attachments: Vec::new(),
+                    client_request_id: "engine-scratch-1".into(),
+                    caller_run: None,
+                    target_boundary: None,
+                },
+                tx,
+            )
+        })
+        .await
+        .unwrap();
+
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        while Instant::now() < deadline && fake.start_targets().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let target = fake
+            .start_targets()
+            .into_iter()
+            .next()
+            .flatten()
+            .expect("engine start target must be captured");
+        let launch = target
+            .launch
+            .expect("engine launch spec must include GOAT_SCRATCH");
+        let expected = crate::worktree::directory::resolve_worktree_scratch_dir(
+            Some(&home),
+            &data.join("worktrees"),
+            &wt,
+        )
+        .unwrap();
+        assert_eq!(
+            launch.env.get("GOAT_SCRATCH").map(String::as_str),
+            Some(expected.to_string_lossy().as_ref())
+        );
+        assert!(expected.is_dir());
+
         host.shutdown().await;
     }
 }

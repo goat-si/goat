@@ -1226,3 +1226,121 @@ async fn model_download_serializes_concurrent_downloads_of_same_filename() {
     assert_eq!(downloaded_count, 1);
     assert_eq!(installed_count, 1);
 }
+
+async fn spawn_speech_server_with_tickets(
+    service: Arc<SpeechService>,
+    tickets: crate::auth::ws_ticket::WsTicketStore,
+) -> (u16, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback");
+    let port = listener.local_addr().expect("local_addr").port();
+    let app = router_with_tickets(service, tickets);
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (port, handle)
+}
+
+#[tokio::test]
+async fn speech_ws_accepts_single_use_ticket_and_rejects_replay_or_origin_mismatch() {
+    use crate::auth::ws_ticket::{WsTicketPrincipal, WsTicketStore};
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let service = SpeechService::with_components(
+        tmp.path().to_path_buf(),
+        "speech-ui-token".to_owned(),
+        MockSpeechBackend::simple(),
+        AccelerationStateMachine::new(AccelerationPreference::Auto, true, "gpu0"),
+    );
+    let tickets = WsTicketStore::default();
+    let (port, server) = spawn_speech_server_with_tickets(service.clone(), tickets.clone()).await;
+
+    // 1. Valid single-use ticket connects cleanly.
+    let t1 = tickets.mint(WsTicketPrincipal::ui()).unwrap();
+    let url1 = format!(
+        "ws://127.0.0.1:{port}/ws/speech/ticket-ok?ticket={}",
+        t1.ticket
+    );
+    let (mut ws, resp) = tokio_tungstenite::connect_async(&url1)
+        .await
+        .expect("valid ticket must connect");
+    assert_eq!(resp.status(), StatusCode::SWITCHING_PROTOCOLS);
+    ws.send(ClientMsg::Text(
+        json!({"type": "start", "sampleRateHz": 16000})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    assert!(matches!(
+        recv_json_event(&mut ws).await,
+        SpeechServerEvent::Ready { .. }
+    ));
+    let _ = ws.close(None).await;
+
+    // 2. Replaying the same ticket MUST fail with 401 Unauthorized.
+    let replay_url = format!(
+        "ws://127.0.0.1:{port}/ws/speech/ticket-replay?ticket={}",
+        t1.ticket
+    );
+    match tokio_tungstenite::connect_async(&replay_url).await {
+        Err(tokio_tungstenite::tungstenite::Error::Http(resp)) => {
+            assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        }
+        other => panic!("expected HTTP 401 on replayed ticket, got {other:?}"),
+    }
+
+    // 3. Origin-bound ticket rejects mismatched Origin with 401 and burns the ticket.
+    let t_origin_bad = tickets
+        .mint(WsTicketPrincipal::ui().with_origin("goat2://app"))
+        .unwrap();
+    let mut bad_req = format!(
+        "ws://127.0.0.1:{port}/ws/speech/ticket-origin-bad?ticket={}",
+        t_origin_bad.ticket
+    )
+    .into_client_request()
+    .unwrap();
+    bad_req
+        .headers_mut()
+        .insert("Origin", "http://localhost:5733".parse().unwrap());
+    match tokio_tungstenite::connect_async(bad_req).await {
+        Err(tokio_tungstenite::tungstenite::Error::Http(resp)) => {
+            assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        }
+        other => panic!("expected HTTP 401 on mismatched Origin, got {other:?}"),
+    }
+
+    // 4. Origin-bound ticket with matching Origin connects cleanly.
+    let t_origin_ok = tickets
+        .mint(WsTicketPrincipal::ui().with_origin("goat2://app"))
+        .unwrap();
+    let mut ok_req = format!(
+        "ws://127.0.0.1:{port}/ws/speech/ticket-origin-ok?ticket={}",
+        t_origin_ok.ticket
+    )
+    .into_client_request()
+    .unwrap();
+    ok_req
+        .headers_mut()
+        .insert("Origin", "goat2://app".parse().unwrap());
+    let (mut ws_origin, resp_origin) = tokio_tungstenite::connect_async(ok_req)
+        .await
+        .expect("matching origin ticket must connect");
+    assert_eq!(resp_origin.status(), StatusCode::SWITCHING_PROTOCOLS);
+    let _ = ws_origin.close(None).await;
+
+    // 5. Invalid ?ticket= MUST NOT fall back to ?token= (fail closed with 401).
+    let invalid_with_token = format!(
+        "ws://127.0.0.1:{port}/ws/speech/ticket-fail-closed?ticket=bad&token=speech-ui-token"
+    );
+    match tokio_tungstenite::connect_async(&invalid_with_token).await {
+        Err(tokio_tungstenite::tungstenite::Error::Http(resp)) => {
+            assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        }
+        other => panic!("expected HTTP 401 on invalid ticket even with token, got {other:?}"),
+    }
+
+    service.shutdown().await;
+    server.abort();
+}

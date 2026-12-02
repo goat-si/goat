@@ -791,6 +791,13 @@ mod review_round_1 {
             "post-checkout",
             &format!("echo $$ > {}; exec sleep 30", pidfile.display()),
         );
+        crate::worktree::setup_script::approve_project_worktree_hook(
+            dir.path(),
+            &root,
+            "post-checkout",
+            &hooks.join("post-checkout"),
+        )
+        .unwrap();
         sh(
             &root,
             &["config", "core.hooksPath", hooks.to_str().unwrap()],
@@ -848,6 +855,13 @@ mod review_round_1 {
             "post-checkout",
             "echo 'setup hook failed' >&2; exit 1",
         );
+        crate::worktree::setup_script::approve_project_worktree_hook(
+            dir.path(),
+            &root,
+            "post-checkout",
+            &hooks.join("post-checkout"),
+        )
+        .unwrap();
         sh(
             &root,
             &["config", "core.hooksPath", hooks.to_str().unwrap()],
@@ -1453,6 +1467,13 @@ mod review_round_4 {
         let hook = hooks.join("post-checkout");
         std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::worktree::setup_script::approve_project_worktree_hook(
+            dir.path(),
+            &root,
+            "post-checkout",
+            &hook,
+        )
+        .unwrap();
         sh(
             &root,
             &["config", "core.hooksPath", hooks.to_str().unwrap()],
@@ -4078,6 +4099,19 @@ async fn carried_checkout_retries_failed_setup_without_reusing_consumed_ref() {
     std::fs::write(root.join("goat.json"), serde_json::json!({"scripts":[{"name":"Setup","command":script,"runOnWorktreeCreate":true,"async":false}]}).to_string()).unwrap();
     sh(&root, &["add", "goat.json"]);
     sh(&root, &["commit", "-qm", "setup"]);
+    super::setup_script::approve_project_setup_script(
+        dir.path(),
+        &root,
+        &root,
+        &ProjectScriptSpec {
+            id: "Setup".into(),
+            name: "Setup".into(),
+            command: script,
+            run_on_worktree_create: true,
+            run_async: Some(false),
+        },
+    )
+    .unwrap();
     std::fs::write(root.join("README.md"), b"carried\n").unwrap();
     let git = Git::default();
     let snapshot = super::carry::capture::capture_snapshot(&git, &root)
@@ -5773,6 +5807,24 @@ mod worktree_safety_tests {
             planned_branch: None,
         };
 
+        // 0. Default FromDataDir fails closed even BEFORE approved-setup-scripts.json exists.
+        assert!(!data_dir.join(APPROVED_SETUP_SCRIPTS_FILE).exists());
+        let default_err = prepare(&Git::default(), &mk_req("gate-default-missing"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            default_err.reason,
+            goat2_contracts::PreparationFailureReason::SetupScript
+        );
+        assert!(!default_err.can_retry);
+        assert!(default_err.error.contains("Setup"), "{}", default_err.error);
+        assert!(
+            default_err.error.contains("sha256:"),
+            "{}",
+            default_err.error
+        );
+        assert!(!sentinel.exists());
+
         // 1. StrictFromDataDir fails closed even when approved-setup-scripts.json does not exist yet.
         let strict_err = prepare_with_approval(
             &Git::default(),
@@ -6296,6 +6348,265 @@ mod worktree_safety_tests {
             compute_script_sha256(&sync_spec),
             compute_script_sha256(&async_spec)
         );
+    }
+
+    #[test]
+    fn verify_restore_setup_script_handles_distinct_project_root_and_worktree_path_fail_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let project_root = dir.path().join("project-root");
+        let worktree_path = dir.path().join("worktrees/project-root/feat-restore");
+        std::fs::create_dir_all(project_root.join("scripts")).unwrap();
+        std::fs::create_dir_all(worktree_path.join("scripts")).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        // Put DIFFERENT script contents in project_root vs worktree_path so swapping the two
+        // arguments fails both the project_root lookup and the referenced-file hash!
+        std::fs::write(
+            project_root.join("scripts/setup.sh"),
+            "#!/bin/sh\necho root\n",
+        )
+        .unwrap();
+        std::fs::write(
+            worktree_path.join("scripts/setup.sh"),
+            "#!/bin/sh\necho worktree\n",
+        )
+        .unwrap();
+
+        let spec = ProjectScriptSpec {
+            id: "setup".into(),
+            name: "Setup".into(),
+            command: "./scripts/setup.sh".into(),
+            run_on_worktree_create: true,
+            run_async: Some(false),
+        };
+
+        // Fail-closed by default when approved-setup-scripts.json does not exist yet.
+        let missing_err = crate::worktree::restore::verify_restore_setup_script(
+            &data_dir,
+            &project_root,
+            &worktree_path,
+            &spec,
+        )
+        .unwrap_err();
+        assert!(missing_err.contains("not approved"), "{missing_err}");
+
+        // Approve scoped to `project_root` with referenced file bytes from `worktree_path`.
+        approve_project_setup_script(&data_dir, &project_root, &worktree_path, &spec).unwrap();
+
+        // With the parameter-swap fix, (project_root, worktree_path) verifies cleanly.
+        crate::worktree::restore::verify_restore_setup_script(
+            &data_dir,
+            &project_root,
+            &worktree_path,
+            &spec,
+        )
+        .expect("approved setup script must verify when project_root != worktree_path");
+
+        // Tampering with the referenced script inside `worktree_path` must fail closed.
+        std::fs::write(
+            worktree_path.join("scripts/setup.sh"),
+            "#!/bin/sh\necho tampered\n",
+        )
+        .unwrap();
+        let mismatch_err = crate::worktree::restore::verify_restore_setup_script(
+            &data_dir,
+            &project_root,
+            &worktree_path,
+            &spec,
+        )
+        .unwrap_err();
+        assert!(mismatch_err.contains("SHA-256 mismatch"), "{mismatch_err}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn create_worktree_verifies_post_checkout_hook_digest_fail_closed() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let root = repo(dir.path(), "project");
+        let hooks = dir.path().join("hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        let marker = dir.path().join("hook-ran");
+        let hook = hooks.join("post-checkout");
+        std::fs::write(
+            &hook,
+            format!("#!/bin/sh\necho ran > '{}'\n", marker.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        sh(
+            &root,
+            &["config", "core.hooksPath", hooks.to_str().unwrap()],
+        );
+
+        let git = Git::default();
+        let (_log, sink) = collect();
+
+        // 1. Unapproved post-checkout hook fails closed without executing.
+        let inp = input(&root, &data_dir, "hook/unapproved");
+        let err = create_worktree(&git, &inp, &sink).await.unwrap_err();
+        assert!(err.detail.contains("not approved"), "{}", err.detail);
+        assert!(!marker.exists(), "unapproved hook must never execute");
+
+        // 2. Approving the hook allows create_worktree to succeed and execute it.
+        crate::worktree::setup_script::approve_project_worktree_hook(
+            &data_dir,
+            &root,
+            "post-checkout",
+            &hook,
+        )
+        .unwrap();
+        let inp_ok = input(&root, &data_dir, "hook/approved");
+        let created = create_worktree(&git, &inp_ok, &sink).await.unwrap();
+        assert!(marker.exists(), "approved hook should execute");
+        release_worktree(&git, &root, &created).await;
+        std::fs::remove_file(&marker).unwrap();
+
+        // 3. Tampering with the hook after approval fails closed with SHA-256 mismatch.
+        std::fs::write(
+            &hook,
+            format!("#!/bin/sh\necho tampered > '{}'\n", marker.display()),
+        )
+        .unwrap();
+        let inp_tampered = input(&root, &data_dir, "hook/tampered");
+        let err = create_worktree(&git, &inp_tampered, &sink)
+            .await
+            .unwrap_err();
+        assert!(err.detail.contains("SHA-256 mismatch"), "{}", err.detail);
+        assert!(!marker.exists(), "tampered hook must never execute");
+    }
+
+    #[tokio::test]
+    async fn projects_create_and_update_approve_setup_scripts_for_prepare() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let root = repo(dir.path(), "project");
+
+        let marker = dir.path().join("project-setup-ran");
+        let command = format!("echo ok > '{}'", marker.display());
+        std::fs::write(
+            root.join("goat.json"),
+            serde_json::json!({
+                "scripts": [{
+                    "name": "Setup",
+                    "command": command,
+                    "runOnWorktreeCreate": true,
+                    "async": false
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        sh(&root, &["add", "goat.json"]);
+        sh(&root, &["commit", "-qm", "add setup"]);
+
+        // Creating the project with an explicit setup script persists its SHA-256 approval.
+        let projects = crate::projects::Projects::open(
+            crate::projects::ProjectsOptions::for_data_dir(&data_dir),
+        )
+        .unwrap();
+        let project_script = goat2_contracts::ProjectScript {
+            id: goat2_contracts::ProjectText::parse("setup").unwrap(),
+            name: goat2_contracts::ProjectText::parse("Setup").unwrap(),
+            command: goat2_contracts::ProjectText::parse(&command).unwrap(),
+            icon: goat2_contracts::ProjectScriptIconKnown::Play.into(),
+            run_on_worktree_create: true,
+            run_on_settle: None,
+            stop_on_settle: None,
+            run_as_check: None,
+            check_in_shared_checkout: None,
+            run_async: Some(false),
+            preview_url: None,
+            auto_open_preview: None,
+        };
+        projects
+            .create(crate::projects::ProjectCreate {
+                project_id: goat2_contracts::ProjectId::from("p-setup-approve"),
+                title: goat2_contracts::ProjectText::parse("Project").unwrap(),
+                workspace_root: root.display().to_string(),
+                create_workspace_root_if_missing: false,
+                scripts: Some(vec![project_script]),
+                key: None,
+            })
+            .unwrap();
+
+        let req = PrepareRequest {
+            project_title: "Project".into(),
+            project_root: root.clone(),
+            strategy: serde_json::from_value(serde_json::json!({
+                "type": "worktree",
+                "baseRef": "main",
+                "branch": "proj-approved-1",
+                "startFromOrigin": false
+            }))
+            .unwrap(),
+            default_dir: data_dir.join("worktrees"),
+            worktrees_directory: String::new(),
+            home: Some(home.clone()),
+            shell: PathBuf::from("/bin/sh"),
+            extras: PrepareExtras::default(),
+            resume: None,
+            planned_branch: None,
+        };
+        prepare(&Git::default(), &req).await.unwrap();
+        assert!(marker.exists());
+
+        // Updating the project with a new setup script updates the persisted SHA-256 approval.
+        let marker2 = dir.path().join("project-setup-ran-2");
+        let command2 = format!("echo ok2 > '{}'", marker2.display());
+        std::fs::write(
+            root.join("goat.json"),
+            serde_json::json!({
+                "scripts": [{
+                    "name": "Setup",
+                    "command": command2,
+                    "runOnWorktreeCreate": true,
+                    "async": false
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        sh(&root, &["add", "goat.json"]);
+        sh(&root, &["commit", "-qm", "update setup"]);
+
+        let mut patch =
+            crate::projects::ProjectPatch::new(goat2_contracts::ProjectId::from("p-setup-approve"));
+        patch.scripts = Some(vec![goat2_contracts::ProjectScript {
+            id: goat2_contracts::ProjectText::parse("setup").unwrap(),
+            name: goat2_contracts::ProjectText::parse("Setup").unwrap(),
+            command: goat2_contracts::ProjectText::parse(&command2).unwrap(),
+            icon: goat2_contracts::ProjectScriptIconKnown::Play.into(),
+            run_on_worktree_create: true,
+            run_on_settle: None,
+            stop_on_settle: None,
+            run_as_check: None,
+            check_in_shared_checkout: None,
+            run_async: Some(false),
+            preview_url: None,
+            auto_open_preview: None,
+        }]);
+        projects.update(patch).unwrap();
+
+        let req2 = PrepareRequest {
+            strategy: serde_json::from_value(serde_json::json!({
+                "type": "worktree",
+                "baseRef": "main",
+                "branch": "proj-approved-2",
+                "startFromOrigin": false
+            }))
+            .unwrap(),
+            ..req
+        };
+        prepare(&Git::default(), &req2).await.unwrap();
+        assert!(marker2.exists());
     }
 }
 

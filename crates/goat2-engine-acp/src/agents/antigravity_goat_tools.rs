@@ -29,6 +29,8 @@ pub const GOAT_MCP_TOOL_NAMES: &[&str] = &[
     "device_open",
     "device_screenshot",
     "goat_acp_session_list",
+    "goat_appearance_theme_read",
+    "goat_appearance_theme_set",
     "goat_ask",
     "goat_attachment_discard",
     "goat_attachment_pending_list",
@@ -135,6 +137,7 @@ pub const GOAT_MCP_TOOL_NAMES: &[&str] = &[
     "goat_hub_machine_list",
     "goat_hub_machine_reissue",
     "goat_hub_opencodex_sync",
+    "goat_machine_color_set",
     "goat_machine_connect",
     "goat_machine_forget",
     "goat_machine_status",
@@ -476,6 +479,8 @@ mod tests {
     #[test]
     fn goat2_surface_tools_are_recognized_and_unknown_tools_are_rejected() {
         for tool in [
+            "goat_appearance_theme_read",
+            "goat_appearance_theme_set",
             "goat_ask",
             "goat_bot_notes_change",
             "goat_bot_notes_read",
@@ -488,10 +493,12 @@ mod tests {
             "goat_decision_read",
             "goat_decision_request",
             "goat_host_diagnostics",
+            "goat_machine_color_set",
             "goat_machine_connect",
             "goat_machine_forget",
             "goat_machine_status",
             "goat_machine_trust",
+            "goat_theme_set",
             "goat_memory_edit",
             "goat_memory_forget",
             "goat_memory_read",

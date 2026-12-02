@@ -6202,6 +6202,12 @@ impl WsHost for Host {
         Some(self.inner.settings.watch())
     }
 
+    fn watch_appearance(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::ClientAppearanceSettings>> {
+        Some(self.inner.appearance.watch_client())
+    }
+
     fn watch_computer_use_state(
         &self,
     ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::ComputerUseControlState>> {

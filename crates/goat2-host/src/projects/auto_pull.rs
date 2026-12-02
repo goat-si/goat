@@ -6,7 +6,9 @@
 //! Dirty checkouts, detached HEADs, missing upstreams, and diverged histories are skipped without
 //! modifying the working tree.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use goat2_contracts::{Project, ProjectId};
 
@@ -14,6 +16,18 @@ use crate::core::Host;
 use crate::worktree::git::{Git, GitOptions, NON_INTERACTIVE_ENV, WORKTREE_BASE_FETCH_STALL};
 
 const OP: &str = "projects.auto_pull";
+
+static AUTO_PULL_LOCKS: LazyLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn auto_pull_lock_for(workspace_root: &Path) -> Arc<tokio::sync::Mutex<()>> {
+    let key =
+        std::fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+    let mut map = AUTO_PULL_LOCKS.lock().unwrap_or_else(|p| p.into_inner());
+    map.entry(key)
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
+}
 
 /// Outcome of an automatic fast-forward pull attempt for a single project.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,6 +90,9 @@ pub async fn run_auto_pull_for_project(git: &Git, project: &Project) -> AutoPull
     if !root.is_dir() {
         return AutoPullOutcome::SkippedNotGitRepo;
     }
+    // Serialize concurrent auto-pull sweeps/triggers against the same repository so parallel
+    // `git fetch --prune` calls never contend on tracking-ref locks.
+    let _repo_lock = auto_pull_lock_for(root).lock_owned().await;
 
     let repo_check = match git
         .run(

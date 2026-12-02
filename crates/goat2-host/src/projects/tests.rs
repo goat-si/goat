@@ -1936,8 +1936,11 @@ async fn sweep_auto_pull_and_project_id_helper_work_through_host() {
     let data = tmp.path().join("host-data");
     std::fs::create_dir_all(&data).unwrap();
     let (store, _) = crate::store::LaneAStore::open(&data).unwrap();
+    let mut opts =
+        crate::core::HostOptions::new(data.clone(), 1, "t".into(), clone.display().to_string());
+    opts.auto_pull_sweep = None;
     let host = crate::core::Host::open(
-        crate::core::HostOptions::new(data.clone(), 1, "t".into(), clone.display().to_string()),
+        opts,
         std::sync::Arc::new(store),
         std::sync::Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
         crate::stall::StallRecorder::open(&data).unwrap(),
@@ -2264,4 +2267,281 @@ fn goat_json_loads_symlink_directories_and_build_outputs() {
     )
     .unwrap();
     assert!(load_goat_project_file(&root).is_none());
+}
+
+#[tokio::test]
+async fn auto_pull_wired_into_host_startup_and_project_update() {
+    use std::process::Command;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let git_ok = |dir: &Path, args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+
+    let origin = tmp.path().join("origin.git");
+    std::fs::create_dir_all(&origin).unwrap();
+    git_ok(&origin, &["init", "--bare", "-q", "-b", "main"]);
+
+    let seed = tmp.path().join("seed");
+    git_ok(
+        tmp.path(),
+        &["clone", "-q", origin.to_str().unwrap(), "seed"],
+    );
+    std::fs::write(seed.join("README.md"), "v1\n").unwrap();
+    git_ok(&seed, &["add", "."]);
+    git_ok(&seed, &["commit", "-q", "-m", "v1"]);
+    git_ok(&seed, &["push", "-q", "-u", "origin", "main"]);
+
+    // Two working clones: `startup_repo` has auto_pull=true before Host::start;
+    // `reactive_repo` starts with auto_pull=false and is flipped to true after Host::start.
+    let startup_repo = tmp.path().join("startup-repo");
+    let reactive_repo = tmp.path().join("reactive-repo");
+    git_ok(
+        tmp.path(),
+        &["clone", "-q", origin.to_str().unwrap(), "startup-repo"],
+    );
+    git_ok(
+        tmp.path(),
+        &["clone", "-q", origin.to_str().unwrap(), "reactive-repo"],
+    );
+
+    // Push a newer commit to origin from seed.
+    std::fs::write(seed.join("README.md"), "v2\n").unwrap();
+    git_ok(&seed, &["add", "."]);
+    git_ok(&seed, &["commit", "-q", "-m", "v2"]);
+    git_ok(&seed, &["push", "-q", "origin", "main"]);
+    let expected_oid = git_ok(&seed, &["rev-parse", "HEAD"]);
+    assert_ne!(git_ok(&startup_repo, &["rev-parse", "HEAD"]), expected_oid);
+    assert_ne!(git_ok(&reactive_repo, &["rev-parse", "HEAD"]), expected_oid);
+
+    let data = tmp.path().join("data");
+    let (store, _) = crate::store::LaneAStore::open(&data).unwrap();
+    let opts = crate::core::HostOptions::new(
+        data.clone(),
+        1,
+        "t".into(),
+        startup_repo.display().to_string(),
+    );
+    let host = crate::core::Host::open(
+        opts,
+        std::sync::Arc::new(store),
+        std::sync::Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+        crate::stall::StallRecorder::open(&data).unwrap(),
+    )
+    .unwrap();
+
+    let projects = host.inner.projects.as_ref().unwrap();
+    projects
+        .create(create("p-auto-startup", &startup_repo))
+        .unwrap();
+    let mut enable_startup = ProjectPatch::new(pid("p-auto-startup"));
+    enable_startup.auto_pull = Some(true);
+    projects.update(enable_startup).unwrap();
+
+    projects
+        .create(create("p-auto-reactive", &reactive_repo))
+        .unwrap();
+
+    // Starting the host runs the startup auto_pull sweep automatically.
+    host.start(&[]).await.unwrap();
+
+    let wait_head = |repo: &Path| {
+        let repo = repo.to_path_buf();
+        let expected = expected_oid.clone();
+        async move {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while std::time::Instant::now() < deadline {
+                if git_ok(&repo, &["rev-parse", "HEAD"]) == expected {
+                    return true;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            false
+        }
+    };
+
+    assert!(
+        wait_head(&startup_repo).await,
+        "Host::start must auto-pull projects with auto_pull == Some(true)"
+    );
+    assert_ne!(
+        git_ok(&reactive_repo, &["rev-parse", "HEAD"]),
+        expected_oid,
+        "project with auto_pull == Some(false) must remain untouched"
+    );
+
+    // Enabling auto_pull via Projects::update wakes the reactive watcher and pulls automatically.
+    let mut enable_reactive = ProjectPatch::new(pid("p-auto-reactive"));
+    enable_reactive.auto_pull = Some(true);
+    projects.update(enable_reactive).unwrap();
+
+    assert!(
+        wait_head(&reactive_repo).await,
+        "updating a project to auto_pull == Some(true) must trigger auto-pull automatically"
+    );
+
+    host.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn run_project_script_wires_stop_on_settle_and_goat_scratch() {
+    use goat2_contracts::{
+        EngineConfig, FollowUpMode, ModelSelection, ProjectScript, ProjectScriptIconKnown,
+        RuntimeMode, ThreadCreated, ThreadEnvMode, ThreadKind, ThreadWorkspace,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let repo_dir = tmp.path().join("repo");
+    let wt_dir = tmp.path().join("wt");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    std::fs::create_dir_all(&wt_dir).unwrap();
+
+    let (store, _) = crate::store::LaneAStore::open(&data).unwrap();
+    let mut opts =
+        crate::core::HostOptions::new(data.clone(), 1, "t".into(), repo_dir.display().to_string());
+    opts.project_script_shell = Some(PathBuf::from("/bin/sh"));
+    let host = crate::core::Host::open(
+        opts,
+        std::sync::Arc::new(store),
+        std::sync::Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+        crate::stall::StallRecorder::open(&data).unwrap(),
+    )
+    .unwrap();
+    host.start(&[]).await.unwrap();
+
+    let ready_file = tmp.path().join("dev-server.ready");
+    let dev_cmd = format!(
+        "printf '%s\\n' \"$GOAT_SCRATCH\" > '{}'; exec sleep 60",
+        ready_file.display()
+    );
+    let dev_script = ProjectScript {
+        id: ProjectText::parse("dev").unwrap(),
+        name: ProjectText::parse("Dev Server").unwrap(),
+        command: ProjectText::parse(&dev_cmd).unwrap(),
+        icon: ProjectScriptIconKnown::Play.into(),
+        run_on_worktree_create: false,
+        run_on_settle: None,
+        stop_on_settle: Some(true),
+        run_as_check: None,
+        check_in_shared_checkout: None,
+        run_async: None,
+        preview_url: None,
+        auto_open_preview: None,
+    };
+    let mut create_input = create("p-run-script", &repo_dir);
+    create_input.scripts = Some(vec![dev_script]);
+    host.inner
+        .projects
+        .as_ref()
+        .unwrap()
+        .create(create_input)
+        .unwrap();
+
+    let tid = ThreadId::new("thr-run-script");
+    host.create(
+        &tid,
+        ThreadCreated {
+            kind: ThreadKind::User,
+            title: "Run Script Thread".into(),
+            project_id: Some(pid("p-run-script")),
+            bot_id: None,
+            parent: None,
+            launched_by: None,
+            side_chat_of: None,
+            forked_from: None,
+            engine_ref: None,
+            workspace: Some(ThreadWorkspace {
+                mode: ThreadEnvMode::Worktree,
+                root: repo_dir.display().to_string(),
+                worktree_path: Some(wt_dir.display().to_string()),
+                branch: Some("feat/dev".into()),
+                base_ref: Some("main".into()),
+                managed: true,
+                preparation: None,
+                note: None,
+                repository: None,
+                same_repository: None,
+            }),
+            client_request_id: None,
+            request_hash: None,
+            engine: EngineConfig {
+                provider_instance_id: "codex".into(),
+                model_selection: ModelSelection {
+                    instance_id: "codex".into(),
+                    model: "m".into(),
+                    options: None,
+                },
+                runtime_mode: RuntimeMode::FullAccess,
+                cwd: wt_dir.display().to_string(),
+            },
+            follow_up_mode: FollowUpMode::Steer,
+        },
+    )
+    .unwrap();
+
+    // Production path: Host::run_project_script spawns and tracks with stop_on_settle=true.
+    let handle = host.run_project_script(&tid, "dev").unwrap();
+
+    // Follow AGENTS.md fake-child rule: wait for the child to prove it started via ready_file.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
+        if std::fs::read_to_string(&ready_file).is_ok_and(|s| s.ends_with('\n')) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+    }
+    let captured_scratch = std::fs::read_to_string(&ready_file)
+        .expect("tracked script must write GOAT_SCRATCH before settle")
+        .trim()
+        .to_owned();
+    assert!(
+        !captured_scratch.is_empty(),
+        "GOAT_SCRATCH must be injected into tracked project script env"
+    );
+    assert!(Path::new(&captured_scratch).is_dir());
+    assert_eq!(host.inner.project_scripts.running_scripts().len(), 1);
+    assert!(host.inner.project_scripts.running_scripts()[0].stop_on_settle);
+
+    // Settling the thread through Host::organize terminates and reaps the tracked script.
+    host.organize(
+        &tid,
+        crate::thread_actions::OrganizeOp::Settle {
+            settled_at: None,
+            expected_latest_run_id: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let stop_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < stop_deadline {
+        if handle.is_reaped() && host.inner.project_scripts.running_scripts().is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        handle.is_reaped(),
+        "production-spawned stop_on_settle script must be terminated and reaped on settle"
+    );
+    assert!(host.inner.project_scripts.running_scripts().is_empty());
+
+    host.shutdown().await;
 }

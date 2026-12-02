@@ -229,6 +229,7 @@ pub const GOAT_RUN_TOOL: &str = "mcp__goat__goat_run";
 /// `goat_screen_run`, `screen.run`, or any write/destructive tool.
 pub const GOAT_READ_ONLY_TARGETS: &[&str] = &[
     "acp_session.list",
+    "appearance.theme_read",
     "attachment.pending_list",
     "bot.notes_read",
     "browser_claim.list",
@@ -264,6 +265,7 @@ pub const GOAT_READ_ONLY_TARGETS: &[&str] = &[
     "goal.get",
     "goal.list",
     "goat_acp_session_list",
+    "goat_appearance_theme_read",
     "goat_attachment_pending_list",
     "goat_bot_notes_read",
     "goat_browser_claim_list",
@@ -2448,6 +2450,12 @@ mod goat_mcp_read_only_tests {
             "memory.edit",
             "memory.forget",
             "environment.settings_update",
+            "appearance.theme_set",
+            "goat_appearance_theme_set",
+            "theme.set",
+            "goat_theme_set",
+            "machine.color_set",
+            "goat_machine_color_set",
             "decision.answer",
             "handoff.create",
             "html.render",
@@ -2499,6 +2507,8 @@ mod goat_mcp_read_only_tests {
 
         // `goat_call` with unambiguous read-only paths/aliases (including nested `surface.call`).
         for input in [
+            json!({"path": "appearance.theme_read", "args": {}}),
+            json!({"path": "goat_appearance_theme_read", "args": {}}),
             json!({"path": "thread.read", "args": {"threadId": "t1"}}),
             json!({"path": "task.read", "args": {"taskId": "t1"}}),
             json!({"path": "goat_task_read", "args": {"taskId": "t1"}}),
@@ -2527,6 +2537,10 @@ mod goat_mcp_read_only_tests {
 
         // `goat_call` with write/destructive, screen, empty, unknown, conflicting, or nested destructive targets.
         for input in [
+            json!({"path": "appearance.theme_set", "args": {"themeId": "midnight", "clientRequestId": "k1"}}),
+            json!({"path": "theme.set", "args": {"themeId": "midnight", "clientRequestId": "k2"}}),
+            json!({"path": "goat_theme_set", "args": {"themeId": "midnight", "clientRequestId": "k3"}}),
+            json!({"path": "machine.color_set", "args": {"color": "#0169cc", "clientRequestId": "k4"}}),
             json!({"path": "worktree.remove", "args": {"worktreeId": "w1"}}),
             json!({"path": "terminal.write", "args": {"data": "rm -rf /"}}),
             json!({"path": "thread.start", "args": {"task": "hi"}}),

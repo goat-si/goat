@@ -384,6 +384,12 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
             if let Some(value) = &e.title_source {
                 card.title_source = value.clone();
             }
+            if let Some(value) = &e.parent {
+                card.parent = value.clone();
+            }
+            if let Some(value) = &e.kind {
+                card.kind = value.clone();
+            }
         }
         LogEvent::InputAccepted(e) => {
             if e.from.is_human() {

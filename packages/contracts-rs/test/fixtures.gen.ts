@@ -3299,6 +3299,19 @@ export const host_frame__agent_cursor = {
   "type": "agent_cursor"
 } satisfies HostFrame;
 
+export const host_frame__appearance_updated = {
+  "appearance": {
+    "customThemes": [],
+    "machineColor": {
+      "color": "#0169cc",
+      "label": "cobalt",
+      "updatedAt": "2026-12-02T00:00:00Z"
+    },
+    "themeMode": "dark"
+  },
+  "type": "appearance_updated"
+} satisfies HostFrame;
+
 export const host_frame__attention = {
   "events": [
     {

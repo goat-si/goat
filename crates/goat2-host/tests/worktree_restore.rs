@@ -903,6 +903,23 @@ async fn leftover_set_aside_and_sync_setup_script_and_failure_recovery() {
     std::fs::write(repo.join(".gitignore"), "ignored.local\n.setup-ran\n").unwrap();
     git(&repo, &["add", "goat.json", ".gitignore"]);
     git(&repo, &["commit", "-q", "-m", "add setup script"]);
+    let setup_spec = goat2_host::worktree::setup_script::ProjectScriptSpec {
+        id: "Prepare".to_owned(),
+        name: "Prepare".to_owned(),
+        command: format!(
+            "if [ -f \"{}\" ]; then exit 7; fi; echo ready > .setup-ran",
+            fail_flag.display()
+        ),
+        run_on_worktree_create: true,
+        run_async: Some(false),
+    };
+    goat2_host::worktree::setup_script::approve_project_setup_script(
+        &t.data,
+        &repo,
+        &repo,
+        &setup_spec,
+    )
+    .unwrap();
 
     let project_id = register_project(&t.host, &repo).await;
     let (thread_id, wt_path) =

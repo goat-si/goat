@@ -308,3 +308,13 @@ impl SpeechService {
 pub fn router(service: Arc<SpeechService>) -> Router {
     relay::router(service)
 }
+
+/// Builds the Axum router serving `/ws/speech/{session_id}` for `service`, authenticating
+/// single-use `?ticket=` upgrade tokens against `tickets` (with origin binding) alongside
+/// `Authorization: Bearer` and legacy `?token=` credentials.
+pub fn router_with_tickets(
+    service: Arc<SpeechService>,
+    tickets: crate::auth::ws_ticket::WsTicketStore,
+) -> Router {
+    relay::router_with_tickets(service, tickets)
+}

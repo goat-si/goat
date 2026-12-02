@@ -531,6 +531,10 @@ impl TerminalService {
         }
     }
 
+    pub(crate) fn data_dir(&self) -> &std::path::Path {
+        &self.config.data_dir
+    }
+
     /// Tests run the real goat2-host binary as the launcher (their own executable is the test
     /// harness).
     #[cfg(test)]

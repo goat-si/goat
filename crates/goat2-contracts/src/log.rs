@@ -418,6 +418,19 @@ pub struct ThreadChanged {
     #[ts(optional)]
     #[schemars(with = "Option<crate::TitleSource>")]
     pub title_source: Option<Option<crate::TitleSource>>,
+    /// Detached or updated parent link; `Some(None)` promotes a child thread into a top-level thread.
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_util::present_nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Option<crate::ParentRef>")]
+    pub parent: Option<Option<crate::ParentRef>>,
+    /// Updated thread kind (e.g., promoting a `worker` child thread to `user`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub kind: Option<ThreadKind>,
 }
 
 /// Who put an input in the mailbox.

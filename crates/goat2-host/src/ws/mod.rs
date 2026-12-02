@@ -790,6 +790,12 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
     let mut files_conn = crate::files::ws::Conn::default();
     // Terminal command results and errors: small control frames, never dropped.
     let (terminal_ctrl_tx, mut terminal_ctrl_rx) = mpsc::unbounded_channel::<Tagged>();
+    struct AbortOnDrop(JoinHandle<()>);
+    impl Drop for AbortOnDrop {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
     // Push the live host-wide computer-use emergency stop state on local UI and paired phone
     // connect and on every transition (dropped/aborted when this connection ends).
     let _cua_state_task = app.host.watch_computer_use_state().map(|mut cua_rx| {
@@ -803,14 +809,27 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                 }
             }
         });
-        struct AbortOnDrop(JoinHandle<()>);
-        impl Drop for AbortOnDrop {
-            fn drop(&mut self) {
-                self.0.abort();
-            }
-        }
         AbortOnDrop(handle)
     });
+    // Push `appearance_updated` frames to connected local UI clients whenever `AppearanceStore`
+    // mutates (e.g. via `appearance.theme_set` / `machine.color_set`). Mark the current value seen
+    // synchronously before spawning so mutations right after connect are never missed and connect
+    // does not emit an unsolicited frame ahead of `computer_use_state`.
+    let _appearance_task = if phone.is_none() {
+        app.host.watch_appearance().map(|mut appearance_rx| {
+            appearance_rx.borrow_and_update();
+            let tx = tx.clone();
+            let handle = tokio::spawn(async move {
+                while appearance_rx.changed().await.is_ok() {
+                    let appearance = appearance_rx.borrow_and_update().clone();
+                    send(&tx, HostFrame::appearance_updated(appearance));
+                }
+            });
+            AbortOnDrop(handle)
+        })
+    } else {
+        None
+    };
     let mut timer = tokio::time::interval_at(
         tokio::time::Instant::now() + app.options.ping_interval,
         app.options.ping_interval,
@@ -8524,8 +8543,29 @@ mod tests {
         })
         .await;
         assert_eq!(restarted["ok"], true, "{restarted}");
+        let home = std::env::var_os("HOME")
+            .filter(|s| !s.is_empty())
+            .map(std::path::PathBuf::from);
+        let default_wt_dir = std::path::Path::new("/Users/test/.goat2-dev").join("worktrees");
+        let worktree_scratch = crate::worktree::directory::resolve_worktree_scratch_dir(
+            home.as_deref(),
+            &default_wt_dir,
+            std::path::Path::new(&worktree),
+        )
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+        let root_scratch = crate::worktree::directory::resolve_worktree_scratch_dir(
+            home.as_deref(),
+            &default_wt_dir,
+            std::path::Path::new(&root),
+        )
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
         let worktree_env = json!({
             "GOAT_PROJECT_ROOT": root,
+            "GOAT_SCRATCH": worktree_scratch,
             "GOAT_WORKTREE_PATH": worktree,
             "T3CODE_PROJECT_ROOT": root,
             "T3CODE_WORKTREE_PATH": worktree,
@@ -8534,7 +8574,11 @@ mod tests {
             core.run_envs(),
             vec![
                 worktree_env.clone(),
-                json!({"GOAT_PROJECT_ROOT": root, "T3CODE_PROJECT_ROOT": root}),
+                json!({
+                    "GOAT_PROJECT_ROOT": root,
+                    "GOAT_SCRATCH": root_scratch,
+                    "T3CODE_PROJECT_ROOT": root,
+                }),
                 json!({}),
                 worktree_env,
             ],
@@ -11663,5 +11707,91 @@ mod tests {
         let parsed_delta: HostFrame =
             serde_json::from_value(delta2).expect("valid HostFrame::FleetDelta");
         assert!(matches!(parsed_delta, HostFrame::FleetDelta { seq: 3, .. }));
+    }
+
+    #[tokio::test]
+    async fn appearance_store_mutations_emit_ws_appearance_updated_frames() {
+        let dir = tempfile::tempdir().unwrap();
+        let store: Arc<dyn ThreadStore> =
+            Arc::new(crate::store::LaneAStore::open(dir.path()).unwrap().0);
+        let opts = crate::core::HostOptions::new(
+            dir.path().to_path_buf(),
+            1,
+            "secret".into(),
+            dir.path().display().to_string(),
+        );
+        let host = Arc::new(
+            crate::core::Host::open_with_factories(
+                opts,
+                store,
+                std::collections::BTreeMap::new(),
+                crate::stall::StallRecorder::open(dir.path()).unwrap(),
+            )
+            .unwrap(),
+        );
+        let listener = super::test_listener();
+        let addr = listener.local_addr().unwrap();
+        let router = router(host.clone());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let url = format!("ws://{addr}/ws");
+        let mut ws = connect(&url).await;
+
+        // First frame on local UI connect remains computer_use_state (no unsolicited appearance frame).
+        assert_eq!(read(&mut ws).await["type"], "computer_use_state");
+
+        // 1. Mutating environment theme emits `appearance_updated` with the new theme record.
+        host.inner
+            .appearance
+            .set_environment_theme(goat2_contracts::EnvironmentThemeRecord {
+                id: "studio-night".into(),
+                label: "Studio Night".into(),
+                appearance: "dark".into(),
+                colors: std::collections::BTreeMap::from([
+                    ("canvas".into(), "#141414".into()),
+                    ("text".into(), "#ececec".into()),
+                ]),
+                variants: None,
+                css: Some(".panel { color: #ececec; }".into()),
+                updated_at: "2026-12-01T00:00:00Z".into(),
+            })
+            .unwrap();
+        let theme_frame = read(&mut ws).await;
+        assert_eq!(theme_frame["type"], "appearance_updated", "{theme_frame}");
+        assert_eq!(theme_frame["appearance"]["themeId"], "studio-night");
+        assert_eq!(
+            theme_frame["appearance"]["environmentTheme"]["label"],
+            "Studio Night"
+        );
+
+        // 2. Mutating machine color emits `appearance_updated` carrying the updated machineColor.
+        host.inner
+            .appearance
+            .set_machine_color(goat2_contracts::MachineColorRecord {
+                color: Some("#0169cc".into()),
+                label: Some("Cobalt".into()),
+                updated_at: Some("2026-12-01T00:00:01Z".into()),
+            })
+            .unwrap();
+        let color_frame = read(&mut ws).await;
+        assert_eq!(color_frame["type"], "appearance_updated", "{color_frame}");
+        assert_eq!(
+            color_frame["appearance"]["machineColor"]["color"],
+            "#0169cc"
+        );
+        assert_eq!(color_frame["appearance"]["machineColor"]["label"], "Cobalt");
+
+        // 3. Clearing the environment theme emits `appearance_updated` with environmentTheme absent.
+        host.inner.appearance.clear_environment_theme().unwrap();
+        let clear_frame = read(&mut ws).await;
+        assert_eq!(clear_frame["type"], "appearance_updated", "{clear_frame}");
+        assert!(clear_frame["appearance"].get("environmentTheme").is_none());
+        assert_eq!(
+            clear_frame["appearance"]["machineColor"]["color"],
+            "#0169cc"
+        );
+
+        drop(ws);
+        server.abort();
+        host.shutdown().await;
     }
 }

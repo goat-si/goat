@@ -105,7 +105,43 @@ fn strategy(json: serde_json::Value) -> WorkspaceStrategy {
     serde_json::from_value(json).unwrap()
 }
 
+/// Approves the `goat.json` setup script (if any) in `root` for `data` so fail-closed SHA-256
+/// verification accepts the test fixture's script.
+fn approve_goat_json_setup(data: &Path, root: &Path) {
+    let Ok(text) = std::fs::read_to_string(root.join("goat.json")) else {
+        return;
+    };
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return;
+    };
+    let Some(scripts) = json.get("scripts").and_then(|v| v.as_array()) else {
+        return;
+    };
+    for script in scripts {
+        if script.get("runOnWorktreeCreate").and_then(|v| v.as_bool()) != Some(true) {
+            continue;
+        }
+        let Some(name) = script.get("name").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(command) = script.get("command").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let spec = goat2_host::worktree::setup_script::ProjectScriptSpec {
+            id: name.to_owned(),
+            name: name.to_owned(),
+            command: command.to_owned(),
+            run_on_worktree_create: true,
+            run_async: script.get("async").and_then(|v| v.as_bool()),
+        };
+        goat2_host::worktree::setup_script::approve_project_setup_script(data, root, root, &spec)
+            .unwrap();
+        break;
+    }
+}
+
 async fn start(t: &T, key: &str, cwd: &Path, ws: WorkspaceStrategy) -> ThreadId {
+    approve_goat_json_setup(&t.data, cwd);
     t.host
         .command(ClientFrame::StartThread {
             attachments: None,
@@ -489,6 +525,7 @@ async fn a_parent_stopping_a_child_while_its_worktree_is_prepared_keeps_the_chil
     let root = project(dir.path());
     let gate = dir.path().join("go");
     gated_setup(&root, &gate, "", "echo prepared > .setup-done");
+    approve_goat_json_setup(&data, &root);
     // turns stay open: the parent's run is live when it stops its child
     let t = open_with(
         &data,
@@ -893,6 +930,7 @@ async fn a_recorded_checkout_left_locked_by_a_dead_process_is_continued() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
     let root = project(dir.path());
+    approve_goat_json_setup(&data, &root);
     // Recorded as created, then the process died before it released its creation lock.
     let path = data.join("worktrees").join("project").join("made-1");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1013,6 +1051,7 @@ async fn a_draft_thread_gets_its_worktree_from_its_first_message() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
     let root = project(dir.path());
+    approve_goat_json_setup(&data, &root);
     let t = open(&data).await;
     // A draft: the thread exists, no message and no workspace yet.
     let id = t
@@ -1135,6 +1174,7 @@ async fn a_first_send_refused_after_its_workspace_was_recorded_can_be_sent_again
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
     let root = project(dir.path());
+    approve_goat_json_setup(&data, &root);
     let t = open(&data).await;
     let id = t
         .host
@@ -1844,6 +1884,7 @@ async fn a_preparation_waits_while_a_cleanup_holds_its_checkout() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
     let root = project(dir.path());
+    approve_goat_json_setup(&data, &root);
     let path = data.join("worktrees").join("project").join("held-1");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     git(

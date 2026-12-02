@@ -1063,6 +1063,7 @@ pub async fn create_worktree(
     // cancellation anywhere before `Ok` (submodules, config writes) unlocks it.
     let mut guard: Option<LockGuard> = None;
     if existing != Some(ExistingBranch::Reused) {
+        verify_post_checkout_hook_before_add(git, input).await?;
         let help = git
             .run(
                 OP,
@@ -1476,6 +1477,102 @@ pub fn verify_worktree_hook_digest(
     expected_sha256: &str,
 ) -> Result<String, super::setup_script::ScriptDigestError> {
     super::setup_script::verify_hook_file_digest(hook_path, expected_sha256)
+}
+
+/// Resolves the repository's effective `post-checkout` hook path (respecting `core.hooksPath`
+/// when configured, otherwise `<git-common-dir>/hooks/post-checkout`) and fails closed via
+/// [`verify_worktree_hook_digest`] when an executable hook is present and unapproved or modified.
+async fn verify_post_checkout_hook_before_add(
+    git: &Git,
+    input: &CreateWorktreeInput,
+) -> Result<(), GitCommandError> {
+    use super::setup_script::{
+        ApprovedScriptDigests, compute_file_sha256, setup_script_digest_enforcement_env_enabled,
+    };
+
+    const HOOK_NAME: &str = "post-checkout";
+    let cwd = input.cwd.as_path();
+    let repo = repository_paths(git, cwd).await?;
+    let hooks_dir = match config_value(git, cwd, "core.hooksPath").await? {
+        Some(raw) if !raw.trim().is_empty() => {
+            let trimmed = raw.trim();
+            let expanded = if let Some(rest) = trimmed.strip_prefix("~/") {
+                input
+                    .home
+                    .as_deref()
+                    .map(|h| h.join(rest))
+                    .unwrap_or_else(|| PathBuf::from(trimmed))
+            } else {
+                PathBuf::from(trimmed)
+            };
+            if expanded.is_absolute() {
+                expanded
+            } else {
+                repo.worktree_root.join(expanded)
+            }
+        }
+        _ => repo.git_common_dir.join("hooks"),
+    };
+    let hook_path = hooks_dir.join(HOOK_NAME);
+    let refused = |detail: String| {
+        GitCommandError::new(
+            OP,
+            cwd,
+            GitFailureReason::InvalidInput,
+            format!("Worktree post-checkout hook refused by SHA-256 verification gate: {detail}"),
+        )
+    };
+
+    match std::fs::symlink_metadata(&hook_path) {
+        Ok(_) => {}
+        Err(err)
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(());
+        }
+        Err(err) => {
+            return Err(refused(format!(
+                "could not inspect {}: {err}",
+                hook_path.display()
+            )));
+        }
+    }
+    let meta = std::fs::metadata(&hook_path)
+        .map_err(|err| refused(format!("could not read {}: {err}", hook_path.display())))?;
+    if !meta.is_file() {
+        return Ok(());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 == 0 {
+            return Ok(());
+        }
+    }
+
+    let data_dir = input.default_dir.parent().unwrap_or(&input.default_dir);
+    let loaded = ApprovedScriptDigests::load_from_data_dir_optional(data_dir)
+        .map_err(|err| refused(err.to_string()))?;
+    let approved = match loaded {
+        Some(store) => store,
+        None if setup_script_digest_enforcement_env_enabled() => ApprovedScriptDigests::default(),
+        None => return Ok(()),
+    };
+    let Some(expected) = approved.expected_project_hook_digest(&repo.worktree_root, HOOK_NAME)
+    else {
+        let actual = compute_file_sha256(&hook_path)
+            .map_err(|err| refused(format!("could not hash {}: {err}", hook_path.display())))?;
+        return Err(refused(format!(
+            "hook \"{}\" (sha256:{actual}) is not approved for execution",
+            hook_path.display()
+        )));
+    };
+    verify_worktree_hook_digest(&hook_path, expected)
+        .map(|_| ())
+        .map_err(|err| refused(err.to_string()))
 }
 
 #[cfg(test)]

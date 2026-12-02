@@ -16,23 +16,37 @@ class Socket {
 }
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); Socket.instances = []; });
 describe("desktop wake transport", () => {
-  function setup() { vi.useFakeTimers(); vi.stubGlobal("WebSocket", Socket); return new WebSocketTransport("ws://localhost", "token"); }
-  it("reconnects immediately on long resume while in backoff", () => {
-    const transport = setup(); Socket.instances[0]!.close();
-    transport.wake("application-active-long"); expect(Socket.instances).toHaveLength(2);
-    vi.advanceTimersByTime(1000); expect(Socket.instances).toHaveLength(2); transport.close();
+  async function flushMicrotasks() {
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+  }
+  async function setup() {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", Socket);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ ticket: "test-ticket" }), { status: 200 })),
+    );
+    const transport = new WebSocketTransport("ws://localhost", "token");
+    await flushMicrotasks();
+    return transport;
+  }
+  it("reconnects immediately on long resume while in backoff", async () => {
+    const transport = await setup(); Socket.instances[0]!.close();
+    transport.wake("application-active-long"); await flushMicrotasks(); expect(Socket.instances).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1000); expect(Socket.instances).toHaveLength(2); transport.close();
   });
-  it("keeps an open socket receiving a frame after a probe", () => {
-    const transport = setup(), socket = Socket.instances[0]!; socket.open();
-    transport.wake("application-active-probe"); vi.advanceTimersByTime(3000);
-    socket.onmessage?.({ data: '{}' }); vi.advanceTimersByTime(30000);
+  it("keeps an open socket receiving a frame after a probe", async () => {
+    const transport = await setup(), socket = Socket.instances[0]!; socket.open();
+    transport.wake("application-active-probe"); await vi.advanceTimersByTimeAsync(3000);
+    socket.onmessage?.({ data: '{}' }); await vi.advanceTimersByTimeAsync(30000);
     expect(Socket.instances).toHaveLength(1); expect(socket.readyState).toBe(1); transport.close();
   });
-  it("replaces a silent socket once", () => {
-    const transport = setup(), socket = Socket.instances[0]!; socket.open();
-    transport.wake("application-active-probe"); vi.advanceTimersByTime(33000);
+  it("replaces a silent socket once", async () => {
+    const transport = await setup(), socket = Socket.instances[0]!; socket.open();
+    transport.wake("application-active-probe"); await vi.advanceTimersByTimeAsync(33000);
+    await flushMicrotasks();
     expect(socket.readyState).toBe(3); expect(Socket.instances).toHaveLength(2);
-    vi.advanceTimersByTime(1000); expect(Socket.instances).toHaveLength(2); transport.close();
+    await vi.advanceTimersByTimeAsync(1000); expect(Socket.instances).toHaveLength(2); transport.close();
   });
   it("throttles focus and visibility, resets on suspend, and reports online", () => {
     let listener: (event: { reason: "suspend" | "resume" | "unlock-screen"; asleepMs: number | null }) => void = () => {};

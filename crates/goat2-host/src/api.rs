@@ -420,6 +420,13 @@ pub trait WsHost: Send + Sync + 'static {
     ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::HostSettings>> {
         None
     }
+    /// Client appearance settings (`<dataDir>/settings/client.json`), current value and every
+    /// change; None = this host serves no appearance feed.
+    fn watch_appearance(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::ClientAppearanceSettings>> {
+        None
+    }
     /// Live host-wide computer-use control state, current value and every change.
     fn watch_computer_use_state(
         &self,

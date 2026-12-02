@@ -115,6 +115,10 @@ pub struct HostOptions {
     /// storageCleanup.ts:1110-1117). `None` turns the periodic timer off (manual runs and coalesced
     /// event wakes still work).
     pub storage_cleanup_sweep: Option<Duration>,
+    /// How often the host sweeps projects with `auto_pull == Some(true)` for safe fast-forward
+    /// pulls. `None` turns the periodic timer off (projects with `auto_pull != Some(true)` are
+    /// always skipped without running git).
+    pub auto_pull_sweep: Option<Duration>,
     /// How long an agent's GOAT call waits for a starting run's TurnStarted before it is
     /// refused (engines that report TurnStarted). Calls racing just ahead of the event fit in
     /// it; a call from an older turn early in a long start guard does not.
@@ -262,6 +266,7 @@ impl HostOptions {
             )),
             auto_settle_sweep: Duration::from_secs(60 * 60),
             storage_cleanup_sweep: Some(Duration::from_secs(60 * 60)),
+            auto_pull_sweep: Some(Duration::from_secs(15 * 60)),
             turn_started_hold: Duration::from_secs(2),
             pressure_sampler: None,
             pressure_settings: crate::pressure::Settings::default(),
@@ -1456,6 +1461,7 @@ impl Host {
         self.spawn_upload_sweep();
         let _ = self.secret_requests();
         self.spawn_secret_sweep();
+        self.spawn_auto_pull_sweep();
         crate::worktree::cleanup_run::start_schedule(self);
         self.inner.memory.start_background();
         self.inner.usage_ledger.start_background();
@@ -2904,6 +2910,14 @@ impl Host {
         }
     }
 
+    /// Detach any live waiters and wait-mode ownership referencing a promoted child thread.
+    pub(crate) fn detach_child_waiters(&self, child: &ThreadId) {
+        self.inner.waiters.lock().expect("waiters").remove(child);
+        for children in self.inner.wait_mode.lock().expect("wait_mode").values_mut() {
+            children.remove(child);
+        }
+    }
+
     pub(crate) fn add_waiter(
         &self,
         child: &ThreadId,
@@ -3156,6 +3170,84 @@ impl Host {
                 if let Some(secrets) = host.secret_requests() {
                     let secrets = secrets.clone();
                     let _ = tokio::task::spawn_blocking(move || secrets.sweep()).await;
+                }
+            }
+        });
+        self.track(&task);
+    }
+
+    /// Startup, reactive (project update), and periodic fast-forward-only `auto_pull` sweep for
+    /// projects with `auto_pull == Some(true)`. Projects without `auto_pull == Some(true)` are
+    /// skipped without invoking git.
+    fn spawn_auto_pull_sweep(&self) {
+        let Some(every) = self.inner.opts.auto_pull_sweep else {
+            return;
+        };
+        let Ok(projects) = &self.inner.projects else {
+            return;
+        };
+        let mut projects_rx = projects.subscribe();
+        let weak = Arc::downgrade(&self.inner);
+        let task = tokio::spawn(async move {
+            let mut known_enabled: HashSet<goat2_contracts::ProjectId> = projects_rx
+                .borrow()
+                .iter()
+                .filter(|p| p.auto_pull == Some(true) && p.archived_at.is_none())
+                .map(|p| p.id.clone())
+                .collect();
+
+            // Initial startup sweep for projects already configured with `auto_pull == Some(true)`.
+            if !known_enabled.is_empty()
+                && let Some(inner) = weak.upgrade()
+            {
+                let host = Host { inner };
+                let _ = crate::projects::auto_pull::sweep_auto_pull(&host).await;
+            }
+
+            let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+            loop {
+                tokio::select! {
+                    _ = tick.tick() => {
+                        let Some(inner) = weak.upgrade() else { return };
+                        let host = Host { inner };
+                        if host.is_shutting_down() {
+                            return;
+                        }
+                        let _ = crate::projects::auto_pull::sweep_auto_pull(&host).await;
+                    }
+                    changed = projects_rx.changed() => {
+                        if changed.is_err() {
+                            return;
+                        }
+                        let current_enabled: HashSet<goat2_contracts::ProjectId> = projects_rx
+                            .borrow()
+                            .iter()
+                            .filter(|p| p.auto_pull == Some(true) && p.archived_at.is_none())
+                            .map(|p| p.id.clone())
+                            .collect();
+                        let newly_enabled: Vec<goat2_contracts::ProjectId> = current_enabled
+                            .difference(&known_enabled)
+                            .cloned()
+                            .collect();
+                        known_enabled = current_enabled;
+                        if newly_enabled.is_empty() {
+                            continue;
+                        }
+                        let Some(inner) = weak.upgrade() else { return };
+                        let host = Host { inner };
+                        if host.is_shutting_down() {
+                            return;
+                        }
+                        for project_id in newly_enabled {
+                            let _ = crate::projects::auto_pull::run_auto_pull_for_project_id(
+                                &host,
+                                &project_id,
+                            )
+                            .await;
+                        }
+                    }
                 }
             }
         });

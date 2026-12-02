@@ -5417,6 +5417,12 @@ pub enum HostFrame {
         #[schemars(with = "u64", range(max = 9007199254740991u64))]
         stopped_at: Option<u64>,
     },
+    /// Live client appearance settings (`<dataDir>/settings/client.json`) pushed to connected
+    /// local UI WebSocket clients whenever `AppearanceStore` mutates (for example via
+    /// `appearance.theme_set` or `machine.color_set`).
+    AppearanceUpdated {
+        appearance: Box<crate::ClientAppearanceSettings>,
+    },
 }
 
 fn cleanup_patch_present<'de, D: serde::Deserializer<'de>>(
@@ -6822,6 +6828,12 @@ impl HostFrame {
             emergency_stopped: state.emergency_stopped,
             reason: state.reason,
             stopped_at: state.stopped_at,
+        }
+    }
+
+    pub fn appearance_updated(appearance: crate::ClientAppearanceSettings) -> Self {
+        Self::AppearanceUpdated {
+            appearance: Box::new(appearance),
         }
     }
 }

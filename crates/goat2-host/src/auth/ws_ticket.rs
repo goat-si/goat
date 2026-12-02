@@ -13,7 +13,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::Router;
 use axum::extract::State;
-use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, ORIGIN, PRAGMA};
+use axum::http::header::{
+    ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN,
+    ACCESS_CONTROL_MAX_AGE, AUTHORIZATION, CACHE_CONTROL, ORIGIN, PRAGMA, VARY,
+};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
@@ -364,21 +367,92 @@ struct TicketRouteState {
     store: WsTicketStore,
 }
 
-/// Build the Axum router serving `POST /auth/ws-ticket`.
+/// Build the Axum router serving `POST /auth/ws-ticket` and CORS preflight `OPTIONS /auth/ws-ticket`.
 ///
-/// Requires `Authorization: Bearer <ui_token>` verified in constant time (never accepts query-string
-/// tokens for minting). Every response sets `Cache-Control: no-store`.
+/// Requires `Authorization: Bearer <ui_token>` on `POST` verified in constant time (never accepts
+/// query-string tokens for minting). `OPTIONS` preflight does not require `Authorization` and
+/// returns `204 No Content` with explicit validated-origin CORS headers (never `*`). Every
+/// response sets `Cache-Control: no-store` and `Vary: Origin`.
 pub fn router(ui_token: String, store: WsTicketStore) -> Router {
     let state = TicketRouteState {
         ui_token: Arc::from(ui_token),
         store,
     };
     Router::new()
-        .route(WS_TICKET_PATH, post(mint_ws_ticket))
+        .route(
+            WS_TICKET_PATH,
+            post(mint_ws_ticket).options(preflight_ws_ticket),
+        )
         .with_state(state)
 }
 
+fn extract_valid_origin(headers: &HeaderMap) -> Result<Option<String>, ()> {
+    let mut origins = headers.get_all(ORIGIN).iter();
+    let Some(raw_origin) = origins.next() else {
+        return Ok(None);
+    };
+    if origins.next().is_some() {
+        return Err(());
+    }
+    let canonical = raw_origin
+        .to_str()
+        .ok()
+        .and_then(normalize_origin)
+        .ok_or(())?;
+    Ok(Some(canonical))
+}
+
+fn attach_no_store_headers(headers: &mut HeaderMap) {
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(PRAGMA, HeaderValue::from_static("no-cache"));
+    headers.insert(
+        HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    );
+}
+
+fn attach_cors_headers(
+    headers: &mut HeaderMap,
+    validated_origin: Option<&str>,
+    include_max_age: bool,
+) {
+    headers.insert(VARY, HeaderValue::from_static("Origin"));
+    if let Some(origin) = validated_origin
+        && let Ok(val) = HeaderValue::from_str(origin)
+    {
+        headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, val);
+        headers.insert(
+            ACCESS_CONTROL_ALLOW_METHODS,
+            HeaderValue::from_static("POST, OPTIONS"),
+        );
+        headers.insert(
+            ACCESS_CONTROL_ALLOW_HEADERS,
+            HeaderValue::from_static("Authorization, Content-Type"),
+        );
+        if include_max_age {
+            headers.insert(ACCESS_CONTROL_MAX_AGE, HeaderValue::from_static("600"));
+        }
+    }
+}
+
+async fn preflight_ws_ticket(headers: HeaderMap) -> Response {
+    let Ok(origin) = extract_valid_origin(&headers) else {
+        return no_store_json(
+            StatusCode::FORBIDDEN,
+            json!({ "error": "invalid_origin" }),
+            None,
+        );
+    };
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    attach_no_store_headers(response.headers_mut());
+    attach_cors_headers(response.headers_mut(), origin.as_deref(), true);
+    response
+}
+
 async fn mint_ws_ticket(State(state): State<TicketRouteState>, headers: HeaderMap) -> Response {
+    let origin_res = extract_valid_origin(&headers);
+    let valid_origin = origin_res.as_ref().ok().and_then(|o| o.as_deref());
+
     let presented = headers
         .get(AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -391,42 +465,49 @@ async fn mint_ws_ticket(State(state): State<TicketRouteState>, headers: HeaderMa
         });
 
     if !authorized {
-        return no_store_json(StatusCode::UNAUTHORIZED, json!({ "error": "unauthorized" }));
+        return no_store_json(
+            StatusCode::UNAUTHORIZED,
+            json!({ "error": "unauthorized" }),
+            valid_origin,
+        );
     }
 
+    let Ok(origin) = origin_res else {
+        return no_store_json(
+            StatusCode::UNAUTHORIZED,
+            json!({ "error": "invalid_origin" }),
+            None,
+        );
+    };
+
     let mut principal = WsTicketPrincipal::ui();
-    if let Some(origin_header) = headers.get(ORIGIN) {
-        let Some(canonical) = origin_header.to_str().ok().and_then(normalize_origin) else {
-            return no_store_json(
-                StatusCode::UNAUTHORIZED,
-                json!({ "error": "invalid_origin" }),
-            );
-        };
+    if let Some(canonical) = origin.clone() {
         principal = principal.with_origin(canonical);
     }
 
     match state.store.mint(principal) {
-        Ok(minted) => no_store_json(StatusCode::OK, json!(minted)),
+        Ok(minted) => no_store_json(StatusCode::OK, json!(minted), origin.as_deref()),
         Err(WsTicketError::CapacityExceeded) => no_store_json(
             StatusCode::TOO_MANY_REQUESTS,
             json!({ "error": "ticket_capacity_exceeded" }),
+            origin.as_deref(),
         ),
         Err(_) => no_store_json(
             StatusCode::INTERNAL_SERVER_ERROR,
             json!({ "error": "ticket_mint_failed" }),
+            origin.as_deref(),
         ),
     }
 }
 
-fn no_store_json(status: StatusCode, body: serde_json::Value) -> Response {
+fn no_store_json(
+    status: StatusCode,
+    body: serde_json::Value,
+    validated_origin: Option<&str>,
+) -> Response {
     let mut response = (status, axum::Json(body)).into_response();
-    let headers = response.headers_mut();
-    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    headers.insert(PRAGMA, HeaderValue::from_static("no-cache"));
-    headers.insert(
-        HeaderName::from_static("x-content-type-options"),
-        HeaderValue::from_static("nosniff"),
-    );
+    attach_no_store_headers(response.headers_mut());
+    attach_cors_headers(response.headers_mut(), validated_origin, false);
     response
 }
 
@@ -828,5 +909,214 @@ mod tests {
         let _ = legacy_sock.close(None).await;
 
         running.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn cors_preflight_and_post_origin_headers_standalone_and_through_http_guard() {
+        let token = "cors-test-ui-token".to_owned();
+        let store = WsTicketStore::default();
+        let (addr, handle) = spawn_router(router(token.clone(), store.clone())).await;
+        let client = reqwest::Client::new();
+        let url = format!("http://{addr}{WS_TICKET_PATH}");
+
+        // 1. Standalone OPTIONS preflight with valid Origin requires NO Authorization and returns 204 + CORS headers (never `*`).
+        let preflight = client
+            .request(axum::http::Method::OPTIONS, &url)
+            .header(ORIGIN, "goat2://app")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(preflight.status(), StatusCode::NO_CONTENT);
+        assert_eq!(
+            preflight
+                .headers()
+                .get(ACCESS_CONTROL_ALLOW_ORIGIN)
+                .and_then(|v| v.to_str().ok()),
+            Some("goat2://app")
+        );
+        assert_eq!(
+            preflight.headers().get(VARY).and_then(|v| v.to_str().ok()),
+            Some("Origin")
+        );
+        assert_eq!(
+            preflight
+                .headers()
+                .get(ACCESS_CONTROL_ALLOW_METHODS)
+                .and_then(|v| v.to_str().ok()),
+            Some("POST, OPTIONS")
+        );
+        assert_eq!(
+            preflight
+                .headers()
+                .get(ACCESS_CONTROL_ALLOW_HEADERS)
+                .and_then(|v| v.to_str().ok()),
+            Some("Authorization, Content-Type")
+        );
+        assert!(preflight.headers().contains_key(ACCESS_CONTROL_MAX_AGE));
+        assert_eq!(
+            preflight
+                .headers()
+                .get(CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+
+        // 2. Standalone OPTIONS preflight with invalid Origin ("null" or "*") is rejected with 403 and NO ACAO.
+        for bad_origin in ["null", "*", "http://localhost:5733/path"] {
+            let bad = client
+                .request(axum::http::Method::OPTIONS, &url)
+                .header(ORIGIN, bad_origin)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(bad.status(), StatusCode::FORBIDDEN, "origin={bad_origin}");
+            assert!(
+                bad.headers().get(ACCESS_CONTROL_ALLOW_ORIGIN).is_none(),
+                "must never echo invalid origin={bad_origin}"
+            );
+            assert_eq!(
+                bad.headers()
+                    .get(CACHE_CONTROL)
+                    .and_then(|v| v.to_str().ok()),
+                Some("no-store")
+            );
+        }
+
+        // 3. Standalone POST with valid Origin echoes canonical Origin + Vary: Origin + Cache-Control: no-store.
+        let minted_resp = client
+            .post(&url)
+            .header(AUTHORIZATION, format!("Bearer {token}"))
+            .header(ORIGIN, "HTTP://LOCALHOST:5733")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(minted_resp.status(), StatusCode::OK);
+        assert_eq!(
+            minted_resp
+                .headers()
+                .get(ACCESS_CONTROL_ALLOW_ORIGIN)
+                .and_then(|v| v.to_str().ok()),
+            Some("http://localhost:5733")
+        );
+        assert_eq!(
+            minted_resp
+                .headers()
+                .get(VARY)
+                .and_then(|v| v.to_str().ok()),
+            Some("Origin")
+        );
+        assert_eq!(
+            minted_resp
+                .headers()
+                .get(CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        let minted: MintedWsTicket = minted_resp.json().await.unwrap();
+        assert!(
+            store
+                .consume_for_origin(&minted.ticket, Some("http://localhost:5733"))
+                .is_ok()
+        );
+
+        // 4. Standalone POST with invalid Origin rejects without ACAO.
+        let bad_post = client
+            .post(&url)
+            .header(AUTHORIZATION, format!("Bearer {token}"))
+            .header(ORIGIN, "null")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_post.status(), StatusCode::UNAUTHORIZED);
+        assert!(
+            bad_post
+                .headers()
+                .get(ACCESS_CONTROL_ALLOW_ORIGIN)
+                .is_none()
+        );
+
+        handle.abort();
+
+        // 5. End-to-end through http_guard middleware: allowlisted origins pass OPTIONS + POST,
+        //    non-allowlisted origins are blocked fail-closed with 403 and no ACAO.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let guarded_addr = listener.local_addr().unwrap();
+        let guard = crate::http_guard::HttpGuard::new(crate::http_guard::HttpGuardConfig::base(
+            Some(guarded_addr.port()),
+            true,
+        ));
+        let guarded_store = WsTicketStore::default();
+        let guarded_app = router(token.clone(), guarded_store.clone()).layer(
+            axum::middleware::from_fn_with_state(guard, crate::http_guard::middleware),
+        );
+        let guarded_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, guarded_app).await;
+        });
+        let guarded_url = format!("http://{guarded_addr}{WS_TICKET_PATH}");
+
+        for allowed in ["goat2://app", "http://localhost:5733"] {
+            let opt = client
+                .request(axum::http::Method::OPTIONS, &guarded_url)
+                .header(ORIGIN, allowed)
+                .header("sec-fetch-site", "cross-site")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(opt.status(), StatusCode::NO_CONTENT, "origin={allowed}");
+            assert_eq!(
+                opt.headers()
+                    .get(ACCESS_CONTROL_ALLOW_ORIGIN)
+                    .and_then(|v| v.to_str().ok()),
+                Some(allowed)
+            );
+            assert_eq!(
+                opt.headers().get(VARY).and_then(|v| v.to_str().ok()),
+                Some("Origin")
+            );
+
+            let post_resp = client
+                .post(&guarded_url)
+                .header(AUTHORIZATION, format!("Bearer {token}"))
+                .header(ORIGIN, allowed)
+                .header("sec-fetch-site", "cross-site")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(post_resp.status(), StatusCode::OK, "origin={allowed}");
+            assert_eq!(
+                post_resp
+                    .headers()
+                    .get(ACCESS_CONTROL_ALLOW_ORIGIN)
+                    .and_then(|v| v.to_str().ok()),
+                Some(allowed)
+            );
+            assert_eq!(
+                post_resp.headers().get(VARY).and_then(|v| v.to_str().ok()),
+                Some("Origin")
+            );
+            assert_eq!(
+                post_resp
+                    .headers()
+                    .get(CACHE_CONTROL)
+                    .and_then(|v| v.to_str().ok()),
+                Some("no-store")
+            );
+        }
+
+        // Disallowed origin is rejected by http_guard before reaching ws_ticket (403, no ACAO).
+        for method in [axum::http::Method::OPTIONS, axum::http::Method::POST] {
+            let blocked = client
+                .request(method.clone(), &guarded_url)
+                .header(AUTHORIZATION, format!("Bearer {token}"))
+                .header(ORIGIN, "https://evil.example")
+                .header("sec-fetch-site", "cross-site")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(blocked.status(), StatusCode::FORBIDDEN, "method={method}");
+            assert!(blocked.headers().get(ACCESS_CONTROL_ALLOW_ORIGIN).is_none());
+        }
+
+        guarded_handle.abort();
     }
 }

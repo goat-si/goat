@@ -1026,7 +1026,7 @@ mod promote_and_delete_receipt_tests {
         // Dirty worktree is refused fail-closed.
         std::fs::write(wt.join("UNTRACKED.txt"), "dirty\n").unwrap();
         let dirty_err = host
-            .promote_thread(&tid, PromoteRequest::default())
+            .promote_worktree_branch(&tid, PromoteRequest::default())
             .await
             .unwrap_err();
         assert!(
@@ -1039,7 +1039,7 @@ mod promote_and_delete_receipt_tests {
 
         // Clean fast-forward promote succeeds.
         let outcome = host
-            .promote_thread(&tid, PromoteRequest::default())
+            .promote_worktree_branch(&tid, PromoteRequest::default())
             .await
             .unwrap();
         assert_eq!(outcome.thread_id, tid);
@@ -1065,7 +1065,7 @@ mod promote_and_delete_receipt_tests {
         git(&wt, &["commit", "-q", "-m", "feat diverge"]);
 
         let non_ff_err = host
-            .promote_thread(&tid, PromoteRequest::default())
+            .promote_worktree_branch(&tid, PromoteRequest::default())
             .await
             .unwrap_err();
         assert!(
@@ -1096,7 +1096,7 @@ mod promote_and_delete_receipt_tests {
 
         let main_before = git(&root, &["rev-parse", "main"]);
         let outcome = host
-            .promote_thread(
+            .promote_worktree_branch(
                 &tid,
                 PromoteRequest {
                     target_branch: Some("main".into()),
@@ -1133,7 +1133,7 @@ mod promote_and_delete_receipt_tests {
         git(&wt, &["commit", "-q", "-m", "feat edits readme"]);
 
         let err = host
-            .promote_thread(
+            .promote_worktree_branch(
                 &tid,
                 PromoteRequest {
                     target_branch: Some("main".into()),
@@ -1291,7 +1291,7 @@ mod promote_and_delete_receipt_tests {
         let ff_oid = git(&wt, &["rev-parse", "HEAD"]);
 
         let ff_outcome = host
-            .promote_thread(
+            .promote_worktree_branch(
                 &tid,
                 PromoteRequest {
                     target_branch: Some("main".into()),
@@ -1319,7 +1319,7 @@ mod promote_and_delete_receipt_tests {
         git(&wt, &["add", "."]);
         git(&wt, &["commit", "-q", "-m", "merge commit"]);
         let merge_outcome = host
-            .promote_thread(
+            .promote_worktree_branch(
                 &tid,
                 PromoteRequest {
                     target_branch: Some("main".into()),
@@ -1351,7 +1351,7 @@ mod promote_and_delete_receipt_tests {
         git(&wt, &["commit", "-q", "-m", "blocked by linked target wt"]);
         let other_head_before = git(&other_wt, &["rev-parse", "HEAD"]);
         let locked_target_err = host
-            .promote_thread(
+            .promote_worktree_branch(
                 &tid,
                 PromoteRequest {
                     target_branch: Some("main".into()),
@@ -1382,7 +1382,7 @@ mod promote_and_delete_receipt_tests {
         git(&wt, &["commit", "-q", "-m", "after detach"]);
 
         let detached_err = host
-            .promote_thread(
+            .promote_worktree_branch(
                 &tid,
                 PromoteRequest {
                     target_branch: Some("main".into()),
@@ -1518,6 +1518,268 @@ mod promote_and_delete_receipt_tests {
             read_delete_receipts(&data).unwrap().is_empty(),
             "sweep_auto_settle must prune expired delete receipts"
         );
+
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn promote_thread_detaches_child_to_top_level_and_stops_reporting_to_parent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let root = tmp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let (store, _) = crate::store::LaneAStore::open(&data).unwrap();
+        let fake = Arc::new(crate::engine::fake::FakeEngine::new(
+            crate::engine::fake::FakeScript::default(),
+        ));
+        let mut opts =
+            crate::core::HostOptions::new(data.clone(), 1, "t".into(), root.display().to_string());
+        opts.max_children = 1;
+        let host = crate::core::Host::open(
+            opts,
+            Arc::new(store),
+            fake.clone(),
+            crate::stall::StallRecorder::open(&data).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+
+        let mk_engine = || EngineConfig {
+            provider_instance_id: "codex".into(),
+            model_selection: ModelSelection {
+                instance_id: "codex".into(),
+                model: "m".into(),
+                options: None,
+            },
+            runtime_mode: RuntimeMode::FullAccess,
+            cwd: root.display().to_string(),
+        };
+
+        let parent_id = ThreadId::new("thr-parent");
+        host.create(
+            &parent_id,
+            ThreadCreated {
+                kind: ThreadKind::User,
+                title: "Parent".into(),
+                project_id: None,
+                bot_id: None,
+                parent: None,
+                launched_by: None,
+                side_chat_of: None,
+                forked_from: None,
+                engine_ref: None,
+                workspace: None,
+                client_request_id: None,
+                request_hash: None,
+                engine: mk_engine(),
+                follow_up_mode: FollowUpMode::Steer,
+            },
+        )
+        .unwrap();
+
+        let child_id = ThreadId::new("thr-child");
+        host.create(
+            &child_id,
+            ThreadCreated {
+                kind: ThreadKind::Worker,
+                title: "Child Worker".into(),
+                project_id: None,
+                bot_id: None,
+                parent: Some(goat2_contracts::ParentRef {
+                    thread_id: parent_id.clone(),
+                    by_item_id: goat2_contracts::ItemId::new("it-parent-call"),
+                }),
+                launched_by: None,
+                side_chat_of: None,
+                forked_from: None,
+                engine_ref: None,
+                workspace: None,
+                client_request_id: None,
+                request_hash: None,
+                engine: mk_engine(),
+                follow_up_mode: FollowUpMode::Steer,
+            },
+        )
+        .unwrap();
+
+        // Missing thread is refused.
+        let missing_err = host
+            .promote_thread(&ThreadId::new("thr-missing"))
+            .await
+            .unwrap_err();
+        assert_eq!(missing_err.code, crate::api::Reason::ThreadNotFound);
+
+        // Already top-level thread is refused.
+        let top_err = host.promote_thread(&parent_id).await.unwrap_err();
+        assert_eq!(top_err.code, crate::api::Reason::NotAllowed);
+        assert!(top_err.message.contains("top-level"), "{}", top_err.message);
+
+        // Archived child thread is refused.
+        let archived_child = ThreadId::new("thr-child-archived");
+        host.create(
+            &archived_child,
+            ThreadCreated {
+                kind: ThreadKind::Worker,
+                title: "Archived Child".into(),
+                project_id: None,
+                bot_id: None,
+                parent: Some(goat2_contracts::ParentRef {
+                    thread_id: parent_id.clone(),
+                    by_item_id: goat2_contracts::ItemId::new("it-arch"),
+                }),
+                launched_by: None,
+                side_chat_of: None,
+                forked_from: None,
+                engine_ref: None,
+                workspace: None,
+                client_request_id: None,
+                request_hash: None,
+                engine: mk_engine(),
+                follow_up_mode: FollowUpMode::Steer,
+            },
+        )
+        .unwrap();
+        host.append(
+            &archived_child,
+            vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
+                archived_at: Some(Some("2026-12-01T00:00:00Z".into())),
+                ..ThreadChanged::default()
+            }))],
+        )
+        .unwrap();
+        let archived_err = host.promote_thread(&archived_child).await.unwrap_err();
+        assert_eq!(archived_err.code, crate::api::Reason::NotAllowed);
+        assert!(
+            archived_err.message.contains("archived"),
+            "{}",
+            archived_err.message
+        );
+
+        // Before promotion, parent has 2 total children (child_id + archived_child).
+        assert_eq!(host.store().card(&parent_id).unwrap().children.total, 2);
+
+        // Promote idle child thread: detaches parent and upgrades Worker -> User.
+        let promoted = host.promote_thread(&child_id).await.unwrap();
+        assert_eq!(promoted.parent, None);
+        assert_eq!(promoted.kind, ThreadKind::User);
+        let stored_child = host.store().card(&child_id).unwrap();
+        assert_eq!(stored_child.parent, None);
+        assert_eq!(stored_child.kind, ThreadKind::User);
+
+        // Former parent's child count dropped immediately and child budget is free.
+        assert_eq!(host.store().card(&parent_id).unwrap().children.total, 1);
+        assert_eq!(host.busy_children(&parent_id), 0);
+        let rt = host.runtime_of(&child_id).unwrap();
+        assert_eq!(rt.parent, None);
+        assert_eq!(rt.kind, Some(ThreadKind::User));
+
+        // Promoting again refuses because it is now top-level.
+        let repeat_err = host.promote_thread(&child_id).await.unwrap_err();
+        assert_eq!(repeat_err.code, crate::api::Reason::NotAllowed);
+
+        // Running a turn on the promoted thread must NOT report to or wake the former parent.
+        let parent_seq_before = host.store().last_seq(&parent_id).unwrap();
+        let _ack = crate::core::commands::ask(&host, &child_id, |tx| {
+            crate::core::actor::Msg::Input(
+                crate::core::actor::NewInput {
+                    created_by: None,
+                    sender_thread_id: None,
+                    creation_source: None,
+                    from: goat2_contracts::InputSource::User,
+                    kind: None,
+                    source: None,
+                    request_hash: None,
+                    mode: Some(goat2_contracts::InputMode::Followup),
+                    text: "run after promotion".into(),
+                    attachments: Vec::new(),
+                    client_request_id: "after-promote-1".into(),
+                    caller_run: None,
+                    target_boundary: None,
+                },
+                tx,
+            )
+        })
+        .await
+        .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            let done = host
+                .store()
+                .read_after(&child_id, 0)
+                .unwrap()
+                .iter()
+                .any(|l| matches!(l.event, LogEvent::RunFinished(_)));
+            if done {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(
+            host.store()
+                .read_after(&child_id, 0)
+                .unwrap()
+                .iter()
+                .any(|l| matches!(l.event, LogEvent::RunFinished(_))),
+            "promoted thread turn should finish"
+        );
+        // Yield briefly to confirm no delayed ChildReported reaches former parent.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(
+            host.store().last_seq(&parent_id).unwrap(),
+            parent_seq_before,
+            "promoted thread must never report to or wake its former parent"
+        );
+        assert_eq!(host.busy_children(&parent_id), 0);
+
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn soft_delete_default_on_delete_thread_and_restore_end_to_end() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let root = tmp.path().join("repo");
+        let wt = tmp.path().join("wt");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&wt).unwrap();
+        let host = open_host(&data, &root).await;
+
+        assert!(
+            super::super::is_soft_delete_receipts_enabled(),
+            "7-day soft-delete receipts must be enabled by default"
+        );
+
+        let tid = create_worktree_thread(&host, "thr-default-soft", &root, &wt, "feat/soft");
+        host.append(
+            &tid,
+            vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
+                title: Some("Soft-deleted by default".into()),
+                ..ThreadChanged::default()
+            }))],
+        )
+        .unwrap();
+
+        // Standard Host::delete_thread creates a 7-day receipt and snapshot by default.
+        host.delete_thread(&tid).await.unwrap();
+        assert!(host.store().card(&tid).is_none());
+
+        let receipts = host.list_delete_receipts().unwrap();
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0].thread_id, tid);
+        assert_eq!(
+            receipts[0].title.as_deref(),
+            Some("Soft-deleted by default")
+        );
+
+        // Restore via Host::restore_deleted_thread brings the thread and its title back.
+        let restored = host
+            .restore_deleted_thread(&receipts[0].receipt_id)
+            .await
+            .unwrap();
+        assert_eq!(restored.id, tid);
+        assert_eq!(restored.title, "Soft-deleted by default");
+        assert!(host.store().card(&tid).is_some());
 
         host.shutdown().await;
     }

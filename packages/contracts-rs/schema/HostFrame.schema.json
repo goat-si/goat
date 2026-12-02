@@ -1158,6 +1158,50 @@
       "minLength": 0,
       "type": "string"
     },
+    "ClientAppearanceSettings": {
+      "additionalProperties": true,
+      "description": "Persisted client appearance settings under `<dataDir>/settings/client.json`.",
+      "properties": {
+        "customThemes": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/EnvironmentThemeRecord"
+          },
+          "type": "array"
+        },
+        "environmentTheme": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EnvironmentThemeRecord"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "machineColor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MachineColorRecord"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "themeId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "themeMode": {
+          "default": "system",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
     "CloudSourceRestriction": {
       "description": "v1 `OrchestrationV2CloudSourceRestriction`.",
       "enum": [
@@ -3219,6 +3263,77 @@
         "driver",
         "id"
       ],
+      "type": "object"
+    },
+    "EnvironmentThemeRecord": {
+      "description": "Stored environment theme definition.",
+      "properties": {
+        "appearance": {
+          "type": "string"
+        },
+        "colors": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "css": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        },
+        "variants": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EnvironmentThemeVariants"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "appearance",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "EnvironmentThemeVariants": {
+      "description": "Optional light/dark color role variants for an environment theme.",
+      "properties": {
+        "dark": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "light": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "Epoch": {
@@ -5810,6 +5925,30 @@
         "seq",
         "at"
       ],
+      "type": "object"
+    },
+    "MachineColorRecord": {
+      "description": "Persisted accent color identity for this host machine.",
+      "properties": {
+        "color": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "updatedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "MachinePath": {
@@ -13391,6 +13530,17 @@
             }
           ]
         },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Updated thread kind (e.g., promoting a `worker` child thread to `user`)."
+        },
         "lastSnoozeWakeAt": {
           "description": "Last snooze wake timestamp; null clears it.",
           "type": [
@@ -13410,6 +13560,17 @@
               "type": "null"
             }
           ]
+        },
+        "parent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ParentRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Detached or updated parent link; `Some(None)` promotes a child thread into a top-level thread."
         },
         "pinOrderKey": {
           "description": "Client-created pin sort key; null clears it (v1 orchestrationV2.ts:2063).",
@@ -18556,6 +18717,23 @@
       "required": [
         "type",
         "emergencyStopped"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Live client appearance settings (`<dataDir>/settings/client.json`) pushed to connected\nlocal UI WebSocket clients whenever `AppearanceStore` mutates (for example via\n`appearance.theme_set` or `machine.color_set`).",
+      "properties": {
+        "appearance": {
+          "$ref": "#/$defs/ClientAppearanceSettings"
+        },
+        "type": {
+          "const": "appearance_updated",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "appearance"
       ],
       "type": "object"
     }

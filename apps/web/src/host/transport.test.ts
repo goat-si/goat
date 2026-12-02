@@ -1,0 +1,238 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { WebSocketTransport } from "./transport.ts";
+
+class FakeSocket {
+  static OPEN = 1;
+  static instances: FakeSocket[] = [];
+  readonly url: string;
+  readyState = 0;
+  onopen: (() => void) | null = null;
+  onclose: (() => void) | null = null;
+  onmessage: ((event: { data: string }) => void) | null = null;
+
+  constructor(url: string) {
+    this.url = url;
+    FakeSocket.instances.push(this);
+  }
+
+  open() {
+    this.readyState = 1;
+    this.onopen?.();
+  }
+
+  close() {
+    this.readyState = 3;
+    this.onclose?.();
+  }
+
+  send() {}
+}
+
+function jsonResponse(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+async function flushMicrotasks() {
+  for (let i = 0; i < 6; i++) {
+    await Promise.resolve();
+  }
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  FakeSocket.instances = [];
+});
+
+describe("WebSocketTransport /auth/ws-ticket", () => {
+  it("mints a single-use ticket over POST /auth/ws-ticket and connects with ?ticket= (never ?token=)", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const fetchMock = vi.fn().mockResolvedValue(
+      jsonResponse(200, { ticket: "ticket-abc-123", expiresInSecs: 30, expiresAtMs: 999999 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const transport = new WebSocketTransport("ws://127.0.0.1:4123/ws", "secret-ui-token");
+    await flushMicrotasks();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("http://127.0.0.1:4123/auth/ws-ticket");
+    expect(init.method).toBe("POST");
+    expect((init.headers as Record<string, string>).Authorization).toBe("Bearer secret-ui-token");
+
+    expect(FakeSocket.instances).toHaveLength(1);
+    const wsUrl = new URL(FakeSocket.instances[0]!.url);
+    expect(wsUrl.searchParams.get("ticket")).toBe("ticket-abc-123");
+    expect(wsUrl.searchParams.get("token")).toBeNull();
+
+    FakeSocket.instances[0]!.open();
+    expect(transport.state).toBe("open");
+    transport.close();
+  });
+
+  it("derives https://.../auth/ws-ticket for wss:// URLs", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(200, { ticket: "wss-ticket-1" }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const transport = new WebSocketTransport("wss://127.0.0.1:8443/ws", "tls-token");
+    await flushMicrotasks();
+
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("https://127.0.0.1:8443/auth/ws-ticket");
+    expect(FakeSocket.instances).toHaveLength(1);
+    expect(new URL(FakeSocket.instances[0]!.url).searchParams.get("ticket")).toBe("wss-ticket-1");
+    transport.close();
+  });
+
+  it.each([404, 405, 501])(
+    "falls back cleanly to ?token= when older host returns %i for /auth/ws-ticket",
+    async (status) => {
+      vi.useFakeTimers();
+      vi.stubGlobal("WebSocket", FakeSocket);
+      const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status }));
+      vi.stubGlobal("fetch", fetchMock);
+
+      const transport = new WebSocketTransport("ws://127.0.0.1:4123/ws", "legacy-token");
+      await flushMicrotasks();
+
+      expect(FakeSocket.instances).toHaveLength(1);
+      const wsUrl = new URL(FakeSocket.instances[0]!.url);
+      expect(wsUrl.searchParams.get("token")).toBe("legacy-token");
+      expect(wsUrl.searchParams.get("ticket")).toBeNull();
+      transport.close();
+    },
+  );
+
+  it("never leaks ?token= on 401 Unauthorized and reconnects with exponential backoff", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse(401, { error: "unauthorized" }))
+      .mockResolvedValueOnce(jsonResponse(200, { ticket: "recovered-ticket" }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const states: string[] = [];
+    const transport = new WebSocketTransport("ws://127.0.0.1:4123/ws", "secret-token");
+    transport.onState((s) => states.push(s));
+    await flushMicrotasks();
+
+    expect(FakeSocket.instances).toHaveLength(0);
+    expect(transport.state).toBe("closed");
+
+    // Advance past initial 500ms backoff -> retries ticket fetch and opens WS with ?ticket=.
+    await vi.advanceTimersByTimeAsync(500);
+    await flushMicrotasks();
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(FakeSocket.instances).toHaveLength(1);
+    const wsUrl = new URL(FakeSocket.instances[0]!.url);
+    expect(wsUrl.searchParams.get("ticket")).toBe("recovered-ticket");
+    expect(wsUrl.searchParams.get("token")).toBeNull();
+    expect(states).toContain("closed");
+    transport.close();
+  });
+
+  it("never leaks ?token= on network failure and schedules backoff reconnect", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const fetchMock = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockResolvedValueOnce(jsonResponse(200, { ticket: "after-net-recovery" }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const transport = new WebSocketTransport("ws://127.0.0.1:4123/ws", "secret-token");
+    await flushMicrotasks();
+
+    expect(FakeSocket.instances).toHaveLength(0);
+    expect(transport.state).toBe("closed");
+
+    // First retry after 500ms fails too -> next retry waits 1000ms.
+    await vi.advanceTimersByTimeAsync(500);
+    await flushMicrotasks();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(FakeSocket.instances).toHaveLength(0);
+
+    await vi.advanceTimersByTimeAsync(500);
+    await flushMicrotasks();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(500);
+    await flushMicrotasks();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(FakeSocket.instances).toHaveLength(1);
+    expect(new URL(FakeSocket.instances[0]!.url).searchParams.get("ticket")).toBe(
+      "after-net-recovery",
+    );
+    transport.close();
+  });
+
+  it("aborts in-flight ticket fetch on close() and never opens a stale WebSocket", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeSocket);
+    let resolveFetch!: (res: Response) => void;
+    let capturedSignal: AbortSignal | undefined;
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) => {
+      capturedSignal = init?.signal ?? undefined;
+      return new Promise<Response>((resolve) => {
+        resolveFetch = resolve;
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const transport = new WebSocketTransport("ws://127.0.0.1:4123/ws", "secret-token");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(capturedSignal?.aborted).toBe(false);
+
+    transport.close();
+    expect(capturedSignal?.aborted).toBe(true);
+
+    // Even if the stale fetch resolves later, no WebSocket is opened.
+    resolveFetch(jsonResponse(200, { ticket: "stale-ticket" }));
+    await flushMicrotasks();
+    expect(FakeSocket.instances).toHaveLength(0);
+  });
+
+  it("aborts superseded ticket fetch on wake() and opens only the latest ticket's WebSocket", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const resolvers: Array<(res: Response) => void> = [];
+    const signals: Array<AbortSignal | undefined> = [];
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) => {
+      signals.push(init?.signal ?? undefined);
+      return new Promise<Response>((resolve) => {
+        resolvers.push(resolve);
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const transport = new WebSocketTransport("ws://127.0.0.1:4123/ws", "secret-token");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Wake while first fetch is still pending supersedes it.
+    transport.wake("application-active-long");
+    expect(signals[0]?.aborted).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(signals[1]?.aborted).toBe(false);
+
+    // Resolving the first (superseded) fetch does nothing.
+    resolvers[0]!(jsonResponse(200, { ticket: "old-ticket" }));
+    await flushMicrotasks();
+    expect(FakeSocket.instances).toHaveLength(0);
+
+    // Resolving the second (current) fetch opens the WebSocket with the new ticket.
+    resolvers[1]!(jsonResponse(200, { ticket: "fresh-ticket" }));
+    await flushMicrotasks();
+    expect(FakeSocket.instances).toHaveLength(1);
+    expect(new URL(FakeSocket.instances[0]!.url).searchParams.get("ticket")).toBe("fresh-ticket");
+    transport.close();
+  });
+});
