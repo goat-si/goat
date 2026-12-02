@@ -1,8 +1,14 @@
 import { LEGACY_ATTACHMENT_DOWNLOAD_DIRECTORY } from "@goat/contracts/legacyT3Names";
-import type { ChatFileAttachment } from "@goat/contracts";
-import type { Directory } from "expo-file-system";
+import type { ChatFileAttachment, EnvironmentId } from "@goat/contracts";
+import type { Directory, File as ExpoFile } from "expo-file-system";
 import type { SharingOptions } from "expo-sharing";
 
+import {
+  extractPenRequestPath,
+  fetchPenToSink,
+  isPenHttpUrl,
+  resolvePenTarget,
+} from "../connection/penHttpTunnel";
 import { beginForegroundHandoff } from "./foreground-handoff";
 import { uuidv4 } from "./uuid";
 
@@ -170,10 +176,37 @@ export function nativeViewerErrorMessage(cause: unknown): string {
     : "The file could not be opened. Check the connection and try again.";
 }
 
+async function downloadRemoteAttachmentToFile(input: {
+  readonly url: string;
+  readonly destination: ExpoFile;
+  readonly signal: AbortSignal;
+  readonly environmentId?: EnvironmentId;
+}): Promise<void> {
+  if (isPenHttpUrl(input.url)) {
+    const target = await resolvePenTarget(input.environmentId);
+    if (target === null) {
+      throw new Error("The Pen environment is not connected.");
+    }
+    const result = await fetchPenToSink({
+      target,
+      path: extractPenRequestPath(input.url),
+      sinkPath: input.destination.uri,
+      signal: input.signal,
+    });
+    if (result.status < 200 || result.status >= 300) {
+      throw new Error(`Attachment download failed (${result.status}).`);
+    }
+    return;
+  }
+  const { File } = await import("expo-file-system");
+  await File.downloadFileAsync(input.url, input.destination, { signal: input.signal });
+}
+
 export async function openAttachmentInViewer(input: {
   readonly uri: string;
   readonly attachment: AttachmentFileMetadata;
   readonly signal: AbortSignal;
+  readonly environmentId?: EnvironmentId;
 }): Promise<void> {
   const { File } = await import("expo-file-system");
   const { requireNativeModule } = await import("expo");
@@ -183,7 +216,12 @@ export async function openAttachmentInViewer(input: {
     if (/^(file|content):/.test(input.uri)) {
       await new File(input.uri).copy(cached.file);
     } else {
-      await File.downloadFileAsync(input.uri, cached.file, { signal: input.signal });
+      await downloadRemoteAttachmentToFile({
+        url: input.uri,
+        destination: cached.file,
+        signal: input.signal,
+        environmentId: input.environmentId,
+      });
     }
     if (input.signal.aborted) return;
     const endHandoff = beginForegroundHandoff();
@@ -208,16 +246,21 @@ export async function downloadAttachmentForPreview(input: {
   readonly url: string;
   readonly attachment: AttachmentFileMetadata;
   readonly signal: AbortSignal;
+  readonly environmentId?: EnvironmentId;
 }): Promise<AttachmentPreviewFile | null> {
   if (input.signal.aborted) return null;
-  const { File } = await import("expo-file-system");
   const cached = await createCachedAttachmentFile(input.attachment);
   try {
     if (input.signal.aborted) {
       cached.preview.dispose();
       return null;
     }
-    await File.downloadFileAsync(input.url, cached.file, { signal: input.signal });
+    await downloadRemoteAttachmentToFile({
+      url: input.url,
+      destination: cached.file,
+      signal: input.signal,
+      environmentId: input.environmentId,
+    });
     if (input.signal.aborted) {
       cached.preview.dispose();
       return null;
@@ -238,6 +281,7 @@ export async function downloadAndShareAttachment(input: {
   readonly attachment: AttachmentFileMetadata;
   readonly signal: AbortSignal;
   readonly sourceIdentifier?: string;
+  readonly environmentId?: EnvironmentId;
 }): Promise<void> {
   if ((await availableSharing(input.signal)) === null) return;
   const file = await downloadAttachmentForPreview(input);

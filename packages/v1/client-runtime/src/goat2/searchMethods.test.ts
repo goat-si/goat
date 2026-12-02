@@ -23,7 +23,7 @@ const scoped = <A, E>(
   );
 
 describe("GOAT 2 search methods", () => {
-  it("forwards search_threads and maps hits to OrchestrationV2SearchThreadsResult", async () => {
+  it("forwards real-only projectIds and limit to search_threads and maps hits", async () => {
     const host = makeHostDouble({
       command: (frame) => {
         if (frame.type !== "search_threads") return { type: "command_result", ok: true };
@@ -73,7 +73,7 @@ describe("GOAT 2 search methods", () => {
               query: "sidebar",
               limit: 10,
               titlesOnly: false,
-              projectIds: [ProjectId.make("proj-1"), ProjectId.make("goat2-folder:/repo")],
+              projectIds: [ProjectId.make("proj-1")],
             }),
             (res) => ({ res, sent: h.sent }),
           ),
@@ -110,6 +110,209 @@ describe("GOAT 2 search methods", () => {
     });
   });
 
+  it("queries host unfiltered and filters accurately for folder-only synthetic projectIds", async () => {
+    const host = makeHostDouble({
+      command: (frame) => {
+        if (frame.type !== "search_threads") return { type: "command_result", ok: true };
+        return {
+          type: "command_result",
+          ok: true,
+          value: {
+            searchThreads: {
+              matches: [
+                {
+                  threadId: "t-real",
+                  projectId: "proj-1",
+                  title: "Real project hit",
+                  status: "idle",
+                  updatedAt: "2026-12-01T10:00:00.000Z",
+                  archived: false,
+                  source: "user",
+                  snippet: "Should be excluded in folder-only search",
+                },
+                {
+                  threadId: "t-repo-a",
+                  cwd: "/repo-a",
+                  title: "Repo A hit",
+                  status: "idle",
+                  updatedAt: "2026-12-01T10:00:00.000Z",
+                  archived: false,
+                  source: "assistant",
+                  snippet: "Matched inside /repo-a",
+                  messageId: "m-a",
+                  messageCreatedAt: "2026-12-01T09:50:00.000Z",
+                },
+                {
+                  threadId: "t-repo-other",
+                  cwd: "/repo-c",
+                  title: "Repo C hit",
+                  status: "idle",
+                  updatedAt: "2026-12-01T10:00:00.000Z",
+                  archived: false,
+                  source: "user",
+                  snippet: "Matched inside /repo-c",
+                },
+                {
+                  threadId: "t-folderless-no-cwd",
+                  title: "Legacy folderless hit",
+                  status: "idle",
+                  updatedAt: "2026-12-01T10:00:00.000Z",
+                  archived: false,
+                  source: "title",
+                  snippet: "No cwd returned by host",
+                },
+              ],
+              total: 4,
+              hasMore: false,
+              nextOffset: null,
+              truncated: false,
+              indexComplete: true,
+            },
+          },
+        };
+      },
+    });
+    const { res, sent } = await run(
+      scoped(
+        (h, wire) =>
+          Effect.map(
+            searchGoat2Threads(wire, {
+              query: "sidebar",
+              limit: 2,
+              projectIds: [
+                ProjectId.make("goat2-folder:/repo-a"),
+                ProjectId.make("goat2-folder:/repo-b"),
+              ],
+            }),
+            (res) => ({ res, sent: h.sent }),
+          ),
+        host,
+      ),
+    );
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ type: "search_threads", query: "sidebar" });
+    expect(sent[0]).not.toHaveProperty("projectIds");
+    expect(sent[0]).not.toHaveProperty("limit");
+    expect(res).toEqual({
+      matches: [
+        {
+          threadId: "t-repo-a",
+          projectId: "goat2-folder:/repo-a",
+          source: "assistant",
+          snippet: "Matched inside /repo-a",
+          messageCreatedAt: "2026-12-01T09:50:00.000Z",
+          messageId: "m-a",
+        },
+        {
+          threadId: "t-folderless-no-cwd",
+          projectId: "goat2-folder:",
+          source: "user",
+          snippet: "No cwd returned by host",
+          messageCreatedAt: null,
+        },
+      ],
+    });
+  });
+
+  it("queries host unfiltered and retains both matching real projects and synthetic folders in mixed search", async () => {
+    const host = makeHostDouble({
+      command: (frame) => {
+        if (frame.type !== "search_threads") return { type: "command_result", ok: true };
+        return {
+          type: "command_result",
+          ok: true,
+          value: {
+            searchThreads: {
+              matches: [
+                {
+                  threadId: "t-p1",
+                  projectId: "proj-1",
+                  title: "Project 1",
+                  status: "idle",
+                  updatedAt: "2026-12-01T10:00:00.000Z",
+                  archived: false,
+                  source: "assistant",
+                  snippet: "Included real project",
+                },
+                {
+                  threadId: "t-p2",
+                  projectId: "proj-2",
+                  title: "Project 2",
+                  status: "idle",
+                  updatedAt: "2026-12-01T10:00:00.000Z",
+                  archived: false,
+                  source: "user",
+                  snippet: "Excluded real project",
+                },
+                {
+                  threadId: "t-folder-hit",
+                  cwd: "/repo",
+                  title: "Folder hit",
+                  status: "idle",
+                  updatedAt: "2026-12-01T10:00:00.000Z",
+                  archived: false,
+                  source: "user",
+                  snippet: "Included folder hit",
+                },
+                {
+                  threadId: "t-folder-miss",
+                  cwd: "/other",
+                  title: "Other folder hit",
+                  status: "idle",
+                  updatedAt: "2026-12-01T10:00:00.000Z",
+                  archived: false,
+                  source: "user",
+                  snippet: "Excluded folder hit",
+                },
+              ],
+              total: 4,
+              hasMore: false,
+              nextOffset: null,
+              truncated: false,
+              indexComplete: true,
+            },
+          },
+        };
+      },
+    });
+    const { res, sent } = await run(
+      scoped(
+        (h, wire) =>
+          Effect.map(
+            searchGoat2Threads(wire, {
+              query: "sidebar",
+              limit: 10,
+              titlesOnly: false,
+              projectIds: [ProjectId.make("proj-1"), ProjectId.make("goat2-folder:/repo")],
+            }),
+            (res) => ({ res, sent: h.sent }),
+          ),
+        host,
+      ),
+    );
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ type: "search_threads", query: "sidebar", titlesOnly: false });
+    expect(sent[0]).not.toHaveProperty("projectIds");
+    expect(res).toEqual({
+      matches: [
+        {
+          threadId: "t-p1",
+          projectId: "proj-1",
+          source: "assistant",
+          snippet: "Included real project",
+          messageCreatedAt: null,
+        },
+        {
+          threadId: "t-folder-hit",
+          projectId: "goat2-folder:/repo",
+          source: "user",
+          snippet: "Included folder hit",
+          messageCreatedAt: null,
+        },
+      ],
+    });
+  });
+
   it("maps failures to OrchestrationSearchThreadsError and registers searchThreads", async () => {
     expect(Object.keys(registerGoat2SearchMethods())).toContain(ORCHESTRATION_V2_WS_METHODS.searchThreads);
     const host = makeHostDouble({
@@ -122,21 +325,5 @@ describe("GOAT 2 search methods", () => {
     const err = await run(scoped((_h, wire) => Effect.flip(searchGoat2Threads(wire, { query: "test" })), host));
     expect(err).toBeInstanceOf(OrchestrationSearchThreadsError);
     expect(err.message).toBe("Index offline");
-  });
-
-  it("returns empty matches without querying the host when filtered only to synthetic folder project IDs", async () => {
-    const { res, sent } = await run(
-      scoped((host, wire) =>
-        Effect.map(
-          searchGoat2Threads(wire, {
-            query: "sidebar",
-            projectIds: [ProjectId.make("goat2-folder:/repo-a"), ProjectId.make("goat2-folder:/repo-b")],
-          }),
-          (res) => ({ res, sent: host.sent }),
-        ),
-      ),
-    );
-    expect(res).toEqual({ matches: [] });
-    expect(sent).toHaveLength(0);
   });
 });

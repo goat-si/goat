@@ -49,9 +49,13 @@ function patchFiles(patch: string, scope: string): ReadonlyArray<FileDiffMetadat
   }
 }
 
+function nonEmptyPatch(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim().length > 0 ? value : undefined;
+}
+
 /**
- * What one edit changed, as on web: the edit's own patch when the server sends one, otherwise
- * the turn's checkpoint diff for the files it touched.
+ * What one edit changed, as on web: the edit's own inline patch (or diffStr) when the server sends
+ * one, fetched via getTurnItem when withheld (`patchOmitted`), otherwise the turn's checkpoint diff.
  */
 export function FileChangeInlineDiff(props: {
   readonly environmentId: EnvironmentId;
@@ -60,10 +64,21 @@ export function FileChangeInlineDiff(props: {
   const { environmentId, row } = props;
   const item = row.item;
   const hasOwnPatch = item.type === "file_change" && item.patchOmitted === true;
-  const detail = useTurnItemDetail(hasOwnPatch ? { environmentId, row } : null);
+  const inlineWirePatch =
+    item.type === "file_change"
+      ? (nonEmptyPatch(item.patch) ?? (!hasOwnPatch ? nonEmptyPatch(item.diffStr) : undefined))
+      : undefined;
+  const detail = useTurnItemDetail(
+    hasOwnPatch && inlineWirePatch === undefined ? { environmentId, row } : null,
+  );
   const fetched = detail.data?.item;
-  const ownPatch = fetched?.type === "file_change" ? fetched.patch : undefined;
-  const awaitingOwnPatch = hasOwnPatch && detail.isPending && !detail.error;
+  const fetchedPatch =
+    fetched?.type === "file_change"
+      ? (nonEmptyPatch(fetched.patch) ?? nonEmptyPatch(fetched.diffStr))
+      : undefined;
+  const ownPatch = inlineWirePatch ?? fetchedPatch;
+  const awaitingOwnPatch =
+    hasOwnPatch && inlineWirePatch === undefined && detail.isPending && !detail.error;
   const usesCheckpoint = ownPatch === undefined && !awaitingOwnPatch;
 
   // Only the checkpoint list, and only when it is needed: the whole thread changes on every token.
@@ -109,6 +124,27 @@ export function FileChangeInlineDiff(props: {
     return <InlineDiffNote>{checkpoint.error ? checkpoint.error : "Loading diff…"}</InlineDiffNote>;
   }
   if (files.length === 0) {
+    if (ownPatch !== undefined && item.type === "file_change") {
+      const targetPath = fileChangeTargetPaths(item)[0] ?? item.fileName;
+      const displayPath = workspaceRelativeFilePath(targetPath, workspaceRoot) ?? targetPath;
+      return (
+        <View className="ml-7 overflow-hidden rounded-lg border border-border-subtle">
+          <View className="min-h-9 flex-row items-center gap-2 border-b border-border-subtle pl-3 pr-1.5">
+            <Text
+              className="min-w-0 flex-1 font-mono text-xs text-foreground-secondary"
+              numberOfLines={1}
+              ellipsizeMode="middle"
+            >
+              {displayPath}
+            </Text>
+            <CopyTextButton accessibilityLabel="Copy diff" text={ownPatch} iconSize={13} />
+          </View>
+          <Text selectable className="p-3 font-mono text-2xs leading-normal text-foreground-muted">
+            {ownPatch}
+          </Text>
+        </View>
+      );
+    }
     return <InlineDiffNote>No net change to this file by the end of the turn.</InlineDiffNote>;
   }
   return (

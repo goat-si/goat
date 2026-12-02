@@ -171,7 +171,7 @@ it("fails unsupported unary and stream RPCs without sending frames", async () =>
         );
         yield* session.ready;
         return [
-          yield* Effect.flip(session.client[WS_METHODS.serverGetConfig]({})),
+          yield* Effect.flip(session.client[WS_METHODS.serverGetTraceDiagnostics]({})),
           yield* Effect.flip(
             Stream.runCollect(session.client[WS_METHODS.subscribeTerminalEvents]({} as never)),
           ),
@@ -179,8 +179,8 @@ it("fails unsupported unary and stream RPCs without sending frames", async () =>
       }),
     ),
   );
-  expect(errors[0].message).toContain("is not on GOAT 2 yet");
-  expect(errors[1].message).toContain("is not on GOAT 2 yet");
+  expect(errors[0].message).toContain("is not supported by this host");
+  expect(errors[1].message).toContain("is not supported by this host");
   expect(isUnknownRequestTagError(errors[1], WS_METHODS.subscribeTerminalEvents)).toBe(true);
   expect(host.sent).toEqual([]);
 });

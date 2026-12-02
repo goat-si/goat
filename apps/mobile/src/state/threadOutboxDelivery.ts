@@ -14,6 +14,7 @@ import {
   finishDispatchingQueuedMessage,
   isQueuedMessagePayloadCurrent,
   logThreadOutboxUploadFailure,
+  parkUncertainQueuedMessage,
   prepareQueuedMessageAttachments,
   preserveUploadedAttachmentsForEditor,
   recoverEditedCreationAfterDelivery,
@@ -74,11 +75,8 @@ import {
 import { environmentThreadShells, threadEnvironment, threadFamilies } from "./threads";
 import { composerDraftsAtom } from "./use-composer-drafts";
 import { editingQueuedMessageIdsAtom, retryingQueuedMessageIdsAtom } from "./use-thread-outbox";
-import {
-  queuedMessageWaitReasonsAtom,
-  setQueuedMessageWaitReason,
-  settingsRefusalReason,
-} from "./threadOutboxWaitReasons";
+import { clearAllUncertainQueuedMessages, pruneUncertainQueuedMessages, uncertainQueuedMessageIdsAtom } from "./threadOutboxUncertain";
+import { queuedMessageWaitReasonsAtom, setQueuedMessageWaitReason, settingsRefusalReason } from "./threadOutboxWaitReasons";
 
 // Five failed uploads bound repeated network transfers while allowing brief disconnects to recover.
 const MAX_QUEUED_UPLOAD_ATTEMPTS = 5;
@@ -374,6 +372,8 @@ export function createThreadOutboxDelivery(): {
       });
       if (AsyncResult.isFailure(compactionResult) && !hasAccess()) return true;
       const compactionFailure = reportCommandFailure(queuedMessage, compactionResult, "start-turn");
+      if (compactionFailure?.action === "uncertain")
+        return parkUncertainQueuedMessage(persistedMessage.messageId);
       if (compactionFailure?.action === "retry") return false;
       if (compactionFailure?.action === "restore")
         return restoreQueuedMessage(persistedMessage, compactionFailure.message);
@@ -415,12 +415,9 @@ export function createThreadOutboxDelivery(): {
     });
     if (AsyncResult.isFailure(deliveryResult) && !hasAccess()) return true;
     const failure = reportCommandFailure(queuedMessage, deliveryResult, "start-turn");
-    if (failure?.action === "retry") {
-      return false;
-    }
-    if (failure?.action === "restore") {
-      return restoreQueuedMessage(persistedMessage, failure.message);
-    }
+    if (failure?.action === "uncertain") return parkUncertainQueuedMessage(persistedMessage.messageId);
+    if (failure?.action === "retry") return false;
+    if (failure?.action === "restore") return restoreQueuedMessage(persistedMessage, failure.message);
     acknowledgedExistingThreadMessageIds.add(persistedMessage.messageId);
     const delivered =
       (await completeQueuedMessageDelivery(
@@ -590,12 +587,9 @@ export function createThreadOutboxDelivery(): {
     });
     if (AsyncResult.isFailure(deliveryResult) && !hasAccess()) return true;
     const failure = reportCommandFailure(queuedMessage, deliveryResult, "start-turn");
-    if (failure?.action === "retry") {
-      return false;
-    }
-    if (failure?.action === "restore") {
-      return restoreQueuedMessage(persistedMessage, failure.message);
-    }
+    if (failure?.action === "uncertain") return parkUncertainQueuedMessage(persistedMessage.messageId);
+    if (failure?.action === "retry") return false;
+    if (failure?.action === "restore") return restoreQueuedMessage(persistedMessage, failure.message);
     const resolvedThreadId =
       AsyncResult.isSuccess(deliveryResult) &&
       "threadId" in deliveryResult.value &&
@@ -665,6 +659,8 @@ export function createThreadOutboxDelivery(): {
     for (const messageId of new Set([...retries.keys(), ...uploadFailures.keys()])) {
       if (!queuedMessageIds.has(messageId)) clearRetry(messageId);
     }
+    pruneUncertainQueuedMessages(queuedMessageIds);
+    const uncertainMessageIds = appAtomRegistry.get(uncertainQueuedMessageIdsAtom);
     const reconnected = new Set<string>();
     const currentEnvironmentIds = new Set<string>(
       connectedEnvironments.map((environment) => environment.environmentId),
@@ -723,7 +719,7 @@ export function createThreadOutboxDelivery(): {
         continue;
       }
       const messageId = nextQueuedMessage.messageId;
-      if (exhaustedUploads.has(messageId)) continue;
+      if (exhaustedUploads.has(messageId) || uncertainMessageIds[messageId] === true) continue;
       if (
         nextQueuedMessage.creation === undefined &&
         acknowledgedExistingThreadMessageIds.has(messageId)
@@ -976,6 +972,7 @@ export function createThreadOutboxDelivery(): {
       retries.clear();
       appAtomRegistry.set(retryingQueuedMessageIdsAtom, {});
       appAtomRegistry.set(queuedMessageWaitReasonsAtom, {});
+      clearAllUncertainQueuedMessages();
       for (const blocked of blockedRecoveries.values()) blocked.unsubscribe();
       blockedRecoveries.clear();
       for (const release of familyMounts.values()) release();

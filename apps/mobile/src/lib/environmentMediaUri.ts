@@ -5,7 +5,14 @@ import {
 import type { ResolveMediaSourceInput } from "@goat/client-runtime/media-source";
 import type { EnvironmentId } from "@goat/contracts";
 import * as Option from "effect/Option";
+import { useEffect, useState } from "react";
 
+import {
+  extractPenRequestPath,
+  fetchPenAssetToCache,
+  isPenHttpUrl,
+  isPenTarget,
+} from "../connection/penHttpTunnel";
 import { appAtomRegistry } from "../state/atom-registry";
 import { environmentSession, usePreparedConnection } from "../state/session";
 import { normalizeNativeMarkdownUrl } from "./markdownLinks";
@@ -15,6 +22,36 @@ type PreparedConnection = Option.Option<{
   readonly target: ConnectionTarget;
   readonly httpBaseUrl: string;
 }>;
+
+function resolveMobileLoopbackUrl(
+  environment: ReturnType<typeof mobileMediaConnection>,
+  url: string,
+) {
+  const routed = resolveEnvironmentLoopbackUrl({
+    connection: environment.connection,
+    isDesktopRenderer: false,
+    url,
+  });
+  if (
+    routed._tag === "Unreachable" &&
+    environment.connection !== null &&
+    isPenTarget(environment.connection.target) &&
+    routed.reason.includes("pen.invalid")
+  ) {
+    let address = url;
+    try {
+      address = new URL(url).host;
+    } catch {
+      // Keep original URL string.
+    }
+    const label = environment.connection.target.label;
+    return {
+      _tag: "Unreachable" as const,
+      reason: `${address} is on ${label}, which this device reaches over Pen. Open it in ${label}'s browser instead.`,
+    };
+  }
+  return routed;
+}
 
 /** Media from an environment: its loopback servers live on that machine, never on this phone. */
 export function mobileMediaConnection(
@@ -34,10 +71,60 @@ export function useEnvironmentMediaUri(
   environmentId: EnvironmentId | null,
   uri: string,
 ): { readonly uri: string | null; readonly reason?: string } {
-  const environment = mobileMediaConnection(usePreparedConnection(environmentId));
+  const prepared = usePreparedConnection(environmentId);
+  const environment = mobileMediaConnection(prepared);
   const url = normalizeNativeMarkdownUrl(uri);
+  const isPenUrl = environmentId !== null && isPenHttpUrl(url);
+  const penTarget =
+    isPenUrl && Option.isSome(prepared) && isPenTarget(prepared.value.target)
+      ? prepared.value.target
+      : null;
+  const [penState, setPenState] = useState<{
+    readonly sourceUrl: string;
+    readonly nodeId: string;
+    readonly uri: string | null;
+    readonly reason?: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (penTarget === null) return;
+    const controller = new AbortController();
+    void fetchPenAssetToCache({
+      target: penTarget,
+      relativeUrl: extractPenRequestPath(url),
+      signal: controller.signal,
+    })
+      .then((localUri) => {
+        if (!controller.signal.aborted) {
+          setPenState({ sourceUrl: url, nodeId: penTarget.nodeId, uri: localUri });
+        }
+      })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) {
+          setPenState({
+            sourceUrl: url,
+            nodeId: penTarget.nodeId,
+            uri: null,
+            reason: error instanceof Error ? error.message : "Could not load media over Pen.",
+          });
+        }
+      });
+    return () => controller.abort();
+  }, [penTarget, url]);
+
   if (environmentId === null) return { uri: url };
-  const routed = resolveEnvironmentLoopbackUrl({ ...environment, url });
+  if (isPenUrl) {
+    if (penTarget === null) {
+      return { uri: null, reason: "The Pen environment is not connected." };
+    }
+    if (penState?.sourceUrl === url && penState.nodeId === penTarget.nodeId) {
+      return penState.reason !== undefined
+        ? { uri: penState.uri, reason: penState.reason }
+        : { uri: penState.uri };
+    }
+    return { uri: null };
+  }
+  const routed = resolveMobileLoopbackUrl(environment, url);
   return routed._tag === "Open" ? { uri: routed.url } : { uri: null, reason: routed.reason };
 }
 /** The connection at this moment, for taps; rendering subscribes through usePreparedConnection. */
@@ -57,11 +144,7 @@ export function routedActionsSource(
 /** Routes a tapped URL from the environment with the connection at this moment. */
 export function routeMobileMediaUrl(environmentId: EnvironmentId, url: string) {
   const environment = readMobileMediaConnection(environmentId);
-  return resolveEnvironmentLoopbackUrl({
-    connection: environment.connection,
-    isDesktopRenderer: false,
-    url: environment.normalizeUri(url),
-  });
+  return resolveMobileLoopbackUrl(environment, environment.normalizeUri(url));
 }
 /**
  * Where this environment's loopback addresses lead now, for a source that is one; null for a
@@ -73,11 +156,7 @@ export function loopbackRouteKey(
   href: string,
 ): string | null {
   const url = environment.normalizeUri(href);
-  const routed = resolveEnvironmentLoopbackUrl({
-    connection: environment.connection,
-    isDesktopRenderer: false,
-    url,
-  });
+  const routed = resolveMobileLoopbackUrl(environment, url);
   if (routed._tag === "Unreachable") return "unreachable";
   return routed.url === url ? null : new URL(routed.url).hostname;
 }

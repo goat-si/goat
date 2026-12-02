@@ -196,5 +196,15 @@
   "94cfc8cfb77dc530": "This thread is not available on this device right now.",
   "60434ab831897ee0": "Not connected",
   "3fe9ebb2f6fd360c": "Reconnecting to {name}",
-  "0fb95f74fce8584e": "Opens environment settings"
+  "0fb95f74fce8584e": "Opens environment settings",
+  "e88c9d8769544731": "Automatic",
+  "1d54787df8a2c2f2": "Same as {mainName}",
+  "7f15dd3afd2bd8fc": "Model",
+  "c8835bc68ac01205": "Effort",
+  "b6caa3bf1b207f84": "Delivery uncertain",
+  "81ca8a49acedf36d": "Checking…",
+  "0b6e758d5b92584d": "Check",
+  "b349fe760e4cbff8": "Resend",
+  "bf5602410d695db3": "Discard",
+  "1c79d42e902ff431": "Retry"
 }

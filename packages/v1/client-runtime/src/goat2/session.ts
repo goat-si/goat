@@ -1,6 +1,8 @@
 import {
   EnvironmentId,
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   ServerConfig,
+  WS_METHODS,
   type ServerConfigStreamProviderStatusesEvent,
   type ServerProvider,
 } from "@goat/contracts";
@@ -23,9 +25,14 @@ import {
   ConnectionTransientError,
   type PreparedConnection,
 } from "../connection/model.ts";
+import { registerGoat2BotMethods } from "./botMethods.ts";
 import { registerGoat2GitMethods } from "./gitMethods.ts";
+import { registerGoat2HandoffMethods } from "./handoffMethods.ts";
+import { registerGoat2MediaMethods } from "./mediaMethods.ts";
+import { registerGoat2PrMethods } from "./prMethods.ts";
+import { registerGoat2ProjectMethods } from "./projectMethods.ts";
 import { registerGoat2Methods } from "./shellMethod.ts";
-import { subscribeGoat2ProviderStatuses } from "./providersConfig.ts";
+import { subscribeGoat2ProviderUpdates } from "./providersConfig.ts";
 import { registerGoat2SearchMethods } from "./searchMethods.ts";
 import { registerGoat2TerminalMethods } from "./terminalMethods.ts";
 import { registerGoat2UsageMethods } from "./usageMethods.ts";
@@ -84,6 +91,11 @@ export const goat2Methods: Record<
   registerGoat2TerminalMethods(),
   registerGoat2GitMethods(),
   registerGoat2SearchMethods(),
+  registerGoat2BotMethods(),
+  registerGoat2MediaMethods(),
+  registerGoat2HandoffMethods(),
+  registerGoat2PrMethods(),
+  registerGoat2ProjectMethods(),
 );
 
 export const makeGoat2RpcSession = (
@@ -135,7 +147,8 @@ export const makeGoat2RpcSession = (
     const liveProvidersRef = yield* Ref.make<{
       readonly revision: number;
       readonly providers: ReadonlyArray<ServerProvider>;
-    }>({ revision: 0, providers: [] });
+      readonly providerHandoff: boolean;
+    }>({ revision: 0, providers: [], providerHandoff: false });
     const providerUpdates = yield* PubSub.sliding<{
       readonly revision: number;
       readonly event: ServerConfigStreamProviderStatusesEvent;
@@ -145,11 +158,12 @@ export const makeGoat2RpcSession = (
       if (yield* Ref.getAndSet(providersStreamStarted, true)) return;
       yield* getHello.pipe(
         Effect.andThen(
-          subscribeGoat2ProviderStatuses(wire).pipe(
-            Stream.runForEach((event) =>
+          subscribeGoat2ProviderUpdates(wire).pipe(
+            Stream.runForEach(({ event, providerHandoff }) =>
               Ref.updateAndGet(liveProvidersRef, (current) => ({
                 revision: current.revision + 1,
                 providers: event.payload.providers,
+                providerHandoff,
               })).pipe(
                 Effect.flatMap((next) =>
                   PubSub.publish(providerUpdates, { revision: next.revision, event }),
@@ -217,6 +231,32 @@ export const makeGoat2RpcSession = (
             threadStop: true,
             threadForkWorkspace: true,
             vcsBranchStatus: true,
+            attachmentUploads: true,
+            fileAttachments: { maxUploadBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES },
+            pullRequests: true,
+            pullRequestChecks: true,
+            threadPullRequests: true,
+            threadSettlement: true,
+            threadAutoSettlement: true,
+            threadAutoSettleOptOut: true,
+            threadSnooze: true,
+            threadPinning: true,
+            threadPinReorder: true,
+            threadTitleRegeneration: true,
+            threadVisitedTracking: true,
+            projectOrganization: true,
+            commandOutputStreaming: true,
+            channelLedger: true,
+            goatBotStatus: true,
+            goatBotTaskChanges: true,
+            goatBotProfiles: true,
+            goatBotProfileEdit: true,
+            goatBotMemberModelEdit: true,
+            goatBotMembers: true,
+            goatBotNotes: true,
+            goatBotInstructions: true,
+            goatBotProfileColor: true,
+            goatBotAttachments: true,
           },
         },
         auth: {
@@ -250,11 +290,14 @@ export const makeGoat2RpcSession = (
         get(_obj, key) {
           if (typeof key !== "string") return undefined;
           return (input: unknown) => {
+            if (key === WS_METHODS.serverGetConfig) return initialConfig;
             const handler = goat2Methods[key];
             if (handler) return handler(wire, input);
             // The unknown-tag cause makes durable subscriptions wait for a new session instead of retrying.
             const reason = new Socket.SocketReadError({ cause: new Error(`Unknown request tag: ${key}`) });
-            Object.defineProperty(reason, "message", { value: `${key} is not on GOAT 2 yet` });
+            Object.defineProperty(reason, "message", {
+              value: `Method "${key}" is not supported by this host`,
+            });
             const error = new RpcClientError.RpcClientError({
               reason,
             });

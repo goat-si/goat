@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   runAtomCommand: vi.fn(),
   readAtom: vi.fn(),
   upload: vi.fn(),
+  penUploadFile: vi.fn(),
   writeFile: vi.fn(),
   deleteFile: vi.fn(),
   readBase64: vi.fn(),
@@ -56,6 +57,14 @@ vi.mock("./uuid", () => ({
   uuidv4: () => "uuid",
   randomHex: () => "0000",
 }));
+
+vi.mock("../connection/penHttpTunnel", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../connection/penHttpTunnel")>();
+  return {
+    ...actual,
+    uploadPenFile: mocks.penUploadFile,
+  };
+});
 
 vi.mock("expo-file-system", () => ({
   File: class {
@@ -804,6 +813,47 @@ describe("prepareTurnAttachments", () => {
 
     expect(result.status).toBe("abandoned");
     expect(removeCallsFor(MINTED_ID)).toBe(1);
+  });
+
+  it("routes Pen environment uploads through Pen.upload and never calls File.upload with http://pen.invalid", async () => {
+    const penTarget = {
+      _tag: "Goat2PenConnectionTarget",
+      environmentId,
+      label: "Mac Studio",
+      nodeId: "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      noisePub: "B".repeat(43),
+      relays: ["wss://relay.example"],
+      phoneKeyRef: "goat.pen.key.aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    };
+    mocks.readAtom.mockReturnValue(
+      Option.some({ target: penTarget, httpBaseUrl: "http://pen.invalid" }),
+    );
+    mocks.penUploadFile.mockReset().mockResolvedValue({
+      status: 200,
+      headers: {},
+      contentType: "application/json",
+      body: "{}",
+    });
+    const onUploadProgress = vi.fn();
+
+    const result = await prepareTurnAttachments({
+      environmentId,
+      attachments: [file],
+      onUploadProgress,
+    });
+
+    expect(result.status).toBe("ready");
+    expect(mocks.upload).not.toHaveBeenCalled();
+    expect(mocks.penUploadFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        target: penTarget,
+        path: "/api/attachments/upload/signed",
+        sourcePath: file.fileUri,
+        method: "POST",
+        headers: { "Content-Type": "application/pdf" },
+      }),
+    );
+    expect(onUploadProgress).toHaveBeenCalledWith(file.id, 1);
   });
 });
 

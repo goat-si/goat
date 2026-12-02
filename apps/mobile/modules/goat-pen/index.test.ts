@@ -2,12 +2,14 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 const mock = vi.hoisted(() => ({
   newIdentity: vi.fn().mockResolvedValue({ noiseKey: "A".repeat(43), noisePub: "A".repeat(43) }), openSocket: vi.fn().mockResolvedValue("socket"), pair: vi.fn().mockResolvedValue({}), noisePubFromKey: vi.fn(), sendText: vi.fn().mockResolvedValue(undefined), closeSocket: vi.fn().mockResolvedValue(undefined), cancelOpen: vi.fn().mockResolvedValue(undefined),
+  fetchToSink: vi.fn().mockResolvedValue({ status: 200, headers: { "content-type": "application/octet-stream" }, contentType: "application/octet-stream", bytesWritten: 42 }),
+  upload: vi.fn().mockResolvedValue({ status: 200, headers: { "content-type": "application/json" }, contentType: "application/json", body: "{\"ok\":true}" }),
   allowedRelays: vi.fn().mockResolvedValue(["wss://relay.example"]),
-  listeners: new Map<string, (event: any) => void>(),
+  listeners: new Map<string, (event: unknown) => void>(),
 }));
 vi.mock("expo", () => ({ requireNativeModule: () => ({
   ...mock,
-  addListener: (name: string, listener: (event: any) => void) => { mock.listeners.set(name, listener); return { remove() { mock.listeners.delete(name); } }; },
+  addListener: (name: string, listener: (event: unknown) => void) => { mock.listeners.set(name, listener); return { remove() { mock.listeners.delete(name); } }; },
 }) }));
 import {
   BACKPRESSURE_CHUNK_BYTES,
@@ -19,6 +21,7 @@ import {
   allowedRelays,
   cancelOpen,
   closeSocket,
+  fetchToSink,
   getSocketBackpressure,
   isMachineSocketCapEnforced,
   newIdentity,
@@ -29,6 +32,7 @@ import {
   pair,
   sendText,
   setEnforceMachineSocketCap,
+  upload,
 } from "./index";
 const options = { noiseKey: "A".repeat(43), nodeId: "node", noisePub: "A".repeat(43), relays: ["wss://relay"], service: "goat2", path: "/ws", timeoutMs: 1000, requestId: "r1" };
 describe("Pen native wrapper", () => {
@@ -195,5 +199,69 @@ describe("Pen native wrapper", () => {
     expect(() => closeSocket("s", 1000, "é".repeat(62))).toThrow(RangeError);
     expect(() => closeSocket("s", 4000, "é".repeat(61) + "a")).not.toThrow();
     expect(() => closeSocket("s", 3000, "")).not.toThrow();
+  });
+  it("validates fetchToSink options and forwards sanitized requests to native", async () => {
+    const fetchResult = await fetchToSink({
+      ...options,
+      requestId: "fetch-1",
+      path: "/api/assets/tok/photo.png?v=1",
+      sinkPath: "/cache/photo.png",
+      headers: { Accept: "image/png" },
+      maxBytes: 1024 * 1024,
+    });
+    expect(fetchResult).toEqual({
+      status: 200,
+      headers: { "content-type": "application/octet-stream" },
+      contentType: "application/octet-stream",
+      bytesWritten: 42,
+    });
+    expect(mock.fetchToSink).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: "GET",
+        path: "/api/assets/tok/photo.png?v=1",
+        sinkPath: "/cache/photo.png",
+        headers: { Accept: "image/png" },
+        maxBytes: 1024 * 1024,
+      }),
+    );
+
+    expect(() => fetchToSink({ ...options, requestId: "f-bad-1", path: "//evil/x", sinkPath: "/tmp/a" })).toThrow(TypeError);
+    expect(() => fetchToSink({ ...options, requestId: "f-bad-2", path: "/ok\r\nX: 1", sinkPath: "/tmp/a" })).toThrow(TypeError);
+    expect(() => fetchToSink({ ...options, requestId: "f-bad-3", path: "/ok", sinkPath: "" })).toThrow(TypeError);
+    expect(() => fetchToSink({ ...options, requestId: "f-bad-4", path: "/ok", sinkPath: "/tmp/a", maxBytes: 0 })).toThrow(RangeError);
+    expect(() => fetchToSink({ ...options, requestId: "f-bad-5", path: "/ok", sinkPath: "/tmp/a", headers: { Host: "spoof" } })).toThrow(TypeError);
+    expect(() => fetchToSink({ ...options, requestId: "f-bad-6", path: "/ok", sinkPath: "/tmp/a", headers: { "X-Ok": "a\nb" } })).toThrow(TypeError);
+  });
+  it("validates upload options, rejects conflicting payload sources, and tracks in-flight requestId", async () => {
+    const uploadResult = await upload({
+      ...options,
+      requestId: "upload-1",
+      method: "POST",
+      path: "/api/attachments/upload",
+      sourcePath: "/cache/file.pdf",
+      headers: { "Content-Type": "application/pdf" },
+    });
+    expect(uploadResult.status).toBe(200);
+    expect(mock.upload).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: "POST",
+        path: "/api/attachments/upload",
+        sourcePath: "/cache/file.pdf",
+        headers: { "Content-Type": "application/pdf" },
+      }),
+    );
+
+    expect(() => upload({ ...options, requestId: "u-bad-1", path: "relative", bodyText: "hi" })).toThrow(TypeError);
+    expect(() => upload({ ...options, requestId: "u-bad-2", path: "/ok", sourcePath: "/a", bodyText: "hi" })).toThrow(TypeError);
+    expect(() => upload({ ...options, requestId: "u-bad-3", path: "/ok", sourcePath: "/a\0b" })).toThrow(TypeError);
+    expect(() => upload({ ...options, requestId: "u-bad-4", path: "/ok", headers: { "Transfer-Encoding": "chunked" }, bodyText: "hi" })).toThrow(TypeError);
+    expect(() => upload({ ...options, requestId: "u-bad-5", path: "/ok", headers: { "Bad Name": "v" }, bodyText: "hi" })).toThrow(TypeError);
+
+    let resolveUpload!: (value: { status: number; headers: Record<string, string>; contentType: string; body: string }) => void;
+    mock.upload.mockReturnValueOnce(new Promise((done) => { resolveUpload = done; }));
+    const inFlightUpload = upload({ ...options, requestId: "dup-http", path: "/api/voice/transcribe", bodyText: "{}" });
+    expect(() => fetchToSink({ ...options, requestId: "dup-http", path: "/api/assets/1", sinkPath: "/tmp/a" })).toThrow(/requestId/);
+    resolveUpload({ status: 200, headers: {}, contentType: "application/json", body: "{}" });
+    await inFlightUpload;
   });
 });

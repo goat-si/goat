@@ -13,6 +13,35 @@ export interface NodeOptions {
 }
 export interface PairOptions extends NodeOptions { inviteSecret: string }
 export interface SocketOptions extends NodeOptions { path: string; purpose?: SocketPurpose }
+export type HttpFetchMethod = "GET" | "HEAD";
+export type HttpUploadMethod = "POST" | "PUT" | "PATCH";
+export interface FetchToSinkOptions extends NodeOptions {
+  method?: HttpFetchMethod;
+  path: string;
+  headers?: Record<string, string>;
+  sinkPath: string;
+  maxBytes?: number;
+}
+export interface FetchToSinkResult {
+  status: number;
+  headers: Record<string, string>;
+  contentType: string;
+  bytesWritten: number;
+}
+export interface UploadOptions extends NodeOptions {
+  method?: HttpUploadMethod;
+  path: string;
+  headers?: Record<string, string>;
+  sourcePath?: string;
+  bodyBase64?: string;
+  bodyText?: string;
+}
+export interface UploadResult {
+  status: number;
+  headers: Record<string, string>;
+  contentType: string;
+  body: string;
+}
 export interface SocketMessage { socketId: string; text: string }
 export interface SocketClose { socketId: string; code: number; reason: string; clean: boolean; error?: string }
 type Subscription = { remove(): void };
@@ -28,6 +57,8 @@ interface NativePen {
   openSocket(options: NativeSocketOptions): Promise<string>;
   sendText(id: string, text: string): Promise<void>;
   closeSocket(id: string, code: number, reason: string): Promise<void>;
+  fetchToSink(options: FetchToSinkOptions): Promise<FetchToSinkResult>;
+  upload(options: UploadOptions): Promise<UploadResult>;
   addListener(event: "onSocketMessage", listener: (value: SocketMessage) => void): Subscription;
   addListener(event: "onSocketClose", listener: (value: SocketClose) => void): Subscription;
 }
@@ -114,6 +145,111 @@ export function isMachineSocketCapEnforced(): boolean {
 
 export function setEnforceMachineSocketCap(enabled: boolean): void {
   enforceMachineSocketCap = enabled;
+}
+
+const MAX_HTTP_FETCH_BYTES = 256 * 1024 * 1024;
+const HTTP_HEADER_TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const FORBIDDEN_HTTP_HEADERS = new Set([
+  "host",
+  "transfer-encoding",
+  "content-length",
+  "connection",
+  "upgrade",
+  "proxy-connection",
+  "te",
+]);
+
+function checkHttpPath(path: string): void {
+  if (
+    typeof path !== "string" ||
+    !path.startsWith("/") ||
+    path.startsWith("//") ||
+    /[\r\n\0]/.test(path)
+  ) {
+    throw new TypeError("invalid path");
+  }
+}
+
+function checkFilePath(value: string, label: string): void {
+  if (typeof value !== "string" || value.trim() === "" || /[\r\n\0]/.test(value)) {
+    throw new TypeError(`invalid ${label}`);
+  }
+}
+
+function sanitizeHttpHeaders(headers: Record<string, string> | undefined): Record<string, string> | undefined {
+  if (headers === undefined) return undefined;
+  const clean: Record<string, string> = {};
+  for (const [name, value] of Object.entries(headers)) {
+    if (!HTTP_HEADER_TOKEN.test(name)) {
+      throw new TypeError(`invalid header name: ${name}`);
+    }
+    if (FORBIDDEN_HTTP_HEADERS.has(name.toLowerCase())) {
+      throw new TypeError(`forbidden header name: ${name}`);
+    }
+    if (typeof value !== "string" || /[\r\n\0]/.test(value)) {
+      throw new TypeError(`invalid header value for ${name}`);
+    }
+    clean[name] = value;
+  }
+  return clean;
+}
+
+export function fetchToSink(options: FetchToSinkOptions): Promise<FetchToSinkResult> {
+  checkNode(options);
+  checkHttpPath(options.path);
+  checkFilePath(options.sinkPath, "sinkPath");
+  const method = options.method ?? "GET";
+  if (method !== "GET" && method !== "HEAD") {
+    throw new TypeError("fetchToSink method must be GET or HEAD");
+  }
+  if (
+    options.maxBytes !== undefined &&
+    (!Number.isInteger(options.maxBytes) || options.maxBytes < 1 || options.maxBytes > MAX_HTTP_FETCH_BYTES)
+  ) {
+    throw new RangeError(`maxBytes must be 1..${MAX_HTTP_FETCH_BYTES}`);
+  }
+  const headers = sanitizeHttpHeaders(options.headers);
+  return open(options.requestId, () =>
+    native.fetchToSink({
+      ...options,
+      method,
+      ...(headers !== undefined ? { headers } : {}),
+    }),
+  );
+}
+
+export function upload(options: UploadOptions): Promise<UploadResult> {
+  checkNode(options);
+  checkHttpPath(options.path);
+  const method = options.method ?? "POST";
+  if (method !== "POST" && method !== "PUT" && method !== "PATCH") {
+    throw new TypeError("upload method must be POST, PUT, or PATCH");
+  }
+  const payloadKinds = [
+    options.sourcePath !== undefined,
+    options.bodyBase64 !== undefined,
+    options.bodyText !== undefined,
+  ].filter(Boolean).length;
+  if (payloadKinds > 1) {
+    throw new TypeError("specify at most one of sourcePath, bodyBase64, or bodyText");
+  }
+  if (options.sourcePath !== undefined) {
+    checkFilePath(options.sourcePath, "sourcePath");
+  }
+  if (options.bodyBase64 !== undefined && typeof options.bodyBase64 !== "string") {
+    throw new TypeError("bodyBase64 must be a string");
+  }
+  if (options.bodyText !== undefined && typeof options.bodyText !== "string") {
+    throw new TypeError("bodyText must be a string");
+  }
+  const headers = sanitizeHttpHeaders(options.headers);
+  return open(options.requestId, () =>
+    native.upload({
+      ...options,
+      method,
+      ...(headers !== undefined ? { headers } : {}),
+    }),
+  );
 }
 
 export function openSocket(options: SocketOptions) {

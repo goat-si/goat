@@ -1,0 +1,179 @@
+import {
+  AssetAttachmentNotFoundError,
+  AssetPreviewTypeValidationError,
+  AssetWorkspaceAssetInspectionError,
+  AssetWorkspaceAssetNotFoundError,
+  AssetWorkspaceContextNotFoundError,
+  AssetWorkspacePathValidationError,
+  AttachmentUploadSigningKeyError,
+  WS_METHODS,
+  type AssetAccessError,
+  type AssetCreateUrlInput,
+  type AssetCreateUrlResult,
+  type AssetResource,
+  type AttachmentCreateUploadUrlInput,
+  type AttachmentCreateUploadUrlResult,
+} from "@goat/contracts";
+import type { AttachmentImageMimeType } from "@goat2/contracts-rs";
+import * as Effect from "effect/Effect";
+import {
+  getGoat2AttachmentThread,
+  getGoat2ThreadCwd,
+  type Goat2Wire,
+} from "./threadRegistry.ts";
+import { Goat2CommandError } from "./wire.ts";
+
+function mapAssetError(resource: AssetResource, error: unknown): AssetAccessError {
+  if (error instanceof Goat2CommandError) {
+    if (error.code === "not_found") {
+      if (resource._tag === "attachment") {
+        return new AssetAttachmentNotFoundError({ resource });
+      }
+      return new AssetWorkspaceAssetNotFoundError({ resource });
+    }
+    if (error.reason === "outside_workspace" || error.reason === "workspace_path_outside_root") {
+      return new AssetWorkspacePathValidationError({ resource, cause: error });
+    }
+    if (error.reason === "unsupported_media_type" || error.reason === "unsupported_preview_type") {
+      return new AssetPreviewTypeValidationError({ resource });
+    }
+  }
+  return new AssetWorkspaceAssetInspectionError({ resource, cause: error });
+}
+
+export function createGoat2AssetUrl(
+  wire: Goat2Wire,
+  input: AssetCreateUrlInput,
+): Effect.Effect<AssetCreateUrlResult, AssetAccessError> {
+  const { resource } = input;
+  if (resource._tag === "attachment") {
+    const threadId = getGoat2AttachmentThread(wire, resource.attachmentId);
+    if (threadId === undefined) {
+      return Effect.fail(new AssetAttachmentNotFoundError({ resource }));
+    }
+    return wire
+      .command({
+        type: "create_asset_url",
+        threadId,
+        attachmentId: resource.attachmentId,
+      })
+      .pipe(
+        Effect.flatMap((value) => {
+          const asset = value?.assetUrl;
+          if (!asset) return Effect.fail(new AssetAttachmentNotFoundError({ resource }));
+          return Effect.succeed<AssetCreateUrlResult>({
+            relativeUrl: asset.relativeUrl,
+            expiresAt: asset.expiresAt,
+          });
+        }),
+        Effect.mapError((error) =>
+          error instanceof AssetAttachmentNotFoundError ? error : mapAssetError(resource, error),
+        ),
+      );
+  }
+
+  if (resource._tag === "draft-workspace-file") {
+    return wire
+      .command({
+        type: "workspace_asset_url",
+        cwd: resource.cwd,
+        relativePath: resource.path,
+      })
+      .pipe(
+        Effect.flatMap((value) => {
+          const asset = value?.assetUrl;
+          if (!asset) return Effect.fail(new AssetWorkspaceAssetNotFoundError({ resource }));
+          return Effect.succeed<AssetCreateUrlResult>({
+            relativeUrl: asset.relativeUrl,
+            expiresAt: asset.expiresAt,
+            sourcePath: resource.path,
+          });
+        }),
+        Effect.mapError((error) =>
+          error instanceof AssetWorkspaceAssetNotFoundError
+            ? error
+            : mapAssetError(resource, error),
+        ),
+      );
+  }
+
+  if (resource._tag === "workspace-file" || resource._tag === "media-file") {
+    const cwd = getGoat2ThreadCwd(wire, resource.threadId);
+    if (cwd === undefined) {
+      return Effect.fail(new AssetWorkspaceContextNotFoundError({ resource }));
+    }
+    return wire
+      .command({
+        type: "workspace_asset_url",
+        cwd,
+        relativePath: resource.path,
+      })
+      .pipe(
+        Effect.flatMap((value) => {
+          const asset = value?.assetUrl;
+          if (!asset) return Effect.fail(new AssetWorkspaceAssetNotFoundError({ resource }));
+          return Effect.succeed<AssetCreateUrlResult>({
+            relativeUrl: asset.relativeUrl,
+            expiresAt: asset.expiresAt,
+            sourcePath: resource.path,
+          });
+        }),
+        Effect.mapError((error) =>
+          error instanceof AssetWorkspaceAssetNotFoundError
+            ? error
+            : mapAssetError(resource, error),
+        ),
+      );
+  }
+
+  return Effect.fail(new AssetPreviewTypeValidationError({ resource }));
+}
+
+export function createGoat2AttachmentUploadUrl(
+  wire: Goat2Wire,
+  input: AttachmentCreateUploadUrlInput,
+): Effect.Effect<AttachmentCreateUploadUrlResult, AttachmentUploadSigningKeyError> {
+  const attachment =
+    input.type === "file"
+      ? {
+          type: "file" as const,
+          name: input.name,
+          mimeType: input.mimeType,
+          sizeBytes: input.sizeBytes,
+        }
+      : {
+          type: "image" as const,
+          name: input.name,
+          mimeType: input.mimeType as AttachmentImageMimeType,
+          sizeBytes: input.sizeBytes,
+        };
+  return wire.command({ type: "create_attachment_upload_url", attachment }).pipe(
+    Effect.flatMap((value) => {
+      const upload = value?.attachmentUpload;
+      if (!upload) {
+        return Effect.fail(
+          new AttachmentUploadSigningKeyError({
+            cause: new Error("Host did not return attachment upload URL"),
+          }),
+        );
+      }
+      return Effect.succeed<AttachmentCreateUploadUrlResult>({
+        attachmentId: upload.attachmentId,
+        relativeUrl: upload.relativeUrl,
+        expiresAt: upload.expiresAt,
+      });
+    }),
+    Effect.mapError((error) =>
+      error instanceof AttachmentUploadSigningKeyError
+        ? error
+        : new AttachmentUploadSigningKeyError({ cause: error }),
+    ),
+  );
+}
+
+export const registerGoat2MediaMethods = () => ({
+  [WS_METHODS.assetsCreateUrl]: (wire: Goat2Wire, input: unknown) =>
+    createGoat2AssetUrl(wire, input as AssetCreateUrlInput),
+  [WS_METHODS.attachmentsCreateUploadUrl]: (wire: Goat2Wire, input: unknown) =>
+    createGoat2AttachmentUploadUrl(wire, input as AttachmentCreateUploadUrlInput),
+});

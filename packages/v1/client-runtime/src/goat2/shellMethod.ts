@@ -14,6 +14,12 @@ import {
 } from "@goat/contracts";
 import type { CardCursor, DecisionItem, MachineRef, Project, ThreadCard } from "@goat2/contracts-rs";
 import { Cause, DateTime, Effect, Exit, Queue, Stream } from "effect";
+import {
+  applyGoat2BotChanged,
+  applyGoat2BotRemoved,
+  clearGoat2Bots,
+  notifyGoat2BotTaskChange,
+} from "./botMethods.ts";
 import { dispatchGoat2Command, forkGoat2Thread, getGoat2TurnItem, launchGoat2Thread } from "./commandMethod.ts";
 import { registerGoat2DecisionMethods } from "./decisionMethod.ts";
 import type { HostFrame } from "./frames.ts";
@@ -24,6 +30,12 @@ import {
   subscribeGoat2Thread,
   type LoadEarlierGoat2ThreadHistoryInput,
 } from "./threadMethod.ts";
+import {
+  recordGoat2ProjectRoot,
+  recordGoat2ThreadCardMeta,
+  removeGoat2ProjectRoot,
+  removeGoat2ThreadMeta,
+} from "./threadRegistry.ts";
 import { Goat2SubscriptionError, Goat2WireClosedError, type makeGoat2Wire } from "./wire.ts";
 
 export const CARD_UPDATE_BATCH_MS = 250;
@@ -589,6 +601,12 @@ export function subscribeGoat2Shell(
               const nextProjects = new Map<string, OrchestrationProjectShell>(
                 realProjectShells(signal.frame.projects as Array<Project>).map((p) => [p.id, p]),
               );
+              for (const [id] of realProjects) {
+                if (!nextProjects.has(id)) removeGoat2ProjectRoot(wire, id);
+              }
+              for (const [id, p] of nextProjects) {
+                recordGoat2ProjectRoot(wire, id, p.workspaceRoot);
+              }
               if (live) {
                 for (const [id, p] of realProjects) {
                   if (!nextProjects.has(id)) out.push({ kind: "project.removed", sequence: next(), projectId: p.id });
@@ -655,11 +673,18 @@ export function subscribeGoat2Shell(
                 folders.clear();
                 cardFolder.clear();
                 folderShells.clear();
+                clearGoat2Bots(wire);
                 lastCursor = null;
                 caughtUp = false;
                 live = false;
                 wasReset = true;
                 saveCursorStore();
+                return;
+              } else if (f.type === "bot_changed") {
+                applyGoat2BotChanged(wire, f.bot);
+                return;
+              } else if (f.type === "bot_removed") {
+                applyGoat2BotRemoved(wire, f.botId);
                 return;
               } else if (f.type === "cards_caught_up") {
                 if (live) {
@@ -677,6 +702,16 @@ export function subscribeGoat2Shell(
                 const previous = cards.get(key);
                 if (previous && previous.cardSeq > f.card.cardSeq) return;
                 cards.set(key, f.card);
+                if (!f.card.machine) {
+                  recordGoat2ThreadCardMeta(wire, {
+                    threadId: f.card.id,
+                    appliedSeq: f.card.appliedSeq,
+                    cwd: f.card.engine.cwd,
+                    projectId: f.card.projectId,
+                    ...(f.card.openAsks !== undefined ? { openAsks: f.card.openAsks } : {}),
+                  });
+                  if (f.card.botId !== null) notifyGoat2BotTaskChange(wire);
+                }
                 if (live) {
                   dirtyCardIds.add(key);
                   scheduleCardFlush();
@@ -689,6 +724,7 @@ export function subscribeGoat2Shell(
                 const previous = cards.get(key);
                 if (!previous) return;
                 cards.delete(key);
+                if (!f.machine) removeGoat2ThreadMeta(wire, f.threadId);
                 if (live) {
                   dirtyCardIds.add(key);
                   scheduleCardFlush();

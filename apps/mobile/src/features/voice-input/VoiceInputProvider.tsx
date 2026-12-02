@@ -39,8 +39,6 @@ import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "../../state/
 import { getNativeShowcaseScene } from "../showcase/nativeShowcaseScene";
 import {
   VOICE_RECORDING_LIMIT_SECONDS,
-  createRemoteVoiceTranscriber,
-  transcribeLocalModelEffect,
   VoiceTranscriptionError,
   throwIfVoiceTranscriptionAborted,
   voiceInputBlocksSubmission,
@@ -52,7 +50,10 @@ import { VoiceInputSession } from "./voiceInputSession";
 import { createEnvironmentWavTranscriber } from "./environmentWavTranscriber";
 import { voiceGrantAtom } from "./voiceGrant";
 import { voiceRequestContextsAtom } from "./voiceEnvironment";
-import { runMobileSpeechRequest } from "./mobileSpeechRequest";
+import {
+  createMobileRemoteVoiceTranscriber,
+  transcribeMobileLocalModel,
+} from "./mobileSpeechRequest";
 import { sessionHasScope, useEnvironmentScope, usePreparedConnection } from "../../state/session";
 import {
   acquireAudioSession,
@@ -196,19 +197,14 @@ function useVoiceInputRuntime() {
               return file.bytes();
             },
             upload: async (context, audio, signal, canSendAudio) =>
-              (
-                await runMobileSpeechRequest(
-                  transcribeLocalModelEffect(context, audio, canSendAudio),
-                  signal,
-                )
-              ).text,
+              (await transcribeMobileLocalModel(context, audio, signal, canSendAudio)).text,
           });
         }
         const target = session?.currentTarget;
         const environmentId = target?.environmentId;
         const remote =
           Platform.OS === "ios" && environmentId
-            ? createRemoteVoiceTranscriber({
+            ? createMobileRemoteVoiceTranscriber({
                 locale: Intl.DateTimeFormat().resolvedOptions().locale,
                 providerInstanceId: target.providerInstanceId,
                 cwd: target.cwd,

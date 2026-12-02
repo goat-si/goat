@@ -783,3 +783,52 @@ it("does not request camera permission on mount and requests it only when tappin
   });
   expect(harness.requestCameraPermission).toHaveBeenCalledOnce();
 });
+
+it("honors params.pen from goat2://pair?pen=<payload> in production, dials into the 6-digit SAS code card, and avoids duplicate dials on re-render", async () => {
+  let emitView: ((view: { tag: string; [key: string]: unknown }) => void) | undefined;
+  const pairDeferred = Promise.withResolvers<{ tag: "paired"; deviceId: string | null }>();
+  const pairFn = vi.fn(() => pairDeferred.promise);
+  const identifiedFn = vi.fn(async () => "completed" as const);
+
+  // Set up createMobilePenPairing before setup() mounts with params.pen so the deep-link effect dials immediately.
+  using screen = setup({ intent: "add-server" }, false);
+  harness.createMobilePenPairing.mockImplementationOnce(
+    async (show: (view: { tag: string; [key: string]: unknown }) => void) => {
+      emitView = show;
+      return { pair: pairFn, identified: identifiedFn };
+    },
+  );
+
+  const penToken = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-";
+  await act(async () => {
+    screen.rerender({ intent: "add-server", pen: penToken });
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  expect(harness.createMobilePenPairing).toHaveBeenCalledOnce();
+  expect(pairFn).toHaveBeenCalledWith(`goat2://pair?pen=${penToken}`);
+  expect(harness.connect).not.toHaveBeenCalled();
+
+  // Re-rendering with the same params must not trigger a duplicate dial.
+  await act(async () => {
+    screen.rerender({ intent: "add-server", pen: penToken });
+    await Promise.resolve();
+  });
+  expect(harness.createMobilePenPairing).toHaveBeenCalledOnce();
+
+  act(() => emitView?.({ tag: "code", code: "619402" }));
+  expect(screen.container.textContent).toContain("619 402");
+});
+
+it("shows a calm error without dialing when params.pen is malformed", async () => {
+  using screen = setup({ intent: "add-server" }, false);
+  await act(async () => {
+    screen.rerender({ intent: "add-server", pen: "not a valid pen payload!!" });
+    await Promise.resolve();
+  });
+
+  expect(harness.createMobilePenPairing).not.toHaveBeenCalled();
+  expect(harness.connect).not.toHaveBeenCalled();
+  expect(screen.container.textContent).toContain("Invalid pairing link");
+});

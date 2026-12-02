@@ -36,6 +36,18 @@ vi.mock("expo-modules-core", () => ({
 }));
 vi.mock("@react-navigation/native", () => ({ useNavigation: vi.fn() }));
 
+const refreshHarness = vi.hoisted(() => ({
+  refreshSnapshot: vi.fn(),
+}));
+
+vi.mock("@effect/atom-react", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@effect/atom-react")>();
+  return {
+    ...actual,
+    useAtomRefresh: () => refreshHarness.refreshSnapshot,
+  };
+});
+
 vi.mock("../../state/queries", () => ({
   useThreadSearch: vi.fn(),
   useComposerPathSearch: () => ({ entries: [], isPending: false }),
@@ -377,6 +389,43 @@ it("/ ranks a skill whose name matches exactly above skills that only mention it
     await act(async () => root.render(createElement(Probe)));
 
     expect(observed.menu?.items[0]?.id).toBe("skill:review");
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("does not trigger refreshWorkspaceSnapshot on every keystroke in draftMessage", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  refreshHarness.refreshSnapshot.mockClear();
+  let setDraftExternal: ((value: string) => void) | null = null;
+  function Probe() {
+    const [draft, setDraft] = useState("");
+    setDraftExternal = setDraft;
+    useComposerCommandMenu({
+      draftMessage: draft,
+      ownerKey: "draft-keystroke-test",
+      environmentId: null,
+      projectCwd: null,
+      selectedProviderStatus: null,
+      hasThread: true,
+      hasCompactableConversation: false,
+      onChangeDraftMessage: setDraft,
+      onOpenModelPicker: vi.fn(),
+    });
+    return null;
+  }
+
+  const root = createRoot(document.createElement("div"));
+  try {
+    await act(async () => root.render(createElement(Probe)));
+    const initialCalls = refreshHarness.refreshSnapshot.mock.calls.length;
+    expect(initialCalls).toBe(1);
+
+    for (const next of ["h", "he", "hel", "hell", "hello", "hello world"]) {
+      await act(async () => setDraftExternal?.(next));
+    }
+    expect(refreshHarness.refreshSnapshot).toHaveBeenCalledTimes(initialCalls);
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();

@@ -1,0 +1,230 @@
+import type { RequestOpened } from "@goat2/contracts-rs";
+import type * as Effect from "effect/Effect";
+import type { makeGoat2Wire } from "./wire.ts";
+
+export type Goat2Wire = Effect.Success<ReturnType<typeof makeGoat2Wire>>;
+
+export interface Goat2SubagentRecord {
+  readonly subagentId: string;
+  readonly origin: "provider_native" | "app_owned";
+  readonly driver: string;
+  readonly childThreadId: string | null;
+  readonly runId: string | null;
+}
+
+export interface Goat2ThreadContext {
+  appliedSeq: number;
+  cwd: string;
+  projectId: string | null;
+  openAsks: number;
+  queuedInputIds: Array<string>;
+  checkpointTurns: Map<string, number>;
+  subagents: Map<string, Goat2SubagentRecord>;
+  openRequests: Map<string, RequestOpened>;
+}
+
+interface WireRegistry {
+  readonly threads: Map<string, Goat2ThreadContext>;
+  readonly projectRoots: Map<string, string>;
+  readonly attachmentThreads: Map<string, string>;
+}
+
+const wireRegistries = new WeakMap<Goat2Wire, WireRegistry>();
+
+function registryFor(wire: Goat2Wire): WireRegistry {
+  let reg = wireRegistries.get(wire);
+  if (reg === undefined) {
+    reg = {
+      threads: new Map(),
+      projectRoots: new Map(),
+      attachmentThreads: new Map(),
+    };
+    wireRegistries.set(wire, reg);
+  }
+  return reg;
+}
+
+function threadEntryFor(wire: Goat2Wire, threadId: string): Goat2ThreadContext {
+  const reg = registryFor(wire);
+  let entry = reg.threads.get(threadId);
+  if (entry === undefined) {
+    entry = {
+      appliedSeq: 0,
+      cwd: "",
+      projectId: null,
+      openAsks: 0,
+      queuedInputIds: [],
+      checkpointTurns: new Map(),
+      subagents: new Map(),
+      openRequests: new Map(),
+    };
+    reg.threads.set(threadId, entry);
+  }
+  return entry;
+}
+
+export function recordGoat2ThreadCardMeta(
+  wire: Goat2Wire,
+  input: {
+    readonly threadId: string;
+    readonly appliedSeq: number;
+    readonly cwd: string;
+    readonly projectId: string | null;
+    readonly openAsks?: number;
+  },
+): void {
+  const entry = threadEntryFor(wire, input.threadId);
+  if (input.appliedSeq > entry.appliedSeq) entry.appliedSeq = input.appliedSeq;
+  if (input.cwd.trim().length > 0) entry.cwd = input.cwd;
+  entry.projectId = input.projectId;
+  if (input.openAsks !== undefined) entry.openAsks = input.openAsks;
+}
+
+export function removeGoat2ThreadMeta(wire: Goat2Wire, threadId: string): void {
+  registryFor(wire).threads.delete(threadId);
+}
+
+export function recordGoat2ThreadSeq(wire: Goat2Wire, threadId: string, seq: number): void {
+  const entry = threadEntryFor(wire, threadId);
+  if (seq > entry.appliedSeq) entry.appliedSeq = seq;
+}
+
+export function getGoat2ThreadSeq(wire: Goat2Wire, threadId: string): number | undefined {
+  const seq = wireRegistries.get(wire)?.threads.get(threadId)?.appliedSeq;
+  return seq !== undefined && seq > 0 ? seq : undefined;
+}
+
+export function recordGoat2ThreadQueue(
+  wire: Goat2Wire,
+  threadId: string,
+  queuedInputIds: ReadonlyArray<string>,
+): void {
+  threadEntryFor(wire, threadId).queuedInputIds = [...queuedInputIds];
+}
+
+export function getGoat2ThreadQueue(wire: Goat2Wire, threadId: string): ReadonlyArray<string> {
+  return wireRegistries.get(wire)?.threads.get(threadId)?.queuedInputIds ?? [];
+}
+
+export function recordGoat2CheckpointTurn(
+  wire: Goat2Wire,
+  threadId: string,
+  checkpointId: string,
+  turn: number,
+): void {
+  threadEntryFor(wire, threadId).checkpointTurns.set(checkpointId, turn);
+}
+
+export function getGoat2CheckpointTurn(
+  wire: Goat2Wire,
+  threadId: string,
+  checkpointId: string,
+): number | undefined {
+  return wireRegistries.get(wire)?.threads.get(threadId)?.checkpointTurns.get(checkpointId);
+}
+
+export function recordGoat2Subagent(
+  wire: Goat2Wire,
+  threadId: string,
+  record: Goat2SubagentRecord,
+): void {
+  threadEntryFor(wire, threadId).subagents.set(record.subagentId, record);
+}
+
+export function getGoat2Subagent(
+  wire: Goat2Wire,
+  threadId: string,
+  subagentId: string,
+): Goat2SubagentRecord | undefined {
+  return wireRegistries.get(wire)?.threads.get(threadId)?.subagents.get(subagentId);
+}
+
+export function recordGoat2OpenRequest(
+  wire: Goat2Wire,
+  threadId: string,
+  request: RequestOpened,
+): void {
+  threadEntryFor(wire, threadId).openRequests.set(request.requestId, request);
+}
+
+export function clearGoat2OpenRequest(
+  wire: Goat2Wire,
+  threadId: string,
+  requestId: string,
+): void {
+  wireRegistries.get(wire)?.threads.get(threadId)?.openRequests.delete(requestId);
+}
+
+export function getGoat2OpenRequest(
+  wire: Goat2Wire,
+  threadId: string,
+  requestId: string,
+): RequestOpened | undefined {
+  return wireRegistries.get(wire)?.threads.get(threadId)?.openRequests.get(requestId);
+}
+
+export function recordGoat2ProjectRoot(
+  wire: Goat2Wire,
+  projectId: string,
+  workspaceRoot: string,
+): void {
+  if (workspaceRoot.trim().length > 0) {
+    registryFor(wire).projectRoots.set(projectId, workspaceRoot);
+  }
+}
+
+export function removeGoat2ProjectRoot(wire: Goat2Wire, projectId: string): void {
+  wireRegistries.get(wire)?.projectRoots.delete(projectId);
+}
+
+export function getGoat2ProjectRoot(wire: Goat2Wire, projectId: string): string | undefined {
+  const explicit = wireRegistries.get(wire)?.projectRoots.get(projectId);
+  if (explicit !== undefined) return explicit;
+  if (projectId.startsWith("goat2-folder:")) {
+    const rest = projectId.slice("goat2-folder:".length).trim();
+    return rest.length > 0 ? rest : undefined;
+  }
+  return undefined;
+}
+
+export function getGoat2ThreadCwd(wire: Goat2Wire, threadId: string): string | undefined {
+  const entry = wireRegistries.get(wire)?.threads.get(threadId);
+  if (!entry) return undefined;
+  if (entry.cwd.trim().length > 0) return entry.cwd;
+  if (entry.projectId !== null) return getGoat2ProjectRoot(wire, entry.projectId);
+  return undefined;
+}
+
+export function findGoat2ThreadIdByCwd(wire: Goat2Wire, cwd: string): string | undefined {
+  const normalized = cwd.trim();
+  if (normalized.length === 0) return undefined;
+  const reg = wireRegistries.get(wire);
+  if (!reg) return undefined;
+  for (const [threadId, entry] of reg.threads) {
+    if (entry.cwd === normalized) return threadId;
+  }
+  return undefined;
+}
+
+export function getGoat2ThreadOpenAsks(wire: Goat2Wire, threadId: string): number {
+  return wireRegistries.get(wire)?.threads.get(threadId)?.openAsks ?? 0;
+}
+
+export function getGoat2KnownThreadIds(wire: Goat2Wire): ReadonlyArray<string> {
+  const reg = wireRegistries.get(wire);
+  return reg ? [...reg.threads.keys()] : [];
+}
+
+export function recordGoat2AttachmentThread(
+  wire: Goat2Wire,
+  attachmentId: string,
+  threadId: string,
+): void {
+  if (attachmentId.trim().length > 0 && threadId.trim().length > 0) {
+    registryFor(wire).attachmentThreads.set(attachmentId, threadId);
+  }
+}
+
+export function getGoat2AttachmentThread(wire: Goat2Wire, attachmentId: string): string | undefined {
+  return wireRegistries.get(wire)?.attachmentThreads.get(attachmentId);
+}

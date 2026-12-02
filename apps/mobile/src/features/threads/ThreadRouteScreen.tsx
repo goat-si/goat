@@ -121,6 +121,7 @@ import { openSettings } from "../settings/settings-navigation";
 import { ThreadInspectorHeader, ThreadInspectorPreview } from "./thread-inspector-preview";
 import { routeThreadIdentity } from "./thread-inspector-navigation";
 import { useOpenThreadStatusAnnouncements } from "./useOpenThreadStatusAnnouncements";
+import { shouldLoadThreadAuxiliaryQueries } from "./threadStreamingPerf";
 import { useSelectWorkspaceDetail } from "../workspace/useSelectWorkspaceDetail";
 
 export function ThreadRouteScreen(props: ThreadRouteScreenProps) {
@@ -337,10 +338,14 @@ function ThreadRouteContent(
   );
   const selectedThreadDetailState = props.selectedThreadDetailState;
   const selectedThreadDetail = Option.getOrNull(selectedThreadDetailState.data);
+  const auxiliaryQueriesEnabled = shouldLoadThreadAuxiliaryQueries({
+    hasDetail: selectedThreadDetail !== null,
+    hasPendingCreation: selectedThreadCreation !== null,
+  });
   const { selectedThreadCwd } = useSelectedThreadWorktree();
   const composer = useThreadComposerState();
-  const gitState = useSelectedThreadGitState();
-  const gitActions = useSelectedThreadGitActions();
+  const gitState = useSelectedThreadGitState({ enabled: auxiliaryQueriesEnabled });
+  const gitActions = useSelectedThreadGitActions({ enabled: auxiliaryQueriesEnabled });
   const requests = useSelectedThreadRequests();
   useOpenThreadStatusAnnouncements(selectedThread, props.inspectorPresentation, requests, composer);
   const interruptThreadTurn = useAtomCommand(threadEnvironment.interruptTurn, "thread interrupt");
@@ -487,7 +492,7 @@ function ThreadRouteContent(
     .filter(Boolean)
     .join(" · ");
   const gitStatus = useEnvironmentQuery(
-    selectedThread !== null && selectedThreadCwd !== null
+    auxiliaryQueriesEnabled && selectedThread !== null && selectedThreadCwd !== null
       ? vcsEnvironment.status({
           environmentId: selectedThread.environmentId,
           input: { cwd: selectedThreadCwd },
@@ -495,8 +500,8 @@ function ThreadRouteContent(
       : null,
   );
   const { sessions: knownTerminalSessions } = useKnownTerminalSessions({
-    environmentId: selectedThread?.environmentId ?? null,
-    threadId: selectedThread?.id ?? null,
+    environmentId: auxiliaryQueriesEnabled ? (selectedThread?.environmentId ?? null) : null,
+    threadId: auxiliaryQueriesEnabled ? (selectedThread?.id ?? null) : null,
   });
   const terminalMenuSessions = buildTerminalMenuSessions({
     knownSessions: knownTerminalSessions ?? [],

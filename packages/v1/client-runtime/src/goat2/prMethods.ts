@@ -1,0 +1,592 @@
+import {
+  GitCommandError,
+  PullRequestChecks,
+  PullRequestDetail,
+  PullRequestOperationError,
+  PullRequestPreview,
+  PullRequestSummary,
+  PullRequestUnavailableError,
+  ReviewDiffPreviewResult,
+  SourceControlDiscoveryResult,
+  SourceControlProviderKind,
+  WS_METHODS,
+  type PullRequestRef,
+  type ReviewDiffPreviewError,
+  type ReviewDiffPreviewInput,
+} from "@goat/contracts";
+import type {
+  DiffList,
+  DiffScope,
+  ForgeProviderStatus,
+  PullRequestDetail as Goat2PullRequestDetail,
+  PullRequestSummary as Goat2PullRequestSummary,
+  ThreadPullRequestStatus,
+} from "@goat2/contracts-rs";
+import * as Cause from "effect/Cause";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+import {
+  findGoat2ThreadIdByCwd,
+  getGoat2ProjectRoot,
+  type Goat2Wire,
+} from "./threadRegistry.ts";
+import {
+  Goat2CommandError,
+  Goat2ReadError,
+  Goat2ResultUnknownError,
+  Goat2WireClosedError,
+  Goat2WireError,
+} from "./wire.ts";
+
+function wireDetail(error: unknown, fallback: string): string {
+  if (
+    error instanceof Goat2CommandError ||
+    error instanceof Goat2ReadError ||
+    error instanceof Goat2WireError
+  ) {
+    return error.message || fallback;
+  }
+  if (error instanceof Goat2WireClosedError || error instanceof Goat2ResultUnknownError) {
+    return error.reason || fallback;
+  }
+  if (error instanceof Error && error.message.trim().length > 0) return error.message;
+  return fallback;
+}
+
+function inferProviderKind(host: string): SourceControlProviderKind {
+  const lower = host.toLowerCase();
+  if (lower.includes("gitlab")) return SourceControlProviderKind.make("gitlab");
+  return SourceControlProviderKind.make("github");
+}
+
+function mapPullRequestState(state: string): "open" | "closed" | "merged" {
+  if (state === "closed" || state === "merged") return state;
+  return "open";
+}
+
+function mapMergeability(value: string | undefined): "mergeable" | "conflicting" | "unknown" {
+  if (value === "mergeable" || value === "conflicting") return value;
+  return "unknown";
+}
+
+function mapReviewDecision(
+  value: string | undefined,
+): "approved" | "changes-requested" | "review-required" | undefined {
+  if (value === "approved" || value === "changes-requested" || value === "review-required") {
+    return value;
+  }
+  return undefined;
+}
+
+function mapChecksState(value: string | undefined): "passing" | "failing" | "pending" | undefined {
+  if (value === "passing" || value === "failing" || value === "pending") return value;
+  return undefined;
+}
+
+function mapCheckStatus(
+  value: string,
+): "pending" | "action-required" | "success" | "failure" | "skipped" | "neutral" | "cancelled" {
+  switch (value) {
+    case "pending":
+    case "action-required":
+    case "success":
+    case "failure":
+    case "skipped":
+    case "neutral":
+    case "cancelled":
+      return value;
+    default:
+      return "pending";
+  }
+}
+
+function mapPullRequestError(
+  operation: string,
+  error: unknown,
+): PullRequestOperationError | PullRequestUnavailableError {
+  if (error instanceof PullRequestOperationError || error instanceof PullRequestUnavailableError) {
+    return error;
+  }
+  if (error instanceof Goat2CommandError) {
+    if (error.reason === "cli_missing") {
+      return new PullRequestUnavailableError({ reason: "cli-missing", cause: error });
+    }
+    if (error.reason === "cli_unauthenticated" || error.code === "permission_denied") {
+      return new PullRequestUnavailableError({ reason: "cli-unauthenticated", cause: error });
+    }
+    if (error.reason === "forge_disabled" || error.code === "unavailable") {
+      return new PullRequestUnavailableError({ reason: "provider-unsupported", cause: error });
+    }
+    if (error.code === "not_found") {
+      return new PullRequestOperationError({
+        operation,
+        detail: error.message || "Pull request not found",
+        reason: "not-found",
+        cause: error,
+      });
+    }
+  }
+  return new PullRequestOperationError({
+    operation,
+    detail: wireDetail(error, `Pull request ${operation} failed`),
+    cause: error,
+  });
+}
+
+function toWirePullRequestRef(ref: PullRequestRef) {
+  return {
+    host: ref.host ?? "github.com",
+    repository: ref.repository,
+    number: ref.number,
+  };
+}
+
+function resolveProjectCwd(
+  wire: Goat2Wire,
+  ref: PullRequestRef,
+  operation: string,
+): Effect.Effect<string, PullRequestUnavailableError | PullRequestOperationError> {
+  const cwd = getGoat2ProjectRoot(wire, ref.projectId);
+  if (cwd === undefined) {
+    return Effect.fail(
+      new PullRequestOperationError({
+        operation,
+        detail: `Workspace root for project "${ref.projectId}" is unknown`,
+      }),
+    );
+  }
+  return Effect.succeed(cwd);
+}
+
+function toV1PullRequestSummary(
+  ref: PullRequestRef,
+  summary: Goat2PullRequestSummary,
+): PullRequestSummary {
+  const updatedAt = summary.updatedAt ?? summary.syncedAt;
+  const reviewDecision = mapReviewDecision(summary.reviewDecision);
+  const checksState = mapChecksState(summary.checksState);
+  return Schema.decodeUnknownSync(PullRequestSummary)({
+    provider: inferProviderKind(summary.host),
+    projectId: ref.projectId,
+    repository: summary.repository,
+    number: summary.number,
+    title: summary.title,
+    url: summary.url,
+    state: mapPullRequestState(summary.state),
+    isDraft: summary.isDraft,
+    headBranch: summary.headBranch,
+    baseBranch: summary.baseBranch,
+    updatedAt,
+    ...(summary.author !== undefined ? { author: summary.author } : {}),
+    ...(summary.additions !== undefined ? { additions: summary.additions } : {}),
+    ...(summary.deletions !== undefined ? { deletions: summary.deletions } : {}),
+    ...(summary.changedFiles !== undefined ? { changedFiles: summary.changedFiles } : {}),
+    ...(reviewDecision !== undefined ? { reviewDecision } : {}),
+    ...(checksState !== undefined ? { checksState } : {}),
+    mergeability: mapMergeability(summary.mergeability),
+    ...(summary.rebaseRequired !== undefined ? { rebaseRequired: summary.rebaseRequired } : {}),
+  });
+}
+
+function toV1PullRequestDetail(
+  ref: PullRequestRef,
+  cwd: string,
+  detail: Goat2PullRequestDetail,
+): PullRequestDetail {
+  const { summary } = detail;
+  const updatedAt = summary.updatedAt ?? summary.syncedAt;
+  const projectTitle = cwd.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || cwd;
+  return Schema.decodeUnknownSync(PullRequestDetail)({
+    provider: inferProviderKind(summary.host),
+    capabilities: {
+      diff: false,
+      comment: false,
+      actions: [],
+      mergeMethods: [],
+      search: false,
+      review: { inlineComment: false, reply: false, resolve: false, verdicts: [] },
+      reviewers: { request: false, listCandidates: false },
+    },
+    viewerPermissions: {
+      actions: [],
+      comment: false,
+      resolve: false,
+      verdicts: [],
+      requestReviewers: false,
+    },
+    projectId: ref.projectId,
+    projectTitle,
+    workspaceRoot: cwd,
+    repository: summary.repository,
+    number: summary.number,
+    title: summary.title,
+    body: detail.body ?? "",
+    url: summary.url,
+    author: summary.author ?? null,
+    state: mapPullRequestState(summary.state),
+    isDraft: summary.isDraft,
+    mergeability: mapMergeability(summary.mergeability),
+    ...(summary.rebaseRequired !== undefined ? { rebaseRequired: summary.rebaseRequired } : {}),
+    additions: summary.additions ?? 0,
+    deletions: summary.deletions ?? 0,
+    changedFiles: summary.changedFiles ?? 0,
+    headBranch: summary.headBranch,
+    ...(detail.headSha !== undefined ? { headSha: detail.headSha } : {}),
+    baseBranch: summary.baseBranch,
+    createdAt: updatedAt,
+    updatedAt,
+    mergedAt: null,
+    closedAt: null,
+    reviewers: detail.reviewers ?? [],
+    labels: [],
+    checks: (detail.checks ?? []).map((check) => ({
+      name: check.name,
+      status: mapCheckStatus(check.status),
+      description: check.description,
+      url: check.url,
+      ...(check.required !== undefined ? { required: check.required } : {}),
+    })),
+    mergeCapabilities: {
+      merge: detail.mergeCapabilities?.merge ?? false,
+      squash: detail.mergeCapabilities?.squash ?? false,
+      rebase: detail.mergeCapabilities?.rebase ?? false,
+    },
+  });
+}
+
+export function getGoat2PullRequestSummary(
+  wire: Goat2Wire,
+  input: PullRequestRef,
+): Effect.Effect<PullRequestSummary, PullRequestOperationError | PullRequestUnavailableError> {
+  return resolveProjectCwd(wire, input, "summary").pipe(
+    Effect.flatMap((cwd) =>
+      wire
+        .command({
+          type: "pull_request_get",
+          cwd,
+          pullRequest: toWirePullRequestRef(input),
+          includeDetail: false,
+        })
+        .pipe(
+          Effect.flatMap((value) => {
+            const summary = value?.pullRequest ?? value?.pullRequestDetail?.summary;
+            if (!summary) {
+              return Effect.fail(
+                new PullRequestOperationError({
+                  operation: "summary",
+                  detail: "Host did not return pull request summary",
+                  reason: "not-found",
+                }),
+              );
+            }
+            return Effect.sync(() => toV1PullRequestSummary(input, summary));
+          }),
+          Effect.mapError((error) => mapPullRequestError("summary", error)),
+        ),
+    ),
+  );
+}
+
+export function getGoat2PullRequestDetail(
+  wire: Goat2Wire,
+  input: PullRequestRef,
+): Effect.Effect<PullRequestDetail, PullRequestOperationError | PullRequestUnavailableError> {
+  return resolveProjectCwd(wire, input, "detail").pipe(
+    Effect.flatMap((cwd) =>
+      wire
+        .command({
+          type: "pull_request_get",
+          cwd,
+          pullRequest: toWirePullRequestRef(input),
+          includeDetail: true,
+        })
+        .pipe(
+          Effect.flatMap((value) => {
+            const detail =
+              value?.pullRequestDetail ??
+              (value?.pullRequest ? { summary: value.pullRequest } : undefined);
+            if (!detail) {
+              return Effect.fail(
+                new PullRequestOperationError({
+                  operation: "detail",
+                  detail: "Host did not return pull request detail",
+                  reason: "not-found",
+                }),
+              );
+            }
+            return Effect.sync(() => toV1PullRequestDetail(input, cwd, detail));
+          }),
+          Effect.mapError((error) => mapPullRequestError("detail", error)),
+        ),
+    ),
+  );
+}
+
+export function getGoat2PullRequestPreview(
+  wire: Goat2Wire,
+  input: PullRequestRef,
+): Effect.Effect<PullRequestPreview, PullRequestOperationError | PullRequestUnavailableError> {
+  return getGoat2PullRequestSummary(wire, input).pipe(
+    Effect.map((summary) =>
+      Schema.decodeUnknownSync(PullRequestPreview)({
+        projectId: summary.projectId,
+        repository: summary.repository,
+        number: summary.number,
+        title: summary.title,
+        url: summary.url,
+        author: summary.author ?? null,
+        state: summary.state,
+        isDraft: summary.isDraft ?? false,
+        createdAt: summary.updatedAt,
+        updatedAt: summary.updatedAt,
+      }),
+    ),
+  );
+}
+
+export function getGoat2PullRequestChecks(
+  wire: Goat2Wire,
+  input: PullRequestRef,
+): Effect.Effect<PullRequestChecks | null, PullRequestOperationError | PullRequestUnavailableError> {
+  return getGoat2PullRequestDetail(wire, input).pipe(
+    Effect.map((detail) =>
+      Schema.decodeUnknownSync(PullRequestChecks)({
+        state: detail.state,
+        checks: detail.checks,
+      }),
+    ),
+  );
+}
+
+export function getGoat2ThreadPullRequest(
+  wire: Goat2Wire,
+  input: { readonly threadId: string; readonly refresh?: boolean },
+): Effect.Effect<ThreadPullRequestStatus | null, PullRequestOperationError | PullRequestUnavailableError> {
+  return wire
+    .command({
+      type: "thread_pull_request",
+      threadId: input.threadId,
+      ...(input.refresh !== undefined ? { refresh: input.refresh } : {}),
+    })
+    .pipe(
+      Effect.map((value) => value?.threadPullRequest ?? null),
+      Effect.mapError((error) => mapPullRequestError("thread_pull_request", error)),
+    );
+}
+
+export function subscribeGoat2PullRequest(
+  wire: Goat2Wire,
+  input: { readonly cwd: string; readonly pullRequest: PullRequestRef; readonly threadId?: string },
+): Stream.Stream<Goat2PullRequestDetail, PullRequestOperationError | PullRequestUnavailableError> {
+  return wire
+    .subscribe({
+      type: "subscribe_pull_request",
+      cwd: input.cwd,
+      pullRequest: toWirePullRequestRef(input.pullRequest),
+      ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+    })
+    .pipe(
+      Stream.filter(
+        (frame): frame is Extract<typeof frame, { type: "pull_request_changed" }> =>
+          frame.type === "pull_request_changed",
+      ),
+      Stream.map((frame) => frame.detail),
+      Stream.mapError((error) => mapPullRequestError("subscribe", error)),
+    );
+}
+
+export function subscribeGoat2PullRequestRefreshes(wire: Goat2Wire): Stream.Stream<number, never> {
+  return Stream.callback<number, never>(
+    (queue) =>
+      Effect.gen(function* () {
+        Queue.offerUnsafe(queue, 0);
+        yield* Effect.forkScoped(
+          wire.closed.pipe(
+            Effect.catch(() => Effect.sync(() => Queue.endUnsafe(queue))),
+          ),
+        );
+      }),
+    { bufferSize: Infinity },
+  );
+}
+
+function mapForgeProvider(provider: ForgeProviderStatus) {
+  const authStatus =
+    provider.auth.status === "authenticated" || provider.auth.status === "unauthenticated"
+      ? provider.auth.status
+      : "unknown";
+  return {
+    kind: SourceControlProviderKind.make(
+      /^[a-z][a-z0-9-]*$/.test(provider.kind) ? provider.kind : "github",
+    ),
+    label: provider.label,
+    ...(provider.executable !== undefined ? { executable: provider.executable } : {}),
+    status: provider.status === "available" ? ("available" as const) : ("missing" as const),
+    version: provider.version ? Option.some(provider.version) : Option.none(),
+    installHint: provider.installHint,
+    detail: provider.detail ? Option.some(provider.detail) : Option.none(),
+    auth: {
+      status: authStatus,
+      account: provider.auth.account ? Option.some(provider.auth.account) : Option.none(),
+      host: provider.auth.host ? Option.some(provider.auth.host) : Option.none(),
+      detail: provider.auth.detail ? Option.some(provider.auth.detail) : Option.none(),
+    },
+  };
+}
+
+export function discoverGoat2SourceControl(
+  wire: Goat2Wire,
+): Effect.Effect<SourceControlDiscoveryResult, never> {
+  return wire.command({ type: "forge_providers" }).pipe(
+    Effect.map((value) =>
+      Schema.decodeUnknownSync(SourceControlDiscoveryResult)({
+        versionControlSystems: [],
+        sourceControlProviders: (value?.forgeProviders ?? []).map(mapForgeProvider),
+      }),
+    ),
+    Effect.catch(() =>
+      Effect.succeed(
+        Schema.decodeUnknownSync(SourceControlDiscoveryResult)({
+          versionControlSystems: [],
+          sourceControlProviders: [],
+        }),
+      ),
+    ),
+  );
+}
+
+function toDiffScope(scope: ReviewDiffPreviewInput["scope"]): DiffScope {
+  if (scope === "branch-range") return "branch";
+  return "working_tree";
+}
+
+function hashText(input: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+function mapDiffListToSource(
+  kind: "working-tree" | "branch-range" | "staged" | "unstaged",
+  diff: DiffList,
+  patch: string,
+  patchesDeferred: boolean,
+) {
+  return {
+    id: kind,
+    kind,
+    title: kind === "branch-range" ? "Branch changes" : "Working tree",
+    baseRef: diff.baseRef ?? null,
+    headRef: diff.headRef ?? null,
+    diff: patch,
+    diffHash: hashText(patch || `${diff.from ?? ""}:${diff.to ?? ""}:${diff.files.length}`),
+    truncated: false,
+    ...(patchesDeferred ? { patchesDeferred: true } : {}),
+    files: diff.files.map((file) => ({
+      path: file.path,
+      previousPath: file.previousPath,
+      ...(file.changeType !== undefined ? { changeType: file.changeType } : {}),
+      additions: file.additions,
+      deletions: file.deletions,
+    })),
+  };
+}
+
+export function getGoat2ReviewDiffPreview(
+  wire: Goat2Wire,
+  input: ReviewDiffPreviewInput,
+): Effect.Effect<ReviewDiffPreviewResult, ReviewDiffPreviewError> {
+  const threadId = findGoat2ThreadIdByCwd(wire, input.cwd);
+  if (threadId === undefined) {
+    return Effect.succeed(
+      Schema.decodeUnknownSync(ReviewDiffPreviewResult)({
+        cwd: input.cwd,
+        generatedAt: DateTime.nowUnsafe(),
+        sources: [],
+      }),
+    );
+  }
+  const sourceKind = input.scope ?? "working-tree";
+  const scope = toDiffScope(sourceKind);
+  return Effect.gen(function* () {
+    const diffFrame = yield* wire.read({
+      type: "vcs_diff",
+      threadId,
+      scope,
+      ...(input.baseRef !== undefined && scope === "branch" ? { baseRef: input.baseRef } : {}),
+      ...(input.ignoreWhitespace !== undefined ? { ignoreWhitespace: input.ignoreWhitespace } : {}),
+    });
+    if (diffFrame.type !== "vcs_diff") {
+      return Schema.decodeUnknownSync(ReviewDiffPreviewResult)({
+        cwd: input.cwd,
+        generatedAt: DateTime.nowUnsafe(),
+        sources: [],
+      });
+    }
+    const { diff } = diffFrame;
+    const requestedPaths = input.file
+      ? [input.file.path]
+      : diff.files.map((file) => file.path);
+    let patch = "";
+    const shouldFetchPatch =
+      input.metadataOnly !== true &&
+      requestedPaths.length > 0 &&
+      typeof diff.from === "string" &&
+      typeof diff.to === "string";
+    if (shouldFetchPatch && diff.from && diff.to) {
+      const patchFrame = yield* wire.read({
+        type: "vcs_patch",
+        threadId,
+        from: diff.from,
+        to: diff.to,
+        paths: requestedPaths,
+        ...(input.ignoreWhitespace !== undefined ? { ignoreWhitespace: input.ignoreWhitespace } : {}),
+      });
+      if (patchFrame.type === "vcs_patch") patch = patchFrame.patch.patch;
+    }
+    return Schema.decodeUnknownSync(ReviewDiffPreviewResult)({
+      cwd: input.cwd,
+      generatedAt: DateTime.nowUnsafe(),
+      sources: [mapDiffListToSource(sourceKind, diff, patch, input.metadataOnly === true)],
+    });
+  }).pipe(
+    Effect.mapError(
+      (error) =>
+        new GitCommandError({
+          operation: "review_diff_preview",
+          command: "vcs_diff",
+          cwd: input.cwd,
+          detail: wireDetail(error, "Failed to read diff preview"),
+          cause: error,
+        }),
+    ),
+  );
+}
+
+export const GOAT2_THREAD_PULL_REQUEST_METHOD = "goat2.threadPullRequest" as const;
+
+export const registerGoat2PrMethods = () => ({
+  [WS_METHODS.pullRequestsSummary]: (wire: Goat2Wire, input: unknown) =>
+    getGoat2PullRequestSummary(wire, input as PullRequestRef),
+  [WS_METHODS.pullRequestsDetail]: (wire: Goat2Wire, input: unknown) =>
+    getGoat2PullRequestDetail(wire, input as PullRequestRef),
+  [WS_METHODS.pullRequestsPreview]: (wire: Goat2Wire, input: unknown) =>
+    getGoat2PullRequestPreview(wire, input as PullRequestRef),
+  [WS_METHODS.pullRequestsChecks]: (wire: Goat2Wire, input: unknown) =>
+    getGoat2PullRequestChecks(wire, input as PullRequestRef),
+  [WS_METHODS.pullRequestsSubscribeRefreshes]: (wire: Goat2Wire) =>
+    subscribeGoat2PullRequestRefreshes(wire),
+  [WS_METHODS.serverDiscoverSourceControl]: (wire: Goat2Wire) =>
+    discoverGoat2SourceControl(wire),
+  [WS_METHODS.reviewGetDiffPreview]: (wire: Goat2Wire, input: unknown) =>
+    getGoat2ReviewDiffPreview(wire, input as ReviewDiffPreviewInput),
+  [GOAT2_THREAD_PULL_REQUEST_METHOD]: (wire: Goat2Wire, input: unknown) =>
+    getGoat2ThreadPullRequest(wire, input as { readonly threadId: string; readonly refresh?: boolean }),
+});

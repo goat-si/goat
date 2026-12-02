@@ -10,15 +10,19 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Stream from "effect/Stream";
 import {
+  createGoat2VcsRef,
+  deleteGoat2GitBranch,
   getGoat2FullThreadDiff,
   getGoat2TurnDiff,
   listGoat2VcsRefs,
   refreshGoat2VcsBranch,
   refreshGoat2VcsStatus,
   registerGoat2GitMethods,
+  removeGoat2VcsWorktree,
   runGoat2GitStackedAction,
   subscribeGoat2VcsBranch,
   subscribeGoat2VcsStatus,
+  switchGoat2VcsRef,
 } from "./gitMethods.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
 import { makeGoat2Wire } from "./wire.ts";
@@ -320,5 +324,124 @@ describe("GOAT 2 git, vcs, and diff methods", () => {
       ["feat/refreshed", 3],
       ["feat/after-action", 3],
     ]);
+  });
+
+  it("requests scope 'turn' with Turn 1 runId when fromTurnCount=0 and toTurnCount=1 in a multi-turn thread", async () => {
+    const diffCalls: Array<{ scope: string; runId?: string | undefined }> = [];
+    const host = makeHostDouble({
+      read: (frame) => {
+        if (frame.type === "vcs_diff") {
+          diffCalls.push({ scope: frame.scope, runId: frame.runId });
+          const isTurn1 = frame.scope === "turn" && frame.runId === "run-1";
+          return {
+            type: "vcs_diff",
+            reqId: frame.reqId,
+            threadId: frame.threadId,
+            diff: {
+              scope: frame.scope,
+              state: "ready",
+              ...(frame.runId !== undefined ? { runId: frame.runId } : {}),
+              from: "sha-0",
+              to: isTurn1 ? "sha-1" : "sha-3",
+              files: [{ path: isTurn1 ? "a.ts" : "all.ts", previousPath: null, additions: 1, deletions: 0 }],
+              totals: { count: 1, additions: 1, deletions: 0 },
+              turns: [
+                { turn: 1, runId: "run-1", status: "ready", capturedAt: "2026-12-01T00:01:00.000Z" },
+                { turn: 2, runId: "run-2", status: "ready", capturedAt: "2026-12-01T00:02:00.000Z" },
+                { turn: 3, runId: "run-3", status: "ready", capturedAt: "2026-12-01T00:03:00.000Z" },
+              ],
+            },
+          };
+        }
+        if (frame.type === "vcs_patch") {
+          return {
+            type: "vcs_patch",
+            reqId: frame.reqId,
+            threadId: frame.threadId,
+            patch: {
+              from: frame.from,
+              to: frame.to,
+              patch: frame.to === "sha-1" ? "diff turn-1" : "diff full-thread",
+              truncated: false,
+            },
+          };
+        }
+        return undefined;
+      },
+    });
+
+    const { turn1, fullRange } = await run(
+      scoped(
+        (_h, wire) =>
+          Effect.gen(function* () {
+            const turn1 = yield* getGoat2TurnDiff(wire, {
+              threadId: ThreadId.make("t-multi"),
+              fromTurnCount: 0,
+              toTurnCount: 1,
+            });
+            const fullRange = yield* getGoat2TurnDiff(wire, {
+              threadId: ThreadId.make("t-multi"),
+              fromTurnCount: 0,
+              toTurnCount: 3,
+            });
+            return { turn1, fullRange };
+          }),
+        host,
+      ),
+    );
+
+    expect(turn1.diff).toBe("diff turn-1");
+    expect(fullRange.diff).toBe("diff full-thread");
+    expect(diffCalls).toEqual([
+      { scope: "thread", runId: undefined },
+      { scope: "turn", runId: "run-1" },
+      { scope: "thread", runId: undefined },
+      { scope: "thread", runId: undefined },
+    ]);
+  });
+
+  it("wires git_create_branch, git_checkout_branch, git_delete_branch, and remove_worktree", async () => {
+    const host = makeHostDouble({
+      command: (frame) => {
+        if (frame.type === "git_create_branch") {
+          return { type: "command_result", ok: true, value: { gitCreateBranch: { branch: frame.branch, commitSha: "abc1234", checkedOut: Boolean(frame.checkout) } } };
+        }
+        if (frame.type === "git_checkout_branch") {
+          return { type: "command_result", ok: true, value: { gitCheckoutBranch: { branch: frame.branch, commitSha: "def5678" } } };
+        }
+        if (frame.type === "git_delete_branch") {
+          return { type: "command_result", ok: true, value: { gitDeleteBranch: { branch: frame.branch, forced: Boolean(frame.force), deletedSha: "abc1234" } } };
+        }
+        if (frame.type === "remove_worktree" || frame.type === "git_status") {
+          return { type: "command_result", ok: true };
+        }
+        return undefined;
+      },
+    });
+
+    const { created, switched, sent } = await run(
+      scoped(
+        (h, wire) =>
+          Effect.gen(function* () {
+            const created = yield* createGoat2VcsRef(wire, { cwd: "/repo", refName: "feat/new", switchRef: true });
+            const switched = yield* switchGoat2VcsRef(wire, { cwd: "/repo", refName: "main" });
+            yield* deleteGoat2GitBranch(wire, { cwd: "/repo", branch: "feat/new", force: true });
+            yield* removeGoat2VcsWorktree(wire, { cwd: "/repo", path: "/repo-wt", force: true });
+            return { created, switched, sent: h.sent };
+          }),
+        host,
+      ),
+    );
+
+    expect(created).toEqual({ refName: "feat/new" });
+    expect(switched).toEqual({ refName: "main" });
+    expect(sent).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: "git_create_branch", cwd: "/repo", branch: "feat/new", checkout: true }),
+        expect.objectContaining({ type: "git_checkout_branch", cwd: "/repo", branch: "main" }),
+        expect.objectContaining({ type: "git_delete_branch", cwd: "/repo", branch: "feat/new", force: true }),
+        expect.objectContaining({ type: "remove_worktree", path: "/repo-wt", force: true }),
+      ]),
+    );
   });
 });

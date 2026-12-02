@@ -167,7 +167,7 @@ describe("projectTurnItem", () => {
     });
   });
 
-  it("returns null cleanly for GOAT 2-only, unknown, or invalid-date items", () => {
+  it("projects screen_cell and workspace_preparation and returns null for unknown or invalid-date items", () => {
     expect(projectTurnItem({
       ...baseItem("sc-1"),
       type: "screen_cell",
@@ -175,14 +175,23 @@ describe("projectTurnItem", () => {
       action: "click",
       durationMs: 10,
       images: [],
-    })).toBeNull();
+    })).toMatchObject({
+      id: "sc-1",
+      type: "dynamic_tool",
+      toolName: "screen_run",
+      toolSummary: "click · completed · 10ms",
+    });
     expect(projectTurnItem({
       ...baseItem("wp-1"),
       type: "workspace_preparation",
       error: "git failed",
       canRetry: true,
       log: null,
-    })).toBeNull();
+    })).toMatchObject({
+      id: "wp-1",
+      type: "error",
+      failure: { message: "git failed", code: "workspace_preparation", retryable: true },
+    });
     expect(projectTurnItem({
       ...baseItem("unk-1"),
       type: "future_widget" as never,

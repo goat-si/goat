@@ -13,6 +13,11 @@ import * as Option from "effect/Option";
 import { assetEnvironment } from "../state/assets";
 import { environmentSession, usePreparedConnection } from "../state/session";
 import { useAtomQueryRunner } from "../state/use-atom-query-runner";
+import {
+  fetchPenAssetToCache,
+  isPenHttpUrl,
+  isPenTarget,
+} from "../connection/penHttpTunnel";
 
 export function useMarkdownImageSource(props: {
   readonly environmentId: EnvironmentId;
@@ -57,8 +62,15 @@ export function useMarkdownImageSource(props: {
         throw new Error("Markdown image is unavailable");
       const result = await createUrl({ environmentId, input: { resource: media.resource } });
       if (result._tag !== "Success") throw new Error("Could not authorize Markdown image");
+      if (Option.isSome(connection) && isPenTarget(connection.value.target)) {
+        const localUri = await fetchPenAssetToCache({
+          target: connection.value.target,
+          relativeUrl: result.value.relativeUrl,
+        });
+        return { uri: localUri };
+      }
       const uri = resolveAssetUrl(httpBaseUrl, result.value.relativeUrl);
-      if (uri === null) throw new Error("Markdown image URL is invalid");
+      if (uri === null || isPenHttpUrl(uri)) throw new Error("Markdown image URL is invalid");
       return { uri };
     },
     [

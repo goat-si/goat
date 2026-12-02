@@ -25,11 +25,10 @@ export function MobileBotEditSheet(props: {
 }) {
   const { bot, manage } = props;
   const presentationById = useAtomValue(environmentPresentations.presentationsAtom);
-  const initialModel = bot.defaultModelSelection;
+  const initialModel = bot.defaultModelSelection ?? null;
   const [model, setModel] = useState<BotProfile["defaultModelSelection"]>(initialModel);
-  // Only a member has a model of its own; the main bot's is the GOAT Bot model setting.
-  const memberModelEditable = useMobileGoatBotMemberModelEditable(props.environmentId).editable;
-  const modelEditable = memberModelEditable && bot.role === "member";
+  // Both main and member bots can edit their model via updateBot when the host advertises it.
+  const modelEditable = useMobileGoatBotMemberModelEditable(props.environmentId).editable;
   // Only a member has a colour; the main bot keeps the theme's neutral.
   const colorEditable = useMobileGoatBotColorEditable(props.environmentId) && bot.role === "member";
   const modelChanged = modelEditable && !sameModel(model, initialModel);
@@ -61,6 +60,7 @@ export function MobileBotEditSheet(props: {
           model={model}
           onChange={setModel}
           mainName={props.mainName}
+          isMainBot={bot.role === "main"}
         />
       ) : null}
     </MobileBotProfileSheet>
@@ -68,10 +68,10 @@ export function MobileBotEditSheet(props: {
 }
 
 function sameModel(
-  left: BotProfile["defaultModelSelection"],
-  right: BotProfile["defaultModelSelection"],
+  left: BotProfile["defaultModelSelection"] | undefined,
+  right: BotProfile["defaultModelSelection"] | undefined,
 ) {
-  if (left === null || right === null) return left === right;
+  if (left == null || right == null) return (left ?? null) === (right ?? null);
   if (left.instanceId !== right.instanceId || left.model !== right.model) return false;
   const leftOptions = left.options ?? [];
   const rightOptions = right.options ?? [];

@@ -67,4 +67,21 @@ describe("threadAllowsProviderSwitch", () => {
   it("keeps a started thread bound until its projection resolves a session", () => {
     expect(threadAllowsProviderSwitch({ thread: startedThread, projection: null })).toBe(false);
   });
+
+  it("unlocks normal started threads when host advertises providerHandoff", () => {
+    expect(
+      threadAllowsProviderSwitch({
+        thread: startedThread,
+        projection: projectionWithSession(false),
+        providerHandoff: true,
+      }),
+    ).toBe(true);
+    expect(
+      threadAllowsProviderSwitch({
+        thread: startedThread,
+        projection: null,
+        capabilities: { providerHandoff: true },
+      }),
+    ).toBe(true);
+  });
 });

@@ -1,0 +1,574 @@
+package penbridge
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/goat-si/goat/apps/pen/mobile"
+)
+
+const (
+	defaultHTTPTimeoutMs    = 30_000
+	maxHTTPTimeoutMs        = 120_000
+	defaultMaxResponseBytes = 128 * 1024 * 1024
+	hardMaxResponseBytes    = 256 * 1024 * 1024
+	maxUploadRequestBytes   = 128 * 1024 * 1024
+	maxUploadResponseBytes  = 8 * 1024 * 1024
+)
+
+// HTTPFetchResult is the gomobile-compatible result of FetchToSink.
+type HTTPFetchResult struct {
+	status       int
+	headersJSON  string
+	contentType  string
+	bytesWritten int64
+}
+
+func (r *HTTPFetchResult) Status() int         { return r.status }
+func (r *HTTPFetchResult) HeadersJSON() string { return r.headersJSON }
+func (r *HTTPFetchResult) ContentType() string { return r.contentType }
+func (r *HTTPFetchResult) BytesWritten() int64 { return r.bytesWritten }
+
+// HTTPUploadResult is the gomobile-compatible result of UploadFile / UploadBytes.
+type HTTPUploadResult struct {
+	status      int
+	headersJSON string
+	contentType string
+	body        string
+}
+
+func (r *HTTPUploadResult) Status() int         { return r.status }
+func (r *HTTPUploadResult) HeadersJSON() string { return r.headersJSON }
+func (r *HTTPUploadResult) ContentType() string { return r.contentType }
+func (r *HTTPUploadResult) Body() string        { return r.body }
+
+var forbiddenRequestHeaders = map[string]struct{}{
+	"host":              {},
+	"transfer-encoding": {},
+	"content-length":    {},
+	"connection":        {},
+	"upgrade":           {},
+	"proxy-connection":  {},
+	"te":                {},
+}
+
+func isValidHeaderToken(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+			continue
+		}
+		switch c {
+		case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~':
+			continue
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func validateHTTPPath(path string) (*url.URL, error) {
+	if !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") {
+		return nil, errors.New("penbridge: invalid HTTP path")
+	}
+	if strings.ContainsAny(path, "\r\n\x00") {
+		return nil, errors.New("penbridge: HTTP path contains control characters")
+	}
+	parsed, err := url.ParseRequestURI(path)
+	if err != nil {
+		return nil, fmt.Errorf("penbridge: invalid HTTP path: %w", err)
+	}
+	if parsed.Scheme != "" || parsed.Host != "" {
+		return nil, errors.New("penbridge: HTTP path must be relative")
+	}
+	return parsed, nil
+}
+
+func parseHeadersJSON(headersJSON string) (http.Header, error) {
+	header := make(http.Header)
+	trimmed := strings.TrimSpace(headersJSON)
+	if trimmed == "" {
+		return header, nil
+	}
+	var raw map[string]string
+	if err := json.Unmarshal([]byte(trimmed), &raw); err != nil {
+		return nil, fmt.Errorf("penbridge: invalid headers JSON: %w", err)
+	}
+	for k, v := range raw {
+		if !isValidHeaderToken(k) {
+			return nil, fmt.Errorf("penbridge: invalid HTTP header name %q", k)
+		}
+		if _, blocked := forbiddenRequestHeaders[strings.ToLower(k)]; blocked {
+			return nil, fmt.Errorf("penbridge: forbidden HTTP header %q", k)
+		}
+		if strings.ContainsAny(v, "\r\n\x00") {
+			return nil, fmt.Errorf("penbridge: HTTP header %q contains control characters", k)
+		}
+		header.Set(k, v)
+	}
+	return header, nil
+}
+
+func encodeResponseHeaders(header http.Header) (string, error) {
+	flat := make(map[string]string, len(header))
+	for k, vals := range header {
+		if len(vals) == 0 {
+			continue
+		}
+		flat[strings.ToLower(k)] = strings.Join(vals, ", ")
+	}
+	encoded, err := json.Marshal(flat)
+	if err != nil {
+		return "", err
+	}
+	return string(encoded), nil
+}
+
+func validateFilePath(path, label string) error {
+	if strings.TrimSpace(path) == "" || strings.ContainsAny(path, "\r\n\x00") {
+		return fmt.Errorf("penbridge: invalid %s", label)
+	}
+	return nil
+}
+
+func normalizeTimeoutMs(timeoutMs int) (int, error) {
+	if timeoutMs == 0 {
+		return defaultHTTPTimeoutMs, nil
+	}
+	if timeoutMs < 1 || timeoutMs > maxHTTPTimeoutMs {
+		return 0, fmt.Errorf("penbridge: timeoutMs must be 1..%d", maxHTTPTimeoutMs)
+	}
+	return timeoutMs, nil
+}
+
+// FetchToSink performs a streaming HTTP/1.1 GET or HEAD over a Pen service stream,
+// writing 2xx response bodies atomically to sinkPath.
+func (o *Op) FetchToSink(
+	id *mobile.Identity,
+	node *mobile.Node,
+	service, method, path, headersJSON, sinkPath string,
+	maxBytes int64,
+	timeoutMs int,
+) (*HTTPFetchResult, error) {
+	if id == nil || node == nil {
+		return nil, errors.New("penbridge: identity and node are required")
+	}
+	if strings.TrimSpace(service) == "" {
+		return nil, errors.New("penbridge: service is required")
+	}
+	timeout, err := normalizeTimeoutMs(timeoutMs)
+	if err != nil {
+		return nil, err
+	}
+	if method == "" {
+		method = http.MethodGet
+	}
+	if method != http.MethodGet && method != http.MethodHead {
+		return nil, errors.New("penbridge: fetchToSink method must be GET or HEAD")
+	}
+	if _, err := validateHTTPPath(path); err != nil {
+		return nil, err
+	}
+	if _, err := parseHeadersJSON(headersJSON); err != nil {
+		return nil, err
+	}
+	if err := validateFilePath(sinkPath, "sinkPath"); err != nil {
+		return nil, err
+	}
+	if maxBytes < 0 || maxBytes > hardMaxResponseBytes {
+		return nil, fmt.Errorf("penbridge: maxBytes must be 0..%d", hardMaxResponseBytes)
+	}
+
+	v, err := o.run(timeout, func() openResult {
+		stream, dialErr := mobile.Dial(id, node, service, timeout)
+		if dialErr != nil {
+			return openResult{err: classifyOpen(dialErr)}
+		}
+		conn := &streamIO{stream: stream}
+		if !o.attach(conn) {
+			return openResult{err: errors.New("cancelled")}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout)*time.Millisecond)
+		defer cancel()
+		res, fetchErr := fetchToSinkOverStream(ctx, conn, node.NodeID(), method, path, headersJSON, sinkPath, maxBytes)
+		if fetchErr != nil {
+			return openResult{err: fetchErr}
+		}
+		return openResult{value: res}
+	})
+	if err != nil {
+		return nil, err
+	}
+	return v.(*HTTPFetchResult), nil
+}
+
+// UploadFile performs a streaming HTTP/1.1 POST/PUT/PATCH over a Pen service stream,
+// reading the request body directly from sourcePath without buffering the entire file in memory.
+func (o *Op) UploadFile(
+	id *mobile.Identity,
+	node *mobile.Node,
+	service, method, path, headersJSON, sourcePath string,
+	timeoutMs int,
+) (*HTTPUploadResult, error) {
+	if id == nil || node == nil {
+		return nil, errors.New("penbridge: identity and node are required")
+	}
+	if strings.TrimSpace(service) == "" {
+		return nil, errors.New("penbridge: service is required")
+	}
+	timeout, err := normalizeTimeoutMs(timeoutMs)
+	if err != nil {
+		return nil, err
+	}
+	if method == "" {
+		method = http.MethodPost
+	}
+	if method != http.MethodPost && method != http.MethodPut && method != http.MethodPatch {
+		return nil, errors.New("penbridge: upload method must be POST, PUT, or PATCH")
+	}
+	if _, err := validateHTTPPath(path); err != nil {
+		return nil, err
+	}
+	if _, err := parseHeadersJSON(headersJSON); err != nil {
+		return nil, err
+	}
+	if err := validateFilePath(sourcePath, "sourcePath"); err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(sourcePath)
+	if err != nil {
+		return nil, fmt.Errorf("penbridge: stat upload source: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("penbridge: upload source must be a regular file")
+	}
+	if info.Size() > maxUploadRequestBytes {
+		return nil, fmt.Errorf("penbridge: upload source exceeds %d bytes", maxUploadRequestBytes)
+	}
+
+	v, err := o.run(timeout, func() openResult {
+		file, openErr := os.Open(sourcePath)
+		if openErr != nil {
+			return openResult{err: fmt.Errorf("penbridge: open upload source: %w", openErr)}
+		}
+		defer file.Close()
+		stat, statErr := file.Stat()
+		if statErr != nil {
+			return openResult{err: fmt.Errorf("penbridge: stat upload source: %w", statErr)}
+		}
+		if stat.Size() > maxUploadRequestBytes {
+			return openResult{err: fmt.Errorf("penbridge: upload source exceeds %d bytes", maxUploadRequestBytes)}
+		}
+		stream, dialErr := mobile.Dial(id, node, service, timeout)
+		if dialErr != nil {
+			return openResult{err: classifyOpen(dialErr)}
+		}
+		conn := &streamIO{stream: stream}
+		if !o.attach(conn) {
+			return openResult{err: errors.New("cancelled")}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout)*time.Millisecond)
+		defer cancel()
+		res, upErr := uploadStreamOverStream(ctx, conn, node.NodeID(), method, path, headersJSON, file, stat.Size())
+		if upErr != nil {
+			return openResult{err: upErr}
+		}
+		return openResult{value: res}
+	})
+	if err != nil {
+		return nil, err
+	}
+	return v.(*HTTPUploadResult), nil
+}
+
+// UploadBytes performs an HTTP/1.1 POST/PUT/PATCH over a Pen service stream with an in-memory byte payload.
+func (o *Op) UploadBytes(
+	id *mobile.Identity,
+	node *mobile.Node,
+	service, method, path, headersJSON string,
+	payload []byte,
+	timeoutMs int,
+) (*HTTPUploadResult, error) {
+	if id == nil || node == nil {
+		return nil, errors.New("penbridge: identity and node are required")
+	}
+	if strings.TrimSpace(service) == "" {
+		return nil, errors.New("penbridge: service is required")
+	}
+	timeout, err := normalizeTimeoutMs(timeoutMs)
+	if err != nil {
+		return nil, err
+	}
+	if method == "" {
+		method = http.MethodPost
+	}
+	if method != http.MethodPost && method != http.MethodPut && method != http.MethodPatch {
+		return nil, errors.New("penbridge: upload method must be POST, PUT, or PATCH")
+	}
+	if _, err := validateHTTPPath(path); err != nil {
+		return nil, err
+	}
+	if _, err := parseHeadersJSON(headersJSON); err != nil {
+		return nil, err
+	}
+	if int64(len(payload)) > maxUploadRequestBytes {
+		return nil, fmt.Errorf("penbridge: upload payload exceeds %d bytes", maxUploadRequestBytes)
+	}
+	bodyCopy := bytes.Clone(payload)
+
+	v, err := o.run(timeout, func() openResult {
+		stream, dialErr := mobile.Dial(id, node, service, timeout)
+		if dialErr != nil {
+			return openResult{err: classifyOpen(dialErr)}
+		}
+		conn := &streamIO{stream: stream}
+		if !o.attach(conn) {
+			return openResult{err: errors.New("cancelled")}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout)*time.Millisecond)
+		defer cancel()
+		var reader io.Reader
+		if len(bodyCopy) > 0 {
+			reader = bytes.NewReader(bodyCopy)
+		}
+		res, upErr := uploadStreamOverStream(ctx, conn, node.NodeID(), method, path, headersJSON, reader, int64(len(bodyCopy)))
+		if upErr != nil {
+			return openResult{err: upErr}
+		}
+		return openResult{value: res}
+	})
+	if err != nil {
+		return nil, err
+	}
+	return v.(*HTTPUploadResult), nil
+}
+
+func watchContextClose(ctx context.Context, closer io.Closer) func() {
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = closer.Close()
+		case <-done:
+		}
+	}()
+	return func() { close(done) }
+}
+
+func fetchToSinkOverStream(
+	ctx context.Context,
+	stream io.ReadWriteCloser,
+	host, method, path, headersJSON, sinkPath string,
+	maxBytes int64,
+) (*HTTPFetchResult, error) {
+	defer stream.Close()
+	if method == "" {
+		method = http.MethodGet
+	}
+	if method != http.MethodGet && method != http.MethodHead {
+		return nil, errors.New("penbridge: fetchToSink method must be GET or HEAD")
+	}
+	parsed, err := validateHTTPPath(path)
+	if err != nil {
+		return nil, err
+	}
+	headers, err := parseHeadersJSON(headersJSON)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateFilePath(sinkPath, "sinkPath"); err != nil {
+		return nil, err
+	}
+	limit := maxBytes
+	if limit == 0 {
+		limit = defaultMaxResponseBytes
+	}
+	if limit < 1 || limit > hardMaxResponseBytes {
+		return nil, fmt.Errorf("penbridge: maxBytes must be 0..%d", hardMaxResponseBytes)
+	}
+
+	stopWatch := watchContextClose(ctx, stream)
+	defer stopWatch()
+
+	req := &http.Request{
+		Method:     method,
+		URL:        parsed,
+		Proto:      "HTTP/1.1",
+		ProtoMajor: 1,
+		ProtoMinor: 1,
+		Host:       host,
+		Header:     headers,
+		Body:       http.NoBody,
+		Close:      true,
+	}
+	if err := req.Write(stream); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("penbridge: http fetch cancelled: %w", ctxErr)
+		}
+		return nil, fmt.Errorf("penbridge: http fetch request: %w", err)
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(stream), req)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("penbridge: http fetch cancelled: %w", ctxErr)
+		}
+		return nil, fmt.Errorf("penbridge: http fetch response: %w", err)
+	}
+	defer resp.Body.Close()
+
+	respHeadersJSON, err := encodeResponseHeaders(resp.Header)
+	if err != nil {
+		return nil, fmt.Errorf("penbridge: encode response headers: %w", err)
+	}
+	contentType := resp.Header.Get("Content-Type")
+
+	// Do not write or overwrite sinkPath for non-2xx responses or HEAD requests.
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 || method == http.MethodHead {
+		_, _ = io.CopyN(io.Discard, resp.Body, 64*1024)
+		return &HTTPFetchResult{
+			status:       resp.StatusCode,
+			headersJSON:  respHeadersJSON,
+			contentType:  contentType,
+			bytesWritten: 0,
+		}, nil
+	}
+
+	dir := filepath.Dir(sinkPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, fmt.Errorf("penbridge: create sink directory: %w", err)
+	}
+	tmp, err := os.CreateTemp(dir, ".pen-fetch-*")
+	if err != nil {
+		return nil, fmt.Errorf("penbridge: create sink temp file: %w", err)
+	}
+	tmpPath := tmp.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = tmp.Close()
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	written, copyErr := io.CopyN(tmp, resp.Body, limit+1)
+	if copyErr != nil && !errors.Is(copyErr, io.EOF) {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("penbridge: http fetch cancelled: %w", ctxErr)
+		}
+		return nil, fmt.Errorf("penbridge: http fetch body: %w", copyErr)
+	}
+	if written > limit {
+		return nil, fmt.Errorf("penbridge: response exceeds maxBytes limit (%d)", limit)
+	}
+	if err := tmp.Close(); err != nil {
+		return nil, fmt.Errorf("penbridge: close sink temp file: %w", err)
+	}
+	if err := os.Rename(tmpPath, sinkPath); err != nil {
+		return nil, fmt.Errorf("penbridge: commit sink file: %w", err)
+	}
+	cleanupTmp = false
+
+	return &HTTPFetchResult{
+		status:       resp.StatusCode,
+		headersJSON:  respHeadersJSON,
+		contentType:  contentType,
+		bytesWritten: written,
+	}, nil
+}
+
+func uploadStreamOverStream(
+	ctx context.Context,
+	stream io.ReadWriteCloser,
+	host, method, path, headersJSON string,
+	body io.Reader,
+	contentLength int64,
+) (*HTTPUploadResult, error) {
+	defer stream.Close()
+	if method == "" {
+		method = http.MethodPost
+	}
+	if method != http.MethodPost && method != http.MethodPut && method != http.MethodPatch {
+		return nil, errors.New("penbridge: upload method must be POST, PUT, or PATCH")
+	}
+	parsed, err := validateHTTPPath(path)
+	if err != nil {
+		return nil, err
+	}
+	headers, err := parseHeadersJSON(headersJSON)
+	if err != nil {
+		return nil, err
+	}
+	if contentLength < 0 || contentLength > maxUploadRequestBytes {
+		return nil, fmt.Errorf("penbridge: upload body exceeds %d bytes", maxUploadRequestBytes)
+	}
+
+	stopWatch := watchContextClose(ctx, stream)
+	defer stopWatch()
+
+	var reqBody io.ReadCloser = http.NoBody
+	if body != nil && contentLength > 0 {
+		reqBody = io.NopCloser(io.LimitReader(body, contentLength))
+	}
+	req := &http.Request{
+		Method:        method,
+		URL:           parsed,
+		Proto:         "HTTP/1.1",
+		ProtoMajor:    1,
+		ProtoMinor:    1,
+		Host:          host,
+		Header:        headers,
+		Body:          reqBody,
+		ContentLength: contentLength,
+		Close:         true,
+	}
+	if err := req.Write(stream); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("penbridge: http upload cancelled: %w", ctxErr)
+		}
+		return nil, fmt.Errorf("penbridge: http upload request: %w", err)
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(stream), req)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("penbridge: http upload cancelled: %w", ctxErr)
+		}
+		return nil, fmt.Errorf("penbridge: http upload response: %w", err)
+	}
+	defer resp.Body.Close()
+
+	respHeadersJSON, err := encodeResponseHeaders(resp.Header)
+	if err != nil {
+		return nil, fmt.Errorf("penbridge: encode response headers: %w", err)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxUploadResponseBytes+1))
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("penbridge: http upload cancelled: %w", ctxErr)
+		}
+		return nil, fmt.Errorf("penbridge: http upload response body: %w", err)
+	}
+	if int64(len(data)) > maxUploadResponseBytes {
+		return nil, fmt.Errorf("penbridge: upload response exceeds %d bytes", maxUploadResponseBytes)
+	}
+	return &HTTPUploadResult{
+		status:      resp.StatusCode,
+		headersJSON: respHeadersJSON,
+		contentType: resp.Header.Get("Content-Type"),
+		body:        string(bytes.Clone(data)),
+	}, nil
+}

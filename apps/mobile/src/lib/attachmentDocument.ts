@@ -10,6 +10,7 @@ import { File } from "expo-file-system";
 import { useEffect, useRef, useState } from "react";
 
 import type { FileBackedComposerAttachment } from "./composerImages";
+import { penAwareFetch } from "../connection/penHttpTunnel";
 import { loadLocalAttachmentPreview } from "./localAttachmentPreview";
 import { downloadAndShareAttachment, shareLocalAttachment } from "./attachmentDownload";
 import { useRefreshAssetUrl } from "../state/assets";
@@ -134,13 +135,18 @@ export function useAttachmentDocument(input: {
               textReadUrl.current = { uri: refreshed, authorizedAt: Date.now() };
             }
           }
-          return fetch(target, {
-            signal: controller.signal,
-            headers: {
-              ...(sizeBytes > 0 ? { Range: `bytes=0-${FILE_TEXT_PREVIEW_MAX_BYTES}` } : {}),
-              ...(revision > 0 ? { "Cache-Control": "no-cache" } : {}),
+          return penAwareFetch(
+            target,
+            {
+              signal: controller.signal,
+              headers: {
+                ...(sizeBytes > 0 ? { Range: `bytes=0-${FILE_TEXT_PREVIEW_MAX_BYTES}` } : {}),
+                ...(revision > 0 ? { "Cache-Control": "no-cache" } : {}),
+              },
             },
-          });
+            (url, init) => fetch(url, init as Parameters<typeof fetch>[1]),
+            { environmentId },
+          );
         })();
     void response
       .then((value) => readFilePreviewResponse(value, controller.signal))
@@ -152,7 +158,7 @@ export function useAttachmentDocument(input: {
           setContentError(cause instanceof Error ? cause.message : "Could not read this file.");
       });
     return () => controller.abort();
-  }, [uri, needsText, revision, sizeBytes, refresh]);
+  }, [uri, needsText, revision, sizeBytes, refresh, environmentId]);
   const share = async () => {
     if (!uri || sharing) return;
     setSharing(true);
@@ -161,6 +167,7 @@ export function useAttachmentDocument(input: {
     const request = {
       attachment: { name: input.name, mimeType: input.mimeType },
       signal: controller.signal,
+      ...(environmentId !== null ? { environmentId } : {}),
     };
     const result = await settlePromise(async () => {
       if (isLocalUri(uri)) await shareLocalAttachment({ ...request, uri });

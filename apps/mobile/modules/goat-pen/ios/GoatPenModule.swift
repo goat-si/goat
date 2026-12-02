@@ -23,6 +23,27 @@ private func openFailure(_ error: Error) -> (String, String) {
   let message = error.localizedDescription
   return (message.hasPrefix("ERR_PEN_REFUSED: ") ? "ERR_PEN_REFUSED" : "ERR_PEN_OPEN", message)
 }
+private func normalizeFilePath(_ raw: String) -> String {
+  if raw.hasPrefix("file://"), let url = URL(string: raw), url.isFileURL {
+    return url.path
+  }
+  return raw
+}
+private func encodeHeadersJSON(_ raw: Any?) throws -> String {
+  guard let raw else { return "" }
+  guard let dict = raw as? [String: String] else { throw failed() }
+  if dict.isEmpty { return "" }
+  let data = try JSONSerialization.data(withJSONObject: dict, options: [])
+  guard let json = String(data: data, encoding: .utf8) else { throw failed() }
+  return json
+}
+private func decodeHeadersJSON(_ json: String) -> [String: String] {
+  guard !json.isEmpty, let data = json.data(using: .utf8),
+    let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: String] else {
+    return [:]
+  }
+  return parsed
+}
 
 public class GoatPenModule: Module {
   private let lock = NSLock()
@@ -127,6 +148,77 @@ public class GoatPenModule: Module {
     AsyncFunction("closeSocket") { (id: String, code: Int, reason: String) throws in
       self.lock.lock(); let socket = self.sockets[id]; self.lock.unlock()
       if let socket { try socket.close(code, reason: reason) }
+    }
+    AsyncFunction("fetchToSink") { (options: [String: Any], promise: Promise) in
+      guard let requestId = options["requestId"] as? String, !requestId.isEmpty else { promise.reject(failed()); return }
+      let op = PenbridgeNewOp()!
+      self.lock.lock(); let refused = self.destroyed || self.opens[requestId] != nil
+      if !refused { self.opens[requestId] = op }; self.lock.unlock()
+      if refused { promise.reject(failed()); return }
+      DispatchQueue.global(qos: .utility).async {
+        defer { self.lock.lock(); if self.opens[requestId] === op { self.opens.removeValue(forKey: requestId) }; self.lock.unlock() }
+        do {
+          let (identity, target, service, timeout) = try self.node(options)
+          guard let path = options["path"] as? String, let rawSinkPath = options["sinkPath"] as? String else { throw failed() }
+          let method = (options["method"] as? String) ?? "GET"
+          let headersJSON = try encodeHeadersJSON(options["headers"])
+          let maxBytes = (options["maxBytes"] as? NSNumber)?.int64Value ?? 0
+          let result = try op.fetchToSink(identity, node: target, service: service, method: method, path: path, headersJSON: headersJSON, sinkPath: normalizeFilePath(rawSinkPath), maxBytes: maxBytes, timeoutMs: timeout)
+          self.lock.lock(); if self.opens[requestId] === op { self.opens.removeValue(forKey: requestId) }; self.lock.unlock()
+          promise.resolve([
+            "status": result.status(),
+            "headers": decodeHeadersJSON(result.headersJSON()),
+            "contentType": result.contentType(),
+            "bytesWritten": result.bytesWritten(),
+          ])
+        } catch {
+          self.lock.lock(); if self.opens[requestId] === op { self.opens.removeValue(forKey: requestId) }; self.lock.unlock()
+          let (code, message) = openFailure(error)
+          promise.reject(code, message)
+        }
+      }
+    }
+    AsyncFunction("upload") { (options: [String: Any], promise: Promise) in
+      guard let requestId = options["requestId"] as? String, !requestId.isEmpty else { promise.reject(failed()); return }
+      let op = PenbridgeNewOp()!
+      self.lock.lock(); let refused = self.destroyed || self.opens[requestId] != nil
+      if !refused { self.opens[requestId] = op }; self.lock.unlock()
+      if refused { promise.reject(failed()); return }
+      DispatchQueue.global(qos: .utility).async {
+        defer { self.lock.lock(); if self.opens[requestId] === op { self.opens.removeValue(forKey: requestId) }; self.lock.unlock() }
+        do {
+          let (identity, target, service, timeout) = try self.node(options)
+          guard let path = options["path"] as? String else { throw failed() }
+          let method = (options["method"] as? String) ?? "POST"
+          let headersJSON = try encodeHeadersJSON(options["headers"])
+          let result: PenbridgeHTTPUploadResult
+          if let rawSourcePath = options["sourcePath"] as? String {
+            result = try op.uploadFile(identity, node: target, service: service, method: method, path: path, headersJSON: headersJSON, sourcePath: normalizeFilePath(rawSourcePath), timeoutMs: timeout)
+          } else {
+            let payload: Data
+            if let b64 = options["bodyBase64"] as? String {
+              guard let decoded = Data(base64Encoded: b64) else { throw failed() }
+              payload = decoded
+            } else if let text = options["bodyText"] as? String {
+              payload = Data(text.utf8)
+            } else {
+              payload = Data()
+            }
+            result = try op.uploadBytes(identity, node: target, service: service, method: method, path: path, headersJSON: headersJSON, payload: payload, timeoutMs: timeout)
+          }
+          self.lock.lock(); if self.opens[requestId] === op { self.opens.removeValue(forKey: requestId) }; self.lock.unlock()
+          promise.resolve([
+            "status": result.status(),
+            "headers": decodeHeadersJSON(result.headersJSON()),
+            "contentType": result.contentType(),
+            "body": result.body(),
+          ])
+        } catch {
+          self.lock.lock(); if self.opens[requestId] === op { self.opens.removeValue(forKey: requestId) }; self.lock.unlock()
+          let (code, message) = openFailure(error)
+          promise.reject(code, message)
+        }
+      }
     }
     OnDestroy {
       self.lock.lock(); self.destroyed = true; let opens = Array(self.opens.values); self.opens.removeAll(); let sockets = Array(self.sockets.values); let pairings = Array(self.pairings.values); self.sockets.removeAll(); self.pairings.removeAll(); self.lock.unlock()

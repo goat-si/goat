@@ -1,0 +1,521 @@
+import {
+  CommandId,
+  EnvironmentId,
+  ProjectId,
+  SecretProviderId,
+  ThreadId,
+  TurnItemId,
+  WS_METHODS,
+} from "@goat/contracts";
+import type { ProviderCapabilities, ServerProviderEntry } from "@goat2/contracts-rs";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Stream from "effect/Stream";
+import { describe, expect, it } from "vite-plus/test";
+import { Goat2PenConnectionTarget, type PreparedConnection } from "../connection/model.ts";
+import { answerGoat2SecretRequest, openGoat2Handoff, respondGoat2Handoff } from "./handoffMethods.ts";
+import { createGoat2AssetUrl, createGoat2AttachmentUploadUrl } from "./mediaMethods.ts";
+import {
+  discoverGoat2SourceControl,
+  getGoat2PullRequestChecks,
+  getGoat2PullRequestDetail,
+  getGoat2PullRequestPreview,
+  getGoat2PullRequestSummary,
+  getGoat2ReviewDiffPreview,
+  getGoat2ThreadPullRequest,
+} from "./prMethods.ts";
+import {
+  createGoat2ProjectFromThread,
+  createNewGoat2Project,
+  mutateGoat2Project,
+  writeGoat2WorkspaceFile,
+} from "./projectMethods.ts";
+import { makeGoat2RpcSession } from "./session.ts";
+import {
+  closeGoat2Terminal,
+  openGoat2Terminal,
+  subscribeGoat2TerminalMetadata,
+} from "./terminalMethods.ts";
+import { makeHostDouble } from "./testing/hostDouble.ts";
+import {
+  recordGoat2AttachmentThread,
+  recordGoat2OpenRequest,
+  recordGoat2ProjectRoot,
+  recordGoat2ThreadCardMeta,
+} from "./threadRegistry.ts";
+import { makeGoat2Wire } from "./wire.ts";
+
+const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect);
+
+const SAMPLE_PROJECT = {
+  id: "proj-1",
+  title: "Demo",
+  workspaceRoot: "/repo",
+  defaultModelSelection: null,
+  scripts: [],
+  createdAt: "2026-12-01T00:00:00.000Z",
+  updatedAt: "2026-12-01T00:00:00.000Z",
+  deletedAt: null,
+};
+
+const SAMPLE_PR_SUMMARY = {
+  host: "github.com",
+  repository: "acme/app",
+  number: 42,
+  url: "https://github.com/acme/app/pull/42",
+  state: "open" as const,
+  title: "Add feature",
+  headBranch: "feat/x",
+  baseBranch: "main",
+  isDraft: false,
+  updatedAt: "2026-12-01T10:00:00.000Z",
+  syncedAt: "2026-12-01T10:00:00.000Z",
+  additions: 12,
+  deletions: 3,
+  changedFiles: 2,
+};
+
+const HANDOFF_CAPS = {
+  sessions: {
+    supportsMultipleProviderThreadsPerSession: false,
+    supportsModelSwitchInSession: true,
+    supportsProviderSwitchingViaHandoff: true,
+    supportsRuntimeModeSwitchInSession: true,
+    pendingRequestsSurviveRestart: true,
+  },
+  checkpointing: {
+    appCanCheckpointFilesystem: true,
+    supportsNestedCheckpointScopes: false,
+    providerCanRollbackConversation: true,
+    providerRollbackReturnsSnapshot: false,
+    providerCanReadConversationSnapshot: false,
+  },
+} as unknown as ProviderCapabilities;
+
+const PROVIDER_ENTRY: ServerProviderEntry = {
+  instanceId: "codex",
+  driver: "codex",
+  enabled: true,
+  capabilities: HANDOFF_CAPS,
+  probe: {
+    installed: true,
+    version: "1.0.0",
+    status: "ready",
+    auth: { status: "authenticated" },
+    models: [],
+    checkedAt: "2026-12-01T00:00:00.000Z",
+  },
+};
+
+function makePrepared(): PreparedConnection {
+  const target = new Goat2PenConnectionTarget({
+    environmentId: EnvironmentId.make("machine"),
+    label: "Machine",
+    connectionId: "pen",
+    nodeId: "node",
+    noisePub: "key",
+    relays: [],
+    phoneKeyRef: "ref",
+  });
+  return {
+    environmentId: target.environmentId,
+    label: target.label,
+    target,
+    httpBaseUrl: "http://pen.invalid",
+    socketUrl: "ws://pen.invalid/ws",
+    httpAuthorization: null,
+  };
+}
+
+describe("GOAT 2 mobile RPC methods", () => {
+  it("wires media upload and asset URLs for attachments and workspace files", async () => {
+    const result = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const host = makeHostDouble({
+            command: (frame) => {
+              if (frame.type === "create_attachment_upload_url") {
+                return {
+                  type: "command_result",
+                  ok: true,
+                  value: {
+                    attachmentUpload: {
+                      attachmentId: "att-1",
+                      relativeUrl: "/api/attachments/upload/tok-1",
+                      expiresAt: 1_900_000_000_000,
+                    },
+                  },
+                };
+              }
+              if (frame.type === "create_asset_url" || frame.type === "workspace_asset_url") {
+                return {
+                  type: "command_result",
+                  ok: true,
+                  value: {
+                    assetUrl: {
+                      relativeUrl: "/api/assets/tok-2/photo.png",
+                      expiresAt: 1_900_000_000_000,
+                    },
+                  },
+                };
+              }
+              return undefined;
+            },
+          });
+          const wire = yield* makeGoat2Wire(host.socket);
+          yield* wire.hello;
+
+          recordGoat2AttachmentThread(wire, "att-1", "t-1");
+          recordGoat2ThreadCardMeta(wire, {
+            threadId: "t-1",
+            appliedSeq: 1,
+            cwd: "/repo",
+            projectId: "proj-1",
+          });
+
+          const upload = yield* createGoat2AttachmentUploadUrl(wire, {
+            type: "image",
+            name: "photo.png",
+            mimeType: "image/png",
+            sizeBytes: 1024,
+          });
+          const attAsset = yield* createGoat2AssetUrl(wire, {
+            resource: { _tag: "attachment", attachmentId: "att-1" },
+          });
+          const wsAsset = yield* createGoat2AssetUrl(wire, {
+            resource: { _tag: "workspace-file", threadId: ThreadId.make("t-1"), path: "img/photo.png" },
+          });
+          const draftAsset = yield* createGoat2AssetUrl(wire, {
+            resource: { _tag: "draft-workspace-file", cwd: "/repo", path: "img/draft.png" },
+          });
+          return { upload, attAsset, wsAsset, draftAsset, sent: host.sent };
+        }),
+      ),
+    );
+
+    expect(result.upload.attachmentId).toBe("att-1");
+    expect(result.attAsset.relativeUrl).toBe("/api/assets/tok-2/photo.png");
+    expect(result.wsAsset.sourcePath).toBe("img/photo.png");
+    expect(result.draftAsset.sourcePath).toBe("img/draft.png");
+    expect(result.sent).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: "create_attachment_upload_url" }),
+        expect.objectContaining({ type: "create_asset_url", threadId: "t-1", attachmentId: "att-1" }),
+        expect.objectContaining({ type: "workspace_asset_url", cwd: "/repo", relativePath: "img/photo.png" }),
+        expect.objectContaining({ type: "workspace_asset_url", cwd: "/repo", relativePath: "img/draft.png" }),
+      ]),
+    );
+  });
+
+  it("wires secret answers, handoff take-over, and handoff responses", async () => {
+    const result = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const host = makeHostDouble({
+            command: () => ({ type: "command_result", ok: true }),
+          });
+          const wire = yield* makeGoat2Wire(host.socket);
+          yield* wire.hello;
+
+          recordGoat2OpenRequest(wire, "t-1", {
+            requestId: "ho-1",
+            runId: "run-1",
+            itemId: null,
+            kind: "handoff",
+            summary: "Complete login",
+            handoff: {
+              target: { kind: "desktop", controlId: "ctrl-1" },
+              title: "Complete sign-in on desktop",
+              location: "The desktop session",
+            },
+          });
+
+          yield* answerGoat2SecretRequest(wire, {
+            threadId: ThreadId.make("t-1"),
+            turnItemId: TurnItemId.make("sec-1"),
+            answer: {
+              type: "reference",
+              reference: {
+                provider: SecretProviderId.make("onepassword"),
+                reference: "op://Vault/API/token",
+              },
+            },
+          });
+          const opened = yield* openGoat2Handoff(wire, {
+            threadId: ThreadId.make("t-1"),
+            handoffId: TurnItemId.make("ho-1"),
+          });
+          const completed = yield* respondGoat2Handoff(wire, {
+            threadId: ThreadId.make("t-1"),
+            handoffId: TurnItemId.make("ho-1"),
+            action: "completed",
+          });
+          return { opened, completed, sent: host.sent };
+        }),
+      ),
+    );
+
+    expect(result.opened.handoff.state).toBe("opened");
+    expect(result.opened.human?.location).toBe("The desktop session");
+    expect(result.completed.state).toBe("completed");
+    expect(result.sent).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: "answer_secret_request",
+          threadId: "t-1",
+          requestId: "sec-1",
+          answer: { type: "reference", reference: { provider: "onepassword", reference: "op://Vault/API/token" } },
+        }),
+        expect.objectContaining({ type: "handoff_take_over", threadId: "t-1", requestId: "ho-1" }),
+        expect.objectContaining({ type: "resolve_request", threadId: "t-1", requestId: "ho-1", outcome: "accept" }),
+      ]),
+    );
+  });
+
+  it("wires pull requests, source control discovery, and review diff preview", async () => {
+    const result = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const host = makeHostDouble({
+            command: (frame) => {
+              if (frame.type === "pull_request_get") {
+                return {
+                  type: "command_result",
+                  ok: true,
+                  value: frame.includeDetail
+                    ? {
+                        pullRequestDetail: {
+                          summary: SAMPLE_PR_SUMMARY,
+                          body: "PR body",
+                          checks: [{ name: "CI", status: "success", description: null, url: null }],
+                          mergeCapabilities: { merge: true, squash: true, rebase: false },
+                        },
+                      }
+                    : { pullRequest: SAMPLE_PR_SUMMARY },
+                };
+              }
+              if (frame.type === "thread_pull_request") {
+                return {
+                  type: "command_result",
+                  ok: true,
+                  value: { threadPullRequest: { pullRequest: SAMPLE_PR_SUMMARY } },
+                };
+              }
+              if (frame.type === "forge_providers") {
+                return {
+                  type: "command_result",
+                  ok: true,
+                  value: {
+                    forgeProviders: [
+                      {
+                        kind: "github",
+                        label: "GitHub CLI",
+                        status: "available",
+                        version: "2.60.0",
+                        installHint: "brew install gh",
+                        detail: null,
+                        auth: { status: "authenticated", account: "octocat", host: "github.com", detail: null },
+                      },
+                    ],
+                  },
+                };
+              }
+              return undefined;
+            },
+            read: (frame) => {
+              if (frame.type === "vcs_diff") {
+                return {
+                  type: "vcs_diff",
+                  reqId: frame.reqId,
+                  threadId: frame.threadId,
+                  diff: {
+                    scope: frame.scope,
+                    state: "ready",
+                    from: "sha-base",
+                    to: "sha-head",
+                    baseRef: "main",
+                    headRef: "feat/x",
+                    files: [{ path: "src/app.ts", previousPath: null, changeType: "change", additions: 5, deletions: 1 }],
+                    totals: { count: 1, additions: 5, deletions: 1 },
+                    turns: [],
+                  },
+                };
+              }
+              if (frame.type === "vcs_patch") {
+                return {
+                  type: "vcs_patch",
+                  reqId: frame.reqId,
+                  threadId: frame.threadId,
+                  patch: { from: frame.from, to: frame.to, patch: "diff --git a/src/app.ts b/src/app.ts", truncated: false },
+                };
+              }
+              return undefined;
+            },
+          });
+          const wire = yield* makeGoat2Wire(host.socket);
+          yield* wire.hello;
+
+          recordGoat2ProjectRoot(wire, "proj-1", "/repo");
+          recordGoat2ThreadCardMeta(wire, { threadId: "t-1", appliedSeq: 1, cwd: "/repo", projectId: "proj-1" });
+
+          const ref = { projectId: ProjectId.make("proj-1"), repository: "acme/app", number: 42 };
+          const summary = yield* getGoat2PullRequestSummary(wire, ref);
+          const detail = yield* getGoat2PullRequestDetail(wire, ref);
+          const preview = yield* getGoat2PullRequestPreview(wire, ref);
+          const checks = yield* getGoat2PullRequestChecks(wire, ref);
+          const threadPr = yield* getGoat2ThreadPullRequest(wire, { threadId: "t-1" });
+          const discovery = yield* discoverGoat2SourceControl(wire);
+          const diffPreview = yield* getGoat2ReviewDiffPreview(wire, { cwd: "/repo", scope: "branch-range" });
+          return { summary, detail, preview, checks, threadPr, discovery, diffPreview };
+        }),
+      ),
+    );
+
+    expect(result.summary.number).toBe(42);
+    expect(result.detail.body).toBe("PR body");
+    expect(result.preview.title).toBe("Add feature");
+    expect(result.checks?.checks).toHaveLength(1);
+    expect(result.threadPr?.pullRequest?.number).toBe(42);
+    expect(result.discovery.sourceControlProviders[0]?.kind).toBe("github");
+    expect(result.diffPreview.sources[0]?.diff).toContain("src/app.ts");
+  });
+
+  it("wires project mutations, createNew, createFromThread, writeFile, and terminal metadata stream", async () => {
+    const result = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const host = makeHostDouble({
+            command: (frame) => {
+              if (frame.type === "create_project") {
+                return { type: "command_result", ok: true, value: { projectCreated: SAMPLE_PROJECT } };
+              }
+              if (frame.type === "update_project" || frame.type === "delete_project") {
+                return { type: "command_result", ok: true, value: { project: SAMPLE_PROJECT } };
+              }
+              if (frame.type === "open_project_folder") {
+                return { type: "command_result", ok: true, value: { projectOpened: { project: SAMPLE_PROJECT, created: false } } };
+              }
+              if (frame.type === "workspace_write_file") {
+                return { type: "command_result", ok: true, value: { workspaceFileWritten: { relativePath: frame.relativePath, version: "v2" } } };
+              }
+              if (frame.type === "terminal_list") {
+                return { type: "command_result", ok: true, value: { terminals: [] } };
+              }
+              if (frame.type === "terminal_open") {
+                return {
+                  type: "command_result",
+                  ok: true,
+                  value: {
+                    terminal: {
+                      terminalId: "host-term-1",
+                      threadId: frame.threadId,
+                      title: "zsh",
+                      cwd: frame.cwd ?? "/repo",
+                      cols: frame.cols,
+                      rows: frame.rows,
+                      argv: ["zsh"],
+                      live: true,
+                    },
+                  },
+                };
+              }
+              if (frame.type === "terminal_close") {
+                return { type: "command_result", ok: true };
+              }
+              return undefined;
+            },
+          });
+          const wire = yield* makeGoat2Wire(host.socket);
+          yield* wire.hello;
+
+          recordGoat2ThreadCardMeta(wire, { threadId: "t-1", appliedSeq: 1, cwd: "/repo", projectId: "proj-1" });
+          const created = yield* mutateGoat2Project(wire, {
+            type: "project.create",
+            commandId: CommandId.make("c-p1"),
+            projectId: ProjectId.make("proj-1"),
+            title: "Demo",
+            workspaceRoot: "/repo",
+          });
+          const createdNew = yield* createNewGoat2Project(wire, { name: "Demo" });
+          const fromThread = yield* createGoat2ProjectFromThread(wire, { threadId: ThreadId.make("t-1") });
+          const written = yield* writeGoat2WorkspaceFile(wire, {
+            cwd: "/repo",
+            relativePath: "README.md",
+            contents: "# Hello\n",
+          });
+
+          const ready = yield* Deferred.make<void>();
+          const metaFiber = yield* Effect.forkChild(
+            subscribeGoat2TerminalMetadata(wire).pipe(
+              Stream.tap(() => Deferred.succeed(ready, undefined).pipe(Effect.ignore)),
+              Stream.take(3),
+              Stream.runCollect,
+            ),
+          );
+          yield* Deferred.await(ready);
+          yield* openGoat2Terminal(wire, { threadId: "t-1", terminalId: "term-1", cwd: "/repo", cols: 80, rows: 24 });
+          yield* closeGoat2Terminal(wire, { threadId: "t-1", terminalId: "term-1" });
+          const metaEvents = yield* Fiber.join(metaFiber);
+          return { created, createdNew, fromThread, written, metaEvents };
+        }),
+      ),
+    );
+
+    expect(result.created.id).toBe("proj-1");
+    expect(result.createdNew.projectId).toBe("proj-1");
+    expect(result.fromThread.projectId).toBe("proj-1");
+    expect(result.written).toEqual({ relativePath: "README.md", version: "v2" });
+    expect(result.metaEvents.map((e) => e.type)).toEqual(["snapshot", "upsert", "remove"]);
+  });
+
+  it("exposes goatBot* capabilities, serverGetConfig, and providerHandoff from providers frame", async () => {
+    const result = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const host = makeHostDouble({
+            subscriptions: {
+              subscribe_providers: [
+                {
+                  type: "providers",
+                  providers: [PROVIDER_ENTRY],
+                  providerHandoff: true,
+                },
+              ],
+            },
+          });
+          const session = yield* makeGoat2RpcSession(makePrepared(), host.socket, {
+            recordIdentity: false,
+            subscribeProvidersOnConnect: true,
+          });
+          yield* session.ready;
+          const events = yield* session.subscribeServerConfig().pipe(Stream.take(2), Stream.runCollect);
+          const config = yield* session.client[WS_METHODS.serverGetConfig]({});
+          return { events, config };
+        }),
+      ),
+    );
+
+    expect(result.config.environment.capabilities).toMatchObject({
+      goatBotMemberModelEdit: true,
+      goatBotProfiles: true,
+      goatBotProfileEdit: true,
+      goatBotMembers: true,
+      goatBotNotes: true,
+      goatBotInstructions: true,
+      goatBotStatus: true,
+      goatBotTaskChanges: true,
+      attachmentUploads: true,
+      pullRequests: true,
+      threadPinning: true,
+      threadSnooze: true,
+      threadSettlement: true,
+    });
+    const statusEvent = result.events.find((e) => e.type === "providerStatuses");
+    expect(statusEvent?.type).toBe("providerStatuses");
+    if (statusEvent?.type === "providerStatuses") {
+      expect(statusEvent.payload.providers[0]?.continuation).toEqual({ groupKey: "goat2-handoff" });
+      expect(statusEvent.payload.providers[0]?.supportsConversationRollback).toBe(true);
+    }
+  });
+});

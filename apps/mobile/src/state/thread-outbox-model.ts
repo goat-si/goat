@@ -268,8 +268,22 @@ function errorMessage(error: unknown): string | null {
   return typeof error === "string" ? error : null;
 }
 
-/** Dispatch/auth rejections invalidate payloads; other typed failures may be disconnected transports and must retry. */
+/** True when the host connection dropped after a command was sent and its outcome is unknown. */
+export function isResultUnknownOutboxError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  if ("_tag" in error && error._tag === "Goat2ResultUnknownError") return true;
+  if (error instanceof Error && error.name === "Goat2ResultUnknownError") return true;
+  if ("cause" in error && error.cause !== error && error.cause !== undefined) {
+    return isResultUnknownOutboxError(error.cause);
+  }
+  return false;
+}
+
+/** Dispatch/auth rejections and unknown-outcome errors must never auto-retry; other typed failures may be disconnected transports and must retry. */
 export function shouldRetryThreadOutboxDelivery(error: unknown): boolean {
+  if (isResultUnknownOutboxError(error)) {
+    return false;
+  }
   if (typeof error === "object" && error !== null && "_tag" in error) {
     switch (error._tag) {
       case "OrchestrationDispatchCommandError":
@@ -292,13 +306,16 @@ export function shouldRetryThreadOutboxDelivery(error: unknown): boolean {
 }
 
 export type ThreadOutboxCommandStage = "settings-sync" | "start-turn";
-export type ThreadOutboxFailureAction = "retry" | "restore";
+export type ThreadOutboxFailureAction = "retry" | "restore" | "uncertain";
 
 export function resolveThreadOutboxFailureAction(input: {
   readonly stage: ThreadOutboxCommandStage;
   readonly error: unknown;
   readonly interrupted: boolean;
 }): ThreadOutboxFailureAction {
+  if (input.stage === "start-turn" && isResultUnknownOutboxError(input.error)) {
+    return "uncertain";
+  }
   if (
     input.stage === "settings-sync" ||
     input.interrupted ||

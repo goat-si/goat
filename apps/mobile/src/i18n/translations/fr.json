@@ -196,5 +196,15 @@
   "94cfc8cfb77dc530": "Cette conversation n’est pas disponible sur cet appareil pour le moment.",
   "60434ab831897ee0": "Non connecté",
   "3fe9ebb2f6fd360c": "Reconnexion à {name}",
-  "0fb95f74fce8584e": "Ouvre les réglages d’environnement"
+  "0fb95f74fce8584e": "Ouvre les réglages d’environnement",
+  "e88c9d8769544731": "Automatique",
+  "1d54787df8a2c2f2": "Identique à {mainName}",
+  "7f15dd3afd2bd8fc": "Modèle",
+  "c8835bc68ac01205": "Effort",
+  "b6caa3bf1b207f84": "Envoi incertain",
+  "81ca8a49acedf36d": "Vérification…",
+  "0b6e758d5b92584d": "Vérifier",
+  "b349fe760e4cbff8": "Renvoyer",
+  "bf5602410d695db3": "Ignorer",
+  "1c79d42e902ff431": "Réessayer"
 }

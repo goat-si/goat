@@ -8,6 +8,7 @@ import {
   type OrchestrationV2SearchThreadsInput,
   type OrchestrationV2SearchThreadsResult,
 } from "@goat/contracts";
+import type { ThreadSearchHit } from "@goat2/contracts-rs";
 import * as Effect from "effect/Effect";
 import { isGoat2FolderProjectId } from "./shellProjection.ts";
 import {
@@ -19,8 +20,10 @@ import {
 } from "./wire.ts";
 
 type Wire = Effect.Success<ReturnType<typeof makeGoat2Wire>>;
+type SearchHitWithOptionalCwd = ThreadSearchHit & { readonly cwd?: string | null };
 
-const FALLBACK_PROJECT_ID = ProjectId.make("goat2-folder:");
+const FOLDER_PROJECT_PREFIX = "goat2-folder:";
+const FALLBACK_PROJECT_ID = ProjectId.make(FOLDER_PROJECT_PREFIX);
 
 function wireDetail(error: unknown, fallback: string): string {
   if (error instanceof Goat2CommandError || error instanceof Goat2WireError) {
@@ -33,27 +36,41 @@ function wireDetail(error: unknown, fallback: string): string {
   return fallback;
 }
 
+function resolveHitProject(hit: SearchHitWithOptionalCwd): {
+  readonly projectId: ProjectId;
+  readonly known: boolean;
+} {
+  if (hit.projectId && hit.projectId.length > 0) {
+    return { projectId: ProjectId.make(hit.projectId), known: true };
+  }
+  if (typeof hit.cwd === "string") {
+    return { projectId: ProjectId.make(`${FOLDER_PROJECT_PREFIX}${hit.cwd}`), known: true };
+  }
+  return { projectId: FALLBACK_PROJECT_ID, known: false };
+}
+
 export function searchGoat2Threads(
   wire: Wire,
   input: OrchestrationV2SearchThreadsInput,
 ): Effect.Effect<OrchestrationV2SearchThreadsResult, OrchestrationSearchThreadsError> {
-  const realProjectIds = input.projectIds?.filter((id) => !isGoat2FolderProjectId(id));
-  if (
-    input.projectIds !== undefined &&
-    input.projectIds.length > 0 &&
-    (realProjectIds === undefined || realProjectIds.length === 0)
-  ) {
-    return Effect.succeed<OrchestrationV2SearchThreadsResult>({ matches: [] });
-  }
+  const requestedProjectIds = input.projectIds ?? [];
+  const realProjectIds = requestedProjectIds.filter((id) => !isGoat2FolderProjectId(id));
+  const folderProjectIds = requestedProjectIds.filter((id) => isGoat2FolderProjectId(id));
+  const hasFolderScope = folderProjectIds.length > 0;
+  const requestedProjectIdSet = hasFolderScope ? new Set<string>(requestedProjectIds) : null;
+
   return wire
     .command({
       type: "search_threads",
       query: input.query,
-      ...(realProjectIds !== undefined && realProjectIds.length > 0
+      // Only send projectIds to the host when every requested scope is a real project;
+      // synthetic folder IDs (goat2-folder:<cwd>) are not known to the host search index.
+      ...(!hasFolderScope && realProjectIds.length > 0
         ? { projectIds: [...realProjectIds] }
         : {}),
       ...(input.titlesOnly !== undefined ? { titlesOnly: input.titlesOnly } : {}),
-      ...(input.limit !== undefined ? { limit: input.limit } : {}),
+      // When filtering client-side for synthetic folders, avoid truncating before filtering.
+      ...(!hasFolderScope && input.limit !== undefined ? { limit: input.limit } : {}),
     })
     .pipe(
       Effect.flatMap((value) => {
@@ -65,16 +82,30 @@ export function searchGoat2Threads(
             }),
           );
         }
-        const matches: Array<OrchestrationThreadSearchMatch> = result.matches.map((hit) => ({
-          threadId: ThreadId.make(hit.threadId),
-          projectId: hit.projectId ? ProjectId.make(hit.projectId) : FALLBACK_PROJECT_ID,
-          source: hit.source === "assistant" ? "assistant" : "user",
-          snippet: hit.snippet.slice(0, 240),
-          messageCreatedAt: hit.messageCreatedAt ?? null,
-          ...(hit.messageId && hit.messageId.trim().length > 0
-            ? { messageId: MessageId.make(hit.messageId) }
-            : {}),
-        }));
+        const filtered: Array<OrchestrationThreadSearchMatch> = [];
+        for (const rawHit of result.matches) {
+          const hit = rawHit as SearchHitWithOptionalCwd;
+          const resolved = resolveHitProject(hit);
+          if (requestedProjectIdSet !== null) {
+            if (resolved.known && !requestedProjectIdSet.has(resolved.projectId)) {
+              continue;
+            }
+          }
+          filtered.push({
+            threadId: ThreadId.make(hit.threadId),
+            projectId: resolved.projectId,
+            source: hit.source === "assistant" ? "assistant" : "user",
+            snippet: hit.snippet.slice(0, 240),
+            messageCreatedAt: hit.messageCreatedAt ?? null,
+            ...(hit.messageId && hit.messageId.trim().length > 0
+              ? { messageId: MessageId.make(hit.messageId) }
+              : {}),
+          });
+        }
+        const matches =
+          hasFolderScope && input.limit !== undefined
+            ? filtered.slice(0, input.limit)
+            : filtered;
         return Effect.succeed<OrchestrationV2SearchThreadsResult>({ matches });
       }),
       Effect.mapError((error) =>

@@ -50,6 +50,7 @@ import {
   type PenIdentityState,
 } from "./PairingViewCard";
 import { isPenPairingQrPayload } from "../../connection/penRelays";
+import { resolvePenPairingDeepLink } from "./penPairingLink";
 import {
   createMobilePenPairing,
   getMobilePenMachines,
@@ -63,6 +64,8 @@ import { workspaceHasColumns } from "../workspace/workspace-selection-store";
 type ConnectionsNewRouteParams = {
   readonly mode?: string;
   readonly pairingUrl?: string;
+  /** Pen pairing payload arriving from `goat2://pair?pen=<payload>` OS Camera QR scans. */
+  readonly pen?: string;
   readonly autoConnect?: string;
   readonly routeFor?: EnvironmentId;
   /** Use the new route first: a pairing again for more access must replace the old session. */
@@ -102,6 +105,7 @@ export function ConnectionsNewRouteScreen({
   const routeIdentity = JSON.stringify([
     params.mode,
     params.pairingUrl,
+    params.pen,
     params.autoConnect,
     params.routeFor,
     params.intent,
@@ -124,7 +128,10 @@ export function ConnectionsNewRouteScreen({
       ?.environmentLabel ?? replaceEnvironmentId;
   // Deep-link prefill exists for development automation only. A production
   // link must not arrive with attacker-chosen host and token already filled.
+  // Pen QR links (`goat2://pair?pen=<payload>`) are allowed in production because
+  // they always require interactive 6-digit SAS code confirmation on both devices.
   const routePairingUrl = __DEV__ ? (params.pairingUrl?.trim() ?? "") : "";
+  const routePenDeepLink = resolvePenPairingDeepLink(params.pen);
   const shouldAutoConnect =
     __DEV__ &&
     routePairingUrl.length > 0 &&
@@ -147,6 +154,7 @@ export function ConnectionsNewRouteScreen({
   // A good scan parks the camera so it can't re-read the code over later edits.
   const [scanComplete, setScanComplete] = useState(false);
   const attemptedAutoConnectRef = useRef<string | null>(null);
+  const attemptedPenDeepLinkRef = useRef<string | null>(null);
   const mountedRef = useRef(true);
   const penAttemptRef = useRef(0);
   const penMachinesLoadRef = useRef(0);
@@ -555,6 +563,24 @@ export function ConnectionsNewRouteScreen({
     attemptedAutoConnectRef.current = routeIdentity;
     void connectAndClose(routePairingUrl);
   }, [connectAndClose, routeIdentity, routePairingUrl, shouldAutoConnect, pairingReady]);
+
+  useEffect(() => {
+    if (
+      !pairingReady ||
+      routePenDeepLink === null ||
+      attemptedPenDeepLinkRef.current === routeIdentity
+    ) {
+      return;
+    }
+    attemptedPenDeepLinkRef.current = routeIdentity;
+    if (routePenDeepLink.valid) {
+      void startPenPairing(routePenDeepLink.payload);
+    } else {
+      setPenPairingView(null);
+      setPenPairingError("Invalid pairing link. Scan the QR code again.");
+    }
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Dial once per routeIdentity for goat2://pair?pen= deep links.
+  }, [pairingReady, routeIdentity, routePenDeepLink]);
 
   return (
     <SettingsScreen

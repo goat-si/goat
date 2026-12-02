@@ -20,10 +20,12 @@ import {
 } from "@goat/contracts";
 import type {
   ChatAttachmentInput,
+  EngineDriver,
   ForkWorktreeOptions,
   InputModeKnown,
   JsonValue,
   ModelSelection as Goat2ModelSelection,
+  StopAgentTarget,
   WorkspaceStrategy,
 } from "@goat2/contracts-rs";
 import { DateTime, Effect, Schema } from "effect";
@@ -34,6 +36,12 @@ import {
   GOAT2_DECISION_QUESTION_ID,
   projectTurnItem,
 } from "./threadProjection.ts";
+import {
+  getGoat2CheckpointTurn,
+  getGoat2Subagent,
+  getGoat2ThreadQueue,
+  getGoat2ThreadSeq,
+} from "./threadRegistry.ts";
 import {
   Goat2CommandError,
   Goat2ResultUnknownError,
@@ -98,7 +106,7 @@ function mapAttachments(
   input: DispatchMessageCommand,
 ): Effect.Effect<Array<ChatAttachmentInput> | undefined, OrchestrationV2DispatchCommandError> {
   return mapChatAttachments(input.attachments, (attachmentType) =>
-    dispatchError(input, `Attachment type "${attachmentType}" is not supported on GOAT 2`),
+    dispatchError(input, `Attachment type "${attachmentType}" is not supported by this host`),
   );
 }
 
@@ -157,7 +165,53 @@ function mapForkWorktree(workspace: ForkWorkspaceInput): ForkWorktreeOptions | u
   return {};
 }
 
+const KNOWN_ENGINE_DRIVERS: ReadonlySet<string> = new Set([
+  "codex",
+  "claudeAgent",
+  "grok",
+  "fx",
+  "antigravity",
+  "opencode",
+  "cursor",
+  "muse",
+  "pi",
+  "omo",
+]);
+
+function toEngineDriver(driver: string): EngineDriver {
+  if (KNOWN_ENGINE_DRIVERS.has(driver)) {
+    return driver as Exclude<EngineDriver, { acpRegistry: { agentId: string } }>;
+  }
+  return { acpRegistry: { agentId: driver } };
+}
+
+function parseTurnFromCheckpointId(checkpointId: string): number | undefined {
+  const match = /(?:^|[:-])(\d+)$/.exec(checkpointId.trim());
+  if (!match?.[1]) return undefined;
+  const parsed = Number.parseInt(match[1], 10);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : undefined;
+}
+
+function computeReorderedQueue(
+  current: ReadonlyArray<string>,
+  runId: string,
+  beforeRunId: string | null,
+): Array<string> {
+  const next = current.filter((id) => id !== runId);
+  if (beforeRunId === null) {
+    next.push(runId);
+    return next;
+  }
+  const index = next.indexOf(beforeRunId);
+  if (index >= 0) {
+    next.splice(index, 0, runId);
+    return next;
+  }
+  return [runId, beforeRunId, ...next];
+}
+
 function buildCommandBody(
+  wire: Wire,
   input: OrchestrationV2Command,
 ): Effect.Effect<CommandBody, OrchestrationV2DispatchCommandError> {
   switch (input.type) {
@@ -188,6 +242,184 @@ function buildCommandBody(
         threadId: input.threadId,
         archived: input.type === "thread.archive",
       });
+    case "thread.delete":
+      return Effect.succeed<CommandBody>({ type: "delete_thread", threadId: input.threadId });
+    case "thread.settle":
+      return Effect.succeed<CommandBody>({
+        type: "settle_thread",
+        threadId: input.threadId,
+        ...(input.expectedLatestRunId !== undefined
+          ? { expectedLatestRunId: input.expectedLatestRunId }
+          : {}),
+      });
+    case "thread.unsettle":
+      return Effect.succeed<CommandBody>({ type: "unsettle_thread", threadId: input.threadId });
+    case "thread.auto-settle.set":
+      return Effect.succeed<CommandBody>({
+        type: "set_auto_settle",
+        threadId: input.threadId,
+        enabled: input.enabled,
+      });
+    case "thread.snooze":
+      return Effect.succeed<CommandBody>({
+        type: "snooze_thread",
+        threadId: input.threadId,
+        snoozedUntil: input.snoozedUntil,
+      });
+    case "thread.unsnooze":
+      return Effect.succeed<CommandBody>({ type: "unsnooze_thread", threadId: input.threadId });
+    case "thread.pin":
+      return Effect.succeed<CommandBody>({
+        type: "pin_thread",
+        threadId: input.threadId,
+        ...(input.orderKey !== undefined ? { orderKey: input.orderKey } : {}),
+      });
+    case "thread.unpin":
+      return Effect.succeed<CommandBody>({ type: "unpin_thread", threadId: input.threadId });
+    case "thread.pin.reorder":
+      return Effect.succeed<CommandBody>({
+        type: "reorder_pinned_thread",
+        threadId: input.threadId,
+        orderKey: input.orderKey,
+      });
+    case "thread.visit":
+      return Effect.succeed<CommandBody>({
+        type: "mark_read",
+        threadId: input.threadId,
+        seq: getGoat2ThreadSeq(wire, input.threadId) ?? 1,
+      });
+    case "thread.metadata.update": {
+      if (input.regenerateTitle === true) {
+        return Effect.succeed<CommandBody>({
+          type: "regenerate_thread_title",
+          threadId: input.threadId,
+        });
+      }
+      if (input.title !== undefined) {
+        return Effect.succeed<CommandBody>({
+          type: "rename_thread",
+          threadId: input.threadId,
+          title: input.title,
+        });
+      }
+      if (input.worktreePath !== undefined || input.branch !== undefined) {
+        const workspaceStrategy: WorkspaceStrategy =
+          typeof input.worktreePath === "string" && input.worktreePath.trim().length > 0
+            ? {
+                type: "existing_worktree",
+                worktreePath: input.worktreePath,
+                ...(typeof input.branch === "string" ? { branch: input.branch } : {}),
+              }
+            : {
+                type: "root",
+                ...(typeof input.branch === "string" ? { branch: input.branch } : {}),
+              };
+        return Effect.succeed<CommandBody>({
+          type: "change_thread_workspace",
+          threadId: input.threadId,
+          workspaceStrategy,
+          ...(input.expectedWorktreePath !== undefined
+            ? { expectedWorktreePath: input.expectedWorktreePath }
+            : {}),
+          ...(input.expectedBranch !== undefined ? { expectedBranch: input.expectedBranch } : {}),
+        });
+      }
+      return Effect.fail(
+        dispatchError(input, `Command "${input.type}" is not supported by this host`),
+      );
+    }
+    case "thread.runtime-mode.set":
+      return Effect.succeed<CommandBody>({
+        type: "change_thread",
+        threadId: input.threadId,
+        runtimeMode: input.runtimeMode,
+      });
+    case "thread.model-selection.set":
+    case "provider.switch":
+      return Effect.succeed<CommandBody>({
+        type: "change_thread",
+        threadId: input.threadId,
+        modelSelection: mapModelSelection(input.modelSelection),
+      });
+    case "prepared-run.retry":
+      return Effect.succeed<CommandBody>({ type: "retry_thread", threadId: input.threadId });
+    case "queue.resume":
+      return Effect.succeed<CommandBody>({ type: "resume_queue", threadId: input.threadId });
+    case "subagent.stop": {
+      const subagent = getGoat2Subagent(wire, input.threadId, input.subagentId);
+      const target: StopAgentTarget =
+        subagent?.origin === "app_owned" && subagent.childThreadId !== null
+          ? {
+              kind: "thread",
+              threadId: subagent.childThreadId,
+              expectedRunId: subagent.runId ?? input.runId,
+            }
+          : subagent !== undefined
+            ? {
+                kind: "native",
+                driver: toEngineDriver(subagent.driver),
+                subagentId: subagent.subagentId,
+                expectedRunId: subagent.runId ?? input.runId,
+              }
+            : {
+                kind: "thread",
+                threadId: input.subagentId,
+                expectedRunId: input.runId,
+              };
+      return Effect.succeed<CommandBody>({
+        type: "stop_agents",
+        threadId: input.threadId,
+        targets: [target],
+      });
+    }
+    case "queued-run.edit":
+      return Effect.succeed<CommandBody>({
+        type: "edit_queued",
+        threadId: input.threadId,
+        inputId: input.runId,
+        text: input.text,
+      });
+    case "queued-run.cancel":
+      return Effect.succeed<CommandBody>({
+        type: "cancel_queued",
+        threadId: input.threadId,
+        inputId: input.runId,
+      });
+    case "queued-run.reorder": {
+      const currentQueue = getGoat2ThreadQueue(wire, input.threadId);
+      const inputIds = computeReorderedQueue(currentQueue, input.runId, input.beforeRunId);
+      return Effect.succeed<CommandBody>({
+        type: "reorder_queued",
+        threadId: input.threadId,
+        inputIds,
+      });
+    }
+    case "queued-message.promote-to-steer":
+      return Effect.succeed<CommandBody>({
+        type: "promote_to_steer",
+        threadId: input.threadId,
+        inputId: input.queuedRunId,
+      });
+    case "checkpoint.rollback": {
+      const turn =
+        getGoat2CheckpointTurn(wire, input.threadId, input.checkpointId) ??
+        parseTurnFromCheckpointId(input.checkpointId);
+      return Effect.succeed<CommandBody>({
+        type: "revert_checkpoint",
+        threadId: input.threadId,
+        ...(turn !== undefined ? { turn } : {}),
+        restoreFiles: input.restoreFiles ?? true,
+      });
+    }
+    case "thread.merge_back": {
+      const runId = input.sourcePoint.type === "run" ? input.sourcePoint.runId : undefined;
+      return Effect.succeed<CommandBody>({
+        type: "merge_back",
+        threadId: input.sourceThreadId,
+        targetThreadId: input.targetThreadId,
+        ...(runId !== undefined ? { runId } : {}),
+      });
+    }
     case "runtime-request.respond": {
       if (input.decision !== undefined) {
         return Effect.succeed<CommandBody>({
@@ -243,13 +475,13 @@ function buildCommandBody(
         return Effect.fail(
           dispatchError(
             input,
-            `Interaction mode "${input.interactionMode}" is not supported on GOAT 2 yet`,
+            `Interaction mode "${input.interactionMode}" is not supported by this host`,
           ),
         );
       }
       const initialAttachments = input.initialMessage?.attachments ?? [];
       return mapChatAttachments(initialAttachments, (attachmentType) =>
-        dispatchError(input, `Attachment type "${attachmentType}" is not supported on GOAT 2`),
+        dispatchError(input, `Attachment type "${attachmentType}" is not supported by this host`),
       ).pipe(
         Effect.map((attachments): CommandBody => {
           const target = resolveProjectTarget(input.projectId, input.worktreePath);
@@ -283,10 +515,10 @@ function buildCommandBody(
     }
     case "thread.fork": {
       if (input.sideChat === true) {
-        return Effect.fail(dispatchError(input, "sideChat fork is not on GOAT 2 yet"));
+        return Effect.fail(dispatchError(input, "Side chat fork is not supported by this host"));
       }
       if (input.sourcePoint.type === "checkpoint") {
-        return Effect.fail(dispatchError(input, "checkpoint fork is not on GOAT 2 yet"));
+        return Effect.fail(dispatchError(input, "Checkpoint fork is not supported by this host"));
       }
       const runId = input.sourcePoint.type === "run" ? input.sourcePoint.runId : undefined;
       const worktree = mapForkWorktree(input.workspace);
@@ -299,7 +531,9 @@ function buildCommandBody(
       });
     }
     default:
-      return Effect.fail(dispatchError(input, `${input.type} is not on GOAT 2 yet`));
+      return Effect.fail(
+        dispatchError(input, `Command "${input.type}" is not supported by this host`),
+      );
   }
 }
 
@@ -328,7 +562,7 @@ export function dispatchGoat2Command(
   wire: Wire,
   input: OrchestrationV2Command,
 ): Effect.Effect<OrchestrationV2DispatchCommandResult, unknown> {
-  return buildCommandBody(input).pipe(
+  return buildCommandBody(wire, input).pipe(
     Effect.flatMap((body) =>
       wire.command(body, { clientRequestId: input.commandId }).pipe(
         Effect.map((): OrchestrationV2DispatchCommandResult => ({ sequence: nextSequence() })),
@@ -407,7 +641,7 @@ export function forkGoat2Thread(
         commandId: input.commandId,
         sourceThreadId: input.sourceThreadId,
         reason: "unsupported",
-        message: "checkpoint fork is not on GOAT 2 yet",
+        message: "Checkpoint fork is not supported by this host",
       }),
     );
   }
@@ -525,7 +759,7 @@ export function launchGoat2Thread(
       new OrchestrationV2ThreadLaunchError({
         commandId: input.commandId,
         projectId: input.projectId,
-        message: "Reusing an existing thread during launch is not supported on GOAT 2 yet",
+        message: "Reusing an existing thread during launch is not supported by this host",
       }),
     );
   }
@@ -534,7 +768,7 @@ export function launchGoat2Thread(
       new OrchestrationV2ThreadLaunchError({
         commandId: input.commandId,
         projectId: input.projectId,
-        message: `Interaction mode "${input.interactionMode}" is not supported on GOAT 2 yet`,
+        message: `Interaction mode "${input.interactionMode}" is not supported by this host`,
       }),
     );
   }
@@ -545,7 +779,7 @@ export function launchGoat2Thread(
       new OrchestrationV2ThreadLaunchError({
         commandId: input.commandId,
         projectId: input.projectId,
-        message: `Attachment type "${attachmentType}" is not supported on GOAT 2`,
+        message: `Attachment type "${attachmentType}" is not supported by this host`,
       }),
   ).pipe(
     Effect.flatMap((attachments) => {
@@ -588,6 +822,33 @@ export function launchGoat2Thread(
         Effect.mapError((error) => mapLaunchError(input, error)),
       );
     }),
+  );
+}
+
+export interface HandoffGoat2WorktreeInput {
+  readonly threadId: string;
+  readonly branch: string;
+  readonly baseRef?: string;
+  readonly startFromOrigin?: boolean;
+  readonly runSetupScript?: boolean;
+  readonly continuationPrompt?: string;
+  readonly clientRequestId?: string;
+}
+
+export function handoffGoat2Worktree(wire: Wire, input: HandoffGoat2WorktreeInput) {
+  return wire.command(
+    {
+      type: "handoff_worktree",
+      threadId: input.threadId,
+      branch: input.branch,
+      ...(input.baseRef !== undefined ? { baseRef: input.baseRef } : {}),
+      ...(input.startFromOrigin !== undefined ? { startFromOrigin: input.startFromOrigin } : {}),
+      ...(input.runSetupScript !== undefined ? { runSetupScript: input.runSetupScript } : {}),
+      ...(input.continuationPrompt !== undefined
+        ? { continuationPrompt: input.continuationPrompt }
+        : {}),
+    },
+    input.clientRequestId !== undefined ? { clientRequestId: input.clientRequestId } : undefined,
   );
 }
 

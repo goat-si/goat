@@ -14,14 +14,19 @@ import {
   type OrchestrationGetTurnDiffInput,
   type OrchestrationGetTurnDiffResult,
   type VcsBranchStatus,
+  type VcsCreateRefInput,
+  type VcsCreateRefResult,
   type VcsListRefsInput,
   type VcsListRefsResult,
   type VcsRefreshStatusResult,
+  type VcsRemoveWorktreeInput,
   type VcsStatusInput,
   type VcsStatusLocalResult,
   type VcsStatusRemoteResult,
   type VcsStatusStreamEvent,
   type VcsStatusSubscriptionInput,
+  type VcsSwitchRefInput,
+  type VcsSwitchRefResult,
 } from "@goat/contracts";
 import type {
   GitActionResult,
@@ -582,7 +587,9 @@ export function getGoat2TurnDiff(
     }
     const targetTurn = threadDiff.diff.turns.find((t) => t.turn === input.toTurnCount);
     const runId = targetTurn?.runId ?? undefined;
-    const scope = input.fromTurnCount === 0 ? "thread" : "turn";
+    const isSingleTurn = input.toTurnCount - input.fromTurnCount === 1;
+    const scope: "thread" | "turn" =
+      (isSingleTurn && runId !== undefined) || input.fromTurnCount > 0 ? "turn" : "thread";
     const diff = yield* readThreadPatch(wire, {
       threadId: input.threadId,
       scope,
@@ -606,9 +613,132 @@ export function getGoat2TurnDiff(
   );
 }
 
+export function createGoat2VcsRef(
+  wire: Wire,
+  input: VcsCreateRefInput,
+): Effect.Effect<VcsCreateRefResult, GitCommandError> {
+  return wire
+    .command({
+      type: "git_create_branch",
+      cwd: input.cwd,
+      branch: input.refName,
+      ...(input.switchRef !== undefined ? { checkout: input.switchRef } : {}),
+    })
+    .pipe(
+      Effect.flatMap((value) => {
+        const refName = value?.gitCreateBranch?.branch ?? input.refName;
+        return readGitStatus(wire, input.cwd, false).pipe(
+          Effect.tap((status) => Effect.sync(() => publishGitStatus(wire, input.cwd, status))),
+          Effect.ignore,
+          Effect.as<VcsCreateRefResult>({ refName }),
+        );
+      }),
+      Effect.mapError(
+        (error) =>
+          new GitCommandError({
+            operation: "create_branch",
+            command: "git branch",
+            cwd: input.cwd,
+            detail: wireDetail(error, "Failed to create git branch"),
+            cause: error,
+          }),
+      ),
+    );
+}
+
+export function switchGoat2VcsRef(
+  wire: Wire,
+  input: VcsSwitchRefInput,
+): Effect.Effect<VcsSwitchRefResult, GitCommandError> {
+  return wire
+    .command({
+      type: "git_checkout_branch",
+      cwd: input.cwd,
+      branch: input.refName,
+    })
+    .pipe(
+      Effect.flatMap((value) => {
+        const refName = value?.gitCheckoutBranch?.branch ?? input.refName;
+        return readGitStatus(wire, input.cwd, false).pipe(
+          Effect.tap((status) => Effect.sync(() => publishGitStatus(wire, input.cwd, status))),
+          Effect.ignore,
+          Effect.as<VcsSwitchRefResult>({ refName }),
+        );
+      }),
+      Effect.mapError(
+        (error) =>
+          new GitCommandError({
+            operation: "checkout_branch",
+            command: "git checkout",
+            cwd: input.cwd,
+            detail: wireDetail(error, "Failed to switch git branch"),
+            cause: error,
+          }),
+      ),
+    );
+}
+
+export function deleteGoat2GitBranch(
+  wire: Wire,
+  input: { readonly cwd: string; readonly branch: string; readonly force?: boolean; readonly threadId?: string },
+): Effect.Effect<void, GitCommandError> {
+  return wire
+    .command({
+      type: "git_delete_branch",
+      cwd: input.cwd,
+      branch: input.branch,
+      ...(input.force !== undefined ? { force: input.force } : {}),
+      ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+    })
+    .pipe(
+      Effect.asVoid,
+      Effect.mapError(
+        (error) =>
+          new GitCommandError({
+            operation: "delete_branch",
+            command: "git branch -d",
+            cwd: input.cwd,
+            detail: wireDetail(error, "Failed to delete git branch"),
+            cause: error,
+          }),
+      ),
+    );
+}
+
+export function removeGoat2VcsWorktree(
+  wire: Wire,
+  input: VcsRemoveWorktreeInput,
+): Effect.Effect<void, GitCommandError> {
+  return wire
+    .command({
+      type: "remove_worktree",
+      path: input.path,
+      ...(input.force !== undefined ? { force: input.force } : {}),
+    })
+    .pipe(
+      Effect.asVoid,
+      Effect.mapError(
+        (error) =>
+          new GitCommandError({
+            operation: "remove_worktree",
+            command: "git worktree remove",
+            cwd: input.cwd,
+            detail: wireDetail(error, "Failed to remove worktree"),
+            cause: error,
+          }),
+      ),
+    );
+}
+
 export const registerGoat2GitMethods = () => ({
   [WS_METHODS.vcsListRefs]: (wire: Wire, input: unknown) =>
     listGoat2VcsRefs(wire, input as VcsListRefsInput),
+  [WS_METHODS.vcsCreateRef]: (wire: Wire, input: unknown) =>
+    createGoat2VcsRef(wire, input as VcsCreateRefInput),
+  [WS_METHODS.vcsSwitchRef]: (wire: Wire, input: unknown) =>
+    switchGoat2VcsRef(wire, input as VcsSwitchRefInput),
+  [WS_METHODS.vcsRemoveWorktree]: (wire: Wire, input: unknown) =>
+    removeGoat2VcsWorktree(wire, input as VcsRemoveWorktreeInput),
   [WS_METHODS.vcsRefreshStatus]: (wire: Wire, input: unknown) =>
     refreshGoat2VcsStatus(wire, input as VcsStatusInput & { readonly localOnly?: boolean }),
   [WS_METHODS.subscribeVcsStatus]: (wire: Wire, input: unknown) =>

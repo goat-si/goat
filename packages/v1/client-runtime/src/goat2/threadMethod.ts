@@ -19,6 +19,19 @@ import * as Stream from "effect/Stream";
 import type { ThreadHistoryLoadEarlierResult } from "../state/threadHistoryController.ts";
 import type { FrameOf, HostFrame } from "./frames.ts";
 import {
+  getGoat2ProviderCapabilities,
+  getGoat2ProviderHandoff,
+} from "./providersConfig.ts";
+import {
+  clearGoat2OpenRequest,
+  recordGoat2AttachmentThread,
+  recordGoat2CheckpointTurn,
+  recordGoat2OpenRequest,
+  recordGoat2Subagent,
+  recordGoat2ThreadQueue,
+  recordGoat2ThreadSeq,
+} from "./threadRegistry.ts";
+import {
   applyItemStarted,
   applyTextAppend,
   applyThreadCaughtUp,
@@ -348,7 +361,15 @@ export function subscribeGoat2Thread(
         const batchMs = Math.max(0, options?.textAppendBatchMs ?? TEXT_APPEND_BATCH_MS);
         const loadCursorHook = options?.loadCursor ?? defaultThreadCursorPersistence?.loadCursor;
         const saveCursorHook = options?.saveCursor ?? defaultThreadCursorPersistence?.saveCursor;
-        const projectThread = options?.projectThread ?? projectGoat2Thread;
+        const projectThread =
+          options?.projectThread ??
+          ((nextState: Goat2ThreadState) =>
+            projectGoat2Thread(nextState, {
+              environmentId: envId,
+              providerHandoff: getGoat2ProviderHandoff(wire),
+              resolveProviderCapabilities: (instanceId) =>
+                getGoat2ProviderCapabilities(wire, instanceId),
+            }));
 
         const saved =
           input.afterSequence !== undefined
@@ -433,8 +454,65 @@ export function subscribeGoat2Thread(
           }
           dirtyTextItemIds.clear();
         };
+        const syncThreadRegistry = (nextState: Goat2ThreadState, projection: OrchestrationV2ThreadProjection) => {
+          const lastSeq = nextState.lines[nextState.lines.length - 1]?.seq ?? nextState.cursor?.seq;
+          if (lastSeq !== undefined && lastSeq > 0) recordGoat2ThreadSeq(wire, input.threadId, lastSeq);
+          const queuedIds: Array<string> = [];
+          const queuedSet = new Set<string>();
+          if (nextState.checkpointFold) {
+            for (const q of nextState.checkpointFold.queuedInputs) {
+              if (!queuedSet.has(q.inputId)) { queuedSet.add(q.inputId); queuedIds.push(q.inputId); }
+            }
+            for (const req of nextState.checkpointFold.openRequests) {
+              recordGoat2OpenRequest(wire, input.threadId, req);
+            }
+          }
+          for (const line of nextState.lines) {
+            if (line.type === "input.accepted" && !queuedSet.has(line.inputId)) {
+              queuedSet.add(line.inputId);
+              queuedIds.push(line.inputId);
+            } else if (line.type === "input.changed" && line.cancelled === true) {
+              const idx = queuedIds.indexOf(line.inputId);
+              if (idx >= 0) queuedIds.splice(idx, 1);
+            } else if (line.type === "input.delivered" && line.outcome === "accepted") {
+              const idx = queuedIds.indexOf(line.inputId);
+              if (idx >= 0) queuedIds.splice(idx, 1);
+            } else if (line.type === "run.started") {
+              for (const id of line.inputIds) {
+                const idx = queuedIds.indexOf(id);
+                if (idx >= 0) queuedIds.splice(idx, 1);
+              }
+            } else if (line.type === "request.opened") {
+              recordGoat2OpenRequest(wire, input.threadId, line);
+            } else if (line.type === "request.resolved") {
+              clearGoat2OpenRequest(wire, input.threadId, line.requestId);
+            } else if (line.type === "item.completed" && isKnownTurnItem(line.item)) {
+              if (line.item.type === "subagent") {
+                recordGoat2Subagent(wire, input.threadId, {
+                  subagentId: line.item.subagentId,
+                  origin: line.item.origin === "provider_native" ? "provider_native" : "app_owned",
+                  driver: line.item.driver,
+                  childThreadId: line.item.childThreadId,
+                  runId: line.item.runId ?? line.runId,
+                });
+              }
+            }
+          }
+          recordGoat2ThreadQueue(wire, input.threadId, queuedIds);
+          for (const cp of projection.checkpoints) {
+            if (cp.appRunOrdinal !== null) {
+              recordGoat2CheckpointTurn(wire, input.threadId, cp.id, cp.appRunOrdinal);
+            }
+          }
+          for (const msg of projection.messages) {
+            for (const att of msg.attachments) {
+              recordGoat2AttachmentThread(wire, att.id, input.threadId);
+            }
+          }
+        };
         const syncProjectionCache = (projection: OrchestrationV2ThreadProjection) => {
           streamCache.sync(state, projection);
+          syncThreadRegistry(state, projection);
         };
         const emitSnapshot = (): OrchestrationV2ThreadStreamItem => {
           const more = hasEarlierThreadHistory(state);

@@ -196,5 +196,15 @@
   "94cfc8cfb77dc530": "Este tópico não está disponível neste dispositivo no momento.",
   "60434ab831897ee0": "Desconectado",
   "3fe9ebb2f6fd360c": "Reconectando a {name}",
-  "0fb95f74fce8584e": "Abre as configurações de ambiente"
+  "0fb95f74fce8584e": "Abre as configurações de ambiente",
+  "e88c9d8769544731": "Automático",
+  "1d54787df8a2c2f2": "Igual a {mainName}",
+  "7f15dd3afd2bd8fc": "Modelo",
+  "c8835bc68ac01205": "Esforço",
+  "b6caa3bf1b207f84": "Entrega incerta",
+  "81ca8a49acedf36d": "Verificando…",
+  "0b6e758d5b92584d": "Verificar",
+  "b349fe760e4cbff8": "Reenviar",
+  "bf5602410d695db3": "Descartar",
+  "1c79d42e902ff431": "Tentar novamente"
 }

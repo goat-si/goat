@@ -4,7 +4,6 @@ import {
   OrchestrationV2ThreadProjection,
   OrchestrationV2TurnItem,
   ThreadTokenUsageSnapshot,
-  type OrchestrationV2ProviderFailureClass,
   type OrchestrationV2RunStatus,
   type OrchestrationV2TurnItemStatus,
   type ProviderApprovalDecision,
@@ -14,7 +13,9 @@ import {
   COMMAND_OUTPUT_TAIL_UTF16,
   isKnownTurnItem,
   type ContentStreamKind,
+  type EngineRef,
   type Fold,
+  type LaunchLineage,
   type LogLine,
   type RequestOpened,
   type ThreadCard,
@@ -26,6 +27,16 @@ import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type { FrameOf, HostFrame } from "./frames.ts";
+import { deriveThreadAttribution, projectLaunchLineage } from "./shellProjection.ts";
+import {
+  buildSpecialRequestCard,
+  projectCheckpoints,
+  projectProviderSessionsAndThreads,
+  type ProjectGoat2ThreadOptions,
+} from "./threadProjectionDetails.ts";
+import { projectTurnItem } from "./threadProjectionItems.ts";
+
+export { projectTurnItem, type ProjectGoat2ThreadOptions };
 
 export const MAX_IN_MEMORY_THREAD_LINES = 600;
 export const DEFAULT_THREAD_PAGE_LIMIT = 100;
@@ -51,6 +62,7 @@ export interface Goat2RetainedMeta {
   settledAt: DateTime.Utc | null; unsettledAt: DateTime.Utc | null; snoozedUntil: DateTime.Utc | null;
   snoozedAt: DateTime.Utc | null; lastSnoozeWakeAt: DateTime.Utc | null; pinnedAt: DateTime.Utc | null;
   autoSettleDisabledAt: DateTime.Utc | null;
+  botId?: string | null; launchedBy?: LaunchLineage | null; engineRef?: EngineRef | null;
 }
 export interface Goat2ThreadState {
   readonly threadId: string;
@@ -98,15 +110,10 @@ export function decodeScopedTurnItemId(id: string): { readonly runId: string; re
   }
 }
 
-const ITEM_STATUSES: ReadonlySet<string> = new Set<OrchestrationV2TurnItemStatus>(["idle", "pending", "running", "waiting", "completed", "failed", "cancelled", "interrupted"]);
 const REQUEST_KINDS: ReadonlySet<string> = new Set<ProviderRequestKind>(["command", "file-read", "file-change", "mcp-elicitation", "permission"]);
 const DECISIONS: ReadonlySet<string> = new Set<ProviderApprovalDecision>(["accept", "acceptForSession", "acceptAlways", "decline", "cancel"]);
-const FAILURE_CLASSES: ReadonlySet<string> = new Set<OrchestrationV2ProviderFailureClass>(["usage_limit", "provider_error", "transport_error", "permission_error", "validation_error", "unknown"]);
 const ACTORS: ReadonlySet<string> = new Set(["user", "agent", "system"]);
 const SOURCES: ReadonlySet<string> = new Set(["web", "mobile", "mcp", "provider", "server"]);
-const INTENTS: ReadonlySet<string> = new Set(["turn_start", "queued_turn", "steer", "promoted_queued_to_steer"]);
-const STEP_STATUSES: ReadonlySet<string> = new Set(["pending", "running", "completed"]);
-const STRATEGIES: ReadonlySet<string> = new Set(["delta_since_target_last_seen", "fork_delta_summary", "full_thread_summary", "checkpoint_summary", "manual_context"]);
 const RUNTIME_MODES: ReadonlySet<string> = new Set(["approval-required", "auto-accept-edits", "auto", "full-access"]);
 
 const decodeAttachment = Schema.decodeUnknownOption(ChatAttachment);
@@ -128,16 +135,10 @@ const optStr = (v: string | null | undefined): string | undefined => {
 };
 const nonBlank = (v: string | null | undefined, fb: string): string => optStr(v) ?? fb;
 const optNull = (v: string | null | undefined): string | null => optStr(v) ?? null;
-const nonNeg = (v: unknown, fb = 0): number => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : fb);
-const optNonNeg = (v: unknown): number | undefined => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : undefined);
-const posInt = (v: unknown, fb = 1): number => (typeof v === "number" && Number.isInteger(v) && v >= 1 ? v : fb);
-const optPosInt = (v: unknown): number | undefined => (typeof v === "number" && Number.isInteger(v) && v >= 1 ? v : undefined);
 const slug = (v: string | null | undefined, fb: string): string => {
   const s = optStr(v) ?? "";
   return s.length > 0 && s.length <= 64 && SLUG_RE.test(s) ? s : fb;
 };
-const clampStatus = (s: string | undefined, fb: OrchestrationV2TurnItemStatus = "completed"): OrchestrationV2TurnItemStatus =>
-  s !== undefined && ITEM_STATUSES.has(s) ? (s as OrchestrationV2TurnItemStatus) : fb;
 const clampReqKind = (k: string | undefined): ProviderRequestKind =>
   k !== undefined && REQUEST_KINDS.has(k) ? (k as ProviderRequestKind) : "permission";
 
@@ -154,187 +155,6 @@ const sanitizeModel = (raw: { readonly instanceId?: string; readonly model?: str
   const full = raw?.options != null ? { instanceId, model, options: raw.options } : { instanceId, model };
   return Option.isSome(decodeModel(full)) ? full : { instanceId, model };
 };
-
-const sanitizeNativeRef = (ref: TurnItem["nativeItemRef"]) => {
-  if (!ref) return null;
-  const driver = slug(ref.driver, "");
-  if (driver === "") return null;
-  const strength = ref.strength === "strong" || ref.strength === "weak" || ref.strength === "none" ? ref.strength : "none";
-  return compact({ driver, nativeId: optNull(ref.nativeId), strength, fingerprint: optStr(ref.fingerprint), ordinal: optNonNeg(ref.ordinal) });
-};
-
-const sanitizeCmdActions = (actions: ReadonlyArray<{ readonly type: string; readonly path?: string; readonly query?: string }> | undefined) => {
-  if (!Array.isArray(actions)) return undefined;
-  const out: Array<Record<string, unknown>> = [];
-  for (const a of actions) {
-    if (out.length >= 16) break;
-    const path = optStr(a.path)?.slice(0, 4096);
-    if (a.type === "read" && path !== undefined) out.push({ type: "read", path });
-    else if (a.type === "list") out.push(compact({ type: "list", path }));
-    else if (a.type === "search") out.push(compact({ type: "search", query: optStr(a.query)?.slice(0, 1024), path }));
-  }
-  return out;
-};
-
-/** Maps a GOAT 2 TurnItem into a schema-validated v1 OrchestrationV2TurnItem, or null for GOAT 2-only/invalid items. */
-export function projectTurnItem(item: TurnItem): OrchestrationV2TurnItem | null {
-  if (!isKnownTurnItem(item) || item.type === "screen_cell" || item.type === "workspace_preparation") return null;
-  const updatedAt = parseDate(item.updatedAt);
-  const id = optStr(item.id);
-  const threadId = optStr(item.threadId);
-  if (updatedAt === null || id === undefined || threadId === undefined) return null;
-
-  const base = {
-    id, threadId, runId: optNull(item.runId), nodeId: null,
-    providerThreadId: optNull(item.providerThreadId), providerTurnId: optNull(item.providerTurnId),
-    nativeItemRef: sanitizeNativeRef(item.nativeItemRef), parentItemId: optNull(item.parentItemId),
-    ordinal: nonNeg(item.ordinal), status: clampStatus(item.status), title: item.title ?? null,
-    startedAt: parseDate(item.startedAt), completedAt: parseDate(item.completedAt), updatedAt,
-  };
-
-  let body: Record<string, unknown>;
-  switch (item.type) {
-    case "user_message":
-      body = compact({
-        type: "user_message", messageId: nonBlank(item.messageId, id), senderThreadId: optStr(item.senderThreadId),
-        createdBy: ACTORS.has(item.createdBy) ? item.createdBy : "user",
-        creationSource: SOURCES.has(item.creationSource) ? item.creationSource : "web",
-        inputIntent: INTENTS.has(item.inputIntent) ? item.inputIntent : "turn_start",
-        text: item.text, attachments: sanitizeAttachments(item.attachments),
-      });
-      break;
-    case "assistant_message":
-      body = compact({
-        type: "assistant_message", phase: item.phase, delivery: item.delivery === "async" ? "async" : undefined,
-        messageId: nonBlank(item.messageId, id), text: item.text,
-        attachments: item.attachments !== undefined ? sanitizeAttachments(item.attachments) : undefined,
-        streaming: Boolean(item.streaming),
-      });
-      break;
-    case "reasoning":
-      body = { type: "reasoning", text: item.text, streaming: Boolean(item.streaming) };
-      break;
-    case "proposed_plan":
-      body = { type: "proposed_plan", planId: nonBlank(item.planId, id), markdown: item.markdown, streaming: Boolean(item.streaming) };
-      break;
-    case "todo_list":
-      body = compact({
-        type: "todo_list", planId: nonBlank(item.planId, id), explanation: item.explanation,
-        steps: item.steps.map((s, i) => compact({
-          id: nonBlank(s.id, `step-${i + 1}`), text: nonBlank(s.text, "Step"),
-          status: STEP_STATUSES.has(s.status) ? s.status : "pending",
-          durationAnchorAt: s.durationAnchorAt, durationMs: optNonNeg(s.durationMs),
-        })),
-      });
-      break;
-    case "user_input_request":
-      body = {
-        type: "user_input_request", requestId: nonBlank(item.requestId, id),
-        questions: item.questions.map((q, i) => compact({
-          id: nonBlank(q.id, `q-${i + 1}`), header: nonBlank(q.header, "Question"), question: nonBlank(q.question, "Please respond"),
-          options: q.options.map((o, j) => {
-            const label = nonBlank(o.label, `Option ${j + 1}`);
-            return compact({ label, description: nonBlank(o.description, label), value: o.value, preview: o.preview });
-          }),
-          multiSelect: q.multiSelect, allowCustomAnswer: q.allowCustomAnswer, initialAnswer: q.initialAnswer, required: q.required,
-        })),
-      };
-      break;
-    case "approval_request":
-      body = compact({
-        type: "approval_request", requestId: nonBlank(item.requestId, id), requestKind: clampReqKind(item.requestKind),
-        prompt: item.prompt, reason: item.reason,
-        options: item.options?.filter((o) => DECISIONS.has(o.decision)).map((o) => compact({ decision: o.decision, label: nonBlank(o.label, o.decision), warning: optStr(o.warning) })),
-      });
-      break;
-    case "file_change": {
-      const fileName = nonBlank(item.fileName, "file");
-      body = compact({
-        type: "file_change", fileName, additions: optNonNeg(item.additions), deletions: optNonNeg(item.deletions),
-        diffStr: item.diffStr, patch: item.patch, patchOmitted: item.patchOmitted,
-        changes: item.changes?.map((c) => compact({ operation: nonBlank(c.operation, "modify"), path: nonBlank(c.path, fileName), oldPath: optStr(c.oldPath), fileType: optStr(c.fileType), mimeType: optStr(c.mimeType) })),
-      });
-      break;
-    }
-    case "command_execution":
-      body = compact({
-        type: "command_execution", input: item.input, commandActions: sanitizeCmdActions(item.commandActions),
-        output: item.output, outputOmitted: item.outputOmitted, outputIndicatesFailure: item.outputIndicatesFailure,
-        exitCode: typeof item.exitCode === "number" && Number.isInteger(item.exitCode) ? item.exitCode : undefined,
-      });
-      break;
-    case "web_search":
-      body = compact({
-        type: "web_search", patterns: item.patterns,
-        results: item.results?.map((r) => compact({ title: r.title, url: optStr(r.url), snippet: r.snippet })),
-      });
-      break;
-    case "file_search":
-      body = compact({
-        type: "file_search", pattern: item.pattern,
-        results: item.results?.map((r) => compact({ fileName: nonBlank(r.fileName, "file"), line: optPosInt(r.line), column: optPosInt(r.column), preview: r.preview })),
-      });
-      break;
-    case "checkpoint":
-      body = compact({
-        type: "checkpoint", checkpointId: nonBlank(item.checkpointId, id), scopeId: nonBlank(item.scopeId, "scope"),
-        files: item.files.map((f) => ({ path: nonBlank(f.path, "file"), kind: nonBlank(f.kind, "modified"), additions: nonNeg(f.additions), deletions: nonNeg(f.deletions) })),
-        filesTotal: item.filesTotal ? { count: nonNeg(item.filesTotal.count), additions: nonNeg(item.filesTotal.additions), deletions: nonNeg(item.filesTotal.deletions) } : undefined,
-      });
-      break;
-    case "thread_created":
-      body = { type: "thread_created", targetThreadId: nonBlank(item.targetThreadId, threadId), targetRunId: optNull(item.targetRunId), targetProviderInstanceId: slug(item.targetProviderInstanceId, "unknown"), targetModel: nonBlank(item.targetModel, "unknown") };
-      break;
-    case "dynamic_tool":
-      body = compact({ type: "dynamic_tool", toolName: optNull(item.toolName), input: item.input, output: item.output, outputOmitted: item.outputOmitted, toolSummary: optStr(item.toolSummary) });
-      break;
-    case "compaction":
-      body = compact({ type: "compaction", driver: item.driver != null ? slug(item.driver, "unknown") : null, summary: item.summary, beforeTokenCount: optNonNeg(item.beforeTokenCount), afterTokenCount: optNonNeg(item.afterTokenCount) });
-      break;
-    case "handoff": {
-      const hid = nonBlank(item.contextHandoffId, id);
-      body = compact({
-        type: "handoff", contextHandoffId: hid, fromProviderThreadIds: [], toProviderThreadId: optStr(item.providerThreadId) ?? hid,
-        fromProviderInstanceIds: item.fromProviderInstanceIds.map((p) => slug(p, "unknown")),
-        toProviderInstanceId: slug(item.toProviderInstanceId, "unknown"),
-        fromModelSelections: item.fromModelSelections?.map((ms) => sanitizeModel(ms)), toModel: item.toModel,
-        strategy: STRATEGIES.has(item.strategy) ? item.strategy : "full_thread_summary", summary: item.summary,
-      });
-      break;
-    }
-    case "system_notice":
-      body = compact({ type: "system_notice", message: item.message, severity: item.severity === "info" || item.severity === "warning" ? item.severity : undefined });
-      break;
-    case "error": {
-      const code = optNull(item.failure.code);
-      body = compact({
-        type: "error",
-        failure: compact({
-          class: FAILURE_CLASSES.has(item.failure.class) ? item.failure.class : "unknown",
-          message: nonBlank(item.failure.message, "Unknown error").slice(0, 4096),
-          code: code !== null ? code.slice(0, 128) : null,
-          retryable: typeof item.failure.retryable === "boolean" ? item.failure.retryable : null,
-          resetAt: item.failure.resetAt,
-          log: typeof item.failure.log === "string" ? item.failure.log.slice(0, 6000) : undefined,
-        }),
-        retry: item.retry ? { attempt: posInt(item.retry.attempt), maxAttempts: item.retry.maxAttempts == null ? null : posInt(item.retry.maxAttempts), retryDelayMs: item.retry.retryDelayMs == null ? null : nonNeg(item.retry.retryDelayMs) } : undefined,
-      });
-      break;
-    }
-    case "subagent":
-      body = compact({
-        type: "subagent", subagentId: nonBlank(item.subagentId, id),
-        origin: item.origin === "provider_native" || item.origin === "app_owned" ? item.origin : "app_owned",
-        driver: slug(item.driver, "unknown"), providerInstanceId: slug(item.providerInstanceId, "unknown"),
-        childThreadId: optNull(item.childThreadId), prompt: item.prompt, progress: item.progress, result: item.result ?? null,
-      });
-      break;
-    default:
-      return null;
-  }
-
-  try { return Schema.decodeUnknownSync(OrchestrationV2TurnItem)({ ...base, ...body }); } catch { return null; }
-}
 
 /** Exact UTF-16 stream append semantics matching apps/web/src/host/store.ts:129-156. */
 export function appendStream(
@@ -466,6 +286,7 @@ const applyCardMeta = (meta: Goat2RetainedMeta, c: ThreadCard, threadId: string)
   meta.settledAt = parseDate(c.settledAt); meta.unsettledAt = parseDate(c.unsettledAt);
   meta.snoozedUntil = parseDate(c.snoozedUntil); meta.snoozedAt = parseDate(c.snoozedAt); meta.lastSnoozeWakeAt = parseDate(c.lastSnoozeWakeAt);
   meta.pinnedAt = parseDate(c.pinnedAt); meta.pinOrderKey = optNull(c.pinOrderKey); meta.autoSettleDisabledAt = parseDate(c.autoSettleDisabledAt);
+  meta.botId = c.botId; if (c.launchedBy !== undefined) meta.launchedBy = c.launchedBy; if (c.engineRef !== null) meta.engineRef = c.engineRef;
 };
 
 const applyMetaLine = (meta: Goat2RetainedMeta, line: LogLine, threadId: string): DateTime.Utc => {
@@ -480,6 +301,7 @@ const applyMetaLine = (meta: Goat2RetainedMeta, line: LogLine, threadId: string)
       meta.runtimeMode = RUNTIME_MODES.has(line.engine.runtimeMode) ? line.engine.runtimeMode : "full-access";
       meta.branch = optNull(line.workspace?.branch); meta.worktreePath = optNull(line.workspace?.worktreePath);
       applyLineageMeta(meta, threadId, line.parent, line.forkedFrom); meta.sideChatOf = optNull(line.sideChatOf); meta.createdAt = at;
+      meta.botId = line.botId; if (line.launchedBy !== undefined) meta.launchedBy = line.launchedBy; if (line.engineRef !== undefined) meta.engineRef = line.engineRef;
       break;
     case "checkpoint":
       applyCardMeta(meta, line.card, threadId);
@@ -676,7 +498,7 @@ interface InputDraft {
 interface RequestDraft {
   readonly opened: RequestOpened; readonly createdAt: DateTime.Utc;
   status: "pending" | "resolved" | "expired" | "cancelled"; resolvedAt: DateTime.Utc | null;
-  decision?: ProviderApprovalDecision; feedback?: string; answers?: Record<string, unknown>;
+  outcome?: string; decision?: ProviderApprovalDecision; feedback?: string; answers?: Record<string, unknown>;
 }
 
 const mapRunOutcome = (o: string): OrchestrationV2RunStatus =>
@@ -684,6 +506,7 @@ const mapRunOutcome = (o: string): OrchestrationV2RunStatus =>
 
 const mapReqKind = (k: string, item: TurnItem | undefined): ProviderRequestKind | "user_input" | "auth_refresh" | null =>
   k === "approval" ? (item !== undefined && isKnownTurnItem(item) && item.type === "approval_request" ? clampReqKind(item.requestKind) : "permission")
+    : k === "secret" || k === "handoff" ? "permission"
     : k === "question" || k === "decision" ? "user_input"
     : k === "signin" ? "auth_refresh" : null;
 
@@ -698,7 +521,10 @@ const makeBaseItem = (id: string, threadId: string, runId: string | null, ordina
 });
 
 /** Projects a GOAT 2 thread state into a schema-validated v1 OrchestrationV2ThreadProjection. */
-export function projectGoat2Thread(state: Goat2ThreadState): OrchestrationV2ThreadProjection {
+export function projectGoat2Thread(
+  state: Goat2ThreadState,
+  options?: ProjectGoat2ThreadOptions,
+): OrchestrationV2ThreadProjection {
   const threadId = nonBlank(state.threadId, "thread");
   const meta: Goat2RetainedMeta = state.retainedMeta !== undefined ? { ...state.retainedMeta } : defaultMeta();
   let latestUsage: Goat2TokenUsage | undefined = state.usage?.usage;
@@ -783,6 +609,7 @@ export function projectGoat2Thread(state: Goat2ThreadState): OrchestrationV2Thre
         if (req !== undefined) {
           req.status = line.outcome === "expired" ? "expired" : line.outcome === "cancel" || line.outcome === "withdrawn" || line.outcome === "dropped" ? "cancelled" : "resolved";
           req.resolvedAt = at;
+          req.outcome = line.outcome;
           if (DECISIONS.has(line.outcome)) req.decision = line.outcome as ProviderApprovalDecision;
           if (line.text !== undefined) req.feedback = line.text;
           if (line.answers !== undefined) req.answers = line.answers;
@@ -893,6 +720,16 @@ export function projectGoat2Thread(state: Goat2ThreadState): OrchestrationV2Thre
       responseCapability: req.status === "pending" ? { type: "live", providerSessionId: "goat2", supportsFeedback: true } : { type: "message" },
       createdAt: req.createdAt, resolvedAt: req.resolvedAt, decision: req.decision, feedback: req.feedback, answers: req.answers,
     }));
+    if (req.opened.kind === "secret" || req.opened.kind === "handoff") {
+      const cardId = allocId(req.opened.requestId, req.opened.runId);
+      maxOrdinal += 1;
+      const specialCard = buildSpecialRequestCard({
+        req, threadId, providerInstanceId: meta.providerInstanceId,
+        environmentId: options?.environmentId ?? "goat2", cardId, ordinal: maxOrdinal,
+      });
+      if (specialCard !== null) projectedItems.push({ item: specialCard, synthetic: true });
+      continue;
+    }
     if (req.status === "pending" && kind !== "auth_refresh") {
       const expected = kind === "user_input" ? "user_input_request" : "approval_request";
       if (requestCards.get(req.opened.requestId) !== expected) {
@@ -942,17 +779,28 @@ export function projectGoat2Thread(state: Goat2ThreadState): OrchestrationV2Thre
   }
 
   const decodedUsage = latestUsage !== undefined ? decodeUsage(latestUsage) : Option.none();
-  const providerThreadId = Option.isSome(decodedUsage) ? `${threadId}:provider` : null;
-  const providerThreads = Option.isSome(decodedUsage) && providerThreadId !== null
-    ? [{ id: providerThreadId, driver: meta.providerInstanceId, providerInstanceId: meta.providerInstanceId, providerSessionId: null, appThreadId: threadId, ownerNodeId: null, nativeThreadRef: null, nativeConversationHeadRef: null, status: activeRunId !== null ? "active" : "idle", firstRunOrdinal: runs.size > 0 ? 1 : null, lastRunOrdinal: runs.size > 0 ? runs.size : null, handoffIds: [], forkedFrom: null, pendingBackgroundTasks: [], contextUsage: decodedUsage.value, nativeMetadata: null, goal: null, createdAt: effectiveCreatedAt, updatedAt: parseDate(state.usage?.updatedAt) ?? effectiveUpdatedAt }]
-    : [];
+  const runOrdinals = new Map<string, number>();
+  let runOrdinal = 0;
+  for (const r of runs.values()) { runOrdinal += 1; runOrdinals.set(r.id, runOrdinal); }
+  const turnItems = projectedItems.map((e) => e.item);
+  const { checkpointScopes, checkpoints, runCheckpointIds } = projectCheckpoints({ threadId, cwd: meta.cwd, items: turnItems, runOrdinals });
+  const { activeProviderThreadId, providerSessions, providerThreads } = projectProviderSessionsAndThreads({
+    threadId, cwd: meta.cwd, providerInstanceId: meta.providerInstanceId, model: meta.modelSelection.model,
+    engineRef: meta.engineRef ?? null, activeRunId, runCount: runs.size, decodedUsage,
+    usageUpdatedAt: parseDate(state.usage?.updatedAt), createdAt: effectiveCreatedAt, updatedAt: effectiveUpdatedAt, options,
+  });
+  const launchedBy = projectLaunchLineage(meta.launchedBy);
+  const attribution = deriveThreadAttribution({
+    botId: meta.botId, launchedBy: meta.launchedBy,
+    parent: meta.parentThreadId !== null ? { threadId: meta.parentThreadId } : null,
+  });
 
   return Schema.decodeUnknownSync(OrchestrationV2ThreadProjection)({
-    thread: {
-      createdBy: "user", creationSource: "web", id: threadId, projectId: meta.projectId ?? `${FOLDER_PREFIX}${meta.cwd}`,
+    thread: compact({
+      createdBy: attribution.createdBy, creationSource: attribution.creationSource, id: threadId, projectId: meta.projectId ?? `${FOLDER_PREFIX}${meta.cwd}`,
       title: meta.title, providerInstanceId: meta.providerInstanceId, modelSelection: meta.modelSelection,
       runtimeMode: meta.runtimeMode, interactionMode: "default", branch: meta.branch, worktreePath: meta.worktreePath,
-      activeProviderThreadId: providerThreadId,
+      activeProviderThreadId, launchedBy,
       lineage: { parentThreadId: meta.parentThreadId, relationshipToParent: meta.relationshipToParent, rootThreadId: meta.parentThreadId ?? threadId },
       latestAnswerExcerpt: meta.latestAnswerExcerpt, sideChatOf: meta.sideChatOf, forkedFrom: meta.forkedFrom,
       createdAt: effectiveCreatedAt, updatedAt: effectiveUpdatedAt, archivedAt: meta.archivedAt,
@@ -960,17 +808,16 @@ export function projectGoat2Thread(state: Goat2ThreadState): OrchestrationV2Thre
       snoozedUntil: meta.snoozedUntil, snoozedAt: meta.snoozedAt, lastSnoozeWakeAt: meta.lastSnoozeWakeAt,
       pinnedAt: meta.pinnedAt, pinOrderKey: meta.pinOrderKey, autoSettleDisabledAt: meta.autoSettleDisabledAt,
       lastVisitedAt: null, deletedAt: null,
-    },
+    }),
     runs: [...runs.values()].map((r, i) => ({
       id: nonBlank(r.id, `run-${i + 1}`), threadId, ordinal: i + 1, providerInstanceId: r.providerInstanceId,
-      modelSelection: r.modelSelection, providerThreadId, userMessageId: nonBlank(r.userMessageId, r.id),
+      modelSelection: r.modelSelection, providerThreadId: activeProviderThreadId, userMessageId: nonBlank(r.userMessageId, r.id),
       rootNodeId: null, activeAttemptId: null, status: r.status, requestedAt: r.requestedAt,
-      startedAt: r.startedAt, completedAt: r.completedAt, checkpointId: null, contextHandoffId: null,
+      startedAt: r.startedAt, completedAt: r.completedAt, checkpointId: runCheckpointIds.get(r.id) ?? null, contextHandoffId: null,
     })),
-    attempts: [], nodes: [], subagents: [], providerSessions: [], providerThreads, providerTurns: [],
-    runtimeRequests, messages, plans: [],
-    turnItems: projectedItems.map((e) => e.item),
-    checkpointScopes: [], checkpoints: [], contextHandoffs: [], contextTransfers: [],
+    attempts: [], nodes: [], subagents: [], providerSessions, providerThreads, providerTurns: [],
+    runtimeRequests, messages, plans: [], turnItems,
+    checkpointScopes, checkpoints, contextHandoffs: [], contextTransfers: [],
     visibleTurnItems: projectedItems.map((e, position) => ({ position, visibility: e.synthetic ? "synthetic" : "local", sourceThreadId: threadId, sourceItemId: e.item.id, item: e.item })),
     updatedAt: effectiveUpdatedAt,
   });

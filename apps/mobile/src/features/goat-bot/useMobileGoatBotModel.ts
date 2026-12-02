@@ -1,12 +1,18 @@
+import { useAtomValue } from "@effect/atom-react";
 import { deriveGoatBotModelSettings, goatBotName } from "@goat/client-runtime/goatBot";
 import {
   AuthSettingsWriteScope,
+  BotId,
+  MAIN_BOT_ID,
+  type BotProfile,
   type EnvironmentId,
   type ServerSettingsPatch,
 } from "@goat/contracts";
+import { Atom } from "effect/reactivity";
 import { useState } from "react";
 import { Alert } from "react-native";
 
+import { channelEnvironment } from "../../state/channels";
 import { useEnvironmentServerConfig } from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
 import { readEnvironmentScope } from "../../state/session";
@@ -15,9 +21,35 @@ import { goatBotModelMenu, goatBotModelMenuPatch } from "./goatBotModelMenu";
 import { useMobileGoatBotMember } from "./useMobileBotRoster";
 import { useMobileGoatBotHomeSettings } from "./useMobileGoatBotHomeSettings";
 
+const NO_PERMISSION = Atom.make(false);
+
+type MainBotModelRef = Pick<BotProfile, "botId" | "defaultModelSelection">;
+
+function isGoatBotModelOnlyPatch(
+  patch: ServerSettingsPatch,
+): patch is { readonly goatBotModelSelection: ServerSettingsPatch["goatBotModelSelection"] } {
+  const keys = Object.keys(patch);
+  return keys.length === 1 && keys[0] === "goatBotModelSelection";
+}
+
 /** GOAT Bot's model on its home computer. Settings and the GOAT Bot header save it the same way. */
-export function useMobileGoatBotModel(environmentId: EnvironmentId | null, canWrite: boolean) {
+export function useMobileGoatBotModel(
+  environmentId: EnvironmentId | null,
+  canWrite: boolean,
+  mainBot?: MainBotModelRef | null,
+) {
   const config = useEnvironmentServerConfig(environmentId);
+  const supportsBotModelUpdate =
+    config?.environment.capabilities.goatBotMemberModelEdit === true;
+  const mayUpdateBot = useAtomValue(
+    environmentId !== null && supportsBotModelUpdate
+      ? channelEnvironment.updateBot.permissionAtom(environmentId)
+      : NO_PERMISSION,
+  );
+  const updateBot = useAtomCommand(channelEnvironment.updateBot, {
+    label: "GOAT Bot model update",
+    reportFailure: false,
+  });
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
     label: "environment settings update",
     reportFailure: false,
@@ -25,17 +57,37 @@ export function useMobileGoatBotModel(environmentId: EnvironmentId | null, canWr
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   if (environmentId === null || !config) return null;
+  const effectiveSettings =
+    supportsBotModelUpdate && mainBot !== undefined && mainBot !== null
+      ? { ...config.settings, goatBotModelSelection: mainBot.defaultModelSelection }
+      : config.settings;
   const state = deriveGoatBotModelSettings({
-    settings: config.settings,
+    settings: effectiveSettings,
     providers: config.providers,
   });
+  const modelAllowed = (supportsBotModelUpdate ? mayUpdateBot : canWrite) && !saving;
   function save(patch: ServerSettingsPatch): Promise<boolean> {
-    if (
-      environmentId === null ||
-      saving ||
-      !readEnvironmentScope(environmentId, AuthSettingsWriteScope)
-    )
-      return Promise.resolve(false);
+    if (environmentId === null || saving) return Promise.resolve(false);
+    if (isGoatBotModelOnlyPatch(patch) && supportsBotModelUpdate) {
+      if (!mayUpdateBot) return Promise.resolve(false);
+      setSaving(true);
+      setError(null);
+      return updateBot({
+        environmentId,
+        input: {
+          botId: mainBot?.botId ?? BotId.make(MAIN_BOT_ID),
+          defaultModelSelection: patch.goatBotModelSelection ?? null,
+        },
+      })
+        .then((result) => result._tag === "Success")
+        .catch(() => false)
+        .then((saved) => {
+          setError(saved ? null : "Could not update GOAT Bot settings.");
+          return saved;
+        })
+        .finally(() => setSaving(false));
+    }
+    if (!readEnvironmentScope(environmentId, AuthSettingsWriteScope)) return Promise.resolve(false);
     setSaving(true);
     setError(null);
     return updateSettings({ environmentId, input: { patch } })
@@ -47,7 +99,15 @@ export function useMobileGoatBotModel(environmentId: EnvironmentId | null, canWr
       })
       .finally(() => setSaving(false));
   }
-  return { state, settings: config.settings, saving, error, allowed: canWrite && !saving, save };
+  return {
+    state,
+    settings: effectiveSettings,
+    saving,
+    error,
+    allowed: canWrite && !saving,
+    modelAllowed,
+    save,
+  };
 }
 
 /** The GOAT Bot header's model menu, or null until GOAT Bot's home computer is connected. */
@@ -61,14 +121,15 @@ export function useMobileGoatBotModelMenu() {
   const model = useMobileGoatBotModel(
     environmentId,
     environmentId !== null && writableIds.has(environmentId),
+    main,
   );
   if (model === null) return null;
   return {
     ...goatBotModelMenu(model.state, goatBotName(main)),
-    disabled: !model.allowed,
+    disabled: !model.modelAllowed,
     select: (id: string) => {
       const patch = goatBotModelMenuPatch(model.state, id);
-      if (patch === null || !model.allowed) return;
+      if (patch === null || !model.modelAllowed) return;
       void model.save(patch).then((saved) => {
         if (!saved)
           Alert.alert(`Couldn't change ${goatBotName(main)}'s model`, "Try again in a moment.");

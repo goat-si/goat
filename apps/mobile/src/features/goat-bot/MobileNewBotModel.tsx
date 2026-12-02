@@ -2,6 +2,9 @@ import { deriveGoatBotModelSettings } from "@goat/client-runtime/goatBot";
 import type { EnvironmentId, ModelSelection, ProviderOptionDescriptor } from "@goat/contracts";
 import { Pressable, Text, View } from "react-native";
 
+import { SymbolView } from "../../components/ui/AppSymbol";
+import { useSafeGT } from "../../i18n/safeGT";
+import { cn } from "../../lib/cn";
 import {
   applyProviderOptionSelection,
   resolveProviderOptionDescriptors,
@@ -10,33 +13,122 @@ import { useEnvironmentServerConfig } from "../../state/entities";
 
 type SelectDescriptor = Extract<ProviderOptionDescriptor, { readonly type: "select" }>;
 
+interface ModelOptionEntry {
+  readonly key: string;
+  readonly label: string;
+  readonly subtitle: string;
+  readonly selection: ModelSelection | null;
+}
+
+interface ProviderModelGroup {
+  readonly providerLabel: string;
+  readonly options: ReadonlyArray<ModelOptionEntry>;
+}
+
+function groupChoicesByProvider(
+  choices: ReturnType<typeof deriveGoatBotModelSettings>["choices"],
+): ReadonlyArray<ProviderModelGroup> {
+  const groups = new Map<string, ModelOptionEntry[]>();
+  for (const choice of choices) {
+    const entry: ModelOptionEntry = {
+      key: choice.key,
+      label: choice.label,
+      subtitle: choice.providerLabel,
+      selection: choice.selection,
+    };
+    const existing = groups.get(choice.providerLabel);
+    if (existing) {
+      existing.push(entry);
+    } else {
+      groups.set(choice.providerLabel, [entry]);
+    }
+  }
+  return [...groups.entries()].map(([providerLabel, options]) => ({ providerLabel, options }));
+}
+
+function ModelOptionRow(props: {
+  readonly option: ModelOptionEntry;
+  readonly isSelected: boolean;
+  readonly separated?: boolean;
+  readonly showSubtitle?: boolean;
+  readonly onPress: () => void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="radio"
+      accessibilityLabel={props.option.label}
+      accessibilityState={{ selected: props.isSelected, checked: props.isSelected }}
+      onPress={props.onPress}
+      className={cn(
+        "min-h-[44px] flex-row items-center justify-between px-3.5 py-2.5 active:opacity-70",
+        props.isSelected ? "bg-subtle" : "bg-grouped-card",
+        props.separated && "border-t border-border-subtle",
+      )}
+    >
+      <View className="min-w-0 flex-1 pr-3">
+        <Text
+          className={cn(
+            "text-sm",
+            props.isSelected ? "font-goat-medium text-foreground" : "text-foreground",
+          )}
+        >
+          {props.option.label}
+        </Text>
+        {props.showSubtitle !== false && props.option.subtitle.length > 0 ? (
+          <Text numberOfLines={1} className="text-xs text-foreground-muted">
+            {props.option.subtitle}
+          </Text>
+        ) : null}
+      </View>
+      <View
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+        className="size-5 items-center justify-center"
+      >
+        {props.isSelected ? (
+          <SymbolView
+            name="checkmark"
+            size={15}
+            weight="semibold"
+            tintColorClassName="accent-foreground"
+            type="monochrome"
+          />
+        ) : null}
+      </View>
+    </Pressable>
+  );
+}
+
 /** A new or edited bot's model (plus reasoning effort when the chosen model offers steps). */
 export function MobileNewBotModel(props: {
   readonly environmentId: EnvironmentId;
   readonly model: ModelSelection | null;
   readonly onChange: (model: ModelSelection | null) => void;
   readonly mainName?: string;
+  readonly isMainBot?: boolean;
 }) {
+  const gt = useSafeGT();
   const config = useEnvironmentServerConfig(props.environmentId);
   if (!config) return null;
   const state = deriveGoatBotModelSettings({
     settings: config.settings,
     providers: config.providers,
   });
-  const options = [
-    {
-      key: "same",
-      label: `Same as ${props.mainName ?? "GOAT Bot"}`,
-      subtitle: state.summaryLabel,
-      selection: null,
-    },
-    ...state.choices.map((choice) => ({
-      key: choice.key,
-      label: choice.label,
-      subtitle: choice.providerLabel,
-      selection: choice.selection,
-    })),
-  ];
+  const defaultOption: ModelOptionEntry =
+    props.isMainBot === true
+      ? {
+          key: "automatic",
+          label: gt("Automatic"),
+          subtitle: state.automaticDescription,
+          selection: null,
+        }
+      : {
+          key: "same",
+          label: gt("Same as {mainName}", { mainName: props.mainName ?? "GOAT Bot" }),
+          subtitle: state.summaryLabel,
+          selection: null,
+        };
+  const providerGroups = groupChoicesByProvider(state.choices);
   const selected = (selection: ModelSelection | null) =>
     selection === null
       ? props.model === null
@@ -69,30 +161,41 @@ export function MobileNewBotModel(props: {
     effortChoices.find((option) => option.isDefault)?.id ??
     effortChoices[0]?.id;
   return (
-    <View className="gap-3">
-      <View className="gap-1">
-        <Text className="text-foreground">Model</Text>
-        {options.map((option) => (
-          <Pressable
-            key={option.key}
-            accessibilityRole="radio"
-            accessibilityState={{ selected: selected(option.selection) }}
-            onPress={() => props.onChange(option.selection)}
-            className="min-h-[44px] flex-row items-center justify-between rounded-lg px-3 py-2"
-          >
-            <View className="min-w-0 flex-1">
-              <Text className="text-foreground">{option.label}</Text>
-              <Text numberOfLines={1} className="text-xs text-foreground-muted">
-                {option.subtitle}
-              </Text>
+    <View className="gap-3.5">
+      <View className="gap-2.5">
+        <Text className="text-sm font-goat-medium text-foreground">{gt("Model")}</Text>
+        <View className="overflow-hidden rounded-xl border border-border-subtle bg-grouped-card">
+          <ModelOptionRow
+            option={defaultOption}
+            isSelected={selected(defaultOption.selection)}
+            onPress={() => props.onChange(defaultOption.selection)}
+          />
+        </View>
+        {providerGroups.map((group) => (
+          <View key={group.providerLabel} className="gap-1">
+            <Text className="px-1 text-xs font-goat-medium text-foreground-muted">
+              {group.providerLabel}
+            </Text>
+            <View className="overflow-hidden rounded-xl border border-border-subtle bg-grouped-card">
+              {group.options.map((option, index) => (
+                <ModelOptionRow
+                  key={option.key}
+                  option={option}
+                  isSelected={selected(option.selection)}
+                  separated={index > 0}
+                  showSubtitle={false}
+                  onPress={() => props.onChange(option.selection)}
+                />
+              ))}
             </View>
-            {selected(option.selection) ? <Text className="text-foreground">✓</Text> : null}
-          </Pressable>
+          </View>
         ))}
       </View>
       {props.model !== null && effortDescriptor && effortChoices.length >= 2 ? (
-        <View className="gap-1">
-          <Text className="text-foreground">{effortDescriptor.label || "Effort"}</Text>
+        <View className="gap-1.5">
+          <Text className="text-sm font-goat-medium text-foreground">
+            {effortDescriptor.label || gt("Effort")}
+          </Text>
           <View className="flex-row flex-wrap gap-2">
             {effortChoices.map((choice) => {
               const isSelected = choice.id === activeEffort;
@@ -100,7 +203,8 @@ export function MobileNewBotModel(props: {
                 <Pressable
                   key={choice.id}
                   accessibilityRole="radio"
-                  accessibilityState={{ selected: isSelected }}
+                  accessibilityLabel={choice.label}
+                  accessibilityState={{ selected: isSelected, checked: isSelected }}
                   onPress={() => {
                     if (props.model === null || isSelected) return;
                     const nextOptions = applyProviderOptionSelection(descriptors, {
@@ -113,13 +217,19 @@ export function MobileNewBotModel(props: {
                       ...(nextOptions.length > 0 ? { options: nextOptions } : {}),
                     });
                   }}
-                  className={
+                  className={cn(
+                    "min-h-[44px] justify-center rounded-lg border px-3.5 py-2 active:opacity-70",
                     isSelected
-                      ? "min-h-[44px] justify-center rounded-lg border border-foreground px-3 py-2"
-                      : "min-h-[44px] justify-center rounded-lg border border-border px-3 py-2"
-                  }
+                      ? "border-foreground bg-subtle"
+                      : "border-border-subtle bg-grouped-card",
+                  )}
                 >
-                  <Text className={isSelected ? "font-medium text-foreground" : "text-foreground-muted"}>
+                  <Text
+                    className={cn(
+                      "text-sm",
+                      isSelected ? "font-goat-medium text-foreground" : "text-foreground-muted",
+                    )}
+                  >
                     {choice.label}
                   </Text>
                 </Pressable>

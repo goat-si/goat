@@ -1,14 +1,53 @@
 import {
   OrchestrationV2ShellSnapshot,
   OrchestrationV2ShellStreamItem,
+  OrchestrationV2ThreadLauncher,
   OrchestrationV2ThreadShell,
   OrchestrationProjectShell,
 } from "@goat/contracts";
-import type { DecisionItem, Project, ThreadCard } from "@goat2/contracts-rs";
+import type { DecisionItem, LaunchLineage, Project, ThreadCard } from "@goat2/contracts-rs";
 import * as Schema from "effect/Schema";
 import * as DateTime from "effect/DateTime";
+import * as Option from "effect/Option";
 
 const date = (value: string | null | undefined) => value == null ? null : DateTime.makeUnsafe(value);
+const decodeThreadLauncher = Schema.decodeUnknownOption(OrchestrationV2ThreadLauncher);
+
+export function projectLaunchLineage(
+  lineage: LaunchLineage | null | undefined,
+): OrchestrationV2ThreadLauncher | undefined {
+  if (lineage == null) return undefined;
+  const decoded = decodeThreadLauncher({
+    kind: lineage.kind,
+    threadId: lineage.threadId,
+    environmentId: lineage.environmentId,
+    environmentLabel: lineage.environmentLabel,
+    threadTitle: lineage.threadTitle,
+    ...(lineage.via !== undefined ? { via: lineage.via } : {}),
+    ...(lineage.workKind !== undefined ? { workKind: lineage.workKind } : {}),
+    ...(lineage.runId !== undefined ? { runId: lineage.runId } : {}),
+  });
+  return Option.isSome(decoded) ? decoded.value : undefined;
+}
+
+export function deriveThreadAttribution(input: {
+  readonly botId?: string | null | undefined;
+  readonly launchedBy?: LaunchLineage | null | undefined;
+  readonly parent?: { readonly threadId: string } | null | undefined;
+}): {
+  readonly createdBy: "user" | "agent";
+  readonly creationSource: "web" | "mcp";
+} {
+  const isAgent =
+    (typeof input.botId === "string" && input.botId.trim().length > 0) ||
+    input.launchedBy != null ||
+    input.parent != null;
+  const creationSource = input.launchedBy?.via !== undefined ? "mcp" : "web";
+  return {
+    createdBy: isAgent ? "agent" : "user",
+    creationSource,
+  };
+}
 
 // M-B map B/G: these values are display stand-ins, not authoritative history.
 export const STAND_IN_FIELDS = ["createdAt", "latestUserMessageAt", "itemCount", "visibleItemCount", "latestVisibleMessage", "interactionMode", "lineage.rootThreadId", "createdBy", "creationSource", "workspaceRoot", "lastVisitedAt", "markedUnreadCompletionAt"] as const;
@@ -30,6 +69,8 @@ function reportSkipped(card: ThreadCard) {
 function requestKind(kind: string | undefined): "permission" | "user_input" | "auth_refresh" | null {
   switch (kind) {
     case "approval": return "permission";
+    case "secret": return "permission";
+    case "handoff": return "permission";
     case "question": return "user_input";
     case "signin": return "auth_refresh";
     case "decision": return "user_input";
@@ -42,7 +83,8 @@ function shell(card: ThreadCard, byId: ReadonlyMap<string, ThreadCard>, inbox: r
   // M-B map B: a fence stops even a same-sequence live card; future statuses are idle.
   const timing = card as ThreadCard & { createdAt?: string | null; latestUserMessageAt?: string | null };
   const status = card.fenced ? "interrupted" : ({ idle: "idle", queued: "queued", running: "running", needs_you: "waiting", failed: "failed" } as Record<string, string>)[card.status] ?? "idle";
-  const kind = requestKind(card.needsYou?.kind);
+  const rawNeedsKind = card.needsYou?.kind;
+  const kind = requestKind(rawNeedsKind);
   const item = kind && inbox.find((entry) => !entry.machine && entry.status === "open" && entry.dock?.threadId === card.id && entry.dock.requestId);
   const parent = parentId(card);
   // M-B map G: traverse available ancestors; an absent ancestor is the best known root.
@@ -52,11 +94,25 @@ function shell(card: ThreadCard, byId: ReadonlyMap<string, ThreadCard>, inbox: r
   while (next && !seen.has(next)) {
     root = next;
     seen.add(next);
-    next = byId.get(next) ? parentId(byId.get(next)!) : null;
+    const parentCard = byId.get(next);
+    next = parentCard ? parentId(parentCard) : null;
   }
   // M-B map G: v1 needs both marker and an earlier visit for the unread dot.
   const visit = card.unread ? new Date(Date.parse(card.updatedAt) - 1).toISOString() : card.updatedAt;
   const fork = card.forkedFrom?.runId ? { type: "run", threadId: card.forkedFrom.threadId, runId: card.forkedFrom.runId } : null;
+  const launchedBy = projectLaunchLineage(card.launchedBy);
+  const attribution = deriveThreadAttribution({
+    botId: card.botId,
+    launchedBy: card.launchedBy,
+    parent: card.parent,
+  });
+  const activeProviderThreadId =
+    card.engineRef && card.engineRef.id.trim().length > 0 ? card.engineRef.id.trim() : null;
+  const isUserOnly = rawNeedsKind === "secret" || rawNeedsKind === "handoff";
+  const handoffSummary =
+    rawNeedsKind === "handoff"
+      ? { kind: "approval" as const, title: card.needsYou?.summary?.trim() || "Handoff" }
+      : undefined;
   return Schema.decodeUnknownSync(OrchestrationV2ThreadShell)({
     id: card.id, projectId: card.projectId ?? folderId(card), title: card.title,
     providerInstanceId: card.engine.providerInstanceId,
@@ -64,12 +120,22 @@ function shell(card: ThreadCard, byId: ReadonlyMap<string, ThreadCard>, inbox: r
     runtimeMode: card.engine.runtimeMode, interactionMode: "default",
     branch: card.workspace?.branch ?? null, worktreePath: card.workspace?.worktreePath ?? null,
     lineage: { parentThreadId: parent, relationshipToParent: card.parent ? "subagent" : card.forkedFrom ? "fork" : null, rootThreadId: root },
-    createdBy: "user", creationSource: "web", latestAnswerExcerpt: card.latestAnswerExcerpt.slice(0, 160),
-    sideChatOf: card.sideChatOf ?? null, forkedFrom: fork, activeProviderThreadId: null,
+    ...(launchedBy !== undefined ? { launchedBy } : {}),
+    createdBy: attribution.createdBy, creationSource: attribution.creationSource, latestAnswerExcerpt: card.latestAnswerExcerpt.slice(0, 160),
+    sideChatOf: card.sideChatOf ?? null, forkedFrom: fork, activeProviderThreadId,
     latestRunId: null, activeRunId: card.fenced ? null : card.activeRunId ?? null,
     activityRunStartedAt: card.fenced ? null : date(card.activeRunStartedAt),
     latestRunCompletedAt: date(card.latestRunCompletedAt), status,
-    pendingRuntimeRequest: item && kind ? { id: item.dock!.requestId, kind, createdAt: date(card.needsYouAt ?? item.createdAt) } : null,
+    pendingRuntimeRequest:
+      item && item.dock?.requestId && kind
+        ? {
+            id: item.dock.requestId,
+            kind,
+            createdAt: date(card.needsYouAt ?? item.createdAt),
+            ...(isUserOnly ? { userOnly: true } : {}),
+            ...(handoffSummary !== undefined ? { handoff: handoffSummary } : {}),
+          }
+        : null,
     latestVisibleMessage: null, latestUserMessageAt: date(timing.latestUserMessageAt === undefined ? card.lastActivityAt : timing.latestUserMessageAt),
     // M-B map G: mobile compares itemCount as a change signal, so use appliedSeq.
     // visibleItemCount stays zero: its positivity means known visible history.

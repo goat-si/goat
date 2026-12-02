@@ -101,16 +101,21 @@ vi.mock("react-native", () => ({
     children?: ReactNode;
     onPress?: () => void;
     accessibilityRole?: string;
+    accessibilityLabel?: string;
     accessibilityState?: { selected?: boolean };
   }) => (
     <button
       role={props.accessibilityRole}
+      aria-label={props.accessibilityLabel}
       aria-selected={props.accessibilityState?.selected}
       onClick={props.onPress}
     >
       {props.children}
     </button>
   ),
+}));
+vi.mock("../../components/ui/AppSymbol", () => ({
+  SymbolView: (props: { name: string }) => <svg data-symbol={props.name} />,
 }));
 
 vi.mock("../../state/entities", () => ({
@@ -202,5 +207,27 @@ it("renders the reasoning effort selector for Claude models using role=reasoning
     model: "claude-opus-5-5",
     options: [{ id: "effort", value: "max" }],
   });
+  await act(async () => root.unmount());
+});
+
+it("uses vector checkmarks (no raw checkmark character), groups by provider, and shows Automatic for the main bot", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const onChange = vi.fn();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  await act(async () =>
+    root.render(
+      <MobileNewBotModel environmentId={envId} model={null} onChange={onChange} isMainBot />,
+    ),
+  );
+
+  expect(container.textContent).not.toContain("✓");
+  expect(container.querySelector('svg[data-symbol="checkmark"]')).not.toBeNull();
+  const automaticBtn = container.querySelector<HTMLButtonElement>(
+    'button[role="radio"][aria-label="Automatic"]',
+  );
+  expect(automaticBtn).not.toBeNull();
+  expect(automaticBtn?.getAttribute("aria-selected")).toBe("true");
+  expect(container.textContent).not.toContain("Same as");
   await act(async () => root.unmount());
 });

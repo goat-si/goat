@@ -1,4 +1,8 @@
-import { BearerConnectionTarget, SshConnectionTarget } from "@goat/client-runtime/connection";
+import {
+  BearerConnectionTarget,
+  Goat2PenConnectionTarget,
+  SshConnectionTarget,
+} from "@goat/client-runtime/connection";
 import { EnvironmentId } from "@goat/contracts";
 import * as Option from "effect/Option";
 import { expect, it, vi } from "vite-plus/test";
@@ -58,4 +62,32 @@ it("keys loopback images by where the environment's loopback leads, shared by ev
     expect(loopbackRouteKey(tailnet, href)).toBeNull();
     expect(loopbackRouteKey(ssh, href)).toBeNull();
   }
+});
+
+it("explains Pen loopback URLs cleanly without leaking pen.invalid as a public address", () => {
+  const penTarget = new Goat2PenConnectionTarget({
+    environmentId,
+    label: "Build box",
+    connectionId: "pen:aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    nodeId: "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    noisePub: "B".repeat(43),
+    relays: ["wss://relay.example"],
+    phoneKeyRef: "goat.pen.key.aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  });
+  connection.value = Option.some({
+    httpBaseUrl: "http://pen.invalid",
+    target: penTarget,
+  });
+  const routed = routeMobileMediaUrl(environmentId, "http://localhost:5173/report.pdf");
+  expect(routed).toMatchObject({
+    _tag: "Unreachable",
+    reason: expect.stringContaining("reaches over Pen"),
+  });
+  if (routed._tag === "Unreachable") {
+    expect(routed.reason).not.toContain("pen.invalid");
+  }
+  const penEnv = mobileMediaConnection(
+    Option.some({ httpBaseUrl: "http://pen.invalid", target: penTarget }),
+  );
+  expect(loopbackRouteKey(penEnv, "http://localhost:5173/a.png")).toBe("unreachable");
 });

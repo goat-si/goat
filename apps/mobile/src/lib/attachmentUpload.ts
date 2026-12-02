@@ -23,6 +23,12 @@ import { appAtomRegistry } from "../state/atom-registry";
 import { assetEnvironment } from "../state/assets";
 import { attachmentEnvironment } from "../state/attachments";
 import { environmentSession, readEnvironmentScope } from "../state/session";
+import {
+  extractPenRequestPath,
+  isPenHttpUrl,
+  isPenTarget,
+  uploadPenFile,
+} from "../connection/penHttpTunnel";
 import { resolveOwnedComposerAttachmentFileUri } from "./composerAttachmentFiles";
 import { retainComposerAttachmentFileForPreview } from "./composerAttachmentPreviewRetention";
 import {
@@ -249,6 +255,31 @@ async function uploadFileBytes(
       await file.write(inlineDataUrl.slice(inlineDataUrl.indexOf(",") + 1), {
         encoding: "base64",
       });
+    }
+    const currentConnection = appAtomRegistry.get(
+      environmentSession.preparedConnectionValueAtom(environmentId),
+    );
+    const penTarget =
+      Option.isSome(currentConnection) && isPenTarget(currentConnection.value.target)
+        ? currentConnection.value.target
+        : null;
+    if (penTarget !== null || isPenHttpUrl(url)) {
+      if (penTarget === null) {
+        throw new Error("The Pen environment is not connected.");
+      }
+      const result = await uploadPenFile({
+        target: penTarget,
+        path: extractPenRequestPath(url),
+        sourcePath: file.uri,
+        method: "POST",
+        headers: { "Content-Type": composerAttachmentWireMimeType(attachment) },
+        signal,
+      });
+      if (result.status < 200 || result.status >= 300) {
+        throw new Error(`Upload failed for '${attachment.name}' (${result.status}).`);
+      }
+      onProgress?.(1);
+      return;
     }
     const result = await file.upload(url, {
       httpMethod: "POST",

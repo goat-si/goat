@@ -246,6 +246,7 @@ import {
 import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
 import { resolveThreadFeedFixedItemSize } from "./thread-feed-item-size";
 import { nextSettleAnchorId } from "./turn-settle";
+import { hasActiveStreamingFeedRow, useStreamingSettlingGuard } from "./threadStreamingPerf";
 import { htmlRenderFrameHeight } from "@goat/shared/htmlRender";
 import { htmlRenderRowHeight, ThreadHtmlRender } from "./HtmlRenderWebView";
 import { ThreadMcpApp } from "./McpAppWebView";
@@ -1842,6 +1843,25 @@ function DisclosureRow(props: {
   );
 }
 
+/**
+ * Isolates each timeline row during streaming deltas: unchanged historical rows skip re-render
+ * while only the active streaming row (whose `entry` reference updates) re-renders.
+ */
+const IsolatedFeedEntry = memo(
+  function IsolatedFeedEntry(props: {
+    readonly entry: ThreadFeedRow;
+    readonly index: number;
+    readonly appearanceKey: object;
+    readonly render: () => ReactNode;
+  }) {
+    return props.render();
+  },
+  (prev, next) =>
+    prev.entry === next.entry &&
+    prev.index === next.index &&
+    prev.appearanceKey === next.appearanceKey,
+);
+
 export const ThreadFeed = memo(function ThreadFeed({
   ref,
   ...props
@@ -2383,38 +2403,8 @@ export const ThreadFeed = memo(function ThreadFeed({
     />
   );
   const reviewCommentColors = useReviewCommentColors();
-  const unsettledTurnId = threadFeedRunIsUnsettled(props.latestRun) ? props.latestRun.runId : null;
   const compactionLabelsByEntryId = threadFeedCompactionLabels(props.feed);
-  // LegendList does not invalidate visible rows when only the renderItem closure changes.
-  // Include turn completion so unchanged message rows reveal their footer and spacing
-  // even when the final message update arrives before the turn settles.
   const setupDetails = useSetupDetails(scopedThreadKey(props.environmentId, props.threadId));
-  const listAppearanceData = {
-    setupDetailsOpen: setupDetails.isOpen,
-    formatMessageTime,
-    disclosureLayout,
-    // Handoff cards read it through renderItem; a visible card must follow a reconnect.
-    offline: props.offline,
-    reduceMotion,
-    worktreeSetup: props.worktreeSetup,
-    worktreeSetupDetails: props.worktreeSetupDetails,
-    preparingWorktree: props.preparingWorktree,
-    dispatchingMessageId: props.dispatchingMessageId,
-    unsettledTurnId,
-    copiedRowId,
-    expandedWorkGroups,
-    expandedWorkRows,
-    workRowSizing,
-    iconSubtleColor,
-    markdownStyles,
-    reviewCommentColors,
-    themeAppearance,
-    userBubbleColor,
-    viewportWidth,
-    contentWidth,
-    skills: props.skills,
-    workflowOpening,
-  };
   const reportHeaderMaterialVisibility = (visible: boolean) => {
     if (headerMaterialVisibleRef.current === visible) {
       return;
@@ -2536,6 +2526,47 @@ export const ThreadFeed = memo(function ThreadFeed({
     }),
     guestShare,
   );
+  const hasStreamingRow = hasActiveStreamingFeedRow(presentedFeed);
+  const streamSettlingGuard = useStreamingSettlingGuard(hasStreamingRow);
+  const rawUnsettledTurnId = threadFeedRunIsUnsettled(props.latestRun)
+    ? props.latestRun.runId
+    : null;
+  const unsettledTurnId =
+    rawUnsettledTurnId ??
+    (streamSettlingGuard.isSettling ? (props.latestRun?.runId ?? null) : null);
+  const worktreeSetupSnapshot = props.worktreeSetup?.snapshot ?? null;
+  const worktreeSetupTurnStarted = props.worktreeSetup?.turnStarted ?? false;
+  const worktreeSetupDetailsSnapshot = props.worktreeSetupDetails?.snapshot ?? null;
+  // LegendList does not invalidate visible rows when only the renderItem closure changes.
+  // Keep reference stability across streaming deltas (using snapshot fields instead of ephemeral
+  // wrapper objects) so React Compiler memoizes this object and only the active streaming row re-renders.
+  const listAppearanceData = {
+    setupDetailsOpen: setupDetails.isOpen,
+    formatMessageTime,
+    disclosureLayout,
+    // Handoff cards read it through renderItem; a visible card must follow a reconnect.
+    offline: props.offline,
+    reduceMotion,
+    worktreeSetupSnapshot,
+    worktreeSetupTurnStarted,
+    worktreeSetupDetailsSnapshot,
+    preparingWorktree: props.preparingWorktree,
+    dispatchingMessageId: props.dispatchingMessageId,
+    unsettledTurnId,
+    copiedRowId,
+    expandedWorkGroups,
+    expandedWorkRows,
+    workRowSizing,
+    iconSubtleColor,
+    markdownStyles,
+    reviewCommentColors,
+    themeAppearance,
+    userBubbleColor,
+    viewportWidth,
+    contentWidth,
+    skills: props.skills,
+    workflowOpening,
+  };
   const jumpRunId =
     jumpReady &&
     !presentedFeed.some((entry) => entry.type === "message" && entry.id === jumpToMessageId)
@@ -3029,54 +3060,61 @@ export const ThreadFeed = memo(function ThreadFeed({
             iconColor={iconSubtleColor}
           >
             <FeedEntryShimmerContext value={info.index}>
-              {renderFeedEntry(info, {
-                setupFoldRowId,
-                worktreeSetup: props.worktreeSetup ?? null,
-                setupDetailsOpen: setupDetails.isOpen,
-                onOpenSetupDetails: setupDetails.open,
-                formatMessageTime,
-                environmentId: props.environmentId,
-                offline: props.offline,
-                dispatchingMessageId: props.dispatchingMessageId,
-                onEditPendingMessage: props.onEditPendingMessage,
-                onUseArtifactTemplate: props.onUseArtifactTemplate,
-                threadId: props.threadId,
-                copiedRowId,
-                expandedWorkRows,
-                workRowSizing,
-                workGroupScrollPositions,
-                terminalAssistantMessageIds,
-                unsettledTurnId,
-                compactionLabelsByEntryId,
-                failedRunIds,
-                onCopyWorkRow,
-                onToggleWorkGroup,
-                onToggleWorkRow,
-                onToggleTurnFold,
-                onOpenTurnDiff,
-                onPressPreview,
-                onPlaybackStart: onInlinePlaybackStart,
-                markdownLinkHandlers,
-                renderMarkdownImage,
-                renderViewedImage,
-                renderReasoning,
-                iconSubtleColor,
-                replyActionSize,
-                screenColor,
-                userBubbleColor,
-                markdownStyles,
-                reviewCommentColors,
-                reviewCommentBubbleWidth,
-                themeAppearance,
-                duoColumns,
-                userBubbleMaxWidth,
-                markdownContentWidth,
-                contentWidth,
-                threadTitle: props.threadTitle,
-                skills: props.skills,
-                workspaceRoot: props.workspaceRoot,
-                workflowOpening,
-              })}
+              <IsolatedFeedEntry
+                entry={info.item}
+                index={info.index}
+                appearanceKey={listAppearanceData}
+                render={() =>
+                  renderFeedEntry(info, {
+                    setupFoldRowId,
+                    worktreeSetup: props.worktreeSetup ?? null,
+                    setupDetailsOpen: setupDetails.isOpen,
+                    onOpenSetupDetails: setupDetails.open,
+                    formatMessageTime,
+                    environmentId: props.environmentId,
+                    offline: props.offline,
+                    dispatchingMessageId: props.dispatchingMessageId,
+                    onEditPendingMessage: props.onEditPendingMessage,
+                    onUseArtifactTemplate: props.onUseArtifactTemplate,
+                    threadId: props.threadId,
+                    copiedRowId,
+                    expandedWorkRows,
+                    workRowSizing,
+                    workGroupScrollPositions,
+                    terminalAssistantMessageIds,
+                    unsettledTurnId,
+                    compactionLabelsByEntryId,
+                    failedRunIds,
+                    onCopyWorkRow,
+                    onToggleWorkGroup,
+                    onToggleWorkRow,
+                    onToggleTurnFold,
+                    onOpenTurnDiff,
+                    onPressPreview,
+                    onPlaybackStart: onInlinePlaybackStart,
+                    markdownLinkHandlers,
+                    renderMarkdownImage,
+                    renderViewedImage,
+                    renderReasoning,
+                    iconSubtleColor,
+                    replyActionSize,
+                    screenColor,
+                    userBubbleColor,
+                    markdownStyles,
+                    reviewCommentColors,
+                    reviewCommentBubbleWidth,
+                    themeAppearance,
+                    duoColumns,
+                    userBubbleMaxWidth,
+                    markdownContentWidth,
+                    contentWidth,
+                    threadTitle: props.threadTitle,
+                    skills: props.skills,
+                    workspaceRoot: props.workspaceRoot,
+                    workflowOpening,
+                  })
+                }
+              />
             </FeedEntryShimmerContext>
           </ThreadFeedMessageFrame>
           {props.worktreeSetup && info.index === setupAnchorIndex ? (

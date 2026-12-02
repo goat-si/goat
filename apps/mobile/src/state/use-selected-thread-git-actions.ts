@@ -71,7 +71,8 @@ const selectedThreadStatusRevalidation = createVcsStatusRevalidationAtomFamily({
     ),
 });
 
-export function useSelectedThreadGitActions() {
+export function useSelectedThreadGitActions(options?: { readonly enabled?: boolean }) {
+  const enabled = options?.enabled !== false;
   const updateThreadMetadata = useAtomCommand(threadEnvironment.updateMetadata, {
     reportFailure: false,
   });
@@ -103,11 +104,11 @@ export function useSelectedThreadGitActions() {
   const selectedThreadGitRootCwd = selectedThreadProject?.workspaceRoot ?? null;
   const branchTarget = useMemo(
     () => ({
-      environmentId: selectedThread?.environmentId ?? null,
-      cwd: selectedThreadGitRootCwd,
+      environmentId: enabled ? (selectedThread?.environmentId ?? null) : null,
+      cwd: enabled ? selectedThreadGitRootCwd : null,
       query: null,
     }),
-    [selectedThread?.environmentId, selectedThreadGitRootCwd],
+    [enabled, selectedThread?.environmentId, selectedThreadGitRootCwd],
   );
   const branchState = useBranches(branchTarget);
   const updateThreadGitContext = useCallback(
@@ -180,7 +181,7 @@ export function useSelectedThreadGitActions() {
 
   useAtomMount(
     selectedThreadStatusRevalidation(
-      selectedThread && selectedThreadProject && selectedThreadCwd
+      enabled && selectedThread && selectedThreadProject && selectedThreadCwd
         ? { environmentId: selectedThread.environmentId, cwd: selectedThreadCwd }
         : null,
     ),

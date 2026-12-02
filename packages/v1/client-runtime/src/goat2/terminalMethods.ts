@@ -9,16 +9,20 @@ import {
   type TerminalClearInput,
   type TerminalCloseInput,
   type TerminalError,
+  type TerminalMetadataStreamEvent,
   type TerminalObserveInput,
   type TerminalOpenInput,
   type TerminalResizeInput,
   type TerminalRestartInput,
   type TerminalSessionSnapshot,
+  type TerminalSummary as V1TerminalSummary,
   type TerminalWriteInput,
 } from "@goat/contracts";
 import type { TerminalSummary } from "@goat2/contracts-rs";
 import * as Effect from "effect/Effect";
+import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
+import { getGoat2KnownThreadIds } from "./threadRegistry.ts";
 import {
   Goat2CommandError,
   Goat2ResultUnknownError,
@@ -38,6 +42,64 @@ const MAX_TERMINAL_MAPPINGS_PER_ENV = 512;
 const environmentTerminalRegistry = new Map<string, Map<string, string>>();
 // Per-wire mirror so lookups stay consistent within an active connection.
 const wireTerminalRegistry = new WeakMap<Wire, Map<string, string>>();
+type TerminalMetadataListener = (event: TerminalMetadataStreamEvent) => void;
+const wireTerminalMetadataListeners = new WeakMap<Wire, Set<TerminalMetadataListener>>();
+const wireTerminalSummaries = new WeakMap<Wire, Map<string, V1TerminalSummary>>();
+
+function terminalSummariesFor(wire: Wire): Map<string, V1TerminalSummary> {
+  let map = wireTerminalSummaries.get(wire);
+  if (!map) {
+    map = new Map();
+    wireTerminalSummaries.set(wire, map);
+  }
+  return map;
+}
+
+function addTerminalMetadataListener(wire: Wire, listener: TerminalMetadataListener): () => void {
+  let set = wireTerminalMetadataListeners.get(wire);
+  if (!set) {
+    set = new Set();
+    wireTerminalMetadataListeners.set(wire, set);
+  }
+  set.add(listener);
+  return () => {
+    wireTerminalMetadataListeners.get(wire)?.delete(listener);
+  };
+}
+
+function publishTerminalMetadata(wire: Wire, event: TerminalMetadataStreamEvent): void {
+  const summaries = terminalSummariesFor(wire);
+  if (event.type === "upsert") {
+    summaries.set(keyOf(event.terminal.threadId, event.terminal.terminalId), event.terminal);
+  } else if (event.type === "remove") {
+    summaries.delete(keyOf(event.threadId, event.terminalId));
+  }
+  const listeners = wireTerminalMetadataListeners.get(wire);
+  if (!listeners || listeners.size === 0) return;
+  for (const listener of [...listeners]) {
+    listener(event);
+  }
+}
+
+function toV1TerminalSummary(
+  summary: TerminalSummary,
+  clientTerminalId: string,
+  worktreePath?: string | null,
+): V1TerminalSummary {
+  return {
+    threadId: summary.threadId,
+    terminalId: clientTerminalId,
+    cwd: summary.cwd,
+    worktreePath: worktreePath ?? null,
+    status: summary.live ? "running" : "exited",
+    pid: null,
+    exitCode: null,
+    exitSignal: null,
+    hasRunningSubprocess: summary.live,
+    label: summary.title.slice(0, 128),
+    updatedAt: new Date().toISOString(),
+  };
+}
 
 function envRegistryFor(environmentId: string): Map<string, string> {
   let map = environmentTerminalRegistry.get(environmentId);
@@ -229,6 +291,10 @@ export function openGoat2Terminal(
       );
     }
     rememberTerminalId(wire, environmentId, input.threadId, input.terminalId, terminal.terminalId);
+    publishTerminalMetadata(wire, {
+      type: "upsert",
+      terminal: toV1TerminalSummary(terminal, input.terminalId, input.worktreePath),
+    });
     return toSnapshot(terminal, input.terminalId, input.worktreePath);
   }).pipe(
     Effect.mapError((error) =>
@@ -361,6 +427,10 @@ export function attachGoat2Terminal(
       }
 
       rememberTerminalId(wire, environmentId, input.threadId, input.terminalId, summary.terminalId);
+      publishTerminalMetadata(wire, {
+        type: "upsert",
+        terminal: toV1TerminalSummary(summary, input.terminalId, input.worktreePath),
+      });
       return subscribeTerminalStream(wire, {
         threadId: input.threadId,
         clientTerminalId: input.terminalId,
@@ -399,6 +469,10 @@ export function observeGoat2Terminal(
         );
       }
       rememberTerminalId(wire, environmentId, input.threadId, input.terminalId, summary.terminalId);
+      publishTerminalMetadata(wire, {
+        type: "upsert",
+        terminal: toV1TerminalSummary(summary, input.terminalId),
+      });
       return subscribeTerminalStream(wire, {
         threadId: input.threadId,
         clientTerminalId: input.terminalId,
@@ -482,6 +556,10 @@ export function restartGoat2Terminal(
       );
     }
     rememberTerminalId(wire, environmentId, input.threadId, input.terminalId, terminal.terminalId);
+    publishTerminalMetadata(wire, {
+      type: "upsert",
+      terminal: toV1TerminalSummary(terminal, input.terminalId, input.worktreePath),
+    });
     return toSnapshot(terminal, input.terminalId, input.worktreePath);
   }).pipe(
     Effect.mapError((error) =>
@@ -507,6 +585,11 @@ export function closeGoat2Terminal(
       const hostId = resolveHostTerminalId(wire, environmentId, input.threadId, clientTerminalId);
       yield* wire.command({ type: "terminal_close", terminalId: hostId });
       forgetTerminalId(wire, environmentId, input.threadId, clientTerminalId);
+      publishTerminalMetadata(wire, {
+        type: "remove",
+        threadId: input.threadId,
+        terminalId: clientTerminalId,
+      });
     }).pipe(
       Effect.mapError((error) =>
         mapTerminalError(error, { threadId: input.threadId, terminalId: clientTerminalId }),
@@ -518,9 +601,55 @@ export function closeGoat2Terminal(
     const listed = yield* wire.command({ type: "terminal_list", threadId: input.threadId });
     for (const terminal of listed?.terminals ?? []) {
       yield* wire.command({ type: "terminal_close", terminalId: terminal.terminalId });
+      publishTerminalMetadata(wire, {
+        type: "remove",
+        threadId: input.threadId,
+        terminalId: terminal.terminalId,
+      });
     }
     forgetThreadTerminalIds(wire, environmentId, input.threadId);
   }).pipe(Effect.mapError((error) => mapTerminalError(error, { threadId: input.threadId })));
+}
+
+export function subscribeGoat2TerminalMetadata(
+  wire: Wire,
+): Stream.Stream<TerminalMetadataStreamEvent, never> {
+  return Stream.callback<TerminalMetadataStreamEvent, never>(
+    (queue) =>
+      Effect.gen(function* () {
+        const summaries = terminalSummariesFor(wire);
+        const threadIds = getGoat2KnownThreadIds(wire);
+        for (const threadId of threadIds) {
+          const listed = yield* wire
+            .command({ type: "terminal_list", threadId })
+            .pipe(Effect.catch(() => Effect.succeed(undefined)));
+          for (const terminal of listed?.terminals ?? []) {
+            const summary = toV1TerminalSummary(terminal, terminal.terminalId);
+            summaries.set(keyOf(summary.threadId, summary.terminalId), summary);
+          }
+        }
+        Queue.offerUnsafe(queue, { type: "snapshot", terminals: [...summaries.values()] });
+        const unregister = yield* Effect.acquireRelease(
+          Effect.sync(() =>
+            addTerminalMetadataListener(wire, (event) => {
+              Queue.offerUnsafe(queue, event);
+            }),
+          ),
+          (release) => Effect.sync(release),
+        );
+        yield* Effect.forkScoped(
+          wire.closed.pipe(
+            Effect.catch(() =>
+              Effect.sync(() => {
+                unregister();
+                Queue.endUnsafe(queue);
+              }),
+            ),
+          ),
+        );
+      }),
+    { bufferSize: Infinity },
+  );
 }
 
 export const registerGoat2TerminalMethods = () => ({
@@ -540,4 +669,5 @@ export const registerGoat2TerminalMethods = () => ({
     restartGoat2Terminal(wire, input as TerminalRestartInput),
   [WS_METHODS.terminalClose]: (wire: Wire, input: unknown) =>
     closeGoat2Terminal(wire, input as TerminalCloseInput),
+  [WS_METHODS.subscribeTerminalMetadata]: (wire: Wire) => subscribeGoat2TerminalMetadata(wire),
 });

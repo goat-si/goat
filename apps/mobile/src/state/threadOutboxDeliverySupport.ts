@@ -71,6 +71,7 @@ import {
   threadOutboxShellStatusesAtom,
 } from "./use-thread-outbox";
 import { dispatchingQueuedMessageIdsAtom } from "./threadOutboxDispatching";
+import { markQueuedMessageDeliveryUncertain } from "./threadOutboxUncertain";
 import { clearThreadComposerError, setThreadComposerError } from "./thread-composer-error";
 import { workspaceConnections } from "./workspace";
 
@@ -681,11 +682,17 @@ export const runDeliveryCommand = <W, A, E>(
 ): Promise<AtomCommandResult<A, E>> =>
   runAtomCommand(appAtomRegistry, command, input, { reportFailure: false });
 
+export function parkUncertainQueuedMessage(queuedMessageId: MessageId): true {
+  markQueuedMessageDeliveryUncertain(queuedMessageId);
+  setQueuedMessageRetrying(queuedMessageId, false);
+  return true;
+}
+
 export function reportCommandFailure(
   queuedMessage: QueuedThreadMessage,
   commandResult: AtomCommandResult<unknown, unknown>,
   stage: ThreadOutboxCommandStage,
-): { readonly action: "retry" | "restore"; readonly message: string } | null {
+): { readonly action: ThreadOutboxFailureAction; readonly message: string } | null {
   if (!AsyncResult.isFailure(commandResult)) {
     return null;
   }

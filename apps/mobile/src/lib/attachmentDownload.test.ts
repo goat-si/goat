@@ -4,6 +4,8 @@ const mocks = vi.hoisted(() => ({
   directories: new Set<string>(),
   deleted: vi.fn(),
   download: vi.fn(),
+  penFetchToSink: vi.fn(),
+  penResolveTarget: vi.fn(),
   copy: vi.fn(),
   write: vi.fn(),
   share: vi.fn(),
@@ -76,10 +78,19 @@ vi.mock("expo-sharing", () => ({
 
 vi.mock("./uuid", () => ({ uuidv4: mocks.uuid }));
 vi.mock("./shareFileFromSource", () => ({ shareFileFromSource: mocks.shareFromSource }));
+vi.mock("../connection/penHttpTunnel", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../connection/penHttpTunnel")>();
+  return {
+    ...actual,
+    fetchPenToSink: mocks.penFetchToSink,
+    resolvePenTarget: mocks.penResolveTarget,
+  };
+});
 
 import {
   downloadAndShareAttachment,
   downloadAttachmentForPreview,
+  openAttachmentInViewer,
   shareGeneratedAttachment,
   shareLocalAttachment,
   writeGeneratedAttachmentFile,
@@ -99,6 +110,8 @@ beforeEach(() => {
   mocks.directories.clear();
   mocks.deleted.mockReset();
   mocks.download.mockReset();
+  mocks.penFetchToSink.mockReset();
+  mocks.penResolveTarget.mockReset();
   mocks.copy.mockReset();
   mocks.write.mockReset();
   mocks.write.mockResolvedValue(undefined);
@@ -404,5 +417,52 @@ describe("generated attachment files", () => {
     ).rejects.toThrow("disk full");
     expect(mocks.share).not.toHaveBeenCalled();
     expect(mocks.deleted).toHaveBeenCalledOnce();
+  });
+});
+
+describe("Pen attachment downloads", () => {
+  const penTarget = {
+    _tag: "Goat2PenConnectionTarget",
+    environmentId: "pen-env",
+    label: "Mac Studio",
+    nodeId: "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    noisePub: "B".repeat(43),
+    relays: ["wss://relay.example"],
+    phoneKeyRef: "goat.pen.key.aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  };
+
+  it("routes http://pen.invalid preview and viewer downloads through Pen.fetchToSink without calling File.downloadFileAsync", async () => {
+    mocks.penResolveTarget.mockResolvedValue(penTarget);
+    mocks.penFetchToSink.mockResolvedValue({
+      status: 200,
+      headers: { "content-type": "application/pdf" },
+      contentType: "application/pdf",
+      bytesWritten: 128,
+    });
+
+    const preview = await downloadAttachmentForPreview({
+      url: "http://pen.invalid/api/assets/tok/report.pdf",
+      attachment: { name: "report.pdf", mimeType: "application/pdf" },
+      signal: new AbortController().signal,
+    });
+    expect(preview).not.toBeNull();
+    expect(mocks.download).not.toHaveBeenCalled();
+    expect(mocks.penFetchToSink).toHaveBeenCalledWith(
+      expect.objectContaining({
+        target: penTarget,
+        path: "/api/assets/tok/report.pdf",
+        sinkPath: preview?.uri,
+      }),
+    );
+    preview?.dispose();
+
+    await openAttachmentInViewer({
+      uri: "http://pen.invalid/api/assets/tok/report.pdf",
+      attachment: { name: "report.pdf", mimeType: "application/pdf" },
+      signal: new AbortController().signal,
+    });
+    expect(mocks.download).not.toHaveBeenCalled();
+    expect(mocks.penFetchToSink).toHaveBeenCalledTimes(2);
+    expect(mocks.open).toHaveBeenCalledOnce();
   });
 });

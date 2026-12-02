@@ -541,14 +541,22 @@ describe("GOAT 2 command methods", () => {
       scoped((host, wire) =>
         Effect.gen(function* () {
           const err = yield* Effect.flip(
-            dispatchGoat2Command(wire, { type: "thread.pin", commandId: cid("c-pin"), threadId: tid("t-1") }),
+            dispatchGoat2Command(wire, {
+              type: "thread.guest-share.close",
+              commandId: cid("c-share"),
+              threadId: tid("t-1"),
+            }),
           );
           return { err, sent: host.sent };
         }),
       ),
     );
     expect(err).toBeInstanceOf(OrchestrationV2DispatchCommandError);
-    expect(err).toMatchObject({ commandId: "c-pin", commandType: "thread.pin", message: "thread.pin is not on GOAT 2 yet" });
+    expect(err).toMatchObject({
+      commandId: "c-share",
+      commandType: "thread.guest-share.close",
+      message: 'Command "thread.guest-share.close" is not supported by this host',
+    });
     expect(sent).toHaveLength(0);
   });
 
@@ -872,15 +880,15 @@ describe("GOAT 2 command methods", () => {
     expect(result.sent).toHaveLength(0);
     expect(result.reuseErr).toBeInstanceOf(OrchestrationV2ThreadLaunchError);
     expect((result.reuseErr as OrchestrationV2ThreadLaunchError).message).toContain(
-      "Reusing an existing thread during launch is not supported on GOAT 2 yet",
+      "Reusing an existing thread during launch is not supported by this host",
     );
     expect(result.launchPlanErr).toBeInstanceOf(OrchestrationV2ThreadLaunchError);
     expect((result.launchPlanErr as OrchestrationV2ThreadLaunchError).message).toContain(
-      'Interaction mode "plan" is not supported on GOAT 2 yet',
+      'Interaction mode "plan" is not supported by this host',
     );
     expect(result.createPlanErr).toBeInstanceOf(OrchestrationV2DispatchCommandError);
     expect((result.createPlanErr as OrchestrationV2DispatchCommandError).message).toContain(
-      'Interaction mode "plan" is not supported on GOAT 2 yet',
+      'Interaction mode "plan" is not supported by this host',
     );
   });
 });

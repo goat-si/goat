@@ -5,12 +5,22 @@ import { readEnvironmentScope } from "./session";
 import { threadEnvironment } from "./threads";
 import { useAtomCommand } from "./use-atom-command";
 
+export interface PersistThreadModelOptions {
+  /** Set false when the active thread is locked to its current provider. Defaults to true. */
+  readonly allowProviderSwitch?: boolean;
+}
+
 export function usePersistThreadModel() {
   const setModel = useAtomCommand(threadEnvironment.setModelSelection, { reportFailure: false });
-  return (thread: EnvironmentThreadShell | null, value: ModelSelection) => {
+  return (
+    thread: EnvironmentThreadShell | null,
+    value: ModelSelection,
+    options?: PersistThreadModelOptions,
+  ) => {
     if (
       !thread ||
-      thread.modelSelection.instanceId !== value.instanceId ||
+      (thread.modelSelection.instanceId !== value.instanceId &&
+        options?.allowProviderSwitch === false) ||
       !readEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope)
     )
       return;

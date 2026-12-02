@@ -41,9 +41,6 @@ if (
 }
 
 const iosTeamId = repoEnv.GOAT_IOS_TEAM_ID?.trim() || DEFAULT_IOS_TEAM_ID;
-const clerkConfigured = Boolean(repoEnv.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY?.trim());
-// Passkeys and universal links need a domain this app's team owns; without one, associate none.
-const clerkDomain = repoEnv.GOAT_MOBILE_CLERK_DOMAIN?.trim() || null;
 // OTA updates and EAS builds need an EAS project the GOAT account owns. Without one the binary
 // ships with updates off rather than pointing at another account's project.
 const easProjectId = repoEnv.GOAT_MOBILE_EAS_PROJECT_ID?.trim() || null;
@@ -255,9 +252,6 @@ const config: ExpoConfig = {
     // Pin code signing to the GOAT team so non-interactive `expo run:ios` and archives
     // do not fall back to a personal team (which cannot sign app groups or push entitlements).
     appleTeamId: iosTeamId,
-    ...(clerkDomain
-      ? { associatedDomains: [`applinks:${clerkDomain}`, `webcredentials:${clerkDomain}`] }
-      : {}),
     entitlements: {
       "keychain-access-groups": [`$(AppIdentifierPrefix)${variant.iosBundleIdentifier}`],
     },
@@ -267,14 +261,15 @@ const config: ExpoConfig = {
         "UIInterfaceOrientationLandscapeLeft",
         "UIInterfaceOrientationLandscapeRight",
       ],
+      // Enforce ATS on public endpoints while permitting local LAN/loopback/tailnet servers.
       NSAppTransportSecurity: {
-        NSAllowsArbitraryLoads: true,
+        NSAllowsLocalNetworking: true,
       },
       NSLocalNetworkUsageDescription:
         "Allow GOAT 2 to connect to GOAT 2 servers on your local network or tailnet.",
       NSPhotoLibraryAddUsageDescription: "Allow GOAT 2 to save images to your photo library.",
-      // System picture in picture needs background audio to start and survive outside the app.
-      UIBackgroundModes: ["audio"],
+      // Background audio supports system picture in picture; remote-notification enables background push delivery.
+      UIBackgroundModes: ["audio", "remote-notification"],
       ITSAppUsesNonExemptEncryption: false,
       // Capture builds disable multitasking because iPadOS otherwise ignores orientation requests.
       ...(process.env.GOAT_SHOWCASE_CAPTURE_BUILD === "1"
@@ -306,6 +301,7 @@ const config: ExpoConfig = {
     },
     // JS back dispatch needs RN's Android 16 shim and withAndroidPredictiveBackCompat on Android 13-15.
     predictiveBackGestureEnabled: true,
+    permissions: ["android.permission.RECORD_AUDIO"],
     // expo-sensors declares this for its pedometer, which the app does not use.
     blockedPermissions: ["android.permission.ACTIVITY_RECOGNITION"],
   },
@@ -327,13 +323,6 @@ const config: ExpoConfig = {
         mode: APP_VARIANT === "development" ? "development" : "production",
       },
     ],
-    // appleSignIn must be gated here: withoutIosPersonalTeamCapabilities.cjs runs before
-    // plugins earlier in this array, so it cannot strip the entitlement Clerk would add.
-    // Without a Clerk instance there is no sign-in, so the capability is left off too.
-    [
-      "@clerk/expo",
-      { theme: "./clerk-theme.json", appleSignIn: clerkConfigured && !isIosPersonalTeamBuild },
-    ],
     "expo-web-browser",
     [
       "expo-quick-actions",
@@ -353,7 +342,7 @@ const config: ExpoConfig = {
       "expo-audio",
       {
         microphonePermission: "Allow GOAT 2 to use your microphone for voice input.",
-        recordAudioAndroid: false,
+        recordAudioAndroid: true,
         enableBackgroundPlayback: false,
         enableBackgroundRecording: false,
       },
@@ -432,15 +421,6 @@ const config: ExpoConfig = {
       connectAuthPolicyVersion: 1,
       url: repoEnv.GOAT_RELAY_URL ?? null,
     },
-    clerk: {
-      publishableKey: repoEnv.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY ?? null,
-      jwtTemplate: repoEnv.EXPO_PUBLIC_CLERK_JWT_TEMPLATE ?? null,
-    },
-    // Clerk reads these exact names at prebuild. Omit unset values: manifest null becomes truthy {}.
-    EXPO_PUBLIC_CLERK_GOOGLE_WEB_CLIENT_ID: repoEnv.EXPO_PUBLIC_CLERK_GOOGLE_WEB_CLIENT_ID,
-    EXPO_PUBLIC_CLERK_GOOGLE_IOS_CLIENT_ID: repoEnv.EXPO_PUBLIC_CLERK_GOOGLE_IOS_CLIENT_ID,
-    EXPO_PUBLIC_CLERK_GOOGLE_ANDROID_CLIENT_ID: repoEnv.EXPO_PUBLIC_CLERK_GOOGLE_ANDROID_CLIENT_ID,
-    EXPO_PUBLIC_CLERK_GOOGLE_IOS_URL_SCHEME: repoEnv.EXPO_PUBLIC_CLERK_GOOGLE_IOS_URL_SCHEME,
     observability: {
       tracesUrl: repoEnv.EXPO_PUBLIC_OTLP_TRACES_URL ?? "https://api.axiom.co/v1/traces",
       tracesDataset: repoEnv.EXPO_PUBLIC_OTLP_TRACES_DATASET ?? null,

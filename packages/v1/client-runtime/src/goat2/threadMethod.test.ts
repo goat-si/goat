@@ -6,7 +6,7 @@ import {
   ThreadId,
   type OrchestrationV2ThreadStreamItem,
 } from "@goat/contracts";
-import type { LogLine, ThreadCard } from "@goat2/contracts-rs";
+import type { LogLine, ThreadCard, TurnItem } from "@goat2/contracts-rs";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
@@ -263,12 +263,19 @@ describe("subscribeGoat2Thread", () => {
           const ansDone = yield* Queue.take(q);
           const ansMsgDone = yield* Queue.take(q);
 
-          // Unknown / workspace_preparation live item_started produces no emission; reset re-buffers until caught_up
+          // workspace_preparation emits an error turn item; unknown item_started produces no emission; reset re-buffers until caught_up
           host.push({
             type: "item_started",
             subId: sub.subId,
             threadId: "t-1",
             item: { ...baseItem("wp-1", 5, "run-2"), type: "workspace_preparation", error: "err", canRetry: true, log: null },
+          });
+          const wpEvt = yield* Queue.take(q);
+          host.push({
+            type: "item_started",
+            subId: sub.subId,
+            threadId: "t-1",
+            item: { ...baseItem("unk-1", 6, "run-2"), type: "future_widget" as never } as unknown as TurnItem,
           });
           host.push({ type: "thread_reset", subId: sub.subId, threadId: "t-1", reason: "epoch_changed", epoch: "ep-2" });
           host.push({ type: "thread_event", subId: sub.subId, threadId: "t-1", line: createdLine(1) });
@@ -279,7 +286,7 @@ describe("subscribeGoat2Thread", () => {
           yield* Fiber.interrupt(fiber);
           return {
             snap, sync, run2Snap, cmdStarted, cmdOut, stream1, msg1, stream2, msg2,
-            reasoningEvt, planEvt, ansDone, ansMsgDone, resetSnap, resetSync, sent: host.sent,
+            reasoningEvt, planEvt, ansDone, ansMsgDone, wpEvt, resetSnap, resetSync, sent: host.sent,
           };
         }),
       ).pipe(Effect.timeout("10 seconds")),
@@ -293,8 +300,11 @@ describe("subscribeGoat2Thread", () => {
     expect(res.snap.projection.runtimeRequests).toHaveLength(1);
     expect(res.snap.projection.runtimeRequests[0]?.status).toBe("resolved");
     expect(hasMissingPendingRequestCard(res.snap.projection)).toBe(false);
-    // screen_cell was skipped
-    expect(res.snap.projection.turnItems.some((i) => i.id === "sc-1")).toBe(false);
+    // screen_cell is projected as a dynamic_tool turn item
+    expect(res.snap.projection.turnItems.find((i) => i.id === "sc-1")).toMatchObject({
+      type: "dynamic_tool",
+      toolName: "screen_run",
+    });
 
     // Resync was sent on the wire for the offset gap
     expect(res.sent.some((f) => f.type === "resync_item" && f.itemId === "ans-1")).toBe(true);

@@ -1,5 +1,6 @@
 package expo.modules.goatpen
 
+import android.net.Uri
 import android.util.Base64
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
@@ -7,6 +8,7 @@ import expo.modules.kotlin.modules.ModuleDefinition
 import java.util.UUID
 import java.util.concurrent.Executors
 import mobile.Mobile
+import org.json.JSONObject
 import penbridge.Op
 import penbridge.Pairing
 import penbridge.Penbridge
@@ -25,6 +27,30 @@ class GoatPenModule : Module() {
   private data class Target(val id: mobile.Identity, val node: mobile.Node, val service: String, val timeout: Long)
   // penbridge.RefusedCode starts the message of a node's 4401 refusal (gomobile puts err.Error() in the message).
   private fun openCode(e: Exception) = if (e.message?.startsWith("ERR_PEN_REFUSED: ") == true) "ERR_PEN_REFUSED" else "ERR_PEN_OPEN"
+  private fun normalizeFilePath(raw: String): String =
+    if (raw.startsWith("file://")) Uri.parse(raw).path ?: raw else raw
+  private fun encodeHeaders(raw: Any?): String {
+    if (raw == null) return ""
+    val map = raw as? Map<*, *> ?: error("invalid headers")
+    if (map.isEmpty()) return ""
+    val obj = JSONObject()
+    for ((k, v) in map) {
+      if (k !is String || v !is String) error("invalid header entry")
+      obj.put(k, v)
+    }
+    return obj.toString()
+  }
+  private fun decodeHeaders(json: String): Map<String, String> {
+    if (json.isBlank()) return emptyMap()
+    val obj = JSONObject(json)
+    val result = mutableMapOf<String, String>()
+    val keys = obj.keys()
+    while (keys.hasNext()) {
+      val key = keys.next()
+      result[key] = obj.optString(key, "")
+    }
+    return result
+  }
   private fun target(options: Map<String, Any>): Target {
     val identity = makeIdentity(decode(options["noiseKey"] as String))
     val node = Mobile.newNode(options["nodeId"] as String, options["noisePub"] as String, (options["relays"] as List<*>).joinToString("\n"))
@@ -94,6 +120,68 @@ class GoatPenModule : Module() {
     }
     AsyncFunction("closeSocket") { id: String, code: Int, reason: String ->
       synchronized(lock) { sockets[id] }?.close(code.toLong(), reason); Unit
+    }
+    AsyncFunction("fetchToSink") { options: Map<String, Any>, promise: Promise ->
+      val requestId = options["requestId"] as String
+      val op = Penbridge.newOp()
+      synchronized(lock) { check(!destroyed && requestId.isNotEmpty() && !opens.containsKey(requestId)); opens[requestId] = op }
+      readers.execute {
+        try {
+          val target = target(options)
+          val method = (options["method"] as? String) ?: "GET"
+          val path = options["path"] as String
+          val headersJson = encodeHeaders(options["headers"])
+          val sinkPath = normalizeFilePath(options["sinkPath"] as String)
+          val maxBytes = (options["maxBytes"] as? Number)?.toLong() ?: 0L
+          val result = op.fetchToSink(target.id, target.node, target.service, method, path, headersJson, sinkPath, maxBytes, target.timeout)
+          synchronized(lock) { if (opens[requestId] === op) opens.remove(requestId) }
+          promise.resolve(mapOf(
+            "status" to result.status(),
+            "headers" to decodeHeaders(result.headersJSON()),
+            "contentType" to result.contentType(),
+            "bytesWritten" to result.bytesWritten(),
+          ))
+        } catch (e: Exception) {
+          synchronized(lock) { if (opens[requestId] === op) opens.remove(requestId) }
+          promise.reject(openCode(e), e.message, e)
+        }
+        finally { synchronized(lock) { if (opens[requestId] === op) opens.remove(requestId) } }
+      }
+    }
+    AsyncFunction("upload") { options: Map<String, Any>, promise: Promise ->
+      val requestId = options["requestId"] as String
+      val op = Penbridge.newOp()
+      synchronized(lock) { check(!destroyed && requestId.isNotEmpty() && !opens.containsKey(requestId)); opens[requestId] = op }
+      readers.execute {
+        try {
+          val target = target(options)
+          val method = (options["method"] as? String) ?: "POST"
+          val path = options["path"] as String
+          val headersJson = encodeHeaders(options["headers"])
+          val sourcePath = options["sourcePath"] as? String
+          val result = if (sourcePath != null) {
+            op.uploadFile(target.id, target.node, target.service, method, path, headersJson, normalizeFilePath(sourcePath), target.timeout)
+          } else {
+            val payload = when {
+              options["bodyBase64"] is String -> Base64.decode(options["bodyBase64"] as String, Base64.DEFAULT)
+              options["bodyText"] is String -> (options["bodyText"] as String).toByteArray(Charsets.UTF_8)
+              else -> ByteArray(0)
+            }
+            op.uploadBytes(target.id, target.node, target.service, method, path, headersJson, payload, target.timeout)
+          }
+          synchronized(lock) { if (opens[requestId] === op) opens.remove(requestId) }
+          promise.resolve(mapOf(
+            "status" to result.status(),
+            "headers" to decodeHeaders(result.headersJSON()),
+            "contentType" to result.contentType(),
+            "body" to result.body(),
+          ))
+        } catch (e: Exception) {
+          synchronized(lock) { if (opens[requestId] === op) opens.remove(requestId) }
+          promise.reject(openCode(e), e.message, e)
+        }
+        finally { synchronized(lock) { if (opens[requestId] === op) opens.remove(requestId) } }
+      }
     }
     OnDestroy {
       val all = synchronized(lock) { destroyed = true; opens.values.forEach { it.cancel() }; opens.clear(); val result = sockets.values.toList() to pairings.values.toList(); sockets.clear(); pairings.clear(); result }

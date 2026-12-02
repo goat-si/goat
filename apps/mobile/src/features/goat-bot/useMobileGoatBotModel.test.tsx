@@ -48,20 +48,40 @@ const enabledInstances = Object.fromEntries(
 );
 
 const harness = vi.hoisted(() => ({
+  updateBotCmd: { permissionAtom: () => "updateBotPermission" },
   updateSettings: vi.fn(async (..._args: unknown[]) => ({ _tag: "Success" as string })),
+  updateBot: vi.fn(async (..._args: unknown[]) => ({ _tag: "Success" as string })),
   alert: vi.fn(),
   canWrite: true,
+  mayUpdateBot: true,
+  supportsBotModelEdit: true,
   selection: null as ServerSettings["goatBotModelSelection"],
+  mainDefaultModelSelection: null as ServerSettings["goatBotModelSelection"],
 }));
 
 vi.mock("react-native", () => ({ Alert: { alert: harness.alert } }));
+vi.mock("@effect/atom-react", () => ({
+  useAtomValue: (atom: unknown) => (atom === "updateBotPermission" ? harness.mayUpdateBot : false),
+}));
+vi.mock("../../state/channels", () => ({
+  channelEnvironment: {
+    updateBot: harness.updateBotCmd,
+  },
+}));
 vi.mock("../../state/server", () => ({ serverEnvironment: { updateSettings: "updateSettings" } }));
 vi.mock("../../state/session", () => ({ readEnvironmentScope: () => harness.canWrite }));
 vi.mock("../../state/use-atom-command", () => ({
-  useAtomCommand: () => harness.updateSettings,
+  useAtomCommand: (command: unknown) =>
+    command === harness.updateBotCmd ? harness.updateBot : harness.updateSettings,
 }));
 vi.mock("./useMobileBotRoster", () => ({
-  useMobileGoatBotMember: () => ({ main: { name: "GOAT Bot" } }),
+  useMobileGoatBotMember: () => ({
+    main: {
+      botId: "main",
+      name: "GOAT Bot",
+      defaultModelSelection: harness.mainDefaultModelSelection,
+    },
+  }),
 }));
 vi.mock("./useMobileGoatBotHomeSettings", () => ({
   useMobileGoatBotHomeSettings: () => ({
@@ -75,6 +95,11 @@ vi.mock("./useMobileGoatBotHomeSettings", () => ({
 }));
 vi.mock("../../state/entities", () => ({
   useEnvironmentServerConfig: () => ({
+    environment: {
+      capabilities: {
+        goatBotMemberModelEdit: harness.supportsBotModelEdit,
+      },
+    },
     settings: {
       ...DEFAULT_SERVER_SETTINGS,
       providerInstances: enabledInstances,
@@ -103,9 +128,13 @@ async function renderMenu(): Promise<MainMenu> {
   return menu;
 }
 
-it("switches the main bot across Codex, Claude, Antigravity, Grok, Cursor, OpenCode, and Pi via settings patch", async () => {
-  harness.canWrite = true;
+it("switches the main bot across all seven providers via channel.updateBot on GOAT 2 without hitting denied server.updateSettings", async () => {
+  harness.canWrite = false;
+  harness.mayUpdateBot = true;
+  harness.supportsBotModelEdit = true;
   harness.selection = null;
+  harness.mainDefaultModelSelection = null;
+  harness.updateBot.mockClear();
   harness.updateSettings.mockClear();
   harness.alert.mockClear();
 
@@ -113,40 +142,71 @@ it("switches the main bot across Codex, Claude, Antigravity, Grok, Cursor, OpenC
     const menu = await renderMenu();
     expect(menu.disabled).toBe(false);
     await act(async () => menu.select(`${spec.id}:${spec.slug}`));
-    expect(harness.updateSettings).toHaveBeenLastCalledWith({
+    expect(harness.updateBot).toHaveBeenLastCalledWith({
       environmentId: envId,
       input: {
-        patch: {
-          goatBotModelSelection: {
-            instanceId: ProviderInstanceId.make(spec.id),
-            model: spec.slug,
-          },
+        botId: "main",
+        defaultModelSelection: {
+          instanceId: ProviderInstanceId.make(spec.id),
+          model: spec.slug,
         },
       },
     });
   }
+  expect(harness.updateSettings).not.toHaveBeenCalled();
 
-  // Switching back to Automatic clears goatBotModelSelection.
-  harness.selection = {
+  // Switching back to Automatic clears defaultModelSelection via updateBot.
+  harness.mainDefaultModelSelection = {
     instanceId: ProviderInstanceId.make("claudeAgent"),
     model: "claude-opus-5-5",
   };
   const claudeMenu = await renderMenu();
   expect(claudeMenu.label).toBe("Claude Opus 5.5");
   await act(async () => claudeMenu.select("automatic"));
-  expect(harness.updateSettings).toHaveBeenLastCalledWith({
+  expect(harness.updateBot).toHaveBeenLastCalledWith({
     environmentId: envId,
-    input: { patch: { goatBotModelSelection: null } },
+    input: { botId: "main", defaultModelSelection: null },
   });
+  expect(harness.updateSettings).not.toHaveBeenCalled();
   expect(harness.alert).not.toHaveBeenCalled();
 });
 
-it("alerts when saving a main bot provider switch fails", async () => {
+it("falls back to server.updateSettings on older servers without goatBotMemberModelEdit", async () => {
   harness.canWrite = true;
+  harness.mayUpdateBot = false;
+  harness.supportsBotModelEdit = false;
   harness.selection = null;
+  harness.mainDefaultModelSelection = null;
+  harness.updateBot.mockClear();
   harness.updateSettings.mockClear();
   harness.alert.mockClear();
-  harness.updateSettings.mockResolvedValueOnce({ _tag: "Failure" });
+
+  const menu = await renderMenu();
+  expect(menu.disabled).toBe(false);
+  await act(async () => menu.select("claudeAgent:claude-opus-5-5"));
+  expect(harness.updateSettings).toHaveBeenLastCalledWith({
+    environmentId: envId,
+    input: {
+      patch: {
+        goatBotModelSelection: {
+          instanceId: ProviderInstanceId.make("claudeAgent"),
+          model: "claude-opus-5-5",
+        },
+      },
+    },
+  });
+  expect(harness.updateBot).not.toHaveBeenCalled();
+});
+
+it("alerts when saving a main bot provider switch fails", async () => {
+  harness.canWrite = false;
+  harness.mayUpdateBot = true;
+  harness.supportsBotModelEdit = true;
+  harness.selection = null;
+  harness.mainDefaultModelSelection = null;
+  harness.updateBot.mockClear();
+  harness.alert.mockClear();
+  harness.updateBot.mockResolvedValueOnce({ _tag: "Failure" });
 
   const menu = await renderMenu();
   await act(async () => menu.select("grok:grok-code"));

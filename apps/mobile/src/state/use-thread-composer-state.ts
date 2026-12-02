@@ -327,6 +327,7 @@ export function useThreadComposerState() {
   const canSwitchThreadProvider = threadAllowsProviderSwitch({
     thread: selectedThreadShell,
     projection: selectedThreadProjection?.projection,
+    capabilities: serverConfig?.environment.capabilities,
   });
   const selectedThreadRuntime = selectedThreadProjection
     ? deriveThreadRuntime(selectedThreadProjection.projection, serverConfig?.providers)
@@ -902,9 +903,7 @@ export function useThreadComposerState() {
   };
 
   const onUpdateModelSelection = (value: ModelSelection) => {
-    if (!selectedThreadKey) {
-      return;
-    }
+    if (!selectedThreadKey) return;
     const provider = selectedEnvironmentRuntime?.serverConfig?.providers.find(
       (candidate) => candidate.instanceId === value.instanceId,
     );
@@ -914,7 +913,9 @@ export function useThreadComposerState() {
         ? { interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE }
         : {}),
     });
-    if (selectedThreadCreation === null) persistThreadModel(selectedThreadShell, value);
+    if (selectedThreadCreation === null) {
+      persistThreadModel(selectedThreadShell, value, { allowProviderSwitch: canSwitchThreadProvider });
+    }
   };
 
   const onUpdateRuntimeMode = (value: RuntimeMode) => {

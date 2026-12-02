@@ -100,6 +100,34 @@ it("uses GOAT 2 in iOS permission strings and plugin permission descriptions", a
   expect(cameraOptions?.cameraPermission).toContain("GOAT 2");
 });
 
+it("enables iOS remote-notification background mode, safe local ATS, Android RECORD_AUDIO, and omits Clerk config", async () => {
+  const config = await loadConfig("production");
+
+  expect(config.ios?.infoPlist?.UIBackgroundModes).toEqual(
+    expect.arrayContaining(["audio", "remote-notification"]),
+  );
+
+  const ats = config.ios?.infoPlist?.NSAppTransportSecurity as Record<string, unknown> | undefined;
+  expect(ats).toBeDefined();
+  expect(ats?.NSAllowsArbitraryLoads).toBeUndefined();
+  expect(ats?.NSAllowsLocalNetworking).toBe(true);
+
+  const audioOptions = getPluginOptions(config, "expo-audio");
+  expect(audioOptions?.recordAudioAndroid).toBe(true);
+  expect(config.android?.permissions).toContain("android.permission.RECORD_AUDIO");
+
+  const pluginNames = (config.plugins ?? []).map((entry) =>
+    Array.isArray(entry) ? entry[0] : entry,
+  );
+  expect(pluginNames).not.toContain("@clerk/expo");
+  expect(config.ios?.associatedDomains).toBeUndefined();
+  const extra = config.extra as Record<string, unknown> | undefined;
+  expect(extra?.clerk).toBeUndefined();
+  for (const key of Object.keys(extra ?? {})) {
+    expect(key).not.toMatch(/CLERK/i);
+  }
+});
+
 it("ships an App Store Connect compliant opaque 1024x1024 RGB iOS icon PNG", () => {
   const iconPath = path.resolve(import.meta.dirname, "../../assets/goat2/goat2-ios-1024.png");
   const buffer = fs.readFileSync(iconPath);

@@ -4,6 +4,7 @@ import {
   type ServerProvider as ServerProviderType,
 } from "@goat/contracts";
 import type {
+  ProviderCapabilities,
   ProviderOptionDescriptor,
   ServerProviderEntry,
 } from "@goat2/contracts-rs";
@@ -15,6 +16,28 @@ import type { HostFrame } from "./frames.ts";
 import { Goat2SubscriptionError, type makeGoat2Wire } from "./wire.ts";
 
 export type Wire = Effect.Success<ReturnType<typeof makeGoat2Wire>>;
+
+export interface Goat2ProvidersState {
+  readonly providerHandoff: boolean;
+  readonly entriesByInstanceId: ReadonlyMap<string, ServerProviderEntry>;
+}
+
+const wireProvidersState = new WeakMap<Wire, Goat2ProvidersState>();
+
+export function getGoat2ProvidersState(wire: Wire): Goat2ProvidersState | undefined {
+  return wireProvidersState.get(wire);
+}
+
+export function getGoat2ProviderHandoff(wire: Wire): boolean {
+  return wireProvidersState.get(wire)?.providerHandoff === true;
+}
+
+export function getGoat2ProviderCapabilities(
+  wire: Wire,
+  instanceId: string,
+): ProviderCapabilities | undefined {
+  return wireProvidersState.get(wire)?.entriesByInstanceId.get(instanceId)?.capabilities;
+}
 
 const decodeServerProvider = Schema.decodeUnknownSync(ServerProvider);
 
@@ -148,18 +171,36 @@ const sanitizeModel = (model: ServerProviderEntry["probe"]["models"][number]) =>
  * Convert a GOAT 2 wire `ServerProviderEntry` into a validated v1 `ServerProvider`,
  * including `usageLimits` mapped via `@goat2/usage-model` when present.
  */
-export function toV1ServerProvider(entry: ServerProviderEntry): ServerProviderType {
+export function toV1ServerProvider(
+  entry: ServerProviderEntry,
+  options?: { readonly providerHandoff?: boolean },
+): ServerProviderType {
   const { probe } = entry;
   const displayName = trimNonEmpty(entry.displayName);
   const setup = sanitizeSetup(entry.setup);
   const message = trimNonEmpty(probe.message);
   const usageLimits = providerUsageToV1Limits(entry);
+  const caps = entry.capabilities as Partial<ProviderCapabilities> | undefined;
+  const supportsConversationRollback =
+    typeof caps?.checkpointing?.providerCanRollbackConversation === "boolean"
+      ? caps.checkpointing.providerCanRollbackConversation
+      : undefined;
+  const requiresNewThreadForModelChange =
+    typeof caps?.sessions?.supportsModelSwitchInSession === "boolean"
+      ? !caps.sessions.supportsModelSwitchInSession
+      : undefined;
+  const supportsHandoff =
+    options?.providerHandoff === true &&
+    caps?.sessions?.supportsProviderSwitchingViaHandoff === true;
 
   return decodeServerProvider({
     executionLocation: "local",
     instanceId: entry.instanceId,
     driver: entry.driver,
     ...(displayName !== undefined ? { displayName } : {}),
+    ...(supportsHandoff ? { continuation: { groupKey: "goat2-handoff" } } : {}),
+    ...(supportsConversationRollback !== undefined ? { supportsConversationRollback } : {}),
+    ...(requiresNewThreadForModelChange !== undefined ? { requiresNewThreadForModelChange } : {}),
     ...(setup !== undefined ? { setup } : {}),
     enabled: entry.enabled,
     installed: probe.installed,
@@ -179,25 +220,30 @@ export function toV1ServerProvider(entry: ServerProviderEntry): ServerProviderTy
   });
 }
 
+export interface Goat2ProviderStatusUpdate {
+  readonly event: ServerConfigStreamProviderStatusesEvent;
+  readonly providerHandoff: boolean;
+}
+
 /**
- * Stream v1 `providerStatuses` config events from the GOAT 2 `subscribe_providers` feed.
- * Refused subscriptions log a warning, emit an empty provider list, and end cleanly so the
- * server config stream remains alive; transport errors end cleanly so `session.closed` owns
- * reporting disconnect failures.
+ * Stream v1 `providerStatuses` config events together with the host's `providerHandoff` flag.
  */
-export function subscribeGoat2ProviderStatuses(
+export function subscribeGoat2ProviderUpdates(
   wire: Wire,
-): Stream.Stream<ServerConfigStreamProviderStatusesEvent, never> {
+): Stream.Stream<Goat2ProviderStatusUpdate, never> {
   return wire.subscribe({ type: "subscribe_providers" }).pipe(
     Stream.filter(
       (frame): frame is Extract<HostFrame, { type: "providers" }> => frame.type === "providers",
     ),
     Stream.mapEffect((frame) =>
       Effect.gen(function* () {
+        const providerHandoff = frame.providerHandoff === true;
         const providers: ServerProviderType[] = [];
+        const entriesByInstanceId = new Map<string, ServerProviderEntry>();
         for (const entry of frame.providers) {
           try {
-            providers.push(toV1ServerProvider(entry));
+            providers.push(toV1ServerProvider(entry, { providerHandoff }));
+            entriesByInstanceId.set(entry.instanceId, entry);
           } catch (error) {
             yield* Effect.logWarning("Ignoring malformed GOAT 2 provider entry", {
               instanceId:
@@ -207,10 +253,14 @@ export function subscribeGoat2ProviderStatuses(
             });
           }
         }
+        wireProvidersState.set(wire, { providerHandoff, entriesByInstanceId });
         return {
-          version: 1 as const,
-          type: "providerStatuses" as const,
-          payload: { providers },
+          providerHandoff,
+          event: {
+            version: 1 as const,
+            type: "providerStatuses" as const,
+            payload: { providers },
+          },
         };
       }),
     ),
@@ -222,13 +272,28 @@ export function subscribeGoat2ProviderStatuses(
               message: error.message,
             }).pipe(
               Effect.as({
-                version: 1 as const,
-                type: "providerStatuses" as const,
-                payload: { providers: [] },
+                providerHandoff: false,
+                event: {
+                  version: 1 as const,
+                  type: "providerStatuses" as const,
+                  payload: { providers: [] },
+                },
               }),
             ),
           )
         : Stream.empty,
     ),
   );
+}
+
+/**
+ * Stream v1 `providerStatuses` config events from the GOAT 2 `subscribe_providers` feed.
+ * Refused subscriptions log a warning, emit an empty provider list, and end cleanly so the
+ * server config stream remains alive; transport errors end cleanly so `session.closed` owns
+ * reporting disconnect failures.
+ */
+export function subscribeGoat2ProviderStatuses(
+  wire: Wire,
+): Stream.Stream<ServerConfigStreamProviderStatusesEvent, never> {
+  return subscribeGoat2ProviderUpdates(wire).pipe(Stream.map((update) => update.event));
 }

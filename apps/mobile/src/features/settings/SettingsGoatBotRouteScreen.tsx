@@ -265,20 +265,23 @@ function GoatBotModelSection({
   readonly canWrite: boolean;
 }) {
   const registry = useContext(RegistryContext);
-  const model = useMobileGoatBotModel(environmentId, canWrite);
   const readable = useComputerReadable(environmentId);
   const startingOver = useComputerStartingOver(environmentId);
   const { presentationById } = useEnvironments();
   const capabilities = presentationById.get(environmentId)?.serverConfig?.environment.capabilities;
-  // The roster's read; started over, it decides whether the fresh list failed or is still asked.
+  // The roster's read; shared with Profile so both reuse one request and the main bot's model stays current.
   const list = useEnvironmentQuery(
-    startingOver && connected && capabilities?.goatBotProfiles === true
+    connected &&
+      capabilities?.goatBotProfiles === true &&
+      (startingOver || capabilities.goatBotMemberModelEdit === true)
       ? channelEnvironment.listBots({
           environmentId,
           input: capabilities.goatBotMembers === true ? { includeDeleted: true } : {},
         })
       : null,
   );
+  const mainBot = list.data?.bots.find((bot) => bot.role === "main") ?? null;
+  const model = useMobileGoatBotModel(environmentId, canWrite, mainBot);
   const [pickerOpen, setPickerOpen] = useState(false);
   if (pickerOpen && !(connected && readable)) setPickerOpen(false);
   if (!readable || !model) {
@@ -304,6 +307,7 @@ function GoatBotModelSection({
   }
   const { state: modelState, settings, saving, error } = model;
   const allowed = model.allowed && connected;
+  const modelAllowed = (model.modelAllowed ?? model.allowed) && connected;
   // Read when pressed: a refusal or a drop not yet rendered saves nothing.
   const save = (patch: Parameters<typeof model.save>[0]) => {
     const live = registry.get(environmentPresentations.presentationsAtom).get(environmentId);
@@ -343,7 +347,7 @@ function GoatBotModelSection({
           icon="sparkles"
           label="GOAT Bot model"
           value={saving ? "Saving…" : modelState.summaryLabel}
-          disabled={!allowed}
+          disabled={!modelAllowed}
           onPress={() => setPickerOpen((open) => !open)}
         />
         {pickerOpen ? (
@@ -353,7 +357,7 @@ function GoatBotModelSection({
               description={modelState.automaticDescription}
               selected={!modelState.separate}
               separated
-              disabled={!allowed}
+              disabled={!modelAllowed}
               onPress={() => {
                 setPickerOpen(false);
                 if (modelState.separate) save({ goatBotModelSelection: null });
@@ -370,7 +374,7 @@ function GoatBotModelSection({
                   modelState.selection.model === choice.model
                 }
                 separated
-                disabled={!allowed}
+                disabled={!modelAllowed}
                 onPress={() => {
                   setPickerOpen(false);
                   if (
