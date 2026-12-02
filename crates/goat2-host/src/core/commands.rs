@@ -5543,8 +5543,15 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
             pr_base_branch,
             pr_draft,
             thread_id,
+            cwd_only_intent,
             ..
         } => {
+            if thread_id.is_none() && cwd_only_intent.is_none() {
+                return Err(Refused::passing_error(command_error(
+                    Reason::NotAllowed,
+                    "Git writes require a thread or explicit cwd-only intent.",
+                )));
+            }
             let cwd_path = std::path::PathBuf::from(cwd.as_str());
             if let Err(err) = crate::forge::ws::validate_cwd_and_thread(
                 host,
@@ -5589,8 +5596,15 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
             start_point,
             checkout,
             thread_id,
+            cwd_only_intent,
             ..
         } => {
+            if thread_id.is_none() && cwd_only_intent.is_none() {
+                return Err(Refused::passing_error(command_error(
+                    Reason::NotAllowed,
+                    "Git writes require a thread or explicit cwd-only intent.",
+                )));
+            }
             let cwd_path = std::path::PathBuf::from(cwd.as_str());
             if let Err(err) = crate::forge::ws::validate_cwd_and_thread(
                 host,
@@ -5633,8 +5647,15 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
             cwd,
             branch,
             thread_id,
+            cwd_only_intent,
             ..
         } => {
+            if thread_id.is_none() && cwd_only_intent.is_none() {
+                return Err(Refused::passing_error(command_error(
+                    Reason::NotAllowed,
+                    "Git writes require a thread or explicit cwd-only intent.",
+                )));
+            }
             let cwd_path = std::path::PathBuf::from(cwd.as_str());
             if let Err(err) = crate::forge::ws::validate_cwd_and_thread(
                 host,
@@ -5676,8 +5697,15 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
             branch,
             force,
             thread_id,
+            cwd_only_intent,
             ..
         } => {
+            if thread_id.is_none() && cwd_only_intent.is_none() {
+                return Err(Refused::passing_error(command_error(
+                    Reason::NotAllowed,
+                    "Git writes require a thread or explicit cwd-only intent.",
+                )));
+            }
             let cwd_path = std::path::PathBuf::from(cwd.as_str());
             if let Err(err) = crate::forge::ws::validate_cwd_and_thread(
                 host,

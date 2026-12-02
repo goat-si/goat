@@ -300,7 +300,8 @@ export function BranchToolbarBranchSelector({
     branchStatusQuery.data?.sourceControlProvider,
   );
   const isSelectingWorktreeBase =
-    effectiveEnvMode === "worktree" && !envLocked && !activeWorktreePath;
+    effectiveEnvMode === "worktree" && (!envLocked || !!draftId) && !activeWorktreePath;
+  const draftWriteBlocked = !!draftId && effectiveEnvMode === "worktree" && !activeWorktreePath;
   const isWorktreeChangeBlockedForRef = (refName: VcsRef) =>
     activeProjectCwd !== null &&
     isWorktreeChangeBlocked({
@@ -316,7 +317,7 @@ export function BranchToolbarBranchSelector({
           }).nextWorktreePath,
     });
   const checkoutPullRequestItemValue =
-    canChangeThreadBranch && prReference && onCheckoutPullRequestRequest
+    canChangeThreadBranch && !draftWriteBlocked && prReference && onCheckoutPullRequestRequest
       ? `__checkout_pull_request__:${prReference}`
       : null;
   const canCreateBranch =
@@ -493,6 +494,7 @@ export function BranchToolbarBranchSelector({
       onComposerFocusRequest?.();
       return;
     }
+    if (draftWriteBlocked) return;
     setIsBranchMenuOpen(false);
     onComposerFocusRequest?.();
     let refName = listedRef;
@@ -545,6 +547,7 @@ export function BranchToolbarBranchSelector({
         input: {
           cwd: selectionTarget.checkoutCwd,
           refName: refName.name,
+          ...(serverThread ? { threadId: serverThread.id } : draftId ? { cwdOnlyIntent: "local_draft" as const } : {}),
         },
       });
       if (checkoutResult._tag === "Success") {
@@ -600,7 +603,7 @@ export function BranchToolbarBranchSelector({
   };
 
   const createRef = (rawName: string) => {
-    if (!canChangeThreadBranch) return;
+    if (!canChangeThreadBranch || draftWriteBlocked) return;
     const name = sanitizeNewRefName(rawName);
     if (!branchCwd || !name || isBranchActionPending) return;
     selectionId.current++;
@@ -619,6 +622,7 @@ export function BranchToolbarBranchSelector({
           cwd: branchCwd,
           refName: name,
           switchRef: true,
+          ...(serverThread ? { threadId: serverThread.id } : draftId ? { cwdOnlyIntent: "local_draft" as const } : {}),
         },
       });
       if (createBranchResult._tag === "Success") {
@@ -790,6 +794,7 @@ export function BranchToolbarBranchSelector({
   function selectPickerItem(itemValue: string) {
     if (sshSelected) return;
     if (itemValue === checkoutPullRequestItemValue && prReference && onCheckoutPullRequestRequest) {
+      if (draftWriteBlocked) return;
       selectionId.current++;
       handleOpenChange(false);
       onComposerFocusRequest?.();
@@ -847,8 +852,9 @@ export function BranchToolbarBranchSelector({
         projectCwd={activeProjectCwd}
         branchCwd={branchCwd}
         currentBranch={resolvedActiveBranch ?? currentGitBranch}
-        threadId={activeThreadId ?? null}
-        canWriteSourceControl={canWriteSourceControl && !sshSelected}
+        threadId={serverThread?.id ?? null}
+        cwdOnlyIntent={draftId ? "local_draft" : "project"}
+        canWriteSourceControl={canWriteSourceControl && !sshSelected && !draftWriteBlocked && (!!serverThread || !!draftId)}
         index={index}
         value={itemValue}
         disabled={
@@ -887,7 +893,7 @@ export function BranchToolbarBranchSelector({
       onLoadNext={branchRefState.loadNext}
       statusText={branchStatusText}
       notice={
-        refs.some((refName) => isWorktreeChangeBlockedForRef(refName))
+        draftWriteBlocked ? "Start the worktree thread before changing Git." : refs.some((refName) => isWorktreeChangeBlockedForRef(refName))
           ? WORKTREE_CHANGE_BLOCKED_MESSAGE
           : null
       }

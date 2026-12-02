@@ -1966,6 +1966,10 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "ThreadId")]
         thread_id: Option<ThreadId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "crate::GitCwdOnlyIntent")]
+        cwd_only_intent: Option<crate::GitCwdOnlyIntent>,
     },
     /// Create a local Git branch from an optional start point (default `HEAD`), optionally checking
     /// it out (default `true`; v1 `vcs.createRef`, `packages/contracts/src/git.ts:189-199`).
@@ -1995,6 +1999,10 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "ThreadId")]
         thread_id: Option<ThreadId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "crate::GitCwdOnlyIntent")]
+        cwd_only_intent: Option<crate::GitCwdOnlyIntent>,
     },
     /// Switch to an existing local Git branch or materialize & track a remote-tracking branch
     /// (v1 `vcs.switchRef`, `packages/contracts/src/git.ts:201-205,324-327`). Answer:
@@ -2016,6 +2024,10 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "ThreadId")]
         thread_id: Option<ThreadId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "crate::GitCwdOnlyIntent")]
+        cwd_only_intent: Option<crate::GitCwdOnlyIntent>,
     },
     /// Delete a local Git branch (`-d` by default, `-D` when `force: true`), refusing current,
     /// default, and worktree-checked-out branches. Answer: `command_result` with
@@ -2041,6 +2053,10 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "ThreadId")]
         thread_id: Option<ThreadId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "crate::GitCwdOnlyIntent")]
+        cwd_only_intent: Option<crate::GitCwdOnlyIntent>,
     },
     /// Probe forge providers and authentication status on this host (P3-G; `forge.providers`).
     /// Answer: `command_result` with `forgeProviders`. Read outside the command lock.
@@ -6977,6 +6993,7 @@ type GitRunActionFields = (
     Option<String>,
     Option<bool>,
     Option<ThreadId>,
+    Option<crate::GitCwdOnlyIntent>,
 );
 fn closed_git_run_action<'de, D: serde::Deserializer<'de>>(
     d: D,
@@ -7008,6 +7025,8 @@ fn closed_git_run_action<'de, D: serde::Deserializer<'de>>(
         pr_draft: Option<bool>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         thread_id: Option<ThreadId>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        cwd_only_intent: Option<crate::GitCwdOnlyIntent>,
     }
     let invalid = || serde::de::Error::custom("invalid client frame");
     let r = Raw::deserialize(d).map_err(|_| invalid())?;
@@ -7062,6 +7081,7 @@ fn closed_git_run_action<'de, D: serde::Deserializer<'de>>(
         pr_base_branch,
         r.pr_draft,
         r.thread_id,
+        r.cwd_only_intent,
     ))
 }
 
@@ -7074,6 +7094,7 @@ type GitCreateBranchFields = (
     Option<String>,
     Option<bool>,
     Option<ThreadId>,
+    Option<crate::GitCwdOnlyIntent>,
 );
 fn closed_git_create_branch<'de, D: serde::Deserializer<'de>>(
     d: D,
@@ -7093,6 +7114,8 @@ fn closed_git_create_branch<'de, D: serde::Deserializer<'de>>(
         checkout: Option<bool>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         thread_id: Option<ThreadId>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        cwd_only_intent: Option<crate::GitCwdOnlyIntent>,
     }
     let invalid = || serde::de::Error::custom("invalid client frame");
     let r = Raw::deserialize(d).map_err(|_| invalid())?;
@@ -7109,10 +7132,18 @@ fn closed_git_create_branch<'de, D: serde::Deserializer<'de>>(
         start_point,
         r.checkout,
         r.thread_id,
+        r.cwd_only_intent,
     ))
 }
 
-type GitCheckoutBranchFields = (String, String, crate::ProjectText, String, Option<ThreadId>);
+type GitCheckoutBranchFields = (
+    String,
+    String,
+    crate::ProjectText,
+    String,
+    Option<ThreadId>,
+    Option<crate::GitCwdOnlyIntent>,
+);
 fn closed_git_checkout_branch<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<GitCheckoutBranchFields, D::Error> {
@@ -7127,11 +7158,20 @@ fn closed_git_checkout_branch<'de, D: serde::Deserializer<'de>>(
         branch: String,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         thread_id: Option<ThreadId>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        cwd_only_intent: Option<crate::GitCwdOnlyIntent>,
     }
     let invalid = || serde::de::Error::custom("invalid client frame");
     let r = Raw::deserialize(d).map_err(|_| invalid())?;
     let branch = trimmed_bounded(r.branch, 1, 256, false).ok_or_else(invalid)?;
-    Ok((r.req_id, r.client_request_id, r.cwd, branch, r.thread_id))
+    Ok((
+        r.req_id,
+        r.client_request_id,
+        r.cwd,
+        branch,
+        r.thread_id,
+        r.cwd_only_intent,
+    ))
 }
 
 type GitDeleteBranchFields = (
@@ -7141,6 +7181,7 @@ type GitDeleteBranchFields = (
     String,
     Option<bool>,
     Option<ThreadId>,
+    Option<crate::GitCwdOnlyIntent>,
 );
 fn closed_git_delete_branch<'de, D: serde::Deserializer<'de>>(
     d: D,
@@ -7158,6 +7199,8 @@ fn closed_git_delete_branch<'de, D: serde::Deserializer<'de>>(
         force: Option<bool>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         thread_id: Option<ThreadId>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        cwd_only_intent: Option<crate::GitCwdOnlyIntent>,
     }
     let invalid = || serde::de::Error::custom("invalid client frame");
     let r = Raw::deserialize(d).map_err(|_| invalid())?;
@@ -7169,6 +7212,7 @@ fn closed_git_delete_branch<'de, D: serde::Deserializer<'de>>(
         branch,
         r.force,
         r.thread_id,
+        r.cwd_only_intent,
     ))
 }
 

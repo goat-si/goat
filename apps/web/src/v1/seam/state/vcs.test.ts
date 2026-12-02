@@ -80,7 +80,7 @@ describe("vcs seam branch operations", () => {
 
     const pending = vcsEnvironment.createRef.run(appAtomRegistry, {
       environmentId: GOAT2_ENVIRONMENT_ID,
-      input: { cwd, refName: "feat/new-branch", switchRef: true },
+      input: { cwd, refName: "feat/new-branch", switchRef: true, ...{ cwdOnlyIntent: "local_draft" as const } },
     });
     const frame = h.sent.find((f) => f.type === "git_create_branch");
     expect(frame).toMatchObject({
@@ -88,6 +88,7 @@ describe("vcs seam branch operations", () => {
       cwd,
       branch: "feat/new-branch",
       checkout: true,
+      cwdOnlyIntent: "local_draft",
     });
     if (frame?.type === "git_create_branch") {
       h.emit({
@@ -159,13 +160,14 @@ describe("vcs seam branch operations", () => {
 
     const pending = vcsEnvironment.switchRef.run(appAtomRegistry, {
       environmentId: GOAT2_ENVIRONMENT_ID,
-      input: { cwd, refName: "origin/feat/remote" },
+      input: { cwd, refName: "origin/feat/remote", ...{ cwdOnlyIntent: "local_draft" as const } },
     });
     const frame = h.sent.find((f) => f.type === "git_checkout_branch");
     expect(frame).toMatchObject({
       type: "git_checkout_branch",
       cwd,
       branch: "origin/feat/remote",
+      cwdOnlyIntent: "local_draft",
     });
     if (frame?.type === "git_checkout_branch") {
       h.emit({

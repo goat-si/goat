@@ -76,6 +76,7 @@ export interface CreateGoat2BranchInput {
   readonly startPoint?: string;
   readonly checkout?: boolean;
   readonly threadId?: string;
+  readonly cwdOnlyIntent?: "local_draft" | "project";
 }
 
 /** Creates a local Git branch via `git_create_branch`, bumping ref & workspace mutation revisions. */
@@ -90,6 +91,7 @@ export async function createGoat2Branch(
     ...(input.startPoint !== undefined ? { startPoint: input.startPoint } : {}),
     ...(input.checkout !== undefined ? { checkout: input.checkout } : {}),
     ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+    ...(input.cwdOnlyIntent !== undefined ? { cwdOnlyIntent: input.cwdOnlyIntent } : {}),
   });
   if (!answer.ok) {
     throw new Error(answer.error?.message ?? `Failed to create branch '${input.branch}'.`);
@@ -107,6 +109,7 @@ export interface CheckoutGoat2BranchInput {
   readonly cwd: string;
   readonly branch: string;
   readonly threadId?: string;
+  readonly cwdOnlyIntent?: "local_draft" | "project";
 }
 
 /** Checks out a local or remote-tracking Git branch via `git_checkout_branch`, refreshing refs & status. */
@@ -119,6 +122,7 @@ export async function checkoutGoat2Branch(
     cwd: input.cwd,
     branch: input.branch,
     ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+    ...(input.cwdOnlyIntent !== undefined ? { cwdOnlyIntent: input.cwdOnlyIntent } : {}),
   });
   if (!answer.ok) {
     throw new Error(answer.error?.message ?? `Failed to switch to branch '${input.branch}'.`);
@@ -137,6 +141,7 @@ export interface DeleteGoat2BranchInput {
   readonly branch: string;
   readonly force?: boolean;
   readonly threadId?: string;
+  readonly cwdOnlyIntent?: "local_draft" | "project";
 }
 
 /** Deletes a local Git branch via `git_delete_branch` (safe `-d` by default, `-D` when `force: true`). */
@@ -150,6 +155,7 @@ export async function deleteGoat2Branch(
     branch: input.branch,
     ...(input.force !== undefined ? { force: input.force } : {}),
     ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+    ...(input.cwdOnlyIntent !== undefined ? { cwdOnlyIntent: input.cwdOnlyIntent } : {}),
   });
   if (!answer.ok) {
     throw new Error(answer.error?.message ?? `Failed to delete branch '${input.branch}'.`);

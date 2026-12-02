@@ -45,6 +45,7 @@ export interface ShowBranchDeletedUndoToastInput {
   readonly branch: string;
   readonly deletedSha: string;
   readonly threadId?: string | null | undefined;
+  readonly cwdOnlyIntent?: "local_draft" | "project" | undefined;
   readonly onRestored?: (() => void) | undefined;
 }
 
@@ -54,6 +55,7 @@ export function showBranchDeletedUndoToast({
   branch,
   deletedSha,
   threadId,
+  cwdOnlyIntent = "project",
   onRestored,
 }: ShowBranchDeletedUndoToastInput): void {
   const shortSha = deletedSha.slice(0, 7);
@@ -71,7 +73,7 @@ export function showBranchDeletedUndoToast({
           branch,
           startPoint: deletedSha,
           checkout: false,
-          ...(threadId ? { threadId } : {}),
+          ...(threadId ? { threadId } : { cwdOnlyIntent }),
         }).then(
           () => {
             onRestored?.();
@@ -107,6 +109,7 @@ export interface BranchPickerDeletableItemProps {
   readonly branchCwd: string | null;
   readonly currentBranch: string | null;
   readonly threadId?: string | null | undefined;
+  readonly cwdOnlyIntent?: "local_draft" | "project" | undefined;
   readonly canWriteSourceControl: boolean;
   readonly index: number;
   readonly value?: string | undefined;
@@ -122,6 +125,7 @@ export function BranchPickerDeletableItem({
   branchCwd,
   currentBranch,
   threadId,
+  cwdOnlyIntent = "project",
   canWriteSourceControl,
   index,
   value,
@@ -257,7 +261,7 @@ export function BranchPickerDeletableItem({
       cwd: branchCwd,
       branch: itemValue,
       force,
-      ...(threadId ? { threadId } : {}),
+      ...(threadId ? { threadId } : { cwdOnlyIntent }),
     })
       .then((deleted) => {
         restoreTriggerFocusRef.current = false;
@@ -271,6 +275,7 @@ export function BranchPickerDeletableItem({
           branch: deleted.branch,
           deletedSha: deleted.deletedSha,
           threadId,
+          cwdOnlyIntent,
           ...(onDeleted ? { onRestored: onDeleted } : {}),
         });
       })
@@ -544,7 +549,7 @@ export function useCommandPaletteDeleteBranchItem({
             cwd: effectiveCwd,
             branch,
             force: true,
-            ...(effectiveThreadId ? { threadId: effectiveThreadId } : {}),
+            ...(effectiveThreadId ? { threadId: effectiveThreadId } : { cwdOnlyIntent: "project" as const }),
           });
           setPendingForce(null);
           onClose();
@@ -610,7 +615,7 @@ export function useCommandPaletteDeleteBranchItem({
                       cwd: effectiveCwd,
                       branch: ref.name,
                       force: false,
-                      ...(effectiveThreadId ? { threadId: effectiveThreadId } : {}),
+                      ...(effectiveThreadId ? { threadId: effectiveThreadId } : { cwdOnlyIntent: "project" as const }),
                     });
                     setPendingForce(null);
                     onClose();
