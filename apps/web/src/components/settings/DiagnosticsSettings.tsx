@@ -1,3 +1,4 @@
+import { useGT } from "gt-react";
 import { formatCpuTime } from "./cpuTime";
 import { formatDuration } from "./diagnosticsDuration";
 import { ProcessSignalActions } from "./ProcessSignalActions";
@@ -519,6 +520,7 @@ function ProcessResourceHistoryTable({
   processes: ReadonlyArray<ServerProcessResourceHistorySummary>;
   emptyLabel: string;
 }) {
+  const gt = useGT();
   const shallowestChildDepth = processes.reduce<number | null>((minDepth, process) => {
     if (process.isServerRoot) return minDepth;
     return minDepth === null ? process.depth : Math.min(minDepth, process.depth);
@@ -545,13 +547,13 @@ function ProcessResourceHistoryTable({
           </colgroup>
           <thead className="sticky top-0 z-10 border-b border-border/60 bg-card text-2xs uppercase tracking-widest text-muted-foreground/70">
             <tr>
-              <th className="px-4 py-2 font-semibold sm:pl-5">Process</th>
-              <th className="px-3 py-2 text-right font-semibold">CPU Time</th>
-              <th className="px-3 py-2 text-right font-semibold">Current</th>
-              <th className="px-3 py-2 text-right font-semibold">Average</th>
-              <th className="px-3 py-2 text-right font-semibold">Peak</th>
-              <th className="px-3 py-2 text-right font-semibold">Max Mem</th>
-              <th className="px-3 py-2 font-semibold">Command</th>
+              <th className="px-4 py-2 font-semibold sm:pl-5">{gt("Process")}</th>
+              <th className="px-3 py-2 text-right font-semibold">{gt("CPU Time")}</th>
+              <th className="px-3 py-2 text-right font-semibold">{gt("Current")}</th>
+              <th className="px-3 py-2 text-right font-semibold">{gt("Average")}</th>
+              <th className="px-3 py-2 text-right font-semibold">{gt("Peak")}</th>
+              <th className="px-3 py-2 text-right font-semibold">{gt("Max Mem")}</th>
+              <th className="px-3 py-2 font-semibold">{gt("Command")}</th>
               <th className="px-3 py-2 text-right font-semibold sm:pr-5">PID</th>
             </tr>
           </thead>

@@ -144,11 +144,12 @@ function SourceStatusBadge({
 }
 
 function LastSampleLabel({ sampledAt }: { sampledAt: DateTime.Utc | null }) {
+  const gt = useGT();
   const relative = useRelativeTimeState(sampledAt ? DateTime.formatIso(sampledAt) : null);
   if (relative.status !== "relative") {
     return (
       <span className="text-2xs text-muted-foreground/55 dark:text-muted-foreground/60">
-        Waiting for sample
+        {gt("Waiting for sample")}
       </span>
     );
   }
