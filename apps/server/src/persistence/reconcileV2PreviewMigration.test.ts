@@ -207,6 +207,7 @@ describe("V2 preview upgrade", () => {
         [194, "SupersededRunAttemptIndex"],
         [195, "ThreadHistoryArchiveWatermarks"],
         [196, "McpThreadPageIndexes"],
+        [197, "ActiveShellIndexIndexes"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -424,6 +425,7 @@ describe("V2 preview upgrade", () => {
         [194, "SupersededRunAttemptIndex"],
         [195, "ThreadHistoryArchiveWatermarks"],
         [196, "McpThreadPageIndexes"],
+        [197, "ActiveShellIndexIndexes"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

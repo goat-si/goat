@@ -1,9 +1,12 @@
 import { normalizeProjectPathForComparison } from "@goat/shared/path";
 import {
   IDLE_COMPACTION_TEXT,
+  isLiveSubagentShell,
+  ProjectId,
   ThreadId,
   RunId,
   type OrchestrationV2ShellThreadStatus,
+  type OrchestrationV2ThreadShell,
 } from "@goat/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -17,6 +20,93 @@ export type ShellSubscriberOptions = Pick<
   ShellSnapshotOptions,
   "location" | "familyOf" | "worktreePath" | "threadIds" | "omitIdleSubagents"
 >;
+
+/** What a shell subscriber's trims read from an active thread, without building its shell. */
+export interface ActiveShellIndexEntry extends Pick<
+  OrchestrationV2ThreadShell,
+  | "id"
+  | "projectId"
+  | "lineage"
+  | "sideChatOf"
+  | "settledOverride"
+  | "settledAt"
+  | "pinnedAt"
+  | "pinOrderKey"
+  | "snoozedUntil"
+> {
+  /** Thread on this machine that launched this thread via a non-delegate launch, or null. */
+  readonly localLauncherThreadId: ThreadId | null;
+  /** False only when no run, request, handoff, work item, or PR watch can make the shell live. */
+  readonly mayBeLive: boolean;
+}
+
+type ActiveShellIndexRow = {
+  readonly thread_id: string;
+  readonly project_id: string;
+  readonly relationship_to_parent: string | null;
+  readonly parent_thread_id: string | null;
+  readonly root_thread_id: string | null;
+  readonly side_chat_of: string | null;
+  readonly local_launcher_thread_id: string | null;
+  readonly settled_override: string | null;
+  readonly settled_at: string | null;
+  readonly pinned_at: string | null;
+  readonly pin_order_key: string | null;
+  readonly snoozed_until: string | null;
+  readonly may_be_live: number;
+};
+
+export function activeShellIndexEntryFromShell(
+  thread: OrchestrationV2ThreadShell,
+): ActiveShellIndexEntry {
+  const launcher = thread.launchedBy;
+  const localLauncherThreadId =
+    launcher?.kind === "launch" &&
+    launcher.via !== "delegate_task" &&
+    launcher.environmentId === null
+      ? launcher.threadId
+      : null;
+  return {
+    id: thread.id,
+    projectId: thread.projectId,
+    lineage: thread.lineage,
+    ...(thread.sideChatOf == null ? {} : { sideChatOf: thread.sideChatOf }),
+    settledOverride: thread.settledOverride,
+    settledAt: thread.settledAt,
+    pinnedAt: thread.pinnedAt,
+    pinOrderKey: thread.pinOrderKey,
+    snoozedUntil: thread.snoozedUntil,
+    localLauncherThreadId,
+    mayBeLive: isLiveSubagentShell(thread),
+  };
+}
+
+function activeShellIndexEntryFromRow(row: ActiveShellIndexRow): ActiveShellIndexEntry {
+  return {
+    id: ThreadId.make(row.thread_id),
+    projectId: ProjectId.make(row.project_id),
+    lineage: {
+      parentThreadId: row.parent_thread_id === null ? null : ThreadId.make(row.parent_thread_id),
+      relationshipToParent:
+        row.relationship_to_parent === "subagent" || row.relationship_to_parent === "fork"
+          ? row.relationship_to_parent
+          : null,
+      rootThreadId: ThreadId.make(row.root_thread_id ?? row.thread_id),
+    },
+    ...(row.side_chat_of === null ? {} : { sideChatOf: ThreadId.make(row.side_chat_of) }),
+    localLauncherThreadId:
+      row.local_launcher_thread_id === null ? null : ThreadId.make(row.local_launcher_thread_id),
+    settledOverride:
+      row.settled_override === "settled" || row.settled_override === "active"
+        ? row.settled_override
+        : null,
+    settledAt: row.settled_at === null ? null : DateTime.makeUnsafe(row.settled_at),
+    pinnedAt: row.pinned_at === null ? null : DateTime.makeUnsafe(row.pinned_at),
+    pinOrderKey: row.pin_order_key,
+    snoozedUntil: row.snoozed_until === null ? null : DateTime.makeUnsafe(row.snoozed_until),
+    mayBeLive: row.may_be_live === 1,
+  };
+}
 
 // One JSON parameter instead of one per id keeps large lists under SQLite's variable limit.
 const encodeIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
@@ -399,7 +489,98 @@ export const makeShellThreadRows = (sql: SqlClient.SqlClient) => {
             }${threadIds === undefined ? sql`` : sql` AND t.thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))`}
             ORDER BY t.updated_at ASC, t.thread_id ASC
           `;
-  return { selectShellThreadRows, isIdleCompactionMessage, isIdleCompactionRun, isSilentShellRun };
+
+  // Migration 197 indexes these exact expressions so listActiveShellIndex reads them from the
+  // index without parsing every active thread's payload. Changing one needs a matching index.
+  const indexedField = (path: string, read: "json_extract" | "json_type" = "json_extract") =>
+    sql.literal(`CASE WHEN json_valid(t.payload_json) THEN ${read}(t.payload_json, '${path}') END`);
+  const indexedLocalLauncher = sql.literal(
+    `CASE WHEN json_valid(t.payload_json)
+      AND json_extract(t.payload_json, '$.launchedBy.kind') = 'launch'
+      AND json_extract(t.payload_json, '$.launchedBy.via') IS NOT 'delegate_task'
+      AND json_extract(t.payload_json, '$.launchedBy.environmentId') IS NULL
+      THEN json_extract(t.payload_json, '$.launchedBy.threadId') END`,
+  );
+  const activeShellIndex = sql.literal(
+    "INDEXED BY orchestration_v2_projection_threads_active_shell_idx",
+  );
+  const activeRunsIndex = sql.literal(
+    "INDEXED BY orchestration_v2_projection_runs_active_status_idx",
+  );
+  const pendingRequestsIndex = sql.literal(
+    "INDEXED BY orchestration_v2_projection_runtime_requests_pending_thread_idx",
+  );
+  const pendingItemsIndex = sql.literal(
+    "INDEXED BY orchestration_v2_projection_turn_items_shell_pending_idx",
+  );
+  const selectActiveShellIndex = () =>
+    sql<ActiveShellIndexRow>`
+      SELECT
+        t.thread_id,
+        t.project_id,
+        ${indexedField("$.lineage.relationshipToParent")} AS relationship_to_parent,
+        ${indexedField("$.lineage.parentThreadId")} AS parent_thread_id,
+        ${indexedField("$.lineage.rootThreadId")} AS root_thread_id,
+        ${indexedField("$.sideChatOf")} AS side_chat_of,
+        ${indexedLocalLauncher} AS local_launcher_thread_id,
+        ${indexedField("$.settledOverride")} AS settled_override,
+        ${indexedField("$.settledAt")} AS settled_at,
+        ${indexedField("$.pinnedAt")} AS pinned_at,
+        ${indexedField("$.pinOrderKey")} AS pin_order_key,
+        ${indexedField("$.snoozedUntil")} AS snoozed_until,
+        -- Strict superset of isLiveSubagentShell: each source is one list for the whole read,
+        -- served by its partial index so finished threads cost no secondary lookups.
+        (
+          t.thread_id IN (
+            SELECT r.thread_id FROM orchestration_v2_projection_runs r ${activeRunsIndex}
+            WHERE r.status IN ('preparing', 'queued', 'starting', 'running', 'waiting')
+          )
+          OR t.thread_id IN (
+            SELECT request.thread_id
+            FROM orchestration_v2_projection_runtime_requests request ${pendingRequestsIndex}
+            WHERE request.status = 'pending'
+          )
+          OR t.thread_id IN (
+            SELECT handoff.thread_id FROM orchestration_v2_projection_turn_items handoff
+            WHERE handoff.type IN ('human_handoff', 'secret_request')
+              AND handoff.status = 'waiting'
+          )
+          OR t.thread_id IN (
+            SELECT item.thread_id
+            FROM orchestration_v2_projection_turn_items item ${pendingItemsIndex}
+            WHERE item.type IN ('command_execution', 'dynamic_tool', 'subagent')
+              AND item.status NOT IN ('completed', 'interrupted', 'failed', 'cancelled')
+          )
+          OR t.thread_id IN (
+            SELECT coalesce(
+              nullif(provider_thread.thread_id, ''),
+              json_extract(provider_thread.payload_json, '$.appThreadId')
+            )
+            FROM orchestration_v2_projection_provider_threads provider_thread
+            WHERE provider_thread.has_pending_background_work = 1
+          )
+          -- Only a thread with a pull request link parses its payload. CASE, not AND: SQLite
+          -- evaluates both AND operands here.
+          OR CASE WHEN ${indexedField("$.pullRequests[0]", "json_type")} IS NOT NULL
+            THEN EXISTS (
+              SELECT 1 FROM json_each(t.payload_json, '$.pullRequests') link
+              WHERE json_extract(link.value, '$.watch') IS NOT NULL
+            )
+            ELSE 0 END
+        ) AS may_be_live
+      FROM orchestration_v2_projection_threads t ${activeShellIndex}
+      WHERE t.deleted_at IS NULL
+        AND t.archived_at IS NULL
+      ORDER BY t.updated_at ASC, t.thread_id ASC
+    `.pipe(Effect.map((rows) => rows.map(activeShellIndexEntryFromRow)));
+
+  return {
+    selectShellThreadRows,
+    selectActiveShellIndex,
+    isIdleCompactionMessage,
+    isIdleCompactionRun,
+    isSilentShellRun,
+  };
 };
 
 // These row helpers run inside the enclosing snapshot or thread-read span.

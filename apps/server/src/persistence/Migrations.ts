@@ -209,6 +209,7 @@ import Migration0193 from "./Migrations/193_DeferredSlashCommandIndex.ts";
 import Migration0194 from "./Migrations/194_SupersededRunAttemptIndex.ts";
 import Migration0195 from "./Migrations/195_ThreadHistoryArchiveWatermarks.ts";
 import Migration0196 from "./Migrations/196_McpThreadPageIndexes.ts";
+import Migration0197 from "./Migrations/197_ActiveShellIndexIndexes.ts";
 import Migration0131 from "./Migrations/131_NotificationCursorRepair.ts";
 import Migration0133 from "./Migrations/133_McpEvalJournal.ts";
 import Migration0134 from "./Migrations/134_DecisionRoutes.ts";
@@ -411,6 +412,7 @@ export const migrationEntries = [
   [194, "SupersededRunAttemptIndex", Migration0194],
   [195, "ThreadHistoryArchiveWatermarks", Migration0195],
   [196, "McpThreadPageIndexes", Migration0196],
+  [197, "ActiveShellIndexIndexes", Migration0197],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

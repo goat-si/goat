@@ -3,7 +3,6 @@ import {
   EnvironmentHttpApi,
   type OrchestrationProjectShell,
 } from "@goat/contracts";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import * as Predicate from "effect/Predicate";
@@ -32,12 +31,7 @@ import {
   threadHistoryPagePolicy,
 } from "./threadHistoryPaging.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
-import {
-  buildActiveShellSnapshot,
-  loadShellUnlessResumable,
-  projectIdentitiesDigest,
-  shellSnapshotForSubscriber,
-} from "./ShellStream.ts";
+import { loadShellUnlessResumable, projectIdentitiesDigest } from "./ShellStream.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as ShellSnapshotLoads from "./ShellSnapshotLoads.ts";
 import { encodeThreadSnapshotBody } from "./threadSnapshotBody.ts";
@@ -88,17 +82,8 @@ export const layer = HttpApiBuilder.group(
         readonly omitIdleSubagents: boolean;
         readonly omitOlderSettled: boolean;
       }) {
-        const parts = yield* shellLoads.active(options.omitIdleSubagents);
-        const base = buildActiveShellSnapshot(parts);
-        const { snapshot } = shellSnapshotForSubscriber(
-          base,
-          {
-            ...options,
-            now: yield* DateTime.now,
-          },
-          parts.shellIndex,
-        );
-        const projects = yield* enrichProjectShells(base.projects);
+        const { snapshot } = yield* shellLoads.active(options);
+        const projects = yield* enrichProjectShells(snapshot.projects);
         return { ...snapshot, projects, projectIdentities: projectIdentitiesDigest(projects) };
       },
     );

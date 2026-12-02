@@ -184,6 +184,7 @@ export const GOAT_MIGRATION_NAMES: ReadonlySet<string> = new Set([
   "SupersededRunAttemptIndex",
   "ThreadHistoryArchiveWatermarks",
   "McpThreadPageIndexes",
+  "ActiveShellIndexIndexes",
 ]);
 
 type MigrationEntry<E> = readonly [

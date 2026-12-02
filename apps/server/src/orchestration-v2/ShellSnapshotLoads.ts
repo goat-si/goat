@@ -7,20 +7,24 @@ import type { OrchestrationV2ShellStreamItem } from "@goat/contracts";
 
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
-import { loadShellSnapshotParts } from "./ShellStream.ts";
+import {
+  loadSubscriberShellSnapshot,
+  type ShellApplicationEvent,
+  type ShellSubscriberTrimOptions,
+} from "./ShellStream.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import type * as Orchestrator from "./Orchestrator.ts";
 import type * as ProjectService from "../project/ProjectService.ts";
 import { makeShellDeltaLoads } from "./ShellDeltaLoads.ts";
-import type { ShellApplicationEvent } from "./ShellStream.ts";
 
 // A joiner may receive an older snapshot and must replay from that snapshot's sequence.
 export const makeSingleFlight = Effect.fn("ShellSnapshotLoads.makeSingleFlight")(function* <
   A,
   E,
+  K = string,
 >() {
   const scope = yield* Effect.scope;
-  const inFlight = new Map<boolean, Deferred.Deferred<A, E>>();
+  const inFlight = new Map<K, Deferred.Deferred<A, E>>();
   let closed = false;
   yield* Effect.addFinalizer(() =>
     Effect.sync(() => {
@@ -34,7 +38,7 @@ export const makeSingleFlight = Effect.fn("ShellSnapshotLoads.makeSingleFlight")
       ),
     ),
   );
-  const run = (key: boolean, load: Effect.Effect<A, E>) =>
+  const run = (key: K, load: Effect.Effect<A, E>) =>
     Effect.uninterruptibleMask((restore) =>
       Effect.sync(() => {
         if (closed) return { kind: "closed" } as const;
@@ -64,21 +68,28 @@ export const makeSingleFlight = Effect.fn("ShellSnapshotLoads.makeSingleFlight")
     );
   return { run };
 });
+
+const singleFlightKey = (options: ShellSubscriberTrimOptions) =>
+  `${options.omitIdleSubagents}:${options.omitOlderSettled}`;
+
 const makeLoad = (
   sql: SqlClient.SqlClient,
   threadManagement: ThreadManagementService.ThreadManagementService["Service"],
   projects: ProjectStore.ProjectStoreV2["Service"],
   applicationEvents: OrchestrationEventStore.OrchestrationEventStore["Service"],
-  omitIdleSubagents: boolean,
+  options: ShellSubscriberTrimOptions,
 ) =>
-  loadShellSnapshotParts({
+  loadSubscriberShellSnapshot({
     sql,
-    readThreads: threadManagement.readShellSnapshot({
-      location: "active",
-      ...(omitIdleSubagents ? { omitIdleSubagents: true } : {}),
-    }),
+    listShellIndex: threadManagement.listActiveShellIndex(),
+    readThreads: (threadIds) =>
+      threadManagement.readShellSnapshot({
+        location: "active",
+        ...(threadIds === undefined ? {} : { threadIds }),
+      }),
     listProjects: projects.listShells(),
     latestSequence: applicationEvents.latestApplicationSequence,
+    options,
   });
 
 type Load = ReturnType<typeof makeLoad>;
@@ -88,7 +99,7 @@ type DeltaError = Orchestrator.OrchestratorV2Error | ProjectService.ProjectOpera
 export class ShellSnapshotLoads extends Context.Service<
   ShellSnapshotLoads,
   {
-    readonly active: (omitIdleSubagents: boolean) => Load;
+    readonly active: (options: ShellSubscriberTrimOptions) => Load;
     readonly projectDeltas: (
       events: ReadonlyArray<ShellApplicationEvent>,
       load: (
@@ -108,10 +119,10 @@ export const layer = Layer.effect(
     const singleFlight = yield* makeSingleFlight<Effect.Success<Load>, Effect.Error<Load>>();
     const deltas = yield* makeShellDeltaLoads<Delta, DeltaError>();
     return ShellSnapshotLoads.of({
-      active: Effect.fn("ShellSnapshotLoads.active")((omitIdleSubagents: boolean) =>
+      active: Effect.fn("ShellSnapshotLoads.active")((options: ShellSubscriberTrimOptions) =>
         singleFlight.run(
-          omitIdleSubagents,
-          makeLoad(sql, threadManagement, projects, applicationEvents, omitIdleSubagents),
+          singleFlightKey(options),
+          makeLoad(sql, threadManagement, projects, applicationEvents, options),
         ),
       ),
       projectDeltas: deltas.run,

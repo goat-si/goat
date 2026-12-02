@@ -222,7 +222,6 @@ import * as GuestShareService from "./guest/GuestShareService.ts";
 import {
   archivedShellStreamItemFromThreadShell,
   bufferShellLiveStream,
-  buildActiveShellSnapshot,
   canResumeShellFrom,
   resumeIdentityRoots,
   coalesceShellApplicationEvents,
@@ -234,7 +233,6 @@ import {
   shellStreamItemFromEnrichmentRefresh,
   shellStreamItemFromThreadShell,
   shellStreamItemsFromInitialSnapshot,
-  shellSnapshotForSubscriber,
   shellStreamItemsFromResumeSnapshot,
   shouldPublishShellApplicationEvent,
   subagentShellState,
@@ -720,17 +718,15 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
       },
     );
     const loadSnapshot = Effect.fn("ws.orchestrationV2.loadShellSnapshot")(function* () {
-      const omitIdleSubagents = input.omitIdleSubagents === true;
-      const parts = yield* shellLoads.active(omitIdleSubagents);
-      const base = buildActiveShellSnapshot(parts);
-      const options = {
-        omitIdleSubagents,
+      const forSubscriber = yield* shellLoads.active({
+        omitIdleSubagents: input.omitIdleSubagents === true,
         omitOlderSettled: input.omitOlderSettled === true,
-        now: yield* DateTime.now,
-      };
-      const forSubscriber = shellSnapshotForSubscriber(base, options, parts.shellIndex);
-      subagents = subagentShellState([...forSubscriber.subagentThreadIds], base.snapshotSequence);
-      const enriched = yield* enrichProjectShells(base.projects);
+      });
+      subagents = subagentShellState(
+        [...forSubscriber.subagentThreadIds],
+        forSubscriber.snapshot.snapshotSequence,
+      );
+      const enriched = yield* enrichProjectShells(forSubscriber.snapshot.projects);
       return {
         snapshot: {
           ...forSubscriber.snapshot,

@@ -115,6 +115,7 @@ const threadsLayer = (
       listActiveSubagentThreadIds: unused,
       countThreads: unused,
       listLaunchEdges: unused,
+      listActiveShellIndex: unused,
       getThreadShell: unused,
       getThreadNewestRun: unused,
       getShellSnapshot: unused,

@@ -115,11 +115,13 @@ import * as LatestAnswer from "./ProjectionLatestAnswer.ts";
 import * as LaunchEdges from "./ProjectionLaunchEdges.ts";
 import * as RunNotification from "./ProjectionRunNotification.ts";
 import {
+  activeShellIndexEntryFromShell,
   makeShellThreadRows,
   worktreePathsMatch,
   runMapsByThreadId,
   shellItemCountMap,
   shellForkSourceIds,
+  type ActiveShellIndexEntry,
   type ShellRunRow,
   type ShellRunItemCountRow,
   type ShellItemCountRow,
@@ -127,6 +129,7 @@ import {
   shellStatusFromStoredRunStatus,
   type ShellThreadRow,
 } from "./ProjectionShellThreadRows.ts";
+export type { ActiveShellIndexEntry };
 import { makeServerActivityReads } from "./goat/ServerActivityReads.ts";
 import { gateThreadReads, ThreadArchiveGate } from "./ThreadArchiveGate.ts";
 import { turnStartMessageIds } from "@goat/shared/orchestrationV2ManualContinuation";
@@ -678,6 +681,10 @@ export interface ProjectionStoreV2Shape
   readonly countThreads: () => Effect.Effect<number, ProjectionStoreV2Error>;
   readonly listLaunchEdges: () => Effect.Effect<
     ReadonlyArray<LaunchEdges.ProjectionLaunchEdge>,
+    ProjectionStoreV2Error
+  >;
+  readonly listActiveShellIndex: () => Effect.Effect<
+    ReadonlyArray<ActiveShellIndexEntry>,
     ProjectionStoreV2Error
   >;
   /** Older settled thread ids below a cursor, newest settle first, and per-project counts. */
@@ -6422,8 +6429,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           ),
         );
 
-    const { selectShellThreadRows, isIdleCompactionMessage, isSilentShellRun } =
-      makeShellThreadRows(sql);
+    const {
+      selectShellThreadRows,
+      selectActiveShellIndex,
+      isIdleCompactionMessage,
+      isSilentShellRun,
+    } = makeShellThreadRows(sql);
 
     const selectShellRunRows = (threadIds?: ReadonlyArray<ThreadId>) =>
       threadIds === undefined
@@ -7186,22 +7197,28 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       `;
       return rows[0] === undefined ? null : ThreadId.make(rows[0].thread_id);
     }, Effect.mapError(shellSnapshotReadError));
+    const listActiveShellIndex = Effect.fn("ProjectionStore.listActiveShellIndex")(
+      () => selectActiveShellIndex(),
+      Effect.mapError(shellSnapshotReadError),
+    );
     const listOlderSettledThreads: ProjectionStoreV2Shape["listOlderSettledThreads"] = Effect.fn(
       "ProjectionStore.listOlderSettledThreads",
     )(function* ({ before, projectIds, limit }) {
       // ISO strings in one format, so string order is time order.
       const older = sql`
         SELECT t.thread_id, t.project_id,
-          json_extract(t.payload_json, '$.settledAt') AS settled_at,
-          json_extract(t.payload_json, '$.sideChatOf') AS side_chat_of
+          CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.settledAt') END AS settled_at,
+          CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.sideChatOf') END AS side_chat_of
         FROM orchestration_v2_projection_threads t
         WHERE t.deleted_at IS NULL
-          AND json_extract(t.payload_json, '$.archivedAt') IS NULL
-          AND json_extract(t.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
-          AND json_extract(t.payload_json, '$.settledOverride') = 'settled'
-          AND json_extract(t.payload_json, '$.settledAt') IS NOT NULL${
-            projectIds === undefined ? sql`` : sql` AND t.project_id IN ${sql.in(projectIds)}`
-          }
+          AND t.archived_at IS NULL
+          AND CASE WHEN json_valid(t.payload_json)
+            THEN json_extract(t.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
+              AND json_extract(t.payload_json, '$.settledOverride') = 'settled'
+              AND json_extract(t.payload_json, '$.settledAt') IS NOT NULL
+            ELSE 0 END${
+              projectIds === undefined ? sql`` : sql` AND t.project_id IN ${sql.in(projectIds)}`
+            }
       `;
       const belowCursor =
         before.threadId === undefined
@@ -7407,6 +7424,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       listLaunchEdges: readOnReader(() =>
         LaunchEdges.selectLaunchEdges(sql).pipe(Effect.mapError(shellSnapshotReadError)),
       ),
+      listActiveShellIndex: readOnReader(listActiveShellIndex),
       readShellSnapshot: readOnReader(readShellSnapshot),
       listOlderSettledThreads: readOnReader(listOlderSettledThreads),
       getThreadShell: readOnReader(getThreadShell),
@@ -7688,6 +7706,10 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
         return [...(yield* Ref.get(replayState)).projections.values()]
           .filter(({ thread }) => thread.deletedAt === null && thread.archivedAt === null)
           .map(({ thread }) => LaunchEdges.launchEdgeOfThread(thread));
+      }),
+      listActiveShellIndex: Effect.fn("ProjectionStore.listActiveShellIndex")(function* () {
+        const snapshot = yield* service.getShellSnapshot({ location: "active" });
+        return snapshot.threads.map(activeShellIndexEntryFromShell);
       }),
       listOlderSettledThreads: Effect.fn("ProjectionStore.listOlderSettledThreads")(function* ({
         before,

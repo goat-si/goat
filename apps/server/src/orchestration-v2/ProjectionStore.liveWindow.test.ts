@@ -185,8 +185,7 @@ it.layer(layerTest)("ProjectionStoreV2 live-run window", (it) => {
           // From an anchor that is still more than a turn page into the running turn.
           const anchorAt =
             full.findIndex((row) => row.sourceItemId === liveIds[0]) +
-            THREAD_HISTORY_PAGE_POLICY.maxTurnItems +
-            100;
+            Math.floor((liveIds.length + THREAD_HISTORY_PAGE_POLICY.maxTurnItems) / 2);
           const anchor = TurnItemId.make(full[anchorAt]!.sourceItemId);
           assert.deepEqual(
             ids(yield* windowRows(anchor)),

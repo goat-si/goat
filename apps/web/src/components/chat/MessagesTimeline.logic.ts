@@ -35,6 +35,7 @@ export { toolGroupAction } from "@goat/client-runtime/work-log/presentation";
 import {
   deriveRevertTurnCountByUserMessageId,
   formatDuration,
+  sameProjectedItemPayload,
   timelineEntryIsPersistentResourceCard,
   workEntryDisplayIndicatesToolFailure,
   workEntryIndicatesToolSuccess,
@@ -2146,6 +2147,24 @@ export function computeStableMessagesTimelineRows(
   return anyChanged ? { byId: next, result } : previous;
 }
 
+function sameWorkLogEntry(a: WorkLogEntry | undefined, b: WorkLogEntry | undefined): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  if (!sameProjectedItemPayload(a.projectedItem, b.projectedItem)) return false;
+  const { projectedItem: _aProjected, ...aRest } = a;
+  const { projectedItem: _bProjected, ...bRest } = b;
+  return shallow(aRest, bRest) || Equal.equals(aRest, bRest);
+}
+
+function sameWorkLogEntries(
+  a: ReadonlyArray<WorkLogEntry>,
+  b: ReadonlyArray<WorkLogEntry>,
+): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  return a.every((entry, index) => sameWorkLogEntry(entry, b[index]));
+}
+
 function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean {
   if (a.kind !== b.kind || a.id !== b.id || a.continuesWorkLog !== b.continuesWorkLog) return false;
 
@@ -2172,7 +2191,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       const bm = b as typeof a;
       return (
         a.createdAt === bm.createdAt &&
-        a.projectedItem === bm.projectedItem &&
+        sameProjectedItemPayload(a.projectedItem, bm.projectedItem) &&
         a.message === bm.message &&
         a.showAssistantCopyButton === bm.showAssistantCopyButton &&
         a.assistantCopyStreaming === bm.assistantCopyStreaming
@@ -2244,7 +2263,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
 
     case "event":
       return (
-        a.projectedItem === (b as typeof a).projectedItem &&
+        sameProjectedItemPayload(a.projectedItem, (b as typeof a).projectedItem) &&
         Equal.equals(a.subagents, (b as typeof a).subagents)
       );
 
@@ -2253,7 +2272,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       return (
         a.isExpandedToolGroup === bw.isExpandedToolGroup &&
         a.displayLabel === bw.displayLabel &&
-        Equal.equals(a.groupedEntries, bw.groupedEntries)
+        sameWorkLogEntries(a.groupedEntries, bw.groupedEntries)
       );
     }
 
@@ -2264,8 +2283,9 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.groupId === bw.groupId &&
         a.expanded === bw.expanded &&
         a.active === bw.active &&
-        Equal.equals(a.entry, bw.entry) &&
-        Equal.equals(a.groupedEntries, bw.groupedEntries)
+        sameWorkLogEntry(a.entry, bw.entry) &&
+        sameWorkLogEntries(a.groupedEntries, bw.groupedEntries) &&
+        sameWorkLogEntry(a.thought, bw.thought)
       );
     }
 
@@ -2291,7 +2311,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       const bm = b as typeof a;
       return (
         a.message === bm.message &&
-        a.projectedItem === bm.projectedItem &&
+        sameProjectedItemPayload(a.projectedItem, bm.projectedItem) &&
         a.durationStart === bm.durationStart &&
         a.showAssistantMeta === bm.showAssistantMeta &&
         a.suppressEmptyResponse === bm.suppressEmptyResponse &&

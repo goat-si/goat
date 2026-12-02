@@ -33,14 +33,30 @@ it.effect(
       const load = Effect.sync(() => ++calls).pipe(
         Effect.flatMap((n) => Deferred.await(gate).pipe(Effect.as(n))),
       );
-      const a = yield* flight.run(false, load).pipe(Effect.forkChild({ startImmediately: true }));
-      const b = yield* flight.run(false, load).pipe(Effect.forkChild({ startImmediately: true }));
-      const c = yield* flight.run(true, load).pipe(Effect.forkChild({ startImmediately: true }));
+      const a = yield* flight
+        .run("false:false", load)
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      const b = yield* flight
+        .run("false:false", load)
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      const c = yield* flight
+        .run("true:true", load)
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      const d = yield* flight
+        .run("true:false", load)
+        .pipe(Effect.forkChild({ startImmediately: true }));
       yield* Deferred.succeed(gate, undefined);
-      const [av, bv, cv] = yield* Effect.all([Fiber.join(a), Fiber.join(b), Fiber.join(c)]);
+      const [av, bv, cv, dv] = yield* Effect.all([
+        Fiber.join(a),
+        Fiber.join(b),
+        Fiber.join(c),
+        Fiber.join(d),
+      ]);
       expect(av).toBe(bv);
       expect(cv).not.toBe(av);
-      expect(calls).toBe(2);
+      expect(dv).not.toBe(av);
+      expect(dv).not.toBe(cv);
+      expect(calls).toBe(3);
       yield* Scope.close(scope, Exit.void);
     }).pipe(Effect.provideService(Scheduler.PreventSchedulerYield, true)),
 );
@@ -58,14 +74,18 @@ it.effect("with scheduler yields disabled, interrupted callers cannot cancel a s
       Effect.andThen(Deferred.await(gate)),
       Effect.as(42),
     );
-    const first = yield* flight.run(false, load).pipe(Effect.forkChild({ startImmediately: true }));
+    const first = yield* flight
+      .run("false:false", load)
+      .pipe(Effect.forkChild({ startImmediately: true }));
     yield* Fiber.interrupt(first);
     yield* Deferred.await(entered);
     const second = yield* flight
-      .run(false, load)
+      .run("false:false", load)
       .pipe(Effect.forkChild({ startImmediately: true }));
     yield* Fiber.interrupt(second);
-    const third = yield* flight.run(false, load).pipe(Effect.forkChild({ startImmediately: true }));
+    const third = yield* flight
+      .run("false:false", load)
+      .pipe(Effect.forkChild({ startImmediately: true }));
     yield* Deferred.succeed(gate, undefined);
     expect(yield* Fiber.join(third)).toBe(42);
     expect(calls).toBe(1);
@@ -78,8 +98,8 @@ it.effect("settled results are not retained", () =>
     const { scope, flight } = yield* setup;
     let calls = 0;
     const load = Effect.sync(() => ++calls);
-    expect(yield* flight.run(false, load)).toBe(1);
-    expect(yield* flight.run(false, load)).toBe(2);
+    expect(yield* flight.run("false:false", load)).toBe(1);
+    expect(yield* flight.run("false:false", load)).toBe(2);
     yield* Scope.close(scope, Exit.void);
   }),
 );
@@ -95,16 +115,16 @@ it.effect(
         calls++;
       }).pipe(Effect.andThen(Deferred.await(gate)), Effect.andThen(Effect.fail("failed")));
       const a = yield* flight
-        .run(false, load)
+        .run("false:false", load)
         .pipe(Effect.flip, Effect.forkChild({ startImmediately: true }));
       const b = yield* flight
-        .run(false, load)
+        .run("false:false", load)
         .pipe(Effect.flip, Effect.forkChild({ startImmediately: true }));
       yield* Deferred.succeed(gate, undefined);
       expect(yield* Fiber.join(a)).toBe("failed");
       expect(yield* Fiber.join(b)).toBe("failed");
       expect(calls).toBe(1);
-      expect(yield* flight.run(false, Effect.succeed(7))).toBe(7);
+      expect(yield* flight.run("false:false", Effect.succeed(7))).toBe(7);
       yield* Scope.close(scope, Exit.void);
     }).pipe(Effect.provideService(Scheduler.PreventSchedulerYield, true)),
 );
@@ -117,24 +137,24 @@ it.effect(
       const entered = yield* Deferred.make<void>();
       const load = Deferred.succeed(entered, undefined).pipe(Effect.andThen(Effect.never));
       const waiter = yield* first.flight
-        .run(false, load)
+        .run("false:false", load)
         .pipe(Effect.forkChild({ startImmediately: true }));
       yield* Deferred.await(entered);
       const joined = yield* first.flight
-        .run(false, load)
+        .run("false:false", load)
         .pipe(Effect.forkChild({ startImmediately: true }));
       yield* Scope.close(first.scope, Exit.void);
       expect(interrupted(yield* Fiber.await(waiter))).toBe(true);
       expect(interrupted(yield* Fiber.await(joined))).toBe(true);
-      expect(interrupted(yield* Effect.exit(first.flight.run(false, Effect.succeed(1))))).toBe(
-        true,
-      );
+      expect(
+        interrupted(yield* Effect.exit(first.flight.run("false:false", Effect.succeed(1)))),
+      ).toBe(true);
 
       const second = yield* setup;
       let ran = false;
       const pending = yield* second.flight
         .run(
-          false,
+          "false:false",
           Effect.sync(() => {
             ran = true;
             return 1;
@@ -144,8 +164,8 @@ it.effect(
       yield* Scope.close(second.scope, Exit.void);
       expect(ran).toBe(false);
       expect(interrupted(yield* Fiber.await(pending))).toBe(true);
-      expect(interrupted(yield* Effect.exit(second.flight.run(true, Effect.succeed(1))))).toBe(
-        true,
-      );
+      expect(
+        interrupted(yield* Effect.exit(second.flight.run("true:true", Effect.succeed(1)))),
+      ).toBe(true);
     }).pipe(Effect.provideService(Scheduler.PreventSchedulerYield, true)),
 );
