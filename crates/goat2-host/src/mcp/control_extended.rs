@@ -7,7 +7,7 @@
 //! - `channel.list`, `channel.status`
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use goat2_contracts::{
@@ -19,7 +19,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::api::{Caller, ErrorCode, SurfaceResult, WsHost};
+use crate::api::{Caller, ErrorCode, SurfaceError, SurfaceResult, WsHost};
 use crate::core::Host;
 use crate::mcp_servers::{
     McpSecretKind, McpTransportKind, goat_mcp_provider_name, secret_store_key,
@@ -34,6 +34,17 @@ const MAX_BOT_NAME_CHARS: usize = 120;
 const MAX_BOT_PURPOSE_CHARS: usize = 2000;
 const MAX_BOT_INSTRUCTIONS_CHARS: usize = 16_384;
 const MAX_SKILL_NAME_LEN: usize = 128;
+
+const DEFAULT_BOT_FACE_SHAPE: &str = "squircle";
+const DEFAULT_BOT_FACE_COLOR: &str = "zinc";
+const VALID_BOT_SHAPES: [&str; 12] = [
+    "round", "squircle", "bean", "pebble", "hex", "tri", "cloud", "flower", "drop", "diamond",
+    "shield", "tall",
+];
+const VALID_BOT_COLORS: [&str; 11] = [
+    "zinc", "slate", "stone", "clay", "ember", "wheat", "moss", "glacier", "goat", "dusk",
+    "heather",
+];
 
 // ------------------------------------------------------------------ Typed Input Structs
 
@@ -283,21 +294,10 @@ pub(super) fn prevalidate(path: &str, args: &Value, entry: &Value) -> Option<Sur
             {
                 return Some(super::invalid(entry, msg));
             }
-            if let Some(ref face) = decoded.face {
-                if face.goat {
-                    return Some(SurfaceResult::err(
-                        ErrorCode::PermissionDenied,
-                        "not_allowed",
-                        "Member bots cannot claim the main bot mark.",
-                        false,
-                    ));
-                }
-                if face.shape.trim().is_empty() || face.color.trim().is_empty() {
-                    return Some(super::invalid(
-                        entry,
-                        "face shape and color must be non-empty".into(),
-                    ));
-                }
+            if let Some(ref face) = decoded.face
+                && let Err(res) = validate_bot_face(face, Some(entry))
+            {
+                return Some(res);
             }
             if let Some(ref sel) = decoded.default_model_selection
                 && let Err(msg) = validate_model_selection_syntax(sel)
@@ -348,21 +348,10 @@ pub(super) fn prevalidate(path: &str, args: &Value, entry: &Value) -> Option<Sur
             {
                 return Some(super::invalid(entry, msg));
             }
-            if let Some(ref face) = decoded.face {
-                if face.goat {
-                    return Some(SurfaceResult::err(
-                        ErrorCode::PermissionDenied,
-                        "not_allowed",
-                        "Member bots cannot claim the main bot mark.",
-                        false,
-                    ));
-                }
-                if face.shape.trim().is_empty() || face.color.trim().is_empty() {
-                    return Some(super::invalid(
-                        entry,
-                        "face shape and color must be non-empty".into(),
-                    ));
-                }
+            if let Some(ref face) = decoded.face
+                && let Err(res) = validate_bot_face(face, Some(entry))
+            {
+                return Some(res);
             }
             if let Some(ref sel) = decoded.default_model_selection
                 && let Err(msg) = validate_model_selection_syntax(sel)
@@ -559,6 +548,39 @@ fn validate_bot_instructions(instructions: &str) -> Result<(), String> {
         return Err(format!(
             "instructions must fit in {BOT_INSTRUCTIONS_MAX_BYTES} UTF-8 bytes"
         ));
+    }
+    Ok(())
+}
+
+#[allow(clippy::result_large_err)]
+fn validate_bot_face(face: &BotFace, entry: Option<&Value>) -> Result<(), SurfaceResult> {
+    if face.goat {
+        return Err(SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            "The main bot emblem flag cannot be set on bot faces.",
+            false,
+        ));
+    }
+    if !VALID_BOT_SHAPES.contains(&face.shape.as_str()) {
+        let msg = format!(
+            "Invalid face.shape. Expected one of: {}.",
+            VALID_BOT_SHAPES.join(", ")
+        );
+        return Err(match entry {
+            Some(e) => super::invalid(e, msg),
+            None => invalid_params(msg),
+        });
+    }
+    if !VALID_BOT_COLORS.contains(&face.color.as_str()) {
+        let msg = format!(
+            "Invalid face.color. Expected one of: {}.",
+            VALID_BOT_COLORS.join(", ")
+        );
+        return Err(match entry {
+            Some(e) => super::invalid(e, msg),
+            None => invalid_params(msg),
+        });
     }
     Ok(())
 }
@@ -778,7 +800,7 @@ const SETTINGS_SCHEMA: [SettingSchemaSpec; 21] = [
         writable_by: "person_only",
         readable_by_agent: false,
         allowed_values: None,
-        reason: Some("Agent cursor overlay display is person-only via CLI or settings UI."),
+        reason: Some("Agent cursor overlay display is person-only via the settings UI."),
     },
     SettingSchemaSpec {
         key: "cursorNameLabel",
@@ -787,7 +809,7 @@ const SETTINGS_SCHEMA: [SettingSchemaSpec; 21] = [
         writable_by: "person_only",
         readable_by_agent: false,
         allowed_values: Some(&["minimal", "always"]),
-        reason: Some("Agent cursor badge visibility is person-only via CLI or settings UI."),
+        reason: Some("Agent cursor badge visibility is person-only via the settings UI."),
     },
     SettingSchemaSpec {
         key: "cursorWindowBorder",
@@ -796,7 +818,7 @@ const SETTINGS_SCHEMA: [SettingSchemaSpec; 21] = [
         writable_by: "person_only",
         readable_by_agent: false,
         allowed_values: None,
-        reason: Some("Controlled window border highlight is person-only via CLI or settings UI."),
+        reason: Some("Controlled window border highlight is person-only via the settings UI."),
     },
     SettingSchemaSpec {
         key: "memoryEnabled",
@@ -805,7 +827,7 @@ const SETTINGS_SCHEMA: [SettingSchemaSpec; 21] = [
         writable_by: "person_only",
         readable_by_agent: false,
         allowed_values: None,
-        reason: Some("Host memory layer toggle is person-only via CLI or settings UI."),
+        reason: Some("Host memory layer toggle is person-only via the settings UI."),
     },
     SettingSchemaSpec {
         key: "memorySyncEnabled",
@@ -814,7 +836,7 @@ const SETTINGS_SCHEMA: [SettingSchemaSpec; 21] = [
         writable_by: "person_only",
         readable_by_agent: false,
         allowed_values: None,
-        reason: Some("Multi-device memory sync policy is person-only via CLI or settings UI."),
+        reason: Some("Multi-device memory sync policy is person-only via the settings UI."),
     },
 ];
 
@@ -1046,22 +1068,14 @@ async fn handle_bot_create(host: &Host, caller: &Caller, args: Value) -> Surface
 
     let face = match args.face {
         Some(face) => {
-            if face.goat {
-                return SurfaceResult::err(
-                    ErrorCode::PermissionDenied,
-                    "not_allowed",
-                    "Member bots cannot claim the main bot mark.",
-                    false,
-                );
-            }
-            if face.shape.trim().is_empty() || face.color.trim().is_empty() {
-                return invalid_params("face shape and color must be non-empty");
+            if let Err(res) = validate_bot_face(&face, None) {
+                return res;
             }
             face
         }
         None => BotFace {
-            shape: "circle".to_owned(),
-            color: "#4f46e5".to_owned(),
+            shape: DEFAULT_BOT_FACE_SHAPE.to_owned(),
+            color: DEFAULT_BOT_FACE_COLOR.to_owned(),
             goat: false,
         },
     };
@@ -1113,37 +1127,63 @@ async fn handle_bot_create(host: &Host, caller: &Caller, args: Value) -> Surface
         }) {
             Ok(Some(updated)) => updated,
             Ok(None) => {
-                return SurfaceResult::err(
+                return SurfaceError::new(
                     ErrorCode::NotFound,
                     "bot_not_found",
-                    format!("Created bot '{bot_id}' could not be reloaded."),
+                    format!(
+                        "Created bot '{bot_id}' could not be reloaded to apply instructions; reconcile with bot.read or bot.update."
+                    ),
                     false,
-                );
+                )
+                .with_details(json!({
+                    "botId": bot_id,
+                    "created": true,
+                    "instructionsApplied": false,
+                }))
+                .into();
             }
             Err(err) => {
-                return SurfaceResult::err(
+                return SurfaceError::new(
                     ErrorCode::Internal,
                     "bot_update_failed",
-                    crate::control::redact_host_text(host, &err.to_string()),
+                    format!(
+                        "Created bot '{bot_id}', but persisting instructions failed: {}. Use bot.update with this botId instead of retrying bot.create.",
+                        crate::control::redact_host_text(host, &err.to_string())
+                    ),
                     false,
-                );
+                )
+                .with_details(json!({
+                    "botId": bot_id,
+                    "created": true,
+                    "instructionsApplied": false,
+                }))
+                .into();
             }
         }
     } else {
         match host.bot(&bot_id) {
             Some(bot) => bot,
             None => {
-                return SurfaceResult::err(
+                return SurfaceError::new(
                     ErrorCode::NotFound,
                     "bot_not_found",
                     format!("Created bot '{bot_id}' could not be reloaded."),
                     false,
-                );
+                )
+                .with_details(json!({
+                    "botId": bot_id,
+                    "created": true,
+                    "instructionsApplied": false,
+                }))
+                .into();
             }
         }
     };
 
-    let mut out = json!({ "bot": profile });
+    let mut out = json!({
+        "bot": profile,
+        "instructionsApplied": true,
+    });
     crate::control::redact_host_value(host, &mut out);
     SurfaceResult::ok(out)
 }
@@ -1203,10 +1243,10 @@ async fn handle_bot_update(host: &Host, caller: &Caller, args: Value) -> Surface
         );
     };
 
-    // Protect Main Bot and member face invariants BEFORE calling fence_and_authorize_write.
+    // Protect Main Bot and face allowlist invariants before mutating host state.
     if let Some(ref face) = args.face {
-        if face.shape.trim().is_empty() || face.color.trim().is_empty() {
-            return invalid_params("face shape and color must be non-empty");
+        if let Err(res) = validate_bot_face(face, None) {
+            return res;
         }
         if target.role == BotRole::Main
             && crate::bot::registry::face_for(&target.role, face.clone()) != target.face
@@ -1215,14 +1255,6 @@ async fn handle_bot_update(host: &Host, caller: &Caller, args: Value) -> Surface
                 ErrorCode::PermissionDenied,
                 "not_allowed",
                 "The main bot's face cannot be changed.",
-                false,
-            );
-        }
-        if target.role == BotRole::Member && face.goat {
-            return SurfaceResult::err(
-                ErrorCode::PermissionDenied,
-                "not_allowed",
-                "Member bots cannot claim the main bot mark.",
                 false,
             );
         }
@@ -1272,73 +1304,36 @@ async fn handle_bot_update(host: &Host, caller: &Caller, args: Value) -> Surface
 
 // ------------------------------------------------------------------ 3. mcp_server.*
 
-fn sanitize_http_url(host: &Host, raw: &str) -> String {
-    let stripped = match url::Url::parse(raw) {
-        Ok(mut parsed) => {
-            let _ = parsed.set_username("");
-            let _ = parsed.set_password(None);
-            parsed.set_query(None);
-            parsed.set_fragment(None);
-            parsed.into()
-        }
-        Err(_) => {
-            let no_frag = raw.split('#').next().unwrap_or(raw);
-            let no_query = no_frag.split('?').next().unwrap_or(no_frag);
-            if let Some((scheme, rest)) = no_query.split_once("://") {
-                let authority_end = rest.find('/').unwrap_or(rest.len());
-                let authority = &rest[..authority_end];
-                let path = &rest[authority_end..];
-                let clean_auth = authority.rsplit('@').next().unwrap_or(authority);
-                format!("{scheme}://{clean_auth}{path}")
-            } else {
-                "[REDACTED_URL]".to_owned()
-            }
-        }
+/// Returns ONLY `scheme://host[:port]` for an HTTP MCP server URL.
+/// Strips userinfo, path, query, and fragment so path/query tokens can never leak.
+fn sanitize_http_url_origin(raw: &str) -> String {
+    let Ok(parsed) = url::Url::parse(raw) else {
+        return "[REDACTED_URL]".to_owned();
     };
-    crate::control::redact_host_text(host, &stripped)
-}
-
-fn is_secret_flag(flag: &str) -> bool {
-    let lower = flag.trim_start_matches('-').to_ascii_lowercase();
-    lower.contains("token")
-        || lower.contains("secret")
-        || lower.contains("password")
-        || lower.contains("passwd")
-        || lower.contains("apikey")
-        || lower.contains("api-key")
-        || lower.contains("api_key")
-        || lower.contains("auth")
-        || lower.contains("credential")
-        || lower == "key"
-        || lower.ends_with("-key")
-        || lower.ends_with("_key")
-}
-
-fn sanitize_stdio_args(host: &Host, args: &[String]) -> Vec<String> {
-    let replacement = crate::secrets::redact::replacement();
-    let mut out = Vec::with_capacity(args.len());
-    let mut redact_next = false;
-    for arg in args {
-        if redact_next {
-            out.push(replacement.to_owned());
-            redact_next = false;
-            continue;
-        }
-        if arg.starts_with('-') {
-            if let Some((flag, _val)) = arg.split_once('=') {
-                if is_secret_flag(flag) {
-                    out.push(format!("{flag}={replacement}"));
-                    continue;
-                }
-            } else if is_secret_flag(arg) {
-                out.push(arg.clone());
-                redact_next = true;
-                continue;
-            }
-        }
-        out.push(crate::control::redact_host_text(host, arg));
+    let Some(host) = parsed.host_str() else {
+        return "[REDACTED_URL]".to_owned();
+    };
+    match parsed.port() {
+        Some(port) => format!("{}://{}:{}", parsed.scheme(), host, port),
+        None => format!("{}://{}", parsed.scheme(), host),
     }
-    out
+}
+
+/// Returns ONLY the redacted executable basename for a stdio MCP server command.
+fn sanitize_stdio_command_basename(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "[REDACTED]".to_owned();
+    }
+    let basename = Path::new(trimmed)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(str::trim)
+        .filter(|name| !name.is_empty());
+    match basename {
+        Some(name) => crate::secrets::redact::redact_text(name),
+        None => "[REDACTED]".to_owned(),
+    }
 }
 
 fn secret_slot_metadata_json(key: &str, slot: &McpSecretSlot) -> Value {
@@ -1388,8 +1383,7 @@ fn mcp_server_entry_json(host: &Host, name: &str, config: &McpServerConfig) -> V
                 "providerName": goat_mcp_provider_name(name),
                 "transport": "stdio",
                 "enabled": enabled,
-                "command": crate::control::redact_host_text(host, command),
-                "args": sanitize_stdio_args(host, args),
+                "command": crate::control::redact_host_text(host, &sanitize_stdio_command_basename(command)),
                 "argsCount": args.len(),
                 "envKeys": env_keys,
                 "envCount": env.len(),
@@ -1410,7 +1404,7 @@ fn mcp_server_entry_json(host: &Host, name: &str, config: &McpServerConfig) -> V
                 "providerName": goat_mcp_provider_name(name),
                 "transport": "http",
                 "enabled": enabled,
-                "url": sanitize_http_url(host, url),
+                "url": crate::control::redact_host_text(host, &sanitize_http_url_origin(url)),
                 "headerKeys": header_keys,
                 "headerCount": headers.len(),
                 "engineCompatibility": engine_compatibility_for_transport(host, McpTransportKind::Http),
@@ -1752,76 +1746,82 @@ async fn handle_skill_set_enabled(host: &Host, caller: &Caller, args: Value) -> 
             Err(res) => return res,
         };
 
-    let current = host.inner.settings.get();
-    let (canonical_name, disabled_global_skills, disabled_built_in_skills) =
-        if resolved_scope == "built_in" {
-            let Some(built_in) = parse_built_in_skill(trimmed) else {
-                return invalid_params(format!(
-                    "Unknown built-in skill '{}'.",
-                    crate::secrets::redact::redact_text(trimmed)
-                ));
-            };
-            let canonical = built_in_skill_str(built_in).to_owned();
-            let mut next = dedup_strings(&current.disabled_built_in_skills);
-            if args.enabled {
-                next.retain(|item| item != &canonical);
-            } else if !next.iter().any(|item| item == &canonical) {
-                next.push(canonical.clone());
-            }
-            (canonical, None, Some(next))
-        } else {
-            let canonical = trimmed.to_owned();
-            let alias = if let Some(folder) = trimmed.strip_prefix(GOAT_SKILL_NAME_PREFIX) {
-                Some(folder.to_owned())
-            } else if !trimmed.contains(':') {
-                Some(format!("{GOAT_SKILL_NAME_PREFIX}{trimmed}"))
-            } else {
-                None
-            };
-            let mut next = dedup_strings(&current.disabled_global_skills);
-            if args.enabled {
-                next.retain(|item| item != &canonical && alias.as_deref() != Some(item.as_str()));
-            } else {
-                if let Some(ref alias_name) = alias {
-                    next.retain(|item| item != alias_name);
-                }
-                if !next.iter().any(|item| item == &canonical) {
-                    next.push(canonical.clone());
-                }
-            }
-            (canonical, Some(next), None)
+    let (canonical_name, alias) = if resolved_scope == "built_in" {
+        let Some(built_in) = parse_built_in_skill(trimmed) else {
+            return invalid_params(format!(
+                "Unknown built-in skill '{}'.",
+                crate::secrets::redact::redact_text(trimmed)
+            ));
         };
-
-    let frame = ClientFrame::UpdateSettings {
-        req_id: "mcp".to_owned(),
-        client_request_id: crate::control::command_key(caller, PATH, &args.client_request_id),
-        goat_bot_alerts: None,
-        storage_cleanup: None,
-        worktree_cleanup: None,
-        snooze_presets: None,
-        snooze_limited_threads: None,
-        auto_resume_limited_threads: None,
-        keep_awake_while_agents_work: None,
-        computer_use_enabled: None,
-        show_agent_cursor: None,
-        cursor_name_label: None,
-        cursor_window_border: None,
-        new_worktrees_start_from_origin: None,
-        text_generation_model_selection: None,
-        thread_title_instructions: None,
-        disabled_global_skills,
-        agent_tool_listing: None,
-        enable_agent_theme_writes: None,
-        disabled_built_in_skills,
-        memory_enabled: None,
-        memory_sync_enabled: None,
+        (built_in_skill_str(built_in).to_owned(), None)
+    } else {
+        let canonical = trimmed.to_owned();
+        let alias = if let Some(folder) = trimmed.strip_prefix(GOAT_SKILL_NAME_PREFIX) {
+            Some(folder.to_owned())
+        } else if !trimmed.contains(':') {
+            Some(format!("{GOAT_SKILL_NAME_PREFIX}{trimmed}"))
+        } else {
+            None
+        };
+        (canonical, alias)
     };
 
-    if let Err(error) = WsHost::command(host, frame).await {
-        return crate::control::command_error_to_surface(host, error);
-    }
+    // Perform the read-modify-write atomically inside SettingsStore::update (holds its internal
+    // write lock, persists atomically, and publishes to all subscribers) so concurrent UI or
+    // agent updates to disabled skill lists are never clobbered.
+    let host_for_update = host.clone();
+    let canonical_for_update = canonical_name.clone();
+    let enabled = args.enabled;
+    let is_built_in = resolved_scope == "built_in";
+    let updated = match tokio::task::spawn_blocking(move || {
+        host_for_update.inner.settings.update(|s| {
+            if is_built_in {
+                let mut next = dedup_strings(&s.disabled_built_in_skills);
+                if enabled {
+                    next.retain(|item| item != &canonical_for_update);
+                } else if !next.iter().any(|item| item == &canonical_for_update) {
+                    next.push(canonical_for_update.clone());
+                }
+                s.disabled_built_in_skills = next;
+            } else {
+                let mut next = dedup_strings(&s.disabled_global_skills);
+                if enabled {
+                    next.retain(|item| {
+                        item != &canonical_for_update && alias.as_deref() != Some(item.as_str())
+                    });
+                } else {
+                    if let Some(ref alias_name) = alias {
+                        next.retain(|item| item != alias_name);
+                    }
+                    if !next.iter().any(|item| item == &canonical_for_update) {
+                        next.push(canonical_for_update.clone());
+                    }
+                }
+                s.disabled_global_skills = next;
+            }
+        })
+    })
+    .await
+    {
+        Ok(Ok(settings)) => settings,
+        Ok(Err(message)) => {
+            return SurfaceResult::err(
+                ErrorCode::Internal,
+                "settings_update_failed",
+                crate::control::redact_host_text(host, &message),
+                false,
+            );
+        }
+        Err(_) => {
+            return SurfaceResult::err(
+                ErrorCode::Internal,
+                "settings_update_failed",
+                "Settings update task failed.",
+                false,
+            );
+        }
+    };
 
-    let updated = host.inner.settings.get();
     let mut out = json!({
         "name": canonical_name,
         "scope": resolved_scope,
@@ -2162,4 +2162,78 @@ fn handle_channel_status(host: &Host, args: Value) -> SurfaceResult {
     });
     crate::control::redact_host_value(host, &mut out);
     SurfaceResult::ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn settings_schema_matches_host_settings_and_control_allowlist() {
+        // worktreeCleanup uses skip_serializing_if = "Option::is_none", so populate it so
+        // serde_json::to_value emits every HostSettings field name.
+        let settings = goat2_contracts::HostSettings {
+            worktree_cleanup: Some(goat2_contracts::WorktreeCleanup::Off),
+            ..goat2_contracts::HostSettings::default()
+        };
+        let serialized = serde_json::to_value(&settings).expect("serialize HostSettings");
+        let contract_keys: BTreeSet<String> = serialized
+            .as_object()
+            .expect("HostSettings JSON object")
+            .keys()
+            .cloned()
+            .collect();
+        let schema_keys: BTreeSet<String> = SETTINGS_SCHEMA
+            .iter()
+            .map(|spec| spec.key.to_owned())
+            .collect();
+        assert_eq!(
+            schema_keys, contract_keys,
+            "SETTINGS_SCHEMA must match every field of HostSettings"
+        );
+
+        for spec in &SETTINGS_SCHEMA {
+            let expected_agent = crate::control::settings::is_agent_writable(spec.key);
+            assert_eq!(
+                spec.writable_by == "agent",
+                expected_agent,
+                "writableBy mismatch for '{}'",
+                spec.key
+            );
+            assert_eq!(
+                spec.readable_by_agent, expected_agent,
+                "readableByAgent mismatch for '{}'",
+                spec.key
+            );
+        }
+    }
+
+    #[test]
+    fn sanitize_http_url_origin_strips_userinfo_path_query_and_fragment() {
+        assert_eq!(
+            sanitize_http_url_origin(
+                "https://user:S3cr3tPassw0rd@mcp.example.com:8443/api/mcp/s/tok_secret_path/mcp?key=q_secret#frag"
+            ),
+            "https://mcp.example.com:8443"
+        );
+        assert_eq!(
+            sanitize_http_url_origin("https://mcp.example.com/v2/endpoint"),
+            "https://mcp.example.com"
+        );
+        assert_eq!(
+            sanitize_http_url_origin("not-a-valid-url"),
+            "[REDACTED_URL]"
+        );
+    }
+
+    #[test]
+    fn sanitize_stdio_command_basename_returns_only_executable_name() {
+        assert_eq!(sanitize_stdio_command_basename("/usr/bin/env"), "env");
+        assert_eq!(
+            sanitize_stdio_command_basename("/opt/tools/mcp-postgres"),
+            "mcp-postgres"
+        );
+        assert_eq!(sanitize_stdio_command_basename("   "), "[REDACTED]");
+    }
 }

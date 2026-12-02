@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use goat2_contracts::{
     ClientFrame, MachineRef, McpSecretInput, McpServerInput, ModelSelection, ProviderConfigPatch,
-    ProviderEnvironmentPatch, ProviderInstanceId, ProviderProbeResult, RuntimeMode,
+    ProviderEnvironmentPatch, ProviderInstanceId, ProviderProbeResult, RequestOutcome, RuntimeMode,
     ServerProviderAuth, ServerProviderAuthStatus, ServerProviderModel, ServerProviderState,
     ThreadId, ThreadKind,
 };
@@ -525,13 +525,36 @@ async fn environment_settings_schema_covers_all_host_settings_and_filters() {
 #[tokio::test]
 async fn mcp_server_list_and_status_security_canary_never_leaks_secrets() {
     const CANARY: &str = "sk-canary-super-secret-999";
+    const CANARY_PG_PASS: &str = "S3cr3tPassw0rd";
+    const CANARY_HEADER_ARG: &str = "xapi_canary_777";
+    const CANARY_ENV_ARG: &str = "plain_env_arg_canary_666";
+    const CANARY_PATH_TOKEN: &str = "path_token_canary_555";
+    const CANARY_QUERY_TOKEN: &str = "query_canary_444";
+    const ALL_CANARIES: [&str; 6] = [
+        CANARY,
+        CANARY_PG_PASS,
+        CANARY_HEADER_ARG,
+        CANARY_ENV_ARG,
+        CANARY_PATH_TOKEN,
+        CANARY_QUERY_TOKEN,
+    ];
+    let assert_no_canaries = |label: &str, payload: &Value| {
+        let serialized = payload.to_string();
+        for secret in ALL_CANARIES {
+            assert!(
+                !serialized.contains(secret),
+                "canary secret '{secret}' leaked in {label}: {payload}"
+            );
+        }
+    };
 
     let env = TestEnv::start().await;
     let (_, token) = env
         .start_thread("mcp-servers", RuntimeMode::FullAccess)
         .await;
 
-    // Configure both stdio and http external MCP servers carrying canary secrets.
+    // Configure both stdio and http external MCP servers carrying both generic and non-generic
+    // credential canaries (Postgres URI, -H header arg, KEY=value arg, URL path token & query).
     env.host
         .command(ClientFrame::UpsertMcpServer {
             req_id: "mcp-1".into(),
@@ -542,6 +565,11 @@ async fn mcp_server_list_and_status_security_canary_never_leaks_secrets() {
                 command: "/usr/bin/env".into(),
                 args: vec![
                     "mcp-runner".into(),
+                    format!("postgres://admin:{CANARY_PG_PASS}@db.internal/app"),
+                    format!("https://h.example/sse?key={CANARY_QUERY_TOKEN}"),
+                    "-H".into(),
+                    format!("X-Api-Key: {CANARY_HEADER_ARG}"),
+                    format!("API_KEY={CANARY_ENV_ARG}"),
                     format!("--token={CANARY}"),
                     "--api-key".into(),
                     CANARY.to_owned(),
@@ -564,7 +592,7 @@ async fn mcp_server_list_and_status_security_canary_never_leaks_secrets() {
             name: "beta-http".into(),
             server: McpServerInput::Http {
                 enabled: true,
-                url: "https://mcp.example.com/v2/endpoint".into(),
+                url: format!("https://mcp.example.com:8443/api/mcp/s/{CANARY_PATH_TOKEN}/mcp"),
                 headers: BTreeMap::from([(
                     "Authorization".to_owned(),
                     McpSecretInput::Value {
@@ -594,10 +622,7 @@ async fn mcp_server_list_and_status_security_canary_never_leaks_secrets() {
     // 1. mcp_server.list (all & enabledOnly)
     let list_all = goat_call(&env.mcp_url, &token, "mcp_server.list", json!({})).await;
     assert_eq!(list_all["status"], "ok", "{list_all}");
-    assert!(
-        !list_all.to_string().contains(CANARY),
-        "canary secret leaked in mcp_server.list: {list_all}"
-    );
+    assert_no_canaries("mcp_server.list", &list_all);
     assert_eq!(list_all["value"]["total"], 3);
 
     let list_enabled = goat_call(
@@ -609,10 +634,7 @@ async fn mcp_server_list_and_status_security_canary_never_leaks_secrets() {
     .await;
     assert_eq!(list_enabled["status"], "ok", "{list_enabled}");
     assert_eq!(list_enabled["value"]["total"], 2);
-    assert!(
-        !list_enabled.to_string().contains(CANARY),
-        "canary secret leaked in filtered mcp_server.list: {list_enabled}"
-    );
+    assert_no_canaries("filtered mcp_server.list", &list_enabled);
 
     let servers = list_enabled["value"]["servers"].as_array().unwrap();
     let stdio_srv = servers
@@ -621,6 +643,12 @@ async fn mcp_server_list_and_status_security_canary_never_leaks_secrets() {
         .expect("alpha-stdio present");
     assert_eq!(stdio_srv["transport"], "stdio");
     assert_eq!(stdio_srv["enabled"], true);
+    assert_eq!(stdio_srv["command"], "env");
+    assert!(
+        stdio_srv.get("args").is_none(),
+        "raw stdio args must never be returned: {stdio_srv}"
+    );
+    assert_eq!(stdio_srv["argsCount"], 9);
     assert_eq!(stdio_srv["envKeys"][0]["key"], "API_KEY");
     assert_eq!(stdio_srv["envKeys"][0]["hasValue"], true);
     assert_eq!(stdio_srv["envKeys"][0]["source"], "stored");
@@ -636,7 +664,7 @@ async fn mcp_server_list_and_status_security_canary_never_leaks_secrets() {
         .find(|s| s["name"] == "beta-http")
         .expect("beta-http present");
     assert_eq!(http_srv["transport"], "http");
-    assert_eq!(http_srv["url"], "https://mcp.example.com/v2/endpoint");
+    assert_eq!(http_srv["url"], "https://mcp.example.com:8443");
     assert_eq!(http_srv["headerKeys"][0]["key"], "Authorization");
     assert_eq!(http_srv["headerKeys"][0]["hasValue"], true);
     let grok_compat = http_srv["engineCompatibility"]
@@ -657,10 +685,7 @@ async fn mcp_server_list_and_status_security_canary_never_leaks_secrets() {
     // 2. mcp_server.status (all)
     let status_all = goat_call(&env.mcp_url, &token, "mcp_server.status", json!({})).await;
     assert_eq!(status_all["status"], "ok", "{status_all}");
-    assert!(
-        !status_all.to_string().contains(CANARY),
-        "canary secret leaked in mcp_server.status: {status_all}"
-    );
+    assert_no_canaries("mcp_server.status", &status_all);
     assert_eq!(status_all["value"]["total"], 3);
     assert_eq!(status_all["value"]["readyCount"], 2);
     assert_eq!(status_all["value"]["disabledCount"], 1);
@@ -676,11 +701,12 @@ async fn mcp_server_list_and_status_security_canary_never_leaks_secrets() {
     )
     .await;
     assert_eq!(status_one["status"], "ok", "{status_one}");
-    assert!(
-        !status_one.to_string().contains(CANARY),
-        "canary secret leaked in single mcp_server.status: {status_one}"
-    );
+    assert_no_canaries("single mcp_server.status", &status_one);
     assert_eq!(status_one["value"]["server"]["status"], "ready");
+    assert_eq!(
+        status_one["value"]["server"]["url"],
+        "https://mcp.example.com:8443"
+    );
     assert_eq!(status_one["value"]["server"]["presentSecretCount"], 1);
     assert_eq!(
         status_one["value"]["server"]["missingSecretKeys"],
@@ -880,7 +906,7 @@ async fn bot_crud_and_main_bot_invariants() {
     assert_eq!(missing_bot["error"]["code"], "not_found");
     assert_eq!(missing_bot["error"]["reason"], "bot_not_found");
 
-    // 3. bot.create creates a member bot cleanly and persists it.
+    // 3. bot.create creates a member bot cleanly and persists it (using DEFAULT_FACE squircle/zinc).
     let created = goat_call(
         &env.mcp_url,
         &token,
@@ -888,7 +914,6 @@ async fn bot_crud_and_main_bot_invariants() {
         json!({
             "name": "Ops Helper",
             "purpose": "Monitors builds and alerts",
-            "face": { "shape": "hexagon", "color": "#0ea5e9", "goat": false },
             "defaultModelSelection": { "instanceId": "codex", "model": "gpt-6-astra" },
             "instructions": "Keep updates concise.",
             "clientRequestId": "create-ops-1"
@@ -903,9 +928,32 @@ async fn bot_crud_and_main_bot_invariants() {
     assert_eq!(created["value"]["bot"]["role"], "member");
     assert_eq!(created["value"]["bot"]["name"], "Ops Helper");
     assert_eq!(
+        created["value"]["bot"]["face"],
+        json!({ "shape": "squircle", "color": "zinc", "goat": false })
+    );
+    assert_eq!(created["value"]["instructionsApplied"], true);
+    assert_eq!(
         created["value"]["bot"]["instructions"],
         "Keep updates concise."
     );
+
+    // Replaying bot.create with the same clientRequestId must return the exact same bot and
+    // never create a duplicate.
+    let replayed_create = goat_call(
+        &env.mcp_url,
+        &token,
+        "bot.create",
+        json!({
+            "name": "Ops Helper",
+            "purpose": "Monitors builds and alerts",
+            "defaultModelSelection": { "instanceId": "codex", "model": "gpt-6-astra" },
+            "instructions": "Keep updates concise.",
+            "clientRequestId": "create-ops-1"
+        }),
+    )
+    .await;
+    assert_eq!(replayed_create["status"], "ok", "{replayed_create}");
+    assert_eq!(replayed_create["value"]["bot"]["botId"], member_id);
 
     // Filter bot.list by role.
     let members = goat_call(
@@ -930,13 +978,27 @@ async fn bot_crud_and_main_bot_invariants() {
     assert_eq!(blank_name["status"], "error");
     assert_eq!(blank_name["error"]["reason"], "invalid_params");
 
+    let invalid_face = goat_call(
+        &env.mcp_url,
+        &token,
+        "bot.create",
+        json!({
+            "name": "Bad Face",
+            "face": { "shape": "circle", "color": "#4f46e5", "goat": false },
+            "clientRequestId": "bad-face-enum"
+        }),
+    )
+    .await;
+    assert_eq!(invalid_face["status"], "error", "{invalid_face}");
+    assert_eq!(invalid_face["error"]["reason"], "invalid_params");
+
     let goat_mark = goat_call(
         &env.mcp_url,
         &token,
         "bot.create",
         json!({
             "name": "Impostor",
-            "face": { "shape": "circle", "color": "#111111", "goat": true },
+            "face": { "shape": "round", "color": "ember", "goat": true },
             "clientRequestId": "bad-face-goat"
         }),
     )
@@ -1045,7 +1107,7 @@ async fn bot_crud_and_main_bot_invariants() {
         "bot.update",
         json!({
             "botId": member_id,
-            "face": { "shape": "circle", "color": "#222222", "goat": true },
+            "face": { "shape": "round", "color": "ember", "goat": true },
             "clientRequestId": "member-goat-face"
         }),
     )
@@ -1054,13 +1116,30 @@ async fn bot_crud_and_main_bot_invariants() {
     assert_eq!(member_goat_face["error"]["code"], "permission_denied");
     assert_eq!(member_goat_face["error"]["reason"], "not_allowed");
 
+    let member_valid_face = goat_call(
+        &env.mcp_url,
+        &token,
+        "bot.update",
+        json!({
+            "botId": member_id,
+            "face": { "shape": "round", "color": "ember", "goat": false },
+            "clientRequestId": "member-valid-face"
+        }),
+    )
+    .await;
+    assert_eq!(member_valid_face["status"], "ok", "{member_valid_face}");
+    assert_eq!(
+        member_valid_face["value"]["bot"]["face"],
+        json!({ "shape": "round", "color": "ember", "goat": false })
+    );
+
     let main_face_change = goat_call(
         &env.mcp_url,
         &token,
         "bot.update",
         json!({
             "botId": main_bot_id,
-            "face": { "shape": "square", "color": "#ff0000", "goat": false },
+            "face": { "shape": "hex", "color": "ember", "goat": false },
             "clientRequestId": "main-face-change"
         }),
     )
@@ -1362,7 +1441,7 @@ async fn extended_write_paths_require_settings_write_approval_outside_full_acces
         .to_owned();
 
     // Start a restricted thread (ApprovalRequired).
-    let (_, restricted_token) = env
+    let (restricted_tid, restricted_token) = env
         .start_thread("gate-restricted", RuntimeMode::ApprovalRequired)
         .await;
 
@@ -1399,6 +1478,10 @@ async fn extended_write_paths_require_settings_write_approval_outside_full_acces
     );
     assert_eq!(bot_create_gated["handoff"]["kind"], "approval");
     assert_eq!(bot_create_gated["handoff"]["targetPath"], "bot.create");
+    let grant_request_id = bot_create_gated["handoff"]["handoffId"]
+        .as_str()
+        .expect("approval handoff should include handoffId")
+        .to_owned();
 
     let bot_update_gated = goat_call(
         &env.mcp_url,
@@ -1435,7 +1518,17 @@ async fn extended_write_paths_require_settings_write_approval_outside_full_acces
     );
     assert_eq!(skill_toggle_gated["handoff"]["kind"], "approval");
 
-    // Confirm none of the gated writes mutated host state.
+    // Confirm none of the gated writes mutated host state (including no unapproved bot created).
+    let listed_bots = goat_call(&env.mcp_url, &full_token, "bot.list", json!({})).await;
+    assert_eq!(listed_bots["status"], "ok", "{listed_bots}");
+    assert!(
+        !listed_bots["value"]["bots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["name"] == "Should Not Create"),
+        "gated bot.create must not have created a bot before approval: {listed_bots}"
+    );
     let read_back = goat_call(
         &env.mcp_url,
         &full_token,
@@ -1451,6 +1544,41 @@ async fn extended_write_paths_require_settings_write_approval_outside_full_acces
             .borrow()
             .disabled_built_in_skills
             .is_empty()
+    );
+
+    // Approve the pending settings.write request and retry bot.create with the EXACT SAME
+    // clientRequestId to verify needs_human did not burn the idempotency key.
+    env.host
+        .command(ClientFrame::ResolveRequest {
+            req_id: "approve-settings-write".into(),
+            client_request_id: "approve-settings-write-1".into(),
+            thread_id: restricted_tid,
+            request_id: grant_request_id.into(),
+            outcome: RequestOutcome::Accept,
+            text: None,
+            answers: None,
+            option_id: None,
+        })
+        .await
+        .unwrap();
+
+    let bot_create_after_approval = goat_call(
+        &env.mcp_url,
+        &restricted_token,
+        "bot.create",
+        json!({
+            "name": "Should Not Create",
+            "clientRequestId": "gate-bot-create"
+        }),
+    )
+    .await;
+    assert_eq!(
+        bot_create_after_approval["status"], "ok",
+        "retrying bot.create with the same clientRequestId after approval must succeed: {bot_create_after_approval}"
+    );
+    assert_eq!(
+        bot_create_after_approval["value"]["bot"]["name"],
+        "Should Not Create"
     );
 
     // Same write operations succeed directly inside full-access.
