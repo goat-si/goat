@@ -43,6 +43,7 @@
   "6d9bf91f0d4b7ba3": "Threads",
   "2ab325baee3ec9a3": "Tarefas agendadas",
   "58058320796d28f6": "Código",
+  "6c3e294c1f7dbb84": "Carregando arquivo…",
   "cc84bfe0ee5d0174": "Projetos",
   "a4380762611c94e4": "Controle de versão",
   "4889f7885396c26b": "Worktrees",
@@ -90,6 +91,5 @@
   "61ee56caa5880fae": "Máquina do agente executor",
   "0158b772ab348c18": "Última atualização",
   "b949b3f1ed6bb373": "Relatório do agente recebido",
-  "a7a2c522026264c0": "Relatório do agente ausente",
-  "6c3e294c1f7dbb84": "Carregando arquivo…"
+  "a7a2c522026264c0": "Relatório do agente ausente"
 }
