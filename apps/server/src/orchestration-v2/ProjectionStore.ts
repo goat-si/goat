@@ -2300,10 +2300,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               `;
       // A negative or fractional limit makes SQLite's LIMIT disagree with `tailRows`; keep the old start.
       const tail =
-        window.deferWork === true &&
-        boundary.latest !== null &&
-        Number.isSafeInteger(window.rowLimit) &&
-        window.rowLimit >= 0
+        window.deferWork === true && Number.isSafeInteger(window.rowLimit) && window.rowLimit >= 0
           ? (yield* tailWorkStart)[0]
           : undefined;
       const longTurn = tail?.long_turn === 1;

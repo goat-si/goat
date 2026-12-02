@@ -692,8 +692,11 @@ export function buildBoundedThreadProjection(input: {
     turnItems: [],
     visibleTurnItems: [],
   });
-  // Respect controlBytes when control state is large while keeping a small floor for timeline rows.
-  const timelineFloor = Math.min(policy.maxEncodedBytes / 2, TIMELINE_MIN_FLOOR_BYTES);
+  // Respect controlBytes on compact windows while preserving the half-budget timeline floor on full windows.
+  const timelineFloor =
+    policy.maxEncodedBytes <= COMPACT_THREAD_HISTORY_PAGE_POLICY.maxEncodedBytes
+      ? Math.min(policy.maxEncodedBytes / 2, TIMELINE_MIN_FLOOR_BYTES)
+      : policy.maxEncodedBytes / 2;
   const windowBudget = Math.max(
     Math.max(timelineFloor - dependencyReserve, 0),
     policy.maxEncodedBytes - dependencyReserve - controlBytes - 1_024,
@@ -730,7 +733,12 @@ export function buildBoundedThreadProjection(input: {
 
   const projection = {
     ...pruned,
-    messages: messagesForBoundedProjection(input.projection, turnItems, pruned.runs),
+    messages: messagesForBoundedProjection(
+      input.projection,
+      turnItems,
+      pruned.runs,
+      anchors.latestRunId,
+    ),
     turnItems,
     visibleTurnItems,
   };

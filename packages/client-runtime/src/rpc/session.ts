@@ -27,6 +27,7 @@ import * as Stream from "effect/Stream";
 import type * as Rpc from "effect/rpc/Rpc";
 import * as RpcClient from "effect/rpc/RpcClient";
 import * as RpcClientError from "effect/rpc/RpcClientError";
+import * as RpcSchema from "effect/rpc/RpcSchema";
 import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as Socket from "effect/socket/Socket";
 
@@ -35,9 +36,16 @@ import {
   drainNodeIo,
   PING_TIMEOUT,
   SOCKET_SILENCE_TIMEOUT,
+  WsRpcGroup,
   makeWsRpcSocketProtocol,
   type WsRpcProtocolClient,
 } from "./protocol.ts";
+
+const STREAM_RPC_TAGS = new Set<string>(
+  Array.from(WsRpcGroup.requests.entries(), ([tag, rpc]) =>
+    RpcSchema.isStreamSchema(rpc.successSchema) ? tag : null,
+  ).filter((tag): tag is string => tag !== null),
+);
 import { NETWORK_BLOCKING_HINT, UNRESPONSIVE_HOST_HINT } from "../errors/network.ts";
 import type {
   ConnectionAttemptError,
@@ -258,12 +266,18 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
         Effect.asVoid,
       ),
     });
+    // Tracks unary RPCs awaiting a response without any subsequent inbound frame.
+    // Streaming subscriptions (which may legitimately emit zero events while idle)
+    // are excluded, and any inbound frame proves socket liveness so slow unary RPCs
+    // do not trigger repeated probe sockets.
+    const pendingRequests = new Set<string>();
     // Each protocol owns one socket, so frames cannot leak from a later session.
     let inboundFrames = 0;
     const countingWebSocketConstructor: typeof webSocketConstructor = (url, options) => {
       const socket = webSocketConstructor(url, options);
       socket.addEventListener("message", () => {
         inboundFrames += 1;
+        pendingRequests.clear();
       });
       return socket;
     };
@@ -281,10 +295,6 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
       ),
       Layer.provide(Layer.succeed(Socket.WebSocketConstructor, countingWebSocketConstructor)),
     );
-    // Tracks requests awaiting a first response (Chunk/Exit). Once a stream emits
-    // its first Chunk, the server has answered and the socket is idle until another
-    // Request is sent.
-    const pendingRequests = new Set<string>();
     const layerProtocol = Layer.effect(
       RpcClient.Protocol,
       makeWsRpcSocketProtocol(
@@ -324,7 +334,11 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
             if (request._tag !== "Request" && Deferred.isDoneUnsafe(disconnected)) {
               return Effect.void;
             }
-            if (request._tag === "Request" && request.isNotification !== true) {
+            if (
+              request._tag === "Request" &&
+              request.isNotification !== true &&
+              !STREAM_RPC_TAGS.has(request.tag)
+            ) {
               const id = String(request.id);
               pendingRequests.add(id);
               return protocol.send(clientId, request, transferables).pipe(

@@ -153,6 +153,19 @@ export function nextAutoLoadEarlierPageKey(input: {
   return shouldAutoLoadEarlierHistory(input) ? pageKey : null;
 }
 
+const messageSizeBucketCache = new WeakMap<
+  object,
+  { readonly text: string; readonly bucket: MessageSizeBucket }
+>();
+
+function cachedMessageSizeBucket(message: { readonly text: string }): MessageSizeBucket {
+  const cached = messageSizeBucketCache.get(message);
+  if (cached && cached.text === message.text) return cached.bucket;
+  const bucket = resolveMessageSizeBucket(message.text);
+  messageSizeBucketCache.set(message, { text: message.text, bucket });
+  return bucket;
+}
+
 export function resolveThreadFeedItemType(
   entry: ThreadFeedRow,
   terminalAssistantMessageIds: ReadonlySet<string>,
@@ -160,7 +173,7 @@ export function resolveThreadFeedItemType(
   if (entry.type === "pending-fold") return "run-fold";
   if (entry.type !== "message") return entry.type;
   if (isCompactionCommandFeedEntry(entry)) return "message:compaction";
-  const bucket = resolveMessageSizeBucket(entry.message.text);
+  const bucket = cachedMessageSizeBucket(entry.message);
   if (entry.message.role === "assistant" && !terminalAssistantMessageIds.has(entry.message.id)) {
     return `message:assistant-progress:${bucket}`;
   }

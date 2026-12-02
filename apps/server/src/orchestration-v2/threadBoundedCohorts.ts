@@ -21,20 +21,24 @@ export function messagesForBoundedProjection(
   projection: OrchestrationV2ThreadProjection,
   turnItems: ReadonlyArray<OrchestrationV2TurnItem>,
   retainedRuns: ReadonlyArray<OrchestrationV2ThreadProjection["runs"][number]>,
+  latestRunId: string | undefined,
 ): OrchestrationV2ThreadProjection["messages"] {
   const retainedMessageIds = new Set<string>();
   for (const item of turnItems) {
     if ("messageId" in item) retainedMessageIds.add(String(item.messageId));
   }
-  const retainedRunIds = new Set<string>();
+  const activeOrLatestRunIds = new Set<string>();
   for (const run of retainedRuns) {
-    retainedRunIds.add(String(run.id));
-    if (run.userMessageId !== undefined) retainedMessageIds.add(String(run.userMessageId));
+    const runId = String(run.id);
+    if (runId === latestRunId || ACTIVE_RUN_STATUSES.has(run.status)) {
+      activeOrLatestRunIds.add(runId);
+      if (run.userMessageId !== undefined) retainedMessageIds.add(String(run.userMessageId));
+    }
   }
   return projection.messages.filter(
     (message) =>
       retainedMessageIds.has(String(message.id)) ||
-      (message.runId !== null && retainedRunIds.has(String(message.runId))) ||
+      (message.runId !== null && activeOrLatestRunIds.has(String(message.runId))) ||
       // Keep the workflow script outside the history window; clients use it to open the coordinator thread.
       message.workflowScript === true,
   );

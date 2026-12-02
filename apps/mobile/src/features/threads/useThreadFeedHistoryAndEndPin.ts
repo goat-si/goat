@@ -40,6 +40,7 @@ export function useThreadFeedHistoryAndEndPin(options: UseThreadFeedHistoryAndEn
   const autoLoadedPageKeyRef = useRef<string | null>(null);
 
   const historyLoading = options.historyControls?.loading ?? false;
+  const historyLoadingRef = useRef(historyLoading);
   const historyCursor = options.historyControls?.cursor ?? null;
   const historyHasMore = options.historyControls?.hasMoreHistory ?? false;
   const historyError = options.historyControls?.error ?? null;
@@ -64,6 +65,7 @@ export function useThreadFeedHistoryAndEndPin(options: UseThreadFeedHistoryAndEn
   useLayoutEffect(() => {
     followsEndRef.current = options.followsEnd;
     disclosureToggleSettlingRef.current = options.disclosureToggleSettling;
+    historyLoadingRef.current = historyLoading;
     const cursorChanged = prevHistoryCursorRef.current !== historyCursor;
     prevHistoryCursorRef.current = historyCursor;
     if (historyLoading) {
@@ -110,17 +112,25 @@ export function useThreadFeedHistoryAndEndPin(options: UseThreadFeedHistoryAndEn
 
   const triggerLoadEarlier = () => {
     const history = options.historyControls;
-    if (!history || history.loading) return;
+    if (!history || history.loading || !history.hasMoreHistory || history.cursor === null) return;
     cancelEndPin();
     autoLoadArmedRef.current = false;
     if (loadEarlierSettleFrameRef.current !== null) {
       cancelAnimationFrame(loadEarlierSettleFrameRef.current);
       loadEarlierSettleFrameRef.current = null;
     }
+    sawHistoryLoadingRef.current = false;
     loadingEarlierRef.current = true;
     followsEndRef.current = false;
     options.transitionEndFollow({ type: "load-earlier" });
     history.onLoadEarlier();
+    // If onLoadEarlier returned noop/busy without starting a load, release the guard on the next frame.
+    loadEarlierSettleFrameRef.current = requestAnimationFrame(() => {
+      loadEarlierSettleFrameRef.current = null;
+      if (!historyLoadingRef.current && !sawHistoryLoadingRef.current) {
+        loadingEarlierRef.current = false;
+      }
+    });
   };
 
   const handleScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {

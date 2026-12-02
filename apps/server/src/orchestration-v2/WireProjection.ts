@@ -192,11 +192,13 @@ export function projectTurnItemForWire(item: OrchestrationV2TurnItem): Orchestra
             (output !== undefined &&
               toolOutputIndicatesFailure(output.slice(0, MAX_DETAIL_STRING_BYTES)))
           : item.exitCode !== 0;
+      const input = truncateDetail(item.input) ?? "";
+      const inputTruncated = input !== item.input;
       return {
         ...projected,
-        input: truncateDetail(item.input) ?? "",
+        input,
         ...(failed ? { outputIndicatesFailure: true } : {}),
-        ...(output?.trim() ? { outputOmitted: true } : {}),
+        ...(output?.trim() || inputTruncated ? { outputOmitted: true } : {}),
       };
     }
     case "file_change": {
