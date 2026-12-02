@@ -1,3 +1,4 @@
+import { threadMachineKey } from "../fleet/threadMachine";
 import type { BotRosterEntry } from "@goat/client-runtime/goatBot";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
 import { isThreadWorking } from "@goat/client-runtime/state/thread-inbox";
@@ -238,6 +239,10 @@ export function BotsTabScreen(props: {
   for (const env of workspace.environments) {
     machineLabelById.set(String(env.environmentId), env.environmentLabel);
   }
+  for (const thread of threads) {
+    if (thread.source.remoteMachine)
+      machineLabelById.set(threadMachineKey(thread), thread.source.remoteMachine.name);
+  }
   const resolveMachineLabel = (environmentId: string): string =>
     machineLabelById.get(environmentId) ?? gt("Paired machine");
 
@@ -249,7 +254,7 @@ export function BotsTabScreen(props: {
   const liveThreads =
     selectedEnvId === null
       ? allLiveThreads
-      : allLiveThreads.filter((thread) => thread.environmentId === selectedEnvId);
+      : allLiveThreads.filter((thread) => threadMachineKey(thread) === selectedEnvId);
 
   const liveThreadByKey = new Map<string, EnvironmentThreadShell>();
   for (const thread of allLiveThreads) {
@@ -289,7 +294,9 @@ export function BotsTabScreen(props: {
         threadId,
         botName: item.routing.threadTitle ?? botNameByThreadKey.get(key) ?? "GOAT",
         title,
-        machineLabel: resolveMachineLabel(envId),
+        machineLabel: resolveMachineLabel(
+          threadMachineKey({ environmentId: item.ref.environmentId, id: threadId }),
+        ),
         onPress: () => selectTab("inbox"),
       });
     }
@@ -307,7 +314,7 @@ export function BotsTabScreen(props: {
         threadId,
         botName: botNameByThreadKey.get(key) ?? "GOAT",
         title: thread.source?.pendingRuntimeRequest?.handoff?.title ?? thread.title,
-        machineLabel: resolveMachineLabel(envId),
+        machineLabel: resolveMachineLabel(threadMachineKey(thread)),
         onPress: () =>
           selectDetail({
             name: "Thread",
@@ -323,7 +330,13 @@ export function BotsTabScreen(props: {
   const liveNeedsYouItems =
     selectedEnvId === null
       ? allLiveNeedsYouItems
-      : allLiveNeedsYouItems.filter((item) => item.environmentId === String(selectedEnvId));
+      : allLiveNeedsYouItems.filter(
+          (item) =>
+            threadMachineKey({
+              environmentId: item.environmentId as EnvironmentId,
+              id: item.threadId,
+            }) === selectedEnvId,
+        );
 
   const liveWorkingThreads = demoEnabled
     ? []
@@ -381,7 +394,7 @@ export function BotsTabScreen(props: {
         const envId = String(thread.environmentId);
         const threadId = String(thread.id);
         const key = threadScopedKey(envId, threadId);
-        const machineLabel = resolveMachineLabel(envId);
+        const machineLabel = resolveMachineLabel(threadMachineKey(thread));
         liveNowCards.push({
           id: `thread:${key}`,
           kind: "working",
@@ -429,7 +442,7 @@ export function BotsTabScreen(props: {
         threadScopedKey(String(profile.environmentId), String(profile.sessionThreadId)),
       );
       if (sessionThread) {
-        const machineLabel = resolveMachineLabel(String(sessionThread.environmentId));
+        const machineLabel = resolveMachineLabel(threadMachineKey(sessionThread));
         if (isThreadWaitingForUser(sessionThread)) {
           return `Needs you · ${machineLabel}`;
         }
@@ -486,10 +499,10 @@ export function BotsTabScreen(props: {
         : [];
 
   const hasAnyMachine = demoEnabled ? demo.machineCount > 0 : workspace.environments.length > 0;
-  const totalMachines = demoEnabled ? demo.machineCount : workspace.environments.length;
+  const totalMachines = demoEnabled ? demo.machineCount : fleetMachines.length;
   const onlineMachines = demoEnabled
     ? demo.onlineMachineCount
-    : workspace.environments.filter((env) => env.connectionState === "connected").length;
+    : fleetMachines.filter((machine) => machine.status === "online").length;
   const activeMachineLabel =
     selectedEnvId !== null ? (machineLabelById.get(String(selectedEnvId)) ?? null) : null;
   const accountInitial = demoEnabled ? demo.accountName : "G";
@@ -775,7 +788,7 @@ export function BotsTabScreen(props: {
                 {liveActivityThreads.map((thread, idx) => {
                   const envId = String(thread.environmentId);
                   const threadId = String(thread.id);
-                  const machineLabel = resolveMachineLabel(envId);
+                  const machineLabel = resolveMachineLabel(threadMachineKey(thread));
                   const statusLabel = formatActivitySubtitle(thread, machineLabel, nowMs);
                   const needsYou = isThreadWaitingForUser(thread);
                   return (

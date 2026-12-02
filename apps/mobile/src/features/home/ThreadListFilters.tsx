@@ -264,9 +264,6 @@ export function ThreadListFilters(
   const [fleetSheetOpen, setFleetSheetOpen] = useState(false);
   const [projectSheetOpen, setProjectSheetOpen] = useState(false);
 
-  const selectedEnvironment = props.environments.find(
-    (environment) => environment.environmentId === props.selectedEnvironmentId,
-  );
   const selectedProject = props.projects.find(
     (project) => project.key === props.selectedProjectKey,
   );
@@ -300,11 +297,14 @@ export function ThreadListFilters(
         <MachinePill
           compact
           testID="thread-filters-machine-pill"
-          machineName={selectedEnvironment?.label ?? null}
+          machineName={
+            fleetMachines.find((machine) => machine.environmentId === props.selectedEnvironmentId)
+              ?.label ?? null
+          }
           onlineCount={fleetCounts.online}
           totalCount={fleetCounts.total}
           needsYouCount={fleetCounts.needsYou}
-          active={selectedEnvironment !== undefined}
+          active={props.selectedEnvironmentId !== null}
           onPress={() => setFleetSheetOpen(true)}
         />
         {useSearchableProjectSheet ? (

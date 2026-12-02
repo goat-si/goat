@@ -655,7 +655,7 @@ describe("GOAT 2 shell stream", () => {
           expect.objectContaining({ id: "local-1" }),
           expect.objectContaining({ id: "local-2" }),
           expect.objectContaining({ id: "shared-id", title: "Local Shared" }),
-          expect.objectContaining({ id: remoteSharedId, title: "Remote Shared" }),
+          expect.objectContaining({ id: remoteSharedId, title: "Remote Shared", remoteMachine }),
           expect.objectContaining({ id: remoteThread1Id }),
         ]),
       },

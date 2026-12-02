@@ -317,10 +317,13 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
           compact
           testID="library-machine-pill"
           machineName={
-            effectiveEnvId === null ? null : (activeEnvironment?.environmentLabel ?? null)
+            effectiveEnvId === null
+              ? null
+              : (fleetMachines.find((machine) => machine.environmentId === effectiveEnvId)?.label ??
+                activeEnvironment?.environmentLabel ?? null)
           }
           onlineCount={onlineCount}
-          totalCount={environments.length}
+          totalCount={fleetCounts.total}
           needsYouCount={fleetCounts.needsYou}
           active={effectiveEnvId !== null}
           onPress={handleOpenFleetSwitcher}
@@ -431,6 +434,10 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
                   Projects opened on {activeEnvironment.environmentLabel} will appear here.
                 </Text>
               </View>
+            ) : effectiveEnvId !== null && environments.length > 0 ? (
+              <Text className="text-sm text-foreground-muted">
+                {gt("Files are not available for this machine.")}
+              </Text>
             ) : (
               renderPairMachineCard(
                 gt("Pair a machine to browse files"),
@@ -501,6 +508,10 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
                   />
                 ) : null}
               </>
+            ) : effectiveEnvId !== null && environments.length > 0 ? (
+              <Text className="text-sm text-foreground-muted">
+                {gt("Memory is not available for this machine.")}
+              </Text>
             ) : (
               renderPairMachineCard(
                 gt("Memory lives on your machine"),
