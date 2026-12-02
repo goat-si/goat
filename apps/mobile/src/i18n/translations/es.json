@@ -51,6 +51,7 @@
   "f41ea186c275b56e": "Acerca de",
   "2a546119bf3879ee": "Archivados",
   "da928535a79f9547": "No se pudo aplicar la vista de PR",
+  "b8b264d27e9d4d22": "Las guías de revisión están desactivadas en este servidor.",
   "3c189f094c24fbb3": "El dispositivo no pudo guardar los filtros. Vuelve a intentarlo.",
   "be523126af41c069": "No se pudieron guardar las vistas de PR",
   "d5733d40aff0fac7": "El dispositivo no pudo guardar las vistas. Vuelve a intentarlo.",
@@ -90,6 +91,5 @@
   "61ee56caa5880fae": "Equipo del agente de trabajo",
   "0158b772ab348c18": "Última actualización",
   "b949b3f1ed6bb373": "Informe del agente recibido",
-  "a7a2c522026264c0": "Falta el informe del agente",
-  "b8b264d27e9d4d22": "Las guías de revisión están desactivadas en este servidor."
+  "a7a2c522026264c0": "Falta el informe del agente"
 }

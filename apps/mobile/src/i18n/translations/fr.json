@@ -51,6 +51,7 @@
   "f41ea186c275b56e": "À propos",
   "2a546119bf3879ee": "Archives",
   "da928535a79f9547": "Impossible d’appliquer la vue de PR",
+  "b8b264d27e9d4d22": "Les guides de revue sont désactivés sur ce serveur.",
   "3c189f094c24fbb3": "L’appareil n’a pas pu enregistrer vos filtres. Réessayez.",
   "be523126af41c069": "Impossible d’enregistrer les vues de PR",
   "d5733d40aff0fac7": "L’appareil n’a pas pu enregistrer vos vues. Réessayez.",
@@ -90,6 +91,5 @@
   "61ee56caa5880fae": "Machine de l’agent exécutant",
   "0158b772ab348c18": "Dernière mise à jour",
   "b949b3f1ed6bb373": "Rapport de l’agent reçu",
-  "a7a2c522026264c0": "Rapport de l’agent manquant",
-  "b8b264d27e9d4d22": "Les guides de revue sont désactivés sur ce serveur."
+  "a7a2c522026264c0": "Rapport de l’agent manquant"
 }

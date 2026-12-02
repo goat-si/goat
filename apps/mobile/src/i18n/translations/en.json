@@ -51,6 +51,7 @@
   "f41ea186c275b56e": "About",
   "2a546119bf3879ee": "Archive",
   "da928535a79f9547": "Could not apply PR view",
+  "b8b264d27e9d4d22": "Review guides are disabled for this server.",
   "3c189f094c24fbb3": "The device could not save your filters. Try again.",
   "be523126af41c069": "Could not save PR views",
   "d5733d40aff0fac7": "The device could not save your views. Try again.",
@@ -90,6 +91,5 @@
   "61ee56caa5880fae": "Worker machine",
   "0158b772ab348c18": "Latest update",
   "b949b3f1ed6bb373": "Worker report received",
-  "a7a2c522026264c0": "Worker report missing",
-  "b8b264d27e9d4d22": "Review guides are disabled for this server."
+  "a7a2c522026264c0": "Worker report missing"
 }
