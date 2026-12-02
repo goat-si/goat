@@ -2985,7 +2985,14 @@ async fn handle_ui_start(host: &Host, peer: &Peer, request: UiStartRequest) -> S
             let reply = host.command(command).await;
             let svc = &host.inner.remote_dispatch;
             let mut state = svc.state.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(receipt) = state.persisted.ui_launch_receipts.get_mut(&key) {
+            // Only a started thread (or an unknown outcome) is remembered for the key: a refusal is
+            // dropped so the person's identical retry runs again once its cause is gone.
+            let definite_refusal = reply
+                .as_ref()
+                .is_err_and(|e| e.reason != "unknown_outcome" && e.reason != "outcome_unknown");
+            if definite_refusal {
+                state.persisted.ui_launch_receipts.remove(&key);
+            } else if let Some(receipt) = state.persisted.ui_launch_receipts.get_mut(&key) {
                 receipt.reply = Some(reply.clone());
             }
             let result = if svc.persist_ui_locked(&state.persisted).is_ok() {

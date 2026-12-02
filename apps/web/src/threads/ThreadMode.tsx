@@ -1143,6 +1143,8 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
       if (newTarget.machine) shortcutActionToast("success", webT("thread.remoteStarted", { name: newTarget.machine.name || newTarget.machine.nodeId }, locale));
       else if (mounted.current) { replaceNextPlace(); onStarted(r.value.threadId); }
     } else if (!r.ok) {
+      // Keep the remote start's key only for an uncertain outcome; any other refusal gets a fresh key on retry.
+      if (r.error?.reason !== "unknown_outcome" && r.error?.code !== "unknown_outcome") startAttempt.current = null;
       composer.restoreAfterFailedSend(snapshot);
     }
   };
