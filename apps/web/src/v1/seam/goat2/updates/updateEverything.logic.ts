@@ -158,7 +158,10 @@ export function orderSelectedTargetsForApply(
   check: FleetUpdateCheckResult,
   selectedIds: ReadonlySet<string>,
   rowProgress?: RowProgressMap,
-): FleetUpdateApplyInput {
+): FleetUpdateApplyInput & {
+  readonly itemIds: ReadonlyArray<string>;
+  readonly targets: ReadonlyArray<FleetUpdateApplyTarget>;
+} {
   const targets: FleetUpdateApplyTarget[] = [];
   const seen = new Set<string>();
 
@@ -192,6 +195,8 @@ export function orderSelectedTargetsForApply(
   return {
     itemIds: targets.map((target) => target.id),
     targets,
+    serverIds: targets.filter((target) => target.category === "app_and_servers").map((target) => target.id),
+    runtimeIds: targets.filter((target) => target.category === "runtimes").map((target) => target.id),
   };
 }
 

@@ -3999,6 +3999,9 @@ pub enum ClientFrame {
         include_runtimes: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
+        force: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
         hosts: Option<Vec<String>>,
     },
     /// Apply selected server and runtime updates across the fleet (OpenCodex Home before Children).
@@ -6422,14 +6425,15 @@ closed_frame!(
 );
 closed_frame!(
     closed_fleet_update_check,
-    (String, String, Option<bool>, Option<Vec<String>>),
+    (String, String, Option<bool>, Option<bool>, Option<Vec<String>>),
     {
         #[serde(deserialize_with = "client_frame_id")] req_id: String,
         #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] include_runtimes: Option<bool>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] force: Option<bool>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] hosts: Option<Vec<String>>,
     },
-    |r: Raw| (r.req_id, r.client_request_id, r.include_runtimes, r.hosts)
+    |r: Raw| (r.req_id, r.client_request_id, r.include_runtimes, r.force, r.hosts)
 );
 closed_frame!(
     closed_fleet_update_apply,

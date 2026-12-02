@@ -3297,10 +3297,17 @@ async fn execute_13(host: &Host, frame: Command) -> Executed {
         Command::FleetUpdateCheck {
             include_runtimes,
             hosts,
+            force,
             ..
         } => {
             let updater = host.fleet_updater();
-            let result = updater.check(include_runtimes.unwrap_or(true), hosts).await;
+            let result = updater
+                .check_with_force(
+                    include_runtimes.unwrap_or(true),
+                    hosts,
+                    force.unwrap_or(false),
+                )
+                .await;
             Ok(CommandValue {
                 fleet_update_check: Some(Box::new(result)),
                 ..CommandValue::default()
