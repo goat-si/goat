@@ -3136,6 +3136,9 @@ mod usage_tests {
         assert_eq!(u2.status_detail, None);
 
         // 3. Secrets are redacted and >256-char details are truncated via record_probe_usage.
+        //    Clear the stale snapshot first: an unavailable probe never replaces an existing
+        //    non-unavailable snapshot (transient-unavailable guard).
+        providers.clear_probe_usage(&host, "codex", providers.usage_epoch("codex"));
         let mut leaky = snapshot("2026-11-30T00:00:02Z");
         leaky.status = Some(ProviderUsageStatus::Unavailable);
         leaky.status_detail = Some(format!(
