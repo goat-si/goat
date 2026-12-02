@@ -560,6 +560,8 @@ export const createScreencast = (deps: {
         cssWidth = cropRect.width;
         cssHeight = cropRect.height;
       }
+      // Byte-budget downscaling below restarts from this (possibly cropped) frame each step.
+      const croppedImage = workingImage;
       const dipSize = workingImage.getSize?.();
       let png = workingImage.toPNG();
       let size = readPngDimensions(png) ?? dipSize ?? { width: 0, height: 0 };
@@ -585,10 +587,12 @@ export const createScreencast = (deps: {
           const nextWidth = Math.max(1, Math.floor(downscaleWidth * 0.75));
           if (nextWidth >= downscaleWidth) break;
           const nextHeight = Math.max(1, Math.round(cssHeight * (nextWidth / cssWidth)));
-          const resized = image.resize({ width: nextWidth, height: nextHeight });
+          const resized = croppedImage.resize?.({ width: nextWidth, height: nextHeight });
+          if (!resized) break;
           const resizedPng = resized.toPNG();
           const resizedSize = readPngDimensions(resizedPng) ?? resized.getSize?.();
           if (!resizedSize || resizedSize.width <= 0 || resizedSize.height <= 0) break;
+          workingImage = resized;
           png = resizedPng;
           size = resizedSize;
           downscaleWidth = resizedSize.width;
