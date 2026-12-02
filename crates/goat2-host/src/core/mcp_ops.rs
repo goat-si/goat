@@ -6668,6 +6668,7 @@ impl McpHost for Host {
                 &args.client_request_id,
             ),
             thread_id: thread.clone(),
+            machine: None,
             text: args.message.unwrap_or_default(),
             // v1 steer_when_ready (handlers.ts:215): into the running turn, or the next one.
             mode: goat2_contracts::InputMode::Steer,
@@ -12129,6 +12130,7 @@ mod mcp3b_contract_tests {
         let child_b = make_child(&host, &dir, &parent.id, "Queued Before Slot", None);
 
         host.command(goat2_contracts::ClientFrame::SendInput {
+            machine: None,
             req_id: "r-a".into(),
             client_request_id: "in-slot-a".into(),
             thread_id: child_a.clone(),
@@ -12150,6 +12152,7 @@ mod mcp3b_contract_tests {
 
         // Start child B while the single run slot is busy -> child B waits in WaitingPermit.
         host.command(goat2_contracts::ClientFrame::SendInput {
+            machine: None,
             req_id: "r-b".into(),
             client_request_id: "in-slot-b".into(),
             thread_id: child_b.clone(),

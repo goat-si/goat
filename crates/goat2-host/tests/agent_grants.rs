@@ -164,6 +164,7 @@ async fn a_person_approves_a_terminal_read_for_the_run() {
     assert_eq!(first, again);
     assert_eq!(open_requests(&host, &id), vec![first.clone()]);
     host.command(ClientFrame::ResolveRequest {
+        machine: None,
         req_id: "r".into(),
         client_request_id: "approve".into(),
         thread_id: id.clone(),
@@ -398,6 +399,7 @@ async fn always_allow_persists_for_person_runs_and_respects_mode_downgrade() {
         other => panic!("{other:?}"),
     };
     host.command(ClientFrame::ResolveRequest {
+        machine: None,
         req_id: "r".into(),
         client_request_id: "always-op".into(),
         thread_id: id.clone(),
@@ -424,6 +426,7 @@ async fn always_allow_persists_for_person_runs_and_respects_mode_downgrade() {
     codex.finish_turn(&id, "done 1");
     wait_for_idle(&host, &id).await;
     host.command(ClientFrame::SendInput {
+        machine: None,
         req_id: "r".into(),
         client_request_id: "msg-2".into(),
         thread_id: id.clone(),
@@ -462,6 +465,7 @@ async fn always_allow_persists_for_person_runs_and_respects_mode_downgrade() {
     .await
     .unwrap();
     host.command(ClientFrame::SendInput {
+        machine: None,
         req_id: "r".into(),
         client_request_id: "msg-3".into(),
         thread_id: id.clone(),
@@ -576,6 +580,7 @@ async fn worker_run_cannot_offer_or_mint_always_allow_and_parent_cannot_answer()
     // Even if AcceptForSession is sent directly over WS for the worker's system-started run,
     // it allows only that run and does NOT persist to a subsequent person-started run.
     host.command(ClientFrame::ResolveRequest {
+        machine: None,
         req_id: "r".into(),
         client_request_id: "raw-always".into(),
         thread_id: child_id.clone(),
@@ -595,6 +600,7 @@ async fn worker_run_cannot_offer_or_mint_always_allow_and_parent_cannot_answer()
     codex.finish_turn(&child_id, "child done");
     wait_for_idle(&host, &child_id).await;
     host.command(ClientFrame::SendInput {
+        machine: None,
         req_id: "r".into(),
         client_request_id: "person-followup".into(),
         thread_id: child_id.clone(),
@@ -636,6 +642,7 @@ async fn cancel_reasks_decline_denies_and_ended_or_stale_callers_fail_without_or
 
     // Cancel decides nothing -> next call opens a new attempt (<base>_1).
     host.command(ClientFrame::ResolveRequest {
+        machine: None,
         req_id: "r".into(),
         client_request_id: "cancel-1".into(),
         thread_id: id.clone(),
@@ -655,6 +662,7 @@ async fn cancel_reasks_decline_denies_and_ended_or_stale_callers_fail_without_or
 
     // Decline refuses for the rest of this run.
     host.command(ClientFrame::ResolveRequest {
+        machine: None,
         req_id: "r".into(),
         client_request_id: "decline-1".into(),
         thread_id: id.clone(),
@@ -729,6 +737,7 @@ async fn blocking_require_grant_wakes_on_approve_cancel_and_run_end() {
     let req_id = wait_for_open_request(&host, &id).await;
     assert_eq!(open_requests(&host, &id), vec![req_id.clone()]);
     host.command(ClientFrame::ResolveRequest {
+        machine: None,
         req_id: "r".into(),
         client_request_id: "approve-wait".into(),
         thread_id: id.clone(),
@@ -754,6 +763,7 @@ async fn blocking_require_grant_wakes_on_approve_cancel_and_run_end() {
     });
     let req2 = wait_for_open_request(&host, &id2).await;
     host.command(ClientFrame::ResolveRequest {
+        machine: None,
         req_id: "r".into(),
         client_request_id: "dismiss-wait".into(),
         thread_id: id2.clone(),
@@ -810,6 +820,7 @@ async fn blocking_require_grant_wakes_immediately_on_stop_mode_downgrade_and_arc
     });
     let _req1 = wait_for_open_request(&host, &id1).await;
     host.command(ClientFrame::StopThread {
+        machine: None,
         req_id: "r".into(),
         client_request_id: "stop-1".into(),
         thread_id: id1.clone(),

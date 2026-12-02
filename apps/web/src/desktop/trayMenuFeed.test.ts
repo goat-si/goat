@@ -7,6 +7,7 @@ import type { UiStore } from '../ui-state/uiState.ts';
 import type { DesktopTrayAction, Goat2DesktopBridge } from '../env.d.ts';
 import { setNotificationBadge } from '../notifications/badge.ts';
 import { deriveTrayMenu, routeTrayAction, startTrayMenuFeed } from './trayMenuFeed.ts';
+import { threadKey } from '../host/threadIdentity.ts';
 
 const card = (id: string, values: Partial<ThreadCard> = {}): ThreadCard => ({ id, title: id, updatedAt: id, archivedAt: null, parent: null, ...values }) as ThreadCard;
 
@@ -68,6 +69,11 @@ afterEach(() => {
 });
 
 describe('desktop tray feed', () => {
+  it('routes equal local and remote IDs to distinct recent threads', () => {
+    const machine = { nodeId: 'peer', name: 'Peer' };
+    const menu = deriveTrayMenu([card('same'), card('same', { machine })], 0);
+    expect(menu.recentThreads.map((entry) => entry.threadId).sort()).toEqual([threadKey('same', machine), 'same'].sort());
+  });
   it('selects latest eligible cards and counts active runs', () => {
     const cards = [card('a'), card('b', { activeRunId: 'run' }), card('c', { archivedAt: 'now' }), card('d', { sideChatOf: 'x' })];
     expect(deriveTrayMenu(cards, 4)).toEqual({

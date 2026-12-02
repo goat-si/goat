@@ -7,6 +7,7 @@ import { HostClient } from "./client.ts";
 import { blankCard } from "./fakeHost.ts";
 import { HostProvider, useThread } from "./HostProvider.tsx";
 import { MachineInterestCoordinator } from "./machineInterest.ts";
+import { threadKey } from "./threadIdentity.ts";
 import type { OutboxEntry } from "./outbox.ts";
 import type { ConnectionState, Transport } from "./transport.ts";
 import type { ClientFrame, HostFrame, ThreadCard } from "./wire.ts";
@@ -484,6 +485,7 @@ describe("3-tier machine interest across FleetMode, Settings, visibility, reconn
     };
 
     transport.emit({ type: "card_changed", subId: cardsSub!.subId, card: localCard });
+    transport.emit({ type: "card_changed", subId: cardsSub!.subId, card: { ...localCard, id: remoteCard.id } });
     transport.emit({ type: "card_changed", subId: cardsSub!.subId, card: remoteCard });
     transport.emit({ type: "cards_caught_up", subId: cardsSub!.subId, cursor: { epoch: "e", cardSeq: 2 } });
 
@@ -512,7 +514,7 @@ describe("3-tier machine interest across FleetMode, Settings, visibility, reconn
     act(() => {
       root.render(
         <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-          <ThreadReader threadId="t-remote" />
+          <ThreadReader threadId={threadKey(remoteCard.id, remoteMachine)} />
         </HostProvider>,
       );
     });
@@ -520,6 +522,7 @@ describe("3-tier machine interest across FleetMode, Settings, visibility, reconn
       "open:remote-42",
       "interest:remote-42:focus",
     ]);
+    expect(transport.sent).toContainEqual(expect.objectContaining({ type: "subscribe_thread", threadId: remoteCard.id, machine: remoteMachine }));
 
     // Unmount: releases remote-42 back to summary.
     transport.sent = [];

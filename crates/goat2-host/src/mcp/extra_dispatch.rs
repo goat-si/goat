@@ -5235,6 +5235,7 @@ mod tests {
         key: &str,
     ) {
         host.command(ClientFrame::ResolveRequest {
+            machine: None,
             req_id: format!("req-{key}"),
             client_request_id: format!("ckey-{key}"),
             thread_id: thread_id.clone(),
@@ -6705,6 +6706,7 @@ mod tests {
         // Enqueue two inputs while the first run is active.
         for (i, text) in ["first queued", "second queued"].into_iter().enumerate() {
             host.command(ClientFrame::SendInput {
+                machine: None,
                 req_id: format!("qreq-{i}"),
                 client_request_id: format!("qkey-{i}"),
                 thread_id: tid.clone(),
@@ -6883,6 +6885,7 @@ mod tests {
         let (tid, caller) = start_thread(&host, &codex, "queue-stop-race", &cwd).await;
 
         host.command(ClientFrame::SendInput {
+            machine: None,
             req_id: "qrace-1".into(),
             client_request_id: "qrace-key-1".into(),
             thread_id: tid.clone(),
@@ -7357,6 +7360,7 @@ mod tests {
 
         // Resolve via UI ResolveRequest -> HostDesk immediately recognizes admission.
         host.command(ClientFrame::ResolveRequest {
+            machine: None,
             req_id: "res-cua-1".into(),
             client_request_id: "res-cua-key-1".into(),
             thread_id: tid.clone(),
@@ -7523,6 +7527,7 @@ mod tests {
             panic!("expected NeedsHuman for Notes, got {notes_req:?}");
         };
         host.command(ClientFrame::ResolveRequest {
+            machine: None,
             req_id: "res-notes-deny".into(),
             client_request_id: "res-notes-deny-key".into(),
             thread_id: tid.clone(),
@@ -7599,6 +7604,7 @@ mod tests {
         assert_eq!(safari_h.target_path, "computer_use.update");
         assert_eq!(safari_h.handoff_id, expected_safari_id.as_str());
         host.command(ClientFrame::ResolveRequest {
+            machine: None,
             req_id: "res-safari-1".into(),
             client_request_id: "res-safari-key-1".into(),
             thread_id: tid.clone(),
@@ -8671,6 +8677,7 @@ mod tests {
         .await;
         for (i, text) in ["queued one", "queued two"].into_iter().enumerate() {
             host.command(ClientFrame::SendInput {
+                machine: None,
                 req_id: format!("aq-{i}"),
                 client_request_id: format!("aqk-{i}"),
                 thread_id: acc_tid.clone(),
@@ -9640,6 +9647,7 @@ mod tests {
         // AlwaysAllow or authorize the call.
         let escalation = host
             .command(ClientFrame::ResolveRequest {
+                machine: None,
                 req_id: "req-cua-sess-esc".to_owned(),
                 client_request_id: "ckey-cua-sess-esc".to_owned(),
                 thread_id: tid.clone(),

@@ -185,6 +185,7 @@ mod tests {
         }));
         let (req_id, client_request_id, thread_id) = common();
         assert!(is_durable_receipt_command(&Command::StopThread {
+            machine: None,
             req_id,
             client_request_id,
             thread_id

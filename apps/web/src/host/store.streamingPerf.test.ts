@@ -10,6 +10,7 @@ import {
 } from "./store.ts";
 import { deriveThreadCached, shallowEqual, withThreadMeta } from "./HostProvider.tsx";
 import { HostClient } from "./client.ts";
+import { threadKey } from "./threadIdentity.ts";
 import { memoryStorage } from "./outbox.ts";
 import { blankCard, item, line } from "./fakeHost.ts";
 import type { BotProfile, ClientFrame, Fold, HostFrame, ThreadCard } from "./wire.ts";
@@ -156,19 +157,21 @@ describe("streaming perf: structural sharing and zero reference churn", () => {
   it("card_changed, card_removed (missing), bot_removed (missing), and machine cards_reset (0 cards) preserve exact untouched references", () => {
     const c1 = makeCard("t-1", 5, { status: "running", machine: { nodeId: "m1", name: "M1" } });
     const c2 = makeCard("t-2", 5, { status: "idle", machine: { nodeId: "m2", name: "M2" } });
+    const key1 = threadKey(c1.id, c1.machine);
+    const key2 = threadKey(c2.id, c2.machine);
     const b1 = makeBot("b1", "t-1");
     const state: HostState = {
       ...emptyState(),
       cardsSubId: "c1",
       cardsCaughtUp: true,
       cardCursor: { epoch: "e1", cardSeq: 5, remotes: [{ nodeId: "m1", epoch: "r1", cardSeq: 5 }] },
-      cards: { "t-1": c1, "t-2": c2 },
+      cards: { [key1]: c1, [key2]: c2 },
       bots: { b1 },
       threads: { "t-1": emptyThread("t-1", "s1") },
     };
 
     // Stale cardSeq -> exact same state
-    expect(apply(state, { type: "card_changed", subId: "c1", card: makeCard("t-1", 4) }).state).toBe(state);
+    expect(apply(state, { type: "card_changed", subId: "c1", card: makeCard("t-1", 4, { machine: c1.machine! }) }).state).toBe(state);
     // Identical card object (active status) -> exact same state
     expect(apply(state, { type: "card_changed", subId: "c1", card: c1 }).state).toBe(state);
     // Removing missing card -> exact same state (no cards clone)
@@ -199,8 +202,8 @@ describe("streaming perf: structural sharing and zero reference churn", () => {
       epoch: "r1b",
       machine: { nodeId: "m1", name: "M1" },
     }).state;
-    expect(resetM1.cards["t-1"]).toBeUndefined();
-    expect(resetM1.cards["t-2"]).toBe(c2);
+    expect(resetM1.cards[key1]).toBeUndefined();
+    expect(resetM1.cards[key2]).toBe(c2);
     expect(resetM1.threads).toBe(state.threads);
     expect(resetM1.bots).toBe(state.bots);
   });

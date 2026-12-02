@@ -892,6 +892,7 @@ async fn send(
 ) -> goat2_contracts::CommandValue {
     t.host
         .command(ClientFrame::SendInput {
+            machine: None,
             req_id: format!("r-{key}"),
             client_request_id: key.into(),
             thread_id: id.clone(),
@@ -1243,6 +1244,7 @@ async fn stop_holds_queue_stops_wait_children_and_keeps_async_children() {
         .unwrap();
     t.host
         .command(ClientFrame::StopThread {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "stop-1".into(),
             thread_id: bot.clone(),
@@ -1403,6 +1405,7 @@ async fn commands_are_deduped_by_client_request_id() {
     let conflict = t
         .host
         .command(ClientFrame::SendInput {
+            machine: None,
             req_id: "x".into(),
             client_request_id: "dd-1".into(),
             thread_id: id.clone(),
@@ -1717,6 +1720,7 @@ async fn restart_settles_runs_and_wakes_parents() {
         .request_id
         .clone();
     host.command(ClientFrame::ResolveRequest {
+        machine: None,
         req_id: "r".into(),
         client_request_id: "resend-1".into(),
         thread_id: unknown_thread.clone(),
@@ -1780,6 +1784,7 @@ async fn stop_cancels_a_wait_child_that_has_not_started_yet() {
     .await;
     t.host
         .command(ClientFrame::StopThread {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "stop-pre".into(),
             thread_id: bot.clone(),
@@ -1900,6 +1905,7 @@ async fn refused_steer_fails_closed_and_unknown_steer_asks_a_person() {
     let refused = t
         .host
         .command(ClientFrame::SendInput {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "sr-1".into(),
             thread_id: id.clone(),
@@ -2596,6 +2602,7 @@ async fn an_engine_sign_in_need_becomes_a_signin_request() {
     assert!(!data_contains(&t, "SECRET-CODE"));
     t.host
         .command(ClientFrame::ResolveRequest {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "auth-done".into(),
             thread_id: id.clone(),
@@ -3403,6 +3410,7 @@ async fn a_failed_approval_answer_never_returns_the_engine_text() {
     let refused = t
         .host
         .command(ClientFrame::ResolveRequest {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "approval-fail-1".into(),
             thread_id: id.clone(),
@@ -3668,6 +3676,7 @@ async fn an_engine_sign_in_link_shows_on_its_provider() {
     // Settling the request takes the link off the entry.
     t.host
         .command(ClientFrame::ResolveRequest {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "prov-auth-done".into(),
             thread_id: id.clone(),
@@ -4811,6 +4820,7 @@ async fn keyed_signin_answers_engine_and_declines_at_run_end() {
         let request_id = signins(&t, &id)[0].request_id.clone();
         t.host
             .command(ClientFrame::ResolveRequest {
+                machine: None,
                 req_id: "r".into(),
                 client_request_id: "resolve".into(),
                 thread_id: id.clone(),
@@ -4869,6 +4879,7 @@ async fn a_repeated_keyed_signin_declines_the_replaced_key_and_errors_never_show
     let reply = t
         .host
         .command(ClientFrame::ResolveRequest {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "resolve-fail".into(),
             thread_id: id.clone(),
@@ -4983,6 +4994,7 @@ async fn a_key_answered_after_a_failed_decline_is_never_declined_later() {
     let request_id = signins(&t, &id)[0].request_id.clone();
     t.host
         .command(ClientFrame::ResolveRequest {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "resolve-a".into(),
             thread_id: id.clone(),
@@ -5061,6 +5073,7 @@ async fn one_engine_key_has_one_signin_and_one_answer() {
         let request_id = signins(&t, &id)[0].request_id.clone();
         t.host
             .command(ClientFrame::ResolveRequest {
+                machine: None,
                 req_id: "r".into(),
                 client_request_id: "resolve-shared".into(),
                 thread_id: id.clone(),
@@ -5124,6 +5137,7 @@ async fn a_settled_signin_key_is_never_answered_again() {
     let request_id = signins(&t, &id)[0].request_id.clone();
     t.host
         .command(ClientFrame::ResolveRequest {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "resolve-k".into(),
             thread_id: id.clone(),
@@ -5481,6 +5495,7 @@ async fn flaky_setup(
 
 fn send_frame(id: &ThreadId, key: &str, mode: InputMode) -> ClientFrame {
     ClientFrame::SendInput {
+        machine: None,
         req_id: format!("r-{key}"),
         client_request_id: key.into(),
         thread_id: id.clone(),
@@ -5650,6 +5665,7 @@ async fn a_failed_log_write_fences_the_thread() {
     let _ = t
         .host
         .command(ClientFrame::SendInput {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "after-fence".into(),
             thread_id: id.clone(),
@@ -5982,6 +5998,7 @@ async fn a_session_signin_left_by_a_restart_is_closed() {
     let _ = t
         .host
         .command(ClientFrame::SendInput {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "wake".into(),
             thread_id: id.clone(),
@@ -6199,6 +6216,7 @@ async fn a_runless_engine_request_is_answered_through_the_session_and_ends_with_
     // The person's answer reaches the engine through the session.
     t.host
         .command(ClientFrame::ResolveRequest {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "sr-answer".into(),
             thread_id: id.clone(),
@@ -6434,6 +6452,7 @@ async fn an_open_runless_request_keeps_its_session_from_the_idle_stop() {
     let open = open_requests(&t, &id).remove(0);
     t.host
         .command(ClientFrame::ResolveRequest {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "keep-answer".into(),
             thread_id: id.clone(),
@@ -7293,6 +7312,7 @@ async fn an_engine_that_cannot_start_waits_for_resend_or_drop() {
     t.fake.set_script(manual());
     t.host
         .command(ClientFrame::ResolveRequest {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "nostart-resend".into(),
             thread_id: id.clone(),
@@ -7529,6 +7549,7 @@ async fn recovered_question_answer_is_single_use_and_starts_a_new_run() {
     assert_eq!(wire["responseMode"], "message");
     assert_eq!(wire["resumedAfterRestart"], true);
     let answer = |client: &str| ClientFrame::ResolveRequest {
+        machine: None,
         req_id: client.into(),
         client_request_id: client.into(),
         thread_id: id.clone(),
@@ -8921,6 +8942,7 @@ async fn an_engine_approval_with_a_waiting_card_opens_a_request_and_the_run_fini
         .clone();
     t.host
         .command(ClientFrame::ResolveRequest {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "approve".into(),
             thread_id: id.clone(),
@@ -9666,6 +9688,7 @@ async fn a_person_stop_marks_the_run_and_a_parent_stop_does_not() {
     // The person presses Stop on the bot: interrupted, stoppedBy person.
     t.host
         .command(ClientFrame::StopThread {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "sb-stop".into(),
             thread_id: bot.clone(),
@@ -9763,6 +9786,7 @@ async fn a_person_stop_is_marked_through_a_restart_and_its_cascade_is_not() {
 
             t.host
                 .command(ClientFrame::StopThread {
+                    machine: None,
                     req_id: "r".into(),
                     client_request_id: "sbc-stop".into(),
                     thread_id: bot.clone(),
@@ -9872,6 +9896,7 @@ async fn a_person_stop_while_a_parent_stop_is_ending_the_turn_does_not_mark_it()
     // The person's Stop retries the interrupt (finding 2: intended) but marks nothing.
     t.host
         .command(ClientFrame::StopThread {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "sbp-stop".into(),
             thread_id: child.clone(),
@@ -9930,6 +9955,7 @@ async fn a_person_stop_after_an_interrupt_keeps_the_interrupts_record() {
         assert!(running(&t, id), "the engine holds the interrupt");
         t.host
             .command(ClientFrame::StopThread {
+                machine: None,
                 req_id: "r".into(),
                 client_request_id: format!("sbi-stop-{id}"),
                 thread_id: id.clone(),
@@ -10118,6 +10144,7 @@ async fn stop_held_queue_persists_across_restart_until_resumed_or_emptied() {
             send(&t, &id, "held-2", "second", InputMode::Followup).await;
             t.host
                 .command(ClientFrame::StopThread {
+                    machine: None,
                     req_id: "r".into(),
                     client_request_id: "held-stop".into(),
                     thread_id: id.clone(),
@@ -10194,6 +10221,7 @@ async fn rebuilt_dedupe_across_restart_replays_matching_send_and_rejects_mismatc
     let mismatch = t
         .host
         .command(ClientFrame::SendInput {
+            machine: None,
             req_id: "r2".into(),
             client_request_id: "dr-req-1".into(),
             thread_id: id.clone(),
@@ -10210,6 +10238,7 @@ async fn rebuilt_dedupe_across_restart_replays_matching_send_and_rejects_mismatc
     let wrong_cmd = t
         .host
         .command(ClientFrame::StopThread {
+            machine: None,
             req_id: "r3".into(),
             client_request_id: "dr-req-1".into(),
             thread_id: id.clone(),

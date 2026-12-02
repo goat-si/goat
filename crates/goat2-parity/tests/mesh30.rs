@@ -163,6 +163,7 @@ fn boot_churn_resume_after_drop_and_overflow_and_reset_only_after_epoch() {
         &ClientFrame::SubscribeThread {
             sub_id: "thread-1".into(),
             thread_id: "mesh30-m01-t0002".into(),
+            machine: None,
             after: None,
             compact_window: None,
             max_turns: None,

@@ -559,6 +559,10 @@ pub trait WsHost: Send + Sync + 'static {
     fn peer_device_id(&self, _pen_node_id: &str) -> Option<String> {
         None
     }
+    /// Authenticated peer transport for remote read-only UI streams.
+    fn peer_dialer(&self) -> Option<Arc<dyn crate::mcp::remote_dispatch::PeerDialer>> {
+        None
+    }
     /// The live fleet snapshot (lane C's fleet frame; stage A: this device alone, lane R-E).
     /// None = not known yet (the feed waits); Err = the feed is off on this host, with the reason.
     /// Wakes with [WsHost::watch_host_status].

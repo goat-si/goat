@@ -4918,6 +4918,10 @@
           "description": "`true`: request a compact mobile tail (default [crate::limits::COMPACT_REPLAY_MAX_TURNS]\nturns and [crate::limits::COMPACT_REPLAY_MAX_BYTES] raw bytes, including the latest\nturn; always admits at least one line so cursors never deadlock). Absent-only (null is\ninvalid).",
           "type": "boolean"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Destination machine; omitted for this host."
+        },
         "maxBytes": {
           "description": "Optional override for max raw bytes on fresh replay (host clamps to safe bounds,\n4096..=REPLAY_MAX_BYTES). Absent-only (null is invalid).",
           "format": "uint32",
@@ -4984,6 +4988,10 @@
           "maximum": 4294967295,
           "minimum": 0,
           "type": "integer"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Destination machine; omitted for this host."
         },
         "reqId": {
           "maxLength": 256,
@@ -6431,6 +6439,9 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "mode": {
           "$ref": "#/$defs/InputModeKnown"
         },
@@ -6691,6 +6702,9 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -6794,6 +6808,9 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
         },
         "optionId": {
           "description": "Kind `decision`: the chosen option id (with outcome `decided`).",
